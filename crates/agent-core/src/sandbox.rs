@@ -3,7 +3,9 @@
 //! Nothing here touches the filesystem or kernel: the caller passes the task's paths, the agent's configuration, and
 //! the run's environment, and receives the portable rules specification consumed by `agent sandbox-exec`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path, PathBuf};
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +14,29 @@ use crate::kinds::CliKind;
 
 /// Schema version written into `sandbox-rules.json` (shared contract with `agent-runtime::sandbox`).
 pub const SANDBOX_RULES_VERSION: u32 = 1;
+
+/// Subdirectories of the repository's git common directory that a sandboxed run may write; `config`, `hooks`, `info`,
+/// and the top-level directory itself stay read-only so a run cannot plant hooks or `core.fsmonitor`.
+const WRITABLE_GIT_SUBDIRS: &[&str] = &["objects", "refs", "logs"];
+
+/// Build tool cache directories under `HOME` that sandboxed runs may write.
+const BUILD_CACHE_DIRS: &[&str] = &[".cargo", ".rustup", "go", ".cache"];
+
+/// Terminal and null device paths writable in every sandboxed mode.
+const TERMINAL_DEVICES: &[&str] = &["/dev/null", "/dev/tty", "/dev/pts", "/dev/ptmx"];
+
+/// System directories granted read-only in `full` mode (the runtime skips any that do not exist on the host).
+const SYSTEM_DIRECTORIES: &[&str] = &[
+    "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/opt", "/proc", "/sys", "/dev", "/run",
+    "/var", "/snap",
+];
+
+/// Exact entries under `AGENTS_HOME` that in-run commands (`agent gate`, `agent guard-commit`, `agent _delegation-check`)
+/// read in `full` mode. Neither `secrets.toml` nor `worktrees/` is included.
+const AGENTS_HOME_READABLE_ENTRIES: &[&str] = &["agents.toml", "agent.sock", "prompts"];
+
+/// Subdirectories under `HOME` that hold user secrets and must never be returned (nor any ancestor of them).
+const HOME_SECRET_DIRS: &[&str] = &[".ssh", ".gnupg", ".config/gh"];
 
 /// Optional kernel-version-dependent protection requested in `sandbox-rules.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -145,13 +170,390 @@ pub struct RunEnvironment {
 /// Computes the portable `sandbox-rules.json` specification for one run, or `None` when `agent.mode` is
 /// [`SandboxMode::Off`].
 #[must_use]
-pub fn sandbox_rules(_task: &TaskPlaces, _agent: &AgentSandboxConfig, _env: &RunEnvironment) -> Option<SandboxRules> {
+pub fn sandbox_rules(task: &TaskPlaces, agent: &AgentSandboxConfig, env: &RunEnvironment) -> Option<SandboxRules> {
+    let full = match agent.mode {
+        SandboxMode::Off => return None,
+        SandboxMode::Writes => false,
+        SandboxMode::Full => true,
+    };
+
+    let filter = SafetyFilter::new(task, env);
+    let writable = build_writable(task, agent, env, &filter);
+    let (readable, scopes) = if full {
+        (
+            Some(build_readable(task, agent, env, &filter)),
+            vec![
+                SandboxScope::Signals,
+                SandboxScope::AbstractSockets,
+                SandboxScope::UnixPaths,
+            ],
+        )
+    } else {
+        (None, vec![SandboxScope::Signals, SandboxScope::AbstractSockets])
+    };
+
     Some(SandboxRules {
-        version: 0,
-        writable: Vec::new(),
-        readable: None,
-        scopes: Vec::new(),
+        version: SANDBOX_RULES_VERSION,
+        writable,
+        readable,
+        scopes,
     })
+}
+
+/// Builds the deduplicated list of writable paths for both `writes` and `full` modes.
+fn build_writable(
+    task: &TaskPlaces,
+    agent: &AgentSandboxConfig,
+    env: &RunEnvironment,
+    filter: &SafetyFilter,
+) -> Vec<AbsolutePath> {
+    let mut out = PathList::default();
+    if let Some(worktree) = &task.worktree {
+        out.push_trusted(worktree.as_path());
+    }
+    out.push_trusted(task.task_dir.as_path());
+    if let Some(git_common) = &task.git_common_dir {
+        for subdir in WRITABLE_GIT_SUBDIRS {
+            out.push_trusted(&git_common.as_path().join(subdir));
+        }
+    }
+    if let Some(git_worktree) = &task.git_worktree_dir {
+        out.push_trusted(git_worktree.as_path());
+    }
+    out.push_trusted(task.bus_dir.as_path());
+    out.push_trusted(env.temp_dir.as_path());
+
+    for rel in BUILD_CACHE_DIRS {
+        let candidate = env.home.as_path().join(rel);
+        if filter.allows_writable(&candidate) {
+            out.push_trusted(&candidate);
+        }
+    }
+    add_cli_dirs(&mut out, agent, env, filter);
+    let serena = env.home.as_path().join(".serena");
+    if filter.allows_writable(&serena) {
+        out.push_trusted(&serena);
+    }
+    for dev in TERMINAL_DEVICES {
+        out.push_trusted(Path::new(dev));
+    }
+    for extra in &agent.extra_writable {
+        match extra.resolve(&env.home) {
+            Ok(resolved) if filter.allows_writable(resolved.as_path()) => {
+                out.push_trusted(resolved.as_path());
+            }
+            // Refused by safety filter, or unresolvable (already rejected at config load by check_sandbox_paths).
+            Ok(_) | Err(_) => {}
+        }
+    }
+    out.into_vec()
+}
+
+/// Adds the session/login directories of `agent.cli`, following account environment overrides where set.
+fn add_cli_dirs(out: &mut PathList, agent: &AgentSandboxConfig, env: &RunEnvironment, filter: &SafetyFilter) {
+    let home = env.home.as_path();
+    let push_if_allowed = |out: &mut PathList, path: PathBuf| {
+        if filter.allows_writable(&path) {
+            out.push_trusted(&path);
+        }
+    };
+
+    match agent.cli {
+        CliKind::Claude => {
+            if let Some(dir) = account_env_path(&agent.account_env, "CLAUDE_CONFIG_DIR") {
+                push_if_allowed(out, dir);
+            } else {
+                push_if_allowed(out, home.join(".claude"));
+                push_if_allowed(out, home.join(".claude.json"));
+            }
+        }
+        CliKind::Codex => {
+            if let Some(dir) = account_env_path(&agent.account_env, "CODEX_HOME") {
+                push_if_allowed(out, dir);
+            } else {
+                push_if_allowed(out, home.join(".codex"));
+            }
+        }
+        CliKind::Gemini => {
+            if let Some(dir) = account_env_path(&agent.account_env, "GEMINI_CLI_HOME") {
+                push_if_allowed(out, dir);
+            } else {
+                push_if_allowed(out, home.join(".gemini"));
+            }
+        }
+        CliKind::Opencode => {
+            let config_dir = account_env_path(&agent.account_env, "XDG_CONFIG_HOME")
+                .map_or_else(|| home.join(".config/opencode"), |p| p.join("opencode"));
+            let data_dir = account_env_path(&agent.account_env, "XDG_DATA_HOME")
+                .map_or_else(|| home.join(".local/share/opencode"), |p| p.join("opencode"));
+            let state_dir = account_env_path(&agent.account_env, "XDG_STATE_HOME")
+                .map_or_else(|| home.join(".local/state/opencode"), |p| p.join("opencode"));
+            push_if_allowed(out, config_dir);
+            push_if_allowed(out, data_dir);
+            push_if_allowed(out, state_dir);
+            if let Some(dir) = account_env_path(&agent.account_env, "OPENCODE_CONFIG_DIR") {
+                push_if_allowed(out, dir);
+            }
+            push_if_allowed(out, home.join(".opencode"));
+        }
+    }
+}
+
+/// Builds the deduplicated list of read-only paths for `full` mode.
+fn build_readable(
+    task: &TaskPlaces,
+    agent: &AgentSandboxConfig,
+    env: &RunEnvironment,
+    filter: &SafetyFilter,
+) -> Vec<AbsolutePath> {
+    let mut out = PathList::default();
+    for sys in SYSTEM_DIRECTORIES {
+        let path = Path::new(sys);
+        if filter.allows_system_dir(path) {
+            out.push_trusted(path);
+        }
+    }
+    if let Some(git_common) = &task.git_common_dir {
+        out.push_trusted(git_common.as_path());
+    }
+    for dir in &env.path_dirs {
+        if filter.allows_general(dir.as_path()) {
+            out.push_trusted(dir.as_path());
+        }
+    }
+    for bin in &env.resolved_binaries {
+        let norm = normalize_lexical(bin.as_path());
+        if let Some(parent) = norm.parent() {
+            if filter.allows_general(parent) {
+                out.push_trusted(parent);
+            }
+            if let Some(grandparent) = parent.parent()
+                && filter.allows_general(grandparent)
+            {
+                out.push_trusted(grandparent);
+            }
+        }
+    }
+    for mate in &task.teammate_places {
+        if filter.allows_teammate(mate.task_dir.as_path()) {
+            out.push_trusted(mate.task_dir.as_path());
+        }
+        if let Some(worktree) = &mate.worktree
+            && filter.allows_teammate(worktree.as_path())
+        {
+            out.push_trusted(worktree.as_path());
+        }
+    }
+    // `[git] signing_key` and its `.pub` are explicitly exempt from the `~/.ssh` protection.
+    if let Some(key) = &agent.signing_key {
+        out.push_trusted(key.as_path());
+        if let Some(pub_path) = signing_key_pub(key) {
+            out.push_trusted(pub_path.as_path());
+        }
+    }
+    for entry in AGENTS_HOME_READABLE_ENTRIES {
+        out.push_trusted(&env.agents_home.as_path().join(entry));
+    }
+    for extra in &agent.extra_readable {
+        match extra.resolve(&env.home) {
+            Ok(resolved) if filter.allows_general(resolved.as_path()) => {
+                out.push_trusted(resolved.as_path());
+            }
+            // Refused by safety filter, or unresolvable (already rejected at config load by check_sandbox_paths).
+            Ok(_) | Err(_) => {}
+        }
+    }
+    out.into_vec()
+}
+
+/// Returns `<key>.pub` for a configured SSH signing key, or `None` if appending `.pub` exceeds `PATH_MAX`.
+fn signing_key_pub(key: &AbsolutePath) -> Option<AbsolutePath> {
+    let text = key.as_path().to_str()?;
+    match AbsolutePath::from_str(&format!("{text}.pub")) {
+        Ok(path) => Some(path),
+        // A path longer than PATH_MAX cannot exist on Linux.
+        Err(_) => None,
+    }
+}
+
+/// Reads an absolute path from `account_env` for `name`, returning `None` when absent or not an absolute path.
+fn account_env_path(account_env: &BTreeMap<EnvName, String>, name: &str) -> Option<PathBuf> {
+    let value = account_env
+        .iter()
+        .find(|(k, _)| k.as_str() == name)
+        .map(|(_, v)| v.as_str())?;
+    match AbsolutePath::from_str(value) {
+        Ok(parsed) => Some(parsed.as_path().to_path_buf()),
+        // Non-absolute or invalid account env values fall back to the CLI's default directory.
+        Err(_) => None,
+    }
+}
+
+/// Deduplicated, order-preserving accumulator of normalized [`AbsolutePath`]s.
+#[derive(Default)]
+struct PathList {
+    /// Normalized paths already recorded.
+    seen: BTreeSet<PathBuf>,
+    /// Output paths in insertion order.
+    items: Vec<AbsolutePath>,
+}
+
+impl PathList {
+    /// Normalizes `path` lexically and inserts it if valid and not yet present.
+    fn push_trusted(&mut self, path: &Path) {
+        let normalized = normalize_lexical(path);
+        let Some(text) = normalized.to_str() else {
+            return;
+        };
+        let Ok(abs) = AbsolutePath::from_str(text) else {
+            return;
+        };
+        if self.seen.insert(normalized) {
+            self.items.push(abs);
+        }
+    }
+
+    /// Consumes the accumulator into the final path list.
+    fn into_vec(self) -> Vec<AbsolutePath> {
+        self.items
+    }
+}
+
+/// Enforces the forbidden-path invariants (secrets, ancestors of secrets, `AGENTS_HOME`, repo checkout, git internals).
+struct SafetyFilter {
+    /// Secret paths that must never be overlapped (neither themselves, descendants, nor ancestors).
+    secrets: Vec<PathBuf>,
+    /// Normalized `AGENTS_HOME`.
+    agents_home: PathBuf,
+    /// Normalized repository checkout outside its git directory, if any.
+    repo_checkout: Option<PathBuf>,
+    /// Normalized git common directory, if any.
+    git_common_dir: Option<PathBuf>,
+}
+
+impl SafetyFilter {
+    /// Builds the safety filter for `task` and `env`.
+    fn new(task: &TaskPlaces, env: &RunEnvironment) -> Self {
+        let home = normalize_lexical(env.home.as_path());
+        let agents_home = normalize_lexical(env.agents_home.as_path());
+        let mut secrets: Vec<PathBuf> = HOME_SECRET_DIRS.iter().map(|rel| home.join(rel)).collect();
+        secrets.push(agents_home.join("secrets.toml"));
+        Self {
+            secrets,
+            agents_home,
+            repo_checkout: task.repo_checkout.as_ref().map(|p| normalize_lexical(p.as_path())),
+            git_common_dir: task.git_common_dir.as_ref().map(|p| normalize_lexical(p.as_path())),
+        }
+    }
+
+    /// Whether a user-supplied or environment-derived path (`extra_*`, `PATH`, binary dir/parent, `account_env`)
+    /// is safe to grant.
+    fn allows_general(&self, path: &Path) -> bool {
+        let norm = normalize_lexical(path);
+        if norm == Path::new("/") {
+            return false;
+        }
+        if self.overlaps_any_secret(&norm) {
+            return false;
+        }
+        if overlaps(&norm, &self.agents_home) {
+            return false;
+        }
+        if let Some(checkout) = &self.repo_checkout
+            && overlaps(&norm, checkout)
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Whether a user-supplied or account-env path is safe to grant writable (also blocks git common dir internals).
+    fn allows_writable(&self, path: &Path) -> bool {
+        if !self.allows_general(path) {
+            return false;
+        }
+        let norm = normalize_lexical(path);
+        if let Some(git_dir) = &self.git_common_dir {
+            if norm == *git_dir || git_dir.starts_with(&norm) {
+                return false;
+            }
+            for forbidden in ["config", "hooks", "info"] {
+                if overlaps(&norm, &git_dir.join(forbidden)) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Whether a static system directory is safe to grant read-only (never encloses secrets, `AGENTS_HOME`, or checkout).
+    fn allows_system_dir(&self, path: &Path) -> bool {
+        let norm = normalize_lexical(path);
+        if norm == Path::new("/") {
+            return false;
+        }
+        if self.secrets.iter().any(|secret| secret.starts_with(&norm)) {
+            return false;
+        }
+        if self.agents_home.starts_with(&norm) {
+            return false;
+        }
+        if let Some(checkout) = &self.repo_checkout
+            && checkout.starts_with(&norm)
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Whether a teammate task directory or worktree is safe to grant read-only.
+    fn allows_teammate(&self, path: &Path) -> bool {
+        let norm = normalize_lexical(path);
+        if norm == Path::new("/") || self.overlaps_any_secret(&norm) {
+            return false;
+        }
+        if norm == self.agents_home
+            || self.agents_home.starts_with(&norm)
+            || norm == self.agents_home.join("worktrees")
+            || norm == self.agents_home.join("tasks")
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Returns `true` when `norm` equals, is inside, or is an ancestor of any secret path.
+    fn overlaps_any_secret(&self, norm: &Path) -> bool {
+        self.secrets.iter().any(|secret| overlaps(norm, secret))
+    }
+}
+
+/// Returns `true` when `a` and `b` are equal or one is an ancestor of the other.
+fn overlaps(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+/// Resolves `.` and `..` components lexically without touching the filesystem.
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::RootDir => out.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if out.parent().is_some() {
+                    out.pop();
+                }
+            }
+            Component::Normal(part) => out.push(part),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        PathBuf::from("/")
+    } else {
+        out
+    }
 }
 
 #[cfg(test)]
