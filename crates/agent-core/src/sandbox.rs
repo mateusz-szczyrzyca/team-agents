@@ -26,9 +26,13 @@ const BUILD_CACHE_DIRS: &[&str] = &[".cargo", ".rustup", "go", ".cache"];
 const TERMINAL_DEVICES: &[&str] = &["/dev/null", "/dev/tty", "/dev/pts", "/dev/ptmx"];
 
 /// System directories granted read-only in `full` mode (the runtime skips any that do not exist on the host).
+///
+/// `/run` is not granted as a whole: it encloses `ABSOLUTE_SECRET_DIRS` (`/run/secrets`, the mounted git token)
+/// and `/run/user` (per-user runtime state with e.g. Podman registry logins), which must stay unreadable. Only
+/// the subdirectories below are listed, so DNS and service lookups keep working.
 const SYSTEM_DIRECTORIES: &[&str] = &[
-    "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/opt", "/proc", "/sys", "/dev", "/run",
-    "/var", "/snap",
+    "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/opt", "/proc", "/sys", "/dev",
+    "/run/systemd", "/run/resolvconf", "/run/NetworkManager", "/run/dbus", "/run/lock", "/var", "/snap",
 ];
 
 /// Exact entries under `AGENTS_HOME` that in-run commands (`agent gate`, `agent guard-commit`, `agent _delegation-check`)
@@ -37,6 +41,12 @@ const AGENTS_HOME_READABLE_ENTRIES: &[&str] = &["agents.toml", "agent.sock", "pr
 
 /// Subdirectories under `HOME` that hold user secrets and must never be returned (nor any ancestor of them).
 const HOME_SECRET_DIRS: &[&str] = &[".ssh", ".gnupg", ".config/gh"];
+
+/// Absolute secret paths outside `HOME` that must never be returned (nor any ancestor of them).
+///
+/// The container installation mounts its git token as a Podman secret at `/run/secrets`, so a `full`
+/// sandbox must not be able to resolve it.
+const ABSOLUTE_SECRET_DIRS: &[&str] = &["/run/secrets"];
 
 /// Optional kernel-version-dependent protection requested in `sandbox-rules.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -427,6 +437,7 @@ impl SafetyFilter {
         let home = normalize_lexical(env.home.as_path());
         let agents_home = normalize_lexical(env.agents_home.as_path());
         let mut secrets: Vec<PathBuf> = HOME_SECRET_DIRS.iter().map(|rel| home.join(rel)).collect();
+        secrets.extend(ABSOLUTE_SECRET_DIRS.iter().copied().map(PathBuf::from));
         secrets.push(agents_home.join("secrets.toml"));
         Self {
             secrets,
