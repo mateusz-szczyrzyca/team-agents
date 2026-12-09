@@ -186,7 +186,13 @@ fn full_mode_includes_system_path_binaries_git_common_signing_key_and_agents_hom
             "/proc",
             "/sys",
             "/dev",
-            "/run",
+            // `/run` itself is not granted: it encloses `/run/secrets` and `/run/user`, so its
+            // useful subdirectories are listed instead.
+            "/run/systemd",
+            "/run/resolvconf",
+            "/run/NetworkManager",
+            "/run/dbus",
+            "/run/lock",
             "/var",
             "/snap",
             // Git common dir as a whole is read-only in full mode.
@@ -222,6 +228,52 @@ fn full_mode_includes_system_path_binaries_git_common_signing_key_and_agents_hom
         json["scopes"],
         serde_json::json!(["signals", "abstract_sockets", "unix_paths"])
     );
+}
+
+#[test]
+fn full_mode_grants_run_subdirectories_but_not_run_run_secrets_or_run_user() {
+    let rules = sandbox_rules(
+        &base_task(),
+        &base_agent(CliKind::Claude, SandboxMode::Full),
+        &base_env(),
+    )
+    .expect("full mode yields rules");
+
+    let readable = rules.readable().expect("full mode has readable list");
+    // The useful subdirectories of `/run` stay readable so name resolution works
+    // (`/etc/resolv.conf` points at `/run/systemd/resolve`).
+    assert_all_present(
+        readable,
+        &[
+            "/run/systemd",
+            "/run/resolvconf",
+            "/run/NetworkManager",
+            "/run/dbus",
+            "/run/lock",
+        ],
+        "full.readable",
+    );
+    // `/run` as a whole is never granted: it encloses `/run/secrets` (the mounted git token) and
+    // `/run/user` (which can hold registry credentials).
+    assert_none_present(readable, &["/run", "/run/secrets", "/run/user"], "full.readable");
+    assert_none_present(
+        rules.writable(),
+        &["/run", "/run/secrets", "/run/user"],
+        "full.writable",
+    );
+}
+
+#[test]
+fn full_mode_never_grants_run_secrets_reached_through_extras() {
+    let forbidden: &[&str] = &["/run", "/run/secrets", "/run/secrets/team-agents-gh-token"];
+    let mut agent = base_agent(CliKind::Claude, SandboxMode::Full);
+    agent.extra_readable = forbidden.iter().map(|p| spath(p)).collect();
+    agent.extra_writable = forbidden.iter().map(|p| spath(p)).collect();
+
+    let rules = sandbox_rules(&base_task(), &agent, &base_env()).expect("full rules");
+
+    assert_none_present(rules.readable().expect("full readable"), forbidden, "readable");
+    assert_none_present(rules.writable(), forbidden, "writable");
 }
 
 #[test]
