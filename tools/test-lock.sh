@@ -4,8 +4,8 @@
 # same time in their worktrees, and their runs raced — one passed, another failed on the other's load or files.
 #
 # - The lock: TEST_LOCK_FILE (/tmp/.make.command.lck), held with flock; the holder is written into it (label,
-#   directory, pid, process group, start). The file stays: removing it while another run waits on it would let two
-#   runs hold "the" lock at once.
+#   directory, pid, process group, PID namespace, start). The file stays: removing it while another run waits on it
+#   would let two runs hold "the" lock at once.
 # - Busy: refuses at once with the message every agent knows, and who holds it; exit 75. TEST_LOCK_WAIT=1 (or
 #   GATE_WAIT=1) waits instead.
 # - A holder that died frees the lock at once: the kernel releases a flock with the last process holding it, and only
@@ -14,11 +14,15 @@
 #   TEST_LOCK_STALE_MIN (10) minutes and its process group has used no CPU for TEST_LOCK_IDLE_SEC (60) seconds — a test
 #   run takes some 5 minutes, but under the load of other runs a busy one takes longer and is left alone — or when it is
 #   past TEST_LOCK_MAX_MIN (30) minutes, whatever it does. The CPU is sampled by whoever asks for the lock, into
-#   TEST_LOCK_FILE.progress.
+#   TEST_LOCK_FILE.progress. A holder that runs in another PID namespace — a gate inside the daemon's container — is
+#   never signalled: its process-group number means nothing here. It is only reported, and the caller waits for it.
 # - A run inside a run (make gate's steps, the tests of the gate) does not lock again: TEST_LOCK_HELD is set.
 # - Waiters keep a line, so the lock goes in turn, not to whoever retries when it is let go: a waiter's place is a file
-#   in TEST_LOCK_FILE.queue (<start in ns>-<pid>), the lock goes only to the first in line, and a run that does not wait
-#   refuses while someone waits, even with the lock free. A dead waiter's place is removed.
+#   in TEST_LOCK_FILE.queue (<start in ns>-<pidns inode>-<pid>), the lock goes only to the first in line, and a run that
+#   does not wait refuses while someone waits, even with the lock free. A waiter is alive while it holds an flock on its
+#   own place file — the kernel releases it when the waiter dies, and it works across PID namespaces, where a PID is not
+#   a name; a place of the old format (<start in ns>-<pid>) has no flock and is judged by its PID, as before. A dead
+#   waiter's place is removed.
 # - The gate in an agent's worktree runs through agent gate, which records its result (agent gate-status): an agent's
 #   make gate, from habit, is otherwise a run nobody can check. agent gate marks its own run (AGENT_GATE_RUN): the gate
 #   inside it runs here as before.
@@ -54,13 +58,41 @@ if [[ $label == gate && -z ${AGENT_GATE_RUN:-} ]] && command -v agent > /dev/nul
   fi
 fi
 
+# pid_namespace — the inode of this shell's PID namespace (`pid:[<inode>]`), the number that names it; "0" when
+# it cannot be read, so a holder that wrote it is still handled by a namespace comparison that never matches
+pid_namespace() {
+  local ns
+  ns=$(readlink /proc/self/ns/pid 2> /dev/null) || ns=""
+  if [[ $ns == *'['*']' ]]; then
+    ns=${ns##*[}
+    printf '%s' "${ns%]}"
+  else
+    printf '0'
+  fi
+}
+
+# place_alive file — whether the waiter that took this place still runs. A place of the new format
+# (<start in ns>-<pidns inode>-<pid>) is alive while its flock is held: a non-blocking flock that succeeds means
+# nobody holds it, so the waiter is gone. A place of the old format (<start in ns>-<pid>) has no flock and is
+# judged by its PID, as before.
+place_alive() {
+  local place=$1 name=${1##*/} pid
+  if [[ $name =~ ^[0-9]+-[0-9]+-[0-9]+$ ]]; then
+    if flock -n "$place" -c true 2> /dev/null; then
+      return 1
+    fi
+    return 0
+  fi
+  pid=${name##*-}
+  [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2> /dev/null
+}
+
 # waiters — the live waiters' places in line, oldest first; a dead waiter's place is removed
 waiters() {
-  local f pid
+  local f
   for f in "$QUEUE"/*; do
     [[ -e $f ]] || continue
-    pid=${f##*-}
-    if [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2> /dev/null; then
+    if place_alive "$f"; then
       printf '%s\n' "${f##*/}"
     else
       rm -f "$f"
@@ -127,13 +159,22 @@ idle_seconds() {
   return 1
 }
 
-# take_over — stops a holder that is hung and takes the lock (status 0); 1: the holder is not taken for hung. Hung:
-# past TEST_LOCK_MAX_MIN, or past TEST_LOCK_STALE_MIN with no CPU for TEST_LOCK_IDLE_SEC seconds
+# take_over — stops a hung holder that runs in this PID namespace and takes the lock (status 0). 1: the holder
+# is not taken for hung. 2: the holder is hung (past TEST_LOCK_MAX_MIN) but runs in another PID namespace, whose
+# process-group numbers mean nothing here: it is never signalled, only reported by the caller. A holder of the
+# old format (no pidns) is signalled by the old rule. Hung: past TEST_LOCK_MAX_MIN, or past TEST_LOCK_STALE_MIN
+# with no CPU for TEST_LOCK_IDLE_SEC seconds.
 take_over() {
-  local pg start age why idle
+  local pg start age why idle hns
   start=$(holder_start)
   age=$(($(date +%s) - start))
   pg=$(holder_field pgid)
+  hns=$(holder_field pidns)
+  if [[ -n $hns && $hns != "$(pid_namespace)" ]]; then
+    # its process group and CPU are invisible here, so only the hard ceiling applies
+    ((age >= MAX_MIN * 60)) || return 1
+    return 2
+  fi
   if ((age >= MAX_MIN * 60)); then
     why="past ${MAX_MIN} min"
   else
@@ -155,19 +196,41 @@ take_over() {
 }
 
 # acquire — takes the lock in turn: at once when free and nobody waits; busy or someone waiting: refuses (exit 75), or
-# with TEST_LOCK_WAIT takes a place in line and waits for its turn; the first in line stops a stale holder
+# with TEST_LOCK_WAIT takes a place in line and waits for its turn; the first in line stops a stale holder of its own
+# PID namespace, and only reports a holder of another one
 acquire() {
-  local mine="" first n
+  local mine="" first n taken reported=""
   if [[ -n $WAIT ]]; then
     mkdir -p "$QUEUE" || { echo "test-lock: cannot create $QUEUE" >&2; exit 1; }
-    mine="$(date +%s%N)-$$"
-    : > "$QUEUE/$mine" || { echo "test-lock: cannot take a place in $QUEUE" >&2; exit 1; }
+    mine="$(date +%s%N)-$(pid_namespace)-$$"
+    # the place file's flock is what says this waiter is alive: the kernel drops it when this shell dies
+    exec 8>> "$QUEUE/$mine" || { echo "test-lock: cannot take a place in $QUEUE" >&2; exit 1; }
+    flock -n 8 || { echo "test-lock: cannot hold the place $QUEUE/$mine" >&2; exit 1; }
   fi
   while :; do
     first=$(waiters | head -n 1)
     if [[ -z $first || $first == "$mine" ]]; then
       flock -n 9 && break
-      take_over && break
+      take_over
+      taken=$?
+      ((taken == 0)) && break
+      if ((taken == 2)); then
+        # a hung holder in another PID namespace: it is reported and waited for, never signalled
+        if [[ -z $WAIT ]]; then
+          n=$(waiters | wc -l)
+          printf '%s\n  holder: %s; it runs in PID namespace %s, not in this one: it is waited for, not stopped\n' \
+            "$MESSAGE" "$(holder)" "$(holder_field pidns)" >&2
+          if ((n > 0)); then
+            printf '  %s waiting in line for it\n' "$n" >&2
+          fi
+          exit "$EXIT_BUSY"
+        fi
+        if [[ -z $reported ]]; then
+          printf 'test-lock: %s; it runs in PID namespace %s, not in this one: waiting for it, not stopping it\n' \
+            "$(holder)" "$(holder_field pidns)" >&2
+          reported=1
+        fi
+      fi
     fi
     if [[ -z $WAIT ]]; then
       n=$(waiters | wc -l)
@@ -184,7 +247,10 @@ acquire() {
       sleep 1
     fi
   done
-  [[ -z $mine ]] || rm -f "$QUEUE/$mine"
+  if [[ -n $mine ]]; then
+    rm -f "$QUEUE/$mine"
+    exec 8>&-
+  fi
 }
 
 acquire
