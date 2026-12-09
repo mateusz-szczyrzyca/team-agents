@@ -86,6 +86,13 @@ mod tests {
             .unwrap()
             .run_fact_rows_between(at("2026-12-02T00:00:00Z"), at("2026-12-03T00:00:00Z"))
             .unwrap_err();
-        assert!(matches!(error, ReadError::Value { .. }));
+        assert!(matches!(
+            error,
+            ReadError::Value {
+                table: "runs",
+                column: "cli",
+                ..
+            }
+        ));
     }
 }
