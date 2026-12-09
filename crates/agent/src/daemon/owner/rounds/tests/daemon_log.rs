@@ -993,6 +993,8 @@ fn emit_the_names_of_the_daemon_causes(daemon: &Daemon) {
         LogEvent::TaskHandedOver,
         LogEvent::TeamRemoved,
         LogEvent::SerenaReminderRefused,
+        LogEvent::SandboxApplied,
+        LogEvent::SandboxUnavailable,
     ] {
         daemon.clock.advance(time::Duration::seconds(1));
         match variant.level() {
@@ -1608,6 +1610,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     record_excluded_not_on_bus(&mut observed).await;
     super::self_answer_tests::record_questions_self_answered(&mut observed).await;
     super::daemon_outages::record_daemon_outage(&mut observed).await;
+    record_sandbox_events(&mut observed).await;
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
     assert_eq!(
@@ -1932,3 +1935,167 @@ async fn record_gate_plan_unreadable(observed: &mut BTreeSet<LogEvent>) {
 
 #[path = "worker_guard_events.rs"]
 mod worker_guard_event_tests;
+
+/// Provokes `SandboxApplied` and `SandboxUnavailable` through `RunEngine` with injected kernel probes.
+async fn record_sandbox_events(observed: &mut BTreeSet<LogEvent>) {
+    use std::collections::BTreeMap;
+    use std::num::NonZeroUsize;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::str::FromStr as _;
+
+    use agent_core::cli::{RunMode, SessionId};
+    use agent_core::config::{AbsolutePath, CliArgs, Config, Language, Secrets};
+    use agent_core::ids::{RunId, TaskId};
+    use agent_core::kinds::CliKind;
+    use agent_runtime::clock::SystemClock;
+    use agent_runtime::git::CommitIdentity;
+    use agent_runtime::harness_prompts::HarnessPrompts;
+    use agent_runtime::process::Supervisor;
+    use agent_runtime::run::{EngineParts, RunEngine, RunError, RunJob, RunTimings};
+    use agent_runtime::sandbox::{KernelSupport, LandlockCapabilities, SupportedScopes};
+    use agent_runtime::store::{Home, StateStore};
+    use tokio_util::sync::CancellationToken;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home_root = root.join("agents-home");
+    let worktree = root.join("wt");
+    let fake_home = root.join("fake-home");
+    let bin_dir = root.join("bin");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&fake_home).unwrap();
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let git_init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&worktree)
+        .status()
+        .unwrap();
+    assert!(git_init.success());
+
+    let fake_agent = bin_dir.join("agent");
+    std::fs::write(&fake_agent, "#!/usr/bin/env bash\necho 'STATUS: DONE'\n").unwrap();
+    std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fake_cli = bin_dir.join("claude");
+    std::fs::write(&fake_cli, "#!/usr/bin/env bash\necho 'STATUS: DONE'\n").unwrap();
+    std::fs::set_permissions(&fake_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let home = Home::new(&AbsolutePath::from_str(home_root.to_str().unwrap()).unwrap());
+    let store = Arc::new(StateStore::open(home.clone()).await.unwrap());
+    let config = Arc::new(
+        Config::from_toml_str(&format!(
+            "[sandbox]\nmode = \"writes\"\n[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{}\"\n",
+            fake_cli.display()
+        ))
+        .unwrap(),
+    );
+    let secrets =
+        Arc::new(Secrets::parse(&format!("[agent_env]\nHOME = \"{}\"\n", fake_home.display()), 0o600).unwrap());
+    let prompts_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let texts = Arc::new(HarnessPrompts::load(&prompts_dir, &Language::default()).await.unwrap());
+
+    let db = HistoryDb::open(&home.history_file(), MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let clock = SharedClock::new(SystemClock);
+    let layer = HistoryLayer::new(
+        LogLevel::Info,
+        clock.clone(),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+
+    let make_parts = || EngineParts {
+        store: Arc::clone(&store),
+        texts: Arc::clone(&texts),
+        config: Arc::clone(&config),
+        secrets: Arc::clone(&secrets),
+        supervisor: Supervisor::new(NonZeroUsize::new(2).unwrap()),
+        clock: clock.clone(),
+        local_offset: time::UtcOffset::UTC,
+        timings: RunTimings {
+            poll: Duration::from_millis(20),
+            hang: Duration::from_secs(5),
+            stop_grace: Duration::from_secs(5),
+        },
+        agent_binary_dir: AbsolutePath::from_str(bin_dir.to_str().unwrap()).unwrap(),
+    };
+    let make_job = |task: &str, run: &str, sess: &str| RunJob {
+        task: TaskId::from_str(task).unwrap(),
+        run: RunId::from_str(run).unwrap(),
+        cli: CliKind::Claude,
+        model: None,
+        extra_args: CliArgs::default(),
+        mode: RunMode::New {
+            session_id: SessionId::from_str(sess).unwrap(),
+        },
+        prompt: "sandbox log event test".to_owned(),
+        working_dir: AbsolutePath::from_str(worktree.to_str().unwrap()).unwrap(),
+        identity: CommitIdentity::new("claude-1".to_owned(), "claude-1@example.com".to_owned(), None),
+        mcp_servers: BTreeMap::new(),
+        context: None,
+        output: None,
+    };
+
+    let unavailable_task = TaskId::from_str("task-20261209-100000-sb01").unwrap();
+    let unavailable_run = RunId::from_str("run-20261209-100000-sb01").unwrap();
+    let err = RunEngine::new(make_parts())
+        .with_kernel_support(KernelSupport::NoLandlock)
+        .run(
+            make_job(unavailable_task.as_str(), unavailable_run.as_str(), "sess-sb01"),
+            &CancellationToken::new(),
+        )
+        .with_subscriber(dispatch.clone())
+        .await
+        .expect_err("NoLandlock must refuse to start");
+    assert!(matches!(err, RunError::SandboxUnavailable { .. }));
+
+    let applied_task = TaskId::from_str("task-20261209-100000-sb02").unwrap();
+    let applied_run = RunId::from_str("run-20261209-100000-sb02").unwrap();
+    let _ = RunEngine::new(make_parts())
+        .with_kernel_support(KernelSupport::Landlock(LandlockCapabilities {
+            fs_write: true,
+            fs_read: true,
+            ioctl_dev: true,
+            scopes: SupportedScopes {
+                signals: true,
+                abstract_sockets: true,
+                unix_paths: false,
+            },
+        }))
+        .run(
+            make_job(applied_task.as_str(), applied_run.as_str(), "sess-sb02"),
+            &CancellationToken::new(),
+        )
+        .with_subscriber(dispatch)
+        .await
+        .unwrap();
+
+    started.writer.close().unwrap();
+    let logs = Reader::open(&home.history_file()).unwrap().daemon_logs().unwrap();
+
+    let unavailable_row = logs
+        .iter()
+        .find(|row| row.event() == LogEvent::SandboxUnavailable)
+        .expect("missing SandboxUnavailable row");
+    assert_eq!(unavailable_row.level(), LogLevel::Error);
+    assert_eq!(unavailable_row.task(), Some(&unavailable_task));
+    assert_eq!(unavailable_row.run(), Some(&unavailable_run));
+    observed.insert(LogEvent::SandboxUnavailable);
+
+    let applied_row = logs
+        .iter()
+        .find(|row| row.event() == LogEvent::SandboxApplied)
+        .expect("missing SandboxApplied row");
+    assert_eq!(applied_row.level(), LogLevel::Info);
+    assert_eq!(applied_row.task(), Some(&applied_task));
+    assert_eq!(applied_row.run(), Some(&applied_run));
+    observed.insert(LogEvent::SandboxApplied);
+}
