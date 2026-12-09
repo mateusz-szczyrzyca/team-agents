@@ -64,7 +64,7 @@ mod tests {
                 .collect::<Vec<_>>();
             let out = log(home.path(), &args);
             assert_eq!(out.status.code(), Some(2), "{args:?}");
-            assert!(out.stdout.is_empty());
+            assert_eq!(out.stdout, Vec::<u8>::new());
         }
     }
 }
