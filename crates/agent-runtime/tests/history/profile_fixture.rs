@@ -267,3 +267,6 @@ fn event(db: &mut HistoryDb, round: &str, at: &str, payload: Value) {
 fn opened() -> Value {
     json!({"event":"pull_opened","number":1,"branch":"agents/profile","head":"1".repeat(40),"title":"Draft","body":""})
 }
+
+#[path = "profile_rounds.rs"]
+mod profile_rounds;

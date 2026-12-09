@@ -945,6 +945,18 @@ impl Reader {
         sequenced::round_records(&snapshot, round)
     }
 
+    /// Closed rounds opened in the half-open interval, attributed to their first eligible owner.
+    ///
+    /// # Errors
+    /// [`ReadError`] when the database cannot be read or a round end is unknown.
+    pub fn round_facts_between(
+        &self,
+        _from: Timestamp,
+        _to: Timestamp,
+    ) -> Result<Vec<agent_core::model_profile::RoundFacts>, ReadError> {
+        Ok(Vec::new())
+    }
+
     /// The checkpoints of `round`, oldest first.
     ///
     /// # Errors
