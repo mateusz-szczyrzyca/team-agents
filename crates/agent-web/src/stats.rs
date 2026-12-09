@@ -11,6 +11,7 @@ use std::sync::Arc;
 use time::{Date, OffsetDateTime, format_description::well_known::Rfc3339};
 mod chart;
 mod filter;
+mod profiles;
 mod usage;
 use chart::{Colour, Key, Measure, Place, Series, Spec};
 use usage::ReportedDay;
