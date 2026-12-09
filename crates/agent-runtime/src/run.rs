@@ -36,10 +36,11 @@ use agent_core::decide::outcome::{
     Classified, ClassifyError, ExitStatus, LimitContext, RunFinish, StoppedBy, classify_outcome,
 };
 use agent_core::history::{Launch, Record, RunChanges, StepKind};
-use agent_core::ids::{RunId, TaskId};
+use agent_core::ids::{AgentName, RunId, TaskId};
 use agent_core::kinds::CliKind;
 use agent_core::limit_reading::LimitReading;
 use agent_core::prompt::VariablesError;
+use agent_core::sandbox::TeammatePlaces;
 use agent_core::serena::{RemindAfter, SessionTally};
 use agent_core::state::{CommitId, InvalidTimestamp, Timestamp};
 use serde_json::json;
@@ -157,6 +158,18 @@ async fn read_rollout(job: &RunJob, lookup: RolloutLookup) -> Vec<LimitReading> 
             Vec::new()
         }
     }
+}
+
+/// Extra context for computing a task's Landlock sandbox rules (`sandbox-rules.json`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxRunContext {
+    /// The agent (or investigator, or pool worker) running the task.
+    pub agent: AgentName,
+    /// Other tasks' directories and worktrees granted read-only in `full` mode (teammates, or a pool worker's
+    /// requester).
+    pub teammate_places: Vec<TeammatePlaces>,
+    /// The repository's main checkout outside its git directory, if any (never granted readable or writable).
+    pub repo_checkout: Option<AbsolutePath>,
 }
 
 /// One run to carry out.
@@ -343,6 +356,50 @@ pub enum RunError {
         /// What went wrong.
         source: StoreError,
     },
+    /// The host OS or kernel lacks the Landlock support required by the agent's sandbox mode.
+    #[error("sandbox unavailable for {task} (agent {agent})")]
+    SandboxUnavailable {
+        /// The task that could not start.
+        task: TaskId,
+        /// The agent whose sandbox mode could not be enforced.
+        agent: String,
+        /// Why the host cannot enforce the requested sandbox.
+        #[source]
+        source: crate::sandbox::SandboxUnavailableError,
+    },
+    /// `HOME` is not set in the run's environment or the daemon's environment, so sandbox places cannot be computed.
+    #[error("HOME is not set in the environment for sandboxed task {task}")]
+    SandboxHomeMissing {
+        /// The task that could not start.
+        task: TaskId,
+    },
+    /// The computed sandbox rules cannot be serialized to JSON.
+    #[error("cannot serialize sandbox rules for {task}")]
+    SandboxRulesSerialize {
+        /// The task whose rules could not be serialized.
+        task: TaskId,
+        /// Serializer failure.
+        #[source]
+        source: serde_json::Error,
+    },
+    /// The generated sandbox rules failed validation against the shared contract.
+    #[error("generated sandbox rules for {task} failed validation")]
+    SandboxRulesInvalid {
+        /// The task whose rules failed validation.
+        task: TaskId,
+        /// Validation failure.
+        #[source]
+        source: crate::sandbox::RulesError,
+    },
+    /// The path to the `agent` binary used as the `sandbox-exec` wrapper is not a valid program name.
+    #[error("sandbox wrapper path {path:?} is not a valid program")]
+    SandboxProgram {
+        /// Path to the `agent` executable.
+        path: PathBuf,
+        /// Validation failure.
+        #[source]
+        source: InvalidValue,
+    },
 }
 
 /// Why the file `info/exclude` of a worktree cannot be used.
@@ -453,6 +510,8 @@ pub struct RunEngine {
     due_reminders: Arc<Mutex<Vec<DueReminder>>>,
     /// The readings of rate-limit windows that ended runs showed and the daemon has not taken yet, oldest first.
     shown_readings: Arc<Mutex<Vec<RunReadings>>>,
+    /// Optional injected Landlock kernel support probe result; `None` probes the running host.
+    kernel_support: Option<crate::sandbox::KernelSupport>,
 }
 
 impl RunEngine {
@@ -465,7 +524,15 @@ impl RunEngine {
             serena_sessions: Arc::new(Mutex::new(BTreeMap::new())),
             due_reminders: Arc::new(Mutex::new(Vec::new())),
             shown_readings: Arc::new(Mutex::new(Vec::new())),
+            kernel_support: None,
         }
+    }
+
+    /// The same engine, using `support` as the Landlock kernel probe result instead of probing the running host.
+    #[must_use]
+    pub fn with_kernel_support(mut self, support: crate::sandbox::KernelSupport) -> Self {
+        self.kernel_support = Some(support);
+        self
     }
 
     /// The configured directory containing the harness executable.
@@ -594,7 +661,24 @@ impl RunEngine {
         cancel: &CancellationToken,
         hold: &WatchdogHold,
     ) -> Result<RunVerdict, RunError> {
-        self.run_held_with(job, account, cancel, hold).await
+        self.run_held_with(job, account, None, cancel, hold).await
+    }
+
+    /// Carries out `job` like [`RunEngine::run_held_as`], with explicit sandbox context for computing
+    /// `sandbox-rules.json` (used by the daemon for both team tasks and pool workers).
+    ///
+    /// # Errors
+    /// [`RunError`], as for [`RunEngine::run`], including [`RunError::SandboxUnavailable`] when the host lacks the
+    /// Landlock support required by the agent's sandbox mode.
+    pub async fn run_held_with_sandbox(
+        &self,
+        job: RunJob,
+        account: Option<&agent_core::config::AccountName>,
+        sandbox: Option<&SandboxRunContext>,
+        cancel: &CancellationToken,
+        hold: &WatchdogHold,
+    ) -> Result<RunVerdict, RunError> {
+        self.run_held_with(job, account, sandbox, cancel, hold).await
     }
 
     /// Carries out `job` like [`RunEngine::run`], with the watchdog held off while `hold` is held: the run is never
@@ -608,14 +692,16 @@ impl RunEngine {
         cancel: &CancellationToken,
         hold: &WatchdogHold,
     ) -> Result<RunVerdict, RunError> {
-        self.run_held_with(job, None, cancel, hold).await
+        self.run_held_with(job, None, None, cancel, hold).await
     }
 
-    /// The run of [`RunEngine::run_held`] and [`RunEngine::run_held_as`], logged as one outside call.
+    /// The run of [`RunEngine::run_held`], [`RunEngine::run_held_as`], and [`RunEngine::run_held_with_sandbox`],
+    /// logged as one outside call.
     async fn run_held_with(
         &self,
         job: RunJob,
         account: Option<&agent_core::config::AccountName>,
+        sandbox: Option<&SandboxRunContext>,
         cancel: &CancellationToken,
         hold: &WatchdogHold,
     ) -> Result<RunVerdict, RunError> {
@@ -623,7 +709,7 @@ impl RunEngine {
         let tool = job.cli.as_str();
         let span = model_cli_span(&job.task, &job.run, tool);
         let operation = async {
-            let result = self.run_held_lifecycle(job, account, cancel, hold).await;
+            let result = self.run_held_lifecycle(job, account, sandbox, cancel, hold).await;
             let (exit_code, outcome) = match &result {
                 Ok(RunVerdict::Finished(run)) => {
                     let code = match run.finish.exit {
@@ -647,10 +733,11 @@ impl RunEngine {
         &self,
         job: RunJob,
         account: Option<&agent_core::config::AccountName>,
+        sandbox: Option<&SandboxRunContext>,
         cancel: &CancellationToken,
         hold: &WatchdogHold,
     ) -> Result<RunVerdict, RunError> {
-        let launch = launch::prepare(&self.parts, &job, account).await?;
+        let launch = launch::prepare(&self.parts, &job, account, sandbox, self.kernel_support).await?;
         let stdout = launch.process.stdout_file.clone();
         let stderr = launch.process.stderr_file.clone();
         let head_before = self.head_of_worktree(&job).await;

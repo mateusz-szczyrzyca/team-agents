@@ -14,7 +14,7 @@ use agent_core::ids::TaskId;
 use agent_core::log::{GuardOff, LogEvent};
 use agent_core::prompt::{HarnessPrompt, Variables};
 
-use super::{EngineParts, ExcludeCause, MAX_PROMPT_ARGUMENT_BYTES, RunError, RunJob};
+use super::{EngineParts, ExcludeCause, MAX_PROMPT_ARGUMENT_BYTES, RunError, RunJob, SandboxRunContext};
 use crate::cli::adapter_for;
 use crate::commit_guard::hooks::{HooksError, install_hooks};
 use crate::git::{CommitIdentity, Git};
@@ -298,6 +298,8 @@ pub(super) async fn prepare(
     parts: &EngineParts,
     job: &RunJob,
     account: Option<&AccountName>,
+    _sandbox: Option<&SandboxRunContext>,
+    _kernel_support: Option<crate::sandbox::KernelSupport>,
 ) -> Result<Launch, RunError> {
     if matches!(job.mode, RunMode::New { .. }) {
         write_file(&parts.store.home().session_prompt_file(&job.task), &job.prompt).await?;
