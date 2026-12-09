@@ -208,8 +208,12 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   or a path under `~`; the path must exist when the configuration is loaded).
 - **What is not sandboxed and known limits.** Gates and plan checks started directly by the daemon are not sandboxed.
   Because the task's own directory (`tasks/<task>/`) is writable, records the daemon reads from it (`gate.json`,
-  `checks.json`) could still be modified by a sandboxed agent until a later isolation layer moves them. macOS is not
-  supported yet (non-`off` modes fail to start there).
+  `checks.json`) could still be modified by a sandboxed agent until a later isolation layer moves them. In `full` mode
+  the daemon starts `agentbus serve` with the opt-in `--skip-workspace-scan` flag so `delegate` skips scanning
+  `AGENTS_HOME/tasks/*/request-workspace-*.json` (which is intentionally unreadable in `full` mode) while keeping
+  bus-state admission checks and `--tasks-dir` for investigations; the unsandboxed daemon enforces the final
+  unsettled-worker dispatch check, so a plan-step request may queue rather than refuse immediately when a worker's
+  previous workspace is still unsettled. macOS is not supported yet (non-`off` modes fail to start there).
 
 ### Security testing
 
