@@ -9,6 +9,18 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agentbus — 09.12.2026 — PR #732
+
+### Bug fixes
+- [agentbus] The bus no longer follows symlinks when it opens task files (investigation records, long-run notices,
+  workspace requests, activity copies): an agent can no longer point one of them at a file of the host to have the bus
+  write to it or read it back.
+
+### Enhancements
+- [agentbus] `agentbus serve` takes `--agent-program`, `--git-program` and `--setsid-program`, absolute paths used as
+  they are, with no search of `PATH`. Without them nothing changes. They prepare a bus started by the daemon outside the
+  sandbox; on their own they do not move it there.
+
 ## agent-core 0.256.0 — 09.12.2026 — PR #729
 
 ### New features
