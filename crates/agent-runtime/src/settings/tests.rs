@@ -89,3 +89,21 @@ async fn tilde_extra_path_expands_against_home_for_existing_and_missing() {
         "unexpected error: {err:?}"
     );
 }
+
+#[tokio::test]
+async fn load_config_reads_agents_toml_without_opening_secrets_toml() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = agent_core::config::AbsolutePath::try_from(dir.path().to_str().unwrap().to_owned()).unwrap();
+    let home = crate::store::Home::new(&root);
+    std::fs::write(home.config_file(), BASE_CONFIG).unwrap();
+    std::fs::write(home.secrets_file(), "not valid toml = = =").unwrap();
+    std::fs::set_permissions(home.secrets_file(), std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let config = super::Settings::load_config(&home)
+        .await
+        .expect("must not open secrets.toml");
+
+    assert!(config.repo(&"team-agents".parse().unwrap()).is_some());
+}

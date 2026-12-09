@@ -74,6 +74,12 @@ const PREVIOUS_GATE_FILE: &str = "gate-previous.json";
 /// The name of the file with the record of the checks before a review, in the directory of the lead's task.
 const CHECKS_RECORD_FILE: &str = "checks.json";
 
+/// The file in a task's directory holding the Landlock rules for the task's sandboxed runs.
+const SANDBOX_RULES_FILE: &str = "sandbox-rules.json";
+
+/// The file in a task's directory holding the formatted Landlock protections line of its latest sandboxed run.
+const SANDBOX_STATUS_FILE: &str = "sandbox-status";
+
 /// Prefix of the temporary file a save writes in the home before it renames it over the state file.
 const TEMP_PREFIX: &str = ".state-";
 
@@ -285,6 +291,20 @@ impl Home {
     #[must_use]
     pub fn checks_file(&self, task: &TaskId) -> PathBuf {
         self.task_dir(task).join(CHECKS_RECORD_FILE)
+    }
+
+    /// The file holding the Landlock rules (`sandbox-rules.json`) for `task`, in the task's directory.
+    #[must_use]
+    pub fn sandbox_rules_file(&self, task: &TaskId) -> PathBuf {
+        let _ = SANDBOX_RULES_FILE;
+        self.task_dir(task).join("wrong")
+    }
+
+    /// The file holding the formatted Landlock protections line (`sandbox-status`) for `task`, in the task's directory.
+    #[must_use]
+    pub fn sandbox_status_file(&self, task: &TaskId) -> PathBuf {
+        let _ = SANDBOX_STATUS_FILE;
+        self.task_dir(task).join("wrong")
     }
 
     /// The file with the full text of the findings of fix pass number `pass` that `task`, a lead, is answering, in the
@@ -1437,6 +1457,22 @@ mod tests {
             path.ends_with("questions-3.set-aside-2.md"),
             "unexpected path: {}",
             path.display()
+        );
+    }
+
+    #[test]
+    fn sandbox_files_live_in_the_task_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let task: TaskId = "task-20261205-090000-abcd".parse().unwrap();
+
+        assert_eq!(
+            home.sandbox_rules_file(&task),
+            home.task_dir(&task).join("sandbox-rules.json")
+        );
+        assert_eq!(
+            home.sandbox_status_file(&task),
+            home.task_dir(&task).join("sandbox-status")
         );
     }
 }
