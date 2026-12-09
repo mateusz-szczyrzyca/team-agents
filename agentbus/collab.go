@@ -1781,7 +1781,8 @@ func freePoolWorkersState(st *State, poolWorkers []string, tasksDir ...string) i
 		// matches holds only request records in immediate task directories.
 		var matches []string
 		for _, entry := range entries {
-			if !entry.IsDir() {
+			// Symlink entries must reach the contained open so unsafe task paths fail closed.
+			if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
 				continue
 			}
 			// taskPath is the internal task directory being examined.
