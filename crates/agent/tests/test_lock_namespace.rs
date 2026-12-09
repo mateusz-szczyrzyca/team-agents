@@ -317,7 +317,12 @@ mod test_lock_namespace {
         }
         let output = child.wait_with_output().expect("collect the caller's output");
 
-        assert_eq!(output.status.code(), Some(BUSY), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(
+            output.status.code(),
+            Some(BUSY),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(victim.alive(), "a holder of an unknown namespace was signalled");
     }
 
