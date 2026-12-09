@@ -239,3 +239,64 @@ fn run_facts_order_by_time_and_normalize_legacy_fractional_precision() {
         vec![first()]
     );
 }
+
+#[test]
+fn run_facts_exclude_an_ended_run_starting_exactly_at_to() {
+    let (_dir, path, _db) = run_facts_history();
+    let reader = Reader::open(&path).unwrap();
+
+    let selected = reader
+        .run_facts_between(stamp("2026-12-02T10:00:00Z"), stamp("2026-12-02T11:00:00Z"))
+        .unwrap();
+
+    assert_eq!(selected, vec![first()]);
+}
+
+#[test]
+fn run_facts_before_daemon_logs_have_zero_cuts_without_migrating() {
+    use agent_runtime::history::HistoryDb;
+    use agent_runtime::history::schema::MIGRATIONS;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let db = HistoryDb::open_with(&path, &MIGRATIONS[..3], super::support::roomy()).unwrap();
+    drop(db);
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "INSERT INTO runs (run, team, task, at, agent, tier, cli, role, why, prompt, worktree, branch, cut) \
+         VALUES ('run-20261202-100000-r1r1', 'team-20261202-090000-tttt', 'task-20261202-090000-mmmm', \
+         '2026-12-02T10:00:00Z', 'codex-1', 'normal', 'codex', 'member', 'first_run', 'p', '/w', 'b', ''); \
+         INSERT INTO run_ends (run, at, how, outcome, cut) \
+         VALUES ('run-20261202-100000-r1r1', '2026-12-02T10:10:00Z', 'reported', 'DONE', '');",
+    )
+    .unwrap();
+    drop(raw);
+    let before = std::fs::read(&path).unwrap();
+    let expected = RunFact {
+        tokens_written: None,
+        last_context: None,
+        tool_calls: 0,
+        calls_with_outcome: 0,
+        failed_calls: 0,
+        commit_cuts: 0,
+        ..first()
+    };
+
+    assert_eq!(facts(&path), vec![expected]);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(
+        raw.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+            .unwrap(),
+        3
+    );
+    assert_eq!(
+        raw.query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'daemon_logs'",
+            [],
+            |r| r.get::<_, u32>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
