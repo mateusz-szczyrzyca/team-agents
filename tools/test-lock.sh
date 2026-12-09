@@ -199,13 +199,17 @@ take_over() {
 # with TEST_LOCK_WAIT takes a place in line and waits for its turn; the first in line stops a stale holder of its own
 # PID namespace, and only reports a holder of another one
 acquire() {
-  local mine="" first n taken reported=""
+  local mine="" tmp_place first n taken reported=""
   if [[ -n $WAIT ]]; then
     mkdir -p "$QUEUE" || { echo "test-lock: cannot create $QUEUE" >&2; exit 1; }
     mine="$(date +%s%N)-$(pid_namespace)-$$"
     # the place file's flock is what says this waiter is alive: the kernel drops it when this shell dies
-    exec 8>> "$QUEUE/$mine" || { echo "test-lock: cannot take a place in $QUEUE" >&2; exit 1; }
-    flock -n 8 || { echo "test-lock: cannot hold the place $QUEUE/$mine" >&2; exit 1; }
+    # created under a dot-name (the waiters' glob skips it), locked, then moved to its name: a caller never sees the
+    # place unlocked, so it is never dropped as the place of a dead waiter
+    tmp_place="$QUEUE/.$mine"
+    exec 8>> "$tmp_place" || { echo "test-lock: cannot take a place in $QUEUE" >&2; exit 1; }
+    flock -n 8 || { echo "test-lock: cannot hold the place $tmp_place" >&2; exit 1; }
+    mv -f "$tmp_place" "$QUEUE/$mine" || { echo "test-lock: cannot name the place $QUEUE/$mine" >&2; exit 1; }
   fi
   while :; do
     first=$(waiters | head -n 1)
