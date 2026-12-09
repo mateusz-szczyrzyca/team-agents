@@ -368,16 +368,12 @@ async fn prepare_unsandboxed(
         Err(_not_made) => None,
     };
     let account = account.map(|name| account_variables(parts, name)).transpose()?;
-    let default_prompts_dir = parts.store.home().prompts_dir();
     let mut env = base_agent_environment(
         &parts.secrets,
         account.as_ref(),
         &parts.agent_binary_dir,
         &parts.config.binaries().agent_path,
-        HarnessPaths {
-            home: parts.store.home().root(),
-            prompts_dir: Some(default_prompts_dir.as_path()),
-        },
+        parts.store.home().root(),
         &job.identity,
         hooks_path,
     )?;
@@ -530,23 +526,14 @@ impl AccountVariables<'_> {
     }
 }
 
-/// Paths the harness passes into a run or check environment.
-#[derive(Clone, Copy)]
-struct HarnessPaths<'a> {
-    /// `AGENTS_HOME`.
-    home: &'a Path,
-    /// `AGENTS_PROMPTS_DIR`, set for runs so in-run hooks read the daemon's prompt files.
-    prompts_dir: Option<&'a Path>,
-}
-
 /// The base environment of a run or command check of an agent with `identity`: the agents' secrets, `PATH`,
-/// `AGENTS_HOME`, optional `AGENTS_PROMPTS_DIR`, and the commit identity (with optional `hooks`).
+/// `AGENTS_HOME`, and the commit identity (with optional `hooks`).
 fn base_agent_environment(
     secrets: &agent_core::config::Secrets,
     account: Option<&AccountVariables<'_>>,
     agent_binary_dir: &AbsolutePath,
     agent_path: &[AbsolutePath],
-    paths: HarnessPaths<'_>,
+    home: &Path,
     identity: &CommitIdentity,
     hooks: Option<&Path>,
 ) -> Result<BTreeMap<EnvName, String>, RunError> {
@@ -564,11 +551,7 @@ fn base_agent_environment(
         .map_err(|path| RunError::PathNotUtf8 { path: path.into() })?;
     env.insert(env_name(PATH_VARIABLE)?, path);
     // The `agent` commands the run starts (`agent gate`) find the daemon of this home.
-    env.insert(env_name(HOME_VARIABLE)?, utf8(paths.home)?.to_owned());
-    if let Some(prompts_dir) = paths.prompts_dir {
-        // In-run hooks (`agent guard-commit`) read the same prompt files as the daemon that started the run.
-        env.insert(env_name(PROMPTS_DIR_VARIABLE)?, utf8(prompts_dir)?.to_owned());
-    }
+    env.insert(env_name(HOME_VARIABLE)?, utf8(home)?.to_owned());
     // The commits of the run are the agent's: this wins over a secret of the same name.
     for (name, value) in identity_env(identity, hooks)? {
         env.insert(env_name(name)?, value);
@@ -588,18 +571,7 @@ pub fn check_environment(
     home: &Path,
     identity: &CommitIdentity,
 ) -> Result<Vec<(String, String)>, RunError> {
-    let env = base_agent_environment(
-        secrets,
-        None,
-        agent_binary_dir,
-        agent_path,
-        HarnessPaths {
-            home,
-            prompts_dir: None,
-        },
-        identity,
-        None,
-    )?;
+    let env = base_agent_environment(secrets, None, agent_binary_dir, agent_path, home, identity, None)?;
     Ok(env.into_iter().map(|(k, v)| (k.as_str().to_owned(), v)).collect())
 }
 
