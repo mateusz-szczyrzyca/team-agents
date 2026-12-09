@@ -3,9 +3,24 @@
 //! The caller must protect the recorded paths and common `info` directory against run writes and
 //! replacement before activating this boundary. Creation, persistence and activation belong to part 1.1d.
 
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::Read;
+use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
 
 use agent_core::config::AbsolutePath;
+use rustix::fs::{Mode, OFlags, open, openat};
+
+/// Maximum pointer length, matching the path bound used by daemon records.
+const POINTER_LIMIT: usize = 4096;
+/// One sentinel byte beyond the maximum accepted pointer size.
+const POINTER_READ_BOUND: u64 = 4097;
+/// Flags used for every directory component, including the last one.
+const DIRECTORY: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::CLOEXEC)
+    .union(OFlags::NOFOLLOW);
 
 /// A worktree binding supplied from protected daemon records, never discovered through its `.git`.
 #[derive(Debug, Clone)]
@@ -72,10 +87,107 @@ impl WorktreeGitIdentity {
     /// # Errors
     /// Returns [`BoundaryError`] for inaccessible, redirected, non-regular or oversized metadata.
     pub fn validate(&self) -> Result<(), BoundaryError> {
-        Err(BoundaryError::Refused {
-            path: PathBuf::new(),
-            issue: BoundaryIssue::WrongTarget,
-        })
+        let worktree = directory(self.worktree.as_path())?;
+        let _admin = directory(self.admin.as_path())?;
+        let common = directory(self.common.as_path())?;
+        let pointer = self.worktree.as_path().join(".git");
+        let file = regular(&worktree, ".git", &pointer)?;
+        let mut bytes = Vec::new();
+        file.take(POINTER_READ_BOUND)
+            .read_to_end(&mut bytes)
+            .map_err(|source| inspect(&pointer, source))?;
+        if bytes.len() > POINTER_LIMIT {
+            return Err(refused(&pointer, BoundaryIssue::TooLarge));
+        }
+        let line = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+        let target = line
+            .strip_prefix(b"gitdir: ")
+            .filter(|target| !target.is_empty() && !target.contains(&0) && !target.contains(&b'\n'))
+            .ok_or_else(|| refused(&pointer, BoundaryIssue::InvalidPointer))?;
+        let target = self.worktree.as_path().join(std::ffi::OsStr::from_bytes(target));
+        let mut normalized = PathBuf::new();
+        for component in target.components() {
+            match component {
+                Component::RootDir | Component::Normal(_) => normalized.push(component),
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if !normalized.pop() {
+                        return Err(refused(&pointer, BoundaryIssue::WrongTarget));
+                    }
+                }
+                Component::Prefix(_) => return Err(refused(&pointer, BoundaryIssue::InvalidPointer)),
+            }
+        }
+        if normalized != self.admin.as_path() {
+            return Err(refused(&pointer, BoundaryIssue::WrongTarget));
+        }
+        self.check_attributes(&common)
+    }
+
+    /// Common attributes override even a pinned attribute source, so only an empty file is safe.
+    fn check_attributes(&self, common: &OwnedFd) -> Result<(), BoundaryError> {
+        let info_path = self.common.as_path().join("info");
+        let info = match openat(common, "info", DIRECTORY, Mode::empty()) {
+            Ok(info) => info,
+            Err(rustix::io::Errno::NOENT) => return Ok(()), // No common attribute source exists.
+            Err(source) => return Err(inspect(&info_path, source.into())),
+        };
+        let path = info_path.join("attributes");
+        let mut file = match regular(&info, "attributes", &path) {
+            Ok(file) => file,
+            Err(BoundaryError::Inspect { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let mut byte = [0];
+        if file.read(&mut byte).map_err(|source| inspect(&path, source))? != 0 {
+            return Err(refused(&path, BoundaryIssue::AttributesPresent));
+        }
+        Ok(())
+    }
+}
+
+/// Opens absolute directory components from the filesystem root without following any symlink.
+fn directory(path: &Path) -> Result<OwnedFd, BoundaryError> {
+    if path
+        .components()
+        .any(|part| matches!(part, Component::ParentDir | Component::Prefix(_)))
+    {
+        return Err(refused(path, BoundaryIssue::InvalidPath));
+    }
+    let mut fd = open("/", DIRECTORY, Mode::empty()).map_err(|source| inspect(path, source.into()))?;
+    for component in path.components() {
+        if let Component::Normal(name) = component {
+            fd = openat(&fd, name, DIRECTORY, Mode::empty()).map_err(|source| inspect(path, source.into()))?;
+        }
+    }
+    Ok(fd)
+}
+
+/// Nonblocking open prevents special-file substitutions from hanging validation.
+fn regular(parent: &OwnedFd, name: &str, path: &Path) -> Result<File, BoundaryError> {
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let file = File::from(openat(parent, name, flags, Mode::empty()).map_err(|source| inspect(path, source.into()))?);
+    if !file.metadata().map_err(|source| inspect(path, source))?.is_file() {
+        return Err(refused(path, BoundaryIssue::NotRegular));
+    }
+    Ok(file)
+}
+
+/// Attaches the inspected path without discarding the underlying filesystem failure.
+fn inspect(path: &Path, source: std::io::Error) -> BoundaryError {
+    BoundaryError::Inspect {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+/// Identifies a metadata invariant failure.
+fn refused(path: &Path, issue: BoundaryIssue) -> BoundaryError {
+    BoundaryError::Refused {
+        path: path.to_owned(),
+        issue,
     }
 }
 
