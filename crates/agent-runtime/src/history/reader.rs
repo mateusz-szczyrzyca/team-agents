@@ -189,6 +189,19 @@ pub struct PromptRow {
 /// its CLI kind and what its stream told of its usage.
 pub type RunUsageRow = (RunId, Timestamp, Role, CliKind, agent_core::cli::RunUsage);
 
+/// An ended run's profile facts and the identity and dimensions used by read-only views.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunFactRow {
+    /// Stable run identifier, including when two runs have identical facts.
+    pub run: RunId,
+    /// Start timestamp used for half-open time ranges and local days.
+    pub at: Timestamp,
+    /// CLI recorded when the run started, independent of current configuration.
+    pub cli: CliKind,
+    /// Usage, termination and tool-call facts for this ended run.
+    pub fact: agent_core::model_profile::RunFact,
+}
+
 /// The history database, open read-only.
 #[derive(Debug)]
 pub struct Reader {
@@ -971,6 +984,14 @@ impl Reader {
         to: Timestamp,
     ) -> Result<Vec<agent_core::model_profile::RunFact>, ReadError> {
         run_facts::read(self, from, to)
+    }
+
+    /// Ended-run facts with their identity, start time and historical CLI, in start-time/run-id order.
+    ///
+    /// # Errors
+    /// [`ReadError`] when a selected row or the database cannot be read.
+    pub fn run_fact_rows_between(&self, from: Timestamp, to: Timestamp) -> Result<Vec<RunFactRow>, ReadError> {
+        run_facts::read_rows(self, from, to)
     }
 
     /// The checkpoints of `round`, oldest first.

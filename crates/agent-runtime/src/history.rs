@@ -39,7 +39,7 @@ pub use notes::Noting;
 pub use plans::{PlanRead, PlanRecord};
 pub use reader::{
     LastCheckpoint, LastToolCall, LogPageQuery, MinLevel, NewestRuns, PromptRow, Reader, RoundCheckpoint, RoundPrompt,
-    RunRow, RunUsageRow, Stored,
+    RunFactRow, RunRow, RunUsageRow, Stored,
 };
 pub use usage::RunUsageRecord;
 
