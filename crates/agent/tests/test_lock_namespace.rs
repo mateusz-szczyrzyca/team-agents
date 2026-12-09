@@ -335,32 +335,14 @@ mod test_lock_namespace {
         fs::create_dir(&queue).expect("create the queue");
         let place = queue.join(format!("1000-{}-{}", pid_namespace(), dead_pid()));
         fs::write(&place, "").expect("write the place");
-        let mut place_holder = Command::new("flock")
-            .arg(&place)
-            .args(["-c", "sleep 120"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("hold the place");
-        let deadline = Instant::now() + BOUND;
-        while !flock_denied(&place) {
-            assert!(Instant::now() < deadline, "the place was never held");
-            std::thread::sleep(POLL);
-        }
+        // the place's flock is held by a process of its own group, which the guard stops even when an assertion fails
+        let _place_holder = FlockHolder::start(&place);
 
         let refused = ask(&lock, &[]);
 
         assert_eq!(refused.status, Some(BUSY), "{}", refused.stderr);
         assert!(refused.stderr.contains("1 waiting in line"), "{}", refused.stderr);
         assert!(place.exists(), "the place of a live waiter was removed");
-        let killed = Command::new("kill")
-            .args(["-s", "KILL", &place_holder.id().to_string()])
-            .status();
-        if let Err(err) = killed {
-            eprintln!("could not stop the place holder: {err}");
-        }
-        drop(place_holder.wait());
     }
 
     /// A field the holder file holds, as `key=value`.
