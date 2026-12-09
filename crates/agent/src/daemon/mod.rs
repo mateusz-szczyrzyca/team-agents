@@ -379,7 +379,8 @@ async fn run_with_rng_and_log_layer(
         timings: timings.run,
         agent_binary_dir: agent_binary_dir.clone(),
     })
-    .with_history(opened.history.clone());
+    .with_history(opened.history.clone())
+    .with_prompts_dir(setup.prompts_dir.clone());
     let notifier = Notifier::from_config(settings.config.notifications(), store.home(), &settings.secrets);
     let listener = server::bind(&setup.home).await?;
 

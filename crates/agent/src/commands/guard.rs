@@ -459,6 +459,8 @@ const WORKER_GUARD_BYTES: usize = 1 << 20;
 struct WorkerGuard<'a> {
     /// Isolated installation holding the record.
     home: &'a Home,
+    /// Directory of the prompt files used to render worker-step refusals.
+    prompts_dir: &'a Path,
     /// Holder whose requests are queried.
     task: &'a TaskId,
     /// Configured bus CLI; no process starts before a path conflict is found.
@@ -491,7 +493,12 @@ async fn worker_refusal(
     git: &Git,
     kind: CommitKind,
 ) -> Result<Option<WorkerStepRefusal>, Unjudged> {
-    let WorkerGuard { home, task, bus } = guard;
+    let WorkerGuard {
+        home,
+        prompts_dir: _,
+        task,
+        bus,
+    } = guard;
     let Some(record) = worker_record(home, task).await else {
         return Ok(None);
     };
@@ -549,9 +556,9 @@ fn worker_request_fact(request: &agent_runtime::agentbus::TaskRequest) -> worker
 }
 
 /// Renders the catalog's worker-file refusal with the exact staged path.
-async fn worker_refusal_text(home: &Home, refusal: &WorkerStepRefusal) -> Result<String, Unjudged> {
+async fn worker_refusal_text(prompts_dir: &Path, refusal: &WorkerStepRefusal) -> Result<String, Unjudged> {
     let spec = GuardPrompt::WorkerStepOut.spec();
-    let path = home.prompts_dir().join(spec.path());
+    let path = prompts_dir.join(spec.path());
     let file = read_text_file(&path, WORKER_GUARD_BYTES)
         .await
         .map_err(|source| Unjudged::WorkerText {
@@ -606,11 +613,11 @@ async fn checked_worker_refusal(
     git: &Git,
     kind: CommitKind,
 ) -> Result<Option<(WorkerStepRefusal, String)>, Unjudged> {
-    let home = guard.home;
+    let prompts_dir = guard.prompts_dir;
     let Some(refusal) = worker_refusal(guard, directory, git, kind).await? else {
         return Ok(None);
     };
-    let text = worker_refusal_text(home, &refusal).await?;
+    let text = worker_refusal_text(prompts_dir, &refusal).await?;
     Ok(Some((refusal, text)))
 }
 
@@ -644,6 +651,7 @@ enum Judgment {
 /// The text that tells why the commit may not be made, or nothing when it may.
 async fn judge(environment: &Environment, message_file: &Path, run_dir: Option<&Path>) -> Result<Judgment, Unjudged> {
     let home = environment.home()?;
+    let prompts_dir = environment.prompts_dir(&home, None)?;
     let directory = environment.directory()?;
     let Some((repository, task)) = worktree_in(&home, directory).await else {
         return Ok(Judgment::Allowed);
@@ -675,6 +683,7 @@ async fn judge(environment: &Environment, message_file: &Path, run_dir: Option<&
     let worker_result = checked_worker_refusal(
         WorkerGuard {
             home: &home,
+            prompts_dir: &prompts_dir,
             task: &task,
             bus: &bus,
         },
@@ -707,7 +716,7 @@ async fn judge(environment: &Environment, message_file: &Path, run_dir: Option<&
             None => Judgment::Allowed,
         });
     }
-    let texts = HarnessPrompts::load(&home.prompts_dir(), config.language()).await?;
+    let texts = HarnessPrompts::load(&prompts_dir, config.language()).await?;
     let mut told = Vec::new();
     if let Some(warning) = worker_warning {
         told.push(warning);

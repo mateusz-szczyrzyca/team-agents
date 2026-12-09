@@ -1214,6 +1214,7 @@ async fn execute_checkpoints(
     use commands::checkpoints::{CheckpointsRequest, Mode, checkpoints_in};
 
     let home = environment.home()?;
+    let prompts_dir = environment.prompts_dir(&home, None)?;
     let mode = match (args.show, args.json) {
         (_, true) => Mode::Json,
         (Some(number), false) => Mode::Show(number),
@@ -1223,7 +1224,7 @@ async fn execute_checkpoints(
         target: args.target,
         mode,
     };
-    Ok(checkpoints_in(&home.history_file(), &home.prompts_dir(), &request, out).await?)
+    Ok(checkpoints_in(&home.history_file(), &prompts_dir, &request, out).await?)
 }
 
 /// Runs `agent checkpoints` on a runtime of its own.
