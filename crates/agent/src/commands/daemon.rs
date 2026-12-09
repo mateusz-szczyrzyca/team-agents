@@ -38,6 +38,7 @@ pub(crate) enum DaemonCommandError {
 /// [`DaemonCommandError`].
 pub(crate) async fn daemon(environment: &Environment, prompts_dir: Option<PathBuf>) -> Result<(), DaemonCommandError> {
     let home = environment.home()?;
+    let prompts_dir = environment.prompts_dir(&home, prompts_dir.as_deref())?;
     let log_layer =
         agent_runtime::history::HistoryLayer::install_global().map_err(DaemonCommandError::LogSubscriber)?;
     if let Some(error) = environment.offset_error() {
@@ -69,7 +70,7 @@ pub(crate) async fn daemon(environment: &Environment, prompts_dir: Option<PathBu
         stop.cancel();
     });
     let setup = DaemonSetup {
-        prompts_dir: prompts_dir.unwrap_or_else(|| home.prompts_dir()),
+        prompts_dir,
         home,
         clock: SharedClock::new(SystemClock),
         zone: environment.zone(),

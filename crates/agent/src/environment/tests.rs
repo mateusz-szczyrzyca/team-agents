@@ -81,3 +81,99 @@ fn the_publication_of_a_run_is_read_out_of_the_process_environment() {
         "the run environment writes this name and this command reads it"
     );
 }
+
+#[test]
+fn prompts_dir_defaults_to_home_prompts_when_unset() {
+    let environment = Environment::new(Some(OsString::from("/srv/agents-home")));
+    let home = environment.home().unwrap();
+
+    let resolved = environment.prompts_dir(&home, None).unwrap();
+
+    assert_eq!(resolved, Path::new("/srv/agents-home/prompts"));
+}
+
+#[test]
+fn prompts_dir_uses_agents_prompts_dir_when_set_to_absolute_path() {
+    let environment =
+        Environment::new(Some(OsString::from("/srv/agents-home"))).with_prompts_dir("/usr/local/share/prompts");
+    let home = environment.home().unwrap();
+
+    let resolved = environment.prompts_dir(&home, None).unwrap();
+
+    assert_eq!(resolved, Path::new("/usr/local/share/prompts"));
+}
+
+#[test]
+fn prompts_dir_prefers_cli_override_over_agents_prompts_dir() {
+    let environment = Environment::new(Some(OsString::from("/srv/agents-home"))).with_prompts_dir("/srv/from-env");
+    let home = environment.home().unwrap();
+
+    let resolved = environment
+        .prompts_dir(&home, Some(Path::new("/srv/from-cli")))
+        .unwrap();
+
+    assert_eq!(resolved, Path::new("/srv/from-cli"));
+}
+
+#[test]
+fn prompts_dir_treats_empty_agents_prompts_dir_as_unset() {
+    let environment = Environment::new(Some(OsString::from("/srv/agents-home"))).with_prompts_dir("");
+    let home = environment.home().unwrap();
+
+    let resolved = environment.prompts_dir(&home, None).unwrap();
+
+    assert_eq!(resolved, Path::new("/srv/agents-home/prompts"));
+}
+
+#[test]
+fn prompts_dir_refuses_relative_agents_prompts_dir() {
+    for value in ["prompts", "./prompts", "~/prompts"] {
+        let environment = Environment::new(Some(OsString::from("/srv/agents-home"))).with_prompts_dir(value);
+        let home = environment.home().unwrap();
+
+        let error = environment.prompts_dir(&home, None).unwrap_err();
+
+        assert!(
+            matches!(&error, EnvironmentError::PromptsDirNotAbsolute { value: v, .. } if v == value),
+            "{value}: {error:?}"
+        );
+        assert!(error.to_string().contains("AGENTS_PROMPTS_DIR"), "{error}");
+    }
+}
+
+#[test]
+fn prompts_dir_refuses_non_utf8_agents_prompts_dir() {
+    let value = OsString::from_vec(vec![b'/', 0xff, 0xfe]);
+    let environment = Environment::new(Some(OsString::from("/srv/agents-home"))).with_prompts_dir(value.clone());
+    let home = environment.home().unwrap();
+
+    let error = environment.prompts_dir(&home, None).unwrap_err();
+
+    assert!(
+        matches!(&error, EnvironmentError::PromptsDirNotText { value: v } if *v == value),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("AGENTS_PROMPTS_DIR"), "{error}");
+}
+
+#[test]
+fn prompts_dir_resolves_relative_cli_override_against_current_directory() {
+    let environment = Environment::new(Some(OsString::from("/srv/agents-home")))
+        .in_directory(PathBuf::from("/srv/checkout"))
+        .with_prompts_dir("/srv/from-env");
+    let home = environment.home().unwrap();
+
+    let resolved = environment.prompts_dir(&home, Some(Path::new("prompts"))).unwrap();
+
+    assert_eq!(resolved, Path::new("/srv/checkout/prompts"));
+}
+
+#[test]
+fn prompts_dir_reports_no_directory_when_cli_override_is_relative_and_cwd_is_unavailable() {
+    let environment = Environment::new(Some(OsString::from("/srv/agents-home")));
+    let home = environment.home().unwrap();
+
+    let error = environment.prompts_dir(&home, Some(Path::new("prompts"))).unwrap_err();
+
+    assert!(matches!(error, EnvironmentError::NoDirectory(_)), "{error:?}");
+}

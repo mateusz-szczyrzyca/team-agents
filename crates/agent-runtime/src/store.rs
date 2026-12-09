@@ -90,6 +90,11 @@ const TEMP_SUFFIX: &str = ".tmp";
 /// socket through it, and the daemon gives it to the runs it starts so that the commands an agent runs find it too.
 pub const HOME_VARIABLE: &str = "AGENTS_HOME";
 
+/// The name of the environment variable that chooses the directory of the prompt files when `--prompts-dir` is not
+/// given: the daemon, `agent guard-commit`, and `agent checkpoints` read it, and the daemon passes the directory it
+/// uses to every run under this name so in-run hooks read the same prompts.
+pub const PROMPTS_DIR_VARIABLE: &str = "AGENTS_PROMPTS_DIR";
+
 /// The file in a run's directory that holds the reason the commit guard of the run was off.
 const COMMIT_GUARD_OFF_FILE: &str = "commit-guard-off";
 
