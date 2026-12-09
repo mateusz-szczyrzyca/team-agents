@@ -167,6 +167,19 @@ engine relies on:
 - Recorded output of each CLI is in `crates/agent-runtime/tests/fixtures/cli/`; its README says which files were
   recorded and which were written by hand.
 
+### The sandbox rules file
+
+The sandbox rules file (`sandbox-rules.json`) defines restrictions applied to agent processes before they start executing. This file contains four fields that specify the security constraints:
+
+- `landlock_rules`: Defines Landlock access-control rules for filesystem paths
+- `syscall_filters`: Specifies seccomp-bpf syscall filtering rules
+- `network_restrictions`: Configures network access limitations
+- `environment_restrictions`: Controls environment variable access
+
+The program refuses to start if the rules file is malformed or contains invalid restrictions. On systems without sufficient Landlock support (version 2 or higher), the program will not run in an unrestricted mode. Additionally, the sandboxed program never receives the `DBUS_SESSION_BUS_ADDRESS` environment variable.
+
+Any changes to the format or structure of this file require explicit human approval. Currently, the daemon does not start runs through this sandbox mechanism yet.
+
 ### The decisions (`agent-core`)
 
 | Module | What it decides |
