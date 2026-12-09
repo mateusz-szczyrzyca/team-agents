@@ -21,6 +21,7 @@ agent log --json                                   # the newest daemon log rows 
 agent log --round <id> --show log                   # only this round's daemon log rows
 agent log --team <id> --level warn -n 20            # this team's newest 20 warning rows
 agent log --reminders --days 7                      # the reminders of the harness, agent by agent
+agent log --models --days 7                         # delivery, time per item, tokens and problems, model by model
 ```
 
 A lone `--round` or `--team`, with only `--prompts`, `--no-steps`, `--full` or `--json`, prints the existing story.
@@ -41,6 +42,8 @@ filter or `--json`, and exits with `1` when given one.
 agent     model       commit  context  followed  median  cuts
 claude-1  sonnet-5-5  3       1        2         9 min   1
 ```
+
+`--models [--days N]` prints the four tables of the Stats page’s "Models" section for the last `N` local calendar days (`7` by default), with one aligned line per agent and role and `—` for missing values. With no runs it prints `No runs in the last N days.`. `--json` prints one object per row, with snake_case fields and `null` for missing values. It takes no round, team, task or row filter, and cannot be combined with `--reminders`.
 
 Filters intersect. `--level` matches exactly one severity; `--agent` matches the agent of the associated run.
 `--since` and `--until` are inclusive timestamps: one with its zone (`Z` or an offset) is read as written, one without

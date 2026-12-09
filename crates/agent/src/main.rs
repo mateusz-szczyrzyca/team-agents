@@ -166,7 +166,7 @@ const SANDBOX_EXEC: &str = "sandbox-exec";
 const SANDBOX_EXEC_ABOUT: &str = "Applies a sandbox rules file and replaces this process with a program";
 
 /// What `agent log` is for, as the help says.
-const LOG_ABOUT: &str = "Reads history directly, with no daemon needed. With --reminders [--days N]: a table of the reminders of the last N days (7 by default), agent by agent. With only --round or --team and optional --prompts, --no-steps, --full, --json: tells the story. With no scope, both scopes, --show log, or any row filter: prints daemon log rows. Row filters are --task, --run, --agent, --level, --event, --since, --until, --grep, -n and -f. With --calls: prints the outside calls of the daemon (git, agentbus, GitHub), taking --task, --run, --since, --until, -n, -f, --utc and --json.";
+const LOG_ABOUT: &str = "Reads history directly, with no daemon needed. With --reminders [--days N]: a table of the reminders of the last N days (7 by default), agent by agent. With --models [--days N]: four model-profile tables for the last N days (7 by default), or one JSON object per agent and role with --json. With only --round or --team and optional --prompts, --no-steps, --full, --json: tells the story. With no scope, both scopes, --show log, or any row filter: prints daemon log rows. Row filters are --task, --run, --agent, --level, --event, --since, --until, --grep, -n and -f. With --calls: prints the outside calls of the daemon (git, agentbus, GitHub), taking --task, --run, --since, --until, -n, -f, --utc and --json.";
 
 /// The name of the command that diagnoses a team, round or task into a directory.
 const DEBUG: &str = "debug";
@@ -381,8 +381,9 @@ fn parse_checkpoints_target(text: &str) -> Result<commands::checkpoints::Target,
 // Each bool is one switch of the command line; the switches are not one state that an enum could carry.
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "each bool is one switch of `agent log`: --prompts, --no-steps, --json, --utc, --reminders"
+    reason = "each bool is one switch of `agent log`: --prompts, --no-steps, --json, --utc, --reminders, --models"
 )]
+#[command(group = clap::ArgGroup::new("counts").multiple(true).args(["reminders", "models"]))]
 struct LogArgs {
     /// Predicates that select daemon log rows instead of a story.
     #[command(flatten)]
@@ -414,8 +415,11 @@ struct LogArgs {
     /// how many runs were cut. Takes no scope, row filter or format; `--days` says how far back.
     #[arg(long)]
     reminders: bool,
-    /// With `--reminders`: how many days back the reminders are counted.
-    #[arg(long, requires = "reminders", default_value_t = 7, value_name = "DAYS")]
+    /// Print delivery, time, tokens and problems per model and role.
+    #[arg(long, conflicts_with_all = ["round", "team", "task", "run", "agent", "level", "event", "since", "until", "limit", "follow", "grep", "stats", "show", "reminders", "calls", "prompts", "no_steps", "full"])]
+    models: bool,
+    /// With `--reminders` or `--models`: how many days back to count.
+    #[arg(long, requires = "counts", default_value_t = 7, value_name = "DAYS")]
     days: u32,
     /// Print the outside calls of the daemon (git, agentbus, GitHub) instead: one line each, oldest first, with its
     /// time, tool, operation, task, code, outcome, duration and arguments; a failed call adds the first line of its
@@ -1136,6 +1140,16 @@ fn execute_log(environment: &Environment, args: LogArgs, out: &mut impl Write) -
     use agent_core::story::{PromptView, StepView, StoryOptions};
 
     let home = environment.home()?;
+    if args.models {
+        let now = agent_core::state::Timestamp::now(&agent_runtime::clock::SystemClock).map_err(LogError::from)?;
+        let format = if args.json {
+            commands::log::rows::CallFormat::Json
+        } else {
+            commands::log::rows::CallFormat::Lines
+        };
+        commands::log::models::print(&home.history_file(), args.days, now, environment.zone(), format, out)?;
+        return Ok(());
+    }
     if args.reminders {
         if args.rows.requested()
             || args.round.is_some()
