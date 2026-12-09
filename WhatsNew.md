@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.143.0 — 09.12.2026 — PR #706
+
+### Enhancements
+- [agent-web] Running tasks are listed first in Teams now and on the team page, then the others by when they last ended, newest first.
+- [agent-web] Each role has its own colour; a waiting task is shown in orange and a task with questions in yellow (paused is now grey).
+
 ## agent 0.285.0 · agent-runtime 0.197.0 — 09.12.2026 — PR #715
 
 ### New features
