@@ -168,212 +168,183 @@ fn from_file_reports_missing_file_with_path() {
     assert!(matches!(&err, RulesError::Read { path, .. } if *path == missing));
 }
 
+fn landlock_fs(fs_write: bool, fs_read: bool) -> KernelSupport {
+    KernelSupport::Landlock(LandlockCapabilities {
+        fs_write,
+        fs_read,
+        ioctl_dev: false,
+        scopes: SupportedScopes {
+            signals: false,
+            abstract_sockets: false,
+            unix_paths: false,
+        },
+    })
+}
+
+fn landlock_with_scopes(scopes: &[SandboxScope]) -> KernelSupport {
+    KernelSupport::Landlock(LandlockCapabilities {
+        fs_write: true,
+        fs_read: true,
+        ioctl_dev: true,
+        scopes: SupportedScopes {
+            signals: scopes.contains(&SandboxScope::Signals),
+            abstract_sockets: scopes.contains(&SandboxScope::AbstractSockets),
+            unix_paths: scopes.contains(&SandboxScope::UnixPaths),
+        },
+    })
+}
+
 #[test]
-fn decide_table_covers_os_abi_and_scopes() {
-    let writes_all_scopes = SandboxRules::parse(
+fn decide_refusal_table_covers_os_and_missing_abi_levels() {
+    let writes = SandboxRules::parse(
         r#"{"version":1,"writable":["/tmp"],"readable":null,"scopes":["signals","abstract_sockets","unix_paths"]}"#,
     )
     .expect("valid writes rules");
-    let full_all_scopes = SandboxRules::parse(
+    let full = SandboxRules::parse(
         r#"{"version":1,"writable":["/tmp"],"readable":["/usr"],"scopes":["signals","abstract_sockets","unix_paths"]}"#,
     )
     .expect("valid full rules");
-    let full_no_scopes = SandboxRules::parse(r#"{"version":1,"writable":["/tmp"],"readable":["/usr"],"scopes":[]}"#)
-        .expect("valid full rules without scopes");
 
-    let files_only = KernelSupport::Landlock(LandlockCapabilities {
-        fs_write: true,
-        fs_read: true,
-        ioctl_dev: false,
-        scopes: SupportedScopes {
-            signals: false,
-            abstract_sockets: false,
-            unix_paths: false,
-        },
-    });
-    let abi_v8 = KernelSupport::Landlock(LandlockCapabilities {
-        fs_write: true,
-        fs_read: true,
-        ioctl_dev: true,
-        scopes: SupportedScopes {
-            signals: true,
-            abstract_sockets: true,
-            unix_paths: false,
-        },
-    });
-    let abi_v9 = KernelSupport::Landlock(LandlockCapabilities {
-        fs_write: true,
-        fs_read: true,
-        ioctl_dev: true,
-        scopes: SupportedScopes {
-            signals: true,
-            abstract_sockets: true,
-            unix_paths: true,
-        },
-    });
-    let write_only = KernelSupport::Landlock(LandlockCapabilities {
-        fs_write: true,
-        fs_read: false,
-        ioctl_dev: false,
-        scopes: SupportedScopes {
-            signals: false,
-            abstract_sockets: false,
-            unix_paths: false,
-        },
-    });
-    let pre_v3 = KernelSupport::Landlock(LandlockCapabilities {
-        fs_write: false,
-        fs_read: true,
-        ioctl_dev: false,
-        scopes: SupportedScopes {
-            signals: false,
-            abstract_sockets: false,
-            unix_paths: false,
-        },
-    });
-    let signals_only = KernelSupport::Landlock(LandlockCapabilities {
-        fs_write: true,
-        fs_read: true,
-        ioctl_dev: true,
-        scopes: SupportedScopes {
-            signals: true,
-            abstract_sockets: false,
-            unix_paths: false,
-        },
-    });
-    let abstract_only = KernelSupport::Landlock(LandlockCapabilities {
-        fs_write: true,
-        fs_read: true,
-        ioctl_dev: true,
-        scopes: SupportedScopes {
-            signals: false,
-            abstract_sockets: true,
-            unix_paths: false,
-        },
-    });
-    let unix_paths_only = KernelSupport::Landlock(LandlockCapabilities {
-        fs_write: true,
-        fs_read: true,
-        ioctl_dev: true,
-        scopes: SupportedScopes {
-            signals: false,
-            abstract_sockets: false,
-            unix_paths: true,
-        },
-    });
+    let pre_v3 = landlock_fs(false, true);
+    let write_only = landlock_fs(true, false);
 
-    // Refusal cases.
-    let refusal_cases: &[(&str, &SandboxRules, KernelSupport, SandboxUnavailableError)] = &[
+    let cases: &[(&str, &SandboxRules, KernelSupport, SandboxUnavailableError)] = &[
         (
             "non-linux writes",
-            &writes_all_scopes,
+            &writes,
             KernelSupport::UnsupportedOs,
             SandboxUnavailableError::UnsupportedOs,
         ),
         (
             "non-linux full",
-            &full_all_scopes,
+            &full,
             KernelSupport::UnsupportedOs,
             SandboxUnavailableError::UnsupportedOs,
         ),
         (
             "no landlock writes",
-            &writes_all_scopes,
+            &writes,
             KernelSupport::NoLandlock,
             SandboxUnavailableError::NoLandlock,
         ),
         (
             "no landlock full",
-            &full_all_scopes,
+            &full,
             KernelSupport::NoLandlock,
             SandboxUnavailableError::NoLandlock,
         ),
         (
             "pre-v3 missing write support in writes",
-            &writes_all_scopes,
+            &writes,
             pre_v3,
             SandboxUnavailableError::MissingWriteSupport,
         ),
         (
             "pre-v3 missing write support in full",
-            &full_all_scopes,
+            &full,
             pre_v3,
             SandboxUnavailableError::MissingWriteSupport,
         ),
         (
             "write-only kernel refused for full",
-            &full_all_scopes,
+            &full,
             write_only,
             SandboxUnavailableError::MissingReadSupport,
         ),
     ];
 
-    for &(name, rules, support, expected) in refusal_cases {
+    for &(name, rules, support, expected) in cases {
         let err = decide(rules, support).expect_err(&format!("case {name:?} must be refused"));
         assert_eq!(err, expected, "case {name:?}");
     }
+}
 
-    // Acceptance cases.
-    let ok_cases: &[(&str, &SandboxRules, KernelSupport, &[SandboxScope], &str)] = &[
+fn rules(json: &str) -> SandboxRules {
+    SandboxRules::parse(json).expect("valid test rules")
+}
+
+#[test]
+fn decide_acceptance_table_covers_abi_and_scopes() {
+    let writes_all = rules(
+        r#"{"version":1,"writable":["/tmp"],"readable":null,"scopes":["signals","abstract_sockets","unix_paths"]}"#,
+    );
+    let full_all = rules(
+        r#"{"version":1,"writable":["/tmp"],"readable":["/usr"],"scopes":["signals","abstract_sockets","unix_paths"]}"#,
+    );
+    let full_none = rules(r#"{"version":1,"writable":["/tmp"],"readable":["/usr"],"scopes":[]}"#);
+
+    let write_only = landlock_fs(true, false);
+    let files_only = landlock_fs(true, true);
+    let signals_only = landlock_with_scopes(&[SandboxScope::Signals]);
+    let abstract_only = landlock_with_scopes(&[SandboxScope::AbstractSockets]);
+    let unix_paths_only = landlock_with_scopes(&[SandboxScope::UnixPaths]);
+    let abi_v8 = landlock_with_scopes(&[SandboxScope::Signals, SandboxScope::AbstractSockets]);
+    let abi_v9 = landlock_with_scopes(&[
+        SandboxScope::Signals,
+        SandboxScope::AbstractSockets,
+        SandboxScope::UnixPaths,
+    ]);
+
+    let cases: &[(&str, &SandboxRules, KernelSupport, &[SandboxScope], &str)] = &[
         (
             "write-only kernel accepts writes",
-            &writes_all_scopes,
+            &writes_all,
             write_only,
             &[],
             "sandbox: writes (files)",
         ),
         (
             "files-only ABI in writes",
-            &writes_all_scopes,
+            &writes_all,
             files_only,
             &[],
             "sandbox: writes (files)",
         ),
         (
             "files-only ABI in full",
-            &full_all_scopes,
+            &full_all,
             files_only,
             &[],
             "sandbox: full (files)",
         ),
         (
             "signals only in full",
-            &full_all_scopes,
+            &full_all,
             signals_only,
             &[SandboxScope::Signals],
             "sandbox: full (files, signals)",
         ),
         (
             "abstract sockets only in full",
-            &full_all_scopes,
+            &full_all,
             abstract_only,
             &[SandboxScope::AbstractSockets],
             "sandbox: full (files, abstract_sockets)",
         ),
         (
             "unix_paths only in full",
-            &full_all_scopes,
+            &full_all,
             unix_paths_only,
             &[SandboxScope::UnixPaths],
             "sandbox: full (files, unix_paths)",
         ),
         (
             "unix_paths not activated in writes mode even on v9",
-            &writes_all_scopes,
+            &writes_all,
             abi_v9,
             &[SandboxScope::Signals, SandboxScope::AbstractSockets],
             "sandbox: writes (files, signals, abstract_sockets)",
         ),
         (
             "ABI v8 in full",
-            &full_all_scopes,
+            &full_all,
             abi_v8,
             &[SandboxScope::Signals, SandboxScope::AbstractSockets],
             "sandbox: full (files, signals, abstract_sockets)",
         ),
         (
             "ABI v9 in full",
-            &full_all_scopes,
+            &full_all,
             abi_v9,
             &[
                 SandboxScope::Signals,
@@ -384,14 +355,14 @@ fn decide_table_covers_os_abi_and_scopes() {
         ),
         (
             "ABI v9 with empty requested scopes",
-            &full_no_scopes,
+            &full_none,
             abi_v9,
             &[],
             "sandbox: full (files)",
         ),
     ];
 
-    for &(name, rules, support, expected_scopes, expected_line) in ok_cases {
+    for &(name, rules, support, expected_scopes, expected_line) in cases {
         let plan = decide(rules, support).unwrap_or_else(|err| panic!("case {name:?} failed: {err}"));
         assert_eq!(plan.mode(), rules.mode(), "case {name:?}");
         assert_eq!(plan.active_scopes(), expected_scopes, "case {name:?}");
