@@ -31,8 +31,25 @@ const TERMINAL_DEVICES: &[&str] = &["/dev/null", "/dev/tty", "/dev/pts", "/dev/p
 /// and `/run/user` (per-user runtime state with e.g. Podman registry logins), which must stay unreadable. Only
 /// the subdirectories below are listed, so DNS and service lookups keep working.
 const SYSTEM_DIRECTORIES: &[&str] = &[
-    "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/opt", "/proc", "/sys", "/dev",
-    "/run/systemd", "/run/resolvconf", "/run/NetworkManager", "/run/dbus", "/run/lock", "/var", "/snap",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/libx32",
+    "/etc",
+    "/opt",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/run/systemd",
+    "/run/resolvconf",
+    "/run/NetworkManager",
+    "/run/dbus",
+    "/run/lock",
+    "/var",
+    "/snap",
 ];
 
 /// Exact entries under `AGENTS_HOME` that in-run commands (`agent gate`, `agent guard-commit`, `agent _delegation-check`)
