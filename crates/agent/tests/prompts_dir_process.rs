@@ -20,13 +20,7 @@ mod prompts_dir_process {
         sig=\"$SIGNALS\"\n\
         printf '%s\\n' \"${AGENTS_PROMPTS_DIR:-<unset>}\" > \"$sig/seen-prompts-dir\"\n\
         mkdir -p .agent\n\
-        cat > .agent/plan.md <<'PLAN'\n\
-        Verify AGENTS_PROMPTS_DIR in a run.\n\
-        \n\
-        1. Work\n\
-        [x] 1.1 Write work\n\
-            For: R1\n\
-        PLAN\n\
+        printf 'Verify AGENTS_PROMPTS_DIR in a run.\\n\\n1. Work\\n[x] 1.1 Write work\\n    For: R1\\n' > .agent/plan.md\n\
         printf 'work\\n' > work.txt\n\
         git add work.txt\n\
         set +e\n\
