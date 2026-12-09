@@ -723,6 +723,11 @@
    "what": "the subcommand serve (the MCP server of an agent run)",
    "causes": [
     {
+     "name": "InvalidProgram",
+     "class": "InvalidArgument",
+     "doc": "an explicit executable path is not absolute"
+    },
+    {
      "name": "MissingAgent",
      "class": "InvalidArgument",
      "doc": "--agent is missing"

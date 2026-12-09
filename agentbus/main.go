@@ -1295,6 +1295,7 @@ func (s *Server) handle(line []byte) {
 // serve: runs the MCP server on stdio for one agent run until stdin closes or a signal arrives.
 // serveFlags are the flags of serve, as defineServeFlags defined them on a flag set.
 type serveFlags struct {
+	programs                                                       serveProgramFlags   // optional absolute executable paths supplied by the daemon
 	dir, agent, task, taskDir, repo, branch, worktree, peers, role *string             // where the bus is, and who the run is
 	tasksDir, team, tier, agentCmd, plan, home                     *string             // its team, its tier and its harness
 	relay, member, source, workers                                 *string             // a remote member's relay to its lead, or configured workers
@@ -1308,6 +1309,7 @@ func defineServeFlags(fs *flag.FlagSet) serveFlags {
 	access := investigationsLegacy // old daemons retain investigation tools
 	fs.Var(&access, "investigations", "investigation tools: off | on (default on)")
 	return serveFlags{
+		programs:       defineServeProgramFlags(fs),
 		investigations: &access,
 		dir:            fs.String("dir", defaultDir(), "state directory"),
 		agent:          fs.String("agent", "", "this agent's name (required)"),

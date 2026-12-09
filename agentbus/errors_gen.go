@@ -1106,11 +1106,12 @@ func (c CliCause) String() string { return c.info().name }
 type CmdServeCause int
 
 const (
-	CmdServeMissingAgent CmdServeCause = iota // --agent is missing [InvalidArgument]
-	CmdServeInvalidRole                       // --role is not worker or investigator [InvalidArgument]
-	CmdServeInvalidTier                       // --tier is not normal or worker [InvalidArgument]
-	CmdServeClientRead                        // reading requests from the MCP client failed [Storage]
-	CmdServeStorage                           // the shared state or a file could not be read or written [Storage]
+	CmdServeInvalidProgram CmdServeCause = iota // an explicit executable path is not absolute [InvalidArgument]
+	CmdServeMissingAgent                        // --agent is missing [InvalidArgument]
+	CmdServeInvalidRole                         // --role is not worker or investigator [InvalidArgument]
+	CmdServeInvalidTier                         // --tier is not normal or worker [InvalidArgument]
+	CmdServeClientRead                          // reading requests from the MCP client failed [Storage]
+	CmdServeStorage                             // the shared state or a file could not be read or written [Storage]
 )
 
 // CmdServeError is the error of the subcommand serve (the MCP server of an agent run).
@@ -1118,6 +1119,7 @@ type CmdServeError = OpError[CmdServeCause]
 
 // cmdServeCauses describes the CmdServeCause values (same order as the constants).
 var cmdServeCauses = [...]causeInfo{
+	{"InvalidProgram", ClassInvalidArgument},
 	{"MissingAgent", ClassInvalidArgument},
 	{"InvalidRole", ClassInvalidArgument},
 	{"InvalidTier", ClassInvalidArgument},
