@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use agent_core::decide::checks::versions::{MANIFEST, package_version};
 use agent_core::decide::checks::{
-    AddedLine, Change, CommitFacts, CrateVersion, DirVersions, FileChange, Lines, RoundFacts, TargetVersion,
-    UnchangedLine, markers,
+    AddedLine, Change, CommitFacts, CrateVersion, DirVersions, FileChange, InlineTest, Lines, RoundFacts,
+    TargetVersion, UnchangedLine, markers,
 };
 use agent_core::ids::BranchName;
 use agent_core::repo_path::RepoPath;
@@ -46,6 +46,8 @@ pub struct RoundGitFacts {
     pub added: Vec<AddedLine>,
     /// The files whose mode (an executable bit) differs between the merge base and the head, by their path at the head.
     pub mode_changed: Vec<RepoPath>,
+    /// The `RED:` commits of the round that added lines to an inline `#[cfg(test)]` module of a Rust file.
+    pub inline_tests: Vec<InlineTest>,
 }
 
 impl RoundGitFacts {
@@ -58,7 +60,7 @@ impl RoundGitFacts {
             added: self.added,
             description: description.to_owned(),
             mode_changed: self.mode_changed,
-            inline_tests: Vec::new(),
+            inline_tests: self.inline_tests,
         }
     }
 }
@@ -574,6 +576,7 @@ impl Git {
             commits,
             added,
             mode_changed: self.range_mode_changes(base, head).await?,
+            inline_tests: Vec::new(),
         })
     }
 

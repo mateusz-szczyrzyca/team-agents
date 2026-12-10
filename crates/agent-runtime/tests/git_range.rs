@@ -9,7 +9,7 @@ mod git_range {
 
     use agent_core::config::AbsolutePath;
     use agent_core::decide::checks::UnchangedLine;
-    use agent_core::decide::checks::{AddedLine, Change, CommitFacts, FileChange, Lines};
+    use agent_core::decide::checks::{AddedLine, Change, CommitFacts, FileChange, InlineTest, Lines};
     use agent_core::repo_path::RepoPath;
     use agent_core::state::CommitId;
     use agent_runtime::git::{CommitIdentity, Git, GitError, GitLimits, GitOperation, Revision};
@@ -996,5 +996,35 @@ mod git_range {
             };
             assert_eq!(edits, expected, "{mode}");
         }
+    }
+
+    // ---- inline #[cfg(test)] modules ----------------------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn red_commit_adding_lines_in_inline_cfg_test_module_is_recorded_in_inline_tests() {
+        let (_tmp, repo) = repository();
+        write(
+            &repo,
+            "src/lib.rs",
+            b"pub fn answer() -> u32 {\n    42\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn baseline() {}\n}\n",
+        );
+        let base = commit_all(&repo, "Initial");
+
+        write(
+            &repo,
+            "src/lib.rs",
+            b"pub fn answer() -> u32 {\n    42\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn baseline() {}\n\n    #[test]\n    fn new_case() {}\n}\n",
+        );
+        let red = commit_all(&repo, "RED: add inline test");
+
+        let git_facts = handle(&repo).round_git_facts(&base, &red).await.unwrap();
+        let expected = vec![InlineTest {
+            commit: red.clone(),
+            path: path("src/lib.rs"),
+        }];
+        assert_eq!(git_facts.inline_tests, expected);
+
+        let round_facts = git_facts.with_description("");
+        assert_eq!(round_facts.inline_tests, expected);
     }
 }
