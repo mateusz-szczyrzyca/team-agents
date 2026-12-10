@@ -1081,6 +1081,57 @@ async fn a_run_end_whose_bus_did_not_start_sends_one_no_tool_notice_and_no_retry
     );
 }
 
+/// A run that reports `STATUS: SLEEPING` without a tool call, in a run whose hosted bus never started, keeps its own
+/// status and tells the human the bus is the cause, with the no-tools notice that names it.
+#[tokio::test]
+async fn a_sleeping_run_whose_bus_did_not_start_tells_the_human_the_bus_cause() {
+    use crate::daemon::notice::Notice;
+    use crate::daemon::settle::Settled;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut member = owner.member_mut(&task(1)).unwrap().1;
+    member.transition(TaskStatus::Running).unwrap();
+    member
+        .begin_run(crate::fixtures::run(1), crate::fixtures::at(0), None)
+        .unwrap();
+    member
+        .end_run(
+            crate::fixtures::at(1),
+            RunEnd::Reported {
+                outcome: agent_core::status::RunOutcome::Sleeping,
+            },
+        )
+        .unwrap();
+    crate::daemon::bus_host::record_failure(&owner.bus_host_failures, &task(1));
+    let located = owner.locate(&task(1)).unwrap();
+    let mut events = Vec::new();
+
+    let (status, told) = owner
+        .settled_status(
+            super::super::Ended {
+                task: &task(1),
+                located: &located,
+                now: crate::fixtures::at(1),
+                settled: Settled::Status(TaskStatus::Waiting),
+                progress: agent_runtime::run::Progress::Nothing,
+                end: RunEnd::Reported {
+                    outcome: agent_core::status::RunOutcome::Sleeping,
+                },
+                used_tool: false,
+            },
+            &mut events,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(status, TaskStatus::Waiting, "the run's own status is kept");
+    assert!(
+        matches!(&told, Some(Notice::BusNotStarted { .. })),
+        "the human is told that the bus did not start, although the run slept: {told:?}"
+    );
+}
+
 /// A later independent new session of the task — begun for another trouble after the one no-tool retry was used — has
 /// the retry again: the durable marker is the reason of the last renewal, so the first failed run without a tool of
 /// that new session is retried once, as the brief requires, and the renewal of that retry marks it again.
