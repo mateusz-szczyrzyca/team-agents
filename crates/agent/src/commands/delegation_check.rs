@@ -250,3 +250,6 @@ pub(crate) enum AnswerError {
     #[error("cannot write the answer of the delegation check")]
     Write(#[source] io::Error),
 }
+
+#[cfg(test)]
+mod contained_tests;
