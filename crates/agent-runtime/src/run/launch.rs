@@ -131,6 +131,15 @@ fn identity_env(identity: &CommitIdentity, hooks: Option<&Path>) -> Result<Vec<(
     Ok(env)
 }
 
+/// Appends one `key=value` entry to the `GIT_CONFIG_*` slots of `env` and updates `GIT_CONFIG_COUNT`.
+///
+/// # Errors
+/// [`RunError::GitConfigSlots`] when `GIT_CONFIG_COUNT` is not a valid slot index or all slots in
+/// `CONFIG_VARIABLES` are already used; [`RunError::EnvName`] if a variable name cannot be constructed.
+fn add_git_config(_env: &mut BTreeMap<EnvName, String>, _key: &'static str, _value: &str) -> Result<(), RunError> {
+    Ok(())
+}
+
 /// The variables a run of `task` gets from how its team publishes its items: `AGENT_PUBLICATION` for a team that
 /// publishes every item from its own branch, and nothing for an integration team or a task outside any team — without
 /// the variable the commit guard judges a merge the way it does today.

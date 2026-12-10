@@ -99,6 +99,83 @@ async fn write_file_over_a_directory_returns_lay_down_and_leaves_no_temp_file() 
     assert_eq!(entries, vec![OsString::from("session-prompt.md")]);
 }
 
+#[test]
+fn add_git_config_takes_the_next_free_slot() {
+    use agent_core::config::EnvName;
+
+    let name = |s: &str| EnvName::from_str(s).expect("env name");
+    let mut env = BTreeMap::from([
+        (name("GIT_CONFIG_COUNT"), "2".to_owned()),
+        (name("GIT_CONFIG_KEY_0"), "commit.gpgsign".to_owned()),
+        (name("GIT_CONFIG_VALUE_0"), "false".to_owned()),
+        (name("GIT_CONFIG_KEY_1"), "core.hooksPath".to_owned()),
+        (name("GIT_CONFIG_VALUE_1"), "/tmp/hooks".to_owned()),
+    ]);
+
+    super::add_git_config(&mut env, "maintenance.auto", "false").expect("append to slot 2");
+
+    assert_eq!(env.get(&name("GIT_CONFIG_COUNT")).map(String::as_str), Some("3"));
+    assert_eq!(
+        env.get(&name("GIT_CONFIG_KEY_0")).map(String::as_str),
+        Some("commit.gpgsign")
+    );
+    assert_eq!(env.get(&name("GIT_CONFIG_VALUE_0")).map(String::as_str), Some("false"));
+    assert_eq!(
+        env.get(&name("GIT_CONFIG_KEY_1")).map(String::as_str),
+        Some("core.hooksPath")
+    );
+    assert_eq!(
+        env.get(&name("GIT_CONFIG_VALUE_1")).map(String::as_str),
+        Some("/tmp/hooks")
+    );
+    assert_eq!(
+        env.get(&name("GIT_CONFIG_KEY_2")).map(String::as_str),
+        Some("maintenance.auto")
+    );
+    assert_eq!(env.get(&name("GIT_CONFIG_VALUE_2")).map(String::as_str), Some("false"));
+}
+
+#[test]
+fn add_git_config_starts_at_zero_without_a_count() {
+    use agent_core::config::EnvName;
+
+    let name = |s: &str| EnvName::from_str(s).expect("env name");
+    let mut env = BTreeMap::new();
+
+    super::add_git_config(&mut env, "maintenance.auto", "false").expect("append to slot 0");
+
+    assert_eq!(env.get(&name("GIT_CONFIG_COUNT")).map(String::as_str), Some("1"));
+    assert_eq!(
+        env.get(&name("GIT_CONFIG_KEY_0")).map(String::as_str),
+        Some("maintenance.auto")
+    );
+    assert_eq!(env.get(&name("GIT_CONFIG_VALUE_0")).map(String::as_str), Some("false"));
+}
+
+#[test]
+fn add_git_config_refuses_a_full_table_or_a_bad_count() {
+    use agent_core::config::EnvName;
+
+    let name = |s: &str| EnvName::from_str(s).expect("env name");
+    for bad_count in ["5", "x"] {
+        let mut env = BTreeMap::from([
+            (name("GIT_CONFIG_COUNT"), bad_count.to_owned()),
+            (name("GIT_CONFIG_KEY_0"), "commit.gpgsign".to_owned()),
+            (name("GIT_CONFIG_VALUE_0"), "false".to_owned()),
+        ]);
+        let before = env.clone();
+
+        let err = super::add_git_config(&mut env, "maintenance.auto", "false")
+            .expect_err("full table or non-numeric count must fail");
+
+        assert!(
+            matches!(&err, RunError::GitConfigSlots { count } if count == bad_count),
+            "unexpected error for count {bad_count:?}: {err:?}"
+        );
+        assert_eq!(env, before, "env must remain unchanged on error for {bad_count:?}");
+    }
+}
+
 mod sandbox_prepare_tests {
     use std::collections::BTreeMap;
     use std::num::NonZeroUsize;

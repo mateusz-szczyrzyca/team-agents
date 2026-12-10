@@ -295,6 +295,12 @@ pub enum RunError {
         /// What is wrong with it.
         source: InvalidValue,
     },
+    /// The run's git configuration has no free slot or an invalid `GIT_CONFIG_COUNT`.
+    #[error("the run's git configuration has no free slot or a bad count {count:?}")]
+    GitConfigSlots {
+        /// The invalid or out-of-range `GIT_CONFIG_COUNT` value.
+        count: String,
+    },
     /// The directories of `[binaries] agent_path` cannot be made a `PATH`.
     #[error("cannot make a PATH of the directories of agent_path")]
     AgentPath {
