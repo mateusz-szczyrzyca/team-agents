@@ -873,6 +873,46 @@ async fn the_failed_no_tool_notice_matches_its_complete_golden() {
 }
 
 #[tokio::test]
+async fn a_bus_that_did_not_start_is_named_as_the_cause_not_as_two_failed_runs() {
+    let task_id = task(1);
+    let context = NoticeContext {
+        repo: "team-agents",
+        agent: "claude-1",
+        cli: Some(CliKind::Claude),
+        model: Some("o3-mini"),
+        time: at(0),
+        offset: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
+        task: &task_id,
+        team: None,
+        pr: None,
+        words: crate::daemon::notice::sample::words(),
+    };
+    let texts = texts().await;
+    let rendered = Notice::BusNotStarted {
+        message: "I could not do it.".to_owned(),
+    }
+    .render(&texts, &context)
+    .unwrap();
+
+    assert!(
+        rendered.body().contains("The bus of task"),
+        "names the bus as the subject: {}",
+        rendered.body()
+    );
+    assert!(rendered.body().contains("did not start"), "{}", rendered.body());
+    assert!(
+        rendered.body().contains("bus_host_failed"),
+        "names the log event to look at: {}",
+        rendered.body()
+    );
+    assert!(
+        !rendered.body().contains("failed twice"),
+        "a single run is not described as failed twice: {}",
+        rendered.body()
+    );
+}
+
+#[tokio::test]
 async fn a_paused_notice_gives_its_resume_time_in_the_local_zone() {
     // Rule: every time a notice shows is in the zone of the host, as its header is, not in UTC.
     let task_id = task(1);

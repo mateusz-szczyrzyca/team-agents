@@ -354,6 +354,7 @@ impl Owner {
                 error.message
             ))
         })?;
+        crate::bus_identity::record_created(home, worktree.as_path());
         Ok(MadeWorkspace {
             member,
             git,

@@ -7,20 +7,19 @@ use std::path::{Component, Path, PathBuf};
 const MAX_SYMLINKS: u8 = 40;
 
 /// Absolute executables selected before exposing a run to its sandbox.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired to the hosted bus in part 1.1d"))]
-#[derive(Debug, PartialEq, Eq)]
-struct BusPrograms {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BusPrograms {
     /// Daemon's own agent executable.
-    agent: PathBuf,
+    pub(crate) agent: PathBuf,
     /// System Git executable.
-    git: PathBuf,
+    pub(crate) git: PathBuf,
     /// System process-group launcher.
-    setsid: PathBuf,
+    pub(crate) setsid: PathBuf,
 }
 
 /// Why an executable could not be selected safely.
 #[derive(Debug, thiserror::Error)]
-enum ResolveError {
+pub(crate) enum ResolveError {
     /// A filesystem lookup failed.
     #[error("cannot inspect executable path {path:?}")]
     Inspect {
@@ -44,8 +43,7 @@ enum ResolveError {
 }
 
 /// Resolves daemon and system programs without consulting inherited `PATH`.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired to the hosted bus in part 1.1d"))]
-fn resolve_programs(agent: &Path, writable: &[PathBuf]) -> Result<BusPrograms, ResolveError> {
+pub(crate) fn resolve_programs(agent: &Path, writable: &[PathBuf]) -> Result<BusPrograms, ResolveError> {
     resolve_in(agent, writable, &super::SYSTEM_PATH.map(Path::new))
 }
 
@@ -74,7 +72,7 @@ fn canonical(path: &Path) -> Result<PathBuf, ResolveError> {
 }
 
 /// Checks the selected name, every traversal entry and the resolved target.
-fn executable(path: &Path, roots: &[PathBuf]) -> Result<PathBuf, ResolveError> {
+pub(crate) fn executable(path: &Path, roots: &[PathBuf]) -> Result<PathBuf, ResolveError> {
     if !path.is_absolute() {
         return Err(ResolveError::Invalid { path: path.to_owned() });
     }
@@ -150,7 +148,7 @@ fn inspect_traversal(path: &Path, roots: &[PathBuf]) -> Result<(), ResolveError>
 }
 
 /// Only absent names permit searching the next fixed system directory.
-fn system_program(name: &str, system: &[&Path], roots: &[PathBuf]) -> Result<PathBuf, ResolveError> {
+pub(crate) fn system_program(name: &str, system: &[&Path], roots: &[PathBuf]) -> Result<PathBuf, ResolveError> {
     let mut missing = None;
     for directory in system {
         let path = directory.join(name);

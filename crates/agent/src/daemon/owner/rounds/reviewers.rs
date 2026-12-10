@@ -311,6 +311,7 @@ impl Owner {
             },
         )
         .await?;
+        crate::bus_identity::record_created(self.parts.store.home(), worktree.as_path());
         Ok((worktree, branch))
     }
 

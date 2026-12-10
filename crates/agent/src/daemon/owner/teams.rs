@@ -411,6 +411,7 @@ impl Owner {
                     &error,
                 ));
             }
+            crate::bus_identity::record_created(self.parts.store.home(), workspace.path.as_path());
             made.push(workspace.clone());
         }
         // The file is shared by every worktree of the repository: once is enough, before any run could commit a plan.
@@ -1876,6 +1877,10 @@ impl Owner {
 
         if retained.is_none() {
             request_workspace::prepare(self.parts.store.home(), &requester_git, &workspace).await?;
+            // The hosted bus of a sandboxed worker needs the protected identity of its new worktree.
+            let prepared_worktree =
+                request_workspace::worktree_of(self.parts.store.home(), &requester_repo, &worker_task)?;
+            crate::bus_identity::record_created(self.parts.store.home(), prepared_worktree.as_path());
         }
 
         let again_saved = self.again.get(&request.id).cloned();

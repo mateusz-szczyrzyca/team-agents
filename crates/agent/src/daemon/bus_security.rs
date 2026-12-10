@@ -6,23 +6,21 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 /// System directories admitted to the hosted bus's executable search path.
-const SYSTEM_PATH: [&str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+pub(super) const SYSTEM_PATH: [&str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 
 /// Named daemon-owned absolute paths admitted to the hosted bus environment.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired to the hosted bus in part 1.1d"))]
 #[derive(Debug, Clone, Copy)]
-struct BusEnvironmentPaths<'a> {
+pub(super) struct BusEnvironmentPaths<'a> {
     /// Daemon's state directory.
-    agents_home: &'a AbsolutePath,
+    pub(super) agents_home: &'a AbsolutePath,
     /// Protected home directory.
-    home: &'a AbsolutePath,
+    pub(super) home: &'a AbsolutePath,
     /// Directory containing the trusted daemon executable.
-    binary_dir: &'a AbsolutePath,
+    pub(super) binary_dir: &'a AbsolutePath,
 }
 
 /// Builds an environment whose search directories cannot be empty or relative.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired to the hosted bus in part 1.1d"))]
-fn build_environment(
+pub(super) fn build_environment(
     paths: BusEnvironmentPaths<'_>,
     startup: &BTreeMap<OsString, OsString>,
 ) -> Result<BTreeMap<OsString, OsString>, std::env::JoinPathsError> {
@@ -43,10 +41,14 @@ fn build_environment(
                 .unwrap_or_else(|| OsString::from("C")),
         ),
         (OsString::from("PATH"), path),
+        (
+            OsString::from(crate::environment::HOSTED_BUS_VARIABLE),
+            OsString::from("1"),
+        ),
     ]))
 }
 
 #[cfg(test)]
 mod tests;
 
-mod programs;
+pub(super) mod programs;

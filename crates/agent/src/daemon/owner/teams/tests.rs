@@ -248,6 +248,35 @@ impl Fixture {
         Self::with_agentbus(agents, agentbus_binary())
     }
 
+    /// The same home, under a temporary directory in `/var/tmp`: a sandboxed run refuses a home under a writable place,
+    /// and the sandbox grants the temporary directory writable. `/var/tmp` is short enough for the bus socket's path.
+    fn outside_tmp(agents: &[Agent]) -> Self {
+        let dir = tempfile::Builder::new()
+            .prefix("teams-test-")
+            .tempdir_in("/var/tmp")
+            .unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let agentbus = agentbus_binary();
+        let home = Home::new(&abs(&root.join("home")));
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(home.config_file(), config(agents, agentbus, &home)).unwrap();
+        std::fs::write(home.root().join("real-agentbus"), agentbus.to_str().unwrap()).unwrap();
+        let repo = root.join("example");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("README.md"), "Hello\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["commit", "-q", "-m", "First"]);
+        Self {
+            _dir: dir,
+            home,
+            repo,
+            clock: ManualClock::new(Timestamp::now(&agent_runtime::clock::SystemClock).unwrap()),
+            shutdown: CancellationToken::new(),
+            daemon: None,
+        }
+    }
+
     /// The same, with `agentbus` as the program of the bus.
     fn with_agentbus(agents: &[Agent], agentbus: &Path) -> Self {
         // The daemon's log goes to the output of the test, which the harness shows when the test fails.
@@ -3383,6 +3412,22 @@ async fn first_run(f: &Fixture, task: &TaskId) -> PathBuf {
     }
 }
 
+/// Waits until `path` is a socket file bound by the daemon; panics when it is not bound in time.
+async fn wait_for_socket(path: PathBuf) {
+    use std::os::unix::fs::FileTypeExt as _;
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        // Yielding, never blocking: the daemon of the test runs on this thread too.
+        tokio::task::yield_now().await;
+        let bound = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_socket());
+        if bound {
+            return;
+        }
+        assert!(Instant::now() < deadline, "no bus socket bound at {}", path.display());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// The text of `path`, waited for: a run writes its files once it has started.
 async fn wait_for_file(path: PathBuf) -> String {
     let deadline = Instant::now() + PATIENCE;
@@ -3699,6 +3744,71 @@ async fn a_pool_worker_run_gets_investigations_off() {
     );
 }
 
+#[tokio::test]
+async fn a_sandboxed_pool_worker_is_given_the_relay_of_its_hosted_bus() {
+    let mut f = Fixture::outside_tmp(&[
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+        investigator("inv-gemini", "sleep"),
+        normal("claude-1", "sleep"),
+        worker("glm-1", "hold"),
+    ]);
+    // Only the pool worker is sandboxed: the members' stand-in CLI calls the bus in the home, which a sandboxed run may
+    // not write.
+    let config = std::fs::read_to_string(f.home.config_file()).unwrap();
+    let (agents, rest) = config
+        .split_once("[plan]\n")
+        .expect("the configuration has a [plan] table");
+    let (_, last) = agents.rsplit_once("\n[").expect("the configuration has agents");
+    assert!(
+        last.starts_with("agents.glm-1]\n"),
+        "the worker is the last table before [plan]: {config}"
+    );
+    let sandboxed = format!("{agents}sandbox = \"writes\"\n[plan]\n{rest}");
+    // The stand-in CLI keeps records of every run in `fake-records` of the repository's `.git`, which a sandboxed run may
+    // not write: the sandbox never grants a place inside the checkout. The records go to a place beside it instead.
+    let records = f.repo.with_file_name("fake-records");
+    std::fs::create_dir(&records).unwrap();
+    std::os::unix::fs::symlink(&records, f.repo.join(".git/fake-records")).unwrap();
+    std::fs::write(
+        f.home.config_file(),
+        format!("{sandboxed}\n[sandbox]\nextra_writable = [\"{}\"]\n", records.display()),
+    )
+    .unwrap();
+    f.start_sandboxed().await;
+    let (team, tasks) = f.start_team(&["inv-opus", "claude-1"], PLAIN).await;
+    for task in &tasks {
+        f.status_is(task, TaskStatus::Waiting).await;
+    }
+    let pair = Pair {
+        team,
+        tasks: vec![tasks[1].clone()],
+        requester: "claude-1",
+        other: "inv-opus",
+        worker: "glm-1",
+    };
+    let request = f.delegate(&pair, "Count the files.").await;
+    let running = f.request_with(request, DelegationStatus::Running).await;
+    let task = running.helper_task.expect("pool worker task");
+    let run = first_run(&f, &task).await;
+    let text = wait_for_file(run.join("mcp.json")).await;
+    let mcp: serde_json::Value = serde_json::from_str(&text).unwrap();
+    // The daemon binds the socket only when the worker's hosted bus starts, which needs its protected identity: a worker
+    // without one never reaches a bound socket, so the run would not reach its bus.
+    let bound = Path::new(mcp["mcpServers"]["agentbus"]["args"][1].as_str().unwrap()).to_path_buf();
+    wait_for_socket(bound).await;
+    f.stop().await.unwrap();
+    let agentbus = &mcp["mcpServers"]["agentbus"];
+    let args = agentbus["args"].as_array().unwrap();
+    assert_eq!(args.len(), 2, "{args:?}");
+    assert_eq!(args[0], "_bus-relay", "{agentbus}");
+    let socket = Path::new(args[1].as_str().unwrap());
+    assert!(
+        socket.starts_with(f.home.root().join("sockets")),
+        "the relay names the socket the daemon owns: {socket:?}"
+    );
+}
+
 impl Fixture {
     /// Starts the daemon with the random draws of `seed` in place of the operating system's, with the fake free space of
     /// [`Fixture::start`]: two daemons started with one seed make the same draws.
@@ -3755,4 +3865,53 @@ async fn a_team_started_in_the_same_second_with_the_same_draws_gets_ids_no_other
         other_tasks.iter().all(|task| !tasks.contains(task)),
         "{other_tasks:?} against {tasks:?}"
     );
+}
+
+impl Fixture {
+    /// The setup of [`Fixture::setup`], with the directory of the `agent` program a sandboxed run is wrapped in: the
+    /// profile directory above this test's executable, where cargo builds the package's binary. The daemon's default is
+    /// the directory of the running executable, which in a test run is `deps/` and holds no program called `agent`, so
+    /// every sandboxed run would fail to start.
+    fn sandboxed_setup(&self) -> DaemonSetup {
+        let this = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let profile = this
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or_else(|| panic!("cannot read the profile directory of {}", this.display()));
+        let agent = profile.join("agent");
+        assert!(
+            agent.is_file(),
+            "the agent program a sandboxed run is wrapped in is missing: {}; build it with `cargo build -p agent --bin agent`",
+            agent.display()
+        );
+        DaemonSetup {
+            agent_binary_dir: Some(AbsolutePath::from_str(profile.to_str().unwrap()).unwrap()),
+            ..self.setup()
+        }
+    }
+
+    /// Starts the daemon like [`Fixture::start`], with [`Fixture::sandboxed_setup`].
+    async fn start_sandboxed(&mut self) {
+        self.shutdown = CancellationToken::new();
+        let socket = self.home.socket_file();
+        let deadline = Instant::now() + PATIENCE;
+        'attempts: loop {
+            let daemon = tokio::spawn(run(self.sandboxed_setup(), self.shutdown.clone()));
+            while !socket.exists() {
+                if daemon.is_finished() {
+                    match daemon.await.unwrap() {
+                        Err(DaemonError::AlreadyRunning { .. }) if Instant::now() < deadline => {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                            continue 'attempts;
+                        }
+                        ended => panic!("the daemon ended at its start: {ended:?}"),
+                    }
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for the socket");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            self.daemon = Some(daemon);
+            return;
+        }
+    }
 }

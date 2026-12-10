@@ -125,6 +125,8 @@ pub enum LogEvent {
     RunRateLimited,
     /// An `agentbus` operation fails and what waits for it is retried or dropped.
     BusDown,
+    /// A sandboxed run cannot be connected to its daemon-hosted bus.
+    BusHostFailed,
     /// A `git` call, worktree operation or branch operation fails or is retried.
     GitCallFailed,
     /// A GitHub API call, a publication or a merge fails or is retried, or the home has no GitHub token.
@@ -386,7 +388,8 @@ impl LogEvent {
             | Self::DaemonTaskFailed
             | Self::TeamNotStarted
             | Self::NotificationFailed
-            | Self::SandboxUnavailable => LogLevel::Error,
+            | Self::SandboxUnavailable
+            | Self::BusHostFailed => LogLevel::Error,
             Self::CliOutputUnreadable
             | Self::RunEndedWithoutStatus
             | Self::RunNoToolFailed

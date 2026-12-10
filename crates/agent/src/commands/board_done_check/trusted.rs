@@ -1,8 +1,8 @@
-//! Unwired board and capability-check handlers for the later hosted bus.
+//! Board and capability checks using independently recorded Git identities.
 
 use std::ffi::OsString;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use agent_core::board_done::{Verdict, board_done_verdict};
@@ -21,6 +21,14 @@ pub(crate) enum AdapterError {
     /// The caller is outside its independently recorded worktree.
     #[error("hosted-bus git working directory does not match its task")]
     WorkingDirectory,
+    /// The working directory could not be resolved to its physical path to compare with the worktree.
+    #[error("cannot resolve hosted-bus git working directory {path:?}")]
+    Directory {
+        /// The directory as the caller named it.
+        path: PathBuf,
+        /// Filesystem failure of the resolution.
+        source: io::Error,
+    },
     /// The trusted reader could not establish the commit.
     #[error(transparent)]
     Read(#[from] ReadError),
@@ -33,22 +41,12 @@ pub(crate) enum AdapterError {
 ///
 /// # Errors
 /// Returns [`BoardDoneCheckError::Output`] when the answer cannot be written.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired to the hosted bus in part 1.1d"))]
 pub(crate) async fn run(
     reader: &TrustedGitRead,
     gate: Option<&GateRecord>,
     out: &mut impl Write,
 ) -> Result<ExitCode, BoardDoneCheckError> {
-    let answer = match reader.inspect().await {
-        Ok(worktree) => match board_done_verdict(&worktree, gate) {
-            Verdict::Yes => Answer::Yes,
-            no @ Verdict::No { .. } => Answer::No(no.message()),
-        },
-        Err(problem) => Answer::No(format!(
-            "cannot inspect the recorded worktree: {}",
-            error_chain(&problem)
-        )),
-    };
+    let answer = answer(reader, gate).await;
     match answer {
         Answer::Yes => Ok(ExitCode::SUCCESS),
         Answer::No(line) => {
@@ -58,11 +56,24 @@ pub(crate) async fn run(
     }
 }
 
+/// Judges a recorded checkout without executing its repository configuration.
+pub(crate) async fn answer(reader: &TrustedGitRead, gate: Option<&GateRecord>) -> Answer {
+    match reader.inspect().await {
+        Ok(worktree) => match board_done_verdict(&worktree, gate) {
+            Verdict::Yes => Answer::Yes,
+            no @ Verdict::No { .. } => Answer::No(no.message()),
+        },
+        Err(problem) => Answer::No(format!(
+            "cannot inspect the recorded worktree: {}",
+            error_chain(&problem)
+        )),
+    }
+}
+
 /// Implements only the existing bus capability query; executable installation belongs to part 1.1d.
 ///
 /// # Errors
 /// Returns [`AdapterError`] for mismatched arguments or working directory, failed reads or output.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired to the hosted bus in part 1.1d"))]
 pub(crate) async fn head_adapter(
     reader: &TrustedGitRead,
     cwd: &Path,
@@ -72,7 +83,12 @@ pub(crate) async fn head_adapter(
     if arguments != ["rev-parse", "--verify", "HEAD^{commit}"] {
         return Err(AdapterError::Arguments);
     }
-    if cwd != reader.worktree() {
+    // The worktree is recorded by its physical path; a link the operator chose to reach it is resolved, not refused.
+    let physical = cwd.canonicalize().map_err(|source| AdapterError::Directory {
+        path: cwd.to_owned(),
+        source,
+    })?;
+    if physical != reader.worktree() {
         return Err(AdapterError::WorkingDirectory);
     }
     writeln!(out, "{}", reader.head().await?).map_err(AdapterError::Output)

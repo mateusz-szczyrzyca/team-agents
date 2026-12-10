@@ -1,4 +1,4 @@
-PRAGMA user_version = 67;
+PRAGMA user_version = 68;
 
 CREATE TABLE teams (
     team TEXT NOT NULL PRIMARY KEY,
@@ -410,7 +410,7 @@ CREATE TABLE daemon_logs (
         'commit_guard_off', 'commit_guard_bypassed', 'questions_self_answered', 'excluded_not_on_bus', 'plan_check_lock_busy', 'publish_foreign_commits', 'commit_refused_foreign_merge', 'commit_refused_worker_step', 'merge_queue_next',
         'merge_base_updated', 'merge_base_gate_failed', 'release_commit_made', 'release_conflict_resolved', 'worker_step_given', 'worker_step_waiting', 'worker_step_handed_back', 'plan_seeded',
         'coordinator_work_unpublished', 'worker_steps_unread', 'serena_reminder_refused',
-        'sandbox_applied', 'sandbox_unavailable'
+        'sandbox_applied', 'sandbox_unavailable', 'bus_host_failed'
     )),
     team TEXT,
     task TEXT,
@@ -424,7 +424,7 @@ CREATE TABLE daemon_logs (
     CHECK (
         (level = 'error' AND event IN (
             'state_save_failed', 'configuration_name_missing', 'daemon_panicked', 'daemon_task_failed',
-            'team_not_started', 'notification_failed', 'sandbox_unavailable'
+            'team_not_started', 'notification_failed', 'sandbox_unavailable', 'bus_host_failed'
         ))
         OR (level = 'warn' AND event IN (
             'cli_output_unreadable', 'run_ended_without_status', 'run_no_tool_failed', 'run_hung', 'run_quota_exhausted', 'run_rate_limited',

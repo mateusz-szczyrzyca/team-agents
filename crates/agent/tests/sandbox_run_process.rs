@@ -1142,4 +1142,5 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         assert_eq!(state_after, state_before, "state.json bytes must be identical");
         assert_eq!(history_after, history_before, "history.db bytes must be identical");
     }
+    mod hosted;
 }
