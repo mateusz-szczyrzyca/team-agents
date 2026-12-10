@@ -451,6 +451,19 @@ repository.
    the process tests time out (#741). Give the containers their own user, or raise the limit as root
    (`sysctl fs.pipe-user-pages-soft=65536`).
 
+   Gates in the container: the agents run `agent gate` inside `team-agents-daemon`. Some tests make git commits and need
+   a git identity, which the container's home does not have: set one once, it lives on the home volume and survives
+   updates:
+
+   ```sh
+   podman exec team-agents-daemon git config --global user.name "Gate"
+   podman exec team-agents-daemon git config --global user.email "gate@example.com"
+   ```
+
+   The unit mounts `/tmp` as a tmpfs (`Tmpfs=/tmp:rw,exec,mode=1777`), because some tests set file times past the year
+   2446, which an overlay on ext4 clamps. Keep that line when you edit the unit. The daemon in the container logs to
+   journald, not to `AGENTS_HOME/daemon.log`: read it with `journalctl --user -u team-agents-daemon`.
+
 #### Updating after a merge
 
 Rebuild the image and restart the target:
