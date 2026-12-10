@@ -298,6 +298,8 @@ fn delegate_refusal(mode: &str) {
         let record = format!("{{\"worker\":\"worker-{n}\"}}");
         std::fs::write(unsettled.join(format!("request-workspace-{n}.json")), record).unwrap();
     }
+    // The socket file can exist before the daemon listens on it: wait until the daemon answers a request.
+    eventually("the daemon answers", || world.agent(&["status"]).status.success());
     let list = world.run_tmp.join("hosted-delegate-list.md");
     std::fs::write(&list, "Hosted delegate.\n\n1. Check\n[ ] 1.1 Exercise the bus\n").unwrap();
     let started = world.agent(&[
