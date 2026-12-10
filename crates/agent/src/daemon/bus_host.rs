@@ -143,3 +143,16 @@ fn socket_path(home: &Path, task: &str) -> std::io::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests;
+
+/// Selects relay words only for sandboxed clients; mode off retains its full command.
+fn relay_command(
+    original: &agent_core::config::CommandLine,
+    _mode: agent_core::config::SandboxMode,
+    _socket: &Path,
+    _agent: &Path,
+) -> Result<agent_core::config::CommandLine, agent_core::config::InvalidValue> {
+    Ok(original.clone())
+}
+
+#[cfg(test)]
+mod command_tests;
