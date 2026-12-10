@@ -183,3 +183,15 @@ async fn bind_replaces_a_socket_left_by_a_stopped_daemon() {
         .unwrap();
     assert!(!socket.exists());
 }
+
+#[test]
+fn a_recorded_failure_is_seen_until_it_is_forgotten() {
+    // The failure of a run's hosted bus must be seen by the settlement of that run and then cleared for the next one.
+    let failures = HostFailures::default();
+    let task: agent_core::ids::TaskId = "task-20261209-155928-kp9n".parse().unwrap();
+    assert!(!failed_in_run(&failures, &task));
+    record_failure(&failures, &task);
+    assert!(failed_in_run(&failures, &task));
+    forget_failure(&failures, &task);
+    assert!(!failed_in_run(&failures, &task));
+}

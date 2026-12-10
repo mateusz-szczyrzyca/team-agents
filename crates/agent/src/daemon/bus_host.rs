@@ -20,6 +20,12 @@ pub(super) fn set_failure(failures: &HostFailures, task: &agent_core::ids::TaskI
     }
 }
 
+/// Records that the hosted bus of `task` failed to start in its current run.
+pub(super) fn record_failure(_failures: &HostFailures, _task: &agent_core::ids::TaskId) {}
+
+/// Forgets an earlier failure of the hosted bus of `task`, so a new run starts without one.
+pub(super) fn forget_failure(_failures: &HostFailures, _task: &agent_core::ids::TaskId) {}
+
 /// Whether the hosted bus of `task` failed to start in its current run.
 pub(super) fn failed_in_run(failures: &HostFailures, task: &agent_core::ids::TaskId) -> bool {
     // A poisoned lock still guards a consistent set of task identifiers, see `set_failure`.
