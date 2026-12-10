@@ -64,9 +64,14 @@ pub(super) fn run(socket: &Path) -> Result<(), RelayError> {
         .map_err(|source| failure(StreamOperation::Configure, source))?;
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut input = Nonblocking::new(stdin.as_fd())?;
-    let mut output = Nonblocking::new(stdout.as_fd())?;
-    let mut result = transfer(input.fd, output.fd, &stream);
+    relay_streams(stdin.as_fd(), stdout.as_fd(), &stream)
+}
+
+/// Borrows stream descriptors while restoring their inherited flags on completion.
+fn relay_streams(input: BorrowedFd<'_>, output: BorrowedFd<'_>, stream: &UnixStream) -> Result<(), RelayError> {
+    let mut input = Nonblocking::new(input)?;
+    let mut output = Nonblocking::new(output)?;
+    let mut result = transfer(input.fd, output.fd, stream, Pending::default());
     for guard in [&mut input, &mut output] {
         if let Err(error) = guard.restore() {
             if result.is_err() {
@@ -91,10 +96,26 @@ enum Endpoint {
     Output,
 }
 
+/// Bytes waiting for the next writable notification in each direction.
+#[derive(Default)]
+struct Pending {
+    /// CLI requests waiting for the bus.
+    requests: Vec<u8>,
+    /// Bus responses waiting for standard output.
+    responses: Vec<u8>,
+}
+
 /// Copies with bounded backpressure, preserving queued responses before observing socket EOF.
-fn transfer(input: BorrowedFd<'_>, output: BorrowedFd<'_>, socket: &UnixStream) -> Result<(), RelayError> {
-    let mut requests = Vec::with_capacity(BUFFER_BYTES);
-    let mut responses = Vec::with_capacity(BUFFER_BYTES);
+fn transfer(
+    input: BorrowedFd<'_>,
+    output: BorrowedFd<'_>,
+    socket: &UnixStream,
+    pending: Pending,
+) -> Result<(), RelayError> {
+    let Pending {
+        mut requests,
+        mut responses,
+    } = pending;
     loop {
         let mut watched = Vec::with_capacity(3);
         if requests.is_empty() {
@@ -196,3 +217,6 @@ fn invalid_count(operation: StreamOperation) -> RelayError {
         io::Error::new(io::ErrorKind::InvalidData, "stream returned an invalid byte count"),
     )
 }
+
+#[cfg(test)]
+mod tests;
