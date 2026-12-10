@@ -180,8 +180,13 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   `full` (writes as in `writes`, and reads/executes only in the run's readable places). Turn it on in steps: enable
   `writes` for all agents first, then enable `full` for one agent at a time.
 - **Writable places (`writes` and `full`).** The task's worktree; the task's directory (`tasks/<task>/`); only
-  `objects/`, `refs/`, `logs/`, and `worktrees/<name>/` of the repository's git common directory (never `config`,
-  `hooks/`, `info/`, or its top level); the temporary directory; build tool caches (`~/.cargo`,
+  `objects/`, `refs/`, `logs/`, `packed-refs.d/`, and `worktrees/<name>/` of the repository's git common directory
+  (never `config`, `hooks/`, `info/`, or its top level). Sandboxed runs keep `packed-refs` in `<common>/packed-refs.d/`
+  behind a relative symlink so ref updates work while the top level stays read-only (`git fsck` then reports
+  `badRefFiletype` for that symlink; `git config fsck.badRefFiletype ignore` silences it), and git in a sandboxed run
+  gets `maintenance.auto=false` because automatic maintenance would write `packed-refs` at that top level (run
+  `git maintenance` or `git gc` outside the sandbox if you want it). Also writable: the temporary directory; build tool
+  caches (`~/.cargo`,
   `~/.rustup`, `~/go`, `~/.cache`); the CLI's own session/login directories (following account environment overrides
   such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, plus `~/.serena`); `/dev/null`, `/dev/tty`, and terminal devices; and
   `[sandbox] extra_writable`.

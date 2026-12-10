@@ -996,6 +996,7 @@ fn emit_the_names_of_the_daemon_causes(daemon: &Daemon) {
         LogEvent::SandboxApplied,
         LogEvent::SandboxUnavailable,
         LogEvent::BusHostFailed,
+        LogEvent::PackedRefsNotRelocated,
     ] {
         daemon.clock.advance(time::Duration::seconds(1));
         match variant.level() {
@@ -1613,6 +1614,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     super::daemon_outages::record_daemon_outage(&mut observed).await;
     record_sandbox_events(&mut observed).await;
     bus_host_events::record_bus_host_failed(&mut observed).await;
+    packed_refs_events::record_packed_refs_not_relocated(&mut observed).await;
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
     assert_eq!(
@@ -2070,6 +2072,7 @@ impl SandboxEventFixture {
 }
 
 mod bus_host_events;
+mod packed_refs_events;
 
 /// Provokes `SandboxApplied` and `SandboxUnavailable` through `RunEngine` with injected kernel probes.
 async fn record_sandbox_events(observed: &mut BTreeSet<LogEvent>) {

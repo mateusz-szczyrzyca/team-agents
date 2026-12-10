@@ -653,3 +653,20 @@ fn connectable_accessor_returns_the_configured_socket_places() {
         assert_eq!(rules.connectable(), &[socket]);
     }
 }
+
+#[test]
+fn sandbox_rules_include_packed_refs_dir_as_writable() {
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        let rules = sandbox_rules(&base_task(), &base_agent(CliKind::Claude, mode), &base_env())
+            .expect("sandboxed mode yields rules");
+        assert!(
+            contains_path(rules.writable(), "/home/dev/repos/team-agents/.git/packed-refs.d"),
+            "mode {mode:?} must grant <common>/packed-refs.d writable; got: {:?}",
+            rules.writable()
+        );
+        assert!(
+            !contains_path(rules.writable(), "/home/dev/repos/team-agents/.git"),
+            "mode {mode:?} must keep <common> top level read-only"
+        );
+    }
+}
