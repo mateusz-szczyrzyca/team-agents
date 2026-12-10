@@ -3737,13 +3737,29 @@ async fn a_sandboxed_pool_worker_is_given_the_relay_of_its_hosted_bus() {
         normal("claude-1", "sleep"),
         worker("glm-1", "hold"),
     ]);
+    // Only the pool worker is sandboxed: the members' stand-in CLI calls the bus in the home, which a sandboxed run may
+    // not write.
     let config = std::fs::read_to_string(f.home.config_file()).unwrap();
+    let (agents, rest) = config
+        .split_once("[plan]\n")
+        .expect("the configuration has a [plan] table");
+    let (_, last) = agents.rsplit_once("\n[").expect("the configuration has agents");
+    assert!(
+        last.starts_with("agents.glm-1]\n"),
+        "the worker is the last table before [plan]: {config}"
+    );
+    let sandboxed = format!("{agents}sandbox = \"writes\"\n[plan]\n{rest}");
+    // The stand-in CLI keeps records of every run in `fake-records` of the repository's `.git`, which a sandboxed run may
+    // not write: the sandbox never grants a place inside the checkout. The records go to a place beside it instead.
+    let records = f.repo.with_file_name("fake-records");
+    std::fs::create_dir(&records).unwrap();
+    std::os::unix::fs::symlink(&records, f.repo.join(".git/fake-records")).unwrap();
     std::fs::write(
         f.home.config_file(),
-        format!("{config}\n[sandbox]\nmode = \"writes\"\n"),
+        format!("{sandboxed}\n[sandbox]\nextra_writable = [\"{}\"]\n", records.display()),
     )
     .unwrap();
-    f.start().await;
+    f.start_sandboxed().await;
     let (team, tasks) = f.start_team(&["inv-opus", "claude-1"], PLAIN).await;
     for task in &tasks {
         f.status_is(task, TaskStatus::Waiting).await;
@@ -3829,4 +3845,53 @@ async fn a_team_started_in_the_same_second_with_the_same_draws_gets_ids_no_other
         other_tasks.iter().all(|task| !tasks.contains(task)),
         "{other_tasks:?} against {tasks:?}"
     );
+}
+
+impl Fixture {
+    /// The setup of [`Fixture::setup`], with the directory of the `agent` program a sandboxed run is wrapped in: the
+    /// profile directory above this test's executable, where cargo builds the package's binary. The daemon's default is
+    /// the directory of the running executable, which in a test run is `deps/` and holds no program called `agent`, so
+    /// every sandboxed run would fail to start.
+    fn sandboxed_setup(&self) -> DaemonSetup {
+        let this = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let profile = this
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or_else(|| panic!("cannot read the profile directory of {}", this.display()));
+        let agent = profile.join("agent");
+        assert!(
+            agent.is_file(),
+            "the agent program a sandboxed run is wrapped in is missing: {}; build it with `cargo build -p agent --bin agent`",
+            agent.display()
+        );
+        DaemonSetup {
+            agent_binary_dir: Some(AbsolutePath::from_str(profile.to_str().unwrap()).unwrap()),
+            ..self.setup()
+        }
+    }
+
+    /// Starts the daemon like [`Fixture::start`], with [`Fixture::sandboxed_setup`].
+    async fn start_sandboxed(&mut self) {
+        self.shutdown = CancellationToken::new();
+        let socket = self.home.socket_file();
+        let deadline = Instant::now() + PATIENCE;
+        'attempts: loop {
+            let daemon = tokio::spawn(run(self.sandboxed_setup(), self.shutdown.clone()));
+            while !socket.exists() {
+                if daemon.is_finished() {
+                    match daemon.await.unwrap() {
+                        Err(DaemonError::AlreadyRunning { .. }) if Instant::now() < deadline => {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                            continue 'attempts;
+                        }
+                        ended => panic!("the daemon ended at its start: {ended:?}"),
+                    }
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for the socket");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            self.daemon = Some(daemon);
+            return;
+        }
+    }
 }
