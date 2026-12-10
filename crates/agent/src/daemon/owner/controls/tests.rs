@@ -996,7 +996,7 @@ async fn a_first_failed_run_whose_bus_did_not_start_is_told_at_once_and_not_retr
             },
         )
         .unwrap();
-    crate::daemon::bus_host::set_failure(&owner.bus_host_failures, &task(1), true);
+    crate::daemon::bus_host::record_failure(&owner.bus_host_failures, &task(1));
     let notice = Notice::Failed {
         message: "I could not do it.".to_owned(),
     };
