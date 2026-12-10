@@ -2284,3 +2284,27 @@ fn red_commit_with_inline_tests_is_red_even_when_test_file_comes_later() {
 
     assert_eq!(found(&facts), []);
 }
+
+#[test]
+fn red_commit_without_inline_tests_or_test_files_still_reports_no_tests() {
+    let facts = of_commits(vec![
+        commit('1', "0", "RED: inline test for a", vec![modified("src/a.rs", 8, 0)]),
+        commit('2', "1", "GREEN: implement a", vec![modified("src/a.rs", 5, 1)]),
+    ]);
+
+    assert_eq!(found(&facts), [Issue::NoTests]);
+}
+
+#[test]
+fn non_red_commit_with_inline_test_entry_is_still_code_before_red() {
+    let mut facts = of_commits(vec![
+        commit('1', "0", "Add x", vec![modified("src/a.rs", 8, 0)]),
+        commit('2', "1", "RED: test x", vec![added("tests/a.rs", 4)]),
+    ]);
+    facts.inline_tests = vec![InlineTest {
+        commit: id('1'),
+        path: path("src/a.rs"),
+    }];
+
+    assert_eq!(found(&facts), [Issue::CodeBeforeRed { commit: id('1') }]);
+}
