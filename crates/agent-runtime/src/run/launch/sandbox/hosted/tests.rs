@@ -28,3 +28,19 @@ fn writable_alias_of_protected_parent_is_refused_even_for_missing_children() {
         assert!(check_writable(&[path.to_str().unwrap().parse().unwrap()], &home).is_err());
     }
 }
+
+#[test]
+fn run_writable_program_directory_is_refused_through_aliases() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let program = bin.join("agentbus");
+    std::fs::write(&program, "executable fixture").unwrap();
+    let alias = root.path().join("alias");
+    std::os::unix::fs::symlink(&bin, &alias).unwrap();
+    for path in [&bin, &alias] {
+        let grant = path.to_str().unwrap().parse().unwrap();
+        assert!(check_programs(&[grant], &[&program]).is_err());
+    }
+    assert!(check_programs(&["/unrelated/place".parse().unwrap()], &[&program]).is_ok());
+}

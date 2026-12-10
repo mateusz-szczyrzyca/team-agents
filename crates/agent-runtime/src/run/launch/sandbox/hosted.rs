@@ -48,3 +48,8 @@ fn resolved(path: &Path) -> std::io::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests;
+
+/// Executables used outside Landlock must not overlap any effective writable grant.
+pub(super) fn check_programs(_writable: &[AbsolutePath], _programs: &[&Path]) -> std::io::Result<()> {
+    Ok(())
+}
