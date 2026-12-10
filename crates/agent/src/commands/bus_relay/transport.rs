@@ -72,7 +72,7 @@ fn relay_streams(input: BorrowedFd<'_>, output: BorrowedFd<'_>, stream: &UnixStr
     let mut input = Nonblocking::new(input)?;
     let mut output = Nonblocking::new(output)?;
     let mut result = transfer(input.fd, output.fd, stream, Pending::default());
-    for guard in [&mut input, &mut output] {
+    for guard in [&mut output, &mut input] {
         if let Err(error) = guard.restore() {
             if result.is_err() {
                 // Preserve the original transport failure while still reporting failed cleanup.
@@ -116,9 +116,15 @@ fn transfer(
         mut requests,
         mut responses,
     } = pending;
+    let mut open_input = Some(input);
     loop {
+        if open_input.is_none() && responses.is_empty() {
+            return Ok(());
+        }
         let mut watched = Vec::with_capacity(3);
-        if requests.is_empty() {
+        if requests.is_empty()
+            && let Some(input) = open_input
+        {
             watched.push((Endpoint::Input, PollFd::from_borrowed_fd(input, PollFlags::IN)));
         }
         let mut socket_events = PollFlags::empty();
@@ -128,7 +134,7 @@ fn transfer(
         if !requests.is_empty() {
             socket_events |= PollFlags::OUT;
         }
-        if !socket_events.is_empty() {
+        if open_input.is_some() && !socket_events.is_empty() {
             watched.push((Endpoint::Socket, PollFd::new(socket, socket_events)));
         }
         if !responses.is_empty() {
@@ -147,10 +153,13 @@ fn transfer(
             match endpoint {
                 Endpoint::Input => {
                     if receive(input, &mut requests, StreamOperation::ReadInput)? {
-                        return Ok(());
+                        open_input = None;
                     }
                 }
                 Endpoint::Socket => {
+                    if open_input.is_none() {
+                        continue;
+                    }
                     if !requests.is_empty()
                         && descriptor
                             .revents()
