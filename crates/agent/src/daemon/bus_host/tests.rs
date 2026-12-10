@@ -333,3 +333,37 @@ async fn a_bus_that_exits_with_an_error_logs_its_failure_with_the_task_and_run_o
         .unwrap()
         .unwrap();
 }
+
+#[test]
+fn a_host_stopped_under_another_subscriber_ends_cleanly() {
+    // The daemon binds a run's host under the run's own subscriber, while the runtime may poll the connection task to
+    // its end under another default (the global one). The task must be finished and dropped under the run's
+    // subscriber: dropped under another registry, the span it carries closes its parent in the wrong registry, which
+    // panics (#765) and turns a clean stop into a failed bus.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let socket = socket_path(root.path(), "t").unwrap();
+    let inputs = Inputs {
+        program: "/usr/bin/cat".into(),
+        environment: BTreeMap::new(),
+    };
+    let run_subscriber = tracing::Dispatch::new(tracing_subscriber::registry().with(ScopedEvents::default()));
+    let host = tracing::dispatcher::with_default(&run_subscriber, || {
+        runtime.block_on(async {
+            let run = tracing::info_span!("run", task = "t", run = "r1");
+            let _run = run.enter();
+            let span = tracing::info_span!("bus_host", task = "t", run = "r1");
+            let _entered = span.enter();
+            Host::bind(inputs, &socket, vec![], CancellationToken::new()).unwrap()
+        })
+    });
+    let other = tracing::Dispatch::new(tracing_subscriber::registry());
+    let stopped = tracing::dispatcher::with_default(&other, || {
+        runtime.block_on(async { tokio::time::timeout(Duration::from_secs(5), host.stop()).await })
+    });
+    stopped.unwrap().unwrap();
+    assert!(!socket.exists());
+}
