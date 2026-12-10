@@ -440,9 +440,7 @@ pub fn decide(rules: &SandboxRules, support: KernelSupport) -> Result<SandboxPla
         let supported = match scope {
             SandboxScope::Signals => caps.scopes.signals,
             SandboxScope::AbstractSockets => caps.scopes.abstract_sockets,
-            SandboxScope::UnixPaths => {
-                caps.scopes.unix_paths && (mode == SandboxMode::Full || !rules.connectable().is_empty())
-            }
+            SandboxScope::UnixPaths => caps.scopes.unix_paths && mode == SandboxMode::Full,
         };
         if supported {
             active_scopes.push(scope);

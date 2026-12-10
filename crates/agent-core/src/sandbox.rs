@@ -114,7 +114,7 @@ impl SandboxRules {
         if !self.connectable.contains(&socket) {
             self.connectable.push(socket);
         }
-        if !self.scopes.contains(&SandboxScope::UnixPaths) {
+        if self.readable.is_some() && !self.scopes.contains(&SandboxScope::UnixPaths) {
             self.scopes.push(SandboxScope::UnixPaths);
         }
         self
