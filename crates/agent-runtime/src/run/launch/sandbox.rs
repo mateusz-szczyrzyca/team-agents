@@ -528,3 +528,5 @@ fn wrap_process_spec(parts: &EngineParts, rules_path: &Path, process: &mut Proce
     process.env.remove(&dbus_key);
     Ok(())
 }
+
+mod hosted;
