@@ -274,6 +274,9 @@ async fn round_sections_for(
             if let Some(text) = merge_conflict_text(ctx, texts, found).await? {
                 return Ok(Some(Addition::Append(text)));
             }
+            if let Some(text) = checks_notice(ctx, found).await? {
+                return Ok(Some(Addition::Append(text)));
+            }
             Ok(fix_pass(ctx, texts, found, working, matches!(why, Some(Why::Woken)))
                 .await?
                 .map(Addition::Append))
