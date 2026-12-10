@@ -882,8 +882,6 @@ where
             Ok(code) => code,
             Err(error) => finish(Err(error), err)?,
         },
-        // `sandbox-exec` runs on this single thread before any tokio runtime exists so Landlock restricts the whole
-        // process before `exec`.
         Ok(Invocation::BusRelay(args)) => match bus_relay::run(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -894,6 +892,8 @@ where
                 ExitCode::FAILURE
             }
         },
+        // `sandbox-exec` runs on this single thread before any tokio runtime exists so Landlock restricts the whole
+        // process before `exec`.
         Ok(Invocation::SandboxExec(args)) => finish(sandbox_exec::run(&args, err).map_err(CommandError::from), err)?,
         // `--version` and `--help` arrive here too, as "errors" meant for stdout.
         Err(answer) if !answer.use_stderr() => {

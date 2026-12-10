@@ -20,7 +20,7 @@ use super::{
 #[error(transparent)]
 pub struct LandlockError(#[from] pub(crate) landlock::RulesetError);
 
-/// Whether a path entry comes from `writable` or `readable` in `sandbox-rules.json`.
+/// Which permission list supplies a path entry in `sandbox-rules.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EntryKind {
     /// A socket that grants connection permission only.

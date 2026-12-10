@@ -57,7 +57,7 @@ pub enum SandboxScope {
     /// (`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`, ABI v6+).
     AbstractSockets,
     /// Restrict connecting to pathname UNIX domain sockets outside the allowed paths
-    /// (`LANDLOCK_ACCESS_FS_RESOLVE_UNIX`, ABI v9+, applied only in `full` mode).
+    /// (`LANDLOCK_ACCESS_FS_RESOLVE_UNIX`, ABI v9+, applied in `full` mode or with connect-only places).
     UnixPaths,
 }
 

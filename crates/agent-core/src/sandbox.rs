@@ -75,7 +75,7 @@ pub enum SandboxScope {
     /// (`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`).
     AbstractSockets,
     /// Restrict connecting to pathname UNIX domain sockets outside the allowed paths
-    /// (`LANDLOCK_ACCESS_FS_RESOLVE_UNIX`, requested in `full` mode only).
+    /// (`LANDLOCK_ACCESS_FS_RESOLVE_UNIX`, requested in `full` mode or for connect-only places).
     UnixPaths,
 }
 

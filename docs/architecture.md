@@ -170,14 +170,19 @@ engine relies on:
 
 ### The sandbox rules file
 
-The `sandbox-rules.json` file in the task's directory is the contract the daemon will write to restrict a run. It is a JSON object with four required fields:
+The `sandbox-rules.json` file in the task's directory is the contract the daemon will write to restrict a run. It is a JSON object with four required fields and one optional list:
 
 - `version`: schema version (`1`).
 - `writable`: list of absolute paths (files or directories) that are writable (and readable) with everything below them.
 - `readable`: `null` to leave reading unrestricted (`writes` mode), or a list of absolute paths to restrict reading and executing to `readable` plus `writable` (`full` mode).
-- `scopes`: list of newer kernel protections to apply where the kernel supports them (`"signals"`, `"abstract_sockets"`, `"unix_paths"`; an empty list asks for none, and `"unix_paths"` is asked only in `full` mode).
+- `connectable`: optional list of absolute socket paths, defaulting to empty for old files. Each grants exactly `ResolveUnix`, without file read, write or execute rights, in both `writes` and `full` when `unix_paths` is active.
+- `scopes`: list of newer kernel protections to apply where the kernel supports them (`"signals"`, `"abstract_sockets"`, `"unix_paths"`; an empty list asks for none).
+
+Adding a connect-only place also requests `unix_paths`. With no connect-only places, `writes` retains its existing pathname socket behavior; `full` requests pathname socket restrictions as before. The schema version remains `1`.
 
 A file that does not parse, omits a required field, uses another `version`, contains a relative path, or names an unknown scope is refused before anything runs. A kernel or operating system without the Landlock level the rules require refuses with exit status `125` and never runs the program unrestricted (other refusals exit with status `1`), and the started program never receives `DBUS_SESSION_BUS_ADDRESS`. Any change to the format is the human's decision.
+
+The hidden `agent _bus-relay <socket>` command connects a Unix socket to inherited stdin and stdout with bounded buffers. It exits when either input closes; an unreachable socket produces one stderr line beginning `the bus of this run is not available: ` and exit status `1`. It reads no configuration files. This transport is not yet selected by run launches; daemon hosting and socket lifecycle management belong to the next stack part.
 
 During run launch (`agent_runtime::run::launch::prepare`), when an agent's effective sandbox mode (`[agents.NAME] sandbox` or `[investigators.NAME] sandbox`, falling back to `[sandbox] mode`) is `writes` or `full`, the daemon computes `sandbox-rules.json` via `agent_core::sandbox::sandbox_rules`, probes kernel support via `agent_runtime::sandbox::decide`, and wraps the CLI invocation in `agent sandbox-exec --rules <path> -- <program> <args>`. In `full` mode the daemon also passes `--skip-workspace-scan` to `agentbus serve` so `delegate` skips scanning `AGENTS_HOME/tasks/*/request-workspace-*.json` (which is unreadable under `full` Landlock) while keeping bus-state checks and `--tasks-dir` for investigations; the unsandboxed daemon keeps the final unsettled-worker dispatch guard. If the kernel or OS lacks the required Landlock level, `launch::prepare` logs `sandbox_unavailable` and fails the task with a clear message before spawning any process. Otherwise it writes the active protections line (`sandbox: <mode> (<protections>)`) to `tasks/<task>/sandbox-status`, logs `sandbox_applied`, and `agent status <task>` and `agent debug` display that line (omitted when mode is `off`). When mode is `off`, the `ProcessSpec` is left unchanged.
 

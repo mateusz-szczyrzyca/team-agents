@@ -17,7 +17,7 @@ notify.workspace = true
 # The daemon draws its IDs from the operating system's entropy: `sys_rng` and `std_rng` give `StdRng::try_from_rng`.
 rand = { workspace = true, features = ["std", "std_rng", "sys_rng"] }
 # `process` for the user ID of the daemon, which names the runtime directory of its session, and for the SIGTERM the tests
-# send to a daemon they started.
+# send to a daemon they started. `event` supplies readiness polling for the stdio bus relay.
 rustix = { workspace = true, features = ["event"] }
 serde_json.workspace = true
 thiserror.workspace = true
