@@ -26,7 +26,7 @@ const EMPTY_ATTRIBUTES: &str = "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fb
 pub enum ReadOperation {
     /// Resolve HEAD as a commit.
     Head,
-    /// Detect tracked and untracked worktree changes.
+    /// Detect tracked and untracked changes without entering writable submodule repositories.
     Status,
     /// Detect a merge, even when its object is unavailable.
     Merge,
@@ -179,6 +179,7 @@ impl TrustedGitRead {
     ///
     /// # Errors
     /// Returns [`ReadError`] for invalid metadata, unavailable Git or inconclusive output.
+    /// Submodule index entries return [`ReadError::Gitlink`] because their metadata is not trusted.
     pub async fn inspect(&self) -> Result<Worktree, ReadError> {
         let head = self.head().await?;
         let status = self.read(ReadOperation::Status).await?;
