@@ -29,6 +29,10 @@ RunInit=true
 # run scripts from /tmp. The Volume= lines of the test lock below mount on top of this tmpfs.
 Tmpfs=/tmp:rw,exec,mode=1777
 UserNS=keep-id
+# The daemon only connects out (GitHub, the model APIs), so it needs no port of the host. `slirp4netns` holds a few
+# pipe pages where `pasta` holds about 8300: with two pasta helpers the user passes `fs.pipe-user-pages-soft` and every
+# new pipe of that user gets 8 KB, which hangs the process tests of a gate on the host (#741).
+Network=slirp4netns
 # Change AGENTS_HOME to your own home directory: here and in both Volume= lines below.
 Environment=AGENTS_HOME=%h/agents-rs
 Environment=HOME=%h
