@@ -137,6 +137,12 @@ pub struct SandboxRules {
 }
 
 impl SandboxRules {
+    /// Socket paths granted only permission to connect.
+    #[must_use]
+    pub fn connectable(&self) -> &[AbsolutePath] {
+        &[]
+    }
+
     /// Parses and validates a JSON rules document.
     ///
     /// # Errors

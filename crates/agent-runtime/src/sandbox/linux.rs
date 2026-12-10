@@ -23,6 +23,8 @@ pub struct LandlockError(#[from] pub(crate) landlock::RulesetError);
 /// Whether a path entry comes from `writable` or `readable` in `sandbox-rules.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EntryKind {
+    /// A socket that grants connection permission only.
+    Connectable,
     /// Entry from `writable`.
     Writable,
     /// Entry from `readable`.
@@ -52,6 +54,7 @@ pub(super) fn entry_access(plan: &SandboxPlan, kind: EntryKind, target: InodeKin
     let unix_paths = plan.has_scope(SandboxScope::UnixPaths);
 
     let mut access = match (plan.mode(), kind) {
+        (_, EntryKind::Connectable) => BitFlags::empty(),
         (SandboxMode::Writes, EntryKind::Writable) => write_rights,
         (SandboxMode::Writes, EntryKind::Readable) => BitFlags::empty(),
         (SandboxMode::Full, EntryKind::Writable) => {

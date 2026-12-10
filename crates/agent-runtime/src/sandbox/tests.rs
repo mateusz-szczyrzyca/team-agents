@@ -580,3 +580,66 @@ fn entry_access_rights_table_with_unix_paths() {
         assert_eq!(entry_access(&full_unix, kind, target), expected, "case {name:?}");
     }
 }
+
+#[test]
+fn connectable_rules_parse_and_activate_unix_paths_in_both_modes() {
+    for readable in ["null", "[]"] {
+        let rules = SandboxRules::parse(&format!(
+            r#"{{"version":1,"writable":[],"readable":{readable},"scopes":["unix_paths"],"connectable":["/sockets/bus.sock"]}}"#
+        )).expect("connectable rules");
+        assert_eq!(
+            rules.connectable(),
+            &[AbsolutePath::try_from("/sockets/bus.sock".to_owned()).expect("absolute")]
+        );
+        let plan = decide(&rules, landlock_with_scopes(&[SandboxScope::UnixPaths])).expect("supported");
+        assert_eq!(plan.active_scopes(), &[SandboxScope::UnixPaths]);
+    }
+}
+
+#[test]
+fn legacy_rules_fixture_loads_without_connectable() {
+    let rules = SandboxRules::parse(include_str!("testdata/rules-v1-legacy.json")).expect("legacy rules");
+    assert_eq!(rules.connectable(), &[]);
+    assert_eq!(rules.mode(), SandboxMode::Full);
+    assert_eq!(
+        rules.writable(),
+        &[AbsolutePath::try_from("/tmp/task".to_owned()).expect("absolute")]
+    );
+}
+
+#[test]
+fn connectable_rules_reject_relative_paths() {
+    let error = SandboxRules::parse(
+        r#"{"version":1,"writable":[],"readable":null,"scopes":[],"connectable":["relative.sock"]}"#,
+    )
+    .expect_err("relative socket");
+    assert!(matches!(error, RulesError::RelativePath { field: "connectable", path } if path == "relative.sock"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn connectable_access_is_exactly_resolve_unix_when_requested() {
+    use landlock::{AccessFs, BitFlags};
+    use linux::{EntryKind, InodeKind, entry_access};
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        for active in [false, true] {
+            let plan = SandboxPlan {
+                mode,
+                active_scopes: if active { vec![SandboxScope::UnixPaths] } else { vec![] },
+                ioctl_dev: true,
+            };
+            for inode in [InodeKind::File, InodeKind::Directory] {
+                let expected = if active {
+                    AccessFs::ResolveUnix.into()
+                } else {
+                    BitFlags::empty()
+                };
+                assert_eq!(
+                    entry_access(&plan, EntryKind::Connectable, inode),
+                    expected,
+                    "{mode:?} {active} {inode:?}"
+                );
+            }
+        }
+    }
+}
