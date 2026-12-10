@@ -226,3 +226,69 @@ fn linked_worktree_commit_and_branch_delete_are_silent_with_readonly_common_top_
         "branch -D printed packed-refs.lock error: {delete_err}"
     );
 }
+
+#[test]
+fn relocate_regular_file_rechecks_under_lock_and_does_not_overwrite_relocated_target() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    init_repo_with_commit(dir.path());
+    git_ok(dir.path(), &["tag", "v1"]);
+    git_ok(dir.path(), &["pack-refs", "--all"]);
+
+    let common = dir.path().join(".git");
+    let packed_refs = common.join("packed-refs");
+    assert!(matches!(prepare_packed_refs(&common), PackedRefsOutcome::Ready));
+
+    let target = common.join("packed-refs.d/packed-refs");
+    let ino_before = fs::metadata(&target).expect("stat target before").ino();
+    let bytes_before = fs::read(&target).expect("read target before");
+
+    // Simulate a second launcher that classified packed-refs as a regular file before the first
+    // launcher relocated it and released common/packed-refs.lock.
+    let outcome = super::relocate_regular_file(&common, &packed_refs);
+
+    assert!(matches!(outcome, PackedRefsOutcome::Ready), "got {outcome:?}");
+    assert!(!common.join("packed-refs.lock").exists());
+    let ino_after = fs::metadata(&target).expect("stat target after").ino();
+    assert_eq!(ino_after, ino_before, "target file must not be rewritten");
+    assert_eq!(fs::read(&target).expect("read target after"), bytes_before);
+}
+
+#[test]
+fn prepare_packed_refs_reports_failed_and_cleans_up_lock_when_relocation_fails() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    init_repo_with_commit(dir.path());
+    git_ok(dir.path(), &["tag", "v1"]);
+    git_ok(dir.path(), &["pack-refs", "--all"]);
+
+    let common = dir.path().join(".git");
+    let packed_refs = common.join("packed-refs");
+    let original = fs::read(&packed_refs).expect("read original packed-refs");
+    // Block packed-refs.d directory creation with a regular file so relocation fails after locking.
+    fs::write(common.join("packed-refs.d"), b"blocker").expect("write blocker");
+
+    let outcome = prepare_packed_refs(&common);
+
+    assert!(
+        matches!(
+            outcome,
+            PackedRefsOutcome::Failed {
+                operation: "create packed-refs.d",
+                ..
+            }
+        ),
+        "got {outcome:?}"
+    );
+    assert!(
+        !common.join("packed-refs.lock").exists(),
+        "lockfile must be removed on failure"
+    );
+    assert!(
+        fs::symlink_metadata(&packed_refs)
+            .expect("lstat packed-refs")
+            .file_type()
+            .is_file()
+    );
+    assert_eq!(fs::read(&packed_refs).expect("read packed-refs"), original);
+}
