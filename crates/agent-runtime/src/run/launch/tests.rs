@@ -127,6 +127,15 @@ mod sandbox_prepare_tests {
         AbsolutePath::from_str(path.to_str().expect("utf8 path")).expect("absolute path")
     }
 
+    /// A temporary directory outside `/tmp` and `TMPDIR`: the sandbox grants those writable,
+    /// and a writable place must not contain the `AGENTS_HOME` the overlap check protects.
+    fn outside_tmp_dir() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix("launch-test-")
+            .tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")))
+            .expect("tempdir outside the temporary directory")
+    }
+
     fn full_kernel() -> KernelSupport {
         KernelSupport::Landlock(LandlockCapabilities {
             fs_write: true,
@@ -239,7 +248,7 @@ mod sandbox_prepare_tests {
 
     #[tokio::test]
     async fn prepare_wraps_cli_and_writes_rules_and_status_in_writes_mode() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = outside_tmp_dir();
         let home_root = dir.path().join("agents-home");
         let worktree = dir.path().join("wt");
         let fake_home = dir.path().join("home");
@@ -275,7 +284,7 @@ mod sandbox_prepare_tests {
 
     #[tokio::test]
     async fn prepare_wraps_cli_with_teammates_in_full_mode() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = outside_tmp_dir();
         let home_root = dir.path().join("agents-home");
         let worktree = dir.path().join("wt");
         let fake_home = dir.path().join("home");
@@ -342,7 +351,7 @@ mod sandbox_prepare_tests {
 
     #[tokio::test]
     async fn prepare_clears_stale_sandbox_files_when_switching_to_off_or_unavailable() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = outside_tmp_dir();
         let home_root = dir.path().join("agents-home");
         let worktree = dir.path().join("wt");
         let fake_home = dir.path().join("home");
@@ -423,7 +432,7 @@ mod sandbox_prepare_tests {
 
     #[tokio::test]
     async fn prepare_derives_cli_paths_from_effective_agent_env_with_account_precedence() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = outside_tmp_dir();
         let home_root = dir.path().join("agents-home");
         let worktree = dir.path().join("wt");
         let fake_home = dir.path().join("home");
@@ -494,7 +503,7 @@ mod sandbox_prepare_tests {
 
     #[tokio::test]
     async fn prepare_creates_missing_cli_state_paths_without_granting_home() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = outside_tmp_dir();
         let home_root = dir.path().join("agents-home");
         let worktree = dir.path().join("wt");
         let fake_home = dir.path().join("fresh-home");
@@ -536,7 +545,7 @@ mod sandbox_prepare_tests {
         use agent_core::ids::TeamId;
         use agent_core::state::{Crew, Member, MergeMode, Participant, State, TaskListText, Team};
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = outside_tmp_dir();
         let home_root = dir.path().join("agents-home");
         let worktree = dir.path().join("wt");
         let fake_home = dir.path().join("home");
@@ -636,7 +645,7 @@ claude = \"/usr/bin/true\"
         use agent_core::ids::{InvestigatorName, TeamId};
         use agent_core::state::{Crew, Member, MergeMode, Participant, State, TaskListText, Team};
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = outside_tmp_dir();
         let home_root = dir.path().join("agents-home");
         let worktree = dir.path().join("wt");
         let fake_home = dir.path().join("home");
