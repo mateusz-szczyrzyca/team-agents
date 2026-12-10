@@ -1132,6 +1132,73 @@ async fn a_sleeping_run_whose_bus_did_not_start_tells_the_human_the_bus_cause() 
     );
 }
 
+/// A sleeping run whose bus did not start is told once: a later sleeping end of the same bus failure is not told again,
+/// a run whose bus started tells nothing, and the next failure of the bus is told once more.
+#[tokio::test]
+async fn a_sleeping_run_whose_bus_did_not_start_is_told_once_until_the_bus_starts() {
+    use crate::daemon::notice::Notice;
+    use crate::daemon::settle::Settled;
+
+    /// Settles a sleeping end of task 1 and returns what the human is told of it.
+    async fn sleeping_end_told(owner: &mut super::super::Owner) -> Option<Notice> {
+        let located = owner.locate(&task(1)).unwrap();
+        let mut events = Vec::new();
+        let (_, told) = owner
+            .settled_status(
+                super::super::Ended {
+                    task: &task(1),
+                    located: &located,
+                    now: crate::fixtures::at(1),
+                    settled: Settled::Status(TaskStatus::Waiting),
+                    progress: agent_runtime::run::Progress::Nothing,
+                    end: RunEnd::Reported {
+                        outcome: agent_core::status::RunOutcome::Sleeping,
+                    },
+                    used_tool: false,
+                },
+                &mut events,
+            )
+            .await
+            .unwrap();
+        told
+    }
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut member = owner.member_mut(&task(1)).unwrap().1;
+    member.transition(TaskStatus::Running).unwrap();
+    member
+        .begin_run(crate::fixtures::run(1), crate::fixtures::at(0), None)
+        .unwrap();
+    member
+        .end_run(
+            crate::fixtures::at(1),
+            RunEnd::Reported {
+                outcome: agent_core::status::RunOutcome::Sleeping,
+            },
+        )
+        .unwrap();
+    crate::daemon::bus_host::record_failure(&owner.bus_host_failures, &task(1));
+    assert!(
+        matches!(sleeping_end_told(&mut owner).await, Some(Notice::BusNotStarted { .. })),
+        "the first sleeping end is told the bus cause"
+    );
+    assert!(
+        sleeping_end_told(&mut owner).await.is_none(),
+        "a second sleeping end of the same bus failure is not told again"
+    );
+    crate::daemon::bus_host::forget_failure(&owner.bus_host_failures, &task(1));
+    assert!(
+        sleeping_end_told(&mut owner).await.is_none(),
+        "a run whose bus started tells nothing about the bus"
+    );
+    crate::daemon::bus_host::record_failure(&owner.bus_host_failures, &task(1));
+    assert!(
+        matches!(sleeping_end_told(&mut owner).await, Some(Notice::BusNotStarted { .. })),
+        "a new failure of the bus is told once more"
+    );
+}
+
 /// A later independent new session of the task — begun for another trouble after the one no-tool retry was used — has
 /// the retry again: the durable marker is the reason of the last renewal, so the first failed run without a tool of
 /// that new session is retried once, as the brief requires, and the renewal of that retry marks it again.
