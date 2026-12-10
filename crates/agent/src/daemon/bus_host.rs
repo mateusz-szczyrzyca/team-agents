@@ -98,7 +98,13 @@ impl Host {
                     }
                     status = child.wait() => {
                         let status = status?;
-                        if !status.success() { return Err(std::io::Error::other(format!("hosted bus exited with {status}"))); }
+                        // agentbus does not ignore SIGPIPE: a client that closes while an answer is pending
+                        // kills the process with it. That ends this connection only; the next one gets a fresh process.
+                        let broken_pipe = std::os::unix::process::ExitStatusExt::signal(&status)
+                            == Some(rustix::process::Signal::PIPE.as_raw());
+                        if !status.success() && !broken_pipe {
+                            return Err(std::io::Error::other(format!("hosted bus exited with {status}")));
+                        }
                     }
                 }
                 group.kill()?;
