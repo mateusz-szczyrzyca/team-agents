@@ -2,6 +2,8 @@ use super::*;
 use agent_core::cli::{McpServerKind, RunMode};
 use agent_core::config::{AbsolutePath, CliArgs, CommandLine, SandboxMode};
 use agent_runtime::{run::RunJob, store::Home};
+use tokio::io::AsyncReadExt;
+use tokio::net::UnixStream;
 use tracing_subscriber::prelude::*;
 
 #[derive(Clone, Default)]
@@ -132,4 +134,30 @@ async fn oversized_socket_fails_the_start_and_off_keeps_original_process_spec() 
         panic!("long socket path accepted");
     };
     assert!(agent_runtime::process::error_chain(&error).contains("exceeds 107 bytes"));
+}
+
+#[tokio::test]
+async fn a_bus_process_that_cannot_start_is_a_failed_bus_of_its_run() {
+    // The bus binary is missing: the first client gets no answer, the listener ends with an error, and the run's
+    // settlement must see a failed bus so that the human is told instead of the run being retried silently.
+    let root = tempfile::tempdir().unwrap();
+    let absolute: AbsolutePath = root.path().to_str().unwrap().parse().unwrap();
+    let home = Home::new(&absolute);
+    let job = job(&home.worktrees_dir().join("example/task"));
+    let socket = socket_path(home.root(), job.task.as_str()).unwrap();
+    let inputs = Inputs {
+        program: "/nonexistent/agentbus".into(),
+        environment: BTreeMap::new(),
+    };
+    let host = Host::bind(inputs, &socket, vec![], CancellationToken::new()).unwrap();
+    let failures = std::sync::Mutex::default();
+    let mut client = UnixStream::connect(&socket).await.unwrap();
+    let mut answer = Vec::new();
+    tokio::time::timeout(std::time::Duration::from_secs(5), client.read_to_end(&mut answer))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(answer.is_empty());
+    finish(Some(host), &job, &home, &failures).await;
+    assert!(failed_in_run(&failures, &job.task));
 }

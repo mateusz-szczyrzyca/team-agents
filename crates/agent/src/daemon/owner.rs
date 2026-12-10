@@ -2057,7 +2057,7 @@ impl Owner {
                 let result = engine
                     .run_held_with_sandbox(job, account.as_ref(), sandbox.as_ref(), &cancel, &hold)
                     .await;
-                super::bus_host::finish(host, &cleanup_job, &home).await;
+                super::bus_host::finish(host, &cleanup_job, &home, &bus_failures).await;
                 result
             }
             .instrument(run_span),

@@ -383,7 +383,12 @@ pub(super) async fn launch(
 }
 
 /// Waits for bus cleanup before a run is settled.
-pub(super) async fn finish(host: Option<Host>, job: &agent_runtime::run::RunJob, home: &agent_runtime::store::Home) {
+pub(super) async fn finish(
+    host: Option<Host>,
+    job: &agent_runtime::run::RunJob,
+    home: &agent_runtime::store::Home,
+    _failures: &HostFailures,
+) {
     if let Some(host) = host
         && let Err(error) = host.stop().await
     {
