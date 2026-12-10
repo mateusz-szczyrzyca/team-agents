@@ -136,7 +136,7 @@ pub(crate) fn read_plan(path: &Path) -> Result<Option<Plan>, PlanProblem> {
 }
 
 /// Pins each directory before opening the regular plan file; hostile special files cannot block this read.
-fn read_contained_plan(path: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn read_contained_plan(path: &Path) -> io::Result<Vec<u8>> {
     use rustix::fs::{Mode, OFlags, open, openat};
 
     const LIMIT: usize = 1 << 20;

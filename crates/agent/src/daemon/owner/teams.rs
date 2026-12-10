@@ -409,6 +409,7 @@ impl Owner {
                     &error,
                 ));
             }
+            crate::bus_identity::record_created(self.parts.store.home(), workspace.path.as_path());
             made.push(workspace.clone());
         }
         // The file is shared by every worktree of the repository: once is enough, before any run could commit a plan.
