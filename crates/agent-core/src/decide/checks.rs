@@ -23,7 +23,9 @@
 //!   ([`Issue::Marker`], TDD-11, LINT-3, TDD-12), in a file the description does not name; the markers are a built-in
 //!   table per file extension ([`markers`]).
 //!
-//! A test module inside a source file is not a test file: it stays with the reviewers.
+//! A test module inside a source file is not a test file for `TestChanged` or `RedTestEdited` (it stays with the
+//! reviewers), though a `RED:` commit that puts lines into a trailing `#[cfg(test)]` module of a Rust file counts as
+//! a test for `NoTests` and `CodeBeforeRed`.
 //!
 //! The issues of the first two rules are [`Judge::Human`]'s: the team cannot allow them. The others are the team's to
 //! fix, and the human's to allow when the team cannot.
@@ -37,6 +39,7 @@ use crate::repo_path::RepoPath;
 use crate::state::CommitId;
 
 pub mod commits;
+pub mod inline;
 pub mod markers;
 pub mod release;
 pub mod versions;
@@ -44,7 +47,7 @@ pub mod versions;
 pub use versions::{CrateVersion, DirVersions, TargetVersion};
 
 /// What a subject starts with when its commit is the first half of a test-first cycle.
-pub(crate) const RED_PREFIX: &str = "RED:";
+pub const RED_PREFIX: &str = "RED:";
 
 /// What a subject starts with when its commit corrects a test that a `RED:` commit committed (TDD-14).
 pub(crate) const TEST_FIX_PREFIX: &str = "TEST-FIX:";
@@ -161,6 +164,15 @@ pub struct UnchangedLine {
     pub text: String,
 }
 
+/// A `RED:` commit of the round that added at least one line to the trailing `#[cfg(test)]` module of a Rust file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineTest {
+    /// The `RED:` commit.
+    pub commit: CommitId,
+    /// The Rust file whose inline test module gained lines in `commit`.
+    pub path: RepoPath,
+}
+
 /// What the checks look at: the round's diff and its commits.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RoundFacts {
@@ -174,6 +186,8 @@ pub struct RoundFacts {
     pub description: String,
     /// The files whose mode (an executable bit) differs between the merge base and the head, by their path at the head.
     pub mode_changed: Vec<RepoPath>,
+    /// The `RED:` commits of the round that added lines to an inline `#[cfg(test)]` module of a Rust file.
+    pub inline_tests: Vec<InlineTest>,
 }
 
 /// What the checks found wrong with a round.
@@ -687,23 +701,27 @@ fn round_changes_code(rules: &Checks, facts: &RoundFacts) -> bool {
     })
 }
 
-/// `NoTests` when the round changes production code, adds no line to a test file and has no commit that says why.
+/// `NoTests` when the round changes production code, adds no line to a test file or inline Rust test module, and has
+/// no commit that says why.
 fn missing_tests(rules: &Checks, facts: &RoundFacts) -> Option<Issue> {
-    let adds_tests = facts
-        .files
-        .iter()
-        .any(|file| rules.test_paths.matches(&file.path) && file.puts_lines_in());
+    let adds_tests = !facts.inline_tests.is_empty()
+        || facts
+            .files
+            .iter()
+            .any(|file| rules.test_paths.matches(&file.path) && file.puts_lines_in());
     let excused = says_test_first_not_possible(facts);
     (round_changes_code(rules, facts) && !adds_tests && !excused).then_some(Issue::NoTests)
 }
 
-/// Whether `commit` is a `RED:` commit: its subject says so and it puts lines into a test file.
-fn is_red(rules: &Checks, commit: &CommitFacts) -> bool {
+/// Whether `commit` is a `RED:` commit: its subject says so and it puts lines into a test file or an inline Rust test
+/// module.
+fn is_red(rules: &Checks, facts: &RoundFacts, commit: &CommitFacts) -> bool {
     commit.subject.starts_with(RED_PREFIX)
-        && commit
+        && (commit
             .files
             .iter()
             .any(|file| rules.test_paths.matches(&file.path) && file.puts_lines_in())
+            || facts.inline_tests.iter().any(|inline| inline.commit == commit.id))
 }
 
 /// Whether `commit` changes production code: it has one parent, so that a merge is judged by the commits it brings, and
@@ -737,13 +755,17 @@ fn code_before_red(rules: &Checks, facts: &RoundFacts, pushed: Option<&CommitId>
     {
         return None;
     }
-    let reds: Vec<&CommitFacts> = facts.commits.iter().filter(|commit| is_red(rules, commit)).collect();
+    let reds: Vec<&CommitFacts> = facts
+        .commits
+        .iter()
+        .filter(|commit| is_red(rules, facts, commit))
+        .collect();
     let covered_by_red = ancestors_of(facts, &red_parents(&reds));
     let pushed_commits = ancestors_of(facts, &pushed.into_iter().collect::<Vec<_>>());
     // The commits that are red or come after one, in the order of `facts.commits`, in which a commit follows its parents.
     let mut after_red: HashSet<&CommitId> = HashSet::new();
     for commit in &facts.commits {
-        let red = is_red(rules, commit);
+        let red = is_red(rules, facts, commit);
         let follows_red = commit.parents.iter().any(|parent| after_red.contains(parent));
         let excused = pushed_commits.contains(&commit.id) && covered_by_red.contains(&commit.id);
         if !red && !follows_red && changes_code(rules, commit) && !excused {

@@ -1028,6 +1028,7 @@ fn the_issues_come_in_the_order_of_the_rules() {
         added: vec![line("src/lib.rs", 2, "#[allow(dead_code)]")],
         description: String::new(),
         mode_changed: Vec::new(),
+        inline_tests: Vec::new(),
     };
 
     let kinds: Vec<&str> = found(&facts)
@@ -2247,4 +2248,63 @@ fn the_subject_of_code_before_red_is_written_as_a_word_and_read_back() {
 
     assert_eq!(json, r#"["no_tests","code_before_red"]"#);
     assert_eq!(serde_json::from_str::<Vec<Subject>>(&json).unwrap(), subjects);
+}
+
+// ---- inline #[cfg(test)] modules -------------------------------------------------------------------------------------
+
+#[test]
+fn red_commit_with_inline_tests_only_has_no_missing_tests_or_code_before_red() {
+    let mut facts = of_commits(vec![
+        commit('1', "0", "RED: inline test for a", vec![modified("src/a.rs", 8, 0)]),
+        commit('2', "1", "GREEN: implement a", vec![modified("src/a.rs", 5, 1)]),
+    ]);
+    facts.inline_tests = vec![InlineTest {
+        commit: id('1'),
+        path: path("src/a.rs"),
+    }];
+
+    assert_eq!(found(&facts), []);
+}
+
+#[test]
+fn red_commit_with_inline_tests_is_red_even_when_test_file_comes_later() {
+    let mut facts = of_commits(vec![
+        commit('1', "0", "RED: inline test for a", vec![modified("src/a.rs", 8, 0)]),
+        commit(
+            '2',
+            "1",
+            "GREEN: implement a",
+            vec![modified("src/a.rs", 5, 1), added("tests/extra.rs", 4)],
+        ),
+    ]);
+    facts.inline_tests = vec![InlineTest {
+        commit: id('1'),
+        path: path("src/a.rs"),
+    }];
+
+    assert_eq!(found(&facts), []);
+}
+
+#[test]
+fn red_commit_without_inline_tests_or_test_files_still_reports_no_tests() {
+    let facts = of_commits(vec![
+        commit('1', "0", "RED: inline test for a", vec![modified("src/a.rs", 8, 0)]),
+        commit('2', "1", "GREEN: implement a", vec![modified("src/a.rs", 5, 1)]),
+    ]);
+
+    assert_eq!(found(&facts), [Issue::NoTests]);
+}
+
+#[test]
+fn non_red_commit_with_inline_test_entry_is_still_code_before_red() {
+    let mut facts = of_commits(vec![
+        commit('1', "0", "Add x", vec![modified("src/a.rs", 8, 0)]),
+        commit('2', "1", "RED: test x", vec![added("tests/a.rs", 4)]),
+    ]);
+    facts.inline_tests = vec![InlineTest {
+        commit: id('1'),
+        path: path("src/a.rs"),
+    }];
+
+    assert_eq!(found(&facts), [Issue::CodeBeforeRed { commit: id('1') }]);
 }
