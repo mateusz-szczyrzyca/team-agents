@@ -71,6 +71,7 @@ use crate::client::{ClientError, Connection};
 use crate::commands::add::add;
 use crate::commands::answer::{AnswerError, Source, answer};
 use crate::commands::board_done_check::{self, BoardDoneCheckArgs, BoardDoneCheckError};
+use crate::commands::bus_relay::{self, BusRelayArgs};
 use crate::commands::control::ControlError;
 use crate::commands::daemon::{DaemonCommandError, daemon};
 use crate::commands::debug::{DebugCliArgs, DebugError, debug};
@@ -160,6 +161,9 @@ const BOARD_DONE_CHECK_ABOUT: &str =
     "Asked by agentbus board_done: says whether a gate passed at the last commit of the task's worktree";
 
 /// The name of the hidden command that enforces a `sandbox-rules.json` file and `exec`s a program.
+const BUS_RELAY: &str = "_bus-relay";
+
+/// Hidden sandbox executor command name.
 const SANDBOX_EXEC: &str = "sandbox-exec";
 
 /// What `agent sandbox-exec` is for, as the help says; the command is hidden from the list of commands.
@@ -228,6 +232,7 @@ fn command() -> clap::Command {
                 .about(BOARD_DONE_CHECK_ABOUT)
                 .hide(true),
         )
+        .subcommand(BusRelayArgs::augment_args(clap::Command::new(BUS_RELAY)).hide(true))
         .subcommand(
             SandboxExecArgs::augment_args(clap::Command::new(SANDBOX_EXEC))
                 .about(SANDBOX_EXEC_ABOUT)
@@ -271,6 +276,8 @@ enum Invocation {
     BoardDoneCheck(BoardDoneCheckArgs),
     /// `sandbox-exec`.
     SandboxExec(SandboxExecArgs),
+    /// `_bus-relay`.
+    BusRelay(BusRelayArgs),
 }
 
 /// Parses `args` (the program name first) as `agent` takes them, the commands that steer included.
@@ -307,6 +314,9 @@ where
     }
     if let Some((BOARD_DONE_CHECK, check)) = matches.subcommand() {
         return Ok(Invocation::BoardDoneCheck(BoardDoneCheckArgs::from_arg_matches(check)?));
+    }
+    if let Some((BUS_RELAY, relay)) = matches.subcommand() {
+        return Ok(Invocation::BusRelay(BusRelayArgs::from_arg_matches(relay)?));
     }
     if let Some((SANDBOX_EXEC, sandbox)) = matches.subcommand() {
         return Ok(Invocation::SandboxExec(SandboxExecArgs::from_arg_matches(sandbox)?));
@@ -874,6 +884,13 @@ where
         },
         // `sandbox-exec` runs on this single thread before any tokio runtime exists so Landlock restricts the whole
         // process before `exec`.
+        Ok(Invocation::BusRelay(args)) => match bus_relay::run(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                write_text(err, &format!("the bus of this run is not available: {error}\n"))?;
+                ExitCode::FAILURE
+            }
+        },
         Ok(Invocation::SandboxExec(args)) => finish(sandbox_exec::run(&args, err).map_err(CommandError::from), err)?,
         // `--version` and `--help` arrive here too, as "errors" meant for stdout.
         Err(answer) if !answer.use_stderr() => {

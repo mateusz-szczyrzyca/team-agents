@@ -22,3 +22,6 @@ pub(crate) mod status;
 pub(crate) mod stop;
 pub(crate) mod swap;
 pub(crate) mod unpause;
+
+/// Stdio relay for a daemon-owned bus socket.
+pub(crate) mod bus_relay;
