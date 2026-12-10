@@ -20,6 +20,9 @@ PartOf=team-agents.target
 [Container]
 Image=localhost/team-agents:latest
 ContainerName=team-agents-daemon
+# The daemon is not an init: Podman's init (catatonit) runs as PID 1 and reaps the orphaned children of the runs,
+# which otherwise stay zombies until the container runs out of process slots.
+RunInit=true
 UserNS=keep-id
 # Change AGENTS_HOME to your own home directory: here and in both Volume= lines below.
 Environment=AGENTS_HOME=%h/agents-rs
