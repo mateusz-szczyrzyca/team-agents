@@ -619,3 +619,37 @@ fn allows_teammate_refuses_worktrees_and_tasks_roots() {
         "teammate roots",
     );
 }
+
+#[test]
+fn connectable_socket_is_separate_from_readable_and_writable_places() {
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        let socket = abs("/sockets/bus-task.sock");
+        let rules = sandbox_rules(&base_task(), &base_agent(CliKind::Claude, mode), &base_env())
+            .expect("enabled rules")
+            .with_connectable(socket.clone())
+            .with_connectable(socket);
+        let json = serde_json::to_value(&rules).expect("serialize");
+        assert_eq!(json["connectable"], serde_json::json!(["/sockets/bus-task.sock"]));
+        assert_eq!(
+            rules.scopes().contains(&SandboxScope::UnixPaths),
+            mode == SandboxMode::Full
+        );
+        assert!(!contains_path(rules.writable(), "/sockets/bus-task.sock"));
+        assert!(
+            !rules
+                .readable()
+                .is_some_and(|paths| contains_path(paths, "/sockets/bus-task.sock"))
+        );
+    }
+}
+
+#[test]
+fn connectable_accessor_returns_the_configured_socket_places() {
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        let socket = abs("/sockets/bus.sock");
+        let rules = sandbox_rules(&base_task(), &base_agent(CliKind::Claude, mode), &base_env())
+            .unwrap()
+            .with_connectable(socket.clone());
+        assert_eq!(rules.connectable(), &[socket]);
+    }
+}

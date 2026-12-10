@@ -57,7 +57,7 @@ pub enum SandboxScope {
     /// (`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`, ABI v6+).
     AbstractSockets,
     /// Restrict connecting to pathname UNIX domain sockets outside the allowed paths
-    /// (`LANDLOCK_ACCESS_FS_RESOLVE_UNIX`, ABI v9+, applied only in `full` mode).
+    /// (`LANDLOCK_ACCESS_FS_RESOLVE_UNIX`, ABI v9+, applied in `full` mode or with connect-only places).
     UnixPaths,
 }
 
@@ -103,6 +103,9 @@ struct RawRules {
     /// Raw readable path strings (`None` for `writes` mode, `Some` for `full` mode); key must be present.
     #[serde(deserialize_with = "deserialize_required_readable")]
     readable: Option<Vec<String>>,
+    /// Socket paths that grant only connection rights.
+    #[serde(default)]
+    connectable: Vec<String>,
     /// Raw optional scope names.
     scopes: Vec<String>,
 }
@@ -132,11 +135,19 @@ pub struct SandboxRules {
     /// `None` leaves reading unrestricted (`writes` mode); `Some` restricts reading/executing to these plus `writable`
     /// (`full` mode).
     readable: Option<Vec<AbsolutePath>>,
+    /// Socket paths granted only permission to connect.
+    connectable: Vec<AbsolutePath>,
     /// Deduplicated optional kernel scopes in canonical order.
     scopes: Vec<SandboxScope>,
 }
 
 impl SandboxRules {
+    /// Socket paths granted only permission to connect.
+    #[must_use]
+    pub fn connectable(&self) -> &[AbsolutePath] {
+        &self.connectable
+    }
+
     /// Parses and validates a JSON rules document.
     ///
     /// # Errors
@@ -147,6 +158,7 @@ impl SandboxRules {
         if raw.version != RULES_VERSION {
             return Err(RulesError::UnsupportedVersion { version: raw.version });
         }
+        let connectable = validate_paths("connectable", raw.connectable)?;
         let writable = validate_paths("writable", raw.writable)?;
         let readable = raw
             .readable
@@ -159,6 +171,7 @@ impl SandboxRules {
         Ok(Self {
             writable,
             readable,
+            connectable,
             scopes: scope_set.into_iter().collect(),
         })
     }
@@ -228,18 +241,18 @@ pub enum RulesError {
         /// Version number found in the file.
         version: u32,
     },
-    /// A path in `writable` or `readable` is not absolute.
+    /// A path in `writable`, `readable` or `connectable` is not absolute.
     #[error("sandbox rules {field} entry {path:?} must be an absolute path")]
     RelativePath {
-        /// Field name (`"writable"` or `"readable"`).
+        /// Field name (`"writable"`, `"readable"` or `"connectable"`).
         field: &'static str,
         /// The offending raw path string.
         path: String,
     },
-    /// A path in `writable` or `readable` failed path validation (for example, contains NUL or exceeds length limit).
+    /// A path in `writable`, `readable` or `connectable` failed path validation (for example, contains NUL or exceeds length limit).
     #[error("invalid sandbox rules {field} entry {path:?}")]
     InvalidPath {
-        /// Field name (`"writable"` or `"readable"`).
+        /// Field name (`"writable"`, `"readable"` or `"connectable"`).
         field: &'static str,
         /// The offending raw path string.
         path: String,
@@ -427,7 +440,7 @@ pub fn decide(rules: &SandboxRules, support: KernelSupport) -> Result<SandboxPla
         let supported = match scope {
             SandboxScope::Signals => caps.scopes.signals,
             SandboxScope::AbstractSockets => caps.scopes.abstract_sockets,
-            SandboxScope::UnixPaths => mode == SandboxMode::Full && caps.scopes.unix_paths,
+            SandboxScope::UnixPaths => caps.scopes.unix_paths && mode == SandboxMode::Full,
         };
         if supported {
             active_scopes.push(scope);

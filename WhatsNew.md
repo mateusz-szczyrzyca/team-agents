@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.290.0 · agent-core 0.257.0 · agent-runtime 0.205.0 — 10.12.2026 — PR #746
+
+### Enhancements
+- [agent] [agent-core] [agent-runtime] Add connect-only sandbox socket permissions and an internal stdio relay in preparation for a daemon-hosted bus.
+
 ## agent 0.289.0 · agent-runtime 0.204.0 — 10.12.2026 — PR #738
 
 ### Enhancements
