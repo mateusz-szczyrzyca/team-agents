@@ -247,3 +247,95 @@ fn a_run_whose_hosted_bus_cannot_start_is_told_once_and_not_retried() {
         "the run without its bus was described as two failed runs: {told}"
     );
 }
+
+/// A client that asks the bus for a worker for plan step 1.1 and records the answer and how long it took.
+const DELEGATE_CLI: &str = r"#!/usr/bin/python3
+import json, os, subprocess, sys, time
+args=sys.argv[1:]
+config=args[args.index('--mcp-config')+1]
+server=json.load(open(config))['mcpServers']['agentbus']
+p=subprocess.Popen([server['command']]+server.get('args',[]),stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+def rpc(i,method,params):
+    p.stdin.write(json.dumps({'jsonrpc':'2.0','id':i,'method':method,'params':params})+'\n');p.stdin.flush()
+    return json.loads(p.stdout.readline())
+report={}
+os.makedirs('.agent',exist_ok=True)
+with open('.agent/plan.md','w') as f: f.write('Hosted delegate.\n\n1. Check\n[ ] 1.1 Exercise the bus\n    Files: .agent/plan.md\n    For: R1\n    Check: exists .agent/plan.md\n')
+try:
+    rpc(1,'initialize',{'protocolVersion':'2024-11-05','capabilities':{},'clientInfo':{'name':'host-test','version':'1'}})
+    started=time.time()
+    report['delegate']=rpc(2,'tools/call',{'name':'delegate','arguments':{'goal':'probe','workdir':os.getcwd(),'steps':'probe','returns':'probe','for':'1.1','files':'.agent/plan.md','check':'exists .agent/plan.md','do':'read the plan'}})
+    report['seconds']=time.time()-started
+except Exception as error: report['error']=str(error)
+p.stdin.close(); p.wait(timeout=10)
+with open('.delegate-report.json','w') as f: json.dump(report,f)
+print(json.dumps({'type':'system','subtype':'init','session_id':'delegate-session'}))
+print(json.dumps({'type':'result','subtype':'success','session_id':'delegate-session','result':'STATUS: SLEEPING'}))
+";
+
+#[test]
+fn delegate_for_a_plan_step_with_no_free_worker_is_refused_at_once_in_full_and_off() {
+    for mode in ["off", "full"] {
+        delegate_refusal(mode);
+    }
+}
+
+#[expect(
+    clippy::used_underscore_binding,
+    reason = "the fixture keeps its temporary directory in an underscore field of the shared world"
+)]
+fn delegate_refusal(mode: &str) {
+    let mut world = SandboxWorld::new(Some(mode));
+    std::fs::write(world._dir.path().join("bin/cli/fake-claude.sh"), DELEGATE_CLI).unwrap();
+    // The team has no pool worker, so the request for a plan step finds none free.
+    let config = world.home.join("agents.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let mut kept = String::new();
+    let mut skipping = false;
+    for line in text.lines() {
+        if line.starts_with('[') {
+            skipping = line.starts_with("[agents.worker-");
+        }
+        if !skipping && !line.starts_with("workers = ") {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    std::fs::write(&config, kept).unwrap();
+    world.start(None);
+    let list = world.run_tmp.join("hosted-delegate-list.md");
+    std::fs::write(&list, "Hosted delegate.\n\n1. Check\n[ ] 1.1 Exercise the bus\n").unwrap();
+    let started = world.agent(&[
+        "run",
+        "claude-1",
+        "claude-2",
+        "--coordinator",
+        "claude-1",
+        "-f",
+        list.to_str().unwrap(),
+    ]);
+    assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
+    let task = world.first_task_id();
+    if !host_caps().0 || (mode == "full" && !host_caps().1) {
+        world.wait_task_finished(&task);
+        return;
+    }
+    let report_path = world
+        .home
+        .join("worktrees/example")
+        .join(&task)
+        .join(".delegate-report.json");
+    eventually("delegate report", || report_path.exists());
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(report_path).unwrap()).unwrap();
+    assert_eq!(report["delegate"]["result"]["isError"], true, "{mode}: {report}");
+    let answer = report["delegate"]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        answer.contains("no worker of your team is free now"),
+        "{mode}: {report}"
+    );
+    let seconds = report["seconds"].as_f64().unwrap_or(f64::MAX);
+    assert!(seconds < 20.0, "{mode}: the refusal waited {seconds} seconds: {report}");
+    world.wait_task_finished(&task);
+}
