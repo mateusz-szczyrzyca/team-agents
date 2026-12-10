@@ -3171,6 +3171,11 @@ impl Owner {
             Settled::TurnLimit => Some(Trouble::TurnLimit),
             Settled::Status(_) | Settled::Failed(_) | Settled::Questions | Settled::Paused(_) => None,
         };
+        // A run whose hosted bus works again forgets the failure it was told of, whatever it did: a later failure of the
+        // bus is told once more.
+        if !super::bus_host::failed_in_run(&self.bus_host_failures, task) {
+            self.bus_notices_told.remove(task);
+        }
         let refusal_handled = self.keep_refusal(task, located, &settled, &end, now)?;
         let next = match settled {
             Settled::Status(status) => {
@@ -3488,8 +3493,6 @@ impl Owner {
     /// the status; a status always comes from a reported end, so any other end gets no notice.
     fn bus_not_started_notice(&mut self, task: &TaskId, end: &RunEnd) -> Option<Notice> {
         if !super::bus_host::failed_in_run(&self.bus_host_failures, task) {
-            // The bus of this run started: a later failure of it is told again.
-            self.bus_notices_told.remove(task);
             return None;
         }
         let RunEnd::Reported { outcome } = end else {
