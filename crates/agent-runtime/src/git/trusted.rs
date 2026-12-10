@@ -94,15 +94,6 @@ impl WorktreeGitIdentity {
             common: paths.common,
         }
     }
-    /// Binds paths taken from daemon-controlled creation records.
-    #[must_use]
-    pub fn new(worktree: AbsolutePath, admin: AbsolutePath, common: AbsolutePath) -> Self {
-        Self {
-            worktree,
-            admin,
-            common,
-        }
-    }
 
     /// Checks the pointer and common attributes without executing Git or following symlinks.
     ///

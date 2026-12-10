@@ -26,29 +26,15 @@ fn build_environment(
     paths: BusEnvironmentPaths<'_>,
     startup: &BTreeMap<OsString, OsString>,
 ) -> Result<BTreeMap<OsString, OsString>, std::env::JoinPathsError> {
-    bus_environment(
-        paths.agents_home.as_path(),
-        paths.home.as_path(),
-        paths.binary_dir.as_path(),
-        startup,
-    )
-}
-
-/// Builds the complete environment of a hosted bus from daemon-owned paths and a startup snapshot.
-///
-/// # Errors
-/// Returns a path-list error if the daemon binary directory cannot be represented in `PATH`.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired to the hosted bus in part 1.1d"))]
-fn bus_environment(
-    agents_home: &Path,
-    home: &Path,
-    binary_dir: &Path,
-    startup: &BTreeMap<OsString, OsString>,
-) -> Result<BTreeMap<OsString, OsString>, std::env::JoinPathsError> {
-    let path = std::env::join_paths(std::iter::once(binary_dir).chain(SYSTEM_PATH.into_iter().map(Path::new)))?;
+    let path = std::env::join_paths(
+        std::iter::once(paths.binary_dir.as_path()).chain(SYSTEM_PATH.into_iter().map(Path::new)),
+    )?;
     Ok(BTreeMap::from([
-        (OsString::from("AGENTS_HOME"), agents_home.as_os_str().to_owned()),
-        (OsString::from("HOME"), home.as_os_str().to_owned()),
+        (
+            OsString::from("AGENTS_HOME"),
+            paths.agents_home.as_path().as_os_str().to_owned(),
+        ),
+        (OsString::from("HOME"), paths.home.as_path().as_os_str().to_owned()),
         (
             OsString::from("LANG"),
             startup

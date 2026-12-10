@@ -130,15 +130,6 @@ impl TrustedGitRead {
             home: paths.home,
         }
     }
-    /// Creates an unwired reader; callers must protect these paths before using it outside a sandbox.
-    #[must_use]
-    pub fn new(identity: WorktreeGitIdentity, program: AbsolutePath, home: AbsolutePath) -> Self {
-        Self {
-            identity,
-            program,
-            home,
-        }
-    }
 
     /// Returns the independently recorded working directory required by the narrow adapter.
     #[must_use]
