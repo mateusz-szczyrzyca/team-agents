@@ -251,7 +251,7 @@ impl Owner {
             self.done_exempt.remove(task);
             return;
         }
-        match board_done_check::answer(home, task.as_str(), false).await {
+        match board_done_check::answer(home, task.as_str(), board_done_check::Caller::Other).await {
             Ok(Answer::Yes) => {
                 // Only the first run after a DONE enters the set, and the decision that says why is written then.
                 if self.done_exempt.insert(task.clone())

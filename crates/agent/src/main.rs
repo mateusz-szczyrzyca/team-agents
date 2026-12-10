@@ -71,7 +71,12 @@ mod versions;
 use crate::client::{ClientError, Connection};
 use crate::commands::add::add;
 use crate::commands::answer::{AnswerError, Source, answer};
-use crate::commands::board_done_check::{self, BoardDoneCheckArgs, BoardDoneCheckError};
+use crate::commands::board_done_check::{self, BoardDoneCheckArgs, BoardDoneCheckError, Caller};
+
+/// The caller of the board check for a call made with the hosted-bus environment flag `hosted`.
+const fn check_caller(hosted: bool) -> Caller {
+    if hosted { Caller::HostedBus } else { Caller::Other }
+}
 use crate::commands::bus_relay::{self, BusRelayArgs};
 use crate::commands::control::ControlError;
 use crate::commands::daemon::{DaemonCommandError, daemon};
@@ -1031,7 +1036,12 @@ fn execute_board_done_check(
         .enable_all()
         .build()
         .map_err(CommandError::Runtime)?;
-    let code = runtime.block_on(board_done_check::run(&home, args, environment.hosted_bus(), out))?;
+    let code = runtime.block_on(board_done_check::run(
+        &home,
+        args,
+        check_caller(environment.hosted_bus()),
+        out,
+    ))?;
     Ok(code)
 }
 
