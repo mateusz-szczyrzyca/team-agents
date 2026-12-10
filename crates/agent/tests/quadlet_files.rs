@@ -198,6 +198,59 @@ mod quadlet_files {
     }
 
     #[test]
+    fn the_daemon_mounts_the_test_lock_at_the_same_host_paths() {
+        // The container has its own `/tmp`: the lock's file, queue and progress sample come from the
+        // host at identical paths, so a gate inside the container and one on the host share one lock
+        // and wait for each other (`tools/test-lock.sh`).
+        let volumes = values(DAEMON, "Container", "Volume");
+        for path in [
+            "/tmp/.make.command.lck",
+            "/tmp/.make.command.lck.queue",
+            "/tmp/.make.command.lck.progress",
+        ] {
+            let mount = format!("{path}:{path}:rw");
+            assert!(volumes.contains(&mount), "missing {mount}: {volumes:?}");
+        }
+        // The host paths must exist before Podman binds them: a directory for the queue, plain files
+        // for the lock and the progress sample.
+        let pre = values(DAEMON, "Service", "ExecStartPre");
+        assert!(
+            pre.iter()
+                .any(|line| line.contains("mkdir") && line.contains("/tmp/.make.command.lck.queue")),
+            "the ExecStartPre must create the queue directory: {pre:?}"
+        );
+        assert!(
+            pre.iter()
+                .any(|line| line.contains("touch") && line.contains("/tmp/.make.command.lck.progress")),
+            "the ExecStartPre must create the progress file: {pre:?}"
+        );
+        // `TEST_LOCK_FILE` stays unset: the lock's default path is the mounted one.
+        let environment = values(DAEMON, "Container", "Environment");
+        assert!(
+            !environment.iter().any(|line| line.contains("TEST_LOCK_FILE")),
+            "TEST_LOCK_FILE must stay unset: {environment:?}"
+        );
+    }
+
+    #[test]
+    fn the_daemon_creates_the_lock_file_and_the_progress_file_before_podman_binds_them() {
+        // Podman binds the lock's file and its progress sample as files: each must be created by a
+        // `touch` argument of its own. A substring match would accept the progress file for the lock.
+        let pre = values(DAEMON, "Service", "ExecStartPre");
+        let touched: Vec<&str> = pre
+            .iter()
+            .filter_map(|line| line.strip_prefix("touch "))
+            .flat_map(|args| args.split_whitespace())
+            .collect();
+        for path in ["/tmp/.make.command.lck", "/tmp/.make.command.lck.progress"] {
+            assert!(
+                touched.contains(&path),
+                "the ExecStartPre must create {path} with touch: {pre:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_daemon_gets_the_github_token_as_a_mounted_file_not_the_environment() {
         assert_eq!(
             one(DAEMON, "Container", "Secret"),

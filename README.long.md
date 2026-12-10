@@ -346,6 +346,9 @@ repository.
      line per repository configured in `agents.toml`. Never mount all of `%h/projects` — host notes and scripts there
      must stay outside every container and sandbox.
    - Any extra CLI login directory (for example `Volume=%h/.codex-extra:%h/.codex-extra:rw`) if you use multiple accounts.
+   - Do not remove the three test-lock `Volume=` lines of `team-agents-daemon.container` (`/tmp/.make.command.lck`,
+     `/tmp/.make.command.lck.queue/`, `/tmp/.make.command.lck.progress`, mounted at the same host paths): they are how a gate
+     in the container and a gate on the host wait for each other. Its `ExecStartPre=` lines create them on the host first.
 
    The three named volumes in `config/quadlet/` keep container-only writable state out of your host home:
    `team-agents-home.volume` (`%h:U`, writable container `$HOME`), `team-agents-cargo.volume` (`%h/.cargo`,
@@ -490,12 +493,11 @@ the original host configuration (`cp -a "$backup/agents.toml.host" "$AGENTS_HOME
 - **Identical paths inside and outside:** keep every mount at the same path (`%h/...:%h/...`) with `UserNS=keep-id`
   and `HOME=%h`. Git worktree metadata, `state.json`, `snapshot-checkouts/`, `[accounts.*.env]`, and Claude Code
   session directories all store absolute paths that break if host and container paths differ.
-- **Gates and tests (`tools/test-lock.sh`):** agent builds and gates run inside `team-agents-daemon`, where runs share
-  one PID namespace and one `/tmp/.make.command.lck`. Today host and container gates do not wait for each other;
-  sharing the machine-wide test lock across host and container (mounting `/tmp/.make.command.lck`,
-  `/tmp/.make.command.lck.queue/`, and `/tmp/.make.command.lck.progress` with a PID-namespace-aware `tools/test-lock.sh`)
-  is planned in item 5. Until then, do not run gates on the host while `team-agents-daemon` is running; run manual gates
-  via `podman exec team-agents-daemon ...`.
+- **Gates and tests (`tools/test-lock.sh`):** runs and gates run inside `team-agents-daemon`. The unit mounts the
+  machine's test lock's three `/tmp` paths from the host (`/tmp/.make.command.lck`, `.queue/`, `.progress`) at the same
+  paths, so a gate in the container and a gate on the host wait for each other on one lock. A hung holder in another
+  PID namespace is only reported, never stopped. A branch whose `tools/test-lock.sh` predates this can still signal or
+  drop container processes by PID: merge `main` into it before its gates run beside the daemon.
 - **Per-run resource limits (Layer D):** `systemd-run --user --scope` is unavailable inside a rootless container without
   a D-Bus user session, so Layer D falls back to the container-level cgroup v2 limits (`MemoryMax=`, `CPUQuota=`,
   `TasksMax=` in `team-agents-daemon.container`), alongside the process-group watchdog. Landlock (Layer A) works out of
@@ -2653,7 +2655,7 @@ asked; the command waits for its turn and then for the gate (at most 16 wait; th
 with everything it started, after `gate_timeout_minutes` (default 30, counted from the start of the gate, not from the
 wait) and is recorded as failed. The daemon runs the command with `TEST_LOCK_WAIT=1`, so a gate that finds the machine's
 test lock held by another test run waits in line for it instead of being refused; that wait is part of the gate's time. Only `tools/test-lock.sh` itself holds the lock, not the
-commands it runs, so a process a test leaves behind does not keep it once the gate is over; stopping or pausing the task stops its gate too. A holder of the test lock is taken for hung — its test run stopped and the lock taken over by the next in line — only when it is alive past `TEST_LOCK_STALE_MIN` minutes (default 10) *and* its process group has used no CPU for `TEST_LOCK_IDLE_SEC` seconds (default 60), or when it is past `TEST_LOCK_MAX_MIN` minutes (default 30), whatever it does; a gate that is slow under the load of other teams but works is left alone. The CPU is sampled by whoever asks for the lock, into `<lock file>.progress`, and the stop message says why: `no CPU for <n> s` or `past <m> min`. The result is recorded with the commit
+commands it runs, so a process a test leaves behind does not keep it once the gate is over; stopping or pausing the task stops its gate too. A holder of the test lock is taken for hung — its test run stopped and the lock taken over by the next in line — only when it is alive past `TEST_LOCK_STALE_MIN` minutes (default 10) *and* its process group has used no CPU for `TEST_LOCK_IDLE_SEC` seconds (default 60), or when it is past `TEST_LOCK_MAX_MIN` minutes (default 30), whatever it does; a gate that is slow under the load of other teams but works is left alone. The CPU is sampled by whoever asks for the lock, into `<lock file>.progress`, and the stop message says why: `no CPU for <n> s` or `past <m> min`. A holder that runs in another PID namespace — a gate inside the daemon's container — is never stopped from here: the caller names it and waits for the holder to end, because its process-group number means nothing on this side. A waiter is kept in line by an `flock` on its place file, not by a PID, so a waiter that runs in another PID namespace is not dropped either. A test run of a branch whose `tools/test-lock.sh` predates this (it judges waiters and holders by PID) still excludes the others by the `flock` on the lock file, but it judges a holder of another PID namespace by its PID: it can drop a waiter of the container's place or, once the holder looks stale, signal the container holder's process-group number. Update the branch (merge the base branch) before its gates run beside the daemon's container. The result is recorded with the commit
 (`HEAD`) and whether the tree was clean, in `tasks/<task>/gate.json` and the task's activity log, and the full output is
 in `tasks/<task>/gate-<n>.log`. The preceding record is kept in `tasks/<task>/gate-previous.json` to disclose a
 second-run pass; older task directories without that optional file remain readable. A tree is not clean when a file is changed or untracked, when a merge waits to be committed
