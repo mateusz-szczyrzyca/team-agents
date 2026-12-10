@@ -43,8 +43,8 @@ pub(super) enum InodeKind {
 
 /// Computes the exact Landlock filesystem rights granted to one `PathBeneath` entry.
 ///
-/// `AccessFs::ResolveUnix` is granted only to `writable` entries and to non-directory `readable` entries (an
-/// explicitly listed socket file such as `agent.sock`), never to a `readable` directory (such as `/run`).
+/// Connect-only entries grant exactly `AccessFs::ResolveUnix` when pathname socket restrictions are active.
+/// In `full`, writable entries and non-directory readable entries also receive it; readable directories do not.
 pub(super) fn entry_access(plan: &SandboxPlan, kind: EntryKind, target: InodeKind) -> BitFlags<AccessFs> {
     let mut write_rights = AccessFs::from_write(ABI::V3);
     if plan.ioctl_dev() {
