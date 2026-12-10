@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 /// Tasks whose hosted bus failed to start in their current run. The run's future records a failure and the owner
 /// reads it when it settles the run, so a run without its bus is told to the human instead of being retried silently.
@@ -77,6 +78,7 @@ impl Host {
         std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
         let stop = cancel.clone();
         let socket_label = socket.display().to_string();
+        let span = tracing::Span::current();
         let join = tokio::spawn(async move {
             let _cleanup = cleanup;
             loop {
@@ -112,12 +114,9 @@ impl Host {
                     }
                     status = child.wait() => {
                         let status = status?;
-                        // agentbus does not ignore SIGPIPE: a client that closes while an answer is pending
-                        // kills the process with it. That ends this connection only; the next one gets a fresh process.
-                        let broken_pipe = std::os::unix::process::ExitStatusExt::signal(&status)
-                            == Some(rustix::process::Signal::PIPE.as_raw());
-                        // Any other failure ends this connection only: the restarted MCP server of the run is served by a new process.
-                        if !status.success() && !broken_pipe {
+                        // A failure ends this connection only: agentbus does not ignore SIGPIPE, so a client that closes
+                        // while an answer is pending kills the process, and the next connection gets a fresh process.
+                        if !status.success() {
                             tracing::error!(event = agent_core::log::LogEvent::BusHostFailed.as_str(),
                                 socket = %socket_label, error = %format!("hosted bus exited with {status}"),
                                 "hosted bus connection ended with an error");
@@ -126,7 +125,8 @@ impl Host {
                 }
                 group.kill()?;
             }
-        });
+        }
+        .instrument(span));
         Ok(Self {
             cancel,
             join: Some(join),
@@ -369,6 +369,10 @@ pub(super) async fn launch(
         ] {
             arguments.extend([OsString::from(flag), path.as_os_str().to_owned()]);
         }
+        // The connection task logs its failures later, after this call returns: it carries the span of the run, which
+        // gives those records their task and run.
+        let span = tracing::info_span!("bus_host", task = %job.task, run = %job.run);
+        let _entered = span.enter();
         Host::bind(inputs.inputs.clone(), &socket, arguments, cancel.child_token()).map_err(HostError::from)
     }
     .await;
