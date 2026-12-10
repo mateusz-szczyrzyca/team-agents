@@ -36,7 +36,13 @@ pub(crate) struct Environment {
     /// How the team of the run this process belongs to publishes its items, as `AGENT_PUBLICATION` told it: the commit
     /// guard judges a merge only for the mode that publishes each item from its branch of its own.
     publication: PublicationMode,
+    /// Whether this process is the bus the daemon hosts for a sandboxed run, as `AGENT_HOSTED_BUS` tells it: only such a
+    /// bus reads the protected creation records of its worktrees.
+    hosted_bus: bool,
 }
+
+/// The environment variable the daemon sets for the bus it hosts; the value `1` marks a hosted bus.
+pub(crate) const HOSTED_BUS_VARIABLE: &str = "AGENT_HOSTED_BUS";
 
 /// The machine's offset from UTC at `at`, or nothing when the machine cannot tell it: the zone then shows UTC, marked.
 fn system_offset_at(at: OffsetDateTime) -> Option<UtcOffset> {
@@ -163,6 +169,7 @@ impl Environment {
             offset_error,
             zone,
             publication: publication_of(std::env::var(PublicationMode::ENVIRONMENT_VARIABLE).ok().as_deref()),
+            hosted_bus: std::env::var_os(HOSTED_BUS_VARIABLE).is_some_and(|value| value == "1"),
         }
     }
 
@@ -178,6 +185,7 @@ impl Environment {
             offset_error: None,
             zone: Zone::Utc,
             publication: PublicationMode::Integration,
+            hosted_bus: false,
         }
     }
 
@@ -239,6 +247,11 @@ impl Environment {
     /// anything about through [`PublicationMode::ENVIRONMENT_VARIABLE`].
     pub(crate) const fn publication(&self) -> PublicationMode {
         self.publication
+    }
+
+    /// Whether this process is a bus the daemon hosts for a sandboxed run, see [`HOSTED_BUS_VARIABLE`].
+    pub(crate) const fn hosted_bus(&self) -> bool {
+        self.hosted_bus
     }
 
     /// The home of the harness.

@@ -41,6 +41,10 @@ pub(super) fn build_environment(
                 .unwrap_or_else(|| OsString::from("C")),
         ),
         (OsString::from("PATH"), path),
+        (
+            OsString::from(crate::environment::HOSTED_BUS_VARIABLE),
+            OsString::from("1"),
+        ),
     ]))
 }
 

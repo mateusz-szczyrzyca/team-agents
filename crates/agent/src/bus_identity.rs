@@ -57,24 +57,32 @@ fn absolute(path: &Path) -> Result<AbsolutePath, IdentityError> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error).into())
 }
 
+/// Spells a path under the daemon's home with the home itself resolved. The home may be reached through a link the
+/// operator chose; a link inside the checkout stays refused by the contained readers.
+fn resolved(home: &Home, path: &Path) -> Result<PathBuf, IdentityError> {
+    let relative = path.strip_prefix(home.root()).map_err(io::Error::other)?;
+    Ok(home.root().canonicalize()?.join(relative))
+}
+
 /// Records a newly created worktree before any agent can change its pointer.
 pub(crate) fn capture(home: &Home, worktree: &Path) -> Result<(), IdentityError> {
+    let path = resolved(home, &record_path(home, worktree)?)?;
+    let checkout = resolved(home, worktree)?;
     let read = crate::commands::delegation_check::read_contained_plan;
-    let pointer = String::from_utf8(read(&worktree.join(".git"))?)
+    let pointer = String::from_utf8(read(&checkout.join(".git"))?)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let target = pointer
         .trim_end()
         .strip_prefix("gitdir: ")
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid new worktree pointer"))?;
-    let admin = worktree.join(target).canonicalize()?;
+    let admin = checkout.join(target).canonicalize()?;
     let common = String::from_utf8(read(&admin.join("commondir"))?)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let record = Record {
-        worktree: absolute(worktree)?,
+        worktree: absolute(&checkout)?,
         admin: absolute(&admin)?,
         common: absolute(&admin.join(common.trim_end()).canonicalize()?)?,
     };
-    let path = record_path(home, worktree)?;
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("identity has no parent"))?;
@@ -99,9 +107,9 @@ pub(crate) fn record_created(home: &Home, worktree: &Path) {
 
 /// Loads an independently recorded identity, never repairing one from mutable metadata.
 pub(crate) fn load(home: &Home, worktree: &Path) -> Result<TrustedGitRead, IdentityError> {
-    let mut fields: std::collections::BTreeMap<String, AbsolutePath> = serde_json::from_slice(
-        &crate::commands::delegation_check::read_contained_plan(&record_path(home, worktree)?)?,
-    )?;
+    let record_file = resolved(home, &record_path(home, worktree)?)?;
+    let mut fields: std::collections::BTreeMap<String, AbsolutePath> =
+        serde_json::from_slice(&crate::commands::delegation_check::read_contained_plan(&record_file)?)?;
     let mut field = |key| {
         fields
             .remove(key)
@@ -112,7 +120,8 @@ pub(crate) fn load(home: &Home, worktree: &Path) -> Result<TrustedGitRead, Ident
         admin: field("admin")?,
         common: field("common")?,
     };
-    if record.worktree.as_path() != worktree {
+    let checkout = resolved(home, worktree)?;
+    if record.worktree.as_path() != checkout {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "worktree record mismatch").into());
     }
     let identity = WorktreeGitIdentity::from_paths(WorktreeGitPaths {
@@ -124,7 +133,7 @@ pub(crate) fn load(home: &Home, worktree: &Path) -> Result<TrustedGitRead, Ident
     Ok(TrustedGitRead::from_paths(TrustedGitPaths {
         identity,
         program: absolute(Path::new("/usr/bin/git"))?,
-        home: absolute(home.root())?,
+        home: absolute(&home.root().canonicalize()?)?,
     }))
 }
 

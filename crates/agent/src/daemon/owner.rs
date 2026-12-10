@@ -715,6 +715,8 @@ pub(super) struct Owner {
     started_at: time::UtcDateTime,
     /// Trusted hosted-bus inputs resolved before any run starts.
     bus_inputs: std::sync::Arc<Result<super::bus_host::Prepared, super::bus_host::HostError>>,
+    /// Tasks whose hosted bus failed to start in their current run, shared with the runs that record it.
+    bus_host_failures: std::sync::Arc<super::bus_host::HostFailures>,
     /// Last removal attempt per team, limiting retries to the idle scan interval.
     idle_attempts: HashMap<TeamId, Timestamp>,
     /// The runs that are going.
@@ -971,6 +973,7 @@ impl Owner {
         Self {
             started_at: agent_core::ids::Clock::now(&parts.clock),
             bus_inputs: std::sync::Arc::new(super::bus_host::prepare(parts.store.home(), &parts.settings.config)),
+            bus_host_failures: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             idle_attempts: HashMap::new(),
             parts: Box::new(parts),
             runs: JoinSet::new(),
@@ -2031,6 +2034,9 @@ impl Owner {
         let hold = WatchdogHold::new();
         self.holds.insert(task.clone(), hold.clone());
         let bus_inputs = std::sync::Arc::clone(&self.bus_inputs);
+        // A new run starts with a hosted bus until its own launch says otherwise.
+        super::bus_host::set_failure(&self.bus_host_failures, &task, false);
+        let bus_failures = std::sync::Arc::clone(&self.bus_host_failures);
         let home = self.parts.store.home().clone();
         let config = &self.parts.settings.config;
         let mode = sandbox.as_ref().map_or_else(
@@ -2046,7 +2052,7 @@ impl Owner {
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let handle = self.runs.spawn(Scoped::new(
             async move {
-                let host = super::bus_host::launch(&mut job, mode, &bus_inputs, &home, &cancel).await?;
+                let host = super::bus_host::launch(&mut job, mode, &bus_inputs, &home, &cancel, &bus_failures).await?;
                 let cleanup_job = job.clone();
                 let result = engine
                     .run_held_with_sandbox(job, account.as_ref(), sandbox.as_ref(), &cancel, &hold)
@@ -3515,6 +3521,14 @@ impl Owner {
             }
             None => (false, false),
         };
+        // A run whose hosted bus never started had no tool: the retry would repeat it without one, so the human is told at
+        // once, with the notice of a run without tools.
+        if !used_tool && super::bus_host::failed_in_run(&self.bus_host_failures, task) {
+            let Notice::Failed { message } = notice else {
+                return Ok((TaskStatus::Failed, Some(notice)));
+            };
+            return Ok((TaskStatus::Failed, Some(Notice::FailedNoTool { message })));
+        }
         if after_failed_without_tool(end, used_tool, first_of_session, already_retried) == AfterFailedWithoutTool::Retry
         {
             if let Err(source) = self.parts.state.renew_task(task, Trouble::NoToolCall, at) {

@@ -1031,7 +1031,7 @@ fn execute_board_done_check(
         .enable_all()
         .build()
         .map_err(CommandError::Runtime)?;
-    let code = runtime.block_on(board_done_check::run(&home, args, out))?;
+    let code = runtime.block_on(board_done_check::run(&home, args, environment.hosted_bus(), out))?;
     Ok(code)
 }
 

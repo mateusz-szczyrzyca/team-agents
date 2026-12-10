@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use agent_core::board_done::{Verdict, board_done_verdict};
@@ -21,6 +21,14 @@ pub(crate) enum AdapterError {
     /// The caller is outside its independently recorded worktree.
     #[error("hosted-bus git working directory does not match its task")]
     WorkingDirectory,
+    /// The working directory could not be resolved to its physical path to compare with the worktree.
+    #[error("cannot resolve hosted-bus git working directory {path:?}")]
+    Directory {
+        /// The directory as the caller named it.
+        path: PathBuf,
+        /// Filesystem failure of the resolution.
+        source: io::Error,
+    },
     /// The trusted reader could not establish the commit.
     #[error(transparent)]
     Read(#[from] ReadError),
@@ -75,7 +83,12 @@ pub(crate) async fn head_adapter(
     if arguments != ["rev-parse", "--verify", "HEAD^{commit}"] {
         return Err(AdapterError::Arguments);
     }
-    if cwd != reader.worktree() {
+    // The worktree is recorded by its physical path; a link the operator chose to reach it is resolved, not refused.
+    let physical = cwd.canonicalize().map_err(|source| AdapterError::Directory {
+        path: cwd.to_owned(),
+        source,
+    })?;
+    if physical != reader.worktree() {
         return Err(AdapterError::WorkingDirectory);
     }
     writeln!(out, "{}", reader.head().await?).map_err(AdapterError::Output)

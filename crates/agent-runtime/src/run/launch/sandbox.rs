@@ -160,54 +160,55 @@ fn decide_or_refuse(
     })
 }
 
-/// Replaces direct bus grants only for daemon-hosted relay clients.
+/// Removes the shared bus directory from every sandboxed run and adds the relay socket when the run has one.
 fn hosted_rules(
     parts: &EngineParts,
     job: &RunJob,
     task_places: &TaskPlaces,
     core_rules: agent_core::sandbox::SandboxRules,
 ) -> Result<agent_core::sandbox::SandboxRules, RunError> {
-    let rules = if let Some(command) = job.mcp_servers.get(&agent_core::cli::McpServerKind::Agentbus)
-        && let [relay, socket] = command.args().as_slice()
-        && relay == "_bus-relay"
-    {
-        let socket = absolute(Path::new(socket))?;
-        let rules = core_rules
-            .without_place(task_places.bus_dir.as_path())
-            .with_connectable(socket);
-        hosted::check_writable(rules.writable(), parts.store.home().root()).map_err(|source| RunError::LayDown {
-            path: parts.store.home().root().to_owned(),
-            source,
-        })?;
-        hosted::check_writable(rules.readable().unwrap_or_default(), parts.store.home().root()).map_err(|source| {
-            RunError::LayDown {
-                path: parts.store.home().root().to_owned(),
-                source,
-            }
-        })?;
-        let executable = std::env::current_exe().map_err(|source| RunError::LayDown {
-            path: parts.store.home().root().to_owned(),
-            source,
-        })?;
-        let mut protected = vec![
-            executable.parent().unwrap_or(&executable),
-            Path::new("/usr/bin"),
-            Path::new("/bin"),
-            Path::new("/usr/sbin"),
-            Path::new("/sbin"),
-        ];
-        let bus = parts.config.binaries().agentbus.as_path();
-        if bus.is_absolute() {
-            protected.push(bus.parent().unwrap_or(bus));
-        }
-        hosted::check_programs(rules.writable(), &protected).map_err(|source| RunError::LayDown {
-            path: parts.store.home().root().to_owned(),
-            source,
-        })?;
-        rules
-    } else {
-        core_rules
+    let socket = match job.mcp_servers.get(&agent_core::cli::McpServerKind::Agentbus) {
+        Some(command) => match command.args().as_slice() {
+            [relay, socket] if relay == "_bus-relay" => Some(absolute(Path::new(socket))?),
+            _ => None,
+        },
+        None => None,
     };
+    // Every sandboxed run loses the shared bus directory, with or without a relay: a run without its bus must not be
+    // able to rewrite the state of the bus of every team.
+    let mut rules = core_rules.without_place(task_places.bus_dir.as_path());
+    if let Some(socket) = socket {
+        rules = rules.with_connectable(socket);
+    }
+    hosted::check_writable(rules.writable(), parts.store.home().root()).map_err(|source| RunError::LayDown {
+        path: parts.store.home().root().to_owned(),
+        source,
+    })?;
+    hosted::check_writable(rules.readable().unwrap_or_default(), parts.store.home().root()).map_err(|source| {
+        RunError::LayDown {
+            path: parts.store.home().root().to_owned(),
+            source,
+        }
+    })?;
+    let executable = std::env::current_exe().map_err(|source| RunError::LayDown {
+        path: parts.store.home().root().to_owned(),
+        source,
+    })?;
+    let mut protected = vec![
+        executable.parent().unwrap_or(&executable),
+        Path::new("/usr/bin"),
+        Path::new("/bin"),
+        Path::new("/usr/sbin"),
+        Path::new("/sbin"),
+    ];
+    let bus = parts.config.binaries().agentbus.as_path();
+    if bus.is_absolute() {
+        protected.push(bus.parent().unwrap_or(bus));
+    }
+    hosted::check_programs(rules.writable(), &protected).map_err(|source| RunError::LayDown {
+        path: parts.store.home().root().to_owned(),
+        source,
+    })?;
     Ok(rules)
 }
 

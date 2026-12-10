@@ -1,9 +1,33 @@
 //! One daemon-owned listener and serial bus process per sandboxed run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
+
+/// Tasks whose hosted bus failed to start in their current run. The run's future records a failure and the owner
+/// reads it when it settles the run, so a run without its bus is told to the human instead of being retried silently.
+pub(super) type HostFailures = std::sync::Mutex<HashSet<agent_core::ids::TaskId>>;
+
+/// Records whether the hosted bus of `task` failed in its current run; `failed` false forgets an earlier failure.
+pub(super) fn set_failure(failures: &HostFailures, task: &agent_core::ids::TaskId, failed: bool) {
+    // The set only holds task identifiers, so a lock poisoned by another panic still guards a consistent set.
+    let mut set = failures.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if failed {
+        set.insert(task.clone());
+    } else {
+        set.remove(task);
+    }
+}
+
+/// Whether the hosted bus of `task` failed to start in its current run.
+pub(super) fn failed_in_run(failures: &HostFailures, task: &agent_core::ids::TaskId) -> bool {
+    // A poisoned lock still guards a consistent set of task identifiers, see `set_failure`.
+    failures
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(task)
+}
 
 /// Inputs selected before launching a sandboxed run.
 #[derive(Clone)]
@@ -281,6 +305,7 @@ pub(super) async fn launch(
     prepared: &Result<Prepared, HostError>,
     home: &agent_runtime::store::Home,
     cancel: &CancellationToken,
+    failures: &HostFailures,
 ) -> Result<Option<Host>, agent_runtime::run::RunError> {
     use agent_core::cli::McpServerKind;
     use agent_runtime::run::RunError;
@@ -306,6 +331,7 @@ pub(super) async fn launch(
     let inputs = match prepared {
         Ok(inputs) => inputs,
         Err(error) => {
+            set_failure(failures, &job.task, true);
             failed(job, &socket, error);
             return Ok(None);
         }
@@ -326,6 +352,7 @@ pub(super) async fn launch(
     match result {
         Ok(host) => Ok(Some(host)),
         Err(error) => {
+            set_failure(failures, &job.task, true);
             failed(job, &socket, &error);
             Ok(None)
         }

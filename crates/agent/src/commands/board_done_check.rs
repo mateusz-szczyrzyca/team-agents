@@ -77,15 +77,17 @@ pub(crate) enum Answer {
 pub(crate) async fn run(
     home: &Home,
     args: &BoardDoneCheckArgs,
+    hosted: bool,
     out: &mut impl Write,
 ) -> Result<ExitCode, BoardDoneCheckError> {
-    if let Ok(task) = TaskId::from_str(&args.task)
+    if hosted
+        && let Ok(task) = TaskId::from_str(&args.task)
         && let Some(path) = find_worktree(home, &task).await?
         && let RecordedCheck::Trusted { reader, gate } = recorded_check(home, &path, &task)
     {
         return trusted::run(&reader, gate.as_ref(), out).await;
     }
-    match answer(home, &args.task).await? {
+    match answer(home, &args.task, hosted).await? {
         Answer::Yes => Ok(ExitCode::SUCCESS),
         Answer::No(line) => {
             writeln!(out, "{line}").map_err(BoardDoneCheckError::Output)?;
@@ -96,10 +98,14 @@ pub(crate) async fn run(
 
 /// Whether the result of `task` may be submitted.
 ///
+/// `hosted` is true only for a check made by the bus the daemon hosts: the protected creation record of a worktree is
+/// trusted there, and in every other call (a daemon round limit, an installation without the hosted bus) the check is
+/// the one that has always answered, whatever records the creation of the worktree left.
+///
 /// # Errors
 /// [`BoardDoneCheckError::Read`] when the home's directories cannot be read, [`BoardDoneCheckError::GateRecord`] when
 /// the record is there and does not read.
-pub(crate) async fn answer(home: &Home, task: &str) -> Result<Answer, BoardDoneCheckError> {
+pub(crate) async fn answer(home: &Home, task: &str, hosted: bool) -> Result<Answer, BoardDoneCheckError> {
     let task = match TaskId::from_str(task) {
         Ok(task) => task,
         Err(not_a_task) => return Ok(Answer::No(unknown_task(task, &not_a_task))),
@@ -120,10 +126,12 @@ pub(crate) async fn answer(home: &Home, task: &str) -> Result<Answer, BoardDoneC
     let Some(path) = find_worktree(home, &task).await? else {
         return Ok(Answer::Yes);
     };
-    match recorded_check(home, &path, &task) {
-        RecordedCheck::Trusted { reader, gate } => return Ok(trusted::answer(&reader, gate.as_ref()).await),
-        RecordedCheck::Refused(line) => return Ok(Answer::No(line)),
-        RecordedCheck::Legacy => {}
+    if hosted {
+        match recorded_check(home, &path, &task) {
+            RecordedCheck::Trusted { reader, gate } => return Ok(trusted::answer(&reader, gate.as_ref()).await),
+            RecordedCheck::Refused(line) => return Ok(Answer::No(line)),
+            RecordedCheck::Legacy => {}
+        }
     }
     let worktree = match inspect(&path).await {
         Ok(worktree) => worktree,
