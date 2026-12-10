@@ -116,8 +116,8 @@ fn inspect_traversal(path: &Path, roots: &[PathBuf]) -> Result<(), ResolveError>
             Component::CurDir => {}
             Component::ParentDir => {
                 // Unix parent traversal at the root remains at the root.
-                if let Some(parent) = current.parent() {
-                    current = parent.to_owned();
+                if !current.pop() {
+                    current = PathBuf::from("/");
                 }
             }
             Component::Normal(name) => {

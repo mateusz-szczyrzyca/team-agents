@@ -10,7 +10,7 @@ const SYSTEM_PATH: [&str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 
 /// Named daemon-owned absolute paths admitted to the hosted bus environment.
 #[cfg_attr(not(test), expect(dead_code, reason = "wired to the hosted bus in part 1.1d"))]
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct BusEnvironmentPaths<'a> {
     /// Daemon's state directory.
     agents_home: &'a AbsolutePath,
