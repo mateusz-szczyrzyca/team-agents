@@ -88,7 +88,7 @@ pub enum ReadError {
         source: CaptureError,
     },
     /// Git returned a failure status.
-    #[error("trusted git read failed: {status:?}")]
+    #[error("trusted git {operation:?} read failed: {status:?}")]
     Exit {
         /// Fixed operation that failed.
         operation: ReadOperation,
@@ -96,7 +96,7 @@ pub enum ReadError {
         status: ExitReport,
     },
     /// Captured output exceeded its bound.
-    #[error("trusted git output exceeded its limit")]
+    #[error("trusted git {operation:?} output exceeded its limit")]
     Truncated {
         /// Fixed operation that exceeded the bound.
         operation: ReadOperation,
@@ -124,6 +124,29 @@ impl TrustedGitRead {
     #[must_use]
     pub fn worktree(&self) -> &Path {
         self.identity.worktree.as_path()
+    }
+
+    /// Refuses submodules without spawning Git in their writable repositories.
+    async fn reject_gitlinks(&self) -> Result<(), ReadError> {
+        let output = self.read(ReadOperation::Gitlinks).await?;
+        if output.exit != (ExitReport::Exited { code: 0 }) {
+            return Err(ReadError::Exit {
+                operation: ReadOperation::Gitlinks,
+                status: output.exit,
+            });
+        }
+        if output.stdout.bytes.is_empty() {
+            return Ok(());
+        }
+        let records = output.stdout.bytes.strip_suffix(&[0]).ok_or(ReadError::Index)?;
+        for mode in records.split(|byte| *byte == 0) {
+            match mode {
+                b"100644" | b"100755" | b"120000" => {}
+                b"160000" => return Err(ReadError::Gitlink),
+                _ => return Err(ReadError::Index),
+            }
+        }
+        Ok(())
     }
 
     /// Reads the task's HEAD without permitting arbitrary revisions or commands.
@@ -166,6 +189,7 @@ impl TrustedGitRead {
             }
         };
         let tree = if status.stdout.bytes.is_empty() && !merging {
+            self.reject_gitlinks().await?;
             GateTree::Clean
         } else {
             GateTree::NotClean
