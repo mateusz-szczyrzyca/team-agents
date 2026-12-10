@@ -1027,4 +1027,46 @@ mod git_range {
         let round_facts = git_facts.with_description("");
         assert_eq!(round_facts.inline_tests, expected);
     }
+
+    #[tokio::test]
+    async fn red_commit_adding_lines_only_above_cfg_test_module_has_no_inline_tests() {
+        let (_tmp, repo) = repository();
+        write(
+            &repo,
+            "src/lib.rs",
+            b"pub fn answer() -> u32 {\n    42\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn baseline() {}\n}\n",
+        );
+        let base = commit_all(&repo, "Initial");
+
+        write(
+            &repo,
+            "src/lib.rs",
+            b"pub fn answer() -> u32 {\n    42\n}\n\npub fn extra() -> u32 {\n    7\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn baseline() {}\n}\n",
+        );
+        let red = commit_all(&repo, "RED: add production stub only");
+
+        let git_facts = handle(&repo).round_git_facts(&base, &red).await.unwrap();
+        assert_eq!(git_facts.inline_tests, []);
+    }
+
+    #[tokio::test]
+    async fn non_red_commit_adding_lines_in_cfg_test_module_has_no_inline_tests() {
+        let (_tmp, repo) = repository();
+        write(
+            &repo,
+            "src/lib.rs",
+            b"pub fn answer() -> u32 {\n    42\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn baseline() {}\n}\n",
+        );
+        let base = commit_all(&repo, "Initial");
+
+        write(
+            &repo,
+            "src/lib.rs",
+            b"pub fn answer() -> u32 {\n    42\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn baseline() {}\n\n    #[test]\n    fn added_without_red() {}\n}\n",
+        );
+        let non_red = commit_all(&repo, "Add inline test without prefix");
+
+        let git_facts = handle(&repo).round_git_facts(&base, &non_red).await.unwrap();
+        assert_eq!(git_facts.inline_tests, []);
+    }
 }
