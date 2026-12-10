@@ -1967,10 +1967,7 @@ impl SandboxEventFixture {
         use agent_runtime::harness_prompts::HarnessPrompts;
         use agent_runtime::store::{Home, StateStore};
 
-        let dir = tempfile::Builder::new()
-            .prefix("ev-")
-            .tempdir_in("/var/tmp")
-            .unwrap();
+        let dir = tempfile::Builder::new().prefix("ev-").tempdir_in("/var/tmp").unwrap();
         let root = dir.path().canonicalize().unwrap();
         let home_root = root.join("agents-home");
         let worktree = root.join("wt");
