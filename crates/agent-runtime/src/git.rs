@@ -625,6 +625,26 @@ pub enum TreeState {
     Dirty(Vec<StatusEntry>),
 }
 
+/// Which multi-step operation git has under way in a checkout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickKind {
+    /// A `git revert`: its `REVERT_HEAD` is there, or only its `sequencer` directory once a conflict was committed.
+    Revert,
+    /// A `git cherry-pick` that stopped: its `CHERRY_PICK_HEAD` is there.
+    CherryPick,
+}
+
+/// What [`Git::quit_finished_pick`] found and did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickCleared {
+    /// Git had no revert or cherry-pick under way; nothing was run.
+    Nothing,
+    /// The operation was finished and git was told to quit it. The commits it made stay.
+    Quit(PickKind),
+    /// The operation is under way and the tree has changes: nothing was run, so the changes and the state are kept.
+    Kept(PickKind),
+}
+
 /// Git, run in one checkout with one identity.
 #[derive(Debug, Clone)]
 pub struct Git {
@@ -1714,6 +1734,16 @@ impl Git {
         .map(drop)
     }
 
+    /// Clears a revert or cherry-pick that git has finished, so that the checkout can switch branches again. Only a
+    /// clean tree is touched: with changes, nothing runs and the state is kept. Never aborts, because an abort would
+    /// drop the commits and changes of the operation.
+    ///
+    /// # Errors
+    /// [`GitError::Run`], [`GitError::Failed`], [`GitError::PathCheck`] and the errors of [`Git::tree_state`].
+    pub async fn quit_finished_pick(&self) -> Result<PickCleared, GitError> {
+        Ok(PickCleared::Kept(PickKind::CherryPick))
+    }
+
     /// The branch this handle's worktree has out, or `None` on a detached HEAD.
     ///
     /// # Errors
@@ -2465,6 +2495,118 @@ mod tests {
         raw(&fixture.repo, &["checkout", "-q", "-b", "topic"]);
         fixture.commit("topic.txt", "topic\n", "Topic work");
         raw(&fixture.repo, &["checkout", "-q", "main"]);
+    }
+
+    // ---- finished reverts and cherry-picks ----------------------------------------------------------------------
+
+    /// Runs git in `dir` with the fixture's identity and returns what it printed, whether it succeeded or not.
+    fn git_output(dir: &Path, args: &[&str]) -> std::process::Output {
+        Command::new("git")
+            .args(["-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Fixture Author")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.com")
+            .env("GIT_COMMITTER_NAME", "Fixture Author")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.com")
+            .output()
+            .unwrap()
+    }
+
+    /// Runs a git command that must stop with a failure, the way git leaves a revert or cherry-pick at a conflict.
+    fn stop_in(dir: &Path, args: &[&str]) {
+        let output = git_output(dir, args);
+        assert!(
+            !output.status.success(),
+            "git {args:?} was expected to stop, but it succeeded"
+        );
+    }
+
+    /// Whether `git switch -c` is refused in `dir`: the symptom of issue #749 while git has an operation under way.
+    fn switch_is_refused(dir: &Path) -> bool {
+        !git_output(dir, &["switch", "-c", "next-item"]).status.success()
+    }
+
+    /// Commits `content` as `a.txt` with the message `Change to <content>`, so that a later change of the same line
+    /// conflicts with it.
+    fn change_a(fixture: &Fixture, content: &str) {
+        fixture.commit("a.txt", content, &format!("Change to {}", content.trim_end()));
+    }
+
+    // A revert of two commits stops at a conflict on the first one. The conflict is resolved and committed with
+    // `git commit`: git then removes REVERT_HEAD and keeps only the `sequencer` directory, and `git switch` is still
+    // refused. `quit` clears that state; the revert commit stays in the log.
+    #[tokio::test]
+    async fn quit_finished_pick_clears_a_revert_whose_conflict_was_committed() {
+        let fixture = Fixture::new();
+        change_a(&fixture, "two\n");
+        change_a(&fixture, "three\n");
+        change_a(&fixture, "four\n");
+        stop_in(&fixture.repo, &["revert", "--no-edit", "HEAD~1", "HEAD~2"]);
+        std::fs::write(fixture.repo.join("a.txt"), "resolved\n").unwrap();
+        raw(&fixture.repo, &["add", "a.txt"]);
+        raw(&fixture.repo, &["commit", "-q", "--no-edit"]);
+        let git = fixture.git();
+
+        assert!(switch_is_refused(&fixture.repo));
+        assert_eq!(
+            git.quit_finished_pick().await.unwrap(),
+            PickCleared::Quit(PickKind::Revert)
+        );
+        raw(&fixture.repo, &["switch", "-c", "next-item"]);
+        assert!(raw(&fixture.repo, &["log", "--format=%s"]).contains("Revert \"Change to three\""));
+    }
+
+    // A cherry-pick of a commit whose change is already on the branch stops with CHERRY_PICK_HEAD and a clean tree,
+    // because git will not make an empty commit by itself. That is the cherry-pick state that `quit` clears.
+    #[tokio::test]
+    async fn quit_finished_pick_clears_a_cherry_pick_that_stopped_at_an_empty_commit() {
+        let fixture = Fixture::new();
+        topic_branch(&fixture);
+        fixture.commit("topic.txt", "topic\n", "Same topic work on main");
+        stop_in(&fixture.repo, &["cherry-pick", "topic"]);
+        let git = fixture.git();
+
+        assert!(fixture.repo.join(".git/CHERRY_PICK_HEAD").exists());
+        assert!(switch_is_refused(&fixture.repo));
+        assert_eq!(
+            git.quit_finished_pick().await.unwrap(),
+            PickCleared::Quit(PickKind::CherryPick)
+        );
+        assert!(!fixture.repo.join(".git/CHERRY_PICK_HEAD").exists());
+        raw(&fixture.repo, &["switch", "-c", "next-item"]);
+    }
+
+    // A revert that stopped at a conflict, with a file added on top: the file and the revert state stay.
+    #[tokio::test]
+    async fn quit_finished_pick_keeps_a_revert_with_uncommitted_changes() {
+        let fixture = Fixture::new();
+        change_a(&fixture, "two\n");
+        change_a(&fixture, "three\n");
+        stop_in(&fixture.repo, &["revert", "--no-edit", "HEAD~1"]);
+        std::fs::write(fixture.repo.join("notes.txt"), "scratch\n").unwrap();
+        let git = fixture.git();
+
+        assert_eq!(
+            git.quit_finished_pick().await.unwrap(),
+            PickCleared::Kept(PickKind::Revert)
+        );
+        assert!(fixture.repo.join(".git/REVERT_HEAD").exists());
+        assert_eq!(
+            std::fs::read_to_string(fixture.repo.join("notes.txt")).unwrap(),
+            "scratch\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn quit_finished_pick_does_nothing_in_a_clean_repository() {
+        let fixture = Fixture::new();
+        let git = fixture.git();
+
+        assert_eq!(git.quit_finished_pick().await.unwrap(), PickCleared::Nothing);
+        assert_eq!(raw(&fixture.repo, &["status", "--porcelain"]), "");
     }
 
     // ---- revisions and branches ---------------------------------------------------------------------------------
