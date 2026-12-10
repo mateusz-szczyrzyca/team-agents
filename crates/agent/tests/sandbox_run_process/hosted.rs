@@ -283,7 +283,11 @@ fn delegate_for_a_plan_step_with_no_free_worker_is_refused_at_once_in_full_and_o
 
 fn delegate_refusal(mode: &str) {
     let mut world = SandboxWorld::new(Some(mode));
-    let cli = world.home.parent().expect("temporary root").join("bin/cli/fake-claude.sh");
+    let cli = world
+        .home
+        .parent()
+        .expect("temporary root")
+        .join("bin/cli/fake-claude.sh");
     std::fs::write(cli, DELEGATE_CLI).unwrap();
     world.start(None);
     // Both pool workers are idle on the bus, but each has an unsettled workspace request. Only the scan of the
@@ -322,10 +326,7 @@ fn delegate_refusal(mode: &str) {
     let answer = report["delegate"]["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or_default();
-    assert!(
-        answer.contains("no worker of the pool is free now"),
-        "{mode}: {report}"
-    );
+    assert!(answer.contains("no worker of the pool is free now"), "{mode}: {report}");
     let seconds = report["seconds"].as_f64().unwrap_or(f64::MAX);
     assert!(seconds < 20.0, "{mode}: the refusal waited {seconds} seconds: {report}");
     world.wait_task_finished(&task);
