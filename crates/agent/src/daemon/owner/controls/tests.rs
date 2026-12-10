@@ -1015,8 +1015,8 @@ async fn a_first_failed_run_whose_bus_did_not_start_is_told_at_once_and_not_retr
 
     assert_eq!(status, TaskStatus::Failed);
     assert!(
-        matches!(&told, Some(Notice::FailedNoTool { message }) if message == "I could not do it."),
-        "the human is told the no-tools notice at once: {told:?}"
+        matches!(&told, Some(Notice::BusNotStarted { message }) if message == "I could not do it."),
+        "the human is told that the bus did not start, at once: {told:?}"
     );
     assert!(
         owner.member_mut(&task(1)).unwrap().1.renewals().is_none(),
