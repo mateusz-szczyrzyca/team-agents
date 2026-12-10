@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## No crate raised — 10.12.2026 — PR #742
+
+### Bug fixes
+- [agent-core] `agent gate` now works in a run inside the Podman daemon container: the image carries `cargo-nextest`,
+  `python3` and the pinned linters, which were missing before.
+- [agent-core] The daemon container no longer fills up with dead `git` processes until new processes fail: it runs
+  under Podman's init (`RunInit=true`), so after updating the unit files you need Podman's `catatonit` on the host.
+
 ## No crate raised — 10.12.2026 — PRs #733, #735, #737
 
 ### New features
