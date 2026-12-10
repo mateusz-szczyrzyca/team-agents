@@ -120,6 +120,12 @@ impl SandboxRules {
         self
     }
 
+    /// Socket places that grant connection permission without file access.
+    #[must_use]
+    pub fn connectable(&self) -> &[AbsolutePath] {
+        &[]
+    }
+
     /// Schema version of the rules document.
     #[must_use]
     pub const fn version(&self) -> u32 {

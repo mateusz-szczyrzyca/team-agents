@@ -642,3 +642,14 @@ fn connectable_socket_is_separate_from_readable_and_writable_places() {
         );
     }
 }
+
+#[test]
+fn connectable_accessor_returns_the_configured_socket_places() {
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        let socket = abs("/sockets/bus.sock");
+        let rules = sandbox_rules(&base_task(), &base_agent(CliKind::Claude, mode), &base_env())
+            .unwrap()
+            .with_connectable(socket.clone());
+        assert_eq!(rules.connectable(), &[socket]);
+    }
+}
