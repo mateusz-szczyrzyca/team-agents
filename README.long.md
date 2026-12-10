@@ -2637,7 +2637,8 @@ differs between the base and the tip, you are not asked about it, and a raise ma
 your allowance back. A manifest diff that changes any other line as well (a dependency, a feature) is asked as before.
 
 A round that changes code without adding tests, or adds a skipped test, a lint suppression or code that asks whether it
-runs under test, or commits production code before the `RED:` commit with its failing test (a test counts when it is in a file of `test_paths` or in the `#[cfg(test)] mod` block that ends a Rust file, as for the size of a PR) (TDD-1: the test and its stub
+runs under test, or commits production code before the `RED:` commit with its failing test (a test counts when it is in a file
+of `test_paths` or in the `#[cfg(test)] mod` block that ends a Rust file, as for the size of a PR) (TDD-1: the test and its stub
 come first; a commit that says `Test-First: not possible — <reason>` is the way out, and what was never committed is not
 judged; code that was pushed before its `RED:` commit is not judged once a `RED:` commit with test lines comes after it (a pushed
 branch is not rewritten); the check follows the ancestry of each commit, so a member's branch merged into a lead's is judged by its own
