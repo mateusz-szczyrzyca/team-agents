@@ -23,7 +23,10 @@ fn writable_alias_of_protected_parent_is_refused_even_for_missing_children() {
     let alias = root.path().join("alias");
     std::os::unix::fs::symlink(&home, &alias).unwrap();
     for path in [alias.clone(), alias.join("bus"), alias.join("bus/new")] {
-        assert!(check_writable(&[path.to_str().unwrap().parse().unwrap()], &home).is_err());
+        let Err(error) = check_writable(&[path.to_str().unwrap().parse().unwrap()], &home) else {
+            panic!("the writable alias {path:?} of the home was accepted");
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     }
 }
 
@@ -38,7 +41,10 @@ fn run_writable_program_directory_is_refused_through_aliases() {
     std::os::unix::fs::symlink(&bin, &alias).unwrap();
     for path in [&bin, &alias] {
         let grant = path.to_str().unwrap().parse().unwrap();
-        assert!(check_programs(&[grant], &[&program]).is_err());
+        let Err(error) = check_programs(&[grant], &[&program]) else {
+            panic!("the writable program directory {path:?} was accepted");
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     }
     let Ok(()) = check_programs(&["/unrelated/place".parse().unwrap()], &[&program]) else {
         panic!("an unrelated place was refused");

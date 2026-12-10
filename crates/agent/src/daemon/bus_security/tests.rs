@@ -45,6 +45,7 @@ fn hosted_bus_environment_contains_only_trusted_paths_and_startup_language() {
             ("HOME", "/home/daemon"),
             ("LANG", language.unwrap_or("C")),
             ("PATH", "/opt/team agents/bin:/usr/bin:/bin:/usr/sbin:/sbin"),
+            ("AGENT_HOSTED_BUS", "1"),
         ]
         .into_iter()
         .map(|(key, value)| (OsString::from(key), OsString::from(value)))

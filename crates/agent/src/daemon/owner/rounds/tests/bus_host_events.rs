@@ -53,6 +53,7 @@ pub(super) async fn record_bus_host_failed(observed: &mut BTreeSet<LogEvent>) {
         &prepared,
         &fixture.home,
         &CancellationToken::new(),
+        &std::sync::Mutex::default(),
     )
     .with_subscriber(dispatch)
     .await

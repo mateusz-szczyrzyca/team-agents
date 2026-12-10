@@ -43,3 +43,57 @@ fn socket_path_limit_names_the_refused_path() {
         panic!("the call failed")
     };
 }
+
+#[tokio::test]
+async fn second_connection_waits_until_the_first_one_closes() {
+    let root = tempfile::tempdir().unwrap();
+    let socket = socket_path(root.path(), "t").unwrap();
+    let inputs = Inputs {
+        program: "/usr/bin/cat".into(),
+        environment: BTreeMap::new(),
+    };
+    let host = Host::bind(inputs, &socket, vec![], CancellationToken::new()).unwrap();
+    let mut first = UnixStream::connect(&socket).await.unwrap();
+    first.write_all(b"first\n").await.unwrap();
+    let mut answer = [0; 6];
+    tokio::time::timeout(Duration::from_secs(5), first.read_exact(&mut answer))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&answer, b"first\n");
+    let mut second = UnixStream::connect(&socket).await.unwrap();
+    second.write_all(b"second\n").await.unwrap();
+    let mut waiting = [0; 7];
+    // The first connection is still open, so the second one must not be served yet: nothing arrives within the bound.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), second.read_exact(&mut waiting))
+            .await
+            .is_err(),
+        "the second connection was served while the first was open"
+    );
+    drop(first);
+    tokio::time::timeout(Duration::from_secs(5), second.read_exact(&mut waiting))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&waiting, b"second\n");
+    tokio::time::timeout(Duration::from_secs(5), host.stop())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn socket_path_accepts_107_bytes_and_refuses_108() {
+    // "/sockets/bus-t.sock" is 19 bytes, so the home below makes the socket path exactly 107 or 108 bytes long.
+    let at_limit = PathBuf::from(format!("/{}", "h".repeat(107 - 19 - 1)));
+    let Ok(path) = socket_path(&at_limit, "t") else {
+        panic!("a 107-byte socket path was refused")
+    };
+    assert_eq!(path.as_os_str().len(), 107);
+    let over_limit = PathBuf::from(format!("/{}", "h".repeat(108 - 19 - 1)));
+    let Err(error) = socket_path(&over_limit, "t") else {
+        panic!("a 108-byte socket path was accepted")
+    };
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+}

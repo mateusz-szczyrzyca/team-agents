@@ -67,9 +67,16 @@ async fn missing_protected_identity_has_no_host_logs_failure_and_keeps_unavailab
     });
     let events = Events::default();
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
-    let host = launch(&mut job, SandboxMode::Full, &prepared, &home, &CancellationToken::new())
-        .await
-        .unwrap();
+    let host = launch(
+        &mut job,
+        SandboxMode::Full,
+        &prepared,
+        &home,
+        &CancellationToken::new(),
+        &std::sync::Mutex::default(),
+    )
+    .await
+    .unwrap();
     assert!(host.is_none());
     let socket = socket_path(home.root(), job.task.as_str()).unwrap();
     assert!(!socket.exists());
@@ -99,10 +106,17 @@ async fn oversized_socket_fails_the_start_and_off_keeps_original_process_spec() 
     let original = job.mcp_servers.clone();
     let prepared = Err(HostError::File(std::io::Error::other("not prepared")));
     assert!(
-        launch(&mut job, SandboxMode::Off, &prepared, &home, &CancellationToken::new())
-            .await
-            .unwrap()
-            .is_none()
+        launch(
+            &mut job,
+            SandboxMode::Off,
+            &prepared,
+            &home,
+            &CancellationToken::new(),
+            &std::sync::Mutex::default(),
+        )
+        .await
+        .unwrap()
+        .is_none()
     );
     assert_eq!(job.mcp_servers, original);
     let Err(error) = launch(
@@ -111,6 +125,7 @@ async fn oversized_socket_fails_the_start_and_off_keeps_original_process_spec() 
         &prepared,
         &home,
         &CancellationToken::new(),
+        &std::sync::Mutex::default(),
     )
     .await
     else {

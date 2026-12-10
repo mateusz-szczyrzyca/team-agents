@@ -187,3 +187,53 @@ fn hosted_proof(mode: &str) {
         !world.home.join("sockets").join(format!("bus-{task}.sock")).exists()
     });
 }
+
+/// A client that reports FAILED on its first run and calls no tool: the bus it would call cannot start here.
+const FAILING_CLI: &str = r"#!/usr/bin/python3
+import json
+with open('.runs', 'a') as f:
+    f.write('run\n')
+print(json.dumps({'type':'system','subtype':'init','session_id':'failed-session'}))
+print(json.dumps({'type':'result','subtype':'success','session_id':'failed-session','result':'STATUS: FAILED'}))
+";
+
+#[expect(
+    clippy::used_underscore_binding,
+    reason = "the fixture keeps its temporary directory in an underscore field of the shared world"
+)]
+#[test]
+fn a_run_whose_hosted_bus_cannot_start_is_told_once_and_not_retried() {
+    if !host_caps().0 {
+        return;
+    }
+    let mut world = SandboxWorld::new(Some("writes"));
+    std::fs::write(world._dir.path().join("bin/cli/fake-claude.sh"), FAILING_CLI).unwrap();
+    // A file where the socket directory belongs makes the daemon's bind of the hosted bus fail.
+    std::fs::write(world.home.join("sockets"), "not a directory").unwrap();
+    world.start(None);
+    let list = world.run_tmp.join("hosted-list.md");
+    std::fs::write(&list, "Hosted bus.\n\n1. Check\n[ ] 1.1 Exercise the bus\n").unwrap();
+    let started = world.agent(&[
+        "run",
+        "claude-1",
+        "claude-2",
+        "--coordinator",
+        "claude-1",
+        "-f",
+        list.to_str().unwrap(),
+    ]);
+    assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
+    let task = world.first_task_id();
+    world.wait_task_finished(&task);
+    let status = world.status_tasks();
+    assert!(
+        status
+            .lines()
+            .any(|line| line.contains(&task) && line.contains("failed")),
+        "{status}"
+    );
+    let runs = std::fs::read_to_string(world.home.join("worktrees/example").join(&task).join(".runs")).unwrap();
+    assert_eq!(runs.lines().count(), 1, "the run without its bus was retried");
+    let notices = std::fs::read_dir(world.home.join("notifications")).map_or(0, Iterator::count);
+    assert!(notices > 0, "the human was not told of the run without tools");
+}
