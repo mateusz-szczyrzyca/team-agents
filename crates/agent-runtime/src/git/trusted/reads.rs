@@ -30,6 +30,8 @@ pub enum ReadOperation {
     Status,
     /// Detect a merge, even when its object is unavailable.
     Merge,
+    /// Detect submodule entries without inspecting their writable metadata.
+    Gitlinks,
 }
 
 impl ReadOperation {
@@ -45,6 +47,7 @@ impl ReadOperation {
                 "--ignore-submodules=dirty",
             ],
             Self::Merge => &["rev-parse", "-q", "--verify", "--end-of-options", "MERGE_HEAD"],
+            Self::Gitlinks => &["ls-files", "-z", "--format=%(objectmode)"],
         }
     }
 }
@@ -64,6 +67,12 @@ pub struct TrustedGitRead {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ReadError {
+    /// A submodule cannot be inspected without trusting its writable Git metadata.
+    #[error("cannot safely inspect a worktree containing submodules")]
+    Gitlink,
+    /// The bounded index listing did not contain complete, recognized mode records.
+    #[error("invalid trusted git index listing")]
+    Index,
     /// Validation rejected the recorded filesystem boundary.
     #[error(transparent)]
     Boundary(#[from] BoundaryError),

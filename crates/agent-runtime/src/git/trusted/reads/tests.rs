@@ -374,3 +374,5 @@ async fn untracked_files_remain_dirty_when_configuration_hides_them() {
         );
     }
 }
+
+mod gitlinks;
