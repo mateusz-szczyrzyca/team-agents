@@ -553,6 +553,10 @@ the original host configuration (`cp -a "$backup/agents.toml.host" "$AGENTS_HOME
   `~/.gemini`, or the OpenCode directories). A copy inside a volume goes stale, and the first refresh on one side
   can sign out the other. Bind mount each login directory with `:rw` at the same path (step 4); never copy it.
   Runs in the container and on the host that use the same login share the account's rate limits and quota.
+- **Time zone:** both units set `Timezone=local`, so the containers use the host's time zone and `agent status`,
+  `agent log` and the dashboard show the same times as on the host; without it the image's UTC is used. Stored times
+  do not change with it: the state and the history keep their timestamps as they are, and only what is displayed
+  follows the time zone (`agent log --utc` still prints UTC).
 - **Gates and tests (`tools/test-lock.sh`):** runs and gates run inside `team-agents-daemon`. The unit mounts the
   machine's test lock's three `/tmp` paths from the host (`/tmp/.make.command.lck`, `.queue/`, `.progress`) at the same
   paths, so a gate in the container and a gate on the host wait for each other on one lock. A hung holder in another
