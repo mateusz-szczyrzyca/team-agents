@@ -1,2 +1,0 @@
-### Bug fixes
-- [agent] In a team with one pull request per item, the member that publishes an item is now told why the checks sent its round back, instead of the round waiting for a correction nobody was told about.
