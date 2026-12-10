@@ -15,6 +15,8 @@ mod ledger;
 #[cfg(test)]
 mod log_page;
 #[cfg(test)]
+mod bus_host_migration;
+#[cfg(test)]
 mod logs;
 #[cfg(test)]
 mod records;
