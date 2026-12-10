@@ -1263,6 +1263,10 @@ mod item_description_tests;
 mod item_branch_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/finished_pick.rs"]
+mod finished_pick_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/item_tip.rs"]
 mod item_tip_tests;
 
