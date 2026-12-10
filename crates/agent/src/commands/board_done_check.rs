@@ -231,3 +231,5 @@ async fn inspect(path: &Path) -> Result<Worktree, InspectError> {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) mod trusted;
