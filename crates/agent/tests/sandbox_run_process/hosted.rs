@@ -234,6 +234,16 @@ fn a_run_whose_hosted_bus_cannot_start_is_told_once_and_not_retried() {
     );
     let runs = std::fs::read_to_string(world.home.join("worktrees/example").join(&task).join(".runs")).unwrap();
     assert_eq!(runs.lines().count(), 1, "the run without its bus was retried");
-    let notices = std::fs::read_dir(world.home.join("notifications")).map_or(0, Iterator::count);
-    assert!(notices > 0, "the human was not told of the run without tools");
+    let told = std::fs::read_dir(world.home.join("notifications"))
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect::<String>();
+    assert!(
+        told.contains("did not start"),
+        "the human was not told that the bus did not start: {told}"
+    );
+    assert!(
+        !told.contains("failed twice"),
+        "the run without its bus was described as two failed runs: {told}"
+    );
 }
