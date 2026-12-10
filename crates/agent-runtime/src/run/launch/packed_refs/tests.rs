@@ -90,7 +90,7 @@ fn prepare_packed_refs_relocates_regular_file_and_preserves_refs() {
 
     let common = dir.path().join(".git");
     let original = fs::read(common.join("packed-refs")).expect("read packed-refs");
-    assert!(!original.is_empty());
+    assert_ne!(original, b"");
     let refs_before = git_ok(dir.path(), &["for-each-ref"]);
 
     let outcome = prepare_packed_refs(&common);
