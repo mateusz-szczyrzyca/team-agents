@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-runtime 0.206.0 — 10.12.2026 — PR #752
+
+### Enhancements
+- [agent-runtime] A finished revert or cherry-pick left in a worktree can now be cleared without losing its commits; the daemon does not use this yet.
+
 ## No crate raised — 10.12.2026 — PR #750
 
 ### Enhancements
