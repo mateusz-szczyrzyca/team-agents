@@ -630,7 +630,10 @@ fn connectable_socket_is_separate_from_readable_and_writable_places() {
             .with_connectable(socket);
         let json = serde_json::to_value(&rules).expect("serialize");
         assert_eq!(json["connectable"], serde_json::json!(["/sockets/bus-task.sock"]));
-        assert!(rules.scopes().contains(&SandboxScope::UnixPaths));
+        assert_eq!(
+            rules.scopes().contains(&SandboxScope::UnixPaths),
+            mode == SandboxMode::Full
+        );
         assert!(!contains_path(rules.writable(), "/sockets/bus-task.sock"));
         assert!(
             !rules

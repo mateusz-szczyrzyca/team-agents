@@ -582,8 +582,8 @@ fn entry_access_rights_table_with_unix_paths() {
 }
 
 #[test]
-fn connectable_rules_parse_and_activate_unix_paths_in_both_modes() {
-    for readable in ["null", "[]"] {
+fn connectable_rules_preserve_unix_paths_policy_in_both_modes() {
+    for (readable, expected) in [("null", vec![]), ("[]", vec![SandboxScope::UnixPaths])] {
         let rules = SandboxRules::parse(&format!(
             r#"{{"version":1,"writable":[],"readable":{readable},"scopes":["unix_paths"],"connectable":["/sockets/bus.sock"]}}"#
         )).expect("connectable rules");
@@ -592,7 +592,7 @@ fn connectable_rules_parse_and_activate_unix_paths_in_both_modes() {
             &[AbsolutePath::try_from("/sockets/bus.sock".to_owned()).expect("absolute")]
         );
         let plan = decide(&rules, landlock_with_scopes(&[SandboxScope::UnixPaths])).expect("supported");
-        assert_eq!(plan.active_scopes(), &[SandboxScope::UnixPaths]);
+        assert_eq!(plan.active_scopes(), expected);
     }
 }
 
