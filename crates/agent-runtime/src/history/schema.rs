@@ -628,4 +628,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 67,
         sql: include_str!("067-sandbox-events.sql"),
     },
+    Migration {
+        version: 68,
+        sql: include_str!("068-bus-host-event.sql"),
+    },
 ];

@@ -388,7 +388,8 @@ impl LogEvent {
             | Self::DaemonTaskFailed
             | Self::TeamNotStarted
             | Self::NotificationFailed
-            | Self::SandboxUnavailable => LogLevel::Error,
+            | Self::SandboxUnavailable
+            | Self::BusHostFailed => LogLevel::Error,
             Self::CliOutputUnreadable
             | Self::RunEndedWithoutStatus
             | Self::RunNoToolFailed
@@ -396,7 +397,6 @@ impl LogEvent {
             | Self::RunQuotaExhausted
             | Self::RunRateLimited
             | Self::BusDown
-            | Self::BusHostFailed
             | Self::GitCallFailed
             | Self::GithubCallFailed
             | Self::GithubStepWaiting
