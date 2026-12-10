@@ -3,6 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+use tracing_subscriber::prelude::*;
 
 #[tokio::test]
 async fn private_listener_handles_serial_connections_and_unlinks_after_stop() {
@@ -194,4 +195,99 @@ fn a_recorded_failure_is_seen_until_it_is_forgotten() {
     assert!(failed_in_run(&failures, &task));
     forget_failure(&failures, &task);
     assert!(!failed_in_run(&failures, &task));
+}
+
+/// Records each event with its own fields and the fields of every span it is inside, as the daemon's log does.
+#[derive(Clone, Default)]
+struct ScopedEvents(std::sync::Arc<std::sync::Mutex<Vec<BTreeMap<String, String>>>>);
+
+/// The fields of one span or event, by name.
+#[derive(Clone, Default)]
+struct SpanFields(BTreeMap<String, String>);
+
+impl tracing::field::Visit for SpanFields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.insert(field.name().to_owned(), format!("{value:?}"));
+    }
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.insert(field.name().to_owned(), value.to_owned());
+    }
+}
+
+impl<S> tracing_subscriber::Layer<S> for ScopedEvents
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    fn on_new_span(
+        &self,
+        attrs: &tracing::span::Attributes<'_>,
+        id: &tracing::span::Id,
+        ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut fields = SpanFields::default();
+        attrs.record(&mut fields);
+        if let Some(span) = ctx.span(id) {
+            span.extensions_mut().insert(fields);
+        }
+    }
+
+    fn on_event(&self, event: &tracing::Event<'_>, ctx: tracing_subscriber::layer::Context<'_, S>) {
+        let mut own = SpanFields::default();
+        event.record(&mut own);
+        if let Some(scope) = ctx.event_scope(event) {
+            for span in scope.from_root() {
+                if let Some(fields) = span.extensions().get::<SpanFields>() {
+                    own.0.extend(fields.0.clone());
+                }
+            }
+        }
+        self.0.lock().unwrap().push(own.0);
+    }
+}
+
+#[tokio::test]
+async fn a_bus_killed_by_sigpipe_logs_its_failure_with_the_task_and_run_of_the_run() {
+    // The connection's failure is the record the daemon logs for that run, so it names the task and the run
+    // the host was bound for; launch binds the host inside a span that carries them.
+    let root = tempfile::tempdir().unwrap();
+    let socket = socket_path(root.path(), "t").unwrap();
+    let inputs = Inputs {
+        program: "/bin/sh".into(),
+        environment: BTreeMap::new(),
+    };
+    let arguments = vec!["-c".into(), "read line; echo \"$line\"; kill -PIPE $$".into()];
+    let events = ScopedEvents::default();
+    let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    let host = {
+        let span = tracing::info_span!("bus_host", task = "t", run = "r1");
+        let _entered = span.enter();
+        Host::bind(inputs, &socket, arguments, CancellationToken::new()).unwrap()
+    };
+    let mut connection = UnixStream::connect(&socket).await.unwrap();
+    connection.write_all(b"one\n").await.unwrap();
+    let mut answer = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), connection.read_to_end(&mut answer))
+        .await
+        .unwrap()
+        .unwrap();
+    let logged = async {
+        loop {
+            let found = events.0.lock().unwrap().iter().any(|event| {
+                event.get("event").is_some_and(|name| name == "bus_host_failed")
+                    && event.get("task").is_some_and(|task| task == "t")
+                    && event.get("run").is_some_and(|run| run == "r1")
+                    && event.contains_key("socket")
+                    && event.contains_key("error")
+            });
+            if found {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), logged).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), host.stop())
+        .await
+        .unwrap()
+        .unwrap();
 }
