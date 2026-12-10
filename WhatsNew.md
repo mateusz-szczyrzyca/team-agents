@@ -14,6 +14,12 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Enhancements
 - [agent] [agent-runtime] Prepare restricted Git reads, executable selection and an environment without inherited secrets for a future bus hosted by the daemon; bus launches keep their current behavior.
 
+## No crate raised — 10.12.2026 — PR #745
+
+### Enhancements
+- [agent-core] The Podman chapter of `README.long.md` now says how to mount the login directory of a second Claude or
+  Codex account (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) into the daemon container, at the same path as on the host.
+
 ## No crate raised — 10.12.2026 — PR #742
 
 ### Bug fixes
