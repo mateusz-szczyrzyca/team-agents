@@ -1093,4 +1093,56 @@ claude = \"/usr/bin/true\"
             );
         }
     }
+
+    /// The environment a launch in `mode` gives the agent, with `agent_env` as the `[agent_env]` of `secrets.toml`.
+    async fn launch_env_in_mode(mode: &str, agent_env: &str) -> BTreeMap<agent_core::config::EnvName, String> {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+        let config_extra = format!("[sandbox]\nmode = \"{mode}\"\n");
+        let (mut parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, &config_extra).await;
+        let secrets_toml = format!("[agent_env]\nHOME = \"{}\"\n{agent_env}", fake_home.display());
+        parts.secrets = Arc::new(Secrets::parse(&secrets_toml, 0o600).expect("parse secrets"));
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("launch")
+            .process
+            .env
+    }
+
+    fn global_git_config(env: &BTreeMap<agent_core::config::EnvName, String>) -> Option<&str> {
+        let key = agent_core::config::EnvName::from_str("GIT_CONFIG_GLOBAL").expect("env name");
+        env.get(&key).map(String::as_str)
+    }
+
+    // #766: in `full` the user's ~/.gitconfig is not readable, and git exits 128 on an unreadable global
+    // configuration; the run's identity, signing and hooks come through the environment anyway.
+    #[tokio::test]
+    async fn a_full_launch_points_git_global_config_at_dev_null() {
+        let env = launch_env_in_mode("full", "").await;
+        assert_eq!(global_git_config(&env), Some("/dev/null"));
+    }
+
+    // In `writes` the user's ~/.gitconfig stays readable, and with it the credential helpers it names.
+    #[tokio::test]
+    async fn a_writes_launch_keeps_the_users_git_global_config() {
+        let env = launch_env_in_mode("writes", "").await;
+        assert_eq!(global_git_config(&env), None);
+    }
+
+    #[tokio::test]
+    async fn an_off_launch_keeps_the_users_git_global_config() {
+        let env = launch_env_in_mode("off", "").await;
+        assert_eq!(global_git_config(&env), None);
+    }
+
+    // A global configuration the human named in `[agent_env]` is theirs to make readable (`extra_readable`).
+    #[tokio::test]
+    async fn a_full_launch_keeps_a_git_global_config_named_in_agent_env() {
+        let env = launch_env_in_mode("full", "GIT_CONFIG_GLOBAL = \"/opt/agents/gitconfig\"\n").await;
+        assert_eq!(global_git_config(&env), Some("/opt/agents/gitconfig"));
+    }
 }

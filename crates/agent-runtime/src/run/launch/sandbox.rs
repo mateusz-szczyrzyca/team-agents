@@ -28,6 +28,8 @@ use crate::store::Home;
 
 /// Subcommand name passed to `agent` to enforce the Landlock sandbox before `exec`.
 const SANDBOX_EXEC_SUBCOMMAND: &str = "sandbox-exec";
+/// The variable that names git's global configuration file in place of `~/.gitconfig`.
+const GIT_CONFIG_GLOBAL_ENV: &str = "GIT_CONFIG_GLOBAL";
 
 /// Resolved agent identity and team places used to compute `sandbox-rules.json`.
 struct ResolvedContext {
@@ -120,7 +122,20 @@ pub(super) async fn apply_sandbox(
         "sandbox applied"
     );
 
+    if plan.mode() == crate::sandbox::SandboxMode::Full {
+        isolate_global_git_config(&mut process.env)?;
+    }
     wrap_process_spec(parts, &rules_path, process)
+}
+
+/// Points git's global configuration at `/dev/null` unless `env` names one already (from `[agent_env]`).
+///
+/// In `full` the user's `~/.gitconfig` is not readable, and git exits 128 on an unreadable global configuration
+/// (#766). The run gets its identity, signing and hooks through `GIT_CONFIG_*` slots, not from that file.
+fn isolate_global_git_config(env: &mut BTreeMap<EnvName, String>) -> Result<(), RunError> {
+    env.entry(env_name(GIT_CONFIG_GLOBAL_ENV)?)
+        .or_insert_with(|| "/dev/null".to_owned());
+    Ok(())
 }
 
 /// Parses the rules as the sandbox applies them, so a refusal names the rules that would be applied.

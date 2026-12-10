@@ -203,6 +203,10 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   secret), `~/.ssh` (other than `[git] signing_key` and its `.pub`), `~/.gnupg`,
   `~/.config/gh`, the repository's own checkout outside its git directory, and other teams' task directories and
   worktrees.
+  `~/.gitconfig` is not readable either, so git in a `full` run gets `GIT_CONFIG_GLOBAL=/dev/null` (git would exit
+  128 on an unreadable global configuration); the run's identity, signing and hooks come through its environment as
+  in every run. A `GIT_CONFIG_GLOBAL` you set in `secrets.toml` `[agent_env]` is kept — grant its file in
+  `[sandbox] extra_readable`. `writes` and `off` keep your `~/.gitconfig`.
 - **Signals, sockets, and privileges.** Where the kernel supports the Landlock scopes, a sandboxed run cannot signal
   processes outside it nor connect to external abstract UNIX sockets. `DBUS_SESSION_BUS_ADDRESS` is always removed from
   the run's environment. When the kernel lacks pathname UNIX socket restrictions (`unix_paths`), the user's systemd
