@@ -153,6 +153,66 @@ async fn a_creation_record_does_not_change_the_answer_outside_the_hosted_bus() {
     fs::rename(&worktree, &renamed).unwrap();
     let worktree = renamed;
     fs::create_dir_all(home.task_dir(&task)).unwrap();
+    let git_in = |dir: &std::path::Path, args: &[&str]| {
+        let output = Command::new("/usr/bin/git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let sub = worktree.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    git_in(&sub, &["init", "-q"]);
+    git_in(
+        &sub,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "submodule",
+        ],
+    );
+    let sub_head = git_in(&sub, &["rev-parse", "HEAD"]);
+    git_in(
+        &worktree,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{sub_head},sub"),
+        ],
+    );
+    git_in(
+        &worktree,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "gitlink",
+        ],
+    );
+    let head = git_in(&worktree, &["rev-parse", "HEAD"]);
+    let gate = agent_core::state::GateRecord {
+        tree: agent_core::state::GateTree::Clean,
+        result: agent_core::state::GateResult {
+            head: head.parse().unwrap(),
+            finished_at: "2026-12-10T12:00:00Z".parse().unwrap(),
+            outcome: agent_core::state::GateOutcome::Passed,
+            log: home.task_dir(&task).join("gate.log").to_str().unwrap().parse().unwrap(),
+        },
+    };
+    fs::write(home.gate_record_file(&task), serde_json::to_string(&gate).unwrap()).unwrap();
+    // The legacy answer is Yes here, and the trusted answer would be No: the record must not change it outside the hosted bus.
     let before = crate::commands::board_done_check::answer(
         &home,
         task.as_str(),
@@ -168,7 +228,8 @@ async fn a_creation_record_does_not_change_the_answer_outside_the_hosted_bus() {
     )
     .await
     .unwrap();
-    assert_eq!(before, after);
+    assert_eq!(before, crate::commands::board_done_check::Answer::Yes);
+    assert_eq!(after, crate::commands::board_done_check::Answer::Yes);
 }
 
 #[tokio::test]
