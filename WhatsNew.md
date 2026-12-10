@@ -9,6 +9,20 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## No crate raised — 10.12.2026 — PR #750
+
+### Enhancements
+- [agent] The Podman chapter now says what a gate inside the daemon container needs: a git identity set once in the
+  container's home (`podman exec team-agents-daemon git config --global user.name "Gate"`, the same for
+  `user.email`), `/tmp` on tmpfs, and that the daemon logs to journald (`journalctl --user -u team-agents-daemon`).
+
+## No crate raised — 10.12.2026 — PR #748
+
+### Bug fixes
+- [agent] **Action:** the Podman daemon unit now mounts `/tmp` as tmpfs (`Tmpfs=/tmp:rw,exec,mode=1777`). Before, a
+  gate inside the container failed three tests that set file times past the year 2446, which `/tmp` on overlay
+  could not keep. Copy the new line into your installed `team-agents-daemon.container` and restart the unit.
+
 ## agent 0.290.0 · agent-core 0.257.0 · agent-runtime 0.205.0 — 10.12.2026 — PR #746
 
 ### Enhancements
