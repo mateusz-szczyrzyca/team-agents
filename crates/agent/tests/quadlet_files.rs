@@ -345,6 +345,12 @@ mod quadlet_files {
     }
 
     #[test]
+    fn both_containers_keep_the_host_time_zone() {
+        assert_eq!(one(DAEMON, "Container", "Timezone"), "local");
+        assert_eq!(one(WEB, "Container", "Timezone"), "local");
+    }
+
+    #[test]
     fn the_target_wants_both_containers_and_is_wanted_by_the_user_session() {
         assert_eq!(
             one(TARGET, "Unit", "Wants"),
