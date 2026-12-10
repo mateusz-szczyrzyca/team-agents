@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-runtime 0.210.0 — 10.12.2026 — PR #772
+
+### Bug fixes
+- [agent-runtime] Tests an agent runs itself under the sandbox (`writes` or `full`) can open SQLite databases again:
+  before, they failed with "unable to open database file" because the run had no `TMPDIR` and SQLite chose `/var/tmp`,
+  which the sandbox does not let the run write. A sandboxed run now gets `TMPDIR` set to its writable temp directory
+  (a value you set in `[agent_env]` is kept).
+
 ## agent-runtime 0.209.0 — 10.12.2026 — PR #770
 
 ### Bug fixes
