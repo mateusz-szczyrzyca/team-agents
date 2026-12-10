@@ -642,7 +642,9 @@ pub enum TreeState {
 /// Which multi-step operation git has under way in a checkout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickKind {
-    /// A `git revert`: its `REVERT_HEAD` is there, or only its `sequencer` directory once a conflict was committed.
+    /// A `git revert`: its `REVERT_HEAD` is there. Also reported when only the `sequencer` directory is left, which is
+    /// what a multi-commit revert or cherry-pick leaves once its conflict was committed: git does not say which
+    /// operation it was, and `git revert --quit` clears either.
     Revert,
     /// A `git cherry-pick` that stopped: its `CHERRY_PICK_HEAD` is there.
     CherryPick,
