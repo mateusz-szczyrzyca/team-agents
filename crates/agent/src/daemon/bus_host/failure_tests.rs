@@ -157,7 +157,7 @@ async fn a_bus_process_that_cannot_start_is_a_failed_bus_of_its_run() {
         .await
         .unwrap()
         .unwrap();
-    assert!(answer.is_empty());
+    assert_eq!(answer, Vec::<u8>::new());
     finish(Some(host), &job, &home, &failures).await;
     assert!(failed_in_run(&failures, &job.task));
 }
