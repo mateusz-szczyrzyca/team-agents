@@ -23,6 +23,9 @@ ContainerName=team-agents-daemon
 # The daemon is not an init: Podman's init (catatonit) runs as PID 1 and reaps the orphaned children of the runs,
 # which otherwise stay zombies until the container runs out of process slots.
 RunInit=true
+# The tests of a gate set file times past 2446, which overlay on ext4 clamps; `exec` because the tests
+# run scripts from /tmp. The Volume= lines of the test lock below mount on top of this tmpfs.
+Tmpfs=/tmp:rw,exec,mode=1777
 UserNS=keep-id
 # Change AGENTS_HOME to your own home directory: here and in both Volume= lines below.
 Environment=AGENTS_HOME=%h/agents-rs
