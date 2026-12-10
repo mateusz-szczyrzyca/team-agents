@@ -107,6 +107,7 @@ async fn per_item_checks_notice_reaches_only_the_member_once() {
     let lead_runs = rig.runs(&tasks[0]);
     wake(&rig, &tasks[0]).await;
     rig.prompt(&tasks[0], lead_runs + 1).await;
+    rig.status_is(&tasks[0], TaskStatus::Waiting).await;
     rig.stop().await.unwrap();
 
     assert_eq!(sent_back.matches(NOTICE).count(), 1, "{sent_back}");
