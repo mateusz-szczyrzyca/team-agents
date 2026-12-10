@@ -3171,7 +3171,7 @@ impl Owner {
         let next = match settled {
             Settled::Status(status) => {
                 self.hangs.remove(task);
-                (status, None)
+                (status, self.bus_not_started_notice(task, used_tool, &end))
             }
             Settled::NoStatus { exit_code } => {
                 self.hangs.remove(task);
@@ -3472,6 +3472,25 @@ impl Owner {
             retries: replacement.limit_retries().get(),
             wait_limit: time::Duration::minutes(i64::from(replacement.limit_wait_minutes())),
         }
+    }
+
+    /// The notice a run that ended on a status other than DONE, without a tool call, gets when its hosted bus never
+    /// started: the human is told the bus is the cause, as for a failed run. `end` is the reported end, which carries
+    /// the status; a status always comes from a reported end, so any other end gets no notice.
+    fn bus_not_started_notice(&self, task: &TaskId, used_tool: bool, end: &RunEnd) -> Option<Notice> {
+        if used_tool || !super::bus_host::failed_in_run(&self.bus_host_failures, task) {
+            return None;
+        }
+        let RunEnd::Reported { outcome } = end else {
+            return None;
+        };
+        // A DONE run is not told that it did no work: the notice says the run did no work with its bus.
+        if *outcome == agent_core::status::RunOutcome::Done {
+            return None;
+        }
+        Some(Notice::BusNotStarted {
+            message: format!("STATUS: {}", outcome.as_str()),
+        })
     }
 
     /// What the run of `task` that failed does with its task, at `at`: a run that reported `STATUS: FAILED`, called no
