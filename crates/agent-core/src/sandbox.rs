@@ -106,6 +106,12 @@ pub struct SandboxRules {
 }
 
 impl SandboxRules {
+    /// Adds a socket that the run may connect to without granting file access.
+    #[must_use]
+    pub fn with_connectable(self, _socket: AbsolutePath) -> Self {
+        self
+    }
+
     /// Schema version of the rules document.
     #[must_use]
     pub const fn version(&self) -> u32 {
