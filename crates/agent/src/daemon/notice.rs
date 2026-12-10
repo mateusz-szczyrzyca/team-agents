@@ -451,9 +451,8 @@ impl Notice {
                 failed_no_tool_vars(common, message, context)?,
                 NoticeKind::FailedNoTool,
             ),
-            // Stub of the RED commit: the prompt of a bus that did not start comes in the GREEN commit.
             Self::BusNotStarted { message } => (
-                HarnessPrompt::NoticeFailedNoTool,
+                HarnessPrompt::NoticeBusNotStarted,
                 failed_no_tool_vars(common, message, context)?,
                 NoticeKind::FailedNoTool,
             ),
