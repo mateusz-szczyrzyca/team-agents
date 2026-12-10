@@ -181,7 +181,9 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   `writes` for all agents first, then enable `full` for one agent at a time.
 - **Writable places (`writes` and `full`).** The task's worktree; the task's directory (`tasks/<task>/`); only
   `objects/`, `refs/`, `logs/`, and `worktrees/<name>/` of the repository's git common directory (never `config`,
-  `hooks/`, `info/`, or its top level); the temporary directory; build tool caches (`~/.cargo`,
+  `hooks/`, `info/`, or its top level). Git in a sandboxed run gets `maintenance.auto=false`, because automatic
+  maintenance would write `packed-refs` at that top level; run `git maintenance` or `git gc` outside the sandbox if
+  you want it. Also writable: the temporary directory; build tool caches (`~/.cargo`,
   `~/.rustup`, `~/go`, `~/.cache`); the CLI's own session/login directories (following account environment overrides
   such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, plus `~/.serena`); `/dev/null`, `/dev/tty`, and terminal devices; and
   `[sandbox] extra_writable`.
