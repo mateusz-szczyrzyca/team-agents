@@ -302,6 +302,11 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::ExcludedNotOnBus, "excluded_not_on_bus", LogLevel::Warn),
         (LogEvent::SandboxApplied, "sandbox_applied", LogLevel::Info),
         (LogEvent::SandboxUnavailable, "sandbox_unavailable", LogLevel::Error),
+        (
+            LogEvent::PackedRefsNotRelocated,
+            "packed_refs_not_relocated",
+            LogLevel::Warn,
+        ),
     ];
 
     assert_eq!(LogEvent::ALL.len(), expected.len());

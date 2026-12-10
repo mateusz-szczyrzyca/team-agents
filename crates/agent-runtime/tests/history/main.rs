@@ -19,6 +19,8 @@ mod log_page;
 #[cfg(test)]
 mod logs;
 #[cfg(test)]
+mod packed_refs_migration;
+#[cfg(test)]
 mod records;
 #[cfg(test)]
 mod schema;
