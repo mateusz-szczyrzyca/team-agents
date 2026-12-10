@@ -324,4 +324,29 @@ mod container_files {
             "the linters must go to /usr/local/bin, on the runs' PATH: {install}"
         );
     }
+
+    /// Codex CLI starts `codex-code-mode-host` and `codex-exec-server` from the directory of `codex`; without them every
+    /// Codex run in the container fails before its first tool call.
+    #[test]
+    fn runtime_ships_the_codex_helpers_next_to_codex_with_pinned_checksums() {
+        let instructions = logical_instructions(&read_repo_file("Containerfile"));
+        let args = global_args(&instructions);
+        for key in ["CODEX_CODE_MODE_HOST_SHA256", "CODEX_EXEC_SERVER_SHA256"] {
+            assert!(
+                args.get(key).is_some_and(|v| is_hex_of_len(v, 64)),
+                "Containerfile must pin ARG {key} (64 hex)"
+            );
+        }
+        let final_stage = final_stage_instructions(&instructions);
+        let codex_copy = final_stage
+            .iter()
+            .find(|line| line.starts_with("COPY --from=cli-codex "))
+            .expect("final stage must COPY from the cli-codex stage");
+        for helper in ["/out/codex-code-mode-host", "/out/codex-exec-server"] {
+            assert!(
+                codex_copy.contains(helper) && codex_copy.ends_with(" /usr/local/bin/"),
+                "the cli-codex COPY must install {helper} into /usr/local/bin/ next to codex: {codex_copy}"
+            );
+        }
+    }
 }
