@@ -83,6 +83,47 @@ pub(super) async fn apply_sandbox(
     let Some(core_rules) = sandbox_rules(&task_places, &agent_config, &run_env) else {
         return Ok(());
     };
+    let core_rules = if let Some(command) = job.mcp_servers.get(&agent_core::cli::McpServerKind::Agentbus)
+        && let [relay, socket] = command.args().as_slice()
+        && relay == "_bus-relay"
+    {
+        let socket = absolute(Path::new(socket))?;
+        let rules = core_rules
+            .without_place(task_places.bus_dir.as_path())
+            .with_connectable(socket);
+        hosted::check_writable(rules.writable(), parts.store.home().root()).map_err(|source| RunError::LayDown {
+            path: parts.store.home().root().to_owned(),
+            source,
+        })?;
+        hosted::check_writable(rules.readable().unwrap_or_default(), parts.store.home().root()).map_err(|source| {
+            RunError::LayDown {
+                path: parts.store.home().root().to_owned(),
+                source,
+            }
+        })?;
+        let executable = std::env::current_exe().map_err(|source| RunError::LayDown {
+            path: parts.store.home().root().to_owned(),
+            source,
+        })?;
+        let mut protected = vec![
+            executable.parent().unwrap_or(&executable),
+            Path::new("/usr/bin"),
+            Path::new("/bin"),
+            Path::new("/usr/sbin"),
+            Path::new("/sbin"),
+        ];
+        let bus = parts.config.binaries().agentbus.as_path();
+        if bus.is_absolute() {
+            protected.push(bus.parent().unwrap_or(bus));
+        }
+        hosted::check_programs(rules.writable(), &protected).map_err(|source| RunError::LayDown {
+            path: parts.store.home().root().to_owned(),
+            source,
+        })?;
+        rules
+    } else {
+        core_rules
+    };
     let rules_json = serde_json::to_string_pretty(&core_rules).map_err(|source| RunError::SandboxRulesSerialize {
         task: job.task.clone(),
         source,

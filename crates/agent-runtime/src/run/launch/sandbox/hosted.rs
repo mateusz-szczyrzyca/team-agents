@@ -50,6 +50,18 @@ fn resolved(path: &Path) -> std::io::Result<PathBuf> {
 mod tests;
 
 /// Executables used outside Landlock must not overlap any effective writable grant.
-pub(super) fn check_programs(_writable: &[AbsolutePath], _programs: &[&Path]) -> std::io::Result<()> {
+pub(super) fn check_programs(writable: &[AbsolutePath], programs: &[&Path]) -> std::io::Result<()> {
+    for program in programs {
+        let program = resolved(program)?;
+        for place in writable {
+            let place = resolved(place.as_path())?;
+            if program.starts_with(&place) || place.starts_with(&program) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("hosted bus executable overlaps writable place {}", place.display()),
+                ));
+            }
+        }
+    }
     Ok(())
 }
