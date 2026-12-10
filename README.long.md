@@ -514,9 +514,7 @@ the original host configuration (`cp -a "$backup/agents.toml.host" "$AGENTS_HOME
   session directories all store absolute paths that break if host and container paths differ.
 - **Gates and tests (`tools/test-lock.sh`):** runs and gates run inside `team-agents-daemon`. The unit mounts the
   machine's test lock's three `/tmp` paths from the host (`/tmp/.make.command.lck`, `.queue/`, `.progress`) at the same
-  paths, so a gate in the container and a gate on the host wait for each other on one lock. The container's `/tmp` is a
-  tmpfs that allows exec (`Tmpfs=/tmp:rw,exec,mode=1777` in the unit): the gate's tests set file times past the year 2446,
-  which an overlay on ext4 clamps, and they run scripts from `/tmp`; the three lock paths are mounted on top of it. A hung holder in another
+  paths, so a gate in the container and a gate on the host wait for each other on one lock. A hung holder in another
   PID namespace is only reported, never stopped. A branch whose `tools/test-lock.sh` predates this can still signal or
   drop container processes by PID: merge `main` into it before its gates run beside the daemon.
 - **Per-run resource limits (Layer D):** `systemd-run --user --scope` is unavailable inside a rootless container without
