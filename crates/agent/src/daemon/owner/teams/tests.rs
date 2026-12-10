@@ -3412,6 +3412,22 @@ async fn first_run(f: &Fixture, task: &TaskId) -> PathBuf {
     }
 }
 
+/// Waits until `path` is a socket file bound by the daemon; panics when it is not bound in time.
+async fn wait_for_socket(path: PathBuf) {
+    use std::os::unix::fs::FileTypeExt as _;
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        // Yielding, never blocking: the daemon of the test runs on this thread too.
+        tokio::task::yield_now().await;
+        let bound = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_socket());
+        if bound {
+            return;
+        }
+        assert!(Instant::now() < deadline, "no bus socket bound at {}", path.display());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// The text of `path`, waited for: a run writes its files once it has started.
 async fn wait_for_file(path: PathBuf) -> String {
     let deadline = Instant::now() + PATIENCE;
@@ -3777,6 +3793,10 @@ async fn a_sandboxed_pool_worker_is_given_the_relay_of_its_hosted_bus() {
     let run = first_run(&f, &task).await;
     let text = wait_for_file(run.join("mcp.json")).await;
     let mcp: serde_json::Value = serde_json::from_str(&text).unwrap();
+    // The daemon binds the socket only when the worker's hosted bus starts, which needs its protected identity: a worker
+    // without one never reaches a bound socket, so the run would not reach its bus.
+    let bound = Path::new(mcp["mcpServers"]["agentbus"]["args"][1].as_str().unwrap()).to_path_buf();
+    wait_for_socket(bound).await;
     f.stop().await.unwrap();
     let agentbus = &mcp["mcpServers"]["agentbus"];
     let args = agentbus["args"].as_array().unwrap();
