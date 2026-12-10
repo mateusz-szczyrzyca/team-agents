@@ -291,3 +291,45 @@ async fn a_bus_killed_by_sigpipe_logs_its_failure_with_the_task_and_run_of_the_r
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn a_bus_that_exits_with_an_error_logs_its_failure_with_the_task_and_run_of_the_run() {
+    // A non-zero exit ends only its connection, and its record names the task and the run the host was bound for,
+    // as the SIGPIPE record does: launch binds the host inside a span that carries them.
+    let root = tempfile::tempdir().unwrap();
+    let socket = socket_path(root.path(), "t").unwrap();
+    let inputs = Inputs {
+        program: "/bin/sh".into(),
+        environment: BTreeMap::new(),
+    };
+    let arguments = vec!["-c".into(), "exit 1".into()];
+    let events = ScopedEvents::default();
+    let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    let host = {
+        let span = tracing::info_span!("bus_host", task = "t", run = "r1");
+        let _entered = span.enter();
+        Host::bind(inputs, &socket, arguments, CancellationToken::new()).unwrap()
+    };
+    let connection = UnixStream::connect(&socket).await.unwrap();
+    drop(connection);
+    let logged = async {
+        loop {
+            let found = events.0.lock().unwrap().iter().any(|event| {
+                event.get("event").is_some_and(|name| name == "bus_host_failed")
+                    && event.get("task").is_some_and(|task| task == "t")
+                    && event.get("run").is_some_and(|run| run == "r1")
+                    && event.get("socket").is_some_and(|socket| socket.ends_with("bus-t.sock"))
+                    && event.get("error").is_some_and(|error| error.contains("exited with"))
+            });
+            if found {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), logged).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), host.stop())
+        .await
+        .unwrap()
+        .unwrap();
+}
