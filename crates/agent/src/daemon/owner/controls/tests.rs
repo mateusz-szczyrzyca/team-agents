@@ -975,6 +975,55 @@ async fn a_failed_run_without_a_tool_that_was_already_retried_tells_the_named_re
     );
 }
 
+/// A first FAILED run whose hosted bus never started had no tool, and a retry would repeat it without one: the human is
+/// told at once with the no-tools notice, and the run is not queued for a retry.
+#[tokio::test]
+async fn a_first_failed_run_whose_bus_did_not_start_is_told_at_once_and_not_retried() {
+    use crate::daemon::notice::Notice;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut member = owner.member_mut(&task(1)).unwrap().1;
+    member.transition(TaskStatus::Running).unwrap();
+    member
+        .begin_run(crate::fixtures::run(1), crate::fixtures::at(0), None)
+        .unwrap();
+    member
+        .end_run(
+            crate::fixtures::at(1),
+            RunEnd::Reported {
+                outcome: agent_core::status::RunOutcome::Failed,
+            },
+        )
+        .unwrap();
+    crate::daemon::bus_host::set_failure(&owner.bus_host_failures, &task(1), true);
+    let notice = Notice::Failed {
+        message: "I could not do it.".to_owned(),
+    };
+
+    let (status, told) = owner
+        .settle_failed_without_tool(
+            &task(1),
+            &RunEnd::Reported {
+                outcome: agent_core::status::RunOutcome::Failed,
+            },
+            false,
+            crate::fixtures::at(1),
+            notice,
+        )
+        .unwrap();
+
+    assert_eq!(status, TaskStatus::Failed);
+    assert!(
+        matches!(&told, Some(Notice::FailedNoTool { message }) if message == "I could not do it."),
+        "the human is told the no-tools notice at once: {told:?}"
+    );
+    assert!(
+        owner.member_mut(&task(1)).unwrap().1.renewals().is_none(),
+        "a run without its bus is not retried"
+    );
+}
+
 /// A later independent new session of the task — begun for another trouble after the one no-tool retry was used — has
 /// the retry again: the durable marker is the reason of the last renewal, so the first failed run without a tool of
 /// that new session is retried once, as the brief requires, and the renewal of that retry marks it again.
