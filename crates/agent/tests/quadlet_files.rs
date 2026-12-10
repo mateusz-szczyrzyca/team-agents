@@ -331,6 +331,13 @@ mod quadlet_files {
     }
 
     #[test]
+    fn the_daemon_runs_under_an_init_that_reaps_orphaned_processes() {
+        // The daemon is not an init: without one, every orphaned child of a run (git above all)
+        // stays a zombie and the container runs out of process slots.
+        assert_eq!(one(DAEMON, "Container", "RunInit"), "true");
+    }
+
+    #[test]
     fn the_target_wants_both_containers_and_is_wanted_by_the_user_session() {
         assert_eq!(
             one(TARGET, "Unit", "Wants"),
