@@ -713,6 +713,10 @@ pub(super) struct Owner {
     parts: Box<OwnerParts>,
     /// Start of this owner, excluding daemon downtime from automatic idle removal.
     started_at: time::UtcDateTime,
+    /// Trusted hosted-bus inputs resolved before any run starts.
+    bus_inputs: std::sync::Arc<Result<super::bus_host::Prepared, super::bus_host::HostError>>,
+    /// Tasks whose hosted bus failed to start in their current run, shared with the runs that record it.
+    bus_host_failures: std::sync::Arc<super::bus_host::HostFailures>,
     /// Last removal attempt per team, limiting retries to the idle scan interval.
     idle_attempts: HashMap<TeamId, Timestamp>,
     /// The runs that are going.
@@ -749,6 +753,9 @@ pub(super) struct Owner {
     human_pauses: HashMap<TaskId, Option<Timestamp>>,
     /// How many hangs in a row each task has had without progress.
     hangs: HashMap<TaskId, u32>,
+    /// Tasks whose sleeping run was already told that its hosted bus did not start, for the current bus failure; cleared
+    /// once a run of the task has a working bus again, so the human is told once per failure, not on every wake.
+    bus_notices_told: HashSet<TaskId>,
     /// Why a queued task of a team starts now; read when its run is made ready.
     reasons: HashMap<TaskId, Why>,
     /// Tasks explicitly resumed by the human by task ID; consumed at their next start, including a reviewer without work.
@@ -971,6 +978,8 @@ impl Owner {
         };
         Self {
             started_at: agent_core::ids::Clock::now(&parts.clock),
+            bus_inputs: std::sync::Arc::new(super::bus_host::prepare(parts.store.home(), &parts.settings.config)),
+            bus_host_failures: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
             idle_attempts: HashMap::new(),
             parts: Box::new(parts),
             runs: JoinSet::new(),
@@ -988,6 +997,7 @@ impl Owner {
             wakes: HashMap::new(),
             human_pauses: HashMap::new(),
             hangs: HashMap::new(),
+            bus_notices_told: HashSet::new(),
             reasons: HashMap::new(),
             explicit_resumes: HashSet::new(),
             roles_started: HashMap::new(),
@@ -2020,7 +2030,7 @@ impl Owner {
     pub(super) fn spawn_job(
         &mut self,
         task: TaskId,
-        job: RunJob,
+        mut job: RunJob,
         account: Option<AccountName>,
         sandbox: Option<SandboxRunContext>,
         run_span: tracing::Span,
@@ -2031,12 +2041,32 @@ impl Owner {
         self.cancels.insert(task.clone(), cancel.clone());
         let hold = WatchdogHold::new();
         self.holds.insert(task.clone(), hold.clone());
+        let bus_inputs = std::sync::Arc::clone(&self.bus_inputs);
+        // A new run starts with a hosted bus until its own launch says otherwise.
+        super::bus_host::forget_failure(&self.bus_host_failures, &task);
+        let bus_failures = std::sync::Arc::clone(&self.bus_host_failures);
+        let home = self.parts.store.home().clone();
+        let config = &self.parts.settings.config;
+        let mode = sandbox.as_ref().map_or_else(
+            || match job.identity.name().parse::<AgentName>() {
+                Ok(name) => config.sandbox_mode_of(&name),
+                Err(error) => {
+                    tracing::debug!(%error, "using global sandbox mode for a display identity");
+                    config.sandbox().mode()
+                }
+            },
+            |ctx| config.sandbox_mode_of(&ctx.agent),
+        );
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let handle = self.runs.spawn(Scoped::new(
             async move {
-                engine
+                let host = super::bus_host::launch(&mut job, mode, &bus_inputs, &home, &cancel, &bus_failures).await?;
+                let cleanup_job = job.clone();
+                let result = engine
                     .run_held_with_sandbox(job, account.as_ref(), sandbox.as_ref(), &cancel, &hold)
-                    .await
+                    .await;
+                super::bus_host::finish(host, &cleanup_job, &home, &bus_failures).await;
+                result
             }
             .instrument(run_span),
             dispatch,
@@ -3145,11 +3175,21 @@ impl Owner {
             Settled::TurnLimit => Some(Trouble::TurnLimit),
             Settled::Status(_) | Settled::Failed(_) | Settled::Questions | Settled::Paused(_) => None,
         };
+        // A run whose hosted bus works again forgets the failure it was told of, whatever it did: a later failure of the
+        // bus is told once more.
+        if !super::bus_host::failed_in_run(&self.bus_host_failures, task) {
+            self.bus_notices_told.remove(task);
+        }
         let refusal_handled = self.keep_refusal(task, located, &settled, &end, now)?;
         let next = match settled {
             Settled::Status(status) => {
                 self.hangs.remove(task);
-                (status, None)
+                let notice = if used_tool {
+                    None
+                } else {
+                    self.bus_not_started_notice(task, &end)
+                };
+                (status, notice)
             }
             Settled::NoStatus { exit_code } => {
                 self.hangs.remove(task);
@@ -3452,6 +3492,29 @@ impl Owner {
         }
     }
 
+    /// The notice a run that ended on a status other than DONE, without a tool call, gets when its hosted bus never
+    /// started: the human is told the bus is the cause, as for a failed run. `end` is the reported end, which carries
+    /// the status; a status always comes from a reported end, so any other end gets no notice.
+    fn bus_not_started_notice(&mut self, task: &TaskId, end: &RunEnd) -> Option<Notice> {
+        if !super::bus_host::failed_in_run(&self.bus_host_failures, task) {
+            return None;
+        }
+        let RunEnd::Reported { outcome } = end else {
+            return None;
+        };
+        // A DONE run is not told that it did no work: the notice says the run did no work with its bus.
+        if *outcome == agent_core::status::RunOutcome::Done {
+            return None;
+        }
+        // The same bus failure is told once: the human was told at the first sleeping end.
+        if !self.bus_notices_told.insert(task.clone()) {
+            return None;
+        }
+        Some(Notice::BusNotStarted {
+            message: format!("STATUS: {}", outcome.as_str()),
+        })
+    }
+
     /// What the run of `task` that failed does with its task, at `at`: a run that reported `STATUS: FAILED`, called no
     /// tool step, opened its session, and was not already retried for a failed run without a tool call is sent to a new
     /// session (queued, nobody told); any other failed run fails the task and the human is told, as before. `end` is the
@@ -3499,6 +3562,14 @@ impl Owner {
             }
             None => (false, false),
         };
+        // A run whose hosted bus never started had no tool: the retry would repeat it without one, so the human is told at
+        // once, with the notice that names the bus as the cause.
+        if !used_tool && super::bus_host::failed_in_run(&self.bus_host_failures, task) {
+            let Notice::Failed { message } = notice else {
+                return Ok((TaskStatus::Failed, Some(notice)));
+            };
+            return Ok((TaskStatus::Failed, Some(Notice::BusNotStarted { message })));
+        }
         if after_failed_without_tool(end, used_tool, first_of_session, already_retried) == AfterFailedWithoutTool::Retry
         {
             if let Err(source) = self.parts.state.renew_task(task, Trouble::NoToolCall, at) {
@@ -4950,5 +5021,7 @@ fn idle_cause_for_finish(
 
 #[cfg(test)]
 mod idle_tests;
+#[cfg(test)]
+mod sandbox_overlap_tests;
 #[cfg(test)]
 mod sandbox_tests;

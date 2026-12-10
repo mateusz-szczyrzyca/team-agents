@@ -21,8 +21,8 @@
 //! [`NO_SUCH_STEP`], [`STEP_CLOSED`], [`PATH_OUTSIDE`], [`CHECK_REFUSED`], [`PLAN_UNREADABLE`]. The command's status is
 //! success whenever it answered; a write failure or a configuration that does not load is its error.
 
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
 
 use agent_core::delegation::{self, Named, Rejection, Request};
 use agent_core::plan::{self, Check, Plan, Step};
@@ -115,7 +115,7 @@ pub(crate) enum PlanProblem {
 /// # Errors
 /// [`PlanProblem`] when the file cannot be read, is not text, or is not a plan.
 pub(crate) fn read_plan(path: &Path) -> Result<Option<Plan>, PlanProblem> {
-    let bytes = match std::fs::read(path) {
+    let bytes = match read_contained_plan(path) {
         Ok(bytes) => bytes,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => {
@@ -133,6 +133,50 @@ pub(crate) fn read_plan(path: &Path) -> Result<Option<Plan>, PlanProblem> {
         path: path.to_path_buf(),
         source,
     })
+}
+
+/// Pins each directory before opening the regular plan file; hostile special files cannot block this read.
+pub(crate) fn read_contained_plan(path: &Path) -> io::Result<Vec<u8>> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+
+    const LIMIT: usize = 1 << 20;
+    const DIRECTORY: OFlags = OFlags::RDONLY
+        .union(OFlags::DIRECTORY)
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC);
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the plan path must have ordinary directory components",
+        )
+    };
+    let parent = path.parent().ok_or_else(invalid)?;
+    let name = path.file_name().ok_or_else(invalid)?;
+    let mut directory = open(if path.is_absolute() { "/" } else { "." }, DIRECTORY, Mode::empty())?;
+    for component in parent.components() {
+        match component {
+            Component::Normal(name) => directory = openat(&directory, name, DIRECTORY, Mode::empty())?,
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir | Component::Prefix(_) => return Err(invalid()),
+        }
+    }
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let file = std::fs::File::from(openat(&directory, name, flags, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the plan must be a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(1_048_577).read_to_end(&mut bytes)?;
+    if bytes.len() > LIMIT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the plan exceeds one mebibyte",
+        ));
+    }
+    Ok(bytes)
 }
 
 /// The keyword of `rejection`, which the bus maps to its own cause.
@@ -250,3 +294,6 @@ pub(crate) enum AnswerError {
     #[error("cannot write the answer of the delegation check")]
     Write(#[source] io::Error),
 }
+
+#[cfg(test)]
+mod contained_tests;

@@ -181,7 +181,7 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   `writes` for all agents first, then enable `full` for one agent at a time.
 - **Writable places (`writes` and `full`).** The task's worktree; the task's directory (`tasks/<task>/`); only
   `objects/`, `refs/`, `logs/`, and `worktrees/<name>/` of the repository's git common directory (never `config`,
-  `hooks/`, `info/`, or its top level); the bus directory; the temporary directory; build tool caches (`~/.cargo`,
+  `hooks/`, `info/`, or its top level); the temporary directory; build tool caches (`~/.cargo`,
   `~/.rustup`, `~/go`, `~/.cache`); the CLI's own session/login directories (following account environment overrides
   such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, plus `~/.serena`); `/dev/null`, `/dev/tty`, and terminal devices; and
   `[sandbox] extra_writable`.
@@ -207,7 +207,7 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   absolute socket paths. When `unix_paths` is active, each grants only permission to connect, in both
   `writes` and `full`; it grants no file read, write or execute rights. `writes` keeps pathname socket connections
   unrestricted; adding a connect-only place does not activate `unix_paths` there. Old rules files without the list
-  still load. Run launches do not populate this list yet.
+  still load. Sandboxed runs connect to their daemon-owned bus socket through this list.
 - **Never a silent unrestricted fallback.** If the host OS is not Linux, or the kernel lacks the Landlock level needed
   for `writes` (or for `full`), the run does not start: the task fails with a message naming what is missing and how to
   set `sandbox = "off"` for that agent. A missing optional scope does not stop the run; `agent status <task>` and
@@ -217,12 +217,10 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   or a path under `~`; the path must exist when the configuration is loaded).
 - **What is not sandboxed and known limits.** Gates and plan checks started directly by the daemon are not sandboxed.
   Because the task's own directory (`tasks/<task>/`) is writable, records the daemon reads from it (`gate.json`,
-  `checks.json`) could still be modified by a sandboxed agent until a later isolation layer moves them. In `full` mode
-  the daemon starts `agentbus serve` with the opt-in `--skip-workspace-scan` flag so `delegate` skips scanning
-  `AGENTS_HOME/tasks/*/request-workspace-*.json` (which is intentionally unreadable in `full` mode) while keeping
-  bus-state admission checks and `--tasks-dir` for investigations; the unsandboxed daemon enforces the final
-  unsettled-worker dispatch check, so a plan-step request may queue rather than refuse immediately when a worker's
-  previous workspace is still unsettled. macOS is not supported yet (non-`off` modes fail to start there).
+  `checks.json`) could still be modified by a sandboxed agent until a later isolation layer moves them.
+  The daemon hosts each sandboxed run's bus outside Landlock; the run cannot write the bus directory or read it
+  in `full`. Workspace scanning remains enabled, so delegation refuses immediately when no worker is free.
+  macOS is not supported yet (non-`off` modes fail to start there).
 
 ### Security testing
 
@@ -2831,30 +2829,34 @@ included in tool responses, and an unreadable workspace record leaves workers un
 paths. The agent path overrides `--agent-cmd` and the team's saved wake command for that server; the other paths
 select Git and the detached-process launcher. A supplied path is used directly, with no search of `PATH` or
 fallback if it fails. Omitting these flags retains the previous executable selection, including `--agent-cmd`.
-These options prepare a trusted bus launch; they do not move the bus outside the sandbox on their own.
+The daemon supplies these flags for sandboxed runs. Mode `off` retains its previous MCP command.
 
-The Rust prerequisites for a future hosted bus keep its environment and Git reads separate from a run's inputs.
+The daemon-hosted bus keeps its environment and Git reads separate from a run's inputs.
 The environment contains only `AGENTS_HOME`, `HOME`, `LANG` (default `C`) and a fixed system `PATH` plus the daemon's
 binary directory. Named, validated absolute paths prevent empty or relative search directories. Executable
 resolution rejects writable entries at every path component and symlink hop, including paths through aliases.
-These helpers are not yet connected to launches; the existing bus process and command selection remain in use.
+The daemon resolves these executables at startup, before any sandboxed run starts.
 
 The prepared Git reader requires an independently recorded worktree, administrative Git directory and common Git
 directory. It rejects symlinked path components and a `.git` file pointing elsewhere before each child process.
 It also requires absent or empty common `info/attributes`. It admits only fixed commit, status, merge and index reads,
 disables fsmonitor, hooks, lazy fetch and replacement objects, and selects an empty attribute source to prevent
 external filters or diff drivers from running. Git versions without these controls fail the read. The empty
-attribute source currently supports SHA-1 repositories; SHA-256 inspection fails closed. Protected recording and
-installation of these paths, protection against replacement during a read, and launch wiring belong to the later
-hosting change. Untracked files remain visible regardless of Git configuration. Before certifying a clean tree,
+attribute source currently supports SHA-1 repositories; SHA-256 inspection fails closed. The daemon records these identities at worktree creation under `AGENTS_HOME/bus-host/identity/`.
+A pre-existing worktree without a protected record starts without a hosted bus; its mutable `.git` file is never
+used to reconstruct that record at launch. Untracked files remain visible regardless of Git configuration. Before certifying a clean tree,
 the reader checks index modes without descending into submodules. Any submodule entry refuses inspection,
 including clean or unpopulated submodules: recursive status could execute helpers through writable submodule
 metadata. The prepared board check refuses an inconclusive inspection with exit `3`.
 
-The hidden `agent _bus-relay <socket>` command prepares stdio transport for the future daemon-hosted bus. It
-copies bytes in both directions until stdin or the socket closes, with bounded buffering. If the socket is
-unreachable, it prints `the bus of this run is not available: <error>` on stderr and exits `1`. It reads no
-configuration files. No run launches it yet; current MCP configuration and bus ownership are unchanged.
+Sandboxed runs and pool workers use `agent _bus-relay <socket>` as their MCP command. The daemon owns
+`AGENTS_HOME/sockets/bus-<task>.sock` (mode `0600`) and starts one `agentbus serve` per connection, serially,
+outside the run's sandbox. It stops the bus process group and removes the socket when the run ends. Socket paths
+longer than 107 bytes refuse the start with a message naming the path. Other host failures log `bus_host_failed`;
+the run starts with an unavailable bus. The relay copies bytes in both directions with bounded buffering; an
+unreachable socket prints `the bus of this run is not available: <error>` on stderr and exits `1`.
+The bus uses an exact-argument Git adapter and bounded plan reads that reject symlinks. No inherited secrets,
+Git configuration environment variables or D-Bus address reach the hosted process.
 
 | Tool | Purpose |
 |---|---|

@@ -153,6 +153,8 @@ pub enum HarnessPrompt {
     NoticeFailed,
     /// The notification that an agent reported `STATUS: FAILED` twice without calling a tool, after its one retry.
     NoticeFailedNoTool,
+    /// The notification that an agent's run had no tool because its hosted bus did not start.
+    NoticeBusNotStarted,
     /// The notification that a run ended without a status line, with an exit code.
     NoticeNoStatus,
     /// The notification that a run a signal ended had no status line.
@@ -312,6 +314,7 @@ impl HarnessPrompt {
         Self::NoticePaused,
         Self::NoticeFailed,
         Self::NoticeFailedNoTool,
+        Self::NoticeBusNotStarted,
         Self::NoticeNoStatus,
         Self::NoticeNoStatusSignal,
         Self::NoticeStartFailed,
@@ -558,6 +561,11 @@ impl HarnessPrompt {
             ),
             Self::NoticeFailedNoTool => PromptSpec::new(
                 "harness/run/notice-failed-no-tool.md",
+                Audience::Human,
+                &["agent", "task", "cli", "model", "message"],
+            ),
+            Self::NoticeBusNotStarted => PromptSpec::new(
+                "harness/run/notice-bus-not-started.md",
                 Audience::Human,
                 &["agent", "task", "cli", "model", "message"],
             ),

@@ -15,6 +15,7 @@ use agent_core::protocol::{SayError, Target};
 use agent_core::state::MergeMode;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
+mod bus_identity;
 mod client;
 // Test code lives under `tests/`: the builders of states, the stand-in for the daemon's socket and the tests of the
 // command line. The modules keep their names, so `crate::fixtures` is still `crate::fixtures`.
@@ -70,7 +71,8 @@ mod versions;
 use crate::client::{ClientError, Connection};
 use crate::commands::add::add;
 use crate::commands::answer::{AnswerError, Source, answer};
-use crate::commands::board_done_check::{self, BoardDoneCheckArgs, BoardDoneCheckError};
+use crate::commands::board_done_check::{self, BoardDoneCheckArgs, BoardDoneCheckError, Caller};
+
 use crate::commands::bus_relay::{self, BusRelayArgs};
 use crate::commands::control::ControlError;
 use crate::commands::daemon::{DaemonCommandError, daemon};
@@ -163,6 +165,9 @@ const BOARD_DONE_CHECK_ABOUT: &str =
 /// Hidden stdio relay command for a daemon-owned bus socket.
 const BUS_RELAY: &str = "_bus-relay";
 
+/// Hidden exact-argument Git capability query for the hosted bus.
+const BUS_HEAD: &str = "rev-parse";
+
 /// The name of the hidden command that enforces a `sandbox-rules.json` file and `exec`s a program.
 const SANDBOX_EXEC: &str = "sandbox-exec";
 
@@ -233,6 +238,7 @@ fn command() -> clap::Command {
                 .hide(true),
         )
         .subcommand(BusRelayArgs::augment_args(clap::Command::new(BUS_RELAY)).hide(true))
+        .subcommand(bus_identity::HeadArgs::augment_args(clap::Command::new(BUS_HEAD)).hide(true))
         .subcommand(
             SandboxExecArgs::augment_args(clap::Command::new(SANDBOX_EXEC))
                 .about(SANDBOX_EXEC_ABOUT)
@@ -278,6 +284,8 @@ enum Invocation {
     SandboxExec(SandboxExecArgs),
     /// `_bus-relay`.
     BusRelay(BusRelayArgs),
+    /// Restricted hosted-bus Git query.
+    BusHead(bus_identity::HeadArgs),
 }
 
 /// Parses `args` (the program name first) as `agent` takes them, the commands that steer included.
@@ -314,6 +322,9 @@ where
     }
     if let Some((BOARD_DONE_CHECK, check)) = matches.subcommand() {
         return Ok(Invocation::BoardDoneCheck(BoardDoneCheckArgs::from_arg_matches(check)?));
+    }
+    if let Some((BUS_HEAD, head)) = matches.subcommand() {
+        return Ok(Invocation::BusHead(bus_identity::HeadArgs::from_arg_matches(head)?));
     }
     if let Some((BUS_RELAY, relay)) = matches.subcommand() {
         return Ok(Invocation::BusRelay(BusRelayArgs::from_arg_matches(relay)?));
@@ -806,6 +817,9 @@ enum CommandError {
     /// `agent _board_done_check` could not answer.
     #[error(transparent)]
     BoardDoneCheck(#[from] BoardDoneCheckError),
+    /// A protected bus Git query was refused.
+    #[error(transparent)]
+    BusIdentity(#[from] bus_identity::IdentityError),
     /// `agent sandbox-exec` refused to run or could not `exec` the program.
     #[error(transparent)]
     SandboxExec(#[from] SandboxExecError),
@@ -882,6 +896,7 @@ where
             Ok(code) => code,
             Err(error) => finish(Err(error), err)?,
         },
+        Ok(Invocation::BusHead(args)) => finish(execute_bus_head(environment, &args, out), err)?,
         Ok(Invocation::BusRelay(args)) => match bus_relay::run(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -941,7 +956,8 @@ fn finish(result: Result<(), CommandError>, err: &mut impl Write) -> Result<Exit
                 | CommandError::Runtime(_)
                 | CommandError::Output(_)
                 | CommandError::DelegationCheck(_)
-                | CommandError::BoardDoneCheck(_) => ExitCode::FAILURE,
+                | CommandError::BoardDoneCheck(_)
+                | CommandError::BusIdentity(_) => ExitCode::FAILURE,
             })
         }
     }
@@ -1016,7 +1032,13 @@ fn execute_board_done_check(
         .enable_all()
         .build()
         .map_err(CommandError::Runtime)?;
-    let code = runtime.block_on(board_done_check::run(&home, args, out))?;
+    // The environment flag is read once, here: the check itself takes the caller, never a bool.
+    let caller = if environment.hosted_bus() {
+        Caller::HostedBus
+    } else {
+        Caller::Other
+    };
+    let code = runtime.block_on(board_done_check::run(&home, args, caller, out))?;
     Ok(code)
 }
 
@@ -1347,6 +1369,21 @@ fn write_text(to: &mut impl Write, text: &str) -> Result<(), OutputError> {
 fn main() -> Result<ExitCode, OutputError> {
     // The daemon's history thread also writes diagnostics: lock streams only for each write, not for its lifetime.
     run(std::env::args_os(), &mut io::stdout(), &mut io::stderr())
+}
+
+/// Runs the restricted capability adapter on a private runtime.
+fn execute_bus_head(
+    environment: &Environment,
+    args: &bus_identity::HeadArgs,
+    out: &mut impl Write,
+) -> Result<(), CommandError> {
+    let home = environment.home()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(CommandError::Runtime)?;
+    runtime.block_on(bus_identity::head(&home, environment.directory()?, args, out))?;
+    Ok(())
 }
 
 #[cfg(test)]
