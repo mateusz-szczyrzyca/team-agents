@@ -110,7 +110,11 @@ pub struct SandboxRules {
 impl SandboxRules {
     /// Removes an exact place after moving its service outside the sandbox.
     #[must_use]
-    pub fn without_place(self, _path: &Path) -> Self {
+    pub fn without_place(mut self, path: &Path) -> Self {
+        self.writable.retain(|entry| entry.as_path() != path);
+        if let Some(readable) = &mut self.readable {
+            readable.retain(|entry| entry.as_path() != path);
+        }
         self
     }
 
