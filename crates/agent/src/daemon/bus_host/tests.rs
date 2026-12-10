@@ -125,3 +125,60 @@ async fn a_bus_killed_by_sigpipe_ends_only_its_connection() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn a_bus_that_exits_with_an_error_does_not_end_the_listener() {
+    // The first bus process exits with status 1 without answering; later ones answer. The host must keep
+    // accepting, so the restarted MCP server of the run gets its bus.
+    let root = tempfile::tempdir().unwrap();
+    let socket = socket_path(root.path(), "t").unwrap();
+    let marker = root.path().join("first-started");
+    let script = format!(
+        "if [ -e '{0}' ]; then read line; echo \"$line\"; else touch '{0}'; exit 1; fi",
+        marker.display()
+    );
+    let inputs = Inputs {
+        program: "/bin/sh".into(),
+        environment: BTreeMap::new(),
+    };
+    let host = Host::bind(
+        inputs,
+        &socket,
+        vec!["-c".into(), script.into()],
+        CancellationToken::new(),
+    )
+    .unwrap();
+    let first = UnixStream::connect(&socket).await.unwrap();
+    drop(first);
+    let mut second = UnixStream::connect(&socket).await.unwrap();
+    second.write_all(b"second\n").await.unwrap();
+    let mut answer = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), second.read_to_end(&mut answer))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer, b"second\n");
+    tokio::time::timeout(Duration::from_secs(5), host.stop())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn bind_replaces_a_socket_left_by_a_stopped_daemon() {
+    // A killed daemon leaves its socket file behind; the next start of the run must still bind it.
+    let root = tempfile::tempdir().unwrap();
+    let socket = socket_path(root.path(), "t").unwrap();
+    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    assert!(socket.exists());
+    let inputs = Inputs {
+        program: "/usr/bin/cat".into(),
+        environment: BTreeMap::new(),
+    };
+    let host = Host::bind(inputs, &socket, vec![], CancellationToken::new()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), host.stop())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!socket.exists());
+}
