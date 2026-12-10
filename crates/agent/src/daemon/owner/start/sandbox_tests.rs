@@ -38,7 +38,7 @@ async fn agentbus_args_for_config(transform: impl FnOnce(String) -> String) -> V
 }
 
 #[tokio::test]
-async fn daemon_passes_skip_workspace_scan_only_in_full_sandbox_mode() {
+async fn daemon_keeps_workspace_scanning_in_every_sandbox_mode() {
     let off_args = agentbus_args_for_config(|base| format!("{base}\n[sandbox]\nmode = \"off\"\n")).await;
     assert!(
         !off_args.iter().any(|arg| arg == "--skip-workspace-scan"),
@@ -53,8 +53,8 @@ async fn daemon_passes_skip_workspace_scan_only_in_full_sandbox_mode() {
 
     let full_args = agentbus_args_for_config(|base| format!("{base}\n[sandbox]\nmode = \"full\"\n")).await;
     assert!(
-        full_args.iter().any(|arg| arg == "--skip-workspace-scan"),
-        "mode full must pass --skip-workspace-scan: {full_args:?}"
+        !full_args.iter().any(|arg| arg == "--skip-workspace-scan"),
+        "mode full must not pass --skip-workspace-scan: {full_args:?}"
     );
 
     // Per-agent override to full wins over global writes.
@@ -72,7 +72,7 @@ async fn daemon_passes_skip_workspace_scan_only_in_full_sandbox_mode() {
     })
     .await;
     assert!(
-        override_args.iter().any(|arg| arg == "--skip-workspace-scan"),
-        "per-agent full override must pass --skip-workspace-scan: {override_args:?}"
+        !override_args.iter().any(|arg| arg == "--skip-workspace-scan"),
+        "per-agent full override must not pass --skip-workspace-scan: {override_args:?}"
     );
 }
