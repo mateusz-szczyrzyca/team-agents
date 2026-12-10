@@ -33,7 +33,9 @@ use agent_runtime::agentbus::{
     Outgoing, Recipient, RequestId, Woken,
 };
 use agent_runtime::disk::GIBIBYTE;
-use agent_runtime::git::{CommitIdentity, DeleteMode, Git, GitError, RemoveMode, Revision, WorktreeBranch};
+use agent_runtime::git::{
+    CommitIdentity, DeleteMode, Git, GitError, PickCleared, PickKind, RemoveMode, Revision, WorktreeBranch,
+};
 use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
 use agent_runtime::request_workspace::{self, RequestWorkspace, WorkspaceRecord};
@@ -1089,16 +1091,7 @@ impl Owner {
                 );
                 return Ok(());
             };
-            if let Err(error) = self.switch_branch(&repo, &assigned, base).await {
-                tracing::warn!(
-                    event = LogEvent::GitCallFailed.as_str(),
-                    team = %team_id,
-                    task = %assigned.task,
-                    item = %assigned.item,
-                    member = %assigned.agent,
-                    error = %error_chain(&error),
-                    "the worktree of a member cannot take the branch of its next item: the item waits and is tried again at the next look"
-                );
+            if !self.switch_or_warn(team_id, &repo, &assigned, base).await {
                 continue;
             }
             let round = self.activate_assignment(team_id, &assigned, look)?;
@@ -1281,13 +1274,69 @@ impl Owner {
         })
     }
 
-    /// Starts the branch of an item in the worktree of the member that is given it.
+    /// Starts the branch of an item in the worktree of its member and says what came of it: `true` when the item can go
+    /// on, `false` when the worktree refused. A refusal is warned once per task, item and cause; a switch that went through
+    /// clears the task's earlier refusals.
+    async fn switch_or_warn(
+        &mut self,
+        team_id: &TeamId,
+        repo: &agent_core::config::RepoName,
+        assigned: &Assigned,
+        base: agent_core::ids::BranchName,
+    ) -> bool {
+        match self.switch_branch(repo, assigned, base).await {
+            Ok(SwitchStep::Switched) => {
+                // The task's worktree is on the branch of its item: its earlier refusals no longer apply.
+                self.switch_warnings.retain(|(task, _, _)| task != &assigned.task);
+                true
+            }
+            Ok(SwitchStep::Kept(kind)) => {
+                // Looks repeat every few seconds: each refusal is warned once per task, item and cause.
+                let cause = pick_name(kind);
+                if self
+                    .switch_warnings
+                    .insert((assigned.task.clone(), assigned.item, cause.to_owned()))
+                {
+                    tracing::warn!(
+                        event = LogEvent::WorktreeSwitchRefused.as_str(),
+                        team = %team_id,
+                        task = %assigned.task,
+                        item = %assigned.item,
+                        kept = cause,
+                        "the worktree has an unfinished revert or cherry-pick with changes: the next item waits"
+                    );
+                }
+                false
+            }
+            Err(error) => {
+                let cause = error_chain(&error);
+                if self
+                    .switch_warnings
+                    .insert((assigned.task.clone(), assigned.item, cause.clone()))
+                {
+                    tracing::warn!(
+                        event = LogEvent::GitCallFailed.as_str(),
+                        team = %team_id,
+                        task = %assigned.task,
+                        item = %assigned.item,
+                        member = %assigned.agent,
+                        error = %cause,
+                        "the worktree of a member cannot take the branch of its next item: the item waits and is tried again at the next look"
+                    );
+                }
+                false
+            }
+        }
+    }
+
+    /// Starts the branch of an item in the worktree of the member that is given it. A revert or cherry-pick that the run
+    /// before left finished is quit first; one with changes in the tree is kept, and the item waits for it.
     async fn switch_branch(
         &self,
         repo: &agent_core::config::RepoName,
         assigned: &Assigned,
         base: agent_core::ids::BranchName,
-    ) -> Result<(), SwitchError> {
+    ) -> Result<SwitchStep, SwitchError> {
         let path = self.parts.store.home().worktree_dir(repo, &assigned.task);
         let text = path.to_str().ok_or_else(|| SwitchError::Path {
             path: path.clone(),
@@ -1299,10 +1348,22 @@ impl Owner {
         })?;
         let identity = CommitIdentity::for_agent(self.parts.settings.config.git(), &assigned.agent);
         let git = Git::new(worktree, identity);
+        match git.quit_finished_pick().await.map_err(SwitchError::Git)? {
+            PickCleared::Nothing => {}
+            PickCleared::Quit(kind) => tracing::info!(
+                event = LogEvent::WorktreeSwitched.as_str(),
+                task = %assigned.task,
+                item = %assigned.item,
+                cleared = pick_name(kind),
+                "a finished revert or cherry-pick was cleared before the next item"
+            ),
+            PickCleared::Kept(kind) => return Ok(SwitchStep::Kept(kind)),
+        }
         let start = item_start(&git, base).await.map_err(SwitchError::Git)?;
         git.switch_new_branch(&assigned.branch, &start)
             .await
-            .map_err(SwitchError::Git)
+            .map_err(SwitchError::Git)?;
+        Ok(SwitchStep::Switched)
     }
 
     /// Gives the requests for workers to the free workers, the oldest request to the first worker in the configured
@@ -2578,6 +2639,23 @@ enum SwitchError {
     /// Git refused.
     #[error("git cannot start the branch")]
     Git(#[source] GitError),
+}
+
+/// What [`Owner::switch_branch`] did to the worktree of a member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SwitchStep {
+    /// The worktree is on the branch of the item.
+    Switched,
+    /// The worktree has an unfinished revert or cherry-pick with changes of the run before: nothing was switched.
+    Kept(PickKind),
+}
+
+/// The name of a revert or cherry-pick in the log fields.
+fn pick_name(kind: PickKind) -> &'static str {
+    match kind {
+        PickKind::Revert => "revert",
+        PickKind::CherryPick => "cherry-pick",
+    }
 }
 
 /// Where the branch of a new item starts: the base branch, or the commit the remote's base branch was at when it was last
