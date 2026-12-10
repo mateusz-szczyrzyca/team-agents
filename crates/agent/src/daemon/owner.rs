@@ -729,6 +729,9 @@ pub(super) struct Owner {
     in_flight: HashSet<TaskId>,
     /// The queued tasks that wait for their agent to finish a run in another task; the wait is logged once per task.
     agent_waits: HashSet<TaskId>,
+    /// Refusals of a member's worktree to take the branch of its item that were warned about: the task, the item and the
+    /// cause. Kept until the task's branch is switched; after a daemon restart they are warned about again.
+    switch_warnings: HashSet<(TaskId, agent_core::ids::ItemId, String)>,
     /// Investigation messages already warned about during this daemon lifetime.
     warned_investigation_deliveries: HashSet<(TeamId, std::num::NonZeroU32)>,
     /// Pending replacements already warned about during this daemon lifetime.
@@ -984,6 +987,7 @@ impl Owner {
             request_runs: HashMap::new(),
             in_flight: HashSet::new(),
             agent_waits: HashSet::new(),
+            switch_warnings: HashSet::new(),
             warned_investigation_deliveries: HashSet::new(),
             warned_team_replaces: BTreeSet::new(),
             account_waits: HashSet::new(),

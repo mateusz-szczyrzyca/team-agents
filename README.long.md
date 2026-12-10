@@ -475,6 +475,24 @@ systemctl --user restart team-agents.target
 Unchanged `base-tools` and `cli-*` stages hit Podman's cache; `PartOf=team-agents.target` restarts both containers
 together, keeping the binaries and baked `prompts/` in lockstep.
 
+#### Removing the Podman installation
+
+Stop the services, remove the Quadlet and systemd unit files, and delete the Podman secret, named volumes, and image:
+
+```sh
+systemctl --user disable --now team-agents.target
+rm ~/.config/containers/systemd/team-agents-daemon.container ~/.config/containers/systemd/team-agents-web.container ~/.config/containers/systemd/team-agents-{home,cargo,local}.volume ~/.config/systemd/user/team-agents.target
+systemctl --user daemon-reload
+podman secret rm team-agents-gh-token
+podman volume rm team-agents-home team-agents-cargo team-agents-local
+podman image rm localhost/team-agents:latest
+```
+
+This keeps `AGENTS_HOME` (state, history, and worktrees), your repositories, and the CLI login directories, because
+they are bind mounts of host paths; remove them yourself only if you want them gone. The named volumes removed above
+hold only container-side state (the container's home directory, the Cargo crate cache, and `~/.local`). If you migrated
+a running host installation and want to return to it, follow the **Rollback** paragraph in the next section instead.
+
 #### Moving a running host installation to Podman
 
 To migrate an existing host installation without losing `state.json`, `history.db`, or open worktrees *(note: live
@@ -528,6 +546,11 @@ the original host configuration (`cp -a "$backup/agents.toml.host" "$AGENTS_HOME
 - **Identical paths inside and outside:** keep every mount at the same path (`%h/...:%h/...`) with `UserNS=keep-id`
   and `HOME=%h`. Git worktree metadata, `state.json`, `snapshot-checkouts/`, `[accounts.*.env]`, and Claude Code
   session directories all store absolute paths that break if host and container paths differ.
+- **Login directories are mounted, not copied:** agent CLIs refresh their sign-in tokens and may rotate them,
+  writing the new token into their login directory (`~/.claude`, a `CLAUDE_CONFIG_DIR`, `~/.codex`, a `CODEX_HOME`,
+  `~/.gemini`, or the OpenCode directories). A copy inside a volume goes stale, and the first refresh on one side
+  can sign out the other. Bind mount each login directory with `:rw` at the same path (step 4); never copy it.
+  Runs in the container and on the host that use the same login share the account's rate limits and quota.
 - **Gates and tests (`tools/test-lock.sh`):** runs and gates run inside `team-agents-daemon`. The unit mounts the
   machine's test lock's three `/tmp` paths from the host (`/tmp/.make.command.lck`, `.queue/`, `.progress`) at the same
   paths, so a gate in the container and a gate on the host wait for each other on one lock. A hung holder in another
