@@ -70,13 +70,12 @@ fn a_line_the_harness_cannot_take_is_refused_with_its_reason() {
     }
 }
 
-// Rule: only a line that has the form of a proposal — `SPLIT:` and an item number such as `1.1` — is a submission; a word
-// that merely starts with `SPLIT:` in a report (`SPLIT: none`, `SPLIT: 1.1a`) asks nothing and is left alone.
+// Rule: only a line that has the form of a proposal — `SPLIT:` and an item number such as `1.1`, or a part such as `1.1a`
+// — is a submission; a word that merely starts with `SPLIT:` in a report (`SPLIT: none`) asks nothing and is left alone.
 #[test]
 fn a_line_that_has_not_the_form_of_a_proposal_submits_nothing() {
     let cases = [
         "SPLIT: none",
-        "SPLIT: 1.1a",
         "SPLIT:",
         "SPLIT: 1.1 and more",
         "SPLIT: item one",
@@ -134,5 +133,58 @@ fn only_a_sleeping_coordinator_that_could_not_be_told_is_run_again() {
 
     for (sent, ending, want) in cases {
         assert_eq!(wake_after(sent, ending), want, "{sent:?}, {ending:?}");
+    }
+}
+
+// Rule (#757): a line naming a part of a split item (`SPLIT: 1.1d`) is refused as a split of that item — a part is not split
+// again — instead of being dropped without a word while the coordinator sleeps.
+#[test]
+fn a_line_naming_a_part_of_a_split_item_is_refused_as_already_split() {
+    let cases = [
+        (&["1.1"][..], "SPLIT: 1.1d\nSTATUS: SLEEPING"),
+        (&["1.1"], "SPLIT: 1.1a"),
+        (&["1.1", "1.2"], "SPLIT: none\nSPLIT: 1.1z"),
+    ];
+
+    for (split, message) in cases {
+        assert_eq!(judged(split, Some(message)), already("1.1"), "{message:?}");
+    }
+}
+
+// Rule (#757): a part of an item that is not split, or of an item the team does not have, names nothing: it is refused by its
+// text.
+#[test]
+fn a_line_naming_a_part_of_an_item_that_is_not_split_is_refused_as_unknown() {
+    let cases = [
+        (&[][..], "SPLIT: 1.1a", "1.1a"),
+        (&["1.1"], "SPLIT: 1.2b\nSTATUS: SLEEPING", "1.2b"),
+        (&["1.1"], "SPLIT: 9.9c", "9.9c"),
+    ];
+
+    for (split, message, text) in cases {
+        assert_eq!(judged(split, Some(message)), unknown(text), "{message:?}");
+    }
+}
+
+// Rule: a proposal of an item that is not split still wins over a line naming a part.
+#[test]
+fn a_proposal_wins_over_a_line_naming_a_part() {
+    assert_eq!(
+        judged(&["1.1"], Some("SPLIT: 1.1b\nSPLIT: 1.2")),
+        Submission::Taken(item("1.2"))
+    );
+}
+
+// Rule: a part has exactly one lowercase letter after an item number; other forms stay no submission.
+#[test]
+fn a_part_of_another_form_submits_nothing() {
+    for line in [
+        "SPLIT: 1.1ab",
+        "SPLIT: 1.1A",
+        "SPLIT: 1.1 a",
+        "SPLIT: a1.1",
+        "SPLIT: 01.1a",
+    ] {
+        assert_eq!(judged(&["1.1"], Some(line)), Submission::NotSubmitted, "{line}");
     }
 }
