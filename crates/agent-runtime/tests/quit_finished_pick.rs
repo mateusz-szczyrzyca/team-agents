@@ -48,7 +48,10 @@ mod quit_finished_pick {
     fn change_a(repo: &Path, content: &str) {
         std::fs::write(repo.join("a.txt"), content).unwrap();
         raw(repo, &["add", "a.txt"]);
-        raw(repo, &["commit", "-q", "-m", &format!("Change to {}", content.trim_end())]);
+        raw(
+            repo,
+            &["commit", "-q", "-m", &format!("Change to {}", content.trim_end())],
+        );
     }
 
     /// A repository with four commits that each change `a.txt`, so that reverting the middle ones conflicts.
@@ -69,7 +72,10 @@ mod quit_finished_pick {
     async fn quit_finished_pick_clears_a_finished_revert_in_a_linked_worktree() {
         let (tmp, repo) = repository();
         let member = tmp.path().canonicalize().unwrap().join("member");
-        raw(&repo, &["worktree", "add", "-q", "-b", "member", member.to_str().unwrap()]);
+        raw(
+            &repo,
+            &["worktree", "add", "-q", "-b", "member", member.to_str().unwrap()],
+        );
 
         let stopped = git_output(&member, &["revert", "--no-edit", "HEAD~1", "HEAD~2"]);
         assert!(!stopped.status.success(), "the revert was expected to conflict");
