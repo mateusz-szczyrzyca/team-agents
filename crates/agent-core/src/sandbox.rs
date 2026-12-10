@@ -16,8 +16,9 @@ use crate::kinds::CliKind;
 pub const SANDBOX_RULES_VERSION: u32 = 1;
 
 /// Subdirectories of the repository's git common directory that a sandboxed run may write; `config`, `hooks`, `info`,
-/// and the top-level directory itself stay read-only so a run cannot plant hooks or `core.fsmonitor`.
-const WRITABLE_GIT_SUBDIRS: &[&str] = &["objects", "refs", "logs"];
+/// and the top-level directory itself stay read-only so a run cannot plant hooks or `core.fsmonitor`. `packed-refs.d`
+/// holds the relocated `packed-refs` target and its lockfile while the top level stays read-only (#760).
+const WRITABLE_GIT_SUBDIRS: &[&str] = &["objects", "refs", "logs", "packed-refs.d"];
 
 /// Build tool cache directories under `HOME` that sandboxed runs may write.
 const BUILD_CACHE_DIRS: &[&str] = &[".cargo", ".rustup", "go", ".cache"];
