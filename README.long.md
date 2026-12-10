@@ -448,11 +448,12 @@ repository.
    `team-agents-web` binds loopback `127.0.0.1:8787` and uses `Network=pasta:--host-lo-to-ns-lo` so the host can reach
    it on `http://127.0.0.1:8787/` while keeping `agent-web` isolated from repositories and login directories.
 
-   Each container's `pasta` network helper keeps a pool of pipes of up to `fs.pipe-max-size` (1 MB) each. Two containers
-   can take the user over `fs.pipe-user-pages-soft` (16384 pages), and from then on the kernel gives every new pipe of
-   that user only 8 KB. On a machine where the same user also runs the tests of this repository on the host, that makes
-   the process tests time out (#741). Give the containers their own user, or raise the limit as root
-   (`sysctl fs.pipe-user-pages-soft=65536`).
+   `team-agents-daemon` uses `Network=slirp4netns`: it only connects out, to GitHub and the model APIs. A `pasta` network
+   helper keeps a pool of pipes of about 8300 pages; two of them take the user over `fs.pipe-user-pages-soft` (16384
+   pages), and from then on the kernel gives every new pipe of that user only 8 KB. On a machine where the same user also
+   runs the tests of this repository on the host, that makes the process tests time out (#741). `slirp4netns` keeps under
+   200 pages, so only the web container's `pasta` counts. If you run more containers with `pasta` as the same user, give
+   them their own user, or raise the limit as root (`sysctl fs.pipe-user-pages-soft=65536`).
 
    Gates in the container: the agents run `agent gate` inside `team-agents-daemon`. Some tests make git commits and need
    a git identity, which the container's home does not have: set one once, it lives on the home volume and survives

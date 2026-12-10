@@ -430,6 +430,77 @@ mod sandbox_prepare_tests {
     }
 
     #[tokio::test]
+    async fn prepare_keeps_the_bus_directory_out_of_writes_and_full_and_connects_only_the_relay() {
+        let cases = [
+            ("writes", None),
+            ("writes", Some("sockets/bus.sock")),
+            ("full", None),
+            ("full", Some("sockets/bus.sock")),
+        ];
+        for (mode, socket) in cases {
+            let dir = outside_tmp_dir();
+            let home_root = dir.path().join("agents-home");
+            let worktree = dir.path().join("wt");
+            let fake_home = dir.path().join("home");
+            std::fs::create_dir_all(&worktree).expect("wt");
+            std::fs::create_dir_all(&fake_home).expect("home");
+
+            let (parts, mut job, ctx) = setup_parts(
+                &home_root,
+                &worktree,
+                &fake_home,
+                &format!("[sandbox]\nmode = \"{mode}\"\n"),
+            )
+            .await;
+            let socket_path = socket.map(|name| home_root.join(name));
+            if let Some(path) = &socket_path {
+                let words = vec![
+                    "/opt/agent/bin/agent".to_owned(),
+                    "_bus-relay".to_owned(),
+                    path.to_str().expect("utf8").to_owned(),
+                ];
+                job.mcp_servers.insert(
+                    agent_core::cli::McpServerKind::Agentbus,
+                    agent_core::config::CommandLine::try_from(words).expect("relay command line"),
+                );
+            }
+            prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+                .await
+                .unwrap_or_else(|error| panic!("{mode} mode prepares: {error:?}"));
+
+            let rules_file = parts.store.home().sandbox_rules_file(&job.task);
+            let rules_json: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&rules_file).expect("read rules")).expect("json");
+            let bus_dir = home_root.join("bus");
+            let listed = |list: &serde_json::Value| {
+                list.as_array()
+                    .expect("a list of paths")
+                    .iter()
+                    .any(|v| v.as_str() == bus_dir.to_str())
+            };
+            assert!(
+                !listed(&rules_json["writable"]),
+                "{mode}: the bus directory is writable"
+            );
+            if mode == "full" {
+                assert!(
+                    !listed(&rules_json["readable"]),
+                    "{mode}: the bus directory is readable"
+                );
+            }
+            let expected = socket_path
+                .as_ref()
+                .map_or_else(Vec::new, |path| vec![path.to_str().expect("utf8").to_owned()]);
+            let connectable: Vec<String> = rules_json
+                .get("connectable")
+                .and_then(serde_json::Value::as_array)
+                .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                .unwrap_or_default();
+            assert_eq!(connectable, expected, "{mode}: the connect-only places");
+        }
+    }
+
+    #[tokio::test]
     async fn prepare_refuses_sandboxed_run_when_kernel_lacks_landlock() {
         let dir = tempfile::tempdir().expect("tempdir");
         let home_root = dir.path().join("agents-home");

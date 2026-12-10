@@ -79,7 +79,11 @@ impl Host {
         let stop = cancel.clone();
         let socket_label = socket.display().to_string();
         let span = tracing::Span::current();
-        let join = tokio::spawn(
+        // The task is polled to its end — and dropped — by whatever thread the runtime picks, under that thread's default
+        // subscriber. `Scoped` keeps the subscriber of the caller (the run's) for both: the span it carries would
+        // otherwise close its parent in another registry, which panics (#765).
+        let dispatch = tracing::dispatcher::get_default(tracing::Dispatch::clone);
+        let join = tokio::spawn(agent_runtime::history::Scoped::new(
             async move {
                 let _cleanup = cleanup;
                 loop {
@@ -128,7 +132,8 @@ impl Host {
                 }
             }
             .instrument(span),
-        );
+            dispatch,
+        ));
         Ok(Self {
             cancel,
             join: Some(join),
