@@ -248,6 +248,35 @@ impl Fixture {
         Self::with_agentbus(agents, agentbus_binary())
     }
 
+    /// The same home, under a temporary directory in `/var/tmp`: a sandboxed run refuses a home under a writable place,
+    /// and the sandbox grants the temporary directory writable. `/var/tmp` is short enough for the bus socket's path.
+    fn outside_tmp(agents: &[Agent]) -> Self {
+        let dir = tempfile::Builder::new()
+            .prefix("teams-test-")
+            .tempdir_in("/var/tmp")
+            .unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let agentbus = agentbus_binary();
+        let home = Home::new(&abs(&root.join("home")));
+        std::fs::create_dir_all(home.root()).unwrap();
+        std::fs::write(home.config_file(), config(agents, agentbus, &home)).unwrap();
+        std::fs::write(home.root().join("real-agentbus"), agentbus.to_str().unwrap()).unwrap();
+        let repo = root.join("example");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("README.md"), "Hello\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["commit", "-q", "-m", "First"]);
+        Self {
+            _dir: dir,
+            home,
+            repo,
+            clock: ManualClock::new(Timestamp::now(&agent_runtime::clock::SystemClock).unwrap()),
+            shutdown: CancellationToken::new(),
+            daemon: None,
+        }
+    }
+
     /// The same, with `agentbus` as the program of the bus.
     fn with_agentbus(agents: &[Agent], agentbus: &Path) -> Self {
         // The daemon's log goes to the output of the test, which the harness shows when the test fails.
@@ -3696,6 +3725,51 @@ async fn a_pool_worker_run_gets_investigations_off() {
     assert!(
         args.windows(2).any(|pair| pair == ["--investigations", "off"]),
         "{args:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_sandboxed_pool_worker_is_given_the_relay_of_its_hosted_bus() {
+    let mut f = Fixture::outside_tmp(&[
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+        investigator("inv-gemini", "sleep"),
+        normal("claude-1", "sleep"),
+        worker("glm-1", "hold"),
+    ]);
+    let config = std::fs::read_to_string(f.home.config_file()).unwrap();
+    std::fs::write(
+        f.home.config_file(),
+        format!("{config}\n[sandbox]\nmode = \"writes\"\n"),
+    )
+    .unwrap();
+    f.start().await;
+    let (team, tasks) = f.start_team(&["inv-opus", "claude-1"], PLAIN).await;
+    for task in &tasks {
+        f.status_is(task, TaskStatus::Waiting).await;
+    }
+    let pair = Pair {
+        team,
+        tasks: vec![tasks[1].clone()],
+        requester: "claude-1",
+        other: "inv-opus",
+        worker: "glm-1",
+    };
+    let request = f.delegate(&pair, "Count the files.").await;
+    let running = f.request_with(request, DelegationStatus::Running).await;
+    let task = running.helper_task.expect("pool worker task");
+    let run = first_run(&f, &task).await;
+    let text = wait_for_file(run.join("mcp.json")).await;
+    let mcp: serde_json::Value = serde_json::from_str(&text).unwrap();
+    f.stop().await.unwrap();
+    let agentbus = &mcp["mcpServers"]["agentbus"];
+    let args = agentbus["args"].as_array().unwrap();
+    assert_eq!(args.len(), 2, "{args:?}");
+    assert_eq!(args[0], "_bus-relay", "{agentbus}");
+    let socket = Path::new(args[1].as_str().unwrap());
+    assert!(
+        socket.starts_with(f.home.root().join("sockets")),
+        "the relay names the socket the daemon owns: {socket:?}"
     );
 }
 
