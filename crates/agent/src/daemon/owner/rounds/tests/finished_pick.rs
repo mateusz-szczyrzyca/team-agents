@@ -130,6 +130,7 @@ async fn an_unfinished_revert_with_changes_keeps_the_next_item_waiting_and_is_wa
     );
     assert_eq!(switched, []);
     assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert_eq!(refused[0].count().get(), 1, "{refused:#?}");
     assert_eq!(refused[0].level(), LogLevel::Warn);
     assert_eq!(refused[0].task(), Some(&tasks[0]));
     assert_eq!(field(&refused[0], "item"), "1.2");
