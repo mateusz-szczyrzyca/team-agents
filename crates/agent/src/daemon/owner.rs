@@ -4967,6 +4967,6 @@ fn idle_cause_for_finish(
 #[cfg(test)]
 mod idle_tests;
 #[cfg(test)]
-mod sandbox_tests;
-#[cfg(test)]
 mod sandbox_overlap_tests;
+#[cfg(test)]
+mod sandbox_tests;

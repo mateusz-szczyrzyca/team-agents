@@ -20,7 +20,9 @@ use super::{
 };
 use crate::agentbus::AgentBus;
 use crate::process::ProcessSpec;
-use crate::sandbox::{KernelSupport, STRIPPED_DBUS_ENV, SandboxPlan, SandboxRules as RuntimeRules, decide, probe_kernel};
+use crate::sandbox::{
+    KernelSupport, STRIPPED_DBUS_ENV, SandboxPlan, SandboxRules as RuntimeRules, decide, probe_kernel,
+};
 use crate::store::Home;
 
 /// Subcommand name passed to `agent` to enforce the Landlock sandbox before `exec`.
@@ -86,7 +88,13 @@ pub(super) async fn apply_sandbox(
     let support = kernel_support.unwrap_or_else(probe_kernel);
     // The kernel decides first: a host without the Landlock support the rules need is reported as such,
     // before the hosted bus inputs are checked against the grants.
-    decide_or_refuse(job, &context.agent_label, &runtime_rules_of(job, &core_rules)?, support, mode)?;
+    decide_or_refuse(
+        job,
+        &context.agent_label,
+        &runtime_rules_of(job, &core_rules)?,
+        support,
+        mode,
+    )?;
     let core_rules = hosted_rules(parts, job, &task_places, core_rules)?;
     let runtime_rules = runtime_rules_of(job, &core_rules)?;
     let rules_json = serde_json::to_string_pretty(&core_rules).map_err(|source| RunError::SandboxRulesSerialize {

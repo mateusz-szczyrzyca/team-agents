@@ -27,16 +27,19 @@ async fn daemon_refuses_hosted_bus_inputs_under_a_writable_place_when_landlock_i
     )
     .expect("write sandbox config");
     let (mut owner, _sinks) = daemon.bare_owner().await;
-    owner.parts.engine = owner.parts.engine.with_kernel_support(KernelSupport::Landlock(LandlockCapabilities {
-        fs_write: true,
-        fs_read: true,
-        ioctl_dev: true,
-        scopes: SupportedScopes {
-            signals: true,
-            abstract_sockets: true,
-            unix_paths: true,
-        },
-    }));
+    owner.parts.engine = owner
+        .parts
+        .engine
+        .with_kernel_support(KernelSupport::Landlock(LandlockCapabilities {
+            fs_write: true,
+            fs_read: true,
+            ioctl_dev: true,
+            scopes: SupportedScopes {
+                signals: true,
+                abstract_sockets: true,
+                unix_paths: true,
+            },
+        }));
     let (notices_tx, mut deliveries) = mpsc::channel(16);
     owner.parts.notices = notices_tx;
     let store = std::sync::Arc::clone(&owner.parts.store);
