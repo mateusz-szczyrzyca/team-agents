@@ -16,3 +16,15 @@ fn writable_ancestors_cannot_reintroduce_the_bus_or_host_inputs() {
         .is_ok()
     );
 }
+
+#[test]
+fn writable_alias_of_protected_parent_is_refused_even_for_missing_children() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let alias = root.path().join("alias");
+    std::os::unix::fs::symlink(&home, &alias).unwrap();
+    for path in [alias.clone(), alias.join("bus"), alias.join("bus/new")] {
+        assert!(check_writable(&[path.to_str().unwrap().parse().unwrap()], &home).is_err());
+    }
+}
