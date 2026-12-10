@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.259.0 · agent-runtime 0.208.0 — 10.12.2026 — PR #767
+
+### Bug fixes
+- [agent-core] [agent-runtime] A commit, merge, rebase or branch deletion in a sandboxed run no longer fails or prints `packed-refs.lock: Permission denied`: the repository's packed-refs file moves into a directory the sandbox can write.
+
 ## agent 0.293.0 — 10.12.2026 — PR #768
 
 ### Bug fixes
