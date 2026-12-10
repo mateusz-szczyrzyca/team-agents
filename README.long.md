@@ -207,6 +207,9 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   128 on an unreadable global configuration); the run's identity, signing and hooks come through its environment as
   in every run. A `GIT_CONFIG_GLOBAL` you set in `secrets.toml` `[agent_env]` is kept — grant its file in
   `[sandbox] extra_readable`. `writes` and `off` keep your `~/.gitconfig`.
+  In `writes` and `full` a run also gets `TMPDIR` set to the temporary directory the sandbox lets it write (the
+  daemon's `TMPDIR`, else `/tmp`): without it SQLite and other programs choose `/var/tmp`, which the sandbox does not
+  let them write. A `TMPDIR` you set in `[agent_env]` is kept and is the one made writable.
 - **Signals, sockets, and privileges.** Where the kernel supports the Landlock scopes, a sandboxed run cannot signal
   processes outside it nor connect to external abstract UNIX sockets. `DBUS_SESSION_BUS_ADDRESS` is always removed from
   the run's environment. When the kernel lacks pathname UNIX socket restrictions (`unix_paths`), the user's systemd
@@ -1503,7 +1506,8 @@ sleeping coordinator, the daemon logs `bus_down` and includes the explanation in
 that can no longer be activated when the daemon decides it (also one saved by an earlier version, decided again at a
 start) is dropped and logged (`request_refused`); the daemon goes on, and the coordinator runs again. The status the run ended with is acted on as before, and a coordinator that repeats the
 line is told as many times as a proposal is corrected (`[split] corrections`, and at least once); after that only its own status counts. The count survives a restart of the daemon. Every refusal is in the log (`request_refused`) and the history. A solo task cannot split: its `SPLIT: <item>` has no bus team to be answered on, so the daemon logs `split_refused_solo` (fields `task`, `item`) and notifies you once for each task and item, also across a restart of the daemon (the history holds the record, which the daemon reads back); the run's end is handled as before, and the proposal file stays in its worktree. To split the item, run the list as a team. Only `SPLIT:` and an
-item number is a submission. Requested tiers are retained;
+item number is a submission; a `SPLIT:` line that names a part (`SPLIT: 1.1d`) is answered too, as the split of its item
+(parts are not split again), and `SPLIT: none` asks nothing. Requested tiers are retained;
 items and parts are assigned only to agents meeting their minimum tier. When none fits, the harness writes one
 questions file for the lead and keeps the item waiting. An answer goes to the lead without permitting a lower-tier
 assignment; restarts do not repeat the question.
