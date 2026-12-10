@@ -4,7 +4,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use super::{BoundaryError, BoundaryIssue, WorktreeGitIdentity};
+use super::{BoundaryError, BoundaryIssue, WorktreeGitIdentity, WorktreeGitPaths};
 
 fn absolute(path: &Path) -> agent_core::config::AbsolutePath {
     path.to_str().unwrap().parse().unwrap()
@@ -17,7 +17,11 @@ fn identity(root: &Path) -> WorktreeGitIdentity {
     fs::create_dir_all(&worktree).unwrap();
     fs::create_dir_all(&admin).unwrap();
     fs::write(worktree.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
-    WorktreeGitIdentity::new(absolute(&worktree), absolute(&admin), absolute(&common))
+    WorktreeGitIdentity::from_paths(WorktreeGitPaths {
+        worktree: absolute(&worktree),
+        admin: absolute(&admin),
+        common: absolute(&common),
+    })
 }
 
 #[test]
@@ -164,7 +168,11 @@ fn refuses_parent_traversal_in_each_recorded_directory() {
             binding.common.clone()
         };
         let expected = [&worktree, &admin, &common][component].as_path().to_owned();
-        let binding = WorktreeGitIdentity::new(worktree, admin, common);
+        let binding = WorktreeGitIdentity::from_paths(WorktreeGitPaths {
+            worktree,
+            admin,
+            common,
+        });
 
         let result = binding.validate();
 

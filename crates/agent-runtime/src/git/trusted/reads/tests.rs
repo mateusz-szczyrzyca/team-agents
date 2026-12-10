@@ -9,8 +9,8 @@ use agent_core::board_done::Worktree;
 use agent_core::config::AbsolutePath;
 use agent_core::state::GateTree;
 
-use super::{ReadError, TrustedGitRead};
-use crate::git::trusted::{BoundaryError, BoundaryIssue, WorktreeGitIdentity};
+use super::{ReadError, TrustedGitPaths, TrustedGitRead};
+use crate::git::trusted::{BoundaryError, BoundaryIssue, WorktreeGitIdentity, WorktreeGitPaths};
 
 /// A real linked worktree with an independently known common and admin directory.
 struct Fixture {
@@ -74,15 +74,15 @@ impl Fixture {
     }
 
     fn reader(&self, program: &Path) -> TrustedGitRead {
-        TrustedGitRead::new(
-            WorktreeGitIdentity::new(
-                absolute(&self.worktree),
-                absolute(&self.admin),
-                absolute(&self.repo.join(".git")),
-            ),
-            absolute(program),
-            absolute(self.temp.path()),
-        )
+        TrustedGitRead::from_paths(TrustedGitPaths {
+            identity: WorktreeGitIdentity::from_paths(WorktreeGitPaths {
+                worktree: absolute(&self.worktree),
+                admin: absolute(&self.admin),
+                common: absolute(&self.repo.join(".git")),
+            }),
+            program: absolute(program),
+            home: absolute(self.temp.path()),
+        })
     }
 
     fn canary(&self) -> PathBuf {

@@ -1,10 +1,10 @@
 //! Restricted environment regressions for the future hosted bus.
 
+use agent_core::config::{AbsolutePath, InvalidValue, ValueRule};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::Path;
 
-use super::bus_environment;
+use super::{BusEnvironmentPaths, build_environment};
 
 #[test]
 fn hosted_bus_environment_contains_only_trusted_paths_and_startup_language() {
@@ -30,10 +30,12 @@ fn hosted_bus_environment_contains_only_trusted_paths_and_startup_language() {
             startup.insert("LANG".into(), value.into());
         }
 
-        let actual = bus_environment(
-            Path::new("/srv/agents"),
-            Path::new("/home/daemon"),
-            Path::new("/opt/team agents/bin"),
+        let actual = build_environment(
+            BusEnvironmentPaths {
+                agents_home: &"/srv/agents".parse::<AbsolutePath>().unwrap(),
+                home: &"/home/daemon".parse::<AbsolutePath>().unwrap(),
+                binary_dir: &"/opt/team agents/bin".parse::<AbsolutePath>().unwrap(),
+            },
             &startup,
         )
         .unwrap();
@@ -53,12 +55,21 @@ fn hosted_bus_environment_contains_only_trusted_paths_and_startup_language() {
 
 #[test]
 fn hosted_bus_environment_refuses_a_binary_directory_with_a_path_separator() {
-    let result = bus_environment(
-        Path::new("/srv/agents"),
-        Path::new("/home/daemon"),
-        Path::new("/opt/team:agents/bin"),
+    let result = build_environment(
+        BusEnvironmentPaths {
+            agents_home: &"/srv/agents".parse::<AbsolutePath>().unwrap(),
+            home: &"/home/daemon".parse::<AbsolutePath>().unwrap(),
+            binary_dir: &"/opt/team:agents/bin".parse::<AbsolutePath>().unwrap(),
+        },
         &BTreeMap::new(),
     );
 
     assert!(matches!(result, Err(std::env::JoinPathsError { .. })));
+}
+
+#[test]
+fn environment_path_inputs_refuse_empty_and_relative_directories() {
+    for (value, rule) in [("", ValueRule::Empty), ("bin", ValueRule::NotAbsolute)] {
+        assert!(matches!(value.parse::<AbsolutePath>(), Err(InvalidValue { rule: actual, .. }) if actual == rule));
+    }
 }

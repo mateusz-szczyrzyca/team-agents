@@ -9,8 +9,8 @@ use std::process::ExitCode;
 
 use agent_core::config::AbsolutePath;
 use agent_core::state::{GateOutcome, GateRecord, GateResult, GateTree};
-use agent_runtime::git::trusted::WorktreeGitIdentity;
-use agent_runtime::git::trusted::reads::TrustedGitRead;
+use agent_runtime::git::trusted::reads::{TrustedGitPaths, TrustedGitRead};
+use agent_runtime::git::trusted::{WorktreeGitIdentity, WorktreeGitPaths};
 
 use super::{AdapterError, head_adapter, run};
 use crate::commands::board_done_check::{BoardDoneCheckError, NO_STATUS};
@@ -46,15 +46,19 @@ impl Fixture {
         let program = temp.path().join("git");
         let head = "1111111111111111111111111111111111111111".parse().unwrap();
         fs::write(&program, format!(
-            "#!/bin/sh\nprintf x >> '{}'\nfor arg do\n case \"$arg\" in\n status) exit 0;;\n MERGE_HEAD) exit 1;;\n esac\ndone\nprintf '{}\\n'\n",
+            "#!/bin/sh\nprintf x >> '{}'\nfor arg do\n case \"$arg\" in\n status|ls-files) exit 0;;\n MERGE_HEAD) exit 1;;\n esac\ndone\nprintf '{}\\n'\n",
             counter.display(), head
         )).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        let reader = TrustedGitRead::new(
-            WorktreeGitIdentity::new(absolute(&worktree), absolute(&admin), absolute(&common)),
-            absolute(&program),
-            absolute(temp.path()),
-        );
+        let reader = TrustedGitRead::from_paths(TrustedGitPaths {
+            identity: WorktreeGitIdentity::from_paths(WorktreeGitPaths {
+                worktree: absolute(&worktree),
+                admin: absolute(&admin),
+                common: absolute(&common),
+            }),
+            program: absolute(&program),
+            home: absolute(temp.path()),
+        });
         let gate = GateRecord {
             tree: GateTree::Clean,
             result: GateResult {
@@ -92,7 +96,7 @@ async fn trusted_board_check_uses_the_recorded_gate_and_current_inspection() {
             }
         );
         assert_eq!(output.is_empty(), passed);
-        assert_eq!(fs::read(&fixture.counter).unwrap(), b"xxx");
+        assert_eq!(fs::read(&fixture.counter).unwrap(), b"xxxx");
     }
 }
 
