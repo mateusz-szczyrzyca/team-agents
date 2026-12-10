@@ -750,6 +750,9 @@ pub(super) struct Owner {
     human_pauses: HashMap<TaskId, Option<Timestamp>>,
     /// How many hangs in a row each task has had without progress.
     hangs: HashMap<TaskId, u32>,
+    /// Tasks whose sleeping run was already told that its hosted bus did not start, for the current bus failure; cleared
+    /// once a run of the task has a working bus again, so the human is told once per failure, not on every wake.
+    bus_notices_told: HashSet<TaskId>,
     /// Why a queued task of a team starts now; read when its run is made ready.
     reasons: HashMap<TaskId, Why>,
     /// Tasks explicitly resumed by the human by task ID; consumed at their next start, including a reviewer without work.
@@ -990,6 +993,7 @@ impl Owner {
             wakes: HashMap::new(),
             human_pauses: HashMap::new(),
             hangs: HashMap::new(),
+            bus_notices_told: HashSet::new(),
             reasons: HashMap::new(),
             explicit_resumes: HashSet::new(),
             roles_started: HashMap::new(),
@@ -3482,8 +3486,10 @@ impl Owner {
     /// The notice a run that ended on a status other than DONE, without a tool call, gets when its hosted bus never
     /// started: the human is told the bus is the cause, as for a failed run. `end` is the reported end, which carries
     /// the status; a status always comes from a reported end, so any other end gets no notice.
-    fn bus_not_started_notice(&self, task: &TaskId, end: &RunEnd) -> Option<Notice> {
+    fn bus_not_started_notice(&mut self, task: &TaskId, end: &RunEnd) -> Option<Notice> {
         if !super::bus_host::failed_in_run(&self.bus_host_failures, task) {
+            // The bus of this run started: a later failure of it is told again.
+            self.bus_notices_told.remove(task);
             return None;
         }
         let RunEnd::Reported { outcome } = end else {
@@ -3491,6 +3497,10 @@ impl Owner {
         };
         // A DONE run is not told that it did no work: the notice says the run did no work with its bus.
         if *outcome == agent_core::status::RunOutcome::Done {
+            return None;
+        }
+        // The same bus failure is told once: the human was told at the first sleeping end.
+        if !self.bus_notices_told.insert(task.clone()) {
             return None;
         }
         Some(Notice::BusNotStarted {
