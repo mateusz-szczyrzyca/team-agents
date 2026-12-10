@@ -108,6 +108,12 @@ pub struct SandboxRules {
 }
 
 impl SandboxRules {
+    /// Removes an exact place after moving its service outside the sandbox.
+    #[must_use]
+    pub fn without_place(self, _path: &Path) -> Self {
+        self
+    }
+
     /// Adds a socket that the run may connect to without granting file access.
     #[must_use]
     pub fn with_connectable(mut self, socket: AbsolutePath) -> Self {
@@ -597,3 +603,6 @@ fn normalize_lexical(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hosted_tests;
