@@ -3,18 +3,16 @@ use super::*;
 #[test]
 fn writable_ancestors_cannot_reintroduce_the_bus_or_host_inputs() {
     for path in ["/", "/state", "/state/bus", "/state/bus-host", "/state/sockets"] {
-        assert!(
-            check_writable(&[path.parse().unwrap()], Path::new("/state")).is_err(),
-            "{path}"
-        );
+        let Err(_) = check_writable(&[path.parse().unwrap()], Path::new("/state")) else {
+            panic!("{path} was accepted");
+        };
     }
-    assert!(
-        check_writable(
-            &["/state/tasks/task".parse().unwrap(), "/work/task".parse().unwrap()],
-            Path::new("/state")
-        )
-        .is_ok()
-    );
+    let Ok(()) = check_writable(
+        &["/state/tasks/task".parse().unwrap(), "/work/task".parse().unwrap()],
+        Path::new("/state"),
+    ) else {
+        panic!("task places under the state were refused");
+    };
 }
 
 #[test]
@@ -42,5 +40,7 @@ fn run_writable_program_directory_is_refused_through_aliases() {
         let grant = path.to_str().unwrap().parse().unwrap();
         assert!(check_programs(&[grant], &[&program]).is_err());
     }
-    assert!(check_programs(&["/unrelated/place".parse().unwrap()], &[&program]).is_ok());
+    let Ok(()) = check_programs(&["/unrelated/place".parse().unwrap()], &[&program]) else {
+        panic!("an unrelated place was refused");
+    };
 }

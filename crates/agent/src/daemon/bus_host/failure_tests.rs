@@ -105,7 +105,7 @@ async fn oversized_socket_fails_the_start_and_off_keeps_original_process_spec() 
             .is_none()
     );
     assert_eq!(job.mcp_servers, original);
-    let error = match launch(
+    let Err(error) = launch(
         &mut job,
         SandboxMode::Writes,
         &prepared,
@@ -113,9 +113,8 @@ async fn oversized_socket_fails_the_start_and_off_keeps_original_process_spec() 
         &CancellationToken::new(),
     )
     .await
-    {
-        Err(error) => error,
-        Ok(_) => panic!("long socket path accepted"),
+    else {
+        panic!("long socket path accepted");
     };
     assert!(agent_runtime::process::error_chain(&error).contains("exceeds 107 bytes"));
 }

@@ -64,7 +64,9 @@ async fn creation_record_survives_restart_and_supplies_the_exact_head_adapter() 
 #[test]
 fn missing_record_is_never_inferred_from_the_pointer() {
     let (_root, home, worktree) = created();
-    assert!(load(&home, &worktree).is_err());
+    let Err(_) = load(&home, &worktree) else {
+        panic!("the call succeeded")
+    };
 }
 
 #[test]
@@ -76,12 +78,16 @@ fn pointer_replacement_after_creation_is_refused() {
         format!("gitdir: {}\n", root.path().join("repo/.git").display()),
     )
     .unwrap();
-    assert!(load(&home, &worktree).is_err());
+    let Err(_) = load(&home, &worktree) else {
+        panic!("the call succeeded")
+    };
 }
 
 #[test]
 fn exact_git_query_is_registered_as_a_hidden_command() {
-    assert!(crate::parse_invocation(["agent", "rev-parse", "--verify", "HEAD^{commit}"]).is_ok());
+    let Ok(_) = crate::parse_invocation(["agent", "rev-parse", "--verify", "HEAD^{commit}"]) else {
+        panic!("the hidden exact Git command was refused");
+    };
 }
 
 #[tokio::test]

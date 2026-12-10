@@ -1,7 +1,7 @@
 //! Hosted bus boundary exercised through the real daemon and a sandboxed fake CLI.
 use super::*;
 
-const CLIENT: &str = r#"#!/usr/bin/python3
+const CLIENT: &str = r"#!/usr/bin/python3
 import json, os, subprocess, sys
 args=sys.argv[1:]
 config=args[args.index('--mcp-config')+1]
@@ -29,8 +29,12 @@ p.stdin.close(); p.wait(timeout=10)
 with open('.hosted-report.json','w') as f: json.dump(report,f)
 print(json.dumps({'type':'system','subtype':'init','session_id':'hosted-session'}))
 print(json.dumps({'type':'result','subtype':'success','session_id':'hosted-session','result':'STATUS: SLEEPING'}))
-"#;
+";
 
+#[expect(
+    clippy::used_underscore_binding,
+    reason = "the fixture keeps its temporary directory in an underscore field of the shared world"
+)]
 fn exercise(mode: &str) {
     let mut world = SandboxWorld::new(Some(mode));
     std::fs::write(world._dir.path().join("bin/cli/fake-claude.sh"), CLIENT).unwrap();
@@ -90,6 +94,10 @@ fn hosted_bus_blocks_wake_command_state_attack_and_reaps_unsandboxed_children() 
     }
 }
 
+#[expect(
+    clippy::used_underscore_binding,
+    reason = "the fixture keeps its temporary directory in an underscore field of the shared world"
+)]
 fn hosted_proof(mode: &str) {
     let mut world = SandboxWorld::new(Some(mode));
     let proof = world.home.join("bus-host/proofs");
@@ -153,7 +161,7 @@ fn hosted_proof(mode: &str) {
         .unwrap()
         .map(|p| serde_json::from_slice::<serde_json::Value>(&std::fs::read(p.unwrap().path()).unwrap()).unwrap())
         .collect();
-    assert!(!proofs.is_empty());
+    assert_ne!(proofs.len(), 0);
     for record in proofs {
         assert_eq!(record["parent"], daemon);
         let pid = record["pid"].as_u64().unwrap();

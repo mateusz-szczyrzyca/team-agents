@@ -12,9 +12,7 @@ async fn private_listener_handles_serial_connections_and_unlinks_after_stop() {
         program: "/usr/bin/cat".into(),
         environment: BTreeMap::new(),
     };
-    let host = Host::bind(inputs, &socket, vec![], CancellationToken::new())
-        .await
-        .unwrap();
+    let host = Host::bind(inputs, &socket, vec![], CancellationToken::new()).unwrap();
     assert_eq!(std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777, 0o600);
     for _ in 0..2 {
         let mut connection = UnixStream::connect(&socket).await.unwrap();
@@ -41,5 +39,7 @@ fn socket_path_limit_names_the_refused_path() {
     let error = socket_path(&home, "task").unwrap_err();
     assert!(error.to_string().contains(home.to_str().unwrap()));
     let home = PathBuf::from("/tmp");
-    assert!(socket_path(&home, "task").is_ok());
+    let Ok(_) = socket_path(&home, "task") else {
+        panic!("the call failed")
+    };
 }
