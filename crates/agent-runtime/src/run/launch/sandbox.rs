@@ -20,7 +20,7 @@ use super::{
 };
 use crate::agentbus::AgentBus;
 use crate::process::ProcessSpec;
-use crate::sandbox::{KernelSupport, STRIPPED_DBUS_ENV, SandboxRules as RuntimeRules, decide, probe_kernel};
+use crate::sandbox::{KernelSupport, STRIPPED_DBUS_ENV, SandboxPlan, SandboxRules as RuntimeRules, decide, probe_kernel};
 use crate::store::Home;
 
 /// Subcommand name passed to `agent` to enforce the Landlock sandbox before `exec`.
@@ -83,36 +83,17 @@ pub(super) async fn apply_sandbox(
     let Some(core_rules) = sandbox_rules(&task_places, &agent_config, &run_env) else {
         return Ok(());
     };
+    let support = kernel_support.unwrap_or_else(probe_kernel);
+    // The kernel decides first: a host without the Landlock support the rules need is reported as such,
+    // before the hosted bus inputs are checked against the grants.
+    decide_or_refuse(job, &context.agent_label, &runtime_rules_of(job, &core_rules)?, support, mode)?;
     let core_rules = hosted_rules(parts, job, &task_places, core_rules)?;
+    let runtime_rules = runtime_rules_of(job, &core_rules)?;
     let rules_json = serde_json::to_string_pretty(&core_rules).map_err(|source| RunError::SandboxRulesSerialize {
         task: job.task.clone(),
         source,
     })?;
-    let runtime_rules = RuntimeRules::parse(&rules_json).map_err(|source| RunError::SandboxRulesInvalid {
-        task: job.task.clone(),
-        source,
-    })?;
-    let support = kernel_support.unwrap_or_else(probe_kernel);
-    let plan = match decide(&runtime_rules, support) {
-        Ok(plan) => plan,
-        Err(source) => {
-            tracing::error!(
-                event = LogEvent::SandboxUnavailable.as_str(),
-                task = %job.task,
-                run = %job.run,
-                agent = %context.agent_label,
-                mode = mode.as_str(),
-                error = %source,
-                "sandbox unavailable: refusing to start run"
-            );
-            return Err(RunError::SandboxUnavailable {
-                task: job.task.clone(),
-                agent: context.agent_label,
-                source,
-            });
-        }
-    };
-
+    let plan = decide_or_refuse(job, &context.agent_label, &runtime_rules, support, mode)?;
     prepare_cli_state_paths(job.cli, core_rules.writable(), run_env.home.as_path(), &process.env).await?;
 
     let rules_path = parts.store.home().sandbox_rules_file(&job.task);
@@ -131,6 +112,44 @@ pub(super) async fn apply_sandbox(
     );
 
     wrap_process_spec(parts, &rules_path, process)
+}
+
+/// Parses the rules as the sandbox applies them, so a refusal names the rules that would be applied.
+fn runtime_rules_of(job: &RunJob, rules: &agent_core::sandbox::SandboxRules) -> Result<RuntimeRules, RunError> {
+    let json = serde_json::to_string_pretty(rules).map_err(|source| RunError::SandboxRulesSerialize {
+        task: job.task.clone(),
+        source,
+    })?;
+    RuntimeRules::parse(&json).map_err(|source| RunError::SandboxRulesInvalid {
+        task: job.task.clone(),
+        source,
+    })
+}
+
+/// Decides the plan of `rules` on the host; a host that cannot apply it refuses the run with a logged notice.
+fn decide_or_refuse(
+    job: &RunJob,
+    agent: &str,
+    rules: &RuntimeRules,
+    support: KernelSupport,
+    mode: SandboxMode,
+) -> Result<SandboxPlan, RunError> {
+    decide(rules, support).map_err(|source| {
+        tracing::error!(
+            event = LogEvent::SandboxUnavailable.as_str(),
+            task = %job.task,
+            run = %job.run,
+            agent = %agent,
+            mode = mode.as_str(),
+            error = %source,
+            "sandbox unavailable: refusing to start run"
+        );
+        RunError::SandboxUnavailable {
+            task: job.task.clone(),
+            agent: agent.to_owned(),
+            source,
+        }
+    })
 }
 
 /// Replaces direct bus grants only for daemon-hosted relay clients.
