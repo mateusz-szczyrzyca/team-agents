@@ -97,3 +97,31 @@ fn socket_path_accepts_107_bytes_and_refuses_108() {
     };
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 }
+
+#[tokio::test]
+async fn a_bus_killed_by_sigpipe_ends_only_its_connection() {
+    // Each bus process answers one line and then dies by SIGPIPE, as agentbus does when its client closed
+    // while an answer was pending. The host must serve the next connection with a fresh process.
+    let root = tempfile::tempdir().unwrap();
+    let socket = socket_path(root.path(), "t").unwrap();
+    let inputs = Inputs {
+        program: "/bin/sh".into(),
+        environment: BTreeMap::new(),
+    };
+    let arguments = vec!["-c".into(), "read line; echo \"$line\"; kill -PIPE $$".into()];
+    let host = Host::bind(inputs, &socket, arguments, CancellationToken::new()).unwrap();
+    for line in [&b"one\n"[..], &b"two\n"[..]] {
+        let mut connection = UnixStream::connect(&socket).await.unwrap();
+        connection.write_all(line).await.unwrap();
+        let mut answer = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), connection.read_to_end(&mut answer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(answer, line);
+    }
+    tokio::time::timeout(Duration::from_secs(5), host.stop())
+        .await
+        .unwrap()
+        .unwrap();
+}
