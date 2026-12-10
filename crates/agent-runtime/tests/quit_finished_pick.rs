@@ -8,7 +8,7 @@ mod quit_finished_pick {
     use std::str::FromStr;
 
     use agent_core::config::AbsolutePath;
-    use agent_runtime::git::{CommitIdentity, Git, PickCleared, PickKind};
+    use agent_runtime::git::{CommitIdentity, Git, GitError, GitOperation, PickCleared, PickKind};
 
     /// Runs git in `dir` with a fixed identity, and returns its output without checking how it ended.
     fn git_output(dir: &Path, args: &[&str]) -> Output {
@@ -89,5 +89,32 @@ mod quit_finished_pick {
         );
         assert!(!raw(&member, &["status"]).contains("Revert currently in progress"));
         raw(&member, &["switch", "-c", "next-item"]);
+    }
+
+    // A state file that is a symbolic link to itself cannot be looked at: the look fails with a loop, which is neither
+    // "present" nor "absent". The error names the file and the operation, and is not taken for "no state".
+    #[tokio::test]
+    async fn quit_finished_pick_reports_a_state_file_that_cannot_be_looked_at() {
+        let (_tmp, repo) = repository();
+        let state = repo.join(".git/REVERT_HEAD");
+        std::os::unix::fs::symlink(&state, &state).unwrap();
+
+        let err = handle(&repo)
+            .quit_finished_pick()
+            .await
+            .expect_err("a state file that cannot be looked at must not read as no state");
+
+        match err {
+            GitError::PathCheck {
+                operation,
+                path,
+                source,
+            } => {
+                assert_eq!(operation, GitOperation::GitPath);
+                assert_eq!(path, state);
+                assert_ne!(source.kind(), std::io::ErrorKind::NotFound);
+            }
+            other => panic!("expected PathCheck, got {other:?}"),
+        }
     }
 }
