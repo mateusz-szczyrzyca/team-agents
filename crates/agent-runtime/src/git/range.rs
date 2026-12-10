@@ -8,9 +8,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use agent_core::decide::checks::inline::inline_tests_start;
 use agent_core::decide::checks::versions::{MANIFEST, package_version};
 use agent_core::decide::checks::{
-    AddedLine, Change, CommitFacts, CrateVersion, DirVersions, FileChange, InlineTest, Lines, RoundFacts,
+    AddedLine, Change, CommitFacts, CrateVersion, DirVersions, FileChange, InlineTest, Lines, RED_PREFIX, RoundFacts,
     TargetVersion, UnchangedLine, markers,
 };
 use agent_core::ids::BranchName;
@@ -571,13 +572,65 @@ impl Git {
                 added.extend(self.added_in(base, head, &file.path, from).await?);
             }
         }
+        let inline_tests = self.inline_tests(&commits).await?;
         Ok(RoundGitFacts {
             files,
             commits,
             added,
             mode_changed: self.range_mode_changes(base, head).await?,
-            inline_tests: Vec::new(),
+            inline_tests,
         })
+    }
+
+    /// The `RED:` commits of `commits` that added at least one line to the trailing `#[cfg(test)]` module of a Rust
+    /// file. Commits without `RED:` cost no git call; merges and root commits are skipped.
+    async fn inline_tests(&self, commits: &[CommitFacts]) -> Result<Vec<InlineTest>, GitError> {
+        let mut found = Vec::new();
+        for commit in commits {
+            let [parent] = commit.parents.as_slice() else {
+                continue;
+            };
+            if !commit.subject.starts_with(RED_PREFIX) {
+                continue;
+            }
+            for file in &commit.files {
+                if file.path.extension() != Some("rs") || !file.puts_lines_in() || file.change == Change::Deleted {
+                    continue;
+                }
+                let source = self.show_file(&commit.id, &file.path).await?;
+                let Some(start) = inline_tests_start(&source) else {
+                    continue;
+                };
+                let from = match &file.change {
+                    Change::Renamed { from } => Some(from),
+                    Change::Added | Change::Modified | Change::Deleted => None,
+                };
+                let added = self.added_in(parent, &commit.id, &file.path, from).await?;
+                if added.iter().any(|line| line.number >= start) {
+                    found.push(InlineTest {
+                        commit: commit.id.clone(),
+                        path: file.path.clone(),
+                    });
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Reads the contents of `path` at `commit` via `git show <commit>:<path>`.
+    async fn show_file(&self, commit: &CommitId, path: &RepoPath) -> Result<String, GitError> {
+        let operation = GitOperation::Show;
+        let object = format!("{commit}:{path}");
+        let mut showing = self.clone();
+        showing.limits.max_output_bytes = showing.limits.max_output_bytes.max(MAX_PATCH_BYTES);
+        let captured = showing
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[arg("show"), arg("--end-of-options"), arg(&object)],
+            )
+            .await?;
+        utf8(operation, whole(operation, &captured.stdout, showing.limits)?)
     }
 
     /// The facts the checks before a review decide from: the files, the commits, the added lines of the files whose
