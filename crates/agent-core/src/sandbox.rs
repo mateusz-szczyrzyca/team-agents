@@ -103,12 +103,20 @@ pub struct SandboxRules {
     readable: Option<Vec<AbsolutePath>>,
     /// Requested optional kernel scopes.
     scopes: Vec<SandboxScope>,
+    /// Socket paths that grant connection permission without read or write access.
+    connectable: Vec<AbsolutePath>,
 }
 
 impl SandboxRules {
     /// Adds a socket that the run may connect to without granting file access.
     #[must_use]
-    pub fn with_connectable(self, _socket: AbsolutePath) -> Self {
+    pub fn with_connectable(mut self, socket: AbsolutePath) -> Self {
+        if !self.connectable.contains(&socket) {
+            self.connectable.push(socket);
+        }
+        if !self.scopes.contains(&SandboxScope::UnixPaths) {
+            self.scopes.push(SandboxScope::UnixPaths);
+        }
         self
     }
 
@@ -230,6 +238,7 @@ pub fn sandbox_rules(task: &TaskPlaces, agent: &AgentSandboxConfig, env: &RunEnv
         writable,
         readable,
         scopes,
+        connectable: Vec::new(),
     })
 }
 

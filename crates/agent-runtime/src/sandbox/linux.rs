@@ -54,7 +54,13 @@ pub(super) fn entry_access(plan: &SandboxPlan, kind: EntryKind, target: InodeKin
     let unix_paths = plan.has_scope(SandboxScope::UnixPaths);
 
     let mut access = match (plan.mode(), kind) {
-        (_, EntryKind::Connectable) => BitFlags::empty(),
+        (_, EntryKind::Connectable) => {
+            if unix_paths {
+                AccessFs::ResolveUnix.into()
+            } else {
+                BitFlags::empty()
+            }
+        }
         (SandboxMode::Writes, EntryKind::Writable) => write_rights,
         (SandboxMode::Writes, EntryKind::Readable) => BitFlags::empty(),
         (SandboxMode::Full, EntryKind::Writable) => {
@@ -211,6 +217,12 @@ pub(crate) fn apply(rules: &SandboxRules, plan: &SandboxPlan) -> Result<(), Sand
     if let Some(readable) = rules.readable() {
         for path in readable {
             created = add_path_rule(created, path.as_path(), plan, EntryKind::Readable)?;
+        }
+    }
+
+    if plan.has_scope(SandboxScope::UnixPaths) {
+        for path in rules.connectable() {
+            created = add_path_rule(created, path.as_path(), plan, EntryKind::Connectable)?;
         }
     }
 

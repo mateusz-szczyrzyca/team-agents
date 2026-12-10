@@ -103,6 +103,9 @@ struct RawRules {
     /// Raw readable path strings (`None` for `writes` mode, `Some` for `full` mode); key must be present.
     #[serde(deserialize_with = "deserialize_required_readable")]
     readable: Option<Vec<String>>,
+    /// Socket paths that grant only connection rights.
+    #[serde(default)]
+    connectable: Vec<String>,
     /// Raw optional scope names.
     scopes: Vec<String>,
 }
@@ -132,6 +135,8 @@ pub struct SandboxRules {
     /// `None` leaves reading unrestricted (`writes` mode); `Some` restricts reading/executing to these plus `writable`
     /// (`full` mode).
     readable: Option<Vec<AbsolutePath>>,
+    /// Socket paths granted only permission to connect.
+    connectable: Vec<AbsolutePath>,
     /// Deduplicated optional kernel scopes in canonical order.
     scopes: Vec<SandboxScope>,
 }
@@ -140,7 +145,7 @@ impl SandboxRules {
     /// Socket paths granted only permission to connect.
     #[must_use]
     pub fn connectable(&self) -> &[AbsolutePath] {
-        &[]
+        &self.connectable
     }
 
     /// Parses and validates a JSON rules document.
@@ -153,6 +158,7 @@ impl SandboxRules {
         if raw.version != RULES_VERSION {
             return Err(RulesError::UnsupportedVersion { version: raw.version });
         }
+        let connectable = validate_paths("connectable", raw.connectable)?;
         let writable = validate_paths("writable", raw.writable)?;
         let readable = raw
             .readable
@@ -165,6 +171,7 @@ impl SandboxRules {
         Ok(Self {
             writable,
             readable,
+            connectable,
             scopes: scope_set.into_iter().collect(),
         })
     }
@@ -433,7 +440,9 @@ pub fn decide(rules: &SandboxRules, support: KernelSupport) -> Result<SandboxPla
         let supported = match scope {
             SandboxScope::Signals => caps.scopes.signals,
             SandboxScope::AbstractSockets => caps.scopes.abstract_sockets,
-            SandboxScope::UnixPaths => mode == SandboxMode::Full && caps.scopes.unix_paths,
+            SandboxScope::UnixPaths => {
+                caps.scopes.unix_paths && (mode == SandboxMode::Full || !rules.connectable().is_empty())
+            }
         };
         if supported {
             active_scopes.push(scope);
