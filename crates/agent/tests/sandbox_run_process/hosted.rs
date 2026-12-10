@@ -168,7 +168,10 @@ fn hosted_proof(mode: &str) {
     assert_ne!(proofs.len(), 0);
     for record in proofs {
         assert_eq!(record["parent"], daemon);
-        assert_eq!(record["bus_write"], true, "the hosted bus must not run in the sandbox: {record}");
+        assert_eq!(
+            record["bus_write"], true,
+            "the hosted bus must not run in the sandbox: {record}"
+        );
         let pid = record["pid"].as_u64().unwrap();
         eventually("hosted process reaped", || !Path::new(&format!("/proc/{pid}")).exists());
     }
