@@ -172,8 +172,8 @@ impl Owner {
                 Variables::new().with("item", item.to_string()),
                 Some(*item),
             ),
-            // A line has the form of an item number or it is no submission (`judge_submission`): the number reads, though the
-            // team has no such item.
+            // A line has the form of an item number or of a part or it is no submission (`judge_submission`): an item number
+            // reads, though the team has no such item; a part (`1.1a` of an item that is not split) names no item.
             Refusal::UnknownItem { text } => (
                 TeamPrompt::SplitRefusedUnknown,
                 Variables::new().with("text", text.as_str()),
