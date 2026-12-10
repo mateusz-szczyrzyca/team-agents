@@ -103,8 +103,12 @@ fn hosted_proof(mode: &str) {
     let proof = world.home.join("bus-host/proofs");
     std::fs::create_dir_all(&proof).unwrap();
     let wrapper = world._dir.path().join("bin/hosted-bus");
+    // A write into the bus directory is refused for the sandboxed CLI in every mode; the hosted
+    // process runs outside the sandbox, so its own write succeeds. That shows it has no Landlock domain.
+    let probe = proof.join("../../bus/serve-probe");
     let script = format!(
-        "#!/usr/bin/python3\nimport os,json,sys\nif len(sys.argv)>1 and sys.argv[1]=='serve':\n with open({:?}+'/bus-'+str(os.getpid())+'.json','w') as f: json.dump({{'pid':os.getpid(),'parent':os.getppid(),'status':open('/proc/self/status').read()}},f)\nos.execv({:?},[{:?}]+__import__('sys').argv[1:])\n",
+        "#!/usr/bin/python3\nimport os,json,sys\nif len(sys.argv)>1 and sys.argv[1]=='serve':\n try:\n  open({:?},'w').write('probe')\n  wrote=True\n except OSError:\n  wrote=False\n with open({:?}+'/bus-'+str(os.getpid())+'.json','w') as f: json.dump({{'pid':os.getpid(),'parent':os.getppid(),'status':open('/proc/self/status').read(),'bus_write':wrote}},f)\nos.execv({:?},[{:?}]+__import__('sys').argv[1:])\n",
+        probe.to_str().unwrap(),
         proof.to_str().unwrap(),
         agentbus_binary().to_str().unwrap(),
         agentbus_binary().to_str().unwrap()
@@ -164,6 +168,7 @@ fn hosted_proof(mode: &str) {
     assert_ne!(proofs.len(), 0);
     for record in proofs {
         assert_eq!(record["parent"], daemon);
+        assert_eq!(record["bus_write"], true, "the hosted bus must not run in the sandbox: {record}");
         let pid = record["pid"].as_u64().unwrap();
         eventually("hosted process reaped", || !Path::new(&format!("/proc/{pid}")).exists());
     }
