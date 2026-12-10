@@ -292,3 +292,65 @@ fn prepare_packed_refs_reports_failed_and_cleans_up_lock_when_relocation_fails()
     );
     assert_eq!(fs::read(&packed_refs).expect("read packed-refs"), original);
 }
+
+#[test]
+fn relocate_regular_file_rechecks_under_lock_and_creates_symlink_when_missing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    init_repo_with_commit(dir.path());
+
+    let common = dir.path().join(".git");
+    let packed_refs = common.join("packed-refs");
+    assert!(!packed_refs.exists());
+
+    let outcome = super::relocate_regular_file(&common, &packed_refs);
+
+    assert!(matches!(outcome, PackedRefsOutcome::Ready), "got {outcome:?}");
+    assert_eq!(
+        fs::read_link(&packed_refs).expect("read symlink"),
+        Path::new("packed-refs.d/packed-refs")
+    );
+    assert!(common.join("packed-refs.d").is_dir());
+    assert!(!common.join("packed-refs.lock").exists());
+}
+
+#[test]
+fn relocate_regular_file_rechecks_under_lock_and_refuses_unexpected_entry() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    init_repo_with_commit(dir.path());
+
+    let common = dir.path().join(".git");
+    let packed_refs = common.join("packed-refs");
+    let foreign_target = common.join("other-packed-refs");
+    fs::write(&foreign_target, b"foreign").expect("write foreign target");
+    symlink("other-packed-refs", &packed_refs).expect("create foreign symlink");
+
+    let outcome = super::relocate_regular_file(&common, &packed_refs);
+
+    assert!(matches!(outcome, PackedRefsOutcome::Unexpected), "got {outcome:?}");
+    assert_eq!(
+        fs::read_link(&packed_refs).expect("read foreign symlink"),
+        Path::new("other-packed-refs")
+    );
+    assert_eq!(fs::read(&foreign_target).expect("read foreign target"), b"foreign");
+    assert!(!common.join("packed-refs.d").exists());
+    assert!(!common.join("packed-refs.lock").exists());
+}
+
+#[test]
+fn prepare_packed_refs_preserves_original_file_permissions() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    init_repo_with_commit(dir.path());
+    git_ok(dir.path(), &["tag", "v1"]);
+    git_ok(dir.path(), &["pack-refs", "--all"]);
+
+    let common = dir.path().join(".git");
+    let packed_refs = common.join("packed-refs");
+    fs::set_permissions(&packed_refs, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+
+    let outcome = prepare_packed_refs(&common);
+
+    assert!(matches!(outcome, PackedRefsOutcome::Ready), "got {outcome:?}");
+    let target = common.join("packed-refs.d/packed-refs");
+    let mode = fs::metadata(&target).expect("stat target").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o644, "relocated packed-refs must keep original mode");
+}
