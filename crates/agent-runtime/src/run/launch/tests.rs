@@ -918,4 +918,77 @@ claude = \"/usr/bin/true\"
         let err = super::super::set_prompts_dir(&mut launch, bad).expect_err("non-utf8 path must fail");
         assert!(matches!(err, RunError::PathNotUtf8 { path } if path == bad));
     }
+
+    #[tokio::test]
+    async fn a_sandboxed_launch_turns_off_git_maintenance() {
+        use agent_core::config::EnvName;
+
+        let name = |s: &str| EnvName::from_str(s).expect("env name");
+        for mode in ["writes", "full"] {
+            let dir = outside_tmp_dir();
+            let home_root = dir.path().join("agents-home");
+            let worktree = dir.path().join("wt");
+            let fake_home = dir.path().join("home");
+            std::fs::create_dir_all(&worktree).expect("wt");
+            std::fs::create_dir_all(&fake_home).expect("home");
+
+            let config_extra = format!("[sandbox]\nmode = \"{mode}\"\n");
+            let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, &config_extra).await;
+            let unsandboxed = super::super::prepare_unsandboxed(&parts, &job, None)
+                .await
+                .expect("unsandboxed launch")
+                .process
+                .env;
+            let sandboxed = prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+                .await
+                .expect("sandboxed launch")
+                .process
+                .env;
+
+            let unsandboxed_count: usize = unsandboxed
+                .get(&name("GIT_CONFIG_COUNT"))
+                .expect("unsandboxed GIT_CONFIG_COUNT")
+                .parse()
+                .expect("numeric unsandboxed count");
+            let sandboxed_count: usize = sandboxed
+                .get(&name("GIT_CONFIG_COUNT"))
+                .expect("sandboxed GIT_CONFIG_COUNT")
+                .parse()
+                .expect("numeric sandboxed count");
+
+            assert_eq!(
+                sandboxed_count,
+                unsandboxed_count + 1,
+                "mode {mode} must add one git config slot"
+            );
+
+            for i in 0..unsandboxed_count {
+                let key_var = name(&format!("GIT_CONFIG_KEY_{i}"));
+                let val_var = name(&format!("GIT_CONFIG_VALUE_{i}"));
+                assert_eq!(
+                    sandboxed.get(&key_var),
+                    unsandboxed.get(&key_var),
+                    "mode {mode} must preserve slot {i} key"
+                );
+                assert_eq!(
+                    sandboxed.get(&val_var),
+                    unsandboxed.get(&val_var),
+                    "mode {mode} must preserve slot {i} value"
+                );
+            }
+
+            let added_key = name(&format!("GIT_CONFIG_KEY_{unsandboxed_count}"));
+            let added_val = name(&format!("GIT_CONFIG_VALUE_{unsandboxed_count}"));
+            assert_eq!(
+                sandboxed.get(&added_key).map(String::as_str),
+                Some("maintenance.auto"),
+                "mode {mode} must set maintenance.auto"
+            );
+            assert_eq!(
+                sandboxed.get(&added_val).map(String::as_str),
+                Some("false"),
+                "mode {mode} must set maintenance.auto=false"
+            );
+        }
+    }
 }
