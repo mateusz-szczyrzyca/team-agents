@@ -169,6 +169,7 @@ async fn bind_replaces_a_socket_left_by_a_stopped_daemon() {
     // A killed daemon leaves its socket file behind; the next start of the run must still bind it.
     let root = tempfile::tempdir().unwrap();
     let socket = socket_path(root.path(), "t").unwrap();
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
     assert!(socket.exists());
     let inputs = Inputs {
