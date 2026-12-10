@@ -45,7 +45,7 @@ pub mod versions;
 pub use versions::{CrateVersion, DirVersions, TargetVersion};
 
 /// What a subject starts with when its commit is the first half of a test-first cycle.
-pub(crate) const RED_PREFIX: &str = "RED:";
+pub const RED_PREFIX: &str = "RED:";
 
 /// What a subject starts with when its commit corrects a test that a `RED:` commit committed (TDD-14).
 pub(crate) const TEST_FIX_PREFIX: &str = "TEST-FIX:";
@@ -162,6 +162,15 @@ pub struct UnchangedLine {
     pub text: String,
 }
 
+/// A `RED:` commit of the round that added at least one line to the trailing `#[cfg(test)]` module of a Rust file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineTest {
+    /// The `RED:` commit.
+    pub commit: CommitId,
+    /// The Rust file whose inline test module gained lines in `commit`.
+    pub path: RepoPath,
+}
+
 /// What the checks look at: the round's diff and its commits.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RoundFacts {
@@ -175,6 +184,8 @@ pub struct RoundFacts {
     pub description: String,
     /// The files whose mode (an executable bit) differs between the merge base and the head, by their path at the head.
     pub mode_changed: Vec<RepoPath>,
+    /// The `RED:` commits of the round that added lines to an inline `#[cfg(test)]` module of a Rust file.
+    pub inline_tests: Vec<InlineTest>,
 }
 
 /// What the checks found wrong with a round.

@@ -58,6 +58,7 @@ impl RoundGitFacts {
             added: self.added,
             description: description.to_owned(),
             mode_changed: self.mode_changed,
+            inline_tests: Vec::new(),
         }
     }
 }
