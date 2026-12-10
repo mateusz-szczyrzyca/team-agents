@@ -63,6 +63,17 @@ pub struct TrustedGitRead {
     home: AbsolutePath,
 }
 
+/// Named trusted inputs required to construct a restricted Git reader.
+#[derive(Debug)]
+pub struct TrustedGitPaths {
+    /// Worktree identity recorded independently of its writable pointer.
+    pub identity: WorktreeGitIdentity,
+    /// Absolute Git executable selected by trusted startup resolution.
+    pub program: AbsolutePath,
+    /// Protected home directory.
+    pub home: AbsolutePath,
+}
+
 /// Why a restricted read could not establish the worktree state.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -110,6 +121,15 @@ pub enum ReadError {
 }
 
 impl TrustedGitRead {
+    /// Creates an unwired reader from named, independently trusted paths.
+    #[must_use]
+    pub fn from_paths(paths: TrustedGitPaths) -> Self {
+        Self {
+            identity: paths.identity,
+            program: paths.program,
+            home: paths.home,
+        }
+    }
     /// Creates an unwired reader; callers must protect these paths before using it outside a sandbox.
     #[must_use]
     pub fn new(identity: WorktreeGitIdentity, program: AbsolutePath, home: AbsolutePath) -> Self {

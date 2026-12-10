@@ -33,6 +33,17 @@ pub struct WorktreeGitIdentity {
     common: AbsolutePath,
 }
 
+/// Independently recorded paths used to construct a worktree identity.
+#[derive(Debug)]
+pub struct WorktreeGitPaths {
+    /// Expected worktree directory.
+    pub worktree: AbsolutePath,
+    /// Admin directory recorded when creating the worktree.
+    pub admin: AbsolutePath,
+    /// Independently known common Git directory.
+    pub common: AbsolutePath,
+}
+
 /// A contained Git metadata validation failure.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -74,6 +85,15 @@ pub enum BoundaryIssue {
 }
 
 impl WorktreeGitIdentity {
+    /// Binds named paths taken from daemon-controlled creation records.
+    #[must_use]
+    pub fn from_paths(paths: WorktreeGitPaths) -> Self {
+        Self {
+            worktree: paths.worktree,
+            admin: paths.admin,
+            common: paths.common,
+        }
+    }
     /// Binds paths taken from daemon-controlled creation records.
     #[must_use]
     pub fn new(worktree: AbsolutePath, admin: AbsolutePath, common: AbsolutePath) -> Self {
