@@ -132,9 +132,13 @@ async fn board_check_refuses_a_replaced_creation_pointer() {
         format!("gitdir: {}\n", root.path().join("repo/.git").display()),
     )
     .unwrap();
-    let answer = crate::commands::board_done_check::answer(&home, task.as_str(), true)
-        .await
-        .unwrap();
+    let answer = crate::commands::board_done_check::answer(
+        &home,
+        task.as_str(),
+        crate::commands::board_done_check::Caller::HostedBus,
+    )
+    .await
+    .unwrap();
     assert!(
         matches!(answer, crate::commands::board_done_check::Answer::No(ref line) if line.contains("recorded")),
         "{answer:?}"
@@ -149,13 +153,21 @@ async fn a_creation_record_does_not_change_the_answer_outside_the_hosted_bus() {
     fs::rename(&worktree, &renamed).unwrap();
     let worktree = renamed;
     fs::create_dir_all(home.task_dir(&task)).unwrap();
-    let before = crate::commands::board_done_check::answer(&home, task.as_str(), false)
-        .await
-        .unwrap();
+    let before = crate::commands::board_done_check::answer(
+        &home,
+        task.as_str(),
+        crate::commands::board_done_check::Caller::Other,
+    )
+    .await
+    .unwrap();
     capture(&home, &worktree).unwrap();
-    let after = crate::commands::board_done_check::answer(&home, task.as_str(), false)
-        .await
-        .unwrap();
+    let after = crate::commands::board_done_check::answer(
+        &home,
+        task.as_str(),
+        crate::commands::board_done_check::Caller::Other,
+    )
+    .await
+    .unwrap();
     assert_eq!(before, after);
 }
 
@@ -226,13 +238,21 @@ async fn a_clean_gitlink_is_accepted_outside_the_hosted_bus_before_and_after_cap
         },
     };
     fs::write(home.gate_record_file(&task), serde_json::to_string(&gate).unwrap()).unwrap();
-    let before = crate::commands::board_done_check::answer(&home, task.as_str(), false)
-        .await
-        .unwrap();
+    let before = crate::commands::board_done_check::answer(
+        &home,
+        task.as_str(),
+        crate::commands::board_done_check::Caller::Other,
+    )
+    .await
+    .unwrap();
     capture(&home, &worktree).unwrap();
-    let after = crate::commands::board_done_check::answer(&home, task.as_str(), false)
-        .await
-        .unwrap();
+    let after = crate::commands::board_done_check::answer(
+        &home,
+        task.as_str(),
+        crate::commands::board_done_check::Caller::Other,
+    )
+    .await
+    .unwrap();
     assert_eq!(before, crate::commands::board_done_check::Answer::Yes);
     assert_eq!(after, crate::commands::board_done_check::Answer::Yes);
 }
