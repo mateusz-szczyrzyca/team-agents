@@ -643,3 +643,38 @@ fn connectable_access_is_exactly_resolve_unix_when_requested() {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn writes_connectable_places_preserve_writable_rights_without_activating_unix_paths() {
+    use landlock::{ABI, AccessFs};
+    use linux::{EntryKind, InodeKind, entry_access};
+
+    let rules = SandboxRules::parse(
+        r#"{"version":1,"writable":["/tmp"],"readable":null,"scopes":["unix_paths"],"connectable":["/bus.sock"]}"#,
+    )
+    .unwrap();
+    let write = AccessFs::from_write(ABI::V3) | AccessFs::IoctlDev;
+    for supported in [false, true] {
+        let scopes = if supported {
+            vec![SandboxScope::UnixPaths]
+        } else {
+            vec![]
+        };
+        let plan = decide(&rules, landlock_with_scopes(&scopes)).unwrap();
+        assert_eq!(plan.active_scopes(), &[]);
+        for active in [false, true] {
+            let rights_plan = SandboxPlan {
+                mode: SandboxMode::Writes,
+                active_scopes: if active { vec![SandboxScope::UnixPaths] } else { vec![] },
+                ioctl_dev: true,
+            };
+            for (inode, expected) in [
+                (InodeKind::Directory, write),
+                (InodeKind::File, write & AccessFs::from_file(ABI::V10)),
+            ] {
+                assert_eq!(entry_access(&rights_plan, EntryKind::Writable, inode), expected);
+            }
+        }
+    }
+}
