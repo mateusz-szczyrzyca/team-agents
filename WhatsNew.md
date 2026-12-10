@@ -9,6 +9,19 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## No crate raised — 10.12.2026 — PRs #733, #735, #737
+
+### New features
+- [agent-core] `make container-build` builds the rootless Podman image of the daemon and the dashboard from the new
+  `Containerfile` (PR #733).
+- [agent-core] `README.long.md` has a chapter "Installation with Podman": installing the two containers, updating them
+  and moving an installation to another machine (PR #735).
+
+### Enhancements
+- [agent-core] Gates and tests run in the daemon container and on the host now wait for each other: the container
+  shares the host's test lock, and a lock holder whose process cannot be seen from the waiter is never stopped as
+  hung (PR #737).
+
 ## agentbus — 09.12.2026 — PR #732
 
 ### Bug fixes
@@ -24,7 +37,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ## agent-core 0.256.0 — 09.12.2026 — PR #729
 
 ### New features
-- [agent-core] The daemon and the dashboard can run as two rootless Podman containers from one image: the Quadlet units in `config/quadlet/` and `team-agents.target` start both with `systemctl --user enable --now team-agents.target`. The daemon mounts one `Volume=` per repository of `agents.toml`, takes its git token from a mounted Podman secret file, and the dashboard is reachable on `127.0.0.1:8787`. The image itself (`Containerfile`) and the "Installation with Podman" chapter of `README.long.md` follow in the next items.
+- [agent-core] The daemon and the dashboard can run as two rootless Podman containers from one image: the Quadlet units in `config/quadlet/` and `team-agents.target` start both with `systemctl --user enable --now team-agents.target`. The daemon mounts one `Volume=` per repository of `agents.toml`, takes its git token from a mounted Podman secret file, and the dashboard is reachable on `127.0.0.1:8787`. The image (`Containerfile`, PR #733) and the "Installation with Podman" chapter of `README.long.md` (PR #735) came after this entry.
 
 ### Enhancements
 - [agent-core] A `full` sandbox no longer grants the whole of `/run`: it grants only its useful subdirectories (`/run/systemd`, `/run/resolvconf`, `/run/NetworkManager`, `/run/dbus`, `/run/lock`) and never `/run/secrets` (only `/run/user` is left out of the default grants), so the git token the container installation mounts as a Podman secret stays unreadable to agents.
