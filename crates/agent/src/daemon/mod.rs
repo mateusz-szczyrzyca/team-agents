@@ -47,6 +47,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use self::owner::{EVENT_BACKLOG, INBOX, MAX_RUNS, Owner, OwnerError, OwnerParts, Pulls, PullsError};
 use self::server::ServerError;
 
+mod bus_security;
 mod checks;
 mod control;
 mod gate;

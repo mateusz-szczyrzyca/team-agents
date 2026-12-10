@@ -2778,6 +2778,24 @@ select Git and the detached-process launcher. A supplied path is used directly, 
 fallback if it fails. Omitting these flags retains the previous executable selection, including `--agent-cmd`.
 These options prepare a trusted bus launch; they do not move the bus outside the sandbox on their own.
 
+The Rust prerequisites for a future hosted bus keep its environment and Git reads separate from a run's inputs.
+The environment contains only `AGENTS_HOME`, `HOME`, `LANG` (default `C`) and a fixed system `PATH` plus the daemon's
+binary directory. Named, validated absolute paths prevent empty or relative search directories. Executable
+resolution rejects writable entries at every path component and symlink hop, including paths through aliases.
+These helpers are not yet connected to launches; the existing bus process and command selection remain in use.
+
+The prepared Git reader requires an independently recorded worktree, administrative Git directory and common Git
+directory. It rejects symlinked path components and a `.git` file pointing elsewhere before each child process.
+It also requires absent or empty common `info/attributes`. It admits only fixed commit, status, merge and index reads,
+disables fsmonitor, hooks, lazy fetch and replacement objects, and selects an empty attribute source to prevent
+external filters or diff drivers from running. Git versions without these controls fail the read. The empty
+attribute source currently supports SHA-1 repositories; SHA-256 inspection fails closed. Protected recording and
+installation of these paths, protection against replacement during a read, and launch wiring belong to the later
+hosting change. Untracked files remain visible regardless of Git configuration. Before certifying a clean tree,
+the reader checks index modes without descending into submodules. Any submodule entry refuses inspection,
+including clean or unpopulated submodules: recursive status could execute helpers through writable submodule
+metadata. The prepared board check refuses an inconclusive inspection with exit `3`.
+
 | Tool | Purpose |
 |---|---|
 | `list_agents`, `send_message`, `read_messages`, `read_message`, `wait_for_message`, `set_status` | communication (`read_message` reads one long message whole by its number) |
