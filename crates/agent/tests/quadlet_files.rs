@@ -338,6 +338,13 @@ mod quadlet_files {
     }
 
     #[test]
+    fn the_daemon_keeps_tmp_on_a_tmpfs_that_allows_exec() {
+        // The gate's tests set file times past 2446, which overlay on ext4 clamps, and run scripts
+        // from /tmp, so that directory must be a tmpfs that allows exec.
+        assert_eq!(one(DAEMON, "Container", "Tmpfs"), "/tmp:rw,exec,mode=1777");
+    }
+
+    #[test]
     fn the_target_wants_both_containers_and_is_wanted_by_the_user_session() {
         assert_eq!(
             one(TARGET, "Unit", "Wants"),
