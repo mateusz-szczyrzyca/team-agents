@@ -268,7 +268,8 @@ try:
     report['seconds']=time.time()-started
 except Exception as error: report['error']=str(error)
 p.stdin.close(); p.wait(timeout=10)
-with open('.delegate-report.json','w') as f: json.dump(report,f)
+with open('.delegate-report.tmp','w') as f: json.dump(report,f)
+os.replace('.delegate-report.tmp','.delegate-report.json')
 print(json.dumps({'type':'system','subtype':'init','session_id':'delegate-session'}))
 print(json.dumps({'type':'result','subtype':'success','session_id':'delegate-session','result':'STATUS: SLEEPING'}))
 ";
@@ -280,29 +281,19 @@ fn delegate_for_a_plan_step_with_no_free_worker_is_refused_at_once_in_full_and_o
     }
 }
 
-#[expect(
-    clippy::used_underscore_binding,
-    reason = "the fixture keeps its temporary directory in an underscore field of the shared world"
-)]
 fn delegate_refusal(mode: &str) {
     let mut world = SandboxWorld::new(Some(mode));
-    std::fs::write(world._dir.path().join("bin/cli/fake-claude.sh"), DELEGATE_CLI).unwrap();
-    // The team has no pool worker, so the request for a plan step finds none free.
-    let config = world.home.join("agents.toml");
-    let text = std::fs::read_to_string(&config).unwrap();
-    let mut kept = String::new();
-    let mut skipping = false;
-    for line in text.lines() {
-        if line.starts_with('[') {
-            skipping = line.starts_with("[agents.worker-");
-        }
-        if !skipping && !line.starts_with("workers = ") {
-            kept.push_str(line);
-            kept.push('\n');
-        }
-    }
-    std::fs::write(&config, kept).unwrap();
+    let cli = world.home.parent().expect("temporary root").join("bin/cli/fake-claude.sh");
+    std::fs::write(cli, DELEGATE_CLI).unwrap();
     world.start(None);
+    // Both pool workers are idle on the bus, but each has an unsettled workspace request. Only the scan of the
+    // task directories sees that, so the request for a plan step is refused at once only when the scan runs.
+    let unsettled = world.home.join("tasks/workspace-probe");
+    std::fs::create_dir_all(&unsettled).unwrap();
+    for n in 1..=2 {
+        let record = format!("{{\"worker\":\"worker-{n}\"}}");
+        std::fs::write(unsettled.join(format!("request-workspace-{n}.json")), record).unwrap();
+    }
     let list = world.run_tmp.join("hosted-delegate-list.md");
     std::fs::write(&list, "Hosted delegate.\n\n1. Check\n[ ] 1.1 Exercise the bus\n").unwrap();
     let started = world.agent(&[
@@ -332,7 +323,7 @@ fn delegate_refusal(mode: &str) {
         .as_str()
         .unwrap_or_default();
     assert!(
-        answer.contains("no worker of your team is free now"),
+        answer.contains("no worker of the pool is free now"),
         "{mode}: {report}"
     );
     let seconds = report["seconds"].as_f64().unwrap_or(f64::MAX);
