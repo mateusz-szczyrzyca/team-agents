@@ -2035,7 +2035,7 @@ impl Owner {
         self.holds.insert(task.clone(), hold.clone());
         let bus_inputs = std::sync::Arc::clone(&self.bus_inputs);
         // A new run starts with a hosted bus until its own launch says otherwise.
-        super::bus_host::set_failure(&self.bus_host_failures, &task, false);
+        super::bus_host::forget_failure(&self.bus_host_failures, &task);
         let bus_failures = std::sync::Arc::clone(&self.bus_host_failures);
         let home = self.parts.store.home().clone();
         let config = &self.parts.settings.config;

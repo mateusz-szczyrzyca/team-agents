@@ -21,10 +21,22 @@ pub(super) fn set_failure(failures: &HostFailures, task: &agent_core::ids::TaskI
 }
 
 /// Records that the hosted bus of `task` failed to start in its current run.
-pub(super) fn record_failure(_failures: &HostFailures, _task: &agent_core::ids::TaskId) {}
+pub(super) fn record_failure(failures: &HostFailures, task: &agent_core::ids::TaskId) {
+    // The set only holds task identifiers, so a lock poisoned by another panic still guards a consistent set.
+    failures
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(task.clone());
+}
 
 /// Forgets an earlier failure of the hosted bus of `task`, so a new run starts without one.
-pub(super) fn forget_failure(_failures: &HostFailures, _task: &agent_core::ids::TaskId) {}
+pub(super) fn forget_failure(failures: &HostFailures, task: &agent_core::ids::TaskId) {
+    // See `record_failure` for why a poisoned lock is recovered.
+    failures
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(task);
+}
 
 /// Whether the hosted bus of `task` failed to start in its current run.
 pub(super) fn failed_in_run(failures: &HostFailures, task: &agent_core::ids::TaskId) -> bool {
@@ -353,7 +365,7 @@ pub(super) async fn launch(
     let inputs = match prepared {
         Ok(inputs) => inputs,
         Err(error) => {
-            set_failure(failures, &job.task, true);
+            record_failure(failures, &job.task);
             failed(job, &socket, error);
             return Ok(None);
         }
@@ -374,7 +386,7 @@ pub(super) async fn launch(
     match result {
         Ok(host) => Ok(Some(host)),
         Err(error) => {
-            set_failure(failures, &job.task, true);
+            record_failure(failures, &job.task);
             failed(job, &socket, &error);
             Ok(None)
         }
