@@ -160,10 +160,10 @@ const BOARD_DONE_CHECK: &str = "_board_done_check";
 const BOARD_DONE_CHECK_ABOUT: &str =
     "Asked by agentbus board_done: says whether a gate passed at the last commit of the task's worktree";
 
-/// The name of the hidden command that enforces a `sandbox-rules.json` file and `exec`s a program.
+/// Hidden stdio relay command for a daemon-owned bus socket.
 const BUS_RELAY: &str = "_bus-relay";
 
-/// Hidden sandbox executor command name.
+/// The name of the hidden command that enforces a `sandbox-rules.json` file and `exec`s a program.
 const SANDBOX_EXEC: &str = "sandbox-exec";
 
 /// What `agent sandbox-exec` is for, as the help says; the command is hidden from the list of commands.
@@ -887,7 +887,10 @@ where
         Ok(Invocation::BusRelay(args)) => match bus_relay::run(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                write_text(err, &format!("the bus of this run is not available: {error}\n"))?;
+                write_text(
+                    err,
+                    &format!("the bus of this run is not available: {}\n", error_chain(&error)),
+                )?;
                 ExitCode::FAILURE
             }
         },

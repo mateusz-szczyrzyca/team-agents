@@ -18,7 +18,7 @@ notify.workspace = true
 rand = { workspace = true, features = ["std", "std_rng", "sys_rng"] }
 # `process` for the user ID of the daemon, which names the runtime directory of its session, and for the SIGTERM the tests
 # send to a daemon they started.
-rustix.workspace = true
+rustix = { workspace = true, features = ["event"] }
 serde_json.workspace = true
 thiserror.workspace = true
 # `local-offset`: a reset time without a zone in a provider's message is read in the machine's time zone.
