@@ -8,8 +8,9 @@ mod git_range {
     use std::str::FromStr;
 
     use agent_core::config::AbsolutePath;
+    use agent_core::decide::checks::InlineTest;
     use agent_core::decide::checks::UnchangedLine;
-    use agent_core::decide::checks::{AddedLine, Change, CommitFacts, FileChange, InlineTest, Lines};
+    use agent_core::decide::checks::{AddedLine, Change, CommitFacts, FileChange, Lines};
     use agent_core::repo_path::RepoPath;
     use agent_core::state::CommitId;
     use agent_runtime::git::{CommitIdentity, Git, GitError, GitLimits, GitOperation, Revision};
