@@ -9,6 +9,13 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-runtime 0.209.0 — 10.12.2026 — PR #770
+
+### Bug fixes
+- [agent-runtime] git works again in runs with `sandbox = "full"`: before, every git command in the agent's shell
+  failed with exit 128 because `~/.gitconfig` is not readable there. A `full` run now gets `GIT_CONFIG_GLOBAL=/dev/null`
+  (a value you set in `[agent_env]` is kept); `writes` and `off` still use your `~/.gitconfig`.
+
 ## agent-core 0.259.0 · agent-runtime 0.208.0 — 10.12.2026 — PR #767
 
 ### Bug fixes
