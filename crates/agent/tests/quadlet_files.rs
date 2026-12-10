@@ -351,6 +351,14 @@ mod quadlet_files {
     }
 
     #[test]
+    fn the_daemon_uses_slirp4netns_so_two_containers_stay_under_the_pipe_limit() {
+        // A `pasta` helper keeps about 8300 pages of pipes; two of them take the user over
+        // `fs.pipe-user-pages-soft` (16384) and the host's process tests then hang (#741). The daemon
+        // only connects out, so it uses `slirp4netns`, which keeps under 200 pages.
+        assert_eq!(one(DAEMON, "Container", "Network"), "slirp4netns");
+    }
+
+    #[test]
     fn the_target_wants_both_containers_and_is_wanted_by_the_user_session() {
         assert_eq!(
             one(TARGET, "Unit", "Wants"),
