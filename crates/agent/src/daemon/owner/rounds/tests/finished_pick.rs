@@ -1,13 +1,26 @@
 //! The next item of a member starts in its worktree even when the run before left a finished revert in it: the daemon clears
 //! the revert and logs it. A revert with changes is not cleared: the next item waits, and the refusal is logged once.
 
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use agent_core::log::{LogEntry, LogEvent, LogLevel};
 use agent_core::state::MergeMode;
 use agent_runtime::history::Reader;
 
+use agent_core::config::Secrets;
+use agent_core::history::MaxTextBytes;
+use agent_runtime::clock::SharedClock;
+use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Problem, Reporter, Setup, Started};
+
 use super::rig::{CHAIN, Rig, git, investigator, normal};
+
+use crate::daemon::owner::fixture::Daemon;
+use crate::fixtures::{repo, solo_state, task, team_id};
+
+use tracing::instrument::WithSubscriber;
+use tracing_subscriber::layer::SubscriberExt;
 
 /// The first run of the member: commits its item, then makes a revert of two commits stop at a conflict on the first one.
 /// The conflict is resolved and committed, so git keeps only the sequencer state, as after a finished revert.
@@ -132,4 +145,153 @@ async fn an_unfinished_revert_with_changes_keeps_the_next_item_waiting_and_is_wa
     assert_eq!(refused[0].task(), Some(&tasks[0]));
     assert_eq!(field(&refused[0], "item"), "1.2");
     assert_eq!(field(&refused[0], "kept"), "revert");
+}
+
+/// Reports nothing: the warnings of these tests are read from the history, not from the reporter.
+#[derive(Debug)]
+struct SilentReporter;
+
+impl Reporter for SilentReporter {
+    fn report(&self, _problem: &Problem) {}
+}
+
+/// Makes the worktree of task 1 of `daemon` a repository on a branch `main` and runs `script` in it, which leaves its state.
+fn leave_in_worktree(daemon: &Daemon, script: &str) -> PathBuf {
+    let worktree = daemon.home.worktree_dir(&repo(), &task(1));
+    std::fs::create_dir_all(&worktree).unwrap();
+    git(&worktree, &["init", "-q", "-b", "main"]);
+    run_script(&worktree, script);
+    worktree
+}
+
+/// Runs `script` with `sh` in `dir`, as the run of a member would, and fails the test when it does not succeed.
+fn run_script(dir: &Path, script: &str) {
+    let status = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(script)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "the script failed in {dir:?}");
+}
+
+/// Writes the daemon's log at `level` and above from its looks to a history at `path`. The caller closes the writer of the returned history
+/// before it reads the file.
+fn log_warnings(daemon: &Daemon, path: &Path, level: LogLevel) -> (Started, tracing::Dispatch) {
+    let db = HistoryDb::open(path, MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        level,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    (started, dispatch)
+}
+
+/// The rows of the daemon's log in the history at `path` with the event `event`.
+fn logged(path: &Path, event: LogEvent) -> Vec<LogEntry> {
+    Reader::open(path)
+        .unwrap()
+        .daemon_logs()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.event() == event)
+        .collect()
+}
+
+/// Commits the conflict left open by [`LEAVE_AN_UNFINISHED_REVERT`], which finishes the revert.
+const FINISH_THE_REVERT: &str = r"set -eu
+export GIT_AUTHOR_NAME=Fake GIT_AUTHOR_EMAIL=fake@example.com GIT_COMMITTER_NAME=Fake GIT_COMMITTER_EMAIL=fake@example.com
+echo resolved > a.txt
+git add a.txt
+git -c commit.gpgsign=false commit -q --no-edit
+";
+
+// Rule: a refusal is warned once per task, item and cause, however many looks of the owner find the item still waiting.
+// The looks are driven one by one, so the three looks happen before the assertion, not after a wait.
+#[tokio::test]
+async fn an_unfinished_revert_is_warned_once_however_many_looks_find_it() {
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let worktree = leave_in_worktree(&daemon, LEAVE_AN_UNFINISHED_REVERT);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let (started, dispatch) = log_warnings(&daemon, &path, LogLevel::Warn);
+
+    async {
+        for _ in 0..3 {
+            daemon.clock.advance(time::Duration::seconds(1));
+            owner.look_at(&team_id(0));
+            owner.team_life().await.unwrap();
+        }
+    }
+    .with_subscriber(dispatch)
+    .await;
+
+    started.writer.close().unwrap();
+    let refused = logged(&path, LogEvent::WorktreeSwitchRefused);
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert_eq!(
+        refused[0].count().get(),
+        1,
+        "three looks warned more than once: {refused:#?}"
+    );
+    assert_eq!(refused[0].level(), LogLevel::Warn);
+    assert_eq!(refused[0].task(), Some(&task(1)));
+    assert!(git(&worktree, &["status", "--porcelain"]).contains("a.txt"));
+}
+
+// Rule: when the task's worktree is switched to its item, the refusals warned for the task are forgotten, so a later
+// refusal of the task is warned again.
+#[tokio::test]
+async fn a_switch_that_goes_through_forgets_the_refusals_warned_for_its_task() {
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let worktree = leave_in_worktree(&daemon, LEAVE_AN_UNFINISHED_REVERT);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let (started, dispatch) = log_warnings(&daemon, &path, LogLevel::Info);
+
+    let refuse = async {
+        daemon.clock.advance(time::Duration::seconds(1));
+        owner.look_at(&team_id(0));
+        owner.team_life().await.unwrap();
+    }
+    .with_subscriber(dispatch.clone());
+    refuse.await;
+    assert!(
+        owner.switch_warnings.iter().any(|(warned, _, _)| *warned == task(1)),
+        "the refusal is not remembered: {:?}",
+        owner.switch_warnings
+    );
+
+    run_script(&worktree, FINISH_THE_REVERT);
+    let switch = async {
+        daemon.clock.advance(time::Duration::seconds(1));
+        owner.look_at(&team_id(0));
+        owner.team_life().await.unwrap();
+    }
+    .with_subscriber(dispatch);
+    switch.await;
+
+    started.writer.close().unwrap();
+    assert!(
+        !owner.switch_warnings.iter().any(|(warned, _, _)| *warned == task(1)),
+        "a switch that went through kept the refusals of its task: {:?}",
+        owner.switch_warnings
+    );
+    let cleared = logged(&path, LogEvent::WorktreeSwitched);
+    assert_eq!(cleared.len(), 1, "{cleared:#?}");
+    assert_eq!(field(&cleared[0], "cleared"), "revert");
 }
