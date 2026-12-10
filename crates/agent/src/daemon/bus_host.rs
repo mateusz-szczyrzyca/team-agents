@@ -79,54 +79,56 @@ impl Host {
         let stop = cancel.clone();
         let socket_label = socket.display().to_string();
         let span = tracing::Span::current();
-        let join = tokio::spawn(async move {
-            let _cleanup = cleanup;
-            loop {
-                let (stream, _) = tokio::select! {
-                    () = stop.cancelled() => return Ok(()),
-                    incoming = listener.accept() => incoming?,
-                };
-                let stream = stream.into_std()?;
-                stream.set_nonblocking(false)?;
-                let input: std::os::fd::OwnedFd = stream.try_clone()?.into();
-                let output: std::os::fd::OwnedFd = stream.into();
-                let mut child = tokio::process::Command::new(&inputs.program)
-                    .args(&arguments)
-                    .env_clear()
-                    .envs(&inputs.environment)
-                    .current_dir("/")
-                    .stdin(std::process::Stdio::from(input))
-                    .stdout(std::process::Stdio::from(output))
-                    .stderr(std::process::Stdio::null())
-                    .process_group(0)
-                    .kill_on_drop(true)
-                    .spawn()?;
-                let id = child.id().ok_or_else(|| std::io::Error::other("bus has no PID"))?;
-                let raw = i32::try_from(id).map_err(std::io::Error::other)?;
-                let pid = rustix::process::Pid::from_raw(raw)
-                    .ok_or_else(|| std::io::Error::other("bus has no process group"))?;
-                let mut group = ProcessGroup(Some(pid));
-                tokio::select! {
-                    () = stop.cancelled() => {
-                        group.kill()?;
-                        child.wait().await?;
-                        return Ok(());
-                    }
-                    status = child.wait() => {
-                        let status = status?;
-                        // A failure ends this connection only: agentbus does not ignore SIGPIPE, so a client that closes
-                        // while an answer is pending kills the process, and the next connection gets a fresh process.
-                        if !status.success() {
-                            tracing::error!(event = agent_core::log::LogEvent::BusHostFailed.as_str(),
-                                socket = %socket_label, error = %format!("hosted bus exited with {status}"),
-                                "hosted bus connection ended with an error");
+        let join = tokio::spawn(
+            async move {
+                let _cleanup = cleanup;
+                loop {
+                    let (stream, _) = tokio::select! {
+                        () = stop.cancelled() => return Ok(()),
+                        incoming = listener.accept() => incoming?,
+                    };
+                    let stream = stream.into_std()?;
+                    stream.set_nonblocking(false)?;
+                    let input: std::os::fd::OwnedFd = stream.try_clone()?.into();
+                    let output: std::os::fd::OwnedFd = stream.into();
+                    let mut child = tokio::process::Command::new(&inputs.program)
+                        .args(&arguments)
+                        .env_clear()
+                        .envs(&inputs.environment)
+                        .current_dir("/")
+                        .stdin(std::process::Stdio::from(input))
+                        .stdout(std::process::Stdio::from(output))
+                        .stderr(std::process::Stdio::null())
+                        .process_group(0)
+                        .kill_on_drop(true)
+                        .spawn()?;
+                    let id = child.id().ok_or_else(|| std::io::Error::other("bus has no PID"))?;
+                    let raw = i32::try_from(id).map_err(std::io::Error::other)?;
+                    let pid = rustix::process::Pid::from_raw(raw)
+                        .ok_or_else(|| std::io::Error::other("bus has no process group"))?;
+                    let mut group = ProcessGroup(Some(pid));
+                    tokio::select! {
+                        () = stop.cancelled() => {
+                            group.kill()?;
+                            child.wait().await?;
+                            return Ok(());
+                        }
+                        status = child.wait() => {
+                            let status = status?;
+                            // A failure ends this connection only: agentbus does not ignore SIGPIPE, so a client that closes
+                            // while an answer is pending kills the process, and the next connection gets a fresh process.
+                            if !status.success() {
+                                tracing::error!(event = agent_core::log::LogEvent::BusHostFailed.as_str(),
+                                    socket = %socket_label, error = %format!("hosted bus exited with {status}"),
+                                    "hosted bus connection ended with an error");
+                            }
                         }
                     }
+                    group.kill()?;
                 }
-                group.kill()?;
             }
-        }
-        .instrument(span));
+            .instrument(span),
+        );
         Ok(Self {
             cancel,
             join: Some(join),
