@@ -308,22 +308,23 @@ async fn inspection_refuses_failed_status_and_inconclusive_merge_responses() {
 
         let result = fixture.reader(&program).inspect().await;
 
-        match operation {
-            ReadOperation::Status => assert!(matches!(
+        if matches!(operation, ReadOperation::Status) {
+            assert!(matches!(
                 result,
                 Err(ReadError::Exit {
                     operation: ReadOperation::Status,
                     status: ExitReport::Exited { code: 7 }
                 })
-            )),
-            ReadOperation::Merge => assert!(matches!(
+            ));
+        } else {
+            assert!(matches!(operation, ReadOperation::Merge));
+            assert!(matches!(
                 result,
                 Err(ReadError::Exit {
                     operation: ReadOperation::Merge,
                     status: ExitReport::Exited { code: 1 }
                 })
-            )),
-            ReadOperation::Head => panic!("not an inspection case"),
+            ));
         }
     }
 }
