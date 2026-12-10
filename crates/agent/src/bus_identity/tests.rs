@@ -78,3 +78,31 @@ fn pointer_replacement_after_creation_is_refused() {
     .unwrap();
     assert!(load(&home, &worktree).is_err());
 }
+
+#[test]
+fn exact_git_query_is_registered_as_a_hidden_command() {
+    assert!(crate::parse_invocation(["agent", "rev-parse", "--verify", "HEAD^{commit}"]).is_ok());
+}
+
+#[tokio::test]
+async fn board_check_refuses_a_replaced_creation_pointer() {
+    let (root, home, worktree) = created();
+    let task: agent_core::ids::TaskId = "task-20261210-000000-test".parse().unwrap();
+    let renamed = worktree.with_file_name(task.as_str());
+    fs::rename(&worktree, &renamed).unwrap();
+    let worktree = renamed;
+    fs::create_dir_all(home.task_dir(&task)).unwrap();
+    capture(&home, &worktree).unwrap();
+    fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}\n", root.path().join("repo/.git").display()),
+    )
+    .unwrap();
+    let answer = crate::commands::board_done_check::answer(&home, task.as_str())
+        .await
+        .unwrap();
+    assert!(
+        matches!(answer, crate::commands::board_done_check::Answer::No(ref line) if line.contains("recorded")),
+        "{answer:?}"
+    );
+}
