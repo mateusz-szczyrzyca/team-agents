@@ -20,6 +20,9 @@ pub(crate) enum IdentityError {
     /// Independently recorded metadata was replaced.
     #[error(transparent)]
     Boundary(#[from] BoundaryError),
+    /// A restricted Git query failed.
+    #[error(transparent)]
+    Adapter(#[from] crate::commands::board_done_check::trusted::AdapterError),
 }
 
 /// Paths saved before the first run can change the new checkout.
@@ -129,3 +132,25 @@ pub(crate) fn load(home: &Home, worktree: &Path) -> Result<TrustedGitRead, Ident
 
 #[cfg(test)]
 mod tests;
+
+/// Exact Git arguments accepted by the hidden capability adapter.
+#[derive(Debug, clap::Args)]
+pub(crate) struct HeadArgs {
+    /// Arguments are validated as one complete query before any Git process starts.
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    arguments: Vec<std::ffi::OsString>,
+}
+
+/// Executes the bus capability query from an independently recorded checkout.
+pub(crate) async fn head(
+    home: &Home,
+    cwd: &Path,
+    args: &HeadArgs,
+    out: &mut impl std::io::Write,
+) -> Result<(), IdentityError> {
+    let reader = load(home, cwd)?;
+    let mut arguments = vec!["rev-parse".into()];
+    arguments.extend(args.arguments.iter().cloned());
+    crate::commands::board_done_check::trusted::head_adapter(&reader, cwd, &arguments, out).await?;
+    Ok(())
+}

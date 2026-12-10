@@ -79,6 +79,12 @@ pub(crate) async fn run(
     args: &BoardDoneCheckArgs,
     out: &mut impl Write,
 ) -> Result<ExitCode, BoardDoneCheckError> {
+    if let Ok(task) = TaskId::from_str(&args.task)
+        && let Some(path) = find_worktree(home, &task).await?
+        && let RecordedCheck::Trusted { reader, gate } = recorded_check(home, &path, &task)
+    {
+        return trusted::run(&reader, gate.as_ref(), out).await;
+    }
     match answer(home, &args.task).await? {
         Answer::Yes => Ok(ExitCode::SUCCESS),
         Answer::No(line) => {
@@ -114,6 +120,11 @@ pub(crate) async fn answer(home: &Home, task: &str) -> Result<Answer, BoardDoneC
     let Some(path) = find_worktree(home, &task).await? else {
         return Ok(Answer::Yes);
     };
+    match recorded_check(home, &path, &task) {
+        RecordedCheck::Trusted { reader, gate } => return Ok(trusted::answer(&reader, gate.as_ref()).await),
+        RecordedCheck::Refused(line) => return Ok(Answer::No(line)),
+        RecordedCheck::Legacy => {}
+    }
     let worktree = match inspect(&path).await {
         Ok(worktree) => worktree,
         Err(problem) => {
@@ -129,6 +140,47 @@ pub(crate) async fn answer(home: &Home, task: &str) -> Result<Answer, BoardDoneC
         Verdict::Yes => Answer::Yes,
         no @ Verdict::No { .. } => Answer::No(no.message()),
     })
+}
+
+/// Old direct checks remain compatible; a present creation record must validate completely.
+enum RecordedCheck {
+    /// A legacy installation has no protected creation record.
+    Legacy,
+    /// The checkout and bounded gate record were validated.
+    Trusted {
+        /// Reader pinned to creation-time metadata.
+        reader: agent_runtime::git::trusted::reads::TrustedGitRead,
+        /// Last recorded gate, if any.
+        gate: Option<agent_core::state::GateRecord>,
+    },
+    /// A present record or its checkout cannot be trusted.
+    Refused(String),
+}
+
+/// Refuses malformed identities and gate files without letting the bus treat them as an unavailable check.
+fn recorded_check(home: &Home, path: &Path, task: &TaskId) -> RecordedCheck {
+    let reader = match crate::bus_identity::load(home, path) {
+        Ok(reader) => reader,
+        Err(crate::bus_identity::IdentityError::File(error))
+            if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) =>
+        {
+            return RecordedCheck::Legacy;
+        }
+        Err(error) => {
+            return RecordedCheck::Refused(format!("cannot inspect the recorded worktree: {}", error_chain(&error)));
+        }
+    };
+    let gate = match crate::commands::delegation_check::read_contained_plan(&home.gate_record_file(task)) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(gate) => Some(gate),
+            Err(error) => {
+                return RecordedCheck::Refused(format!("cannot read the recorded gate: {}", error_chain(&error)));
+            }
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return RecordedCheck::Refused(format!("cannot read the recorded gate: {}", error_chain(&error))),
+    };
+    RecordedCheck::Trusted { reader, gate }
 }
 
 /// The line for a task that is not one of the home's.

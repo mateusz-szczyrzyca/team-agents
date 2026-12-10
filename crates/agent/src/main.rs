@@ -164,6 +164,9 @@ const BOARD_DONE_CHECK_ABOUT: &str =
 /// Hidden stdio relay command for a daemon-owned bus socket.
 const BUS_RELAY: &str = "_bus-relay";
 
+/// Hidden exact-argument Git capability query for the hosted bus.
+const BUS_HEAD: &str = "rev-parse";
+
 /// The name of the hidden command that enforces a `sandbox-rules.json` file and `exec`s a program.
 const SANDBOX_EXEC: &str = "sandbox-exec";
 
@@ -234,6 +237,7 @@ fn command() -> clap::Command {
                 .hide(true),
         )
         .subcommand(BusRelayArgs::augment_args(clap::Command::new(BUS_RELAY)).hide(true))
+        .subcommand(bus_identity::HeadArgs::augment_args(clap::Command::new(BUS_HEAD)).hide(true))
         .subcommand(
             SandboxExecArgs::augment_args(clap::Command::new(SANDBOX_EXEC))
                 .about(SANDBOX_EXEC_ABOUT)
@@ -279,6 +283,8 @@ enum Invocation {
     SandboxExec(SandboxExecArgs),
     /// `_bus-relay`.
     BusRelay(BusRelayArgs),
+    /// Restricted hosted-bus Git query.
+    BusHead(bus_identity::HeadArgs),
 }
 
 /// Parses `args` (the program name first) as `agent` takes them, the commands that steer included.
@@ -315,6 +321,9 @@ where
     }
     if let Some((BOARD_DONE_CHECK, check)) = matches.subcommand() {
         return Ok(Invocation::BoardDoneCheck(BoardDoneCheckArgs::from_arg_matches(check)?));
+    }
+    if let Some((BUS_HEAD, head)) = matches.subcommand() {
+        return Ok(Invocation::BusHead(bus_identity::HeadArgs::from_arg_matches(head)?));
     }
     if let Some((BUS_RELAY, relay)) = matches.subcommand() {
         return Ok(Invocation::BusRelay(BusRelayArgs::from_arg_matches(relay)?));
@@ -807,6 +816,9 @@ enum CommandError {
     /// `agent _board_done_check` could not answer.
     #[error(transparent)]
     BoardDoneCheck(#[from] BoardDoneCheckError),
+    /// A protected bus Git query was refused.
+    #[error(transparent)]
+    BusIdentity(#[from] bus_identity::IdentityError),
     /// `agent sandbox-exec` refused to run or could not `exec` the program.
     #[error(transparent)]
     SandboxExec(#[from] SandboxExecError),
@@ -883,6 +895,7 @@ where
             Ok(code) => code,
             Err(error) => finish(Err(error), err)?,
         },
+        Ok(Invocation::BusHead(args)) => finish(execute_bus_head(environment, &args, out), err)?,
         Ok(Invocation::BusRelay(args)) => match bus_relay::run(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -942,7 +955,8 @@ fn finish(result: Result<(), CommandError>, err: &mut impl Write) -> Result<Exit
                 | CommandError::Runtime(_)
                 | CommandError::Output(_)
                 | CommandError::DelegationCheck(_)
-                | CommandError::BoardDoneCheck(_) => ExitCode::FAILURE,
+                | CommandError::BoardDoneCheck(_)
+                | CommandError::BusIdentity(_) => ExitCode::FAILURE,
             })
         }
     }
@@ -1520,4 +1534,19 @@ mod tests {
         let summary = std::fs::read_to_string(summary_path).unwrap();
         assert!(summary.contains("| 2026-11-11 20:15:00 |"), "{summary}");
     }
+}
+
+/// Runs the restricted capability adapter on a private runtime.
+fn execute_bus_head(
+    environment: &Environment,
+    args: &bus_identity::HeadArgs,
+    out: &mut impl Write,
+) -> Result<(), CommandError> {
+    let home = environment.home()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(CommandError::Runtime)?;
+    runtime.block_on(bus_identity::head(&home, environment.directory()?, args, out))?;
+    Ok(())
 }

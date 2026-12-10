@@ -1,4 +1,4 @@
-//! Unwired board and capability-check handlers for the later hosted bus.
+//! Board and capability checks using independently recorded Git identities.
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -33,22 +33,12 @@ pub(crate) enum AdapterError {
 ///
 /// # Errors
 /// Returns [`BoardDoneCheckError::Output`] when the answer cannot be written.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired to the hosted bus in part 1.1d"))]
 pub(crate) async fn run(
     reader: &TrustedGitRead,
     gate: Option<&GateRecord>,
     out: &mut impl Write,
 ) -> Result<ExitCode, BoardDoneCheckError> {
-    let answer = match reader.inspect().await {
-        Ok(worktree) => match board_done_verdict(&worktree, gate) {
-            Verdict::Yes => Answer::Yes,
-            no @ Verdict::No { .. } => Answer::No(no.message()),
-        },
-        Err(problem) => Answer::No(format!(
-            "cannot inspect the recorded worktree: {}",
-            error_chain(&problem)
-        )),
-    };
+    let answer = answer(reader, gate).await;
     match answer {
         Answer::Yes => Ok(ExitCode::SUCCESS),
         Answer::No(line) => {
@@ -58,11 +48,24 @@ pub(crate) async fn run(
     }
 }
 
+/// Judges a recorded checkout without executing its repository configuration.
+pub(crate) async fn answer(reader: &TrustedGitRead, gate: Option<&GateRecord>) -> Answer {
+    match reader.inspect().await {
+        Ok(worktree) => match board_done_verdict(&worktree, gate) {
+            Verdict::Yes => Answer::Yes,
+            no @ Verdict::No { .. } => Answer::No(no.message()),
+        },
+        Err(problem) => Answer::No(format!(
+            "cannot inspect the recorded worktree: {}",
+            error_chain(&problem)
+        )),
+    }
+}
+
 /// Implements only the existing bus capability query; executable installation belongs to part 1.1d.
 ///
 /// # Errors
 /// Returns [`AdapterError`] for mismatched arguments or working directory, failed reads or output.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired to the hosted bus in part 1.1d"))]
 pub(crate) async fn head_adapter(
     reader: &TrustedGitRead,
     cwd: &Path,
