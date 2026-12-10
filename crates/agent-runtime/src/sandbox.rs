@@ -241,18 +241,18 @@ pub enum RulesError {
         /// Version number found in the file.
         version: u32,
     },
-    /// A path in `writable` or `readable` is not absolute.
+    /// A path in `writable`, `readable` or `connectable` is not absolute.
     #[error("sandbox rules {field} entry {path:?} must be an absolute path")]
     RelativePath {
-        /// Field name (`"writable"` or `"readable"`).
+        /// Field name (`"writable"`, `"readable"` or `"connectable"`).
         field: &'static str,
         /// The offending raw path string.
         path: String,
     },
-    /// A path in `writable` or `readable` failed path validation (for example, contains NUL or exceeds length limit).
+    /// A path in `writable`, `readable` or `connectable` failed path validation (for example, contains NUL or exceeds length limit).
     #[error("invalid sandbox rules {field} entry {path:?}")]
     InvalidPath {
-        /// Field name (`"writable"` or `"readable"`).
+        /// Field name (`"writable"`, `"readable"` or `"connectable"`).
         field: &'static str,
         /// The offending raw path string.
         path: String,

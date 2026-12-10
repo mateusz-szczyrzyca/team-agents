@@ -178,7 +178,7 @@ The `sandbox-rules.json` file in the task's directory is the contract the daemon
 - `connectable`: optional list of absolute socket paths, defaulting to empty for old files. Each grants exactly `ResolveUnix`, without file read, write or execute rights, in both `writes` and `full` when `unix_paths` is active.
 - `scopes`: list of newer kernel protections to apply where the kernel supports them (`"signals"`, `"abstract_sockets"`, `"unix_paths"`; an empty list asks for none).
 
-Adding a connect-only place also requests `unix_paths`. With no connect-only places, `writes` retains its existing pathname socket behavior; `full` requests pathname socket restrictions as before. The schema version remains `1`.
+Adding a connect-only place requests `unix_paths` only in `full` mode. `writes` retains unrestricted pathname socket connections, including the daemon socket and sockets created by tests. `full` requests pathname socket restrictions as before. The schema version remains `1`.
 
 A file that does not parse, omits a required field, uses another `version`, contains a relative path, or names an unknown scope is refused before anything runs. A kernel or operating system without the Landlock level the rules require refuses with exit status `125` and never runs the program unrestricted (other refusals exit with status `1`), and the started program never receives `DBUS_SESSION_BUS_ADDRESS`. Any change to the format is the human's decision.
 

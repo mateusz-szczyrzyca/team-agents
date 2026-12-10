@@ -204,9 +204,10 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   remains reachable through `/run/user/<uid>/bus`. Landlock sets `no_new_privs`, so `sudo` and other setuid programs do
   not work inside a sandboxed run.
 - **Connect-only socket places.** The internal sandbox rules format accepts an optional `connectable` list of
-  absolute socket paths. On kernels supporting `unix_paths`, each grants only permission to connect, in both
-  `writes` and `full`; it grants no file read, write or execute rights. Old rules files without the list still load.
-  Run launches do not populate this list yet.
+  absolute socket paths. When `unix_paths` is active, each grants only permission to connect, in both
+  `writes` and `full`; it grants no file read, write or execute rights. `writes` keeps pathname socket connections
+  unrestricted; adding a connect-only place does not activate `unix_paths` there. Old rules files without the list
+  still load. Run launches do not populate this list yet.
 - **Never a silent unrestricted fallback.** If the host OS is not Linux, or the kernel lacks the Landlock level needed
   for `writes` (or for `full`), the run does not start: the task fails with a message naming what is missing and how to
   set `sandbox = "off"` for that agent. A missing optional scope does not stop the run; `agent status <task>` and
