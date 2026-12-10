@@ -75,7 +75,7 @@ pub enum SandboxScope {
     /// (`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`).
     AbstractSockets,
     /// Restrict connecting to pathname UNIX domain sockets outside the allowed paths
-    /// (`LANDLOCK_ACCESS_FS_RESOLVE_UNIX`, requested in `full` mode only).
+    /// (`LANDLOCK_ACCESS_FS_RESOLVE_UNIX`, requested in `full` mode or for connect-only places).
     UnixPaths,
 }
 
@@ -103,9 +103,29 @@ pub struct SandboxRules {
     readable: Option<Vec<AbsolutePath>>,
     /// Requested optional kernel scopes.
     scopes: Vec<SandboxScope>,
+    /// Socket paths that grant connection permission without read or write access.
+    connectable: Vec<AbsolutePath>,
 }
 
 impl SandboxRules {
+    /// Adds a socket that the run may connect to without granting file access.
+    #[must_use]
+    pub fn with_connectable(mut self, socket: AbsolutePath) -> Self {
+        if !self.connectable.contains(&socket) {
+            self.connectable.push(socket);
+        }
+        if self.readable.is_some() && !self.scopes.contains(&SandboxScope::UnixPaths) {
+            self.scopes.push(SandboxScope::UnixPaths);
+        }
+        self
+    }
+
+    /// Socket places that grant connection permission without file access.
+    #[must_use]
+    pub fn connectable(&self) -> &[AbsolutePath] {
+        &self.connectable
+    }
+
     /// Schema version of the rules document.
     #[must_use]
     pub const fn version(&self) -> u32 {
@@ -224,6 +244,7 @@ pub fn sandbox_rules(task: &TaskPlaces, agent: &AgentSandboxConfig, env: &RunEnv
         writable,
         readable,
         scopes,
+        connectable: Vec::new(),
     })
 }
 

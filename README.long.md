@@ -203,6 +203,11 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   the run's environment. When the kernel lacks pathname UNIX socket restrictions (`unix_paths`), the user's systemd
   remains reachable through `/run/user/<uid>/bus`. Landlock sets `no_new_privs`, so `sudo` and other setuid programs do
   not work inside a sandboxed run.
+- **Connect-only socket places.** The internal sandbox rules format accepts an optional `connectable` list of
+  absolute socket paths. When `unix_paths` is active, each grants only permission to connect, in both
+  `writes` and `full`; it grants no file read, write or execute rights. `writes` keeps pathname socket connections
+  unrestricted; adding a connect-only place does not activate `unix_paths` there. Old rules files without the list
+  still load. Run launches do not populate this list yet.
 - **Never a silent unrestricted fallback.** If the host OS is not Linux, or the kernel lacks the Landlock level needed
   for `writes` (or for `full`), the run does not start: the task fails with a message naming what is missing and how to
   set `sandbox = "off"` for that agent. A missing optional scope does not stop the run; `agent status <task>` and
@@ -2805,6 +2810,11 @@ hosting change. Untracked files remain visible regardless of Git configuration. 
 the reader checks index modes without descending into submodules. Any submodule entry refuses inspection,
 including clean or unpopulated submodules: recursive status could execute helpers through writable submodule
 metadata. The prepared board check refuses an inconclusive inspection with exit `3`.
+
+The hidden `agent _bus-relay <socket>` command prepares stdio transport for the future daemon-hosted bus. It
+copies bytes in both directions until stdin or the socket closes, with bounded buffering. If the socket is
+unreachable, it prints `the bus of this run is not available: <error>` on stderr and exits `1`. It reads no
+configuration files. No run launches it yet; current MCP configuration and bus ownership are unchanged.
 
 | Tool | Purpose |
 |---|---|

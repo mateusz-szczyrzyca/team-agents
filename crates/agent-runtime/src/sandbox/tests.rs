@@ -580,3 +580,101 @@ fn entry_access_rights_table_with_unix_paths() {
         assert_eq!(entry_access(&full_unix, kind, target), expected, "case {name:?}");
     }
 }
+
+#[test]
+fn connectable_rules_preserve_unix_paths_policy_in_both_modes() {
+    for (readable, expected) in [("null", vec![]), ("[]", vec![SandboxScope::UnixPaths])] {
+        let rules = SandboxRules::parse(&format!(
+            r#"{{"version":1,"writable":[],"readable":{readable},"scopes":["unix_paths"],"connectable":["/sockets/bus.sock"]}}"#
+        )).expect("connectable rules");
+        assert_eq!(
+            rules.connectable(),
+            &[AbsolutePath::try_from("/sockets/bus.sock".to_owned()).expect("absolute")]
+        );
+        let plan = decide(&rules, landlock_with_scopes(&[SandboxScope::UnixPaths])).expect("supported");
+        assert_eq!(plan.active_scopes(), expected);
+    }
+}
+
+#[test]
+fn legacy_rules_fixture_loads_without_connectable() {
+    let rules = SandboxRules::parse(include_str!("testdata/rules-v1-legacy.json")).expect("legacy rules");
+    assert_eq!(rules.connectable(), &[]);
+    assert_eq!(rules.mode(), SandboxMode::Full);
+    assert_eq!(
+        rules.writable(),
+        &[AbsolutePath::try_from("/tmp/task".to_owned()).expect("absolute")]
+    );
+}
+
+#[test]
+fn connectable_rules_reject_relative_paths() {
+    let error = SandboxRules::parse(
+        r#"{"version":1,"writable":[],"readable":null,"scopes":[],"connectable":["relative.sock"]}"#,
+    )
+    .expect_err("relative socket");
+    assert!(matches!(error, RulesError::RelativePath { field: "connectable", path } if path == "relative.sock"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn connectable_access_is_exactly_resolve_unix_when_requested() {
+    use landlock::{AccessFs, BitFlags};
+    use linux::{EntryKind, InodeKind, entry_access};
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        for active in [false, true] {
+            let plan = SandboxPlan {
+                mode,
+                active_scopes: if active { vec![SandboxScope::UnixPaths] } else { vec![] },
+                ioctl_dev: true,
+            };
+            for inode in [InodeKind::File, InodeKind::Directory] {
+                let expected = if active {
+                    AccessFs::ResolveUnix.into()
+                } else {
+                    BitFlags::empty()
+                };
+                assert_eq!(
+                    entry_access(&plan, EntryKind::Connectable, inode),
+                    expected,
+                    "{mode:?} {active} {inode:?}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn writes_connectable_places_preserve_writable_rights_without_activating_unix_paths() {
+    use landlock::{ABI, AccessFs};
+    use linux::{EntryKind, InodeKind, entry_access};
+
+    let rules = SandboxRules::parse(
+        r#"{"version":1,"writable":["/tmp"],"readable":null,"scopes":["unix_paths"],"connectable":["/bus.sock"]}"#,
+    )
+    .unwrap();
+    let write = AccessFs::from_write(ABI::V3) | AccessFs::IoctlDev;
+    for supported in [false, true] {
+        let scopes = if supported {
+            vec![SandboxScope::UnixPaths]
+        } else {
+            vec![]
+        };
+        let plan = decide(&rules, landlock_with_scopes(&scopes)).unwrap();
+        assert_eq!(plan.active_scopes(), &[]);
+        for active in [false, true] {
+            let rights_plan = SandboxPlan {
+                mode: SandboxMode::Writes,
+                active_scopes: if active { vec![SandboxScope::UnixPaths] } else { vec![] },
+                ioctl_dev: true,
+            };
+            for (inode, expected) in [
+                (InodeKind::Directory, write),
+                (InodeKind::File, write & AccessFs::from_file(ABI::V10)),
+            ] {
+                assert_eq!(entry_access(&rights_plan, EntryKind::Writable, inode), expected);
+            }
+        }
+    }
+}

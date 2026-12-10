@@ -20,9 +20,11 @@ use super::{
 #[error(transparent)]
 pub struct LandlockError(#[from] pub(crate) landlock::RulesetError);
 
-/// Whether a path entry comes from `writable` or `readable` in `sandbox-rules.json`.
+/// Which permission list supplies a path entry in `sandbox-rules.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EntryKind {
+    /// A socket that grants connection permission only.
+    Connectable,
     /// Entry from `writable`.
     Writable,
     /// Entry from `readable`.
@@ -41,8 +43,8 @@ pub(super) enum InodeKind {
 
 /// Computes the exact Landlock filesystem rights granted to one `PathBeneath` entry.
 ///
-/// `AccessFs::ResolveUnix` is granted only to `writable` entries and to non-directory `readable` entries (an
-/// explicitly listed socket file such as `agent.sock`), never to a `readable` directory (such as `/run`).
+/// Connect-only entries grant exactly `AccessFs::ResolveUnix` when pathname socket restrictions are active.
+/// In `full`, writable entries and non-directory readable entries also receive it; readable directories do not.
 pub(super) fn entry_access(plan: &SandboxPlan, kind: EntryKind, target: InodeKind) -> BitFlags<AccessFs> {
     let mut write_rights = AccessFs::from_write(ABI::V3);
     if plan.ioctl_dev() {
@@ -52,6 +54,13 @@ pub(super) fn entry_access(plan: &SandboxPlan, kind: EntryKind, target: InodeKin
     let unix_paths = plan.has_scope(SandboxScope::UnixPaths);
 
     let mut access = match (plan.mode(), kind) {
+        (_, EntryKind::Connectable) => {
+            if unix_paths {
+                AccessFs::ResolveUnix.into()
+            } else {
+                BitFlags::empty()
+            }
+        }
         (SandboxMode::Writes, EntryKind::Writable) => write_rights,
         (SandboxMode::Writes, EntryKind::Readable) => BitFlags::empty(),
         (SandboxMode::Full, EntryKind::Writable) => {
@@ -208,6 +217,12 @@ pub(crate) fn apply(rules: &SandboxRules, plan: &SandboxPlan) -> Result<(), Sand
     if let Some(readable) = rules.readable() {
         for path in readable {
             created = add_path_rule(created, path.as_path(), plan, EntryKind::Readable)?;
+        }
+    }
+
+    if plan.has_scope(SandboxScope::UnixPaths) {
+        for path in rules.connectable() {
+            created = add_path_rule(created, path.as_path(), plan, EntryKind::Connectable)?;
         }
     }
 
