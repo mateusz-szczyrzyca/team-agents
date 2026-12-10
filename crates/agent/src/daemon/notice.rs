@@ -273,6 +273,12 @@ pub(super) enum Notice {
         /// The end of the last run's final message, what the agent said instead of calling a tool.
         message: String,
     },
+    /// The agent reported `STATUS: FAILED` in a run whose hosted bus did not start: it had no tool, and a retry would
+    /// repeat that, so the human is told the bus is the cause.
+    BusNotStarted {
+        /// The end of the run's final message, what the agent said without a tool.
+        message: String,
+    },
     /// The run ended without a status line.
     NoStatus {
         /// The exit code; `None` when a signal ended the process.
@@ -441,6 +447,12 @@ impl Notice {
                 NoticeKind::Failed,
             ),
             Self::FailedNoTool { message } => (
+                HarnessPrompt::NoticeFailedNoTool,
+                failed_no_tool_vars(common, message, context)?,
+                NoticeKind::FailedNoTool,
+            ),
+            // Stub of the RED commit: the prompt of a bus that did not start comes in the GREEN commit.
+            Self::BusNotStarted { message } => (
                 HarnessPrompt::NoticeFailedNoTool,
                 failed_no_tool_vars(common, message, context)?,
                 NoticeKind::FailedNoTool,
