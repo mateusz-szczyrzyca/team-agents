@@ -9,13 +9,6 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.292.0 · agent-core 0.258.0 · agent-runtime 0.207.0 — 10.12.2026 — PR #753
-
-### Enhancements
-- [agent] [agent-core] [agent-runtime] The bus of a sandboxed agent now runs outside its sandbox, started by the daemon; the agent reaches it through a socket of its own.
-- [agent] A bus that stops answering with an error ends only its own connection, and the next connection gets a fresh bus; a socket left by a killed daemon no longer blocks the next start of the run.
-- [agent] **Action:** a worktree created before this version has no protected record, so every run in it, also one started after the upgrade, starts without a hosted bus; the human is told with the notice of a run without tools, and restarting such a run does not restore it. For such a task, start a new task or a new pool worker to get a hosted bus. Only worktrees created by this version (new tasks, pool workers, reviewer worktrees) get one.
-
 ## agent 0.291.0 — 10.12.2026 — PR #755
 
 ### Bug fixes
