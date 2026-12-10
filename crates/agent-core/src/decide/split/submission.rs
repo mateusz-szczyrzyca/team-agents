@@ -46,9 +46,10 @@ pub enum Refusal {
 
 /// What the `SPLIT:` lines of `message` ask of a team with `items`, of which those in `split` are split already.
 ///
-/// Only a line that has the form of a proposal counts: `SPLIT:` and an item number. One that names an item that is not split
-/// wins, in the order of `items`; otherwise the first line that names a split item is refused as such, and otherwise the
-/// first line is refused as naming no item of the team.
+/// Only a line that has the form of a proposal counts: `SPLIT:` and an item number, or a part of one (`1.1a`). One that names
+/// an item that is not split wins, in the order of `items`; otherwise the first line that names a split item, or a part of
+/// one, is refused as such (a part is not split again, #757), and otherwise the first line is refused as naming no item of
+/// the team.
 #[must_use]
 pub fn judge_submission(items: &[ItemId], split: &BTreeSet<ItemId>, message: Option<&str>) -> Submission {
     let named: Vec<&str> = message
@@ -56,8 +57,8 @@ pub fn judge_submission(items: &[ItemId], split: &BTreeSet<ItemId>, message: Opt
         .lines()
         .filter_map(|line| line.trim().strip_prefix(SPLIT_PREFIX))
         .map(str::trim)
-        // Only `SPLIT:` and an item number is a submission: `SPLIT: none` in a report asks nothing.
-        .filter(|text| text.parse::<ItemId>().is_ok_and(|item| item.to_string() == *text))
+        // Only `SPLIT:` and an item number or a part is a submission: `SPLIT: none` in a report asks nothing.
+        .filter(|text| item_of(text).is_some() || part_of(text).is_some())
         .collect();
     let Some(first) = named.first() else {
         return Submission::NotSubmitted;
@@ -67,15 +68,25 @@ pub fn judge_submission(items: &[ItemId], split: &BTreeSet<ItemId>, message: Opt
         return Submission::Taken(*item);
     }
     if let Some(item) = named.iter().find_map(|text| {
-        items
-            .iter()
-            .find(|item| split.contains(item) && item.to_string() == *text)
+        let item = item_of(text).or_else(|| part_of(text))?;
+        items.iter().find(|known| split.contains(known) && **known == item)
     }) {
         return Submission::Refused(Refusal::AlreadySplit { item: *item });
     }
     Submission::Refused(Refusal::UnknownItem {
         text: (*first).to_owned(),
     })
+}
+
+/// The item `text` names when it is an item number written as the harness writes it (`1.1`, not `01.1`).
+fn item_of(text: &str) -> Option<ItemId> {
+    text.parse::<ItemId>().ok().filter(|item| item.to_string() == text)
+}
+
+/// The item whose part `text` names: an item number and one lowercase letter (`1.1a`), as parts are written.
+fn part_of(text: &str) -> Option<ItemId> {
+    let letter = text.chars().last().filter(char::is_ascii_lowercase)?;
+    item_of(text.strip_suffix(letter)?)
 }
 
 /// Whether the author of a refused line is told again.
