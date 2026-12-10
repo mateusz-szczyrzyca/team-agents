@@ -207,6 +207,9 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   128 on an unreadable global configuration); the run's identity, signing and hooks come through its environment as
   in every run. A `GIT_CONFIG_GLOBAL` you set in `secrets.toml` `[agent_env]` is kept — grant its file in
   `[sandbox] extra_readable`. `writes` and `off` keep your `~/.gitconfig`.
+  In `writes` and `full` a run also gets `TMPDIR` set to the temporary directory the sandbox lets it write (the
+  daemon's `TMPDIR`, else `/tmp`): without it SQLite and other programs choose `/var/tmp`, which the sandbox does not
+  let them write. A `TMPDIR` you set in `[agent_env]` is kept and is the one made writable.
 - **Signals, sockets, and privileges.** Where the kernel supports the Landlock scopes, a sandboxed run cannot signal
   processes outside it nor connect to external abstract UNIX sockets. `DBUS_SESSION_BUS_ADDRESS` is always removed from
   the run's environment. When the kernel lacks pathname UNIX socket restrictions (`unix_paths`), the user's systemd
