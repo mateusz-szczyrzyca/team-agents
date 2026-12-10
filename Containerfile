@@ -24,7 +24,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PATH=/usr/local/cargo/bin:/usr/local/go/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 RUN apt-get update && apt-get install -y --no-install-recommends \
       bash build-essential ca-certificates curl gh git jq make \
-      openssh-client pkg-config procps ripgrep tar util-linux xz-utils \
+      openssh-client pkg-config procps python3 ripgrep tar util-linux xz-utils \
     && rm -rf /var/lib/apt/lists/* \
     && git config --system credential.https://github.com.helper '' \
     && git config --system --add credential.https://github.com.helper \
@@ -45,6 +45,12 @@ RUN curl -fsSL -o /tmp/rustup-init \
          --component rustfmt,clippy \
     && rm -f /tmp/rustup-init \
     && chmod -R a+rX "${RUSTUP_HOME}" "${CARGO_HOME}"
+# The test runner of the gate (cargo-nextest) and the linters of `make lint`, with the pins and checksums of
+# tools/install-linters.sh. They go where the runs' PATH finds them: a run cannot install them itself (every directory
+# on its PATH is root's), and `make tools` would put cargo-nextest under the cargo volume, which is not on that PATH.
+COPY tools/install-linters.sh /tmp/install-linters.sh
+RUN CARGO_HOME=/usr/local/cargo bash /tmp/install-linters.sh /usr/local/bin \
+    && rm -f /tmp/install-linters.sh
 
 FROM base-tools AS harness-build
 WORKDIR /src

@@ -288,4 +288,40 @@ mod container_files {
             "container-build must invoke podman build"
         );
     }
+
+    #[test]
+    fn base_tools_install_python3_for_the_sandbox_tests() {
+        let instructions = logical_instructions(&read_repo_file("Containerfile"));
+        let apt_install = instructions
+            .iter()
+            .find(|line| line.starts_with("RUN apt-get update") && line.contains("apt-get install"))
+            .expect("Containerfile must install its system packages with apt-get");
+        assert!(
+            apt_install.split_whitespace().any(|word| word == "python3"),
+            "the gate's sandbox tests run /usr/bin/python3: {apt_install}"
+        );
+    }
+
+    #[test]
+    fn base_tools_install_the_pinned_gate_tools_onto_the_path_of_the_runs() {
+        let instructions = logical_instructions(&read_repo_file("Containerfile"));
+        assert!(
+            instructions
+                .iter()
+                .any(|line| line.starts_with("COPY ") && line.contains("tools/install-linters.sh")),
+            "the image must take the pins of cargo-nextest and the linters from tools/install-linters.sh"
+        );
+        let install = instructions
+            .iter()
+            .find(|line| line.starts_with("RUN ") && line.contains("install-linters.sh"))
+            .expect("Containerfile must run tools/install-linters.sh");
+        assert!(
+            install.contains("CARGO_HOME=/usr/local/cargo"),
+            "cargo-nextest must go to /usr/local/cargo/bin, on the runs' PATH and not under the cargo volume: {install}"
+        );
+        assert!(
+            install.contains("/usr/local/bin"),
+            "the linters must go to /usr/local/bin, on the runs' PATH: {install}"
+        );
+    }
 }

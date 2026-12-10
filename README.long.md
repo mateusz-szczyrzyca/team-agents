@@ -298,10 +298,13 @@ after building a new version, restart it.
 You can run the daemon and the read-only dashboard as two rootless Podman containers (`team-agents-daemon` and
 `team-agents-web`) built from one image (`localhost/team-agents:latest`), managed by `systemd --user` through Quadlet.
 The image packages `agent`, `agent-web`, `agentbus`, `prompts/` (via `AGENTS_PROMPTS_DIR=/usr/local/share/team-agents/prompts`),
-pinned Rust, Go, and Node.js toolchains, and all four agent CLIs (`claude`, `codex`, `agy`, `opencode`) with
-`DISABLE_AUTOUPDATER=1`, so you do not need to install those toolchains or CLIs on the host.
+pinned Rust, Go, and Node.js toolchains, what `agent gate` needs in a run (`cargo-nextest`, `python3`, and the linters of
+`make lint`, with the pins of `tools/install-linters.sh` — no `make tools` in the container), and all four agent CLIs
+(`claude`, `codex`, `agy`, `opencode`) with `DISABLE_AUTOUPDATER=1`, so you do not need to install those toolchains or
+CLIs on the host.
 
-Requirements on the host: Linux with rootless Podman ≥ 5, `systemd --user`, `git`, `make`, and a checkout of this
+Requirements on the host: Linux with rootless Podman ≥ 5 and its `catatonit` (the daemon container runs it as PID 1,
+`RunInit=true`, to reap the orphaned processes of the runs), `systemd --user`, `git`, `make`, and a checkout of this
 repository.
 
 1. **Enable user lingering** (once per host, so the user services start at boot and stay running after logout):
@@ -426,6 +429,12 @@ repository.
 
    `team-agents-web` binds loopback `127.0.0.1:8787` and uses `Network=pasta:--host-lo-to-ns-lo` so the host can reach
    it on `http://127.0.0.1:8787/` while keeping `agent-web` isolated from repositories and login directories.
+
+   Each container's `pasta` network helper keeps a pool of pipes of up to `fs.pipe-max-size` (1 MB) each. Two containers
+   can take the user over `fs.pipe-user-pages-soft` (16384 pages), and from then on the kernel gives every new pipe of
+   that user only 8 KB. On a machine where the same user also runs the tests of this repository on the host, that makes
+   the process tests time out (#741). Give the containers their own user, or raise the limit as root
+   (`sysctl fs.pipe-user-pages-soft=65536`).
 
 #### Updating after a merge
 
