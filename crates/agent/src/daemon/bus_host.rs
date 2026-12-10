@@ -59,10 +59,17 @@ impl Host {
             .parent()
             .ok_or_else(|| std::io::Error::other("socket has no parent"))?;
         std::fs::create_dir_all(parent)?;
+        // A socket left by a killed daemon would make bind fail with AddrInUse for every later start of the run.
+        match std::fs::remove_file(socket) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         let listener = tokio::net::UnixListener::bind(socket)?;
         let cleanup = SocketFile(socket.to_owned());
         std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
         let stop = cancel.clone();
+        let socket_label = socket.display().to_string();
         let join = tokio::spawn(async move {
             let _cleanup = cleanup;
             loop {
@@ -102,8 +109,11 @@ impl Host {
                         // kills the process with it. That ends this connection only; the next one gets a fresh process.
                         let broken_pipe = std::os::unix::process::ExitStatusExt::signal(&status)
                             == Some(rustix::process::Signal::PIPE.as_raw());
+                        // Any other failure ends this connection only: the restarted MCP server of the run is served by a new process.
                         if !status.success() && !broken_pipe {
-                            return Err(std::io::Error::other(format!("hosted bus exited with {status}")));
+                            tracing::error!(event = agent_core::log::LogEvent::BusHostFailed.as_str(),
+                                socket = %socket_label, error = %format!("hosted bus exited with {status}"),
+                                "hosted bus connection ended with an error");
                         }
                     }
                 }
