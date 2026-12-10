@@ -14,6 +14,9 @@ use super::rig::{CHAIN, Rig, git, investigator, normal};
 const LEAVE_A_FINISHED_REVERT: &str = r#"set -eu
 export GIT_AUTHOR_NAME=Fake GIT_AUTHOR_EMAIL=fake@example.com GIT_COMMITTER_NAME=Fake GIT_COMMITTER_EMAIL=fake@example.com
 commit() { git -c commit.gpgsign=false commit -q "$@"; }
+exclude="$(git rev-parse --git-path info/exclude)"
+mkdir -p "$(dirname "$exclude")"
+echo '.fake-*' >> "$exclude"
 echo item > work-1.txt
 git add work-1.txt
 commit -m 'Work of the item'
