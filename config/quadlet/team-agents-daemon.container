@@ -20,6 +20,8 @@ PartOf=team-agents.target
 [Container]
 Image=localhost/team-agents:latest
 ContainerName=team-agents-daemon
+# The image is UTC; this keeps the host's time zone, so agent status, agent log and the dashboard show the same times inside the container and on the host.
+Timezone=local
 # The daemon is not an init: Podman's init (catatonit) runs as PID 1 and reaps the orphaned children of the runs,
 # which otherwise stay zombies until the container runs out of process slots.
 RunInit=true

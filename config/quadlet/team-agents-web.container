@@ -12,6 +12,8 @@ PartOf=team-agents.target
 [Container]
 Image=localhost/team-agents:latest
 ContainerName=team-agents-web
+# The image is UTC; this keeps the host's time zone, so agent status, agent log and the dashboard show the same times inside the container and on the host.
+Timezone=local
 UserNS=keep-id
 # Change AGENTS_HOME to your own home directory here and in both Volume= lines below, the same
 # value as in the daemon unit.
