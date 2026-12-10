@@ -387,11 +387,14 @@ pub(super) async fn finish(
     host: Option<Host>,
     job: &agent_runtime::run::RunJob,
     home: &agent_runtime::store::Home,
-    _failures: &HostFailures,
+    failures: &HostFailures,
 ) {
     if let Some(host) = host
         && let Err(error) = host.stop().await
     {
+        // The listener ends with an error only when its bus process cannot start: the run then has no bus, and its
+        // settlement must tell the human instead of retrying without a tool.
+        record_failure(failures, &job.task);
         failed(
             job,
             &home.root().join("sockets").join(format!("bus-{}.sock", job.task)),
