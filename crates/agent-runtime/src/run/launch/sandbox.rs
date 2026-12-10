@@ -15,8 +15,8 @@ use agent_core::state::Team;
 use tokio::io::AsyncWriteExt as _;
 
 use super::{
-    AGENT_PROGRAM, EngineParts, RunError, RunJob, SandboxRunContext, absolute, agent_path_directories, env_name,
-    lookup_git, utf8, write_file,
+    AGENT_PROGRAM, EngineParts, RunError, RunJob, SandboxRunContext, absolute, add_git_config, agent_path_directories,
+    env_name, lookup_git, utf8, write_file,
 };
 use crate::agentbus::AgentBus;
 use crate::process::ProcessSpec;
@@ -584,8 +584,8 @@ fn locate_binary(program: &Path, path_dirs: &[&Path], inherited_path: &[PathBuf]
     None
 }
 
-/// Rewrites `process` to invoke `agent sandbox-exec --rules <rules_path> -- <program> <args...>` and removes
-/// `DBUS_SESSION_BUS_ADDRESS` from `process.env`.
+/// Rewrites `process` to invoke `agent sandbox-exec --rules <rules_path> -- <program> <args...>`, removes
+/// `DBUS_SESSION_BUS_ADDRESS` from `process.env`, and disables git automatic maintenance.
 fn wrap_process_spec(parts: &EngineParts, rules_path: &Path, process: &mut ProcessSpec) -> Result<(), RunError> {
     let agent_bin = parts.agent_binary_dir.as_path().join(AGENT_PROGRAM);
     let wrapper = Program::from_str(utf8(&agent_bin)?).map_err(|source| RunError::SandboxProgram {
@@ -606,6 +606,9 @@ fn wrap_process_spec(parts: &EngineParts, rules_path: &Path, process: &mut Proce
 
     let dbus_key = env_name(STRIPPED_DBUS_ENV)?;
     process.env.remove(&dbus_key);
+    // The top level of the git directory is read-only in a sandbox, and git's automatic maintenance after a commit
+    // would try to write `packed-refs` there (#760).
+    add_git_config(&mut process.env, "maintenance.auto", "false")?;
     Ok(())
 }
 

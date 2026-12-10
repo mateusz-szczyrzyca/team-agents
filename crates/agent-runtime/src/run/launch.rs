@@ -86,11 +86,12 @@ fn env_name(name: &'static str) -> Result<EnvName, RunError> {
 
 /// The names of the environment variables that carry the `n`th item of the configuration given to git: its key and its
 /// value. Git reads as many as `GIT_CONFIG_COUNT` says.
-const CONFIG_VARIABLES: [(&str, &str); 4] = [
+const CONFIG_VARIABLES: [(&str, &str); 5] = [
     ("GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"),
     ("GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1"),
     ("GIT_CONFIG_KEY_2", "GIT_CONFIG_VALUE_2"),
     ("GIT_CONFIG_KEY_3", "GIT_CONFIG_VALUE_3"),
+    ("GIT_CONFIG_KEY_4", "GIT_CONFIG_VALUE_4"),
 ];
 
 /// The configuration of the `git` of a run, given in its environment so that it wins over the files of the human and of
@@ -136,7 +137,30 @@ fn identity_env(identity: &CommitIdentity, hooks: Option<&Path>) -> Result<Vec<(
 /// # Errors
 /// [`RunError::GitConfigSlots`] when `GIT_CONFIG_COUNT` is not a valid slot index or all slots in
 /// `CONFIG_VARIABLES` are already used; [`RunError::EnvName`] if a variable name cannot be constructed.
-fn add_git_config(_env: &mut BTreeMap<EnvName, String>, _key: &'static str, _value: &str) -> Result<(), RunError> {
+fn add_git_config(env: &mut BTreeMap<EnvName, String>, key: &'static str, value: &str) -> Result<(), RunError> {
+    let count_var = env_name("GIT_CONFIG_COUNT")?;
+    let count = match env.get(&count_var) {
+        None => 0usize,
+        Some(raw) => {
+            let Ok(parsed) = raw.parse::<usize>() else {
+                return Err(RunError::GitConfigSlots { count: raw.clone() });
+            };
+            parsed
+        }
+    };
+    let Some(&(key_var, value_var)) = CONFIG_VARIABLES.get(count) else {
+        return Err(RunError::GitConfigSlots {
+            count: count.to_string(),
+        });
+    };
+    let next_count = count.checked_add(1).ok_or_else(|| RunError::GitConfigSlots {
+        count: count.to_string(),
+    })?;
+    let key_name = env_name(key_var)?;
+    let value_name = env_name(value_var)?;
+    env.insert(key_name, key.to_owned());
+    env.insert(value_name, value.to_owned());
+    env.insert(count_var, next_count.to_string());
     Ok(())
 }
 
