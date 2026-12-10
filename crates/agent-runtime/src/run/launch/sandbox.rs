@@ -14,12 +14,13 @@ use agent_core::sandbox::{AgentSandboxConfig, RunEnvironment, TaskPlaces, Teamma
 use agent_core::state::Team;
 use tokio::io::AsyncWriteExt as _;
 
+use super::packed_refs::{PackedRefsOutcome, prepare_packed_refs};
 use super::{
     AGENT_PROGRAM, EngineParts, RunError, RunJob, SandboxRunContext, absolute, add_git_config, agent_path_directories,
     env_name, lookup_git, utf8, write_file,
 };
 use crate::agentbus::AgentBus;
-use crate::process::ProcessSpec;
+use crate::process::{ProcessSpec, error_chain};
 use crate::sandbox::{
     KernelSupport, STRIPPED_DBUS_ENV, SandboxPlan, SandboxRules as RuntimeRules, decide, probe_kernel,
 };
@@ -428,6 +429,9 @@ async fn build_task_places(
             None
         }
     };
+    if let Some(common) = &git_common_dir {
+        relocate_packed_refs(job, common.as_path()).await;
+    }
     let git_worktree_dir = match git.git_dir().await {
         Ok(path) => Some(absolute(&path)?),
         Err(error) => {
@@ -456,6 +460,61 @@ async fn build_task_places(
         bus_dir: absolute(&bus_dir)?,
         teammate_places: context.teammate_places.clone(),
     })
+}
+
+/// Runs [`prepare_packed_refs`] off the async runtime and logs once when relocation did not complete.
+async fn relocate_packed_refs(job: &RunJob, common: &Path) {
+    let common_owned = common.to_path_buf();
+    let outcome = match tokio::task::spawn_blocking(move || prepare_packed_refs(&common_owned)).await {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            tracing::warn!(
+                event = LogEvent::PackedRefsNotRelocated.as_str(),
+                task = %job.task,
+                run = %job.run,
+                common = %common.display(),
+                reason = "task_failed",
+                error = %error,
+                "packed-refs relocation task failed"
+            );
+            return;
+        }
+    };
+    match outcome {
+        PackedRefsOutcome::Ready => {}
+        PackedRefsOutcome::Busy => {
+            tracing::warn!(
+                event = LogEvent::PackedRefsNotRelocated.as_str(),
+                task = %job.task,
+                run = %job.run,
+                common = %common.display(),
+                reason = "busy",
+                "packed-refs could not be relocated because packed-refs.lock exists"
+            );
+        }
+        PackedRefsOutcome::Unexpected => {
+            tracing::warn!(
+                event = LogEvent::PackedRefsNotRelocated.as_str(),
+                task = %job.task,
+                run = %job.run,
+                common = %common.display(),
+                reason = "unexpected",
+                "packed-refs could not be relocated because it is an unexpected file type or symlink"
+            );
+        }
+        PackedRefsOutcome::Failed { operation, source } => {
+            tracing::warn!(
+                event = LogEvent::PackedRefsNotRelocated.as_str(),
+                task = %job.task,
+                run = %job.run,
+                common = %common.display(),
+                reason = "io_error",
+                operation,
+                error = %error_chain(&source),
+                "packed-refs could not be relocated"
+            );
+        }
+    }
 }
 
 /// Infers the repository's main checkout when `git_common_dir` is `<checkout>/.git` and differs from `worktree`.

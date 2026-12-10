@@ -358,6 +358,10 @@ pub enum LogEvent {
     /// A sandboxed run could not start because the kernel or system lacks the required Landlock level. Fields: `task`,
     /// `mode`, `reason`.
     SandboxUnavailable,
+    /// `<common>/packed-refs` could not be relocated into `<common>/packed-refs.d/` before starting a sandboxed run;
+    /// the run proceeds anyway. Fields: `task`, `run`, `common`, `reason` (`busy`, `unexpected`, `io_error`,
+    /// `task_failed`), and optionally `operation` and `error`.
+    PackedRefsNotRelocated,
 }
 
 impl Keyword for LogEvent {
@@ -432,7 +436,8 @@ impl LogEvent {
             | Self::MergeBaseGateFailed
             | Self::WorkerStepsUnread
             | Self::ShareReturned
-            | Self::SerenaReminderRefused => LogLevel::Warn,
+            | Self::SerenaReminderRefused
+            | Self::PackedRefsNotRelocated => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
             | Self::MembersTraded
