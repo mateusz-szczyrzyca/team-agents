@@ -1145,4 +1145,44 @@ claude = \"/usr/bin/true\"
         let env = launch_env_in_mode("full", "GIT_CONFIG_GLOBAL = \"/opt/agents/gitconfig\"\n").await;
         assert_eq!(global_git_config(&env), Some("/opt/agents/gitconfig"));
     }
+
+    fn temp_dir_env(env: &BTreeMap<agent_core::config::EnvName, String>) -> Option<&str> {
+        let key = agent_core::config::EnvName::from_str("TMPDIR").expect("env name");
+        env.get(&key).map(String::as_str)
+    }
+
+    fn daemon_temp_dir() -> String {
+        std::path::absolute(std::env::temp_dir())
+            .expect("absolute temp dir")
+            .display()
+            .to_string()
+    }
+
+    // #771: without TMPDIR, SQLite (and other programs) fall back to /var/tmp, which `access()` reports writable but
+    // the sandbox does not let the run write: the run is told the temporary directory its rules made writable.
+    #[tokio::test]
+    async fn a_full_launch_names_the_writable_temp_dir_in_tmpdir() {
+        let env = launch_env_in_mode("full", "").await;
+        assert_eq!(temp_dir_env(&env), Some(daemon_temp_dir().as_str()));
+    }
+
+    #[tokio::test]
+    async fn a_writes_launch_names_the_writable_temp_dir_in_tmpdir() {
+        let env = launch_env_in_mode("writes", "").await;
+        assert_eq!(temp_dir_env(&env), Some(daemon_temp_dir().as_str()));
+    }
+
+    // Without a sandbox every directory the user may write stays writable: the environment is left as it is.
+    #[tokio::test]
+    async fn an_off_launch_adds_no_tmpdir() {
+        let env = launch_env_in_mode("off", "").await;
+        assert_eq!(temp_dir_env(&env), None);
+    }
+
+    // A temporary directory the human named in `[agent_env]` is the one the rules make writable, and is kept.
+    #[tokio::test]
+    async fn a_full_launch_keeps_a_tmpdir_named_in_agent_env() {
+        let env = launch_env_in_mode("full", "TMPDIR = \"/opt/agents/tmp\"\n").await;
+        assert_eq!(temp_dir_env(&env), Some("/opt/agents/tmp"));
+    }
 }

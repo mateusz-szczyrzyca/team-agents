@@ -30,6 +30,8 @@ use crate::store::Home;
 const SANDBOX_EXEC_SUBCOMMAND: &str = "sandbox-exec";
 /// The variable that names git's global configuration file in place of `~/.gitconfig`.
 const GIT_CONFIG_GLOBAL_ENV: &str = "GIT_CONFIG_GLOBAL";
+/// The variable that names the directory for temporary files.
+const TMPDIR_ENV: &str = "TMPDIR";
 
 /// Resolved agent identity and team places used to compute `sandbox-rules.json`.
 struct ResolvedContext {
@@ -122,6 +124,7 @@ pub(super) async fn apply_sandbox(
         "sandbox applied"
     );
 
+    name_temp_dir(&mut process.env, &run_env.temp_dir)?;
     if plan.mode() == crate::sandbox::SandboxMode::Full {
         isolate_global_git_config(&mut process.env)?;
     }
@@ -135,6 +138,16 @@ pub(super) async fn apply_sandbox(
 fn isolate_global_git_config(env: &mut BTreeMap<EnvName, String>) -> Result<(), RunError> {
     env.entry(env_name(GIT_CONFIG_GLOBAL_ENV)?)
         .or_insert_with(|| "/dev/null".to_owned());
+    Ok(())
+}
+
+/// Sets `TMPDIR` to `temp_dir`, the temporary directory the rules make writable, unless `env` names one already.
+///
+/// Without it SQLite and others fall back to `/var/tmp`: `access()` reports it writable, Landlock refuses the write,
+/// and the agent's own tests fail with "unable to open database file" (#771).
+fn name_temp_dir(env: &mut BTreeMap<EnvName, String>, temp_dir: &AbsolutePath) -> Result<(), RunError> {
+    env.entry(env_name(TMPDIR_ENV)?)
+        .or_insert_with(|| temp_dir.as_path().display().to_string());
     Ok(())
 }
 
