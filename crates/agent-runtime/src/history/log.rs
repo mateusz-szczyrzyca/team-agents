@@ -907,3 +907,6 @@ impl<F> Drop for Scoped<F> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hosted_tests;
