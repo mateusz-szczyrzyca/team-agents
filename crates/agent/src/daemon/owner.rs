@@ -3171,7 +3171,12 @@ impl Owner {
         let next = match settled {
             Settled::Status(status) => {
                 self.hangs.remove(task);
-                (status, self.bus_not_started_notice(task, used_tool, &end))
+                let notice = if used_tool {
+                    None
+                } else {
+                    self.bus_not_started_notice(task, &end)
+                };
+                (status, notice)
             }
             Settled::NoStatus { exit_code } => {
                 self.hangs.remove(task);
@@ -3477,8 +3482,8 @@ impl Owner {
     /// The notice a run that ended on a status other than DONE, without a tool call, gets when its hosted bus never
     /// started: the human is told the bus is the cause, as for a failed run. `end` is the reported end, which carries
     /// the status; a status always comes from a reported end, so any other end gets no notice.
-    fn bus_not_started_notice(&self, task: &TaskId, used_tool: bool, end: &RunEnd) -> Option<Notice> {
-        if used_tool || !super::bus_host::failed_in_run(&self.bus_host_failures, task) {
+    fn bus_not_started_notice(&self, task: &TaskId, end: &RunEnd) -> Option<Notice> {
+        if !super::bus_host::failed_in_run(&self.bus_host_failures, task) {
             return None;
         }
         let RunEnd::Reported { outcome } = end else {
