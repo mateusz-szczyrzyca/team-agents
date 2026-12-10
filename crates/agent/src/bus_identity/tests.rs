@@ -1,0 +1,80 @@
+use super::*;
+use std::fs;
+use std::process::Command;
+use tempfile::TempDir;
+
+fn created() -> (TempDir, Home, std::path::PathBuf) {
+    let root = TempDir::new().unwrap();
+    let home = Home::new(&root.path().join("home").to_str().unwrap().parse().unwrap());
+    let repo = root.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new("/usr/bin/git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    git(&["init", "-q"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "initial",
+    ]);
+    let worktree = home.worktrees_dir().join("repo/task-test");
+    fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+    git(&["worktree", "add", "-qb", "task", worktree.to_str().unwrap()]);
+    (root, home, worktree)
+}
+
+#[tokio::test]
+async fn creation_record_survives_restart_and_supplies_the_exact_head_adapter() {
+    let (_root, home, worktree) = created();
+    capture(&home, &worktree).unwrap();
+    let reader = load(&home, &worktree).unwrap();
+    let mut output = Vec::new();
+    crate::commands::board_done_check::trusted::head_adapter(
+        &reader,
+        &worktree,
+        &["rev-parse".into(), "--verify".into(), "HEAD^{commit}".into()],
+        &mut output,
+    )
+    .await
+    .unwrap();
+    assert_eq!(output.len(), 41);
+    assert!(
+        crate::commands::board_done_check::trusted::head_adapter(
+            &reader,
+            &worktree,
+            &["config".into(), "core.fsmonitor".into()],
+            &mut output
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[test]
+fn missing_record_is_never_inferred_from_the_pointer() {
+    let (_root, home, worktree) = created();
+    assert!(load(&home, &worktree).is_err());
+}
+
+#[test]
+fn pointer_replacement_after_creation_is_refused() {
+    let (root, home, worktree) = created();
+    capture(&home, &worktree).unwrap();
+    fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}\n", root.path().join("repo/.git").display()),
+    )
+    .unwrap();
+    assert!(load(&home, &worktree).is_err());
+}

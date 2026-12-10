@@ -15,6 +15,7 @@ use agent_core::protocol::{SayError, Target};
 use agent_core::state::MergeMode;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
+mod bus_identity;
 mod client;
 // Test code lives under `tests/`: the builders of states, the stand-in for the daemon's socket and the tests of the
 // command line. The modules keep their names, so `crate::fixtures` is still `crate::fixtures`.
