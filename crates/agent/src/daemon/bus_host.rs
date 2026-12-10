@@ -9,17 +9,6 @@ use tokio_util::sync::CancellationToken;
 /// reads it when it settles the run, so a run without its bus is told to the human instead of being retried silently.
 pub(super) type HostFailures = std::sync::Mutex<HashSet<agent_core::ids::TaskId>>;
 
-/// Records whether the hosted bus of `task` failed in its current run; `failed` false forgets an earlier failure.
-pub(super) fn set_failure(failures: &HostFailures, task: &agent_core::ids::TaskId, failed: bool) {
-    // The set only holds task identifiers, so a lock poisoned by another panic still guards a consistent set.
-    let mut set = failures.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if failed {
-        set.insert(task.clone());
-    } else {
-        set.remove(task);
-    }
-}
-
 /// Records that the hosted bus of `task` failed to start in its current run.
 pub(super) fn record_failure(failures: &HostFailures, task: &agent_core::ids::TaskId) {
     // The set only holds task identifiers, so a lock poisoned by another panic still guards a consistent set.
@@ -40,7 +29,7 @@ pub(super) fn forget_failure(failures: &HostFailures, task: &agent_core::ids::Ta
 
 /// Whether the hosted bus of `task` failed to start in its current run.
 pub(super) fn failed_in_run(failures: &HostFailures, task: &agent_core::ids::TaskId) -> bool {
-    // A poisoned lock still guards a consistent set of task identifiers, see `set_failure`.
+    // A poisoned lock still guards a consistent set of task identifiers, see `record_failure`.
     failures
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
