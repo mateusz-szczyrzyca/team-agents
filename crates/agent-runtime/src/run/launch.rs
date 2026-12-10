@@ -22,6 +22,7 @@ use crate::process::{ProcessSpec, error_chain};
 use crate::store::{HOME_VARIABLE, PROMPTS_DIR_VARIABLE, StateStore};
 use tokio::io::AsyncWriteExt;
 
+mod packed_refs;
 mod sandbox;
 
 /// The file of a run's standard output, in its directory.
