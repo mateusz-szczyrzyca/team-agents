@@ -65,14 +65,17 @@ impl Host {
                 let raw = i32::try_from(id).map_err(std::io::Error::other)?;
                 let pid = rustix::process::Pid::from_raw(raw)
                     .ok_or_else(|| std::io::Error::other("bus has no process group"))?;
-                let group = ProcessGroup(pid);
+                let mut group = ProcessGroup(Some(pid));
                 tokio::select! {
                     () = stop.cancelled() => {
                         group.kill()?;
                         child.wait().await?;
                         return Ok(());
                     }
-                    status = child.wait() => { status?; }
+                    status = child.wait() => {
+                        let status = status?;
+                        if !status.success() { return Err(std::io::Error::other(format!("hosted bus exited with {status}"))); }
+                    }
                 }
                 group.kill()?;
             }
@@ -110,11 +113,14 @@ impl Drop for SocketFile {
 }
 
 /// Stops descendants even when the connection leader has already exited.
-struct ProcessGroup(rustix::process::Pid);
+struct ProcessGroup(Option<rustix::process::Pid>);
 impl ProcessGroup {
     /// An absent group is already cleaned up.
-    fn kill(&self) -> std::io::Result<()> {
-        match rustix::process::kill_process_group(self.0, rustix::process::Signal::KILL) {
+    fn kill(&mut self) -> std::io::Result<()> {
+        let Some(pid) = self.0.take() else {
+            return Ok(());
+        };
+        match rustix::process::kill_process_group(pid, rustix::process::Signal::KILL) {
             Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
             Err(error) => Err(error.into()),
         }
@@ -147,12 +153,199 @@ mod tests;
 /// Selects relay words only for sandboxed clients; mode off retains its full command.
 fn relay_command(
     original: &agent_core::config::CommandLine,
-    _mode: agent_core::config::SandboxMode,
-    _socket: &Path,
-    _agent: &Path,
-) -> Result<agent_core::config::CommandLine, agent_core::config::InvalidValue> {
-    Ok(original.clone())
+    mode: agent_core::config::SandboxMode,
+    socket: &Path,
+    agent: &Path,
+) -> std::io::Result<agent_core::config::CommandLine> {
+    if mode == agent_core::config::SandboxMode::Off {
+        return Ok(original.clone());
+    }
+    agent_core::config::CommandLine::try_from(vec![
+        agent
+            .to_str()
+            .ok_or_else(|| std::io::Error::other("non-UTF-8 agent path"))?
+            .to_owned(),
+        "_bus-relay".to_owned(),
+        socket
+            .to_str()
+            .ok_or_else(|| std::io::Error::other("non-UTF-8 socket path"))?
+            .to_owned(),
+    ])
+    .map_err(std::io::Error::other)
 }
 
 #[cfg(test)]
 mod command_tests;
+
+/// Inputs resolved once at daemon construction, before a run can alter its environment.
+pub(super) struct Prepared {
+    /// Allow-listed bus process inputs.
+    inputs: Inputs,
+    /// Executables checked against run-writable roots.
+    programs: super::bus_security::programs::BusPrograms,
+}
+
+/// A hosted bus cannot be prepared safely.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum HostError {
+    /// Filesystem or path preparation failed.
+    #[error("cannot prepare hosted bus")]
+    File(#[from] std::io::Error),
+    /// An executable was not trusted.
+    #[error(transparent)]
+    Program(#[from] super::bus_security::programs::ResolveError),
+    /// The fixed environment could not be represented.
+    #[error("cannot build hosted bus PATH")]
+    Environment(#[from] std::env::JoinPathsError),
+    /// The worktree lacks a valid independently recorded identity.
+    #[error(transparent)]
+    Identity(#[from] crate::bus_identity::IdentityError),
+}
+
+/// Builds startup inputs without inheriting secrets, D-Bus or Git configuration variables.
+pub(super) fn prepare(
+    home: &agent_runtime::store::Home,
+    config: &agent_core::config::Config,
+) -> Result<Prepared, HostError> {
+    use super::bus_security::{BusEnvironmentPaths, build_environment, programs};
+    let mut roots = vec![home.worktrees_dir(), home.tasks_dir()];
+    for root in &roots {
+        std::fs::create_dir_all(root)?;
+    }
+    let user_home: agent_core::config::AbsolutePath = std::env::var("HOME")
+        .map_err(std::io::Error::other)?
+        .parse()
+        .map_err(std::io::Error::other)?;
+    for path in config.sandbox().extra_writable() {
+        roots.push(
+            path.resolve(&user_home)
+                .map_err(std::io::Error::other)?
+                .as_path()
+                .to_owned(),
+        );
+    }
+    let roots = roots.iter().map(std::fs::canonicalize).collect::<Result<Vec<_>, _>>()?;
+    let programs = programs::resolve_programs(&std::env::current_exe()?, &roots)?;
+    let binary_dir = programs
+        .agent
+        .parent()
+        .ok_or_else(|| std::io::Error::other("agent has no directory"))?;
+    let candidates: Vec<_> = std::iter::once(binary_dir)
+        .chain(super::bus_security::SYSTEM_PATH.iter().map(Path::new))
+        .collect();
+    let bus = config.binaries().agentbus.as_path();
+    let program = if bus.is_absolute() {
+        programs::executable(bus, &roots)?
+    } else {
+        let name = bus
+            .to_str()
+            .ok_or_else(|| std::io::Error::other("non-UTF-8 bus executable"))?;
+        programs::system_program(name, &candidates, &roots)?
+    };
+    let absolute = |path: &Path| -> Result<agent_core::config::AbsolutePath, std::io::Error> {
+        path.to_str()
+            .ok_or_else(|| std::io::Error::other("non-UTF-8 bus path"))?
+            .parse()
+            .map_err(std::io::Error::other)
+    };
+    let binary_dir = absolute(binary_dir)?;
+    let home_dir = user_home;
+    if programs.git != std::fs::canonicalize("/usr/bin/git")? {
+        return Err(std::io::Error::other("trusted Git adapter requires /usr/bin/git").into());
+    }
+    let environment = build_environment(
+        BusEnvironmentPaths {
+            agents_home: home.absolute_root(),
+            home: &home_dir,
+            binary_dir: &binary_dir,
+        },
+        &std::env::vars_os().collect(),
+    )?;
+    Ok(Prepared {
+        inputs: Inputs { program, environment },
+        programs,
+    })
+}
+
+/// Records an ordinary bus failure; the CLI sees the relay's established unavailable notice.
+fn failed(job: &agent_runtime::run::RunJob, socket: &Path, error: &dyn std::error::Error) {
+    tracing::error!(event = agent_core::log::LogEvent::BusHostFailed.as_str(), task = %job.task,
+        run = %job.run, socket = %socket.display(), error = %agent_runtime::process::error_chain(error),
+        "the bus of this run is not available");
+}
+
+/// Installs relay words even on failure, so an unavailable host never falls back into the sandbox.
+pub(super) async fn launch(
+    job: &mut agent_runtime::run::RunJob,
+    mode: agent_core::config::SandboxMode,
+    prepared: &Result<Prepared, HostError>,
+    home: &agent_runtime::store::Home,
+    cancel: &CancellationToken,
+) -> Result<Option<Host>, agent_runtime::run::RunError> {
+    use agent_core::cli::McpServerKind;
+    use agent_runtime::run::RunError;
+    if mode == agent_core::config::SandboxMode::Off {
+        return Ok(None);
+    }
+    let Some(original) = job.mcp_servers.get(&McpServerKind::Agentbus).cloned() else {
+        return Ok(None);
+    };
+    let socket = socket_path(home.root(), job.task.as_str()).map_err(|source| RunError::LayDown {
+        path: home.root().join("sockets"),
+        source,
+    })?;
+    let agent = std::env::current_exe().map_err(|source| RunError::LayDown {
+        path: socket.clone(),
+        source,
+    })?;
+    let command = relay_command(&original, mode, &socket, &agent).map_err(|source| RunError::LayDown {
+        path: socket.clone(),
+        source: std::io::Error::other(source),
+    })?;
+    job.mcp_servers.insert(McpServerKind::Agentbus, command);
+    let inputs = match prepared {
+        Ok(inputs) => inputs,
+        Err(error) => {
+            failed(job, &socket, error);
+            return Ok(None);
+        }
+    };
+    let result = async {
+        crate::bus_identity::load(home, job.working_dir.as_path())?;
+        let mut arguments: Vec<OsString> = original.args().as_slice().iter().map(OsString::from).collect();
+        for (flag, path) in [
+            ("--agent-program", &inputs.programs.agent),
+            ("--git-program", &inputs.programs.agent),
+            ("--setsid-program", &inputs.programs.setsid),
+        ] {
+            arguments.extend([OsString::from(flag), path.as_os_str().to_owned()]);
+        }
+        Host::bind(inputs.inputs.clone(), &socket, arguments, cancel.child_token())
+            .await
+            .map_err(HostError::from)
+    }
+    .await;
+    match result {
+        Ok(host) => Ok(Some(host)),
+        Err(error) => {
+            failed(job, &socket, &error);
+            Ok(None)
+        }
+    }
+}
+
+/// Waits for bus cleanup before a run is settled.
+pub(super) async fn finish(host: Option<Host>, job: &agent_runtime::run::RunJob, home: &agent_runtime::store::Home) {
+    if let Some(host) = host {
+        if let Err(error) = host.stop().await {
+            failed(
+                job,
+                &home.root().join("sockets").join(format!("bus-{}.sock", job.task)),
+                &error,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod failure_tests;
