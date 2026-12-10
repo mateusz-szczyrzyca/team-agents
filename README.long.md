@@ -353,7 +353,17 @@ repository.
    - Repository mounts in `team-agents-daemon.container`: add **one** `Volume=%h/projects/<repo>:%h/projects/<repo>:rw`
      line per repository configured in `agents.toml`. Never mount all of `%h/projects` — host notes and scripts there
      must stay outside every container and sandbox.
-   - Any extra CLI login directory (for example `Volume=%h/.codex-extra:%h/.codex-extra:rw`) if you use multiple accounts.
+   - Login directories of further accounts in `team-agents-daemon.container`:
+     - An account whose `[accounts.<name>.env]` in `agents.toml` sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME` needs one
+       `Volume=<dir>:<dir>:rw` line for that directory, at the same path as on the host, because the daemon passes the
+       path to the run as written in `agents.toml`.
+     - For `CLAUDE_CONFIG_DIR = "/home/<user>/.claude-second"` add
+       `Volume=%h/.claude-second:%h/.claude-second:rw`.
+     - For `CODEX_HOME = "/home/<user>/.codex-second"` add `Volume=%h/.codex-second:%h/.codex-second:rw`.
+     - With `CLAUDE_CONFIG_DIR`, Claude Code keeps its login state (`.claude.json`, `.credentials.json`) inside that
+       directory, so this mount carries the whole login; the home volume is not involved.
+     - A login directory you do not use can be left out: remove its `Volume=` line (otherwise the directory must exist
+       on the host, see step 6).
    - Do not remove the three test-lock `Volume=` lines of `team-agents-daemon.container` (`/tmp/.make.command.lck`,
      `/tmp/.make.command.lck.queue/`, `/tmp/.make.command.lck.progress`, mounted at the same host paths): they are how a gate
      in the container and a gate on the host wait for each other. Its `ExecStartPre=` lines create them on the host first.
