@@ -1392,6 +1392,10 @@ mod per_item_same_tip_tests;
 mod per_item_open_tip_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/per_item_checks_notice.rs"]
+mod per_item_checks_notice_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/per_item_unowned.rs"]
 mod per_item_unowned_tests;
 
