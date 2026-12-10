@@ -477,6 +477,24 @@ systemctl --user restart team-agents.target
 Unchanged `base-tools` and `cli-*` stages hit Podman's cache; `PartOf=team-agents.target` restarts both containers
 together, keeping the binaries and baked `prompts/` in lockstep.
 
+#### Removing the Podman installation
+
+Stop the services, remove the Quadlet and systemd unit files, and delete the Podman secret, named volumes, and image:
+
+```sh
+systemctl --user disable --now team-agents.target
+rm ~/.config/containers/systemd/team-agents-daemon.container ~/.config/containers/systemd/team-agents-web.container ~/.config/containers/systemd/team-agents-{home,cargo,local}.volume ~/.config/systemd/user/team-agents.target
+systemctl --user daemon-reload
+podman secret rm team-agents-gh-token
+podman volume rm team-agents-home team-agents-cargo team-agents-local
+podman image rm localhost/team-agents:latest
+```
+
+This keeps `AGENTS_HOME` (state, history, and worktrees), your repositories, and the CLI login directories, because
+they are bind mounts of host paths; remove them yourself only if you want them gone. The named volumes removed above
+hold only container-side state (the container's home directory, the Cargo crate cache, and `~/.local`). If you migrated
+a running host installation and want to return to it, follow the **Rollback** paragraph in the next section instead.
+
 #### Moving a running host installation to Podman
 
 To migrate an existing host installation without losing `state.json`, `history.db`, or open worktrees *(note: live
