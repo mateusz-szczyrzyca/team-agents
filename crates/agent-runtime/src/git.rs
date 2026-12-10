@@ -230,6 +230,9 @@ pub enum GitOperation {
     /// `git status`.
     #[strum(serialize = "status")]
     Status,
+    /// `git revert --quit` or `git cherry-pick --quit`, for a revert or cherry-pick that git has finished.
+    #[strum(serialize = "pick quit")]
+    PickQuit,
     /// `git push`.
     #[strum(serialize = "push")]
     Push,
@@ -496,6 +499,17 @@ pub enum GitError {
         operation: GitOperation,
         /// Why the text is not a path.
         source: InvalidRepoPath,
+    },
+    /// A file that git keeps for the checkout could not be looked at, so it is not known whether the operation it
+    /// belongs to is under way.
+    #[error("cannot check whether git keeps {path:?} for {operation}")]
+    PathCheck {
+        /// What was asked.
+        operation: GitOperation,
+        /// The file that could not be looked at.
+        path: PathBuf,
+        /// Why the look failed.
+        source: std::io::Error,
     },
     /// The scratch area of a read of the uncommitted changes cannot be made.
     #[error("cannot make the scratch area of a read of the uncommitted changes")]
@@ -1741,7 +1755,49 @@ impl Git {
     /// # Errors
     /// [`GitError::Run`], [`GitError::Failed`], [`GitError::PathCheck`] and the errors of [`Git::tree_state`].
     pub async fn quit_finished_pick(&self) -> Result<PickCleared, GitError> {
-        Ok(PickCleared::Kept(PickKind::CherryPick))
+        let Some(kind) = self.pick_under_way().await? else {
+            return Ok(PickCleared::Nothing);
+        };
+        if matches!(self.tree_state().await?, TreeState::Dirty(_)) {
+            return Ok(PickCleared::Kept(kind));
+        }
+        let verb = match kind {
+            PickKind::Revert => "revert",
+            PickKind::CherryPick => "cherry-pick",
+        };
+        self.run_ok(GitOperation::PickQuit, Reach::Local, &[arg(verb), arg("--quit")])
+            .await?;
+        Ok(PickCleared::Quit(kind))
+    }
+
+    /// Which revert or cherry-pick git has under way, found by the files git keeps for it: `REVERT_HEAD`,
+    /// `CHERRY_PICK_HEAD`, then the `sequencer` directory, which is what a multi-commit revert leaves once its
+    /// conflict was committed.
+    async fn pick_under_way(&self) -> Result<Option<PickKind>, GitError> {
+        if self.git_file_exists("REVERT_HEAD").await? {
+            return Ok(Some(PickKind::Revert));
+        }
+        if self.git_file_exists("CHERRY_PICK_HEAD").await? {
+            return Ok(Some(PickKind::CherryPick));
+        }
+        if self.git_file_exists("sequencer").await? {
+            return Ok(Some(PickKind::Revert));
+        }
+        Ok(None)
+    }
+
+    /// Whether git keeps `name` for this checkout. A file that cannot be looked at is an error, not an absent file:
+    /// treating it as absent would let a revert in progress be taken for none.
+    async fn git_file_exists(&self, name: &str) -> Result<bool, GitError> {
+        let path = self.git_path(name).await?;
+        match tokio::fs::try_exists(&path).await {
+            Ok(found) => Ok(found),
+            Err(source) => Err(GitError::PathCheck {
+                operation: GitOperation::GitPath,
+                path,
+                source,
+            }),
+        }
     }
 
     /// The branch this handle's worktree has out, or `None` on a detached HEAD.
