@@ -713,6 +713,8 @@ pub(super) struct Owner {
     parts: Box<OwnerParts>,
     /// Start of this owner, excluding daemon downtime from automatic idle removal.
     started_at: time::UtcDateTime,
+    /// Trusted hosted-bus inputs resolved before any run starts.
+    bus_inputs: std::sync::Arc<Result<super::bus_host::Prepared, super::bus_host::HostError>>,
     /// Last removal attempt per team, limiting retries to the idle scan interval.
     idle_attempts: HashMap<TeamId, Timestamp>,
     /// The runs that are going.
@@ -968,6 +970,7 @@ impl Owner {
         };
         Self {
             started_at: agent_core::ids::Clock::now(&parts.clock),
+            bus_inputs: std::sync::Arc::new(super::bus_host::prepare(parts.store.home(), &parts.settings.config)),
             idle_attempts: HashMap::new(),
             parts: Box::new(parts),
             runs: JoinSet::new(),
@@ -2016,7 +2019,7 @@ impl Owner {
     pub(super) fn spawn_job(
         &mut self,
         task: TaskId,
-        job: RunJob,
+        mut job: RunJob,
         account: Option<AccountName>,
         sandbox: Option<SandboxRunContext>,
         run_span: tracing::Span,
@@ -2027,12 +2030,29 @@ impl Owner {
         self.cancels.insert(task.clone(), cancel.clone());
         let hold = WatchdogHold::new();
         self.holds.insert(task.clone(), hold.clone());
+        let bus_inputs = self.bus_inputs.clone();
+        let home = self.parts.store.home().clone();
+        let config = &self.parts.settings.config;
+        let mode = sandbox.as_ref().map_or_else(
+            || match job.identity.name().parse::<AgentName>() {
+                Ok(name) => config.sandbox_mode_of(&name),
+                Err(error) => {
+                    tracing::debug!(%error, "using global sandbox mode for a display identity");
+                    config.sandbox().mode()
+                }
+            },
+            |ctx| config.sandbox_mode_of(&ctx.agent),
+        );
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         let handle = self.runs.spawn(Scoped::new(
             async move {
-                engine
+                let host = super::bus_host::launch(&mut job, mode, &bus_inputs, &home, &cancel).await?;
+                let cleanup_job = job.clone();
+                let result = engine
                     .run_held_with_sandbox(job, account.as_ref(), sandbox.as_ref(), &cancel, &hold)
-                    .await
+                    .await;
+                super::bus_host::finish(host, &cleanup_job, &home).await;
+                result
             }
             .instrument(run_span),
             dispatch,

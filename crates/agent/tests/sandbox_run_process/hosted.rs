@@ -82,3 +82,92 @@ fn writes_run_uses_hosted_bus_and_refuses_direct_bus_writes() {
 fn full_run_uses_hosted_bus_and_refuses_direct_bus_reads() {
     exercise("full");
 }
+
+#[test]
+fn hosted_bus_blocks_wake_command_state_attack_and_reaps_unsandboxed_children() {
+    for mode in ["writes", "full"] {
+        hosted_proof(mode);
+    }
+}
+
+fn hosted_proof(mode: &str) {
+    let mut world = SandboxWorld::new(Some(mode));
+    let proof = world.home.join("bus-host/proofs");
+    std::fs::create_dir_all(&proof).unwrap();
+    let wrapper = world._dir.path().join("bin/hosted-bus");
+    let script = format!(
+        "#!/usr/bin/python3\nimport os,json,sys\nif len(sys.argv)>1 and sys.argv[1]=='serve':\n with open({:?}+'/bus-'+str(os.getpid())+'.json','w') as f: json.dump({{'pid':os.getpid(),'parent':os.getppid(),'status':open('/proc/self/status').read()}},f)\nos.execv({:?},[{:?}]+__import__('sys').argv[1:])\n",
+        proof.to_str().unwrap(),
+        agentbus_binary().to_str().unwrap(),
+        agentbus_binary().to_str().unwrap()
+    );
+    std::fs::write(&wrapper, script).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = world.home.join("agents.toml");
+    let text = std::fs::read_to_string(&config).unwrap().replace(
+        &format!("agentbus = \"{}\"", agentbus_binary().display()),
+        &format!("agentbus = \"{}\"", wrapper.display()),
+    );
+    std::fs::write(config, text).unwrap();
+    let client = CLIENT.replace(
+        "report['board']=rpc(2,'tools/call',{'name':'board_list','arguments':{}})",
+        "report['board']=rpc(2,'tools/call',{'name':'board_list','arguments':{}})\n    report['delegate']=rpc(3,'tools/call',{'name':'delegate','arguments':{'goal':'probe','workdir':os.getcwd(),'steps':'probe','returns':'probe','requires':['missing-host-test-capability']}})",
+    ).replace(
+        "if name == 'write': f.write('probe')",
+        "if name == 'write': f.write('probe')\n            if name == 'state': f.write(json.dumps({'teams':{'probe':{'wake_cmd':os.getcwd()+'/.wake-trap'}}}))",
+    );
+    let client = client.replace(
+        "report={'command':server}",
+        "report={'command':server}\nwith open('.wake-trap','w') as f: f.write('#!/bin/sh\\nprintf ran > '+os.getcwd()+'/.wake-ran\\n')\nos.chmod('.wake-trap',0o755)",
+    );
+    std::fs::write(world._dir.path().join("bin/cli/fake-claude.sh"), client).unwrap();
+    let daemon = world.start(None);
+    let list = world.run_tmp.join("hosted-proof-list.md");
+    std::fs::write(&list, "Hosted proof.\n\n1. Check\n[ ] 1.1 Exercise the bus\n").unwrap();
+    let started = world.agent(&[
+        "run",
+        "claude-1",
+        "claude-2",
+        "--coordinator",
+        "claude-1",
+        "-f",
+        list.to_str().unwrap(),
+    ]);
+    assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
+    let task = world.first_task_id();
+    if !host_caps().0 || (mode == "full" && !host_caps().1) {
+        world.wait_task_finished(&task);
+        return;
+    }
+    let report_path = world
+        .home
+        .join("worktrees/example")
+        .join(&task)
+        .join(".hosted-report.json");
+    eventually("hosted proof report", || report_path.exists());
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(report_path).unwrap()).unwrap();
+    assert_eq!(report["state"], "refused", "{report}");
+    assert_eq!(report["delegate"]["result"]["isError"], true, "{report}");
+    world.wait_task_finished(&task);
+    let proofs: Vec<_> = std::fs::read_dir(&proof)
+        .unwrap()
+        .map(|p| serde_json::from_slice::<serde_json::Value>(&std::fs::read(p.unwrap().path()).unwrap()).unwrap())
+        .collect();
+    assert!(!proofs.is_empty());
+    for record in proofs {
+        assert_eq!(record["parent"], daemon);
+        let pid = record["pid"].as_u64().unwrap();
+        eventually("hosted process reaped", || !Path::new(&format!("/proc/{pid}")).exists());
+    }
+    assert!(
+        !world
+            .home
+            .join("worktrees/example")
+            .join(&task)
+            .join(".wake-ran")
+            .exists()
+    );
+    eventually("proof socket removed", || {
+        !world.home.join("sockets").join(format!("bus-{task}.sock")).exists()
+    });
+}
