@@ -166,7 +166,7 @@ fn refuses_writable_symlink_entries_through_aliases_parent_steps_and_hops() {
             "parent" => system.join("../writable/agent-link"),
             "hop" => {
                 let hop = system.join("hop");
-                symlink(&alias.join("agent-link"), &hop).unwrap();
+                symlink(alias.join("agent-link"), &hop).unwrap();
                 hop
             }
             "direct" => unsafe_link.clone(),
