@@ -176,6 +176,37 @@ fn add_git_config_refuses_a_full_table_or_a_bad_count() {
     }
 }
 
+#[test]
+fn add_git_config_fills_the_fifth_slot_when_four_are_used() {
+    use agent_core::config::EnvName;
+
+    let name = |s: &str| EnvName::from_str(s).expect("env name");
+    let mut env = BTreeMap::from([
+        (name("GIT_CONFIG_COUNT"), "4".to_owned()),
+        (name("GIT_CONFIG_KEY_0"), "commit.gpgsign".to_owned()),
+        (name("GIT_CONFIG_VALUE_0"), "true".to_owned()),
+        (name("GIT_CONFIG_KEY_1"), "gpg.format".to_owned()),
+        (name("GIT_CONFIG_VALUE_1"), "ssh".to_owned()),
+        (name("GIT_CONFIG_KEY_2"), "user.signingkey".to_owned()),
+        (name("GIT_CONFIG_VALUE_2"), "/home/dev/.ssh/signing".to_owned()),
+        (name("GIT_CONFIG_KEY_3"), "core.hooksPath".to_owned()),
+        (name("GIT_CONFIG_VALUE_3"), "/tmp/hooks".to_owned()),
+    ]);
+
+    super::add_git_config(&mut env, "maintenance.auto", "false").expect("append to fifth slot");
+
+    assert_eq!(env.get(&name("GIT_CONFIG_COUNT")).map(String::as_str), Some("5"));
+    assert_eq!(
+        env.get(&name("GIT_CONFIG_KEY_4")).map(String::as_str),
+        Some("maintenance.auto")
+    );
+    assert_eq!(env.get(&name("GIT_CONFIG_VALUE_4")).map(String::as_str), Some("false"));
+    assert_eq!(
+        env.get(&name("GIT_CONFIG_KEY_3")).map(String::as_str),
+        Some("core.hooksPath")
+    );
+}
+
 mod sandbox_prepare_tests {
     use std::collections::BTreeMap;
     use std::num::NonZeroUsize;
