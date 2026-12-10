@@ -1024,6 +1024,63 @@ async fn a_first_failed_run_whose_bus_did_not_start_is_told_at_once_and_not_retr
     );
 }
 
+/// The run-end reaction itself, given a first FAILED run whose hosted bus never started, tells the human once with the
+/// no-tools notice that names the bus, and queues no retry: a retry would repeat the run without its bus.
+#[tokio::test]
+async fn a_run_end_whose_bus_did_not_start_sends_one_no_tool_notice_and_no_retry() {
+    use crate::daemon::notice::Notice;
+    use crate::daemon::settle::Settled;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut member = owner.member_mut(&task(1)).unwrap().1;
+    member.transition(TaskStatus::Running).unwrap();
+    member
+        .begin_run(crate::fixtures::run(1), crate::fixtures::at(0), None)
+        .unwrap();
+    member
+        .end_run(
+            crate::fixtures::at(1),
+            RunEnd::Reported {
+                outcome: agent_core::status::RunOutcome::Failed,
+            },
+        )
+        .unwrap();
+    crate::daemon::bus_host::record_failure(&owner.bus_host_failures, &task(1));
+    let located = owner.locate(&task(1)).unwrap();
+    let mut events = Vec::new();
+
+    let (status, told) = owner
+        .settled_status(
+            super::super::Ended {
+                task: &task(1),
+                located: &located,
+                now: crate::fixtures::at(1),
+                settled: Settled::Failed(Notice::Failed {
+                    message: "I could not do it.".to_owned(),
+                }),
+                progress: agent_runtime::run::Progress::Nothing,
+                end: RunEnd::Reported {
+                    outcome: agent_core::status::RunOutcome::Failed,
+                },
+                used_tool: false,
+            },
+            &mut events,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(status, TaskStatus::Failed);
+    assert!(
+        matches!(&told, Some(Notice::BusNotStarted { message }) if message == "I could not do it."),
+        "the human is told once, with the no-tools notice that names the bus: {told:?}"
+    );
+    assert!(
+        owner.member_mut(&task(1)).unwrap().1.renewals().is_none(),
+        "no RunNoToolRetry: a run without its bus is not renewed"
+    );
+}
+
 /// A later independent new session of the task — begun for another trouble after the one no-tool retry was used — has
 /// the retry again: the durable marker is the reason of the last renewal, so the first failed run without a tool of
 /// that new session is retried once, as the brief requires, and the renewal of that retry marks it again.
