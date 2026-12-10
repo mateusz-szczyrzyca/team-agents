@@ -3522,12 +3522,12 @@ impl Owner {
             None => (false, false),
         };
         // A run whose hosted bus never started had no tool: the retry would repeat it without one, so the human is told at
-        // once, with the notice of a run without tools.
+        // once, with the notice that names the bus as the cause.
         if !used_tool && super::bus_host::failed_in_run(&self.bus_host_failures, task) {
             let Notice::Failed { message } = notice else {
                 return Ok((TaskStatus::Failed, Some(notice)));
             };
-            return Ok((TaskStatus::Failed, Some(Notice::FailedNoTool { message })));
+            return Ok((TaskStatus::Failed, Some(Notice::BusNotStarted { message })));
         }
         if after_failed_without_tool(end, used_tool, first_of_session, already_retried) == AfterFailedWithoutTool::Retry
         {
