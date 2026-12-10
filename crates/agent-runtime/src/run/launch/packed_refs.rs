@@ -65,33 +65,56 @@ impl Drop for LockGuard {
     }
 }
 
+/// Observed filesystem state of `<common>/packed-refs` before or under `<common>/packed-refs.lock`.
+enum PackedRefsState {
+    /// Already the expected relative symlink `packed-refs.d/packed-refs`.
+    AlreadyRelocated,
+    /// A regular file that still needs relocation.
+    RegularFile,
+    /// No entry exists at `<common>/packed-refs`.
+    Missing,
+    /// A symlink to another target, a directory, or another unexpected entry type.
+    Unexpected,
+}
+
+/// Inspects `<common>/packed-refs` without following symlinks.
+fn classify_packed_refs(packed_refs: &Path) -> Result<PackedRefsState, PackedRefsOutcome> {
+    match fs::symlink_metadata(packed_refs) {
+        Ok(meta) => {
+            let file_type = meta.file_type();
+            if file_type.is_symlink() {
+                match fs::read_link(packed_refs) {
+                    Ok(target) if target == Path::new(PACKED_REFS_TARGET) => Ok(PackedRefsState::AlreadyRelocated),
+                    Ok(_) => Ok(PackedRefsState::Unexpected),
+                    Err(source) => Err(PackedRefsOutcome::Failed {
+                        operation: "read packed-refs symlink",
+                        source,
+                    }),
+                }
+            } else if file_type.is_file() {
+                Ok(PackedRefsState::RegularFile)
+            } else {
+                Ok(PackedRefsState::Unexpected)
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(PackedRefsState::Missing),
+        Err(source) => Err(PackedRefsOutcome::Failed {
+            operation: "inspect packed-refs",
+            source,
+        }),
+    }
+}
+
 /// Ensures `<common>/packed-refs` is a relative symlink to `packed-refs.d/packed-refs` so git's lockfile lands inside
 /// the writable `packed-refs.d/` directory rather than the read-only `<common>` top level.
 pub(super) fn prepare_packed_refs(common: &Path) -> PackedRefsOutcome {
     let packed_refs = common.join(PACKED_REFS_FILE);
-    match fs::symlink_metadata(&packed_refs) {
-        Ok(meta) => {
-            let file_type = meta.file_type();
-            if file_type.is_symlink() {
-                match fs::read_link(&packed_refs) {
-                    Ok(target) if target == Path::new(PACKED_REFS_TARGET) => PackedRefsOutcome::Ready,
-                    Ok(_) => PackedRefsOutcome::Unexpected,
-                    Err(source) => PackedRefsOutcome::Failed {
-                        operation: "read packed-refs symlink",
-                        source,
-                    },
-                }
-            } else if file_type.is_file() {
-                relocate_regular_file(common, &packed_refs)
-            } else {
-                PackedRefsOutcome::Unexpected
-            }
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => create_missing_symlink(common, &packed_refs),
-        Err(source) => PackedRefsOutcome::Failed {
-            operation: "inspect packed-refs",
-            source,
-        },
+    match classify_packed_refs(&packed_refs) {
+        Ok(PackedRefsState::AlreadyRelocated) => PackedRefsOutcome::Ready,
+        Ok(PackedRefsState::RegularFile) => relocate_regular_file(common, &packed_refs),
+        Ok(PackedRefsState::Missing) => create_missing_symlink(common, &packed_refs),
+        Ok(PackedRefsState::Unexpected) => PackedRefsOutcome::Unexpected,
+        Err(failed) => failed,
     }
 }
 
@@ -139,6 +162,19 @@ fn relocate_regular_file(common: &Path, packed_refs: &Path) -> PackedRefsOutcome
         active: true,
     };
 
+    // Re-check under the lock: another launcher may have relocated packed-refs and released
+    // common/packed-refs.lock between the initial lstat and acquiring the lock above.
+    match classify_packed_refs(packed_refs) {
+        Ok(PackedRefsState::AlreadyRelocated) => return release_lock(lock, PackedRefsOutcome::Ready),
+        Ok(PackedRefsState::Missing) => {
+            let outcome = create_missing_symlink(common, packed_refs);
+            return release_lock(lock, outcome);
+        }
+        Ok(PackedRefsState::Unexpected) => return release_lock(lock, PackedRefsOutcome::Unexpected),
+        Ok(PackedRefsState::RegularFile) => {}
+        Err(failed) => return failed,
+    }
+
     let dir = common.join(PACKED_REFS_DIR);
     if let Err(source) = fs::create_dir_all(&dir) {
         return PackedRefsOutcome::Failed {
@@ -165,14 +201,21 @@ fn relocate_regular_file(common: &Path, packed_refs: &Path) -> PackedRefsOutcome
         return outcome;
     }
 
+    release_lock(lock, PackedRefsOutcome::Ready)
+}
+
+/// Releases `lock` and returns `outcome`, reporting lock removal failure only when `outcome` was not already `Failed`.
+fn release_lock(lock: LockGuard, outcome: PackedRefsOutcome) -> PackedRefsOutcome {
+    if matches!(outcome, PackedRefsOutcome::Failed { .. }) {
+        return outcome;
+    }
     if let Err(source) = lock.release() {
         return PackedRefsOutcome::Failed {
             operation: "remove packed-refs.lock",
             source,
         };
     }
-
-    PackedRefsOutcome::Ready
+    outcome
 }
 
 /// Writes `bytes` to a temporary file inside `dir`, syncs it to disk, and renames it to `dir/packed-refs`.
