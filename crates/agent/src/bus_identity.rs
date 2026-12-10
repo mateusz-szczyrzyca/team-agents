@@ -37,9 +37,7 @@ struct Record {
 
 /// A record key is derived only from a checkout below the daemon's worktrees directory.
 fn record_path(home: &Home, worktree: &Path) -> Result<PathBuf, IdentityError> {
-    let relative = worktree
-        .strip_prefix(home.worktrees_dir())
-        .map_err(|error| io::Error::other(error))?;
+    let relative = worktree.strip_prefix(home.worktrees_dir()).map_err(io::Error::other)?;
     if relative.components().count() != 2 || relative.components().any(|c| !matches!(c, Component::Normal(_))) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid protected worktree key").into());
     }

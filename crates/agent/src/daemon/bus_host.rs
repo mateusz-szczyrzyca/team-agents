@@ -24,7 +24,7 @@ pub(super) struct Host {
 
 impl Host {
     /// Binds a private socket before starting the CLI.
-    async fn bind(
+    fn bind(
         inputs: Inputs,
         socket: &Path,
         arguments: Vec<OsString>,
@@ -320,9 +320,7 @@ pub(super) async fn launch(
         ] {
             arguments.extend([OsString::from(flag), path.as_os_str().to_owned()]);
         }
-        Host::bind(inputs.inputs.clone(), &socket, arguments, cancel.child_token())
-            .await
-            .map_err(HostError::from)
+        Host::bind(inputs.inputs.clone(), &socket, arguments, cancel.child_token()).map_err(HostError::from)
     }
     .await;
     match result {
@@ -336,14 +334,14 @@ pub(super) async fn launch(
 
 /// Waits for bus cleanup before a run is settled.
 pub(super) async fn finish(host: Option<Host>, job: &agent_runtime::run::RunJob, home: &agent_runtime::store::Home) {
-    if let Some(host) = host {
-        if let Err(error) = host.stop().await {
-            failed(
-                job,
-                &home.root().join("sockets").join(format!("bus-{}.sock", job.task)),
-                &error,
-            );
-        }
+    if let Some(host) = host
+        && let Err(error) = host.stop().await
+    {
+        failed(
+            job,
+            &home.root().join("sockets").join(format!("bus-{}.sock", job.task)),
+            &error,
+        );
     }
 }
 

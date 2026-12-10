@@ -2030,7 +2030,7 @@ impl Owner {
         self.cancels.insert(task.clone(), cancel.clone());
         let hold = WatchdogHold::new();
         self.holds.insert(task.clone(), hold.clone());
-        let bus_inputs = self.bus_inputs.clone();
+        let bus_inputs = std::sync::Arc::clone(&self.bus_inputs);
         let home = self.parts.store.home().clone();
         let config = &self.parts.settings.config;
         let mode = sandbox.as_ref().map_or_else(

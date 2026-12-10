@@ -1364,6 +1364,21 @@ fn main() -> Result<ExitCode, OutputError> {
     run(std::env::args_os(), &mut io::stdout(), &mut io::stderr())
 }
 
+/// Runs the restricted capability adapter on a private runtime.
+fn execute_bus_head(
+    environment: &Environment,
+    args: &bus_identity::HeadArgs,
+    out: &mut impl Write,
+) -> Result<(), CommandError> {
+    let home = environment.home()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(CommandError::Runtime)?;
+    runtime.block_on(bus_identity::head(&home, environment.directory()?, args, out))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1534,19 +1549,4 @@ mod tests {
         let summary = std::fs::read_to_string(summary_path).unwrap();
         assert!(summary.contains("| 2026-11-11 20:15:00 |"), "{summary}");
     }
-}
-
-/// Runs the restricted capability adapter on a private runtime.
-fn execute_bus_head(
-    environment: &Environment,
-    args: &bus_identity::HeadArgs,
-    out: &mut impl Write,
-) -> Result<(), CommandError> {
-    let home = environment.home()?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(CommandError::Runtime)?;
-    runtime.block_on(bus_identity::head(&home, environment.directory()?, args, out))?;
-    Ok(())
 }
