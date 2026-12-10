@@ -73,10 +73,6 @@ use crate::commands::add::add;
 use crate::commands::answer::{AnswerError, Source, answer};
 use crate::commands::board_done_check::{self, BoardDoneCheckArgs, BoardDoneCheckError, Caller};
 
-/// The caller of the board check for a call made with the hosted-bus environment flag `hosted`.
-const fn check_caller(hosted: bool) -> Caller {
-    if hosted { Caller::HostedBus } else { Caller::Other }
-}
 use crate::commands::bus_relay::{self, BusRelayArgs};
 use crate::commands::control::ControlError;
 use crate::commands::daemon::{DaemonCommandError, daemon};
@@ -1036,12 +1032,13 @@ fn execute_board_done_check(
         .enable_all()
         .build()
         .map_err(CommandError::Runtime)?;
-    let code = runtime.block_on(board_done_check::run(
-        &home,
-        args,
-        check_caller(environment.hosted_bus()),
-        out,
-    ))?;
+    // The environment flag is read once, here: the check itself takes the caller, never a bool.
+    let caller = if environment.hosted_bus() {
+        Caller::HostedBus
+    } else {
+        Caller::Other
+    };
+    let code = runtime.block_on(board_done_check::run(&home, args, caller, out))?;
     Ok(code)
 }
 
