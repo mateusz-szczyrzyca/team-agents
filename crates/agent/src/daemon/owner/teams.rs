@@ -1275,8 +1275,8 @@ impl Owner {
     }
 
     /// Starts the branch of an item in the worktree of its member and says what came of it: `true` when the item can go
-    /// on, `false` when the worktree refused. A refusal is warned once per task, item and cause; a switch that went through
-    /// clears the task's earlier refusals.
+    /// on, `false` when the worktree refused. An unfinished revert with changes is warned once per task, item and cause; a
+    /// git failure is warned on every look, as before. A switch that went through clears the task's earlier refusals.
     async fn switch_or_warn(
         &mut self,
         team_id: &TeamId,
@@ -1309,21 +1309,16 @@ impl Owner {
                 false
             }
             Err(error) => {
-                let cause = error_chain(&error);
-                if self
-                    .switch_warnings
-                    .insert((assigned.task.clone(), assigned.item, cause.clone()))
-                {
-                    tracing::warn!(
-                        event = LogEvent::GitCallFailed.as_str(),
-                        team = %team_id,
-                        task = %assigned.task,
-                        item = %assigned.item,
-                        member = %assigned.agent,
-                        error = %cause,
-                        "the worktree of a member cannot take the branch of its next item: the item waits and is tried again at the next look"
-                    );
-                }
+                // Not deduplicated: every look warns, and the history coalesces the repeats into one row with a count.
+                tracing::warn!(
+                    event = LogEvent::GitCallFailed.as_str(),
+                    team = %team_id,
+                    task = %assigned.task,
+                    item = %assigned.item,
+                    member = %assigned.agent,
+                    error = %error_chain(&error),
+                    "the worktree of a member cannot take the branch of its next item: the item waits and is tried again at the next look"
+                );
                 false
             }
         }
