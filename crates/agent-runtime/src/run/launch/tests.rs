@@ -350,6 +350,42 @@ mod sandbox_prepare_tests {
     }
 
     #[tokio::test]
+    async fn prepare_refuses_run_without_relay_when_writable_place_reaches_agents_home() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+        // The place is a symlink to the directory that holds AGENTS_HOME: lexically it does not contain it,
+        // so only the canonical comparison of the hosted bus inputs sees the overlap.
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(dir.path(), &alias).expect("alias to the directory of AGENTS_HOME");
+        let config = format!(
+            "[sandbox]\nmode = \"writes\"\nextra_writable = [\"{}\"]\n",
+            alias.display()
+        );
+
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, &config).await;
+        assert!(job.mcp_servers.is_empty(), "the run has no relay");
+        let Err(err) = prepare(&parts, &job, None, Some(&ctx), Some(full_kernel())).await else {
+            panic!("a writable ancestor of AGENTS_HOME must refuse the run without a relay");
+        };
+
+        let RunError::LayDown { source, .. } = &err else {
+            panic!("expected the overlap refusal, got {err:?}");
+        };
+        assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(
+            source
+                .to_string()
+                .starts_with("hosted bus inputs overlap writable place"),
+            "{source}"
+        );
+        assert!(!parts.store.home().sandbox_rules_file(&job.task).exists());
+    }
+
+    #[tokio::test]
     async fn prepare_clears_stale_sandbox_files_when_switching_to_off_or_unavailable() {
         let dir = outside_tmp_dir();
         let home_root = dir.path().join("agents-home");
