@@ -37,6 +37,7 @@ use crate::repo_path::RepoPath;
 use crate::state::CommitId;
 
 pub mod commits;
+pub mod inline;
 pub mod markers;
 pub mod release;
 pub mod versions;
