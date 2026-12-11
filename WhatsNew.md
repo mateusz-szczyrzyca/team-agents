@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.300.0 · agent-runtime 0.217.0 — 11.12.2026 — PR #789
+
+### Enhancements
+- [agent] [agent-runtime] Debug bundles hide the owner's token from `control.token`. `agent debug` now stops with an error when `control.token` exists but cannot be read, or is larger than 4096 bytes.
+
 ## agent-runtime 0.216.0 — 11.12.2026 — PR #793
 
 ### Enhancements
