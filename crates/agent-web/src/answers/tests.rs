@@ -124,3 +124,35 @@ async fn malformed_or_oversized_dashboard_token_is_rejected_without_leaking_its_
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn dashboard_sends_the_full_token_at_the_exact_byte_limit() -> Result<(), TestError> {
+    let dir = tempfile::tempdir()?;
+    let home = home(dir.path())?;
+    let token = "a".repeat(4096);
+    tokio::fs::write(dir.path().join("control.token"), &token).await?;
+    let listener = UnixListener::bind(home.socket_file())?;
+    let server = async {
+        let (stream, _) = listener.accept().await?;
+        let (reader, mut writer) = stream.into_split();
+        let mut line = String::new();
+        BufReader::new(reader).read_line(&mut line).await?;
+        let request = Request::from_line(&line)?;
+        let response = Frame::Response(Response::ok(
+            request.id,
+            Reply::Applied {
+                tasks: vec![answer()?.task],
+            },
+        ))
+        .to_line()?;
+        writer.write_all(response.as_bytes()).await?;
+        Ok::<_, TestError>(request)
+    };
+    let (submission, request) = tokio::join!(
+        send(&home, "you@example.com".parse()?, answer()?, ANSWER_TIMEOUT),
+        tokio::time::timeout(ANSWER_TIMEOUT, server),
+    );
+    assert!(matches!(submission?, Submission::Accepted));
+    assert_eq!(request??.token, Some(ControlToken::new(token)));
+    Ok(())
+}

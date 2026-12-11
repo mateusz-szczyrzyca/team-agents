@@ -184,3 +184,18 @@ async fn owner_token_contents_are_preserved_and_invalid_or_oversized_files_are_e
             if failed == path && source.kind() == io::ErrorKind::InvalidData));
     }
 }
+
+#[tokio::test]
+async fn owner_token_at_the_exact_byte_limit_is_preserved_in_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = "a".repeat(4096);
+    tokio::fs::write(dir.path().join("control.token"), &token)
+        .await
+        .unwrap();
+    assert_eq!(
+        select(dir.path(), &RunEnvironment::default(), Client::Cli)
+            .await
+            .unwrap(),
+        (Client::Cli, Some(ControlToken::new(token)))
+    );
+}
