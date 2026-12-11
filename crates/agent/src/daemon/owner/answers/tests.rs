@@ -44,6 +44,22 @@ fn answered_via(state: &State) -> AnsweredVia {
 }
 
 #[tokio::test]
+async fn answers_from_a_run_client_are_recorded_as_command_line() {
+    let mut daemon = waiting_for_answers().await;
+    let reply = daemon
+        .connect()
+        .await
+        .request(Client::Run { task: task(1) }, answer(1, 1, &[(1, "ok")]))
+        .await
+        .unwrap();
+
+    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    let state = daemon.status_is(1, TaskStatus::Done).await;
+    assert_eq!(answered_via(&state), AnsweredVia::Command);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_run_ending_with_questions_leaves_a_file_with_the_instructions_and_tells_the_human() {
     let mut daemon = waiting_for_answers().await;
 
