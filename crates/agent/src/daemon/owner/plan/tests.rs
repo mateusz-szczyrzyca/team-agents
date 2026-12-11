@@ -995,6 +995,34 @@ async fn a_command_check_is_declared_when_check_seconds_is_zero() {
     );
 }
 
+#[tokio::test]
+async fn a_command_check_in_a_worktree_that_is_no_repository_is_a_mismatch_and_never_runs() {
+    let mut daemon = with_bounces(&solo_state(), 0);
+    let dir = daemon.scenario(1, "done");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(
+        dir.join(".agent/plan.md"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'touch ran.txt'\n",
+    )
+    .unwrap();
+    daemon.start().await;
+
+    let _state = daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+
+    assert!(
+        !dir.join("ran.txt").exists(),
+        "the command never runs in the live worktree"
+    );
+    let judgement = judgement_of(&daemon, "1.1");
+    assert_eq!(judgement.state, agent_core::plan::judge::JudgementState::Mismatch);
+    let reason = judgement.reason.unwrap_or_default();
+    assert!(
+        reason.contains("cannot prepare the verification checkout of the commit"),
+        "{reason}"
+    );
+}
+
 /// The process group ID a command check of task 1 wrote to its record while it runs, once it is written.
 async fn running_check_group(daemon: &Daemon) -> u32 {
     let record = daemon.home.task_dir(&task(1)).join("checks").join("running");
