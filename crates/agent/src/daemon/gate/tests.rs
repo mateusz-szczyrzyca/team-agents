@@ -2450,3 +2450,72 @@ async fn verification_gate_records_its_mode_in_the_companion_and_daemon_history_
         Some(&serde_json::json!(record.result.head.as_str()))
     );
 }
+
+/// A tiny nextest listing executable; no fixture builds this workspace.
+fn census_cargo(rig: &mut Rig) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = rig.home.root().join("census-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    std::fs::write(
+        &cargo,
+        r#"#!/bin/sh
+set -eu
+[ "$*" = 'nextest list --workspace --all-features --locked --message-format json' ]
+cat census.json
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
+    rig.agent_path.insert(0, abs(&bin));
+}
+
+#[tokio::test]
+async fn census_checks_captured_gate_counts_and_off_preserves_existing_behavior() {
+    for (mode, script, expected) in [
+        (
+            "nextest",
+            "printf 'Summary [0.1s] 1 tests run: 1 passed, 1 skipped\n'",
+            serde_json::json!({"kind":"test_census_mismatch","listed":2,"ran":1,"skipped":1}),
+        ),
+        (
+            "nextest",
+            "printf 'Summary [0.1s] 2 tests run: 2 passed, 1 skipped\n'",
+            serde_json::json!({"kind":"passed"}),
+        ),
+        (
+            "nextest",
+            "true",
+            serde_json::json!({"kind":"test_census_mismatch","listed":2,"ran":null,"skipped":null}),
+        ),
+        (
+            "nextest",
+            "printf 'Summary [0.1s] 2 tests run: 2 passed, 1 skipped\nSummary [0.1s] 2 tests run: 2 passed, 1 skipped\n'",
+            serde_json::json!({"kind":"test_census_mismatch","listed":2,"ran":null,"skipped":null}),
+        ),
+        (
+            "off",
+            "printf 'Summary [0.1s] 1 tests run: 1 passed, 1 skipped\n'",
+            serde_json::json!({"kind":"passed"}),
+        ),
+    ] {
+        let mut rig = Rig::new().await;
+        let config = agent_core::config::Config::from_toml_str(&format!(
+            "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\nsandbox=false\ncensus='{mode}'\n"
+        ))
+        .unwrap();
+        rig.verify = *config.verify();
+        census_cargo(&mut rig);
+        let worktree = rig.worktree(1);
+        std::fs::write(worktree.join("census.json"), r#"{"rust-suites":{"fixture":{"testcases":{"a":{"ignored":false},"b":{"ignored":false},"ignored":{"ignored":true}}}}}"#).unwrap();
+        git(&worktree, &["add", "census.json"]);
+        git(&worktree, &["commit", "-qm", "Add census fixture"]);
+        rig.start();
+        let record = recorded(rig.ask(1, script, LONG)).await;
+        assert_eq!(
+            serde_json::to_value(record.result.outcome).unwrap(),
+            expected,
+            "mode {mode}, script {script}"
+        );
+    }
+}

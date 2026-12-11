@@ -578,3 +578,12 @@ fn sandbox_log_events_have_expected_names_and_levels() {
     assert_eq!(LogEvent::SandboxUnavailable.as_str(), "sandbox_unavailable");
     assert_eq!(LogEvent::SandboxUnavailable.level(), LogLevel::Error);
 }
+
+#[test]
+fn census_mismatch_event_has_its_stable_warning_level() {
+    let event = "test_census_mismatch".parse::<LogEvent>();
+    assert!(
+        matches!(&event, Ok(event) if event.as_str() == "test_census_mismatch" && event.level() == LogLevel::Warn),
+        "{event:?}"
+    );
+}
