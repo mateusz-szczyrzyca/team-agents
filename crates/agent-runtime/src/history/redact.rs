@@ -83,14 +83,51 @@ impl Redactor {
         patterns
     }
 
+    /// Takes the literal forms of the credentials once; each redaction of a record uses this snapshot.
+    fn matcher(&self) -> Matcher {
+        Matcher {
+            patterns: self.patterns(),
+        }
+    }
+
     /// Whether `text` contains a configured value, without printing the value in diagnostics.
     pub(super) fn contains(&self, text: &str) -> bool {
-        self.patterns().iter().any(|pattern| text.contains(pattern))
+        self.matcher().contains(text)
     }
 
     /// Replaces the union of overlapping matches, so a shorter match cannot hide a longer one.
     pub(super) fn text(&self, text: &str) -> String {
-        let patterns = self.patterns();
+        self.matcher().text(text)
+    }
+
+    /// Redacts free text and structured JSON fields in `record`; returns `false` if a credential occurs in an identity
+    /// or the replacement marker itself.
+    pub(super) fn log_record(&self, record: &mut LogRecord) -> bool {
+        self.matcher().log_record(record)
+    }
+
+    /// Redacts free text; returns false if a credential occurs in an identity that cannot be changed safely.
+    pub(super) fn record(&self, record: &mut Record) -> bool {
+        self.matcher().record(record)
+    }
+}
+
+/// The literal forms of the credentials of one redaction. Built once per record, so the runtime credentials are
+/// copied and escaped once instead of once per field.
+struct Matcher {
+    /// Every literal representation that a debug-formatted event field can contain.
+    patterns: Vec<String>,
+}
+
+impl Matcher {
+    /// Whether `text` contains a configured value, without printing the value in diagnostics.
+    pub(super) fn contains(&self, text: &str) -> bool {
+        self.patterns.iter().any(|pattern| text.contains(pattern))
+    }
+
+    /// Replaces the union of overlapping matches, so a shorter match cannot hide a longer one.
+    pub(super) fn text(&self, text: &str) -> String {
+        let patterns = &self.patterns;
         if !patterns.iter().any(|pattern| text.contains(pattern)) {
             return text.to_owned();
         }
@@ -121,7 +158,7 @@ impl Redactor {
 
     /// Redacts free text; returns false if a credential occurs in an identity that cannot be changed safely.
     pub(super) fn record(&self, record: &mut Record) -> bool {
-        if self.patterns().is_empty() {
+        if self.patterns.is_empty() {
             return true;
         }
         // A replacement must itself be safe. An unusable marker fails closed rather than leaking.
@@ -277,7 +314,7 @@ impl Redactor {
     /// Redacts free text and structured JSON fields in `record`; returns `false` if a credential occurs in an identity
     /// or the replacement marker itself.
     pub(super) fn log_record(&self, record: &mut LogRecord) -> bool {
-        if self.patterns().is_empty() {
+        if self.patterns.is_empty() {
             return true;
         }
         if self.contains(MARKER) {
