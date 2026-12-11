@@ -9,6 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.298.0 · agent-core 0.264.0 · agent-runtime 0.213.0 — 11.12.2026 — PR #779
+
+### Enhancements
+- [agent] [agent-runtime] The gate runs on a fresh checkout of the commit it judges, in the sandbox: files outside the commit, a build left by an earlier commit, or a change of the worktree during the gate no longer change its result.
+
+### Configuration
+- [agent-core] new: `[verify] sandbox` (default `true`) — run the gate and the checks in the sandbox.
+- [agent-core] new: `[verify] keep_target` (default `false`) — keep one build directory per task between its gates.
+
 ## agent-core 0.263.0 — 11.12.2026 — PR #782
 
 ### Enhancements

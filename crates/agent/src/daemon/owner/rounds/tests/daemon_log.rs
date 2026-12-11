@@ -1361,9 +1361,20 @@ async fn record_gate_failure_events(dir: &Path, history: History) {
             .unwrap();
         replies.push(answer);
     }
+    // The gates of this test judge their records, not the sandbox: the daemon directory here has no `agent` wrapper.
+    let policy = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\n",
+    )
+    .unwrap();
     let gate_task = tokio::spawn(
-        crate::daemon::gate::run_recorded(gate_rx, gate_parts, history, gate_shutdown.clone())
-            .with_subscriber(tracing::dispatcher::get_default(Clone::clone)),
+        crate::daemon::gate::run_configured(
+            gate_rx,
+            gate_parts,
+            history,
+            crate::daemon::gate::GateConfiguration::from(&policy),
+            gate_shutdown.clone(),
+        )
+        .with_subscriber(tracing::dispatcher::get_default(Clone::clone)),
     );
     replies.remove(0).await.unwrap().unwrap_err();
     replies.remove(0).await.unwrap().unwrap();

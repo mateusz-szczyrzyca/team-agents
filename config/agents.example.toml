@@ -464,3 +464,9 @@ protected_paths = [".github/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "Makefile"
 # extra_writable = []
 # more paths a run in full mode may read, absolute or under ~; each must exist
 # extra_readable = []
+
+# [verify]
+# true: the gate and the checks run in a sandboxed checkout of the judged commit; false: without the sandbox (a kernel without Landlock)
+# sandbox = true
+# true keeps one build directory per task between its gates: faster, less strict
+# keep_target = false

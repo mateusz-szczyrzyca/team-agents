@@ -42,6 +42,7 @@ mod secrets;
 #[cfg(test)]
 mod serena;
 mod values;
+mod verify;
 
 #[cfg(test)]
 #[path = "config/worker_steps/tests.rs"]
@@ -50,6 +51,7 @@ mod worker_step_config_tests;
 pub use replacement::Replacement;
 pub use review_count::{ReviewCount, ReviewCountError};
 pub use sandbox::{InvalidSandboxMode, Sandbox, SandboxMode, SandboxPath, SandboxPathError, SandboxPathKey};
+pub use verify::Verify;
 
 use crate::state::RenewalLimit;
 use std::collections::{BTreeMap, HashSet};
@@ -1267,6 +1269,8 @@ pub struct Config {
     findings: Findings,
     /// The `[sandbox]` section: default mode and extra allowed paths.
     sandbox: Sandbox,
+    /// Isolation and cache policy for commit verification.
+    verify: Verify,
 }
 
 /// The fewest searches of code without Serena that bring a reminder, by default.
@@ -1422,6 +1426,9 @@ struct RawConfig {
     /// See [`Config::sandbox`].
     #[serde(default)]
     sandbox: Sandbox,
+    /// Isolation and cache policy for commit verification.
+    #[serde(default)]
+    verify: Verify,
 }
 
 impl RawConfig {
@@ -1464,6 +1471,7 @@ impl RawConfig {
             commit_reminder,
             findings,
             sandbox,
+            verify,
             web,
             repos,
         } = self;
@@ -1521,6 +1529,7 @@ impl RawConfig {
             commit_reminder,
             findings: findings.validate()?,
             sandbox,
+            verify,
             web,
             repos,
         })
@@ -1788,6 +1797,12 @@ impl Config {
     #[must_use]
     pub const fn sandbox(&self) -> &Sandbox {
         &self.sandbox
+    }
+
+    /// Isolation and cache policy for verification of committed code.
+    #[must_use]
+    pub const fn verify(&self) -> &Verify {
+        &self.verify
     }
 
     /// The effective sandbox mode for `name` (an agent in `[agents]` or an investigator in `[investigators]`):

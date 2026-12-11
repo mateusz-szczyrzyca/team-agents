@@ -79,7 +79,7 @@ mod stop_log;
 mod swap;
 mod takeover;
 mod teams;
-mod test_lock;
+pub(in crate::daemon) mod test_lock;
 mod tier_questions;
 mod unasked;
 mod wakes;

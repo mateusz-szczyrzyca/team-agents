@@ -246,7 +246,7 @@ async fn gate_and_merge(stepped: &mut Stepped, rig: &Rig, team: &agent_core::ids
         jobs,
         parts,
         stepped.owner.history.clone(),
-        *stepped.owner.parts.settings.config.build(),
+        crate::daemon::gate::GateConfiguration::from(&stepped.owner.parts.settings.config),
         shutdown.clone(),
     ));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);

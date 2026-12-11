@@ -1,0 +1,9 @@
+{
+  "tree": "clean",
+  "result": {
+    "head": "40479dbee9daf86e2f7662c08baf96e3e246146b",
+    "finished_at": "2026-12-11T00:26:41Z",
+    "outcome": { "kind": "passed" },
+    "log": "/home/example/agents/tasks/task-20261211-002641-dh30/gate-1.log"
+  }
+}
