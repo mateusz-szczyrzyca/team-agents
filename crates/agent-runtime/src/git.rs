@@ -2174,7 +2174,16 @@ impl Git {
         .and_then(std::convert::identity);
         match result {
             Ok(metadata) => Ok(metadata),
-            Err(issue) => Err(GitError::Boundary(issue)),
+            Err(issue) => {
+                tracing::warn!(
+                    event = agent_core::log::LogEvent::GitCallFailed.as_str(),
+                    task = self.dir.as_path().file_name().and_then(OsStr::to_str),
+                    worktree = %self.dir.as_path().display(),
+                    issue = %issue,
+                    "task git boundary refused: its .git or its git admin directory was changed"
+                );
+                Err(GitError::Boundary(issue))
+            }
         }
     }
 
