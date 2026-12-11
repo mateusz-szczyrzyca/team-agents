@@ -588,3 +588,12 @@ fn census_mismatch_event_has_its_stable_warning_level() {
         "{event:?}"
     );
 }
+
+#[test]
+fn task_git_boundary_refusal_has_its_stable_warning_event() {
+    let event = "git_boundary_refused".parse::<LogEvent>();
+    assert!(
+        matches!(&event, Ok(event) if event.as_str() == "git_boundary_refused" && event.level() == LogLevel::Warn),
+        "{event:?}"
+    );
+}
