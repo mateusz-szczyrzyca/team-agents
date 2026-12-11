@@ -110,31 +110,20 @@ impl WorktreeGitIdentity {
         let worktree = directory(self.worktree.as_path())?;
         let _admin = directory(self.admin.as_path())?;
         let common = directory(self.common.as_path())?;
-        let pointer = self.worktree.as_path().join(".git");
-        let file = regular(&worktree, ".git", &pointer)?;
-        let mut bytes = Vec::new();
-        file.take(POINTER_READ_BOUND)
-            .read_to_end(&mut bytes)
-            .map_err(|source| inspect(&pointer, source))?;
-        if bytes.len() > POINTER_LIMIT {
-            return Err(refused(&pointer, BoundaryIssue::TooLarge));
-        }
-        let line = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
-        let target = line
-            .strip_prefix(b"gitdir: ")
-            .filter(|target| !target.is_empty() && !target.contains(&0) && !target.contains(&b'\n'))
-            .ok_or_else(|| refused(&pointer, BoundaryIssue::InvalidPointer))?;
-        check_target(target, self.worktree.as_path(), self.admin.as_path(), &pointer)?;
+        let pointer = pointer_snapshot(&worktree, ".git", self.worktree.as_path())?;
+        self.check_pointer(&pointer)?;
         self.check_attributes(&common)
     }
 
     /// Captures validated pointers for a single bound command; this does not exclude concurrent writers.
     pub(super) fn command_metadata(&self) -> Result<MetadataSnapshot, BoundaryError> {
-        self.validate()?;
-        self.reject_worktree_config()?;
         let worktree = directory(self.worktree.as_path())?;
         let admin = directory(self.admin.as_path())?;
+        let common_dir = directory(self.common.as_path())?;
         let pointer = pointer_snapshot(&worktree, ".git", self.worktree.as_path())?;
+        self.check_pointer(&pointer)?;
+        self.check_attributes(&common_dir)?;
+        self.reject_worktree_config(&admin)?;
         let common = pointer_snapshot(&admin, "commondir", self.admin.as_path())?;
         let reverse = pointer_snapshot(&admin, "gitdir", self.admin.as_path())?;
         check_target(
@@ -154,15 +143,23 @@ impl WorktreeGitIdentity {
         })
     }
 
+    /// Validates the captured bytes so the checked pointer and command snapshot agree.
+    fn check_pointer(&self, pointer: &PointerSnapshot) -> Result<(), BoundaryError> {
+        let target = pointer_target(pointer)?
+            .strip_prefix(b"gitdir: ")
+            .filter(|target| !target.is_empty())
+            .ok_or_else(|| refused(&pointer.path, BoundaryIssue::InvalidPointer))?;
+        check_target(target, self.worktree.as_path(), self.admin.as_path(), &pointer.path)
+    }
+
     /// Even a dangling symlink or an unreadable config can select worktree-specific behaviour.
     ///
     /// # Errors
     /// [`BoundaryError::Refused`] with [`BoundaryIssue::WorktreeConfig`] if the entry exists;
     /// [`BoundaryError::Inspect`] if inspecting it fails.
-    pub(super) fn reject_worktree_config(&self) -> Result<(), BoundaryError> {
-        let admin = directory(self.admin.as_path())?;
+    fn reject_worktree_config(&self, admin: &OwnedFd) -> Result<(), BoundaryError> {
         let path = self.admin.as_path().join("config.worktree");
-        match statat(&admin, "config.worktree", AtFlags::SYMLINK_NOFOLLOW) {
+        match statat(admin, "config.worktree", AtFlags::SYMLINK_NOFOLLOW) {
             Ok(_) => Err(refused(&path, BoundaryIssue::WorktreeConfig)),
             Err(rustix::io::Errno::NOENT) => Ok(()), // The daemon never creates this optional file.
             Err(source) => Err(inspect(&path, source.into())),

@@ -671,12 +671,12 @@ pub enum PickCleared {
 /// Git, run in one checkout with one identity.
 ///
 /// With [`Git::for_worktree`], every operation that spawns Git can also return
-/// [`GitError::Boundary`] before starting the process if recorded metadata fails validation.
+/// [`GitError::Boundary`] if recorded metadata fails validation before or after the command.
 #[derive(Debug, Clone)]
 pub struct Git {
     /// The checkout (a repository or one of its worktrees) the commands run in.
     dir: AbsolutePath,
-    /// Independently recorded metadata, checked before each command of a bound handle.
+    /// Independently recorded metadata, checked before and after each command of a bound handle.
     worktree_identity: Option<trusted::WorktreeGitIdentity>,
     /// The identity of the commits.
     identity: CommitIdentity,
