@@ -2240,6 +2240,23 @@ async fn verification_gate_keeps_command_output_and_exit_one_without_wrapper_dia
 }
 
 #[tokio::test]
+async fn a_reused_gate_whose_earlier_verification_metadata_is_unreadable_fails_as_internal() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let (job, _answer) = rig.job(1, "true", LONG);
+    let mut service = Service::new(rig.parts()).with_verification(rig.verify, probe_kernel());
+    let first = service.execute(&job).await.expect("first gate");
+    let companion = first.result.log.as_path().with_extension("verification.json");
+    std::fs::remove_file(&companion).unwrap();
+    // A directory where the companion file is expected: reading it fails for the daemon's own record.
+    std::fs::create_dir(&companion).unwrap();
+    let error = service.execute(&job).await.expect_err("the metadata cannot be read");
+    assert!(matches!(&error, GateError::ReadMetadata { path, .. } if *path == companion));
+    assert_eq!(error.failure().kind, FailureKind::Internal);
+}
+
+#[tokio::test]
 async fn verification_gate_companion_binds_the_original_mode_and_commit_even_when_reused() {
     for sandbox in [true, false] {
         let mut rig = Rig::new().await;
