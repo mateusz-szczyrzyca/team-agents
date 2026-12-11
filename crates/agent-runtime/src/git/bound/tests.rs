@@ -291,7 +291,7 @@ async fn bound_git_discards_commit_result_when_a_hook_replaces_admin_metadata() 
         } else {
             fixture.admin.join(name)
         };
-        let hook = fixture.repo.join(".git/hooks/pre-commit");
+        let hook = fixture.repo.join(".git/hooks/prepare-commit-msg");
         std::fs::write(
             &hook,
             format!(
