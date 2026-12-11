@@ -1576,6 +1576,8 @@ fn exiting_in_turn(count: &Path, codes: &[i32]) -> String {
 #[tokio::test]
 async fn gates_refused_by_the_busy_lock_twice_do_not_stop_the_third_from_running_and_passing() {
     let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     rig.start();
     let count = rig.home.root().join("count");
