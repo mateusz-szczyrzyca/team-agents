@@ -32,6 +32,9 @@ pub struct Request {
     pub id: RequestId,
     /// Who is asking: the activity of a control names them.
     pub client: Client,
+    /// The owner's or run's credential, kept out of recorded and broadcast client identities.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<ControlToken>,
     /// What is asked.
     #[serde(rename = "request")]
     pub command: Command,
@@ -45,7 +48,7 @@ pub struct RequestId(pub u64);
 /// An opaque control credential, exposed only for authentication and wire transport.
 ///
 /// Possession is not proof of validity: the daemon decides whether a received token is authorized.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ControlToken(String);
 
@@ -65,7 +68,13 @@ impl ControlToken {
 
 impl std::fmt::Display for ControlToken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str("<redacted>")
+    }
+}
+
+impl std::fmt::Debug for ControlToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ControlToken(<redacted>)")
     }
 }
 
@@ -82,6 +91,11 @@ pub enum Client {
         /// The Tailscale login the dashboard saw.
         login: TailscaleLogin,
     },
+    /// The command line invoked by an agent's run.
+    Run {
+        /// The task whose run is asking.
+        task: TaskId,
+    },
 }
 
 /// A [`Client`] as it is read. serde ignores the fields beside the tag of an internally tagged unit variant, so `cli`
@@ -96,6 +110,11 @@ enum ClientWire {
         /// See [`Client::Dashboard`].
         login: TailscaleLogin,
     },
+    /// See [`Client::Run`].
+    Run {
+        /// See [`Client::Run`].
+        task: TaskId,
+    },
 }
 
 impl From<ClientWire> for Client {
@@ -103,6 +122,7 @@ impl From<ClientWire> for Client {
         match wire {
             ClientWire::Cli {} => Self::Cli,
             ClientWire::Dashboard { login } => Self::Dashboard { login },
+            ClientWire::Run { task } => Self::Run { task },
         }
     }
 }
@@ -468,6 +488,7 @@ impl Request {
             protocol: ProtocolVersion,
             id,
             client,
+            token: None,
             command,
         }
     }
