@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_core::config::{AbsolutePath, OpenQuestions};
+use agent_core::decide::control::TokenRequirement;
 use agent_core::local_time::Zone;
 use agent_core::log::LogEvent;
 use agent_core::protocol::ControlToken;
@@ -49,6 +50,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use self::owner::{EVENT_BACKLOG, INBOX, MAX_RUNS, Owner, OwnerError, OwnerParts, Pulls, PullsError};
 use self::server::ServerError;
 
+mod access;
 mod bus_host;
 mod bus_security;
 mod checks;
@@ -383,6 +385,16 @@ async fn run_with_rng_and_log_layer(
         None => resolve_agent_binary_dir()?,
     };
     let (owner_token, run_tokens) = control_credentials(&log_layer)?;
+    let requirement = if settings.config.control().require_token() {
+        TokenRequirement::Required
+    } else {
+        TokenRequirement::Optional
+    };
+    let access = Arc::new(access::AccessGate::new(
+        owner_token.clone(),
+        requirement,
+        run_tokens.clone(),
+    ));
     let engine = RunEngine::new(EngineParts {
         store: Arc::clone(&store),
         texts: Arc::clone(&daemon_texts.texts),
@@ -409,7 +421,10 @@ async fn run_with_rng_and_log_layer(
     let serving = shutdown.clone();
     // The side tasks are scoped, not only polled with the subscriber: one that is still going when the daemon ends is
     // dropped with it, and its spans close in the registry that made them.
-    sides.spawn(Scoped::new(server::serve(listener, inbox, serving), dispatch.clone()));
+    sides.spawn(Scoped::new(
+        server::serve_gated(listener, inbox, Arc::clone(&access), serving),
+        dispatch.clone(),
+    ));
     let emergency_notifier = notifier.clone();
     sides.spawn(Scoped::new(
         notifier::run(deliveries, notifier, opened.history.clone()),
