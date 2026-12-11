@@ -315,3 +315,80 @@ async fn bound_git_discards_commit_result_when_a_hook_replaces_admin_metadata() 
         );
     }
 }
+
+/// Structured fields of the events captured by one test.
+type BoundaryEvents = Vec<std::collections::BTreeMap<String, String>>;
+
+/// Captures structured refusal fields without installing a process-global subscriber.
+#[derive(Clone, Default)]
+struct BoundaryLog {
+    /// Events seen by this test's future.
+    fields: std::sync::Arc<std::sync::Mutex<BoundaryEvents>>,
+}
+
+/// One event's structured values.
+#[derive(Default)]
+struct BoundaryFields(std::collections::BTreeMap<String, String>);
+
+impl tracing::field::Visit for BoundaryFields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.insert(
+            field.name().to_owned(),
+            format!("{value:?}").trim_matches('"').to_owned(),
+        );
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for BoundaryLog {
+    fn on_event(&self, event: &tracing::Event<'_>, _context: tracing_subscriber::layer::Context<'_, S>) {
+        let mut fields = BoundaryFields::default();
+        event.record(&mut fields);
+        self.fields.lock().expect("recording lock").push(fields.0);
+    }
+}
+
+#[tokio::test]
+async fn bound_git_logs_task_worktree_and_changed_file_after_a_command() {
+    use tracing_subscriber::layer::SubscriberExt;
+    let fixture = Fixture::new();
+    let path = fixture.admin.join("commondir");
+    let hook = fixture.repo.join(".git/hooks/prepare-commit-msg");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\nset -eu\ncp '{0}' '{0}.replacement'\nmv '{0}.replacement' '{0}'\n",
+            path.display()
+        ),
+    )
+    .expect("replacement hook");
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).expect("executable hook");
+    std::fs::write(fixture.worktree.join("new.txt"), "new content\n").expect("new file");
+    let git = fixture.bound();
+    let files = ["new.txt".parse().expect("repository path")];
+    let recorded = BoundaryLog::default();
+    let subscriber = tracing_subscriber::registry().with(recorded.clone());
+
+    let result =
+        tracing::instrument::WithSubscriber::with_subscriber(git.commit_paths(&files, "Replace metadata"), subscriber)
+            .await;
+
+    fixture.assert_not_executed();
+    assert!(
+        matches!(&result, Err(GitError::Boundary(BoundaryError::Refused {
+        path: refused, issue: BoundaryIssue::MetadataChanged,
+    })) if *refused == path),
+        "result: {result:?}"
+    );
+    let events = recorded.fields.lock().expect("recording lock");
+    let refusals: Vec<_> = events.iter().filter(|fields| fields.contains_key("issue")).collect();
+    assert_eq!(refusals.len(), 1, "one structured refusal must be logged");
+    let fields = refusals.first().expect("refusal fields");
+    assert_eq!(fields.get("task").map(String::as_str), Some("task"));
+    assert_eq!(fields.get("worktree").map(String::as_str), fixture.worktree.to_str());
+    assert!(
+        fields
+            .get("issue")
+            .expect("issue field")
+            .contains(path.to_str().expect("metadata path"))
+    );
+}
