@@ -1233,6 +1233,7 @@ async fn worker_checks_report_the_injected_unavailable_sandbox_before_using_git(
                     support,
                 )
                 .unwrap(),
+                agent_binary_dir: home.clone(),
                 task: "task-20261211-002641-dh30".parse().unwrap(),
                 head: "1111111111111111111111111111111111111111".parse().unwrap(),
             });
