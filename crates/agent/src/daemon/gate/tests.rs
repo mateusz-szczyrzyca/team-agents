@@ -1956,7 +1956,9 @@ async fn an_unreadable_plan_file_warns_but_the_gate_still_runs_and_is_recorded()
     use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup, TracingReporter};
     use tracing_subscriber::layer::SubscriberExt;
 
-    let rig = Rig::new().await;
+    let mut rig = Rig::new().await;
+    // The execution marker must survive outside the removed verification checkout.
+    rig.without_sandbox();
     let tree = rig.worktree(1);
     std::fs::write(tree.join(".git/info/exclude"), ".agent/\n").unwrap();
     // A directory at the plan's path makes reading fail independently of permissions.
@@ -1979,7 +1981,9 @@ async fn an_unreadable_plan_file_warns_but_the_gate_still_runs_and_is_recorded()
         Some(started.history.clone()),
     );
     let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
-    let mut service = Service::new(rig.parts()).with_history(started.history.clone());
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_history(started.history.clone());
 
     tracing::instrument::WithSubscriber::with_subscriber(service.serve(job), dispatch).await;
     let record = recorded(answer).await;
