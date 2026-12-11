@@ -1404,3 +1404,67 @@ sandbox = false
     assert_eq!(result.state, JudgementState::Confirmed);
     checkout.close().await.expect("checkout closes");
 }
+
+#[tokio::test]
+async fn a_verified_child_cannot_execute_before_the_daemon_records_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = TestEnv::new();
+    let checks = env.task_dir.join("checks");
+    std::fs::create_dir_all(&checks).unwrap();
+    let record = checks.join("running");
+    std::fs::write(&record, "").unwrap();
+    let bin = env.task_dir.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let waiting = env.task_dir.join("waiting");
+    std::fs::write(
+        bin.join("sleep"),
+        format!("#!/bin/sh\ntouch '{}'\nexec /bin/sleep 0.01\n", waiting.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("sleep"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let envs = vec![("PATH".to_owned(), format!("{}:/usr/bin:/bin", bin.display()))];
+    let mut ctx = env.context(10, &[]);
+    ctx.envs = &envs;
+    let spec = super::prepare_verified_process_spec(&ctx, "touch ran", &record, checks.join("log")).unwrap();
+    let supervisor = crate::process::Supervisor::new(std::num::NonZeroUsize::MIN);
+    let process = supervisor.spawn(&spec).await.unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !waiting.exists() && !env.worktree.join("ran").exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "child reached neither waiting nor execution"
+        );
+        tokio::task::yield_now().await;
+    }
+    let before = std::fs::read_to_string(&record).unwrap();
+    let ran = env.worktree.join("ran").exists();
+    let _stopped = process.stop(std::time::Duration::ZERO).await.unwrap();
+    assert!(
+        before.is_empty(),
+        "the child cannot write the daemon-owned record: {before}"
+    );
+    assert!(!ran, "the child must wait for the recoverable record");
+}
+
+#[tokio::test]
+async fn a_verified_child_exits_if_the_daemon_dies_before_recording_it() {
+    let env = TestEnv::new();
+    let checks = env.task_dir.join("checks");
+    std::fs::create_dir_all(&checks).unwrap();
+    let record = checks.join("running");
+    std::fs::write(&record, "").unwrap();
+    let mut daemon = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    let ticks = super::process_start_ticks(daemon.id()).unwrap().unwrap();
+    let mut spec =
+        super::prepare_verified_process_spec(&env.context(10, &[]), "touch ran", &record, checks.join("log")).unwrap();
+    *spec.args.get_mut(5).unwrap() = daemon.id().to_string();
+    *spec.args.get_mut(6).unwrap() = ticks.to_string();
+    let supervisor = crate::process::Supervisor::new(std::num::NonZeroUsize::MIN);
+    let mut process = supervisor.spawn(&spec).await.unwrap();
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+    let exit = process.wait().await.unwrap();
+    assert_eq!(exit, crate::process::ExitReport::Exited { code: 125 });
+    assert!(!env.worktree.join("ran").exists());
+    assert!(std::fs::read_to_string(record).unwrap().is_empty());
+}

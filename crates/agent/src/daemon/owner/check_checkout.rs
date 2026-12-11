@@ -199,3 +199,6 @@ fn absolute(path: &Path) -> Result<AbsolutePath, JudgedCheckoutError> {
         source,
     })
 }
+
+#[cfg(test)]
+mod tests;

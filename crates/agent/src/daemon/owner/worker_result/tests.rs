@@ -1138,3 +1138,68 @@ async fn a_request_without_files_captures_its_commit_before_starting_its_check()
     assert!(!checkout.exists(), "verification checkout must be removed");
     assert_eq!(std::fs::read_to_string(worktree.join("marker.txt")).unwrap(), "later\n");
 }
+
+#[tokio::test]
+async fn nonexecuting_request_checks_do_not_require_a_repository_or_verification() {
+    for (text, seconds, expected, reason) in [
+        ("reviewer", 60, CheckOutcome::Absent, None),
+        ("test -f result", 0, CheckOutcome::Absent, None),
+        ("agent gate", 60, CheckOutcome::Failed, Some("refused gate command")),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let found = run_request_check(RequestCheck::new(
+            Err("no repository".to_owned()),
+            scratch.path().join("task"),
+            "1.1".parse().unwrap(),
+            text.to_owned(),
+            seconds,
+            vec!["agent gate".to_owned()],
+        ))
+        .await;
+        assert_eq!(found.outcome, expected, "{text}: {found:?}");
+        if let Some(reason) = reason {
+            assert!(found.reason.as_deref().unwrap().contains(reason), "{found:?}");
+        } else {
+            assert_eq!(found.reason, None, "{found:?}");
+        }
+        assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn gathering_facts_for_nonexecuting_checks_skips_git_but_files_still_require_it() {
+    use super::super::fixture::{Daemon, pair_state};
+    use std::os::unix::fs::PermissionsExt;
+    for (check, files, seconds) in [
+        ("reviewer", vec![], 60),
+        ("agent gate", vec![], 60),
+        ("test -f result", vec![], 0),
+        ("reviewer", vec!["result.txt"], 60),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let program = scratch.path().join("bus");
+        let work = serde_json::json!({"step": "1.1", "check": check, "files": files});
+        std::fs::write(&program, format!("#!/bin/sh\ncat <<'WORK'\n{work}\nWORK\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let daemon = Daemon::new(&pair_state(), Some(&program));
+        let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+        std::fs::write(
+            daemon.home.config_file(),
+            config.replace("[plan]", &format!("[plan]\ncheck_seconds = {seconds}")),
+        )
+        .unwrap();
+        let (owner, _sinks) = daemon.bare_owner().await;
+        let gathered = owner.gather_request(&a_matching_pending(), None).await;
+        if files.is_empty() {
+            let super::Gathered::Check(checked, _, _) = gathered else {
+                panic!("facts need no Git")
+            };
+            assert_eq!(checked.head, None);
+        } else {
+            assert!(
+                matches!(gathered, super::Gathered::Wrong(_, _)),
+                "file results must still validate Git"
+            );
+        }
+    }
+}

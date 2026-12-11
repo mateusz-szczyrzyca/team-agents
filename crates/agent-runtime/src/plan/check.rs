@@ -824,6 +824,16 @@ fn prepare_process_spec(
     )
 }
 
+/// Prepares a verified child that waits for the daemon's recoverable record before executing.
+fn prepare_verified_process_spec(
+    context: &CheckContext<'_>,
+    command: &str,
+    record: &Path,
+    log: PathBuf,
+) -> Result<ProcessSpec, CommandPreparationError> {
+    prepare_process_spec(context, command, record, log)
+}
+
 /// Executes a command check for `step` within `context`.
 ///
 /// Prepared command execution engine for plan step command checks.

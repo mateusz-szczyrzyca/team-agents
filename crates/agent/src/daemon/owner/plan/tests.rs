@@ -4889,3 +4889,259 @@ async fn exists_checks_judge_the_commit_and_name_uncommitted_paths_without_faili
     let verify = daemon.home.root().join("verify").join(task(1).as_str());
     assert_eq!(std::fs::read_dir(verify).unwrap().count(), 0);
 }
+
+#[tokio::test]
+async fn dirty_command_checks_keep_the_note_for_both_passing_and_failing_committed_checks() {
+    let daemon = with_bounces(&solo_state(), 0);
+    let worktree = daemon.scenario(1, "done");
+    std::fs::write(worktree.join("committed.txt"), "judged").unwrap();
+    for args in [vec!["init", "-q"], vec!["add", "-A"], vec!["commit", "-qm", "Initial"]] {
+        let output = std::process::Command::new("git")
+            .current_dir(&worktree)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    std::fs::remove_file(worktree.join("committed.txt")).unwrap();
+    std::fs::write(worktree.join("live-only.txt"), "not judged").unwrap();
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let directory = AbsolutePath::from_str(worktree.to_str().unwrap()).unwrap();
+    let checkout = owner.prepare_judged_checkout(&task(1), &directory).await.unwrap();
+    let text = concat!(
+        "1. Checks\n",
+        "[x] 1.1 Pass committed tree\n    Check: test -f committed.txt && test ! -f live-only.txt\n",
+        "[x] 1.2 Fail committed tree\n    Check: test -f live-only.txt\n"
+    );
+    let job = multi_check_job_with_history(
+        &worktree,
+        &daemon.home.task_dir(&task(1)),
+        text,
+        Duration::ZERO,
+        History::disabled(),
+    );
+    let records = super::run_command_checks_in_checkout(super::PlanJob { job, checkout })
+        .await
+        .records
+        .unwrap();
+    assert_eq!(records.len(), 2);
+    for (record, expected) in records
+        .iter()
+        .zip([JudgementState::Confirmed, JudgementState::Mismatch])
+    {
+        assert_eq!(record.state, expected, "{record:?}");
+        assert!(
+            record
+                .reason
+                .as_deref()
+                .unwrap()
+                .contains("uncommitted, not judged: committed.txt, live-only.txt; commit them"),
+            "{record:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_clock_failure_before_starting_plan_checks_removes_the_prepared_checkout() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use agent_core::decide::outcome::{Classified, ExitStatus, RunFinish, StoppedBy};
+    use agent_core::ids::Clock;
+    use agent_core::state::{NewRun, RunEnd};
+    use agent_core::status::RunOutcome;
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::run::{FinishedRun, Progress};
+
+    struct FailOnSecondRead(AtomicUsize);
+    impl Clock for FailOnSecondRead {
+        fn now(&self) -> time::UtcDateTime {
+            let call = self.0.fetch_add(1, Ordering::SeqCst);
+            if call < 1 {
+                at(210).as_utc()
+            } else {
+                time::UtcDateTime::MIN
+            }
+        }
+    }
+
+    let daemon = with_bounces(&solo_state(), 0);
+    let dir = daemon.scenario(1, "done");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(
+        dir.join(".agent/plan.md"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Check\n    Check: /bin/sh -c 'exit 0'\n",
+    )
+    .unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "Commit the check inputs"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let run_id: agent_core::ids::RunId = "run-20261122-060500-clk1".parse().unwrap();
+    owner
+        .parts
+        .state
+        .begin_run(
+            &task(1),
+            NewRun {
+                id: run_id,
+                at: at(200),
+                session: None,
+                rounds: Vec::new(),
+            },
+        )
+        .unwrap();
+    {
+        let (_, mut member) = owner.parts.state.find_task_mut(&task(1)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+    }
+    owner.parts.clock = SharedClock::new(FailOnSecondRead(AtomicUsize::new(0)));
+    let result = owner
+        .finished(
+            &task(1),
+            FinishedRun {
+                classified: Classified {
+                    end: RunEnd::Reported {
+                        outcome: RunOutcome::Done,
+                    },
+                    pause: None,
+                },
+                finish: RunFinish {
+                    exit: ExitStatus::Code(0),
+                    stopped_by: StoppedBy::Nobody,
+                },
+                progress: Progress::Made,
+                used_tool: true,
+                session: None,
+                final_message: Some("STATUS: DONE".to_owned()),
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(super::super::OwnerError::Clock(_))));
+    let verify = daemon.home.root().join("verify").join(task(1).as_str());
+    assert!(verify.is_dir(), "the test must have prepared a verification checkout");
+    assert_eq!(
+        std::fs::read_dir(verify).unwrap().count(),
+        0,
+        "clock failure must close the checkout"
+    );
+    assert!(owner.checks.is_empty());
+}
+
+#[tokio::test]
+async fn a_save_failure_before_starting_plan_checks_removes_the_prepared_checkout() {
+    use agent_core::decide::outcome::{Classified, ExitStatus, RunFinish, StoppedBy};
+    use agent_core::state::{NewRun, RunEnd};
+    use agent_core::status::RunOutcome;
+    use agent_runtime::run::{FinishedRun, Progress};
+
+    let daemon = with_bounces(&solo_state(), 0);
+    let dir = daemon.scenario(1, "done");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(
+        dir.join(".agent/plan.md"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Check\n    Check: /bin/sh -c 'exit 0'\n",
+    )
+    .unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "Commit the check inputs"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let run_id: agent_core::ids::RunId = "run-20261122-060500-clk1".parse().unwrap();
+    owner
+        .parts
+        .state
+        .begin_run(
+            &task(1),
+            NewRun {
+                id: run_id,
+                at: at(200),
+                session: None,
+                rounds: Vec::new(),
+            },
+        )
+        .unwrap();
+    {
+        let (_, mut member) = owner.parts.state.find_task_mut(&task(1)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+    }
+    std::fs::remove_file(daemon.home.state_file()).unwrap();
+    std::fs::create_dir(daemon.home.state_file()).unwrap();
+    let result = owner
+        .finished(
+            &task(1),
+            FinishedRun {
+                classified: Classified {
+                    end: RunEnd::Reported {
+                        outcome: RunOutcome::Done,
+                    },
+                    pause: None,
+                },
+                finish: RunFinish {
+                    exit: ExitStatus::Code(0),
+                    stopped_by: StoppedBy::Nobody,
+                },
+                progress: Progress::Made,
+                used_tool: true,
+                session: None,
+                final_message: Some("STATUS: DONE".to_owned()),
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(super::super::OwnerError::Store(_))));
+    let verify = daemon.home.root().join("verify").join(task(1).as_str());
+    assert!(verify.is_dir(), "the test must have prepared a verification checkout");
+    assert_eq!(
+        std::fs::read_dir(verify).unwrap().count(),
+        0,
+        "save failure must close the checkout"
+    );
+    assert!(owner.checks.is_empty());
+}
