@@ -191,4 +191,32 @@ mod tests {
             vec![step(ActivityEvent::Text("[REDACTED]".to_owned()))]
         );
     }
+
+    #[test]
+    fn later_registered_secret_of_the_layer_reaches_the_attached_history() {
+        let captured = Arc::new(Captured::default());
+        let reporter: Arc<dyn Reporter> = Arc::<Captured>::clone(&captured);
+        let started = History::start(
+            Memory(Arc::clone(&captured)),
+            Setup {
+                capacity: DEFAULT_QUEUE,
+                reporter,
+            },
+        )
+        .unwrap();
+        let layer = HistoryLayer::deferred(LogLevel::Info, SharedClock::new(FixedClock), Secrets::default());
+        let secrets = RuntimeSecrets::default();
+        layer.use_runtime_secrets(secrets.clone());
+        layer.attach_history(started.history.clone());
+        let token = ControlToken::new("registered-after-attachment".to_owned());
+        secrets.register(&token);
+        started
+            .history
+            .record(step(ActivityEvent::Text(token.expose().to_owned())));
+        started.writer.close().unwrap();
+        assert_eq!(
+            *captured.records.lock().unwrap(),
+            vec![step(ActivityEvent::Text("[REDACTED]".to_owned()))]
+        );
+    }
 }
