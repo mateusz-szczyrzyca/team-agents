@@ -409,8 +409,8 @@ async fn run_with_rng_and_log_layer(
         agent_path: settings.config.binaries().agent_path.clone(),
         stop_grace: timings.run.stop_grace,
     };
-    let build = *settings.config.build();
-    let gate_service = gate::run_configured(gate_jobs, gate_parts, opened.history.clone(), build, shutdown.clone());
+    let policy = gate::GateConfiguration::from(&settings.config);
+    let gate_service = gate::run_configured(gate_jobs, gate_parts, opened.history.clone(), policy, shutdown.clone());
     sides.spawn(Scoped::new(gate_service, dispatch.clone()));
 
     let owner = Owner::new(

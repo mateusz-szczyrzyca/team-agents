@@ -1,7 +1,7 @@
 //! The gate service: the repository's gate command, one run at a time on the machine, in the order it was asked for.
 //!
 //! `agent gate` asks the owner, which checks the task and puts a [`GateJob`] on the queue; this service takes the jobs
-//! one by one. A job runs the gate command in the task's worktree under a timeout, records the commit, whether the
+//! one by one. A job runs the gate command in a detached verification checkout under a timeout, records the commit, whether the
 //! tree was clean and how the command ended, and answers the client that waits. A run that waits for its gate holds
 //! the watchdog off (`WatchdogHold`), so that its silence is not taken for a hang.
 //!
@@ -29,7 +29,9 @@ use agent_runtime::git::{CommitIdentity, Git, GitError, MergeState, Revision, Tr
 use agent_runtime::history::{CaptureKind, History, log_outside_call};
 use agent_runtime::process::{ExitReport, ProcessError, ProcessSpec, Supervisor, error_chain};
 use agent_runtime::run::HoldGuard;
+use agent_runtime::sandbox::{KernelSupport, probe_kernel};
 use agent_runtime::store::{StateStore, StoreError};
+use agent_runtime::verification::{VerificationCheckout, VerificationError, VerificationRequest};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
@@ -63,6 +65,33 @@ pub(super) struct GateParts {
     pub(super) stop_grace: Duration,
 }
 
+/// Policies fixed when the gate service starts.
+#[derive(Debug)]
+pub(super) struct GateConfiguration {
+    /// Cargo incremental compilation policy.
+    pub(super) build: Build,
+    /// Verification sandbox and retained cache policy.
+    pub(super) verify: Verify,
+}
+
+impl From<&agent_core::config::Config> for GateConfiguration {
+    fn from(config: &agent_core::config::Config) -> Self {
+        Self {
+            build: *config.build(),
+            verify: *config.verify(),
+        }
+    }
+}
+
+impl From<Build> for GateConfiguration {
+    fn from(build: Build) -> Self {
+        Self {
+            build,
+            verify: Verify::default(),
+        }
+    }
+}
+
 /// One gate to run.
 #[derive(Debug)]
 pub(super) struct GateJob {
@@ -70,7 +99,7 @@ pub(super) struct GateJob {
     pub(super) task: TaskId,
     /// The task's team.
     pub(super) team: TeamId,
-    /// The worktree: where the command runs.
+    /// The live worktree from which the judged commit is read.
     pub(super) worktree: AbsolutePath,
     /// The repository's gate command.
     pub(super) command: CommandLine,
@@ -142,6 +171,13 @@ const TEST_LOCK_WAIT_VARIABLE: &str = "TEST_LOCK_WAIT";
 /// Why a gate could not be run or recorded.
 #[derive(Debug, thiserror::Error)]
 enum GateError {
+    /// The pinned verification checkout cannot be prepared or removed.
+    #[error("cannot verify the gate commit")]
+    Verification {
+        /// Checkout or sandbox failure.
+        #[from]
+        source: VerificationError,
+    },
     /// The worktree plan cannot be parsed, so the agent must repair it before gating.
     #[error(
         "the gate is refused: .agent/plan.md does not read — {error}. Fix the plan so it parses, then run agent gate again."
@@ -241,7 +277,9 @@ impl GateError {
     fn failure(&self) -> Failure {
         let kind = match self {
             Self::Cancelled => FailureKind::Conflict,
-            Self::PlanUnreadable { .. } | Self::Git { .. } | Self::Start { .. } => FailureKind::Refused,
+            Self::PlanUnreadable { .. } | Self::Git { .. } | Self::Start { .. } | Self::Verification { .. } => {
+                FailureKind::Refused
+            }
             Self::Log { .. }
             | Self::LogNumbers { .. }
             | Self::Path { .. }
@@ -258,6 +296,7 @@ impl GateError {
                 // The refusal already includes the parser text in the required repair instruction.
                 Self::PlanUnreadable { .. } => self.to_string(),
                 Self::Cancelled
+                | Self::Verification { .. }
                 | Self::Git { .. }
                 | Self::Start { .. }
                 | Self::Log { .. }
@@ -344,6 +383,12 @@ struct Service {
     parts: GateParts,
     /// Cargo cache policy for every command this service launches.
     build: Build,
+    /// Verification isolation policy.
+    verify: Verify,
+    /// Kernel capabilities probed before any verification command starts.
+    support: KernelSupport,
+    /// Machine test lock path read once when this service starts.
+    test_lock: PathBuf,
     /// Where the gates that ran are recorded.
     history: History,
     /// Runs the gate commands; it has one slot, which is the machine's one gate at a time.
@@ -360,6 +405,10 @@ impl Service {
         Self {
             parts,
             build: Build::default(),
+            verify: Verify::default(),
+            support: probe_kernel(),
+            test_lock: std::env::var_os("TEST_LOCK_FILE")
+                .map_or_else(|| PathBuf::from("/tmp/.make.command.lck"), PathBuf::from),
             history: History::disabled(),
             supervisor: Supervisor::new(NonZeroUsize::MIN),
             next_log: HashMap::new(),
@@ -368,7 +417,9 @@ impl Service {
     }
 
     /// The verification policy and kernel capabilities fixed when the daemon starts.
-    fn with_verification(self, _policy: Verify, _support: agent_runtime::sandbox::KernelSupport) -> Self {
+    fn with_verification(mut self, policy: Verify, support: KernelSupport) -> Self {
+        self.verify = policy;
+        self.support = support;
         self
     }
 
@@ -465,7 +516,24 @@ impl Service {
             return self.reuse(job, record, failures).await;
         }
         let (log, log_text) = self.open_log(&job.task).await?;
-        let outcome = self.run_command(job, &log).await?;
+        let checkout = self.prepare_verification(job, &before.head).await?;
+        let executed = self
+            .execute_checkout(job, &log, &checkout, started_at.as_ref().ok().copied())
+            .await;
+        let cleanup = checkout.close().await;
+        let (outcome, finished_at, after) = match executed {
+            Ok(result) => {
+                cleanup?;
+                result
+            }
+            Err(error) => {
+                if let Err(cleanup) = cleanup {
+                    // Execution already failed; preserve that cause and report teardown separately.
+                    tracing::warn!(task = %job.task, error = %error_chain(&cleanup), "cannot remove failed gate verification");
+                }
+                return Err(error);
+            }
+        };
         if matches!(outcome, GateOutcome::TimedOut) {
             tracing::warn!(
                 event = LogEvent::GateTimedOut.as_str(),
@@ -474,20 +542,6 @@ impl Service {
                 "a gate timed out"
             );
         }
-        let finished_at = Timestamp::now(&self.parts.clock)
-            .inspect_err(|error| self.record_capture_loss_or_clock(job, started_at.as_ref().ok().copied(), error))?;
-        // The command has ended with its whole group: what it left in the worktree is final. A gate that changed the
-        // tree or moved `HEAD` did not gate what the commit holds.
-        let after = inspect(&job.worktree)
-            .await
-            .map_err(|source| GateError::GitAfter {
-                worktree: job.worktree.as_path().to_path_buf(),
-                log: log.clone(),
-                source,
-            })
-            .inspect_err(|error| {
-                self.record_capture_loss(job, finished_at, error);
-            })?;
         let head = before.head.clone();
         let record = GateRecord {
             tree: before.merged_with(&after),
@@ -520,6 +574,63 @@ impl Service {
         self.remember(job, &record, answered_at);
         self.announce(job, &record);
         Ok(record)
+    }
+
+    /// Prepares precisely the commit inspected before the gate log was claimed.
+    async fn prepare_verification(&self, job: &GateJob, head: &CommitId) -> Result<VerificationCheckout, GateError> {
+        let number = self
+            .next_log
+            .get(&job.task)
+            .and_then(|next| next.get().checked_sub(1))
+            .ok_or_else(|| GateError::LogNumbers { task: job.task.clone() })?;
+        let directory = self
+            .parts
+            .store
+            .home()
+            .root()
+            .join("verify")
+            .join(job.task.as_str())
+            .join(number.to_string());
+        VerificationCheckout::prepare(VerificationRequest {
+            directory: absolute(&directory)?,
+            source: job.worktree.clone(),
+            head: head.clone(),
+            policy: self.verify,
+            test_lock: absolute(&self.test_lock)?,
+            temporary_root: absolute(&std::env::temp_dir())?,
+            support: self.support,
+        })
+        .await
+        .map_err(|source| {
+            if matches!(source, VerificationError::SandboxUnavailable { .. }) {
+                tracing::error!(event = LogEvent::SandboxUnavailable.as_str(), task = %job.task,
+                    cause = "sandbox_unavailable", error = %error_chain(&source), "gate sandbox unavailable");
+            }
+            GateError::Verification { source }
+        })
+    }
+
+    /// Inspects the verification tree only after its complete process group has ended.
+    async fn execute_checkout(
+        &self,
+        job: &GateJob,
+        log: &Path,
+        checkout: &VerificationCheckout,
+        started_at: Option<Timestamp>,
+    ) -> Result<(GateOutcome, Timestamp, Inspected), GateError> {
+        let spec = checkout.process_spec(self.spec(job, log)?, &self.parts.agent_binary_dir)?;
+        let outcome = self.run_command(job, spec).await?;
+        let finished_at = Timestamp::now(&self.parts.clock)
+            .inspect_err(|error| self.record_capture_loss_or_clock(job, started_at, error))?;
+        let after = inspect(checkout.checkout())
+            .await
+            .map_err(|source| GateError::GitAfter {
+                worktree: checkout.checkout().as_path().to_owned(),
+                log: log.to_owned(),
+                source,
+            })
+            .inspect_err(|error| self.record_capture_loss(job, finished_at, error))?;
+        Ok((outcome, finished_at, after))
     }
 
     /// The last gate of `job`'s task, when `job` is answered with it without running: the worktree is clean at the
@@ -707,8 +818,7 @@ impl Service {
     }
 
     /// Runs the command of `job` to its end, its timeout or its cancellation.
-    async fn run_command(&self, job: &GateJob, log: &Path) -> Result<GateOutcome, GateError> {
-        let spec = self.spec(job, log)?;
+    async fn run_command(&self, job: &GateJob, spec: ProcessSpec) -> Result<GateOutcome, GateError> {
         let started = std::time::Instant::now();
         let command_args: String = std::iter::once(spec.program.as_path().display().to_string())
             .chain(spec.args.iter().cloned())
@@ -848,6 +958,18 @@ async fn inspect(worktree: &AbsolutePath) -> Result<Inspected, GitError> {
     Ok(Inspected { head, tree })
 }
 
+/// Validates a daemon-resolved filesystem path without losing its encoding.
+fn absolute(path: &Path) -> Result<AbsolutePath, GateError> {
+    let text = path.to_str().ok_or_else(|| GateError::Path {
+        path: path.to_owned(),
+        source: None,
+    })?;
+    AbsolutePath::from_str(text).map_err(|source| GateError::Path {
+        path: path.to_owned(),
+        source: Some(source),
+    })
+}
+
 /// Runs the jobs of `jobs`, one at a time in the order they arrive, until `shutdown` is cancelled or the queue is closed.
 ///
 /// A job waits as long as the ones before it run; when its task is stopped it keeps its place, and is answered
@@ -856,10 +978,14 @@ pub(super) async fn run_configured(
     mut jobs: mpsc::Receiver<GateJob>,
     parts: GateParts,
     history: History,
-    build: Build,
+    configuration: impl Into<GateConfiguration>,
     shutdown: CancellationToken,
 ) {
-    let mut service = Service::new(parts).with_history(history).with_build(build);
+    let configuration = configuration.into();
+    let mut service = Service::new(parts)
+        .with_history(history)
+        .with_build(configuration.build)
+        .with_verification(configuration.verify, probe_kernel());
     loop {
         let job = tokio::select! {
             () = shutdown.cancelled() => break,
