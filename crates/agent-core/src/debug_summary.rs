@@ -706,8 +706,10 @@ fn render_task_details(
     for t in tasks {
         write_line(out, &format!("### Task `{}` (`{}`)", t.id, t.agent));
         write_line(out, "");
-        if let Some(line) = sandbox.and_then(|map| map.get(&t.id)) {
-            write_line(out, &format!("- {line}"));
+        if let Some(status) = sandbox.and_then(|map| map.get(&t.id)) {
+            for line in status.lines() {
+                write_line(out, &format!("- {line}"));
+            }
         }
         let detail = t.last_run_end_detail.as_deref().unwrap_or("-");
         out.push_str("- Last run end detail: ");
