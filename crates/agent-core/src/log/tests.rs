@@ -307,6 +307,7 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
             "packed_refs_not_relocated",
             LogLevel::Warn,
         ),
+        (LogEvent::TestCensusMismatch, "test_census_mismatch", LogLevel::Warn),
     ];
 
     assert_eq!(LogEvent::ALL.len(), expected.len());
