@@ -335,7 +335,7 @@ async fn a_gate_on_a_merge_in_progress_is_run_and_recorded_as_not_clean() {
     git(&tree, &["merge", "-q", "--no-commit", "--no-ff", "side"]);
     rig.start();
 
-    let record = recorded(rig.ask(1, "test -f side.txt", LONG)).await;
+    let record = recorded(rig.ask(1, "test ! -f side.txt && test -f README.md", LONG)).await;
 
     assert_eq!(record.tree, GateTree::NotClean);
     assert_eq!(
