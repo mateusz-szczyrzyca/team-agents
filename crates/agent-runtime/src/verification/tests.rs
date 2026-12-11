@@ -262,7 +262,10 @@ async fn verification_names_its_temporary_directory_for_sqlite_too() {
         )
         .expect("spec");
     let temporary = spec.env.get(&EnvName::from_str("TMPDIR").expect("name")).cloned();
-    let sqlite = spec.env.get(&EnvName::from_str("SQLITE_TMPDIR").expect("name")).cloned();
+    let sqlite = spec
+        .env
+        .get(&EnvName::from_str("SQLITE_TMPDIR").expect("name"))
+        .cloned();
     assert_eq!(sqlite, temporary);
     assert!(sqlite.is_some());
     verification.close().await.expect("cleanup");
