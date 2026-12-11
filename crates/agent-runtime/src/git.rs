@@ -2097,7 +2097,7 @@ impl Git {
         feed: Feed<'_>,
     ) -> Result<Captured, GitError> {
         let span = git_span(operation);
-        async move {
+        let future = async move {
             let metadata = match &self.worktree_identity {
                 Some(identity) => Some(self.boundary_metadata(identity, None).await?),
                 None => None,
@@ -2148,8 +2148,9 @@ impl Git {
                 }
             }
         }
-        .instrument(span)
-        .await
+        .instrument(span);
+        // Metadata checks add state to every caller; keep that state off their async stacks.
+        Box::pin(future).await
     }
 
     /// Inspects task metadata off the async runtime and logs refusals with its worktree and issue.
