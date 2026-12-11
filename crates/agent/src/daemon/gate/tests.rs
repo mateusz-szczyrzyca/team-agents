@@ -1455,6 +1455,8 @@ async fn a_gate_on_a_tree_changed_since_a_pass_runs_again() {
 #[tokio::test]
 async fn a_changed_gate_command_runs_again_after_a_pass() {
     let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     rig.start();
     let count = rig.home.root().join("count");
