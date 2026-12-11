@@ -227,7 +227,7 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
 - **Recognising and fixing a refused access.** A blocked read or write fails with `Permission denied` on a path outside
   the allowed places. Add the needed path to `[sandbox] extra_writable` or `[sandbox] extra_readable` (an absolute path
   or a path under `~`; the path must exist when the configuration is loaded).
-- **What is not sandboxed and known limits.** Gates use their own verification sandbox (see "The gate"). Plan checks started directly by the daemon still run outside it.
+- **What is not sandboxed and known limits.** Gates and the checks of plans and workers' steps use their own verification sandbox and checkout (see "The gate" and the checks paragraph below it).
   Because the task's own directory (`tasks/<task>/`) is writable, records the daemon reads from it (`gate.json`,
   `checks.json`) could still be modified by a sandboxed agent until a later isolation layer moves them.
   The daemon hosts each sandboxed run's bus outside Landlock; the run cannot write the bus directory or read it
@@ -2753,6 +2753,15 @@ directory. `TMPDIR` is a fresh directory on the daemon's temporary filesystem, n
 and the temporary directory after the whole command group ends, including failure, timeout and cancellation.
 `[verify] keep_target = true` retains one task's Cargo target and Cargo home between gates; the default is `false`.
 Retention is faster, but an earlier commit's build can leave files that a later gate uses. Other caches remain fresh.
+
+The checks of a plan and of a worker's steps follow the same rule as the gate. A check judges the commit the worktree
+holds at the end of its run (or the commit a worker left, for a worker's step), never the files that are only in the
+worktree. The daemon checks that commit out into `AGENTS_HOME/verify/<task>/check-<pid>-<n>/` with the same `[verify]` policy as
+the gate: a command runs there under `agent sandbox-exec` (writes confined to that directory and its temporary directory),
+and an `exists` check reads that checkout. The sandbox is decided before the check starts: a kernel that cannot apply it
+fails the check with `sandbox_unavailable`. The checkout and its temporary directory are removed when the check has ended.
+A check of a run that ends with uncommitted changes in its worktree is still judged on the commit, and its judgement
+names the paths left out: `uncommitted, not judged: <paths>; commit them`. A check that passes on the commit still passes.
 
 The verification sandbox does not restrict networking or reads. Its private Cargo home downloads the dependencies
 named by `Cargo.lock`, with Cargo's checksum checks. Verified code can still read container secrets such as
