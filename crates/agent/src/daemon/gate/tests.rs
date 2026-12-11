@@ -367,6 +367,8 @@ async fn a_gate_on_a_tree_with_an_untracked_or_a_changed_file_is_recorded_as_not
 #[tokio::test]
 async fn a_gate_over_its_timeout_is_stopped_with_what_it_started_and_recorded_as_timed_out() {
     let mut rig = Rig::new().await;
+    // This fixture writes its PID outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     let pid_file = rig.home.root().join("pid");
     rig.start();
