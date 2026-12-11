@@ -199,10 +199,11 @@ async fn a_lead_that_is_done_without_a_gate_has_the_gate_run_by_the_harness_and_
 async fn a_gate_that_fails_once_and_then_passes_is_run_again_by_the_harness_and_the_lead_is_not_woken() {
     let mut rig = gate_rig("commit-clean").await;
     // A gate that fails the first time it runs in this home and passes afterwards, whatever the tree has.
-    let flaky = "if [ -e ../gate-ran-once ]; then exit 0; else touch ../gate-ran-once; exit 1; fi";
+    let marker = rig.home.root().join("gate-ran-once");
+    let flaky = format!("if [ -e {m} ]; then exit 0; else touch {m}; exit 1; fi", m = marker.display());
     let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
     assert!(config.contains("test ! -e gate-fails"), "{config}");
-    std::fs::write(rig.home.config_file(), config.replace("test ! -e gate-fails", flaky)).unwrap();
+    std::fs::write(rig.home.config_file(), config.replace("test ! -e gate-fails", &flaky)).unwrap();
     rig.start().await;
 
     let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
