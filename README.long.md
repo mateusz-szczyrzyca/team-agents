@@ -232,6 +232,9 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   `checks.json`) could still be modified by a sandboxed agent until a later isolation layer moves them.
   The daemon hosts each sandboxed run's bus outside Landlock; the run cannot write the bus directory or read it
   in `full`. Workspace scanning remains enabled, so delegation refuses immediately when no worker is free.
+  The daemon's git in a task's worktree or a verification checkout follows only the gitdir recorded at creation
+  (a missing creation record is refused, never inferred); a changed `.git`, `commondir`, reverse `gitdir` pointer,
+  or `config.worktree` logs `git_boundary_refused` and fails the task (and any running gate).
   macOS is not supported yet (non-`off` modes fail to start there).
 
 ### Control-socket authorization policy
