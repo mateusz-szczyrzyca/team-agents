@@ -290,4 +290,71 @@ mod control_daemon_process {
         let state = std::fs::read_to_string(home.state_file()).unwrap();
         assert!(state.contains(TEAM), "the refused stop leaves the team in the state");
     }
+
+    /// Every file under `dir`, read as bytes, with the sidecar files of the history database among them.
+    fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut found = Vec::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(current) = pending.pop() {
+            for entry in std::fs::read_dir(&current).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    let bytes = std::fs::read(&path).unwrap();
+                    found.push((path, bytes));
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_run_token_is_in_no_history_row_and_no_debug_bundle() {
+        let (dir, home) = home();
+        let results_file = seed_run(&home, "");
+        let worktree = results_file.parent().unwrap().to_path_buf();
+        // The fake CLI writes the names and values of the variables it was given to `.fake-env-names`.
+        std::fs::write(worktree.join(".fake-scenario"), "env-names AGENT_RUN_TOKEN").unwrap();
+        let daemon = start_daemon(&home);
+        eventually("the run's environment", || worktree.join(".fake-env-names").exists());
+        let names = std::fs::read_to_string(worktree.join(".fake-env-names")).unwrap();
+        let token = names
+            .lines()
+            .find_map(|line| line.strip_prefix("AGENT_RUN_TOKEN="))
+            .unwrap()
+            .to_owned();
+        assert_eq!(token.len(), 64, "the run got its own token: {names}");
+        // `agent debug` reads the secrets file of the home; an empty one holds no secret.
+        let secrets = home.root().join("secrets.toml");
+        std::fs::write(&secrets, "").unwrap();
+        std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let bundle = dir.path().join("bundle");
+        let debug = agent()
+            .arg("debug")
+            .arg("--team")
+            .arg(TEAM)
+            .arg("--out")
+            .arg(&bundle)
+            .env("AGENTS_HOME", home.root())
+            .env_remove("AGENT_RUN_HOME")
+            .env_remove("AGENT_RUN_TASK")
+            .env_remove("AGENT_RUN_TOKEN")
+            .output()
+            .unwrap();
+        assert!(debug.status.success(), "{}", String::from_utf8_lossy(&debug.stderr));
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+
+        let needle = token.as_bytes();
+        let contains = |haystack: &[u8]| haystack.windows(needle.len()).any(|window| window == needle);
+        let history: Vec<Vec<u8>> = ["history.db", "history.db-wal"]
+            .iter()
+            .filter_map(|name| std::fs::read(home.root().join(name)).ok())
+            .collect();
+        assert!(!history.is_empty(), "the history database was written");
+        assert!(history.iter().all(|bytes| !contains(bytes)), "the run token is in no history row");
+        let leaked: Vec<PathBuf> = files_under(&bundle).into_iter().filter(|(_, bytes)| contains(bytes)).map(|(path, _)| path).collect();
+        assert!(leaked.is_empty(), "no debug bundle holds the run token: {leaked:?}");
+    }
 }
