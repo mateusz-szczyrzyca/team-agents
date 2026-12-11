@@ -10,7 +10,7 @@ use agent_core::state::{
 };
 use agent_core::status::TaskStatus;
 
-use super::super::fixture::{Daemon, PATIENCE, answer, commit_worktree, n};
+use super::super::fixture::{Daemon, PATIENCE, answer, n};
 use super::PlanQuestion;
 use crate::fixtures::{LIST, at, normal, repo, solo_state, task, team_id};
 
@@ -1108,7 +1108,7 @@ async fn a_daemon_that_starts_ends_the_check_a_dead_daemon_left_running() {
 #[tokio::test]
 async fn two_done_steps_with_commands_run_one_after_the_other_and_show_in_status() {
     let mut daemon = with_bounces(&solo_state(), 0);
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     let plan = concat!(
         "Finish it.\n\n1. Work\n",
@@ -1118,7 +1118,6 @@ async fn two_done_steps_with_commands_run_one_after_the_other_and_show_in_status
         "    Check: /bin/sh -c 'test \"$(cat order.txt)\" = first && echo second >> order.txt && printf \"first\\nsecond\\n\" | cmp - order.txt && seq 1 60 && exit 7'\n",
     );
     std::fs::write(dir.join(".agent/plan.md"), plan).unwrap();
-    commit_worktree(&dir);
     daemon.start().await;
 
     let _state = daemon.status_is(1, TaskStatus::Done).await;
