@@ -636,4 +636,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 69,
         sql: include_str!("069-packed-refs-event.sql"),
     },
+    Migration {
+        version: 70,
+        sql: include_str!("070-test-census-event.sql"),
+    },
 ];

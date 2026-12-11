@@ -368,7 +368,7 @@ fn task_events(facts: &mut RoundFacts, task: &TaskId, events: &[(Timestamp, Hist
         {
             match record.result.outcome {
                 GateOutcome::Passed => passed_gate = true,
-                GateOutcome::Failed { .. } | GateOutcome::TimedOut => {
+                GateOutcome::Failed { .. } | GateOutcome::TimedOut | GateOutcome::TestCensusMismatch { .. } => {
                     facts.gates_failed_before_pass = facts.gates_failed_before_pass.saturating_add(1);
                 }
             }

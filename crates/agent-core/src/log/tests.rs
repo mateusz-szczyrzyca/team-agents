@@ -307,6 +307,7 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
             "packed_refs_not_relocated",
             LogLevel::Warn,
         ),
+        (LogEvent::TestCensusMismatch, "test_census_mismatch", LogLevel::Warn),
     ];
 
     assert_eq!(LogEvent::ALL.len(), expected.len());
@@ -577,4 +578,13 @@ fn sandbox_log_events_have_expected_names_and_levels() {
     assert_eq!(LogEvent::SandboxApplied.level(), LogLevel::Info);
     assert_eq!(LogEvent::SandboxUnavailable.as_str(), "sandbox_unavailable");
     assert_eq!(LogEvent::SandboxUnavailable.level(), LogLevel::Error);
+}
+
+#[test]
+fn census_mismatch_event_has_its_stable_warning_level() {
+    let event = "test_census_mismatch".parse::<LogEvent>();
+    assert!(
+        matches!(&event, Ok(event) if event.as_str() == "test_census_mismatch" && event.level() == LogLevel::Warn),
+        "{event:?}"
+    );
 }
