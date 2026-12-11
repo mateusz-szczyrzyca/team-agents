@@ -242,3 +242,10 @@ fn a_single_test_nextest_summary_counts_as_complete() {
         }
     );
 }
+
+#[test]
+fn a_summary_text_after_other_output_on_its_line_is_not_a_nextest_summary() {
+    let text = "gate log: Summary [   0.001s] 9 tests run: 9 passed, 0 skipped\n     Summary [   0.004s] 2 tests run: 2 passed, 0 skipped";
+
+    assert_eq!(summary_counts(text), Ok(SummaryCounts { ran: 2, skipped: 0 }));
+}
