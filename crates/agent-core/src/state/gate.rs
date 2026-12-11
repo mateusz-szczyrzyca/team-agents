@@ -245,6 +245,27 @@ mod tests {
     }
 
     #[test]
+    fn a_census_mismatch_summary_writes_the_counts_as_numbers_or_unknown() {
+        let cases = [
+            (Some(1), Some(1), "ran 1, skipped 1"),
+            (None, None, "ran unknown, skipped unknown"),
+        ];
+
+        for (ran, skipped, expected) in cases {
+            let outcome = GateOutcome::TestCensusMismatch {
+                listed: 2,
+                ran,
+                skipped,
+            };
+
+            assert_eq!(
+                record(GateTree::Clean, outcome).summary(),
+                format!("test_census_mismatch (listed 2, {expected}) at 26b65de")
+            );
+        }
+    }
+
+    #[test]
     fn a_record_is_written_with_its_tree_and_its_result_and_read_back_equal() {
         let original = record(GateTree::NotClean, GateOutcome::Passed);
 
