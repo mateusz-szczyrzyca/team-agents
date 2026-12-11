@@ -2,6 +2,10 @@
 //! --file`, and a running task that is paused, unpaused and stopped with `agent pause`, `unpause` and `stop`.
 
 #[cfg(test)]
+#[path = "support/recorded_worktree.rs"]
+mod recorded_worktree;
+
+#[cfg(test)]
 mod steering_process {
     use std::num::NonZeroU32;
     use std::path::{Path, PathBuf};
@@ -116,7 +120,7 @@ mod steering_process {
         state.insert_team(team).unwrap();
         std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
         let worktree = home.worktree_dir(&repo(), &task());
-        std::fs::create_dir_all(&worktree).unwrap();
+        crate::recorded_worktree::create(&home, &worktree, "fixture\n");
         std::fs::write(worktree.join(".fake-scenario"), scenario).unwrap();
         (dir, home)
     }
@@ -417,11 +421,11 @@ mod steering_process {
         std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
 
         let coord_worktree = home.worktree_dir(&repo(), &coord_id);
-        std::fs::create_dir_all(&coord_worktree).unwrap();
+        crate::recorded_worktree::create(&home, &coord_worktree, "fixture\n");
         std::fs::write(coord_worktree.join(".fake-scenario"), "busy").unwrap();
 
         let member_worktree = home.worktree_dir(&repo(), &member_id);
-        std::fs::create_dir_all(&member_worktree).unwrap();
+        crate::recorded_worktree::create(&home, &member_worktree, "fixture\n");
         std::fs::write(member_worktree.join(".fake-scenario"), "busy").unwrap();
 
         create_swap_bus_team(&home, &bus_binary, TEAM_ID, &coord_id, &member_id);
