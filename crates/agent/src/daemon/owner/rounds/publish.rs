@@ -2166,7 +2166,7 @@ impl Owner {
         now: Timestamp,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
-        let back = Back {
+        let mut back = Back {
             count: Count::Told,
             prompt: AutopilotPrompt::GateNotPassed,
             variables: vec![("reason", hold.to_string())],
@@ -2177,6 +2177,25 @@ impl Owner {
             ),
             undone: "a gate that passes",
         };
+        if let Some(record) = self.parts.store.load_gate_record(&site.lead.task).await?
+            && &record.result.head == tip
+            && let agent_core::state::GateOutcome::TestCensusMismatch { listed, ran, skipped } = record.result.outcome
+        {
+            back.prompt = AutopilotPrompt::GateTestCensusMismatch;
+            back.variables = vec![
+                ("listed", listed.to_string()),
+                (
+                    "ran",
+                    ran.map_or_else(|| "unknown".to_owned(), |count| count.to_string()),
+                ),
+                (
+                    "skipped",
+                    skipped.map_or_else(|| "unknown".to_owned(), |count| count.to_string()),
+                ),
+                ("log", record.result.log.as_path().display().to_string()),
+            ];
+            back.outcome = "test_census_mismatch";
+        }
         self.send_lead_back(site, publication, tip, &back, now, look).await
     }
 

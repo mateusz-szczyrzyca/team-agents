@@ -716,7 +716,7 @@ impl AutopilotPrompt {
             Self::PrLeadInstructions => &["description_file"],
             Self::ReviewGateMissing => &["head"],
             Self::GateNotPassed => &["branch", "reason", "sent", "limit"],
-            Self::GateTestCensusMismatch => &["listed", "ran", "skipped", "log"],
+            Self::GateTestCensusMismatch => &["branch", "listed", "ran", "skipped", "log", "sent", "limit"],
             Self::BranchNotJoined => BRANCH_VARIABLES,
             Self::ForeignCommits => &["branch", "base", "commits"],
             Self::TeamAsleep => &["team", "items", "minutes", "tasks", "woken", "limit"],

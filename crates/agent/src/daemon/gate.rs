@@ -212,9 +212,6 @@ pub(super) enum GateError {
         /// Executable validation failure.
         source: InvalidValue,
     },
-    /// The daemon-owned inventory cache is invalid.
-    #[error("invalid census cache")]
-    CensusCache(#[from] serde_json::Error),
     /// The private wrapper transcript is absent, invalid or unreadable.
     #[error("the gate command cannot be started: invalid sandbox diagnostics {path:?}")]
     Wrapper {
@@ -360,7 +357,6 @@ impl GateError {
             | Self::CensusCommand { .. }
             | Self::CensusEncoding { .. }
             | Self::CensusProgram { .. }
-            | Self::CensusCache(_)
             | Self::Metadata(_)
             | Self::ReadMetadata { .. }
             | Self::Log { .. }
@@ -385,7 +381,6 @@ impl GateError {
                 | Self::CensusCommand { .. }
                 | Self::CensusEncoding { .. }
                 | Self::CensusProgram { .. }
-                | Self::CensusCache(_)
                 | Self::Metadata(_)
                 | Self::ReadMetadata { .. }
                 | Self::Wrapper { .. }
@@ -737,63 +732,6 @@ impl Service {
         }
     }
 
-    /// Compares the pinned inventories of a round, retaining daemon-owned cached lists.
-    async fn removed_in_round(
-        &mut self,
-        job: &GateJob,
-        base: &CommitId,
-        tip: &CommitId,
-    ) -> Result<Vec<String>, GateError> {
-        let base = self.cached_list(job, base).await?;
-        let tip = self.cached_list(job, tip).await?;
-        Ok(agent_core::census::removed_tests(&base, &tip))
-    }
-
-    /// Reads only daemon-owned cached inventories, building missing pinned commits once.
-    async fn cached_list(
-        &mut self,
-        job: &GateJob,
-        head: &CommitId,
-    ) -> Result<agent_core::census::CensusList, GateError> {
-        let directory = self.parts.store.home().root().join("verify/census");
-        let path = directory.join(format!("{head}.json"));
-        if let Some(cached) =
-            read_text_file(&path, output::CAPTURE_BYTES)
-                .await
-                .map_err(|source| GateError::ReadMetadata {
-                    path: path.clone(),
-                    source,
-                })?
-        {
-            return Ok(serde_json::from_str(&cached.text)?);
-        }
-        let (log, _) = self.open_log(&job.task).await?;
-        let checkout = self.prepare_verification(job, head).await?;
-        let listed = self.list_checkout(job, &checkout, &log).await;
-        let cleanup = checkout.close().await;
-        let list = match listed {
-            Ok(list) => {
-                cleanup?;
-                list
-            }
-            Err(error) => {
-                if let Err(cleanup) = cleanup {
-                    // Preserve the listing failure while reporting teardown independently.
-                    tracing::warn!(task = %job.task, error = %error_chain(&cleanup), "cannot remove census verification");
-                }
-                return Err(error);
-            }
-        };
-        tokio::fs::create_dir_all(&directory)
-            .await
-            .map_err(|source| GateError::Log {
-                path: directory,
-                source,
-            })?;
-        replace_text_file(&path, &serde_json::to_string(&list)?, 0o600).await?;
-        Ok(list)
-    }
-
     /// Lists the tests inside the same isolated checkout as the gate.
     async fn list_checkout(
         &self,
@@ -863,7 +801,7 @@ impl Service {
                         ran,
                         skipped,
                     };
-                    tracing::warn!(event = LogEvent::TestCensusMismatch.as_str(), task = %job.task, listed = runnable, ran = ?ran, skipped = ?skipped, log = %log.display(), "gate test census mismatch");
+                    tracing::warn!(event = LogEvent::TestCensusMismatch.as_str(), task = %job.task, listed = runnable, ran = ran, skipped = skipped, log = %log.display(), "gate test census mismatch");
                 }
             }
         }
