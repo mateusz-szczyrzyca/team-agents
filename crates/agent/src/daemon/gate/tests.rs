@@ -2179,3 +2179,89 @@ async fn verification_gate_companion_binds_the_original_mode_and_commit_even_whe
         );
     }
 }
+
+#[tokio::test]
+async fn verification_gate_keeps_its_sources_and_record_when_the_live_worktree_changes_mid_gate() {
+    for commit_change in [false, true] {
+        let mut rig = Rig::new().await;
+        let live = rig.worktree(1);
+        let judged = git(&live, &["rev-parse", "HEAD"]);
+        rig.start();
+        let answer = rig.ask(
+            1,
+            "mkfifo release; printf 'ready=%s\\n' \"$PWD\"; read release < release; rm release; test \"$(cat README.md)\" = 'task 1'",
+            LONG,
+        );
+        let log = rig.home.gate_log(&task(1), std::num::NonZeroU32::new(1).unwrap());
+        if matches!(probe_kernel(), KernelSupport::NoLandlock | KernelSupport::UnsupportedOs) {
+            assert_eq!(answer.await.unwrap().unwrap_err().kind, FailureKind::Refused);
+            rig.shutdown.cancel();
+            rig.service.take().unwrap().await.unwrap();
+            continue;
+        }
+        eventually("gate readiness in captured output", || {
+            match std::fs::read_to_string(&log) {
+                Ok(text) => text.starts_with("ready="),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => panic!("cannot read gate readiness: {error}"),
+            }
+        })
+        .await;
+        let output = std::fs::read_to_string(&log).unwrap();
+        let checkout = Path::new(output.trim().strip_prefix("ready=").unwrap());
+        std::fs::write(live.join("README.md"), "changed during verification\n").unwrap();
+        if commit_change {
+            git(&live, &["add", "README.md"]);
+            git(&live, &["commit", "-qm", "Live change during gate"]);
+        }
+        std::fs::write(checkout.join("release"), "continue\n").unwrap();
+        let record = recorded(answer).await;
+        rig.shutdown.cancel();
+        rig.service.take().unwrap().await.unwrap();
+        assert_eq!(record.result.outcome, GateOutcome::Passed);
+        assert_eq!(record.result.head.as_str(), judged);
+        assert_eq!(rig.saved_record(1), record);
+        assert_eq!(
+            std::fs::read_to_string(live.join("README.md")).unwrap(),
+            "changed during verification\n"
+        );
+        assert_eq!(git(&live, &["rev-parse", "HEAD"]) == judged, !commit_change);
+        assert!(!checkout.exists());
+    }
+}
+
+#[tokio::test]
+async fn verification_gate_excludes_files_present_only_in_an_uncommitted_merge() {
+    let rig = Rig::new().await;
+    let live = rig.worktree(1);
+    let judged = git(&live, &["rev-parse", "HEAD"]);
+    git(&live, &["switch", "-q", "-c", "side"]);
+    std::fs::write(live.join("merge-only"), "uncommitted merge\n").unwrap();
+    git(&live, &["add", "merge-only"]);
+    git(&live, &["commit", "-qm", "Side"]);
+    git(&live, &["switch", "-q", "main"]);
+    git(&live, &["merge", "-q", "--no-commit", "--no-ff", "side"]);
+    let merge_before = git(&live, &["rev-parse", "MERGE_HEAD"]);
+    let (job, _answer) = rig.job(1, "test ! -e merge-only", LONG);
+    let mut service = Service::new(rig.parts());
+    let result = service.execute(&job).await;
+    if matches!(probe_kernel(), KernelSupport::NoLandlock | KernelSupport::UnsupportedOs) {
+        assert!(matches!(
+            result,
+            Err(GateError::Verification {
+                source: VerificationError::SandboxUnavailable { .. }
+            })
+        ));
+        return;
+    }
+    let record = result.unwrap();
+    assert_eq!(record.result.outcome, GateOutcome::Passed);
+    assert_eq!(record.result.head.as_str(), judged);
+    assert_eq!(record.tree, GateTree::NotClean);
+    assert!(!record.counts_as_pass());
+    assert_eq!(git(&live, &["rev-parse", "MERGE_HEAD"]), merge_before);
+    assert_eq!(
+        std::fs::read_to_string(live.join("merge-only")).unwrap(),
+        "uncommitted merge\n"
+    );
+}
