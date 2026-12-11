@@ -250,7 +250,7 @@ impl VerificationCheckout {
             .map_err(|source| io("write sandbox rules", rules_file.as_path(), source))
     }
 
-    fn environment_paths(&self) -> [(&'static str, PathBuf); 6] {
+    fn environment_paths(&self) -> [(&'static str, PathBuf); 7] {
         let root = self.directory.as_path();
         [
             ("CARGO_TARGET_DIR", root.join("build/target")),
@@ -259,6 +259,8 @@ impl VerificationCheckout {
             ("GOPATH", root.join("go-path")),
             ("XDG_CACHE_HOME", root.join("xdg-cache")),
             ("TMPDIR", self.temporary.as_path().to_owned()),
+            // SQLite falls back to /var/tmp without this, which the sandbox refuses.
+            ("SQLITE_TMPDIR", self.temporary.as_path().to_owned()),
         ]
     }
 

@@ -297,6 +297,8 @@ impl<'a> Normalized<'a> {
                 format!("{indent}took <duration>")
             } else if trimmed.starts_with("prompt: ") && trimmed.contains(" lines, ") {
                 format!("{indent}prompt: <n> lines, <n> bytes")
+            } else if let Some(label) = path_sized_label(trimmed) {
+                format!("{indent}----- {label} (<n> bytes) -----")
             } else if trimmed.starts_with("… ") && trimmed.ends_with(" more lines") {
                 format!("{indent}… <n> more lines")
             } else if trimmed.contains(".fake-") && trimmed.contains(" (+") {
@@ -316,6 +318,18 @@ impl<'a> Normalized<'a> {
         text.push('\n');
         self.text = text;
     }
+}
+
+/// Labels of the blocks whose byte count depends on the home's path: the text under them names the gate log, the
+/// questions file or the notification's paths, so the count grows with the length of the TMPDIR.
+const PATH_SIZED_LABELS: [&str; 3] = ["pull request body", "notification", "findings sent to the team"];
+
+/// The label of a story block whose byte count depends on the path, when `line` opens one.
+fn path_sized_label(line: &str) -> Option<&'static str> {
+    let rest = line.strip_prefix("----- ")?;
+    PATH_SIZED_LABELS
+        .into_iter()
+        .find(|label| rest.strip_prefix(label).is_some_and(|tail| tail.starts_with(" (")))
 }
 
 /// Whether `text` is the rest of an ID after its prefix: `YYYYMMDD-HHMMSS-xxxx`.
