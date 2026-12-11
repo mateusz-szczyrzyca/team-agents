@@ -2450,3 +2450,203 @@ async fn verification_gate_records_its_mode_in_the_companion_and_daemon_history_
         Some(&serde_json::json!(record.result.head.as_str()))
     );
 }
+
+/// A tiny nextest listing executable; no fixture builds this workspace.
+fn census_cargo(rig: &mut Rig) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = rig.home.root().join("census-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    std::fs::write(
+        &cargo,
+        r#"#!/bin/sh
+set -eu
+[ "$*" = 'nextest list --workspace --all-features --locked --ignore-default-filter --message-format json' ]
+cat census.json
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
+    rig.agent_path.insert(0, abs(&bin));
+}
+
+#[tokio::test]
+async fn census_checks_captured_gate_counts_and_off_preserves_existing_behavior() {
+    for (mode, script, expected) in [
+        (
+            "nextest",
+            "printf 'Summary [0.1s] 1 tests run: 1 passed, 1 skipped\n'",
+            serde_json::json!({"kind":"test_census_mismatch","listed":2,"ran":1,"skipped":1}),
+        ),
+        (
+            "nextest",
+            "printf 'Summary [0.1s] 2 tests run: 2 passed, 1 skipped\n'",
+            serde_json::json!({"kind":"passed"}),
+        ),
+        (
+            "nextest",
+            "true",
+            serde_json::json!({"kind":"test_census_mismatch","listed":2,"ran":null,"skipped":null}),
+        ),
+        (
+            "nextest",
+            "printf 'Summary [0.1s] 2 tests run: 2 passed, 1 skipped\nSummary [0.1s] 2 tests run: 2 passed, 1 skipped\n'",
+            serde_json::json!({"kind":"test_census_mismatch","listed":2,"ran":null,"skipped":null}),
+        ),
+        (
+            "off",
+            "printf 'Summary [0.1s] 1 tests run: 1 passed, 1 skipped\n'",
+            serde_json::json!({"kind":"passed"}),
+        ),
+    ] {
+        let mut rig = Rig::new().await;
+        let config = agent_core::config::Config::from_toml_str(&format!(
+            "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\nsandbox=false\ncensus='{mode}'\n"
+        ))
+        .unwrap();
+        rig.verify = *config.verify();
+        census_cargo(&mut rig);
+        let worktree = rig.worktree(1);
+        std::fs::write(worktree.join("census.json"), r#"{"rust-suites":{"fixture":{"testcases":{"a":{"ignored":false},"b":{"ignored":false},"ignored":{"ignored":true}}}}}"#).unwrap();
+        git(&worktree, &["add", "census.json"]);
+        git(&worktree, &["commit", "-qm", "Add census fixture"]);
+        rig.start();
+        let record = recorded(rig.ask(1, script, LONG)).await;
+        assert_eq!(
+            serde_json::to_value(record.result.outcome).unwrap(),
+            expected,
+            "mode {mode}, script {script}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn census_listing_failure_preserves_a_failed_gate_and_refuses_a_passing_gate() {
+    for exit in [7, 0] {
+        let mut rig = Rig::new().await;
+        let config = agent_core::config::Config::from_toml_str(
+            "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\nsandbox=false\ncensus='nextest'\n",
+        )
+        .unwrap();
+        rig.verify = *config.verify();
+        census_cargo(&mut rig);
+        rig.worktree(1);
+        let mut service = Service::new(rig.parts()).with_verification(rig.verify, probe_kernel());
+        // A listing after the gate would succeed; the pristine checkout has no census.json.
+        let script = format!(
+            r#"printf '%s' '{{"rust-suites":{{}}}}' > census.json
+printf 'gate command ran\n'
+exit {exit}"#
+        );
+        let (job, _answer) = rig.job(1, &script, LONG);
+        let result = service.execute(&job).await;
+        let log = std::fs::read_to_string(rig.home.gate_log(&task(1), NonZeroU32::MIN)).unwrap();
+        assert!(
+            log.contains("gate command ran"),
+            "the gate must run after the listing fails"
+        );
+        if exit == 0 {
+            assert!(matches!(result, Err(GateError::CensusCommand { .. })));
+            assert!(!rig.record_file(1).exists());
+        } else {
+            let record = result.expect("the failed gate must be recorded despite the listing failure");
+            assert_eq!(
+                record.result.outcome,
+                GateOutcome::Failed {
+                    exit_code: std::num::NonZeroI32::new(exit).unwrap()
+                }
+            );
+            assert_eq!(rig.saved_record(1), record);
+        }
+    }
+}
+
+/// A nextest listing that prints more than the capture keeps, so its output is refused.
+fn census_cargo_flooding(rig: &mut Rig) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = rig.home.root().join("census-flood-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    std::fs::write(&cargo, "#!/bin/sh\nhead -c 16777217 /dev/zero\n").unwrap();
+    std::fs::set_permissions(cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
+    rig.agent_path.insert(0, abs(&bin));
+}
+
+#[tokio::test]
+async fn a_census_listing_that_is_refused_stops_the_gate_before_it_runs() {
+    let mut rig = Rig::new().await;
+    let config = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\nsandbox=false\ncensus='nextest'\n",
+    )
+    .unwrap();
+    rig.verify = *config.verify();
+    census_cargo_flooding(&mut rig);
+    rig.worktree(1);
+    let mut service = Service::new(rig.parts()).with_verification(rig.verify, probe_kernel());
+    // The gate fails, which is the case where a refused listing used to be recorded as a plain failure.
+    let (job, _answer) = rig.job(1, "exit 7", LONG);
+    let result = service.execute(&job).await;
+    assert!(
+        matches!(result, Err(GateError::OutputLimit)),
+        "a refused listing must stop the gate with its own error"
+    );
+    assert!(!rig.record_file(1).exists(), "no gate record for a refused listing");
+}
+
+#[tokio::test]
+async fn census_rejects_a_run_that_omits_a_default_filtered_binary() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut rig = Rig::new().await;
+    let config = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\nsandbox=false\ncensus='nextest'\n",
+    )
+    .unwrap();
+    rig.verify = *config.verify();
+    let bin = rig.home.root().join("filter-cargo");
+    std::fs::create_dir(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    std::fs::write(
+        &cargo,
+        r#"#!/bin/sh
+set -eu
+[ -f .config/nextest.toml ]
+case " $* " in
+    *' --ignore-default-filter '*) cat census-full.json ;;
+    *) cat census-filtered.json ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
+    rig.agent_path.insert(0, abs(&bin));
+    let worktree = rig.worktree(1);
+    std::fs::create_dir(worktree.join(".config")).unwrap();
+    std::fs::write(
+        worktree.join(".config/nextest.toml"),
+        "[profile.default]\ndefault-filter = 'not binary(hidden)'\n",
+    )
+    .unwrap();
+    std::fs::write(worktree.join("census-filtered.json"), r#"{"rust-suites":{"visible":{"status":"listed","testcases":{"one":{"ignored":false}}},"hidden":{"status":"skipped-default-filter","testcases":{}}}}"#).unwrap();
+    std::fs::write(worktree.join("census-full.json"), r#"{"rust-suites":{"visible":{"status":"listed","testcases":{"one":{"ignored":false}}},"hidden":{"status":"listed","testcases":{"one":{"ignored":false}}}}}"#).unwrap();
+    git(
+        &worktree,
+        &[
+            "add",
+            ".config/nextest.toml",
+            "census-filtered.json",
+            "census-full.json",
+        ],
+    );
+    git(&worktree, &["commit", "-qm", "Configure a default-filtered binary"]);
+    rig.start();
+    let record = recorded(rig.ask(1, "printf 'Summary [0.1s] 1 test run: 1 passed, 1 skipped\n'", LONG)).await;
+    assert_eq!(
+        record.result.outcome,
+        GateOutcome::TestCensusMismatch {
+            listed: 2,
+            ran: Some(1),
+            skipped: Some(1)
+        }
+    );
+}

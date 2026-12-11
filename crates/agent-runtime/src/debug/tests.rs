@@ -1124,3 +1124,21 @@ async fn debug_reports_verification_defaults_and_explicit_cache_and_sandbox_poli
         );
     }
 }
+
+#[tokio::test]
+async fn debug_reports_the_census_policy_on_its_own_line() {
+    let (_dir, home, args) = fixture();
+    std::fs::write(
+        home.config_file(),
+        "[agents.codex-1]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex-1\"]\n[verify]\ncensus = \"nextest\"\n",
+    )
+    .expect("configuration");
+    let result = execute_debug(&home, args, None, &mut Vec::new())
+        .await
+        .expect("debug bundle");
+    let summary = std::fs::read_to_string(result.summary_path).expect("summary");
+    assert!(
+        summary.lines().any(|line| line.trim() == "- verify census: nextest"),
+        "{summary}"
+    );
+}

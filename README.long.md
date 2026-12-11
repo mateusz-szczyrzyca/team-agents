@@ -326,7 +326,8 @@ You can run the daemon and the read-only dashboard as two rootless Podman contai
 `team-agents-web`) built from one image (`localhost/team-agents:latest`), managed by `systemd --user` through Quadlet.
 The image packages `agent`, `agent-web`, `agentbus`, `prompts/` (via `AGENTS_PROMPTS_DIR=/usr/local/share/team-agents/prompts`),
 pinned Rust, Go, and Node.js toolchains, what `agent gate` needs in a run (`cargo-nextest`, `python3`, and the linters of
-`make lint`, with the pins of `tools/install-linters.sh` — no `make tools` in the container), and all four agent CLIs
+`make lint`, with the pins of `tools/install-linters.sh` — no `make tools` in the container), `sqlite3` (to query
+`history.db`) and `psmisc` (`pstree`, `killall`) for the agents' diagnostics, and all four agent CLIs
 (`claude`, `codex`, `agy`, `opencode`) with `DISABLE_AUTOUPDATER=1`, so you do not need to install those toolchains or
 CLIs on the host.
 
@@ -2759,6 +2760,10 @@ directory, so SQLite does not fall back to `/var/tmp`, which the sandbox refuses
 and the temporary directory after the whole command group ends, including failure, timeout and cancellation.
 `[verify] keep_target = true` retains one task's Cargo target and Cargo home between gates; the default is `false`.
 Retention is faster, but an earlier commit's build can leave files that a later gate uses. Other caches remain fresh.
+
+`[verify] census = "nextest"` makes the daemon run `cargo nextest list --ignore-default-filter --workspace --all-features --locked --message-format json` in the pinned tip's verification checkout. It counts every binary-qualified, non-ignored test and compares that count with exactly one nextest `Summary [` line captured directly from the gate process. A default filter that leaves runnable tests out of the gate fails the census. A missing or ambiguous summary, or a different run count, sends the round back with `test_census_mismatch`, the counts and the gate log. The daemon never reads counts back from a checkout-visible file. If the inventory command fails, the gate still runs: a failing gate keeps its output and failure record, while a passing gate is refused without a usable inventory. Captured output is limited to 16 MiB per stream; a pipe left open for five seconds after the supervised command ends refuses verification. The default, `"off"`, preserves exit-status gate decisions. Base inventory caching and removed-test enforcement are delivered in the next part.
+
+The census adds a `test_census_mismatch` gate outcome carrying the listed, run and skipped counts. Old gate records still load; older binaries cannot read the new outcome. History schema 70 admits the warning and preserves existing logs, round links, search entries and cursors. Keep a pre-upgrade history backup before downgrading: older daemons refuse a newer history schema.
 
 The verification sandbox does not restrict networking or reads. Its private Cargo home downloads the dependencies
 named by `Cargo.lock`, with Cargo's checksum checks. Verified code can still read container secrets such as

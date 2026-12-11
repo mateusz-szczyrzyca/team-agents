@@ -51,6 +51,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod account_view;
 pub mod board_done;
+pub mod census;
 pub mod cli;
 pub mod commits;
 pub mod config;

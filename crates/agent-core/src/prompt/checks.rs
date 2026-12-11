@@ -23,6 +23,8 @@ pub enum ChecksPrompt {
     IssueTestBinary,
     /// The reason: the mode of an existing test file changed.
     IssueTestMode,
+    /// The reason: a test the merge base listed is gone from the tip.
+    IssueRemovedTest,
     /// The reason: a protected file was changed.
     IssueProtected,
     /// The reason: a test of a `RED:` commit was edited by a later commit.
@@ -67,6 +69,8 @@ pub enum ChecksPrompt {
     QuestionTitleNoTests,
     /// The title of the question about code committed before its failing test.
     QuestionTitleCodeBeforeRed,
+    /// The title of the question about a test of the base the tip no longer lists.
+    QuestionTitleRemovedTest,
     /// The title of a question about several paths of one kind.
     QuestionTitleGroup,
     /// The title of the question about the commits that changed frozen tests.
@@ -109,6 +113,7 @@ impl ChecksPrompt {
         Self::IssueTestEdited,
         Self::IssueTestBinary,
         Self::IssueTestMode,
+        Self::IssueRemovedTest,
         Self::IssueProtected,
         Self::IssueRedEdited,
         Self::IssueNoTests,
@@ -131,6 +136,7 @@ impl ChecksPrompt {
         Self::QuestionTitlePath,
         Self::QuestionTitleNoTests,
         Self::QuestionTitleCodeBeforeRed,
+        Self::QuestionTitleRemovedTest,
         Self::QuestionTitleGroup,
         Self::QuestionTitleCommits,
         Self::QuestionCommit,
@@ -161,6 +167,7 @@ impl ChecksPrompt {
             ),
             Self::IssueTestBinary => ("harness/checks/issue-test-binary.md", Audience::Model, &["path"]),
             Self::IssueTestMode => ("harness/checks/issue-test-mode.md", Audience::Model, &["path"]),
+            Self::IssueRemovedTest => ("harness/checks/issue-removed-test.md", Audience::Model, &["name"]),
             Self::IssueProtected => (
                 "harness/checks/issue-protected.md",
                 Audience::Model,
@@ -219,6 +226,7 @@ impl ChecksPrompt {
             | Self::QuestionTitlePath
             | Self::QuestionTitleNoTests
             | Self::QuestionTitleCodeBeforeRed
+            | Self::QuestionTitleRemovedTest
             | Self::QuestionInvalidVerdict
             | Self::QuestionTitleGroup
             | Self::QuestionTitleCommits
@@ -271,6 +279,7 @@ impl ChecksPrompt {
             | Self::IssueTestEdited
             | Self::IssueTestBinary
             | Self::IssueTestMode
+            | Self::IssueRemovedTest
             | Self::IssueProtected
             | Self::IssueRedEdited
             | Self::IssueNoTests
@@ -288,6 +297,7 @@ impl ChecksPrompt {
             | Self::QuestionTitlePath
             | Self::QuestionTitleNoTests
             | Self::QuestionTitleCodeBeforeRed
+            | Self::QuestionTitleRemovedTest
             | Self::QuestionInvalidVerdict
             | Self::QuestionTitleGroup
             | Self::QuestionTitleCommits
@@ -321,6 +331,11 @@ impl ChecksPrompt {
             Self::QuestionTitleCodeBeforeRed => {
                 PromptSpec::new("harness/checks/question-title-code-before-red.md", Audience::Human, &[])
             }
+            Self::QuestionTitleRemovedTest => PromptSpec::new(
+                "harness/checks/question-title-removed-test.md",
+                Audience::Human,
+                &["name"],
+            ),
             Self::QuestionInvalidVerdict => {
                 PromptSpec::new("harness/checks/question-invalid-verdict.md", Audience::Human, &[])
             }
@@ -379,6 +394,7 @@ impl ChecksPrompt {
             | Self::IssueTestEdited
             | Self::IssueTestBinary
             | Self::IssueTestMode
+            | Self::IssueRemovedTest
             | Self::IssueProtected
             | Self::IssueRedEdited
             | Self::IssueNoTests

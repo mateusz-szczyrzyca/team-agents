@@ -166,7 +166,7 @@ enum RecordedCheck {
     /// The checkout and bounded gate record were validated.
     Trusted {
         /// Reader pinned to creation-time metadata.
-        reader: agent_runtime::git::trusted::reads::TrustedGitRead,
+        reader: Box<agent_runtime::git::trusted::reads::TrustedGitRead>,
         /// Last recorded gate, if any.
         gate: Option<agent_core::state::GateRecord>,
     },
@@ -197,7 +197,10 @@ fn recorded_check(home: &Home, path: &Path, task: &TaskId) -> RecordedCheck {
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return RecordedCheck::Refused(format!("cannot read the recorded gate: {}", error_chain(&error))),
     };
-    RecordedCheck::Trusted { reader, gate }
+    RecordedCheck::Trusted {
+        reader: Box::new(reader),
+        gate,
+    }
 }
 
 /// The line for a task that is not one of the home's.
