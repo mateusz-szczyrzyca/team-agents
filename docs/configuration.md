@@ -684,6 +684,7 @@ These keys are read and checked at load, but the daemon does not apply the sandb
 |---|---|---|---|
 | `sandbox` | `true` or `false` | `true` | the gate and the checks run in a checkout of the judged commit under `AGENTS_HOME/verify/`, in the sandbox; `false` runs them there without the sandbox, for a kernel without Landlock |
 | `keep_target` | `true` or `false` | `false` | `true` keeps one build directory per task between its gates (faster; an earlier commit's build can then leave files a later gate uses) |
+| `census` | `"off"` or `"nextest"` | `"off"` | `"nextest"` compares the base and tip test inventories with the gate's captured nextest summary; removed tests require human permission |
 
 ## `secrets.toml`
 

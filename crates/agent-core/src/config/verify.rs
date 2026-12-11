@@ -39,7 +39,7 @@ impl Verify {
     /// Selected test inventory policy.
     #[must_use]
     pub const fn census(self) -> Census {
-        Census::Off
+        self.census
     }
 
     /// Whether the verification sandbox is required.
