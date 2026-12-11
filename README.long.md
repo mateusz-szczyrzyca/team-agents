@@ -227,7 +227,7 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
 - **Recognising and fixing a refused access.** A blocked read or write fails with `Permission denied` on a path outside
   the allowed places. Add the needed path to `[sandbox] extra_writable` or `[sandbox] extra_readable` (an absolute path
   or a path under `~`; the path must exist when the configuration is loaded).
-- **What is not sandboxed and known limits.** Gates and plan checks started directly by the daemon are not sandboxed.
+- **What is not sandboxed and known limits.** Gates use their own verification sandbox (see "The gate"). Plan checks started directly by the daemon still run outside it.
   Because the task's own directory (`tasks/<task>/`) is writable, records the daemon reads from it (`gate.json`,
   `checks.json`) could still be modified by a sandboxed agent until a later isolation layer moves them.
   The daemon hosts each sandboxed run's bus outside Landlock; the run cannot write the bus directory or read it
@@ -2731,7 +2731,7 @@ A gate is run with `agent gate`, by an agent in its worktree (the human can run 
 
 | Command | What it does |
 |---|---|
-| `agent gate [task]` | runs the repository's gate command (`[repos.NAME] gate`) in the task's worktree and says what it said; the task is the one named, or the task of the worktree the command runs in (also from a subdirectory) — outside a worktree, with no task named, it fails at once |
+| `agent gate [task]` | runs the repository's gate command (`[repos.NAME] gate`) in a detached checkout of the judged commit and says what it said; the task is the one named, or the task of the worktree the command runs in (also from a subdirectory) — outside a worktree, with no task named, it fails at once |
 
 Before checking git or reusing an earlier result, the daemon reads `.agent/plan.md` in the worktree. If it does not
 parse, the gate is refused with the parser's line and reason: fix the plan, then run `agent gate` again. The command
@@ -2739,14 +2739,43 @@ does not run, no gate result or gate output log is written, and the previous gat
 `gate_plan_unreadable` (`warn`, fields `task`, `error`). This applies to every task, including a solo task. A missing
 or readable plan allows the gate to proceed. A failure to read the file also warns and proceeds.
 
+Before the command starts, the daemon pins the task's commit and creates a detached git worktree under
+`AGENTS_HOME/verify/<task>/<n>/<task>/`. Ignored build files, uncommitted changes and processes changing the live
+worktree cannot change what this command builds. The existing record format is unchanged: `result.head` names the
+pinned commit, so a commit made in the live worktree during the gate is not covered by its pass.
+
+`[verify] sandbox = true` is the default even when the configuration has no `[verify]` section. The gate runs through
+`agent sandbox-exec` with writes confined to its verification directory, its separate temporary directory, `/dev/null`
+and the machine test lock with its `.queue/` and `.progress` paths. The lock path is read from `TEST_LOCK_FILE` when
+the daemon starts (default `/tmp/.make.command.lck`). All available scopes valid for write confinement are requested.
+If the required Landlock protection is unavailable, the gate is refused with `sandbox_unavailable` before its command
+starts; it never falls back to unrestricted execution. A human on such a kernel can set `[verify] sandbox = false`;
+the gate still runs in the detached checkout. `agent debug` shows the configured verification sandbox and cache policy.
+
+Every gate gets fresh `CARGO_TARGET_DIR`, `CARGO_HOME`, `GOCACHE`, `GOPATH` and `XDG_CACHE_HOME` beneath its verification
+directory. `TMPDIR` is a fresh directory on the daemon's temporary filesystem, normally `/tmp`, rather than the
+`AGENTS_HOME` filesystem: tests can then use file timestamps beyond ext4's limit. The daemon removes both the checkout
+and the temporary directory after the whole command group ends, including failure, timeout and cancellation.
+`[verify] keep_target = true` retains one task's Cargo target and Cargo home between gates; the default is `false`.
+Retention is faster, but an earlier commit's build can leave files that a later gate uses. Other caches remain fresh.
+
+The verification sandbox does not restrict networking or reads. Its private Cargo home downloads the dependencies
+named by `Cargo.lock`, with Cargo's checksum checks. Verified code can still read container secrets such as
+`/run/secrets`; pathname Unix socket connections are also unrestricted, including connections to privileged services.
+These are known limits of write confinement, not additional readable or network restrictions.
+
 The gates of all the tasks wait in one queue in the daemon and run one at a time on the machine, in the order they were
 asked; the command waits for its turn and then for the gate (at most 16 wait; the next is refused). The command is stopped,
 with everything it started, after `gate_timeout_minutes` (default 30, counted from the start of the gate, not from the
 wait) and is recorded as failed. The daemon runs the command with `TEST_LOCK_WAIT=1`, so a gate that finds the machine's
 test lock held by another test run waits in line for it instead of being refused; that wait is part of the gate's time. Only `tools/test-lock.sh` itself holds the lock, not the
-commands it runs, so a process a test leaves behind does not keep it once the gate is over; stopping or pausing the task stops its gate too. A holder of the test lock is taken for hung — its test run stopped and the lock taken over by the next in line — only when it is alive past `TEST_LOCK_STALE_MIN` minutes (default 10) *and* its process group has used no CPU for `TEST_LOCK_IDLE_SEC` seconds (default 60), or when it is past `TEST_LOCK_MAX_MIN` minutes (default 30), whatever it does; a gate that is slow under the load of other teams but works is left alone. The CPU is sampled by whoever asks for the lock, into `<lock file>.progress`, and the stop message says why: `no CPU for <n> s` or `past <m> min`. A holder that runs in another PID namespace — a gate inside the daemon's container — is never stopped from here: the caller names it and waits for the holder to end, because its process-group number means nothing on this side. A waiter is kept in line by an `flock` on its place file, not by a PID, so a waiter that runs in another PID namespace is not dropped either. A test run of a branch whose `tools/test-lock.sh` predates this (it judges waiters and holders by PID) still excludes the others by the `flock` on the lock file, but it judges a holder of another PID namespace by its PID: it can drop a waiter of the container's place or, once the holder looks stale, signal the container holder's process-group number. Update the branch (merge the base branch) before its gates run beside the daemon's container. The result is recorded with the commit
-(`HEAD`) and whether the tree was clean, in `tasks/<task>/gate.json` and the task's activity log, and the full output is
-in `tasks/<task>/gate-<n>.log`. The preceding record is kept in `tasks/<task>/gate-previous.json` to disclose a
+commands it runs, so a process a test leaves behind does not keep it once the gate is over; stopping or pausing the task stops its gate too. A holder of the test lock is taken for hung — its test run stopped and the lock taken over by the next in line — only when it is alive past `TEST_LOCK_STALE_MIN` minutes (default 10) *and* its process group has used no CPU for `TEST_LOCK_IDLE_SEC` seconds (default 60), or when it is past `TEST_LOCK_MAX_MIN` minutes (default 30), whatever it does; a gate that is slow under the load of other teams but works is left alone. The CPU is sampled by whoever asks for the lock, into `<lock file>.progress`, and the stop message says why: `no CPU for <n> s` or `past <m> min`. A holder that runs in another PID namespace — a gate inside the daemon's container — is never stopped from here: the caller names it and waits for the holder to end, because its process-group number means nothing on this side. A waiter is kept in line by an `flock` on its place file, not by a PID, so a waiter that runs in another PID namespace is not dropped either. A test run of a branch whose `tools/test-lock.sh` predates this (it judges waiters and holders by PID) still excludes the others by the `flock` on the lock file, but it judges a holder of another PID namespace by its PID: it can drop a waiter of the container's place or, once the holder looks stale, signal the container holder's process-group number. Update the branch (merge the base branch) before its gates run beside the daemon's container. The result is recorded with the pinned commit
+and whether the live tree was clean before the gate and the verification tree stayed clean, in `tasks/<task>/gate.json` and the task's activity log, and the full output is
+in `tasks/<task>/gate-<n>.log`. That log contains only the command’s output. A companion
+`gate-<n>.verification.json` records the judged `head` and `sandbox` mode (`writes` or `off`) without changing the
+strict `gate.json` format; reused results retain their original mode. Missing companions on old gates mean the mode
+is unknown. The daemon also logs sandboxed gates as `sandbox_applied`; private wrapper diagnostics are kept outside
+the command’s writable paths in `gate-<n>.sandbox`. The preceding record is kept in `tasks/<task>/gate-previous.json` to disclose a
 second-run pass; older task directories without that optional file remain readable. A tree is not clean when a file is changed or untracked, when a merge waits to be committed
 or when the gate itself changed the tree or `HEAD`: such a gate may run, but its pass is not a pass of the commit. A run
 that waits for its own gate is never cut by the watchdog. The command succeeds for a pass and fails (status 1) for a

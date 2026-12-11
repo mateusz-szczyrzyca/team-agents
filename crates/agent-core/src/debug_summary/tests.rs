@@ -1326,3 +1326,22 @@ fn task_details_include_sandbox_line_when_present_and_omit_when_absent() {
         "expected sandbox line in task details, got:\n{with}"
     );
 }
+
+#[test]
+fn task_details_render_verification_policy_as_a_separate_bullet() {
+    let input = sample_input();
+    let sandbox = std::collections::BTreeMap::from([(
+        input.tasks[0].id.clone(),
+        "sandbox: writes (files)\nverify: sandbox=false keep_target=true".to_owned(),
+    )]);
+    let rendered =
+        render_command_summary_with_sandbox(&input, &[], &sandbox, Zone::Utc, str::to_owned, None).expect("summary");
+    let lines: Vec<_> = rendered
+        .lines()
+        .filter(|line| line.contains("sandbox:") || line.contains("verify:"))
+        .collect();
+    assert_eq!(
+        lines,
+        vec!["- sandbox: writes (files)", "- verify: sandbox=false keep_target=true"]
+    );
+}

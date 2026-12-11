@@ -16,7 +16,7 @@ const SHORT_COMMIT_LEN: usize = 7;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GateResult {
-    /// The commit the gate ran on: the head of the branch at that time.
+    /// The pinned commit checked out for the gate, independent of later live branch changes.
     pub head: CommitId,
     /// When the gate ended.
     pub finished_at: Timestamp,

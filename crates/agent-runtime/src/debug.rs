@@ -602,11 +602,26 @@ async fn observe_config(collection: &mut collect::Collection, home: &Home, secre
     }
 }
 
-/// Records the accounts of the configuration in `text` with the names of their variables; a configuration that does not
+/// Records the verification policy and accounts in `text`, with variable names; a configuration that does not
 /// load is recorded as an unreadable part, since the accounts cannot be told from it.
 fn observe_accounts(collection: &mut collect::Collection, text: &str, secrets: &agent_core::config::Secrets) {
     match agent_core::config::Config::from_toml_str(text) {
-        Ok(config) => collection.accounts = agent_core::account_view::account_views(&config, secrets),
+        Ok(config) => {
+            collection.accounts = agent_core::account_view::account_views(&config, secrets);
+            let verify = config.verify();
+            let policy = format!(
+                "verify: sandbox={} keep_target={}",
+                verify.sandbox(),
+                verify.keep_target()
+            );
+            for task in &collection.summary.tasks {
+                let status = collection.sandbox.entry(task.id.clone()).or_default();
+                if !status.is_empty() {
+                    status.push('\n');
+                }
+                status.push_str(&policy);
+            }
+        }
         Err(error) => collection
             .assessment
             .unreadable

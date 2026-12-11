@@ -678,6 +678,13 @@ These keys are read and checked at load, but the daemon does not apply the sandb
 | `extra_writable` | array of paths, absolute or starting with `~` | `[]` | more places a sandboxed run may write, each with everything below it; a path that does not exist is refused at load |
 | `extra_readable` | the same | `[]` | more places a run in `full` mode may read |
 
+### `[verify]`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `sandbox` | `true` or `false` | `true` | the gate and the checks run in a checkout of the judged commit under `AGENTS_HOME/verify/`, in the sandbox; `false` runs them there without the sandbox, for a kernel without Landlock |
+| `keep_target` | `true` or `false` | `false` | `true` keeps one build directory per task between its gates (faster; an earlier commit's build can then leave files a later gate uses) |
+
 ## `secrets.toml`
 
 ```toml
