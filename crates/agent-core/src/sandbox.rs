@@ -274,7 +274,8 @@ pub struct VerificationPlaces {
 
 /// Restricts verification writes to its own files and the machine's test lock.
 ///
-/// Reads and network access remain unrestricted. The runtime activates requested scopes supported by the kernel.
+/// Reads and network access remain unrestricted. The runtime activates requested scopes supported by the kernel
+/// and valid for write-only mode; pathname socket connections remain unrestricted.
 #[must_use]
 pub fn verification_rules(places: &VerificationPlaces) -> SandboxRules {
     let mut writable = vec![
