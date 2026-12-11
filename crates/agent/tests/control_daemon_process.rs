@@ -120,4 +120,81 @@ mod control_daemon_process {
         drop(stop(second));
         assert_ne!(renewed, token, "a restart writes a new owner's token");
     }
+
+    const TEAM: &str = "team-20261111-153000-t5m8";
+    const TASK: &str = "task-20261111-153001-k3x9";
+    const OTHER_TASK: &str = "task-20261111-153002-m4n5";
+    const LIST: &str = "Build it.\n\n1. Feature\n[ ] 1.1 Item\n    Do it.\n";
+
+    /// A state with one solo team, and its worktree running the commands in `commands`, one agent command a line.
+    fn seed_run(home: &Home, commands: &str) -> std::path::PathBuf {
+        use std::str::FromStr as _;
+
+        use agent_core::config::RepoName;
+        use agent_core::ids::{TaskId, TeamId};
+        use agent_core::state::{Crew, Member, MergeMode, Participant, State, TaskListText, Team, Timestamp};
+
+        let task = TaskId::from_str(TASK).unwrap();
+        let repo = RepoName::from_str("team-agents").unwrap();
+        let member = Member::new(task.clone(), Participant::Normal("claude-1".parse().unwrap()));
+        let team = Team::new(
+            TeamId::from_str(TEAM).unwrap(),
+            repo.clone(),
+            Timestamp::from_str("2026-11-11T19:15:00Z").unwrap(),
+            MergeMode::Autopilot,
+            TaskListText::new(LIST.to_owned()).unwrap(),
+            Crew::solo(member).unwrap(),
+        );
+        let mut state = State::new();
+        state.insert_team(team).unwrap();
+        std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
+        let worktree = home.worktree_dir(&repo, &task);
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(worktree.join(".fake-scenario"), "agent-script").unwrap();
+        std::fs::write(worktree.join(".fake-agent-commands"), commands).unwrap();
+        worktree.join(".fake-agent-results")
+    }
+
+    /// The lines the run's commands left in `results`: the exit status, the command and its output.
+    fn results(results: &Path) -> Vec<Vec<String>> {
+        std::fs::read_to_string(results)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.split('\t').map(str::to_owned).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_run_is_refused_every_request_but_the_gate_of_its_own_task() {
+        let (_dir, home) = home();
+        // `stop` goes last: a stop that is served waits for the run, which waits for this command.
+        let commands = format!("say {TEAM} hello\ngate {OTHER_TASK}\ngate\nstop {TEAM}\n");
+        let results_file = seed_run(&home, &commands);
+        let daemon = start_daemon(&home);
+
+        eventually("the answers to the first three commands", || {
+            results(&results_file).len() >= 3
+        });
+        let refused_line = format!("a run may ask the daemon only for the gate of its own task ({TASK})");
+        let answers = results(&results_file);
+        assert_ne!(answers[0][0], "0", "say must be refused: {:?}", answers[0]);
+        assert!(answers[0][2].contains(&refused_line), "{:?}", answers[0]);
+        assert_ne!(
+            answers[1][0], "0",
+            "another task's gate must be refused: {:?}",
+            answers[1]
+        );
+        assert!(answers[1][2].contains(&refused_line), "{:?}", answers[1]);
+        assert!(
+            !answers[2][2].contains(&refused_line),
+            "the own gate is served: {:?}",
+            answers[2]
+        );
+
+        eventually("the answer to stop", || results(&results_file).len() == 4);
+        let answers = results(&results_file);
+        drop(stop(daemon));
+        assert_ne!(answers[3][0], "0", "stop must be refused: {:?}", answers[3]);
+        assert!(answers[3][2].contains(&refused_line), "{:?}", answers[3]);
+    }
 }
