@@ -123,7 +123,9 @@ pub(crate) async fn gate(connection: &mut Connection, task: TaskId, out: &mut im
     }
     match record.result.outcome {
         GateOutcome::Passed => Ok(()),
-        GateOutcome::Failed { .. } | GateOutcome::TimedOut => Err(GateError::NotPassed { summary, log }),
+        GateOutcome::Failed { .. } | GateOutcome::TimedOut | GateOutcome::TestCensusMismatch { .. } => {
+            Err(GateError::NotPassed { summary, log })
+        }
     }
 }
 

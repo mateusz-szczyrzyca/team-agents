@@ -362,6 +362,8 @@ pub enum LogEvent {
     /// the run proceeds anyway. Fields: `task`, `run`, `common`, `reason` (`busy`, `unexpected`, `io_error`,
     /// `task_failed`), and optionally `operation` and `error`.
     PackedRefsNotRelocated,
+    /// The captured gate summary does not match the judged commit's runnable test count.
+    TestCensusMismatch,
 }
 
 impl Keyword for LogEvent {
@@ -406,6 +408,7 @@ impl LogEvent {
             | Self::GithubStepWaiting
             | Self::GateCannotStart
             | Self::GatePlanUnreadable
+            | Self::TestCensusMismatch
             | Self::GateTimedOut
             | Self::GateDirtyTree
             | Self::QuestionsFileInvalid

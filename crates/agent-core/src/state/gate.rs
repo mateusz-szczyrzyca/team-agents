@@ -93,6 +93,9 @@ impl GateRecord {
             GateOutcome::Passed => "passed".to_owned(),
             GateOutcome::Failed { exit_code } => format!("failed (exit {exit_code})"),
             GateOutcome::TimedOut => "timed out".to_owned(),
+            GateOutcome::TestCensusMismatch { listed, ran, skipped } => {
+                format!("test_census_mismatch (listed {listed}, ran {ran:?}, skipped {skipped:?})")
+            }
         };
         let tree = match self.tree {
             GateTree::Clean => "",
@@ -117,6 +120,15 @@ pub enum GateOutcome {
     },
     /// The command ran longer than the configured gate timeout and was stopped.
     TimedOut,
+    /// The captured nextest summary did not account for all runnable tests.
+    TestCensusMismatch {
+        /// The number of non-ignored tests listed at the judged commit.
+        listed: usize,
+        /// The run count, absent when there was no unique summary.
+        ran: Option<usize>,
+        /// The skipped count, absent when there was no unique summary.
+        skipped: Option<usize>,
+    },
 }
 
 /// How a [`GateOutcome`] is read; see [`strict_enum!`].
@@ -132,6 +144,15 @@ enum GateOutcomeWire {
     },
     /// See [`GateOutcome::TimedOut`].
     TimedOut,
+    /// See [`GateOutcome::TestCensusMismatch`].
+    TestCensusMismatch {
+        /// See [`GateOutcome::TestCensusMismatch`].
+        listed: usize,
+        /// See [`GateOutcome::TestCensusMismatch`].
+        ran: Option<usize>,
+        /// See [`GateOutcome::TestCensusMismatch`].
+        skipped: Option<usize>,
+    },
 }
 
 strict_enum!(GateOutcome, GateOutcomeWire);

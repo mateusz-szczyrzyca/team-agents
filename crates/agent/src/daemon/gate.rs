@@ -37,6 +37,8 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
+mod output;
+
 use super::owner::{GatePlanFileError as PlanFileError, try_read_plan};
 
 /// How many gates may wait for their turn; a gate asked for beyond that is refused.
@@ -175,6 +177,41 @@ const VERIFICATION_METADATA_BYTES: usize = 4096;
 /// Why a gate could not be run or recorded.
 #[derive(Debug, thiserror::Error)]
 enum GateError {
+    /// Captured verification output could not be collected.
+    #[error("cannot collect verification output")]
+    Output {
+        /// Pipe or log I/O failure.
+        source: io::Error,
+    },
+    /// A command exceeded the daemon's bounded capture.
+    #[error("verification output exceeds its capture limit")]
+    OutputLimit,
+    /// Nextest did not return a valid test inventory.
+    #[error("invalid nextest test inventory")]
+    CensusList {
+        /// Inventory parser failure.
+        #[from]
+        source: agent_core::census::ListParseError,
+    },
+    /// The inventory command failed before comparison.
+    #[error("nextest list failed: {outcome:?}")]
+    CensusCommand {
+        /// Result of the supervised listing.
+        outcome: GateOutcome,
+    },
+    /// The inventory is not UTF-8 JSON.
+    #[error("nextest inventory is not UTF-8")]
+    CensusEncoding {
+        /// UTF-8 decoder failure.
+        #[from]
+        source: std::string::FromUtf8Error,
+    },
+    /// The fixed census executable cannot be represented.
+    #[error("invalid census executable")]
+    CensusProgram {
+        /// Executable validation failure.
+        source: InvalidValue,
+    },
     /// The private wrapper transcript is absent, invalid or unreadable.
     #[error("the gate command cannot be started: invalid sandbox diagnostics {path:?}")]
     Wrapper {
@@ -314,7 +351,13 @@ impl GateError {
             | Self::SandboxWrapper { .. }
             | Self::Verification { .. }
             | Self::Wrapper { .. } => FailureKind::Refused,
-            Self::Metadata(_)
+            Self::Output { .. }
+            | Self::OutputLimit
+            | Self::CensusList { .. }
+            | Self::CensusCommand { .. }
+            | Self::CensusEncoding { .. }
+            | Self::CensusProgram { .. }
+            | Self::Metadata(_)
             | Self::ReadMetadata { .. }
             | Self::Log { .. }
             | Self::LogNumbers { .. }
@@ -332,6 +375,12 @@ impl GateError {
                 // The refusal already includes the parser text in the required repair instruction.
                 Self::PlanUnreadable { .. } => self.to_string(),
                 Self::Cancelled
+                | Self::Output { .. }
+                | Self::OutputLimit
+                | Self::CensusList { .. }
+                | Self::CensusCommand { .. }
+                | Self::CensusEncoding { .. }
+                | Self::CensusProgram { .. }
                 | Self::Metadata(_)
                 | Self::ReadMetadata { .. }
                 | Self::Wrapper { .. }
@@ -373,6 +422,7 @@ fn outcome_name(outcome: GateOutcome) -> &'static str {
         GateOutcome::Passed => "passed",
         GateOutcome::Failed { .. } => "failed",
         GateOutcome::TimedOut => "timed_out",
+        GateOutcome::TestCensusMismatch { .. } => "test_census_mismatch",
     }
 }
 
@@ -386,11 +436,13 @@ fn refused_by_busy_lock(outcome: GateOutcome) -> bool {
 fn answer_allows_reuse(outcome: GateOutcome, answered_at: Option<Timestamp>, finished_at: Timestamp) -> bool {
     match outcome {
         GateOutcome::Passed => true,
-        GateOutcome::Failed { .. } | GateOutcome::TimedOut => match answered_at {
-            None => true,
-            // An answer at the moment the gate ended is an answer to it: the failure is run again.
-            Some(at) => at < finished_at,
-        },
+        GateOutcome::Failed { .. } | GateOutcome::TimedOut | GateOutcome::TestCensusMismatch { .. } => {
+            match answered_at {
+                None => true,
+                // An answer at the moment the gate ended is an answer to it: the failure is run again.
+                Some(at) => at < finished_at,
+            }
+        }
     }
 }
 
@@ -680,6 +732,39 @@ impl Service {
         }
     }
 
+    /// Lists the tests inside the same isolated checkout as the gate.
+    async fn list_checkout(
+        &self,
+        job: &GateJob,
+        checkout: &VerificationCheckout,
+        log: &Path,
+    ) -> Result<agent_core::census::CensusList, GateError> {
+        let mut spec = self.spec(job, log)?;
+        spec.program =
+            agent_core::config::Program::from_str("cargo").map_err(|source| GateError::CensusProgram { source })?;
+        spec.args = [
+            "nextest",
+            "list",
+            "--workspace",
+            "--all-features",
+            "--locked",
+            "--message-format",
+            "json",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let captured = self.checkout_command(job, log, checkout, spec).await?;
+        if captured.outcome != GateOutcome::Passed {
+            return Err(GateError::CensusCommand {
+                outcome: captured.outcome,
+            });
+        }
+        Ok(agent_core::census::CensusList::parse_nextest_list(&String::from_utf8(
+            captured.stdout,
+        )?)?)
+    }
+
     /// Inspects the verification tree only after its complete process group has ended.
     async fn execute_checkout(
         &self,
@@ -688,10 +773,63 @@ impl Service {
         checkout: &VerificationCheckout,
         started_at: Option<Timestamp>,
     ) -> Result<(GateOutcome, Timestamp, Inspected), GateError> {
+        let listed = if self.verify.census() == agent_core::config::Census::Nextest {
+            Some(
+                self.list_checkout(job, checkout, &log.with_extension("list.log"))
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let captured = self.checkout_command(job, log, checkout, self.spec(job, log)?).await?;
+        let mut outcome = captured.outcome;
+        if let Some(listed) = listed {
+            if outcome == GateOutcome::Passed {
+                let mut bytes = captured.stdout;
+                bytes.push(b'\n');
+                bytes.extend(captured.stderr);
+                let counts = std::str::from_utf8(&bytes).map(agent_core::census::summary_counts);
+                let runnable = listed.runnable_count();
+                let mismatch = match counts {
+                    Ok(Ok(counts)) if counts.ran == runnable => None,
+                    Ok(Ok(counts)) => Some((Some(counts.ran), Some(counts.skipped))),
+                    Ok(Err(_)) | Err(_) => Some((None, None)),
+                };
+                if let Some((ran, skipped)) = mismatch {
+                    outcome = GateOutcome::TestCensusMismatch {
+                        listed: runnable,
+                        ran,
+                        skipped,
+                    };
+                    tracing::warn!(event = LogEvent::TestCensusMismatch.as_str(), task = %job.task, listed = runnable, ran = ?ran, skipped = ?skipped, log = %log.display(), "gate test census mismatch");
+                }
+            }
+        }
+        let finished_at = Timestamp::now(&self.parts.clock)
+            .inspect_err(|error| self.record_capture_loss_or_clock(job, started_at, error))?;
+        let after = inspect(checkout.checkout())
+            .await
+            .map_err(|source| GateError::GitAfter {
+                worktree: checkout.checkout().as_path().to_owned(),
+                log: log.to_owned(),
+                source,
+            })
+            .inspect_err(|error| self.record_capture_loss(job, finished_at, error))?;
+        Ok((outcome, finished_at, after))
+    }
+
+    /// Executes one step and checks the daemon-owned sandbox diagnostics before trusting its output.
+    async fn checkout_command(
+        &self,
+        job: &GateJob,
+        log: &Path,
+        checkout: &VerificationCheckout,
+        spec: ProcessSpec,
+    ) -> Result<output::CommandOutput, GateError> {
         if checkout.sandbox_plan().is_some() {
             self.check_wrapper().await?;
         }
-        let mut spec = checkout.process_spec(self.spec(job, log)?, &self.parts.agent_binary_dir)?;
+        let mut spec = checkout.process_spec(spec, &self.parts.agent_binary_dir)?;
         let diagnostics = log.with_extension("sandbox");
         if checkout.sandbox_plan().is_some() {
             tokio::fs::OpenOptions::new()
@@ -710,7 +848,15 @@ impl Service {
             let path = absolute(&diagnostics)?;
             spec.env.insert(name, path.as_path().display().to_string());
         }
-        let outcome = self.run_command(job, spec).await?;
+        let result = if self.verify.census() == agent_core::config::Census::Nextest {
+            self.capture_command(job, spec).await?
+        } else {
+            output::CommandOutput {
+                outcome: self.run_command(job, spec, None).await?,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            }
+        };
         if let Some(plan) = checkout.sandbox_plan() {
             let transcript = read_text_file(&diagnostics, VERIFICATION_METADATA_BYTES)
                 .await
@@ -726,17 +872,7 @@ impl Service {
                 });
             }
         }
-        let finished_at = Timestamp::now(&self.parts.clock)
-            .inspect_err(|error| self.record_capture_loss_or_clock(job, started_at, error))?;
-        let after = inspect(checkout.checkout())
-            .await
-            .map_err(|source| GateError::GitAfter {
-                worktree: checkout.checkout().as_path().to_owned(),
-                log: log.to_owned(),
-                source,
-            })
-            .inspect_err(|error| self.record_capture_loss(job, finished_at, error))?;
-        Ok((outcome, finished_at, after))
+        Ok(result)
     }
 
     /// The last gate of `job`'s task, when `job` is answered with it without running: the worktree is clean at the
@@ -760,20 +896,22 @@ impl Service {
         let failures = match record.result.outcome {
             GateOutcome::Passed => 0,
             // A failure after an answer of the human counts from 1: the failures before it are not reused any more.
-            GateOutcome::Failed { .. } | GateOutcome::TimedOut => match self.last.get(&job.task) {
-                Some(last)
-                    if last.head == record.result.head
-                        && last.command == job.command
-                        && answer_allows_reuse(
-                            last.record.result.outcome,
-                            answered_at,
-                            last.record.result.finished_at,
-                        ) =>
-                {
-                    last.failures.saturating_add(1)
+            GateOutcome::Failed { .. } | GateOutcome::TimedOut | GateOutcome::TestCensusMismatch { .. } => {
+                match self.last.get(&job.task) {
+                    Some(last)
+                        if last.head == record.result.head
+                            && last.command == job.command
+                            && answer_allows_reuse(
+                                last.record.result.outcome,
+                                answered_at,
+                                last.record.result.finished_at,
+                            ) =>
+                    {
+                        last.failures.saturating_add(1)
+                    }
+                    Some(_) | None => 1,
                 }
-                Some(_) | None => 1,
-            },
+            }
         };
         self.last.insert(
             job.task.clone(),
@@ -934,17 +1072,22 @@ impl Service {
     }
 
     /// Runs the command of `job` to its end, its timeout or its cancellation.
-    async fn run_command(&self, job: &GateJob, spec: ProcessSpec) -> Result<GateOutcome, GateError> {
+    async fn run_command(
+        &self,
+        job: &GateJob,
+        spec: ProcessSpec,
+        output: Option<(std::process::Stdio, std::process::Stdio)>,
+    ) -> Result<GateOutcome, GateError> {
         let started = std::time::Instant::now();
         let command_args: String = std::iter::once(spec.program.as_path().display().to_string())
             .chain(spec.args.iter().cloned())
             .collect::<Vec<_>>()
             .join(" ");
-        let mut process = self
-            .supervisor
-            .spawn(&spec)
-            .await
-            .map_err(|source| GateError::Start { source })?;
+        let mut process = match output {
+            Some((stdout, stderr)) => self.supervisor.spawn_with_output(&spec, stdout, stderr).await,
+            None => self.supervisor.spawn(&spec).await,
+        }
+        .map_err(|source| GateError::Start { source })?;
         let ended = tokio::select! {
             exit = process.wait() => Ended::Exited(exit),
             () = tokio::time::sleep(job.timeout) => Ended::TimedOut,

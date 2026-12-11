@@ -814,6 +814,9 @@ fn render_gate(gates: &[TaskGateSummary], zone: Zone, out: &mut SummaryWriter) {
                 GateOutcome::Passed => "passed".to_owned(),
                 GateOutcome::Failed { exit_code } => format!("failed (exit {exit_code})"),
                 GateOutcome::TimedOut => "timed out".to_owned(),
+                GateOutcome::TestCensusMismatch { listed, ran, skipped } => {
+                    format!("test_census_mismatch (listed {listed}, ran {ran:?}, skipped {skipped:?})")
+                }
             };
             write_line(
                 out,
