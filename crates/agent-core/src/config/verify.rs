@@ -15,7 +15,7 @@ pub struct Verify {
 impl Default for Verify {
     fn default() -> Self {
         Self {
-            sandbox: false,
+            sandbox: true,
             keep_target: false,
         }
     }
