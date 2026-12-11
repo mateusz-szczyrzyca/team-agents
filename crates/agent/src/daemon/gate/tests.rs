@@ -1328,6 +1328,8 @@ fn told(record: &GateRecord) -> String {
 #[tokio::test]
 async fn a_gate_asked_again_on_a_clean_commit_it_passed_on_is_answered_with_that_pass_without_running() {
     let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     rig.start();
     let count = rig.home.root().join("count");
