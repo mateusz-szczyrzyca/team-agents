@@ -238,6 +238,12 @@ finish_calls() {
 
 case $scenario in
   done) finish_done ;;
+  done-with-committed-inputs)
+    git init -q -b main
+    git add -A
+    git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false commit -q -m "Commit the check inputs"
+    finish_done
+    ;;
   calls) finish_calls ;;
   done-exit-3) finish_done; exit 3 ;;
   serena-reads)
