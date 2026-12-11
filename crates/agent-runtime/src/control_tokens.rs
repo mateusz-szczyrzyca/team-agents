@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 
 use agent_core::protocol::ControlToken;
 
+mod runs;
+pub use runs::{RunCredential, RunLease, RunTokens, RuntimeSecrets};
+
 /// Owner credentials may be read and written only by their owner.
 const OWNER_MODE: u32 = 0o600;
 
@@ -13,6 +16,12 @@ const OWNER_MODE: u32 = 0o600;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum TokenError {
+    /// A run cannot own two simultaneous credential leases.
+    #[error("control credential already live for run {run}")]
+    AlreadyLive {
+        /// Run whose existing authority must be retained.
+        run: agent_core::ids::RunId,
+    },
     /// The operating system could not supply random bytes.
     #[error("cannot generate control credential")]
     Generate {
