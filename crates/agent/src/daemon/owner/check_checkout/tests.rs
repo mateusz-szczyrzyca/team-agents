@@ -45,3 +45,51 @@ async fn a_checkout_skips_a_directory_left_by_the_same_pid() {
     close_checkout(checkout).await;
     assert_eq!(std::fs::read_to_string(stale.join("keep")).unwrap(), "stale");
 }
+
+#[tokio::test]
+async fn plan_checkouts_report_the_injected_unavailable_sandbox_without_creating_directories() {
+    use agent_runtime::sandbox::{KernelSupport, SandboxUnavailableError};
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    for args in [vec!["init", "-q"], vec!["commit", "--allow-empty", "-qm", "Initial"]] {
+        let output = std::process::Command::new("git")
+            .current_dir(&source)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let source = absolute(&source).unwrap();
+    let home = absolute(scratch.path()).unwrap();
+    let config =
+        agent_core::config::Config::from_toml_str("[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n").unwrap();
+    let task: TaskId = "task-20261211-002641-dh30".parse().unwrap();
+    for (support, expected) in [
+        (KernelSupport::UnsupportedOs, SandboxUnavailableError::UnsupportedOs),
+        (KernelSupport::NoLandlock, SandboxUnavailableError::NoLandlock),
+    ] {
+        let settings =
+            CheckoutSettings::with_support(*config.verify(), &scratch.path().join("lock"), &home, support).unwrap();
+        let error = match judge_worktree(&settings, &task, &source).await {
+            Ok(checkout) => {
+                checkout.close().await;
+                panic!("unsupported kernel must refuse verification");
+            }
+            Err(error) => error,
+        };
+        assert!(
+            matches!(error, JudgedCheckoutError::Checkout { source: VerificationError::SandboxUnavailable { source } } if source == expected),
+            "{error:?}"
+        );
+        assert!(!scratch.path().join("verify").exists());
+    }
+}

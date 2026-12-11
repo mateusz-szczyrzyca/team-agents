@@ -1203,3 +1203,45 @@ async fn gathering_facts_for_nonexecuting_checks_skips_git_but_files_still_requi
         }
     }
 }
+
+#[tokio::test]
+async fn worker_checks_report_the_injected_unavailable_sandbox_before_using_git() {
+    use agent_core::config::AbsolutePath;
+    use agent_runtime::sandbox::KernelSupport;
+    let scratch = tempfile::tempdir().unwrap();
+    let home: AbsolutePath = scratch.path().to_str().unwrap().parse().unwrap();
+    let config =
+        agent_core::config::Config::from_toml_str("[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n").unwrap();
+    for (support, reason) in [
+        (KernelSupport::UnsupportedOs, "sandbox is not supported on this system"),
+        (KernelSupport::NoLandlock, "Landlock is not available on this kernel"),
+    ] {
+        for text in ["test -f result.txt", "exists result.txt"] {
+            let mut job = RequestCheck::new(
+                Ok(scratch.path().join("not-a-repository")),
+                scratch.path().join("task"),
+                "1.1".parse().unwrap(),
+                text.to_owned(),
+                60,
+                vec![],
+            );
+            job.verification = Ok(super::RequestVerification {
+                settings: super::CheckoutSettings::with_support(
+                    *config.verify(),
+                    &scratch.path().join("lock"),
+                    &home,
+                    support,
+                )
+                .unwrap(),
+                task: "task-20261211-002641-dh30".parse().unwrap(),
+                head: "1111111111111111111111111111111111111111".parse().unwrap(),
+            });
+            let found = run_request_check(job).await;
+            assert_eq!(found.outcome, CheckOutcome::Failed, "{found:?}");
+            let actual = found.reason.as_deref().unwrap();
+            assert!(actual.contains("sandbox_unavailable"), "{found:?}");
+            assert!(actual.contains(reason), "{found:?}");
+            assert!(!scratch.path().join("verify").exists());
+        }
+    }
+}

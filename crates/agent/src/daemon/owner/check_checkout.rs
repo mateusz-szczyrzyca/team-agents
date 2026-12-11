@@ -9,7 +9,7 @@ use agent_core::ids::TaskId;
 use agent_core::state::CommitId;
 use agent_runtime::git::{CommitIdentity, Git, GitError, Revision, TreeState};
 use agent_runtime::process::error_chain;
-use agent_runtime::sandbox::probe_kernel;
+use agent_runtime::sandbox::{KernelSupport, probe_kernel};
 use agent_runtime::verification::{VerificationCheckout, VerificationError, VerificationRequest};
 
 /// Why a check's verification checkout could not be made, or its commit read.
@@ -73,6 +73,19 @@ impl CheckoutSettings {
     /// [`JudgedCheckoutError::NotUtf8`] or [`JudgedCheckoutError::NotAbsolute`] when the test lock path is not an
     /// absolute UTF-8 path.
     pub(super) fn new(policy: Verify, test_lock: &Path, home: &AbsolutePath) -> Result<Self, JudgedCheckoutError> {
+        Self::with_support(policy, test_lock, home, probe_kernel())
+    }
+
+    /// The same settings with a supplied kernel capability snapshot, so callers can retain the decision's inputs.
+    ///
+    /// # Errors
+    /// [`JudgedCheckoutError::NotUtf8`] or [`JudgedCheckoutError::NotAbsolute`] when the test lock path is unusable.
+    pub(super) fn with_support(
+        policy: Verify,
+        test_lock: &Path,
+        home: &AbsolutePath,
+        _support: KernelSupport,
+    ) -> Result<Self, JudgedCheckoutError> {
         Ok(Self {
             policy,
             test_lock: absolute(test_lock)?,
