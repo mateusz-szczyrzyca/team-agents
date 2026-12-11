@@ -111,10 +111,11 @@ mod gate_process {
                 )
                 .unwrap();
             }
+            // The gates record the order of their runs in a file outside their checkout, which the sandbox refuses.
             write!(
                 config,
                 "[plan]\nbounces = 0\n[tiers]\nnormal = [\"claude-1\", \"claude-2\"]\n[binaries]\nclaude = \"{}\"\nagentbus = \"{}\"\n\
-                 [repos.example]\nbase_branch = \"main\"\ngate = [\"{}\", \"{}\"]\n[disk]\nlow_free_gb = 0\nmin_free_gb = 0\n",
+                 [repos.example]\nbase_branch = \"main\"\ngate = [\"{}\", \"{}\"]\n[disk]\nlow_free_gb = 0\nmin_free_gb = 0\n[verify]\nsandbox = false\n",
                 script("team-cli.sh").display(),
                 agentbus_binary().display(),
                 script("slow-gate.sh").display(),
