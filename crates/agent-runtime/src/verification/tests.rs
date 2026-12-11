@@ -104,28 +104,7 @@ async fn verification_uses_pinned_detached_sources_and_private_environment_for_b
                 )
                 .expect("spec");
             assert_eq!(&spec.working_dir, verification.checkout());
-            let mut paths = BTreeMap::new();
-            for variable in [
-                "CARGO_TARGET_DIR",
-                "CARGO_HOME",
-                "GOCACHE",
-                "GOPATH",
-                "XDG_CACHE_HOME",
-                "TMPDIR",
-            ] {
-                let value = spec
-                    .env
-                    .get(&EnvName::from_str(variable).expect("environment name"))
-                    .expect("private environment");
-                let path = Path::new(value);
-                assert!(path.is_dir(), "{variable}");
-                if variable == "TMPDIR" {
-                    assert!(!path.starts_with(&root));
-                } else {
-                    assert!(path.starts_with(&directory));
-                }
-                paths.insert(variable, path.to_path_buf());
-            }
+            let paths = checked_environment(&spec, &root, &directory);
             assert_eq!(spec.program.as_path(), Path::new("/bin/true"));
             let marker = paths["CARGO_TARGET_DIR"].join("previous-build");
             assert_eq!(marker.exists(), keep && round == 1);
@@ -278,4 +257,30 @@ async fn restoring_retained_caches_never_creates_directories_through_their_symli
         "preparation must not follow retained cache symlinks"
     );
     verification.close().await.expect("cleanup");
+}
+
+fn checked_environment(spec: &ProcessSpec, root: &Path, directory: &Path) -> BTreeMap<&'static str, PathBuf> {
+    let mut paths = BTreeMap::new();
+    for variable in [
+        "CARGO_TARGET_DIR",
+        "CARGO_HOME",
+        "GOCACHE",
+        "GOPATH",
+        "XDG_CACHE_HOME",
+        "TMPDIR",
+    ] {
+        let value = spec
+            .env
+            .get(&EnvName::from_str(variable).expect("environment name"))
+            .expect("private environment");
+        let path = Path::new(value);
+        assert!(path.is_dir(), "{variable}");
+        if variable == "TMPDIR" {
+            assert!(!path.starts_with(&root));
+        } else {
+            assert!(path.starts_with(&directory));
+        }
+        paths.insert(variable, path.to_path_buf());
+    }
+    paths
 }
