@@ -163,7 +163,7 @@ async fn bound_git_refuses_a_redirected_pointer_before_fsmonitor_runs() {
 }
 
 #[tokio::test]
-async fn bound_git_ignores_a_redirected_commondir_and_reads_the_real_tree() {
+async fn bound_git_refuses_a_redirected_commondir_before_fsmonitor_runs() {
     let fixture = Fixture::new();
     let git = fixture.bound();
     std::fs::write(
@@ -175,7 +175,13 @@ async fn bound_git_ignores_a_redirected_commondir_and_reads_the_real_tree() {
     let result = git.tree_state().await;
 
     fixture.assert_not_executed();
-    assert_eq!(result.expect("trusted common directory"), TreeState::Clean);
+    assert!(matches!(
+        result,
+        Err(GitError::Boundary(BoundaryError::Refused {
+            path,
+            issue: BoundaryIssue::WrongTarget,
+        })) if path == fixture.admin.join("commondir")
+    ));
 }
 
 #[tokio::test]
