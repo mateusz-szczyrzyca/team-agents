@@ -9,7 +9,7 @@ use std::process::Stdio;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Maximum bytes retained per stream; excessive output refuses verification.
-const CAPTURE_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const CAPTURE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Output received directly from the child, never reopened from a checkout-visible file.
 pub(super) struct CommandOutput {
