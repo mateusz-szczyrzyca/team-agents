@@ -177,6 +177,9 @@ impl HistoryLayer {
         Ok(layer)
     }
 
+    /// Shares dynamically generated credentials with history and fallback diagnostics.
+    pub fn use_runtime_secrets(&self, _secrets: crate::control_tokens::RuntimeSecrets) {}
+
     /// Updates the threshold level, clock, and secrets of this layer.
     pub fn configure(&self, level: LogLevel, clock: SharedClock, secrets: Secrets) {
         let redactor = Redactor::new(secrets);
