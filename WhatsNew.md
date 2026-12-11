@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.295.0 — 10.12.2026 — PR #775
+
+### Bug fixes
+- [agent] In a team with one pull request per item, the member that publishes an item is now told why the checks sent its round back, instead of the round waiting for a correction nobody was told about.
+
 ## agent-core 0.261.0 · agent-runtime 0.211.0 — 10.12.2026 — PR #773
 
 ### Bug fixes
