@@ -1,7 +1,7 @@
 //! Pure control-socket authorization; callers supply only currently live run credentials.
 
 use crate::ids::{RunId, TaskId};
-use crate::protocol::{ControlToken, Request};
+use crate::protocol::{Client, Command, ControlToken, Request};
 
 /// Whether legacy human clients may omit the owner's credential.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,10 +72,59 @@ pub enum Refusal {
 /// credentials, or an unauthenticated run identity. Returns [`Refusal::RunOnlyOwnGate`]
 /// when a live run credential asks for another task, another command or claims another task.
 pub fn authorize(
-    _request: &Request,
-    _requirement: TokenRequirement,
-    _owner: &ControlToken,
-    _runs: &[LiveRun<'_>],
+    request: &Request,
+    requirement: TokenRequirement,
+    owner: &ControlToken,
+    runs: &[LiveRun<'_>],
 ) -> Result<Authority, Refusal> {
-    Err(Refusal::InvalidOwnerToken)
+    let Some(token) = &request.token else {
+        return match (&request.client, requirement) {
+            (Client::Cli | Client::Dashboard { .. }, TokenRequirement::Optional) => Ok(Authority::Legacy),
+            (Client::Cli | Client::Dashboard { .. }, TokenRequirement::Required)
+            | (Client::Run { .. }, TokenRequirement::Optional | TokenRequirement::Required) => {
+                Err(Refusal::InvalidOwnerToken)
+            }
+        };
+    };
+    if let Some(live) = runs.iter().find(|live| live.token.authenticates(token)) {
+        let matches_identity = match &request.client {
+            Client::Cli | Client::Dashboard { .. } => true,
+            Client::Run { task } => task == live.task,
+        };
+        if matches_identity && asks_own_gate(&request.command, live.task) {
+            return Ok(Authority::Run {
+                task: live.task.clone(),
+                run: live.run.clone(),
+            });
+        }
+        return Err(Refusal::RunOnlyOwnGate {
+            task: live.task.clone(),
+            run: live.run.clone(),
+        });
+    }
+    match &request.client {
+        Client::Cli | Client::Dashboard { .. } if owner.authenticates(token) => Ok(Authority::Owner),
+        Client::Cli | Client::Dashboard { .. } | Client::Run { .. } => Err(Refusal::InvalidOwnerToken),
+    }
+}
+
+/// Keeps newly added commands subject to an explicit authorization decision.
+fn asks_own_gate(command: &Command, task: &TaskId) -> bool {
+    match command {
+        Command::Gate(gate) => &gate.task == task,
+        Command::Run(_)
+        | Command::Status(_)
+        | Command::Show(_)
+        | Command::Answer(_)
+        | Command::Stop(_)
+        | Command::Pause(_)
+        | Command::Unpause(_)
+        | Command::Resume(_)
+        | Command::Renew(_)
+        | Command::Say(_)
+        | Command::Subscribe(_)
+        | Command::Remove(_)
+        | Command::Swap(_)
+        | Command::Add(_) => false,
+    }
 }
