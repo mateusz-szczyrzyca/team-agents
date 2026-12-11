@@ -1703,6 +1703,8 @@ async fn a_gate_that_finds_the_machine_test_lock_held_waits_for_it_and_runs_inst
 #[tokio::test]
 async fn a_process_the_test_run_of_a_gate_leaves_behind_in_a_group_of_its_own_does_not_keep_the_machine_test_lock() {
     let mut rig = Rig::new().await;
+    // This fixture writes its test lock and PID outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     rig.start();
     let lock = rig.home.root().join("test.lck");
