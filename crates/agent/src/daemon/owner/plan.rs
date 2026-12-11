@@ -16,6 +16,7 @@ use agent_core::ids::RunId;
 use agent_core::ids::{AgentName, BranchName, InvalidName, ItemId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
+use agent_core::plan::Check;
 use agent_core::plan::judge::{CheckRun, JudgementState, check_run, steps_to_judge_with};
 use agent_core::plan::{PLAN_FILE, Plan, PlanError, Step, StepState, parse_plan};
 use agent_core::prompt::{HarnessPrompt, TeamPrompt, Variables, VariablesError};
@@ -35,16 +36,19 @@ use agent_runtime::history::{
     History, JudgementRecord, PlanRead as HistoryPlanRead, PlanRecord, ReadError, Reader, log_decision,
 };
 use agent_runtime::plan::check::{
-    CheckContext, CheckError, JudgementResult, execute_command_check, execute_step_check, recover_checks,
+    CheckContext, CheckError, JudgementResult, execute_command_check, execute_step_check, execute_verified_command_check,
+    execute_verified_step_check, recover_checks,
 };
 use agent_runtime::process::error_chain;
 use agent_runtime::run::compose::ComposeError;
+use agent_runtime::verification::VerificationCheckout;
 use agent_runtime::store::Home;
 use agent_runtime::text_file::{ReplaceError, TextFileError, read_text_file, replace_text_file};
 use tracing::instrument::WithSubscriber;
 
 use agent_runtime::agentbus::{Outgoing, Recipient};
 
+use super::check_checkout::{self, CheckoutSettings, JudgedCheckout, JudgedCheckoutError};
 use super::start::{assigned_item, next_number};
 use super::{FinishedRun, Located, Owner, OwnerError};
 use crate::daemon::settle::Settled;
@@ -384,7 +388,7 @@ enum Judged {
         /// The steps whose commands run, in the order of the plan, with their commands.
         commands: Vec<(ItemId, String)>,
         /// The background job to spawn once `RunningPlanCheck` is durably saved.
-        job: Box<CheckJob>,
+        job: Box<PlanJob>,
     },
 }
 
@@ -409,7 +413,7 @@ pub(super) enum PlanStep {
     /// The run's end is settled with this status and plan outcome.
     Done(Settled, PlanHeld),
     /// The run's end waits for its command checks, which are spawned after persisting `RunningPlanCheck`.
-    Waiting(Box<PlanWait>, Box<CheckJob>),
+    Waiting(Box<PlanWait>, Box<PlanJob>),
 }
 
 /// A finished run whose end waits for its command checks, held by the owner until the checks end.
@@ -471,9 +475,111 @@ pub(super) struct CheckBatch {
     records: Result<Vec<JudgementRecord>, agent_core::state::InvalidTimestamp>,
 }
 
-/// Runs one command check and judges it; a check that cannot run at all is a `Mismatch` with the reason.
-async fn run_check_once(context: &CheckContext<'_>, step: &Step, command: &str) -> JudgementResult {
-    match execute_command_check(context, step, command).await {
+/// The command checks of a run with the verification checkout of the commit they judge: they run in the checkout, and
+/// the checkout is removed when they have ended.
+pub(super) struct PlanJob {
+    /// The commands to run, with what each needs.
+    job: CheckJob,
+    /// The checkout of the judged commit that the commands run in.
+    checkout: JudgedCheckout,
+}
+
+impl PlanJob {
+    /// Removes the checkout of the checks of a run that ends here without starting them: the test entry of the end of a
+    /// run does not start its checks.
+    #[cfg(test)]
+    pub(super) async fn close(self) {
+        self.checkout.close().await;
+    }
+}
+
+/// Judges the steps of `to_judge` at the end of a run: a step whose check needs no checkout is judged as it is, and the
+/// others in `checkout` (their judgement says why when it could not be made). Returns the judgements of the steps judged
+/// now, and the command checks to run in the background.
+async fn judge_steps_in(
+    to_judge: Vec<&Step>,
+    checkout: &Result<Option<JudgedCheckout>, String>,
+    context: &CheckContext<'_>,
+    check_seconds: u64,
+    refuse: &[String],
+) -> (Vec<(ItemId, JudgementResult)>, Vec<(Step, String)>) {
+    let mut inline = Vec::new();
+    let mut commands: Vec<(Step, String)> = Vec::new();
+    for step in to_judge {
+        let run_check = check_run(step.check(), check_seconds, refuse);
+        if !needs_checkout(step.check(), &run_check) {
+            let result = match execute_step_check(context, step).await {
+                Ok(result) => result,
+                Err(error) => mismatch(
+                    step.check().map(ToString::to_string),
+                    format!("cannot run check: {}", error_chain(&error)),
+                ),
+            };
+            inline.push((step.id(), result));
+            continue;
+        }
+        match (&checkout, run_check) {
+            (Ok(Some(_)), CheckRun::Run(command)) => commands.push((step.clone(), command.to_owned())),
+            (Ok(Some(judged)), _) => {
+                let result = match execute_verified_step_check(context, judged.checkout(), step).await {
+                    Ok(mut result) => {
+                        if let Some(note) = judged.not_judged() {
+                            attach_note(&mut result, note);
+                        }
+                        result
+                    }
+                    Err(error) => mismatch(
+                        step.check().map(ToString::to_string),
+                        format!("cannot run check: {}", error_chain(&error)),
+                    ),
+                };
+                inline.push((step.id(), result));
+            }
+            (Ok(None) | Err(_), _) => {
+                let reason = match &checkout {
+                    Err(reason) => reason.clone(),
+                    Ok(_) => "no verification checkout was made".to_owned(),
+                };
+                inline.push((
+                    step.id(),
+                    mismatch(
+                        step.check().map(ToString::to_string),
+                        format!("cannot prepare the verification checkout of the commit: {reason}"),
+                    ),
+                ));
+            }
+        }
+    }
+    (inline, commands)
+}
+
+/// Whether the check of a step runs something or reads a file of the commit it judges, so that it needs a checkout:
+/// a command that runs, or an `exists` check. The other checks are judged without one.
+fn needs_checkout(check: Option<&Check>, run: &CheckRun<'_>) -> bool {
+    matches!(check, Some(Check::Exists(_))) || matches!(run, CheckRun::Run(_))
+}
+
+/// Adds the note of a checkout's uncommitted paths to the reason of `result`, keeping any reason it has.
+fn attach_note(result: &mut JudgementResult, note: &str) {
+    result.reason = Some(match result.reason.take() {
+        Some(reason) => format!("{reason}; {note}"),
+        None => note.to_owned(),
+    });
+}
+
+/// Runs one command check and judges it; a check that cannot run at all is a `Mismatch` with the reason. Without a
+/// checkout the command runs in the worktree; with one, in the checkout of the judged commit, confined by its sandbox.
+async fn run_check_once(
+    context: &CheckContext<'_>,
+    checkout: Option<&VerificationCheckout>,
+    step: &Step,
+    command: &str,
+) -> JudgementResult {
+    let run = match checkout {
+        Some(checkout) => execute_verified_command_check(context, checkout, step, command).await,
+        None => execute_command_check(context, step, command).await,
+    };
+    match run {
         Ok(result) => result,
         Err(error) => mismatch(
             Some(command.to_owned()),
@@ -488,10 +594,11 @@ async fn run_check_once(context: &CheckContext<'_>, step: &Step, command: &str) 
 async fn run_check_until_the_lock_is_free(
     job: &CheckJob,
     context: &CheckContext<'_>,
+    checkout: Option<&VerificationCheckout>,
     step: &Step,
     command: &str,
 ) -> JudgementResult {
-    let mut judged = run_check_once(context, step, command).await;
+    let mut judged = run_check_once(context, checkout, step, command).await;
     for attempt in 1..=LOCK_RETRY_ATTEMPTS {
         if judged.state != JudgementState::Mismatch || !judged.tail.contains(LOCK_BUSY_MESSAGE) {
             return judged;
@@ -509,15 +616,36 @@ async fn run_check_until_the_lock_is_free(
             return judged;
         }
         tokio::time::sleep(job.lock_retry).await;
-        judged = run_check_once(context, step, command).await;
+        judged = run_check_once(context, checkout, step, command).await;
     }
     judged
 }
 
-/// Runs the commands of `job` one after another, in the background, persisting each command's judgement before
-/// starting the next command, and returns their records. Steps that name the same command are judged by one run
-/// of that command; each step still gets its own record, log line and history row with its own step ID.
+/// Runs the commands of `job` in the checkout of the commit they judge, one after another, and removes the checkout when
+/// they have ended. This is the batch the owner starts in the background.
+async fn run_command_checks_in_checkout(job: PlanJob) -> CheckBatch {
+    let PlanJob { job, checkout } = job;
+    let batch = judge_commands(&job, Some(checkout.checkout()), checkout.not_judged()).await;
+    checkout.close().await;
+    batch
+}
+
+/// Runs the commands of `job` in its worktree, without a checkout or sandbox: the owner never does, and the tests of the
+/// batch do so to judge a command on its own.
+#[cfg(test)]
 async fn run_command_checks(job: CheckJob) -> CheckBatch {
+    judge_commands(&job, None, None).await
+}
+
+/// Runs the commands of `job` one after another, persisting each command's judgement before starting the next command,
+/// and returns their records. With `checkout`, the commands run in it, and `not_judged` is the note of the worktree's
+/// uncommitted paths that every judgement carries. Steps that name the same command are judged by one run of that
+/// command; each step still gets its own record, log line and history row with its own step ID.
+async fn judge_commands(
+    job: &CheckJob,
+    checkout: Option<&VerificationCheckout>,
+    not_judged: Option<&str>,
+) -> CheckBatch {
     let mut records = Vec::with_capacity(job.commands.len());
 
     // Group steps by command string, preserving the order of first appearance.
@@ -543,14 +671,17 @@ async fn run_command_checks(job: CheckJob) -> CheckBatch {
             continue;
         };
         let context = CheckContext {
-            worktree: &job.worktree,
+            worktree: checkout.map_or(job.worktree.as_path(), |checkout| checkout.checkout().as_path()),
             task_dir: &job.task_dir,
             run: job.run.as_ref(),
             check_seconds: job.check_seconds,
             check_refuse: &job.refuse,
             envs: &job.envs,
         };
-        let judged = run_check_until_the_lock_is_free(&job, &context, representative, command).await;
+        let mut judged = run_check_until_the_lock_is_free(job, &context, checkout, representative, command).await;
+        if let Some(note) = not_judged {
+            attach_note(&mut judged, note);
+        }
         let at = match Timestamp::now(&job.clock) {
             Ok(at) => at,
             Err(error) => {
@@ -1198,7 +1329,10 @@ impl Owner {
     ) -> Result<(Settled, PlanHeld), OwnerError> {
         match self.plan_step_at_end(task, located, end, settled).await? {
             PlanStep::Done(settled, held) => Ok((settled, held)),
-            PlanStep::Waiting(wait, _job) => Ok((wait.settled, PlanHeld::Yes)),
+            PlanStep::Waiting(wait, job) => {
+                job.close().await;
+                Ok((wait.settled, PlanHeld::Yes))
+            }
         }
     }
 
@@ -1345,6 +1479,9 @@ impl Owner {
 
     /// Judges the steps of `found`'s plan that are to be judged at the end of `run`: the steps that run no command are
     /// judged now and recorded; the command checks of the others start in the background, and the run waits for them.
+    ///
+    /// A step whose check reads or runs anything (an `exists` check, a command) is judged in a verification checkout of
+    /// the commit the worktree holds, never in the worktree itself; the uncommitted paths are named in the judgements.
     async fn judge_steps_at_end(
         &mut self,
         task: &TaskId,
@@ -1363,70 +1500,47 @@ impl Owner {
         let check_seconds = config.check_seconds();
         let refuse = config.check_refuse().to_vec();
         let task_dir = self.parts.store.home().task_dir(task);
+        let checkout = if to_judge.iter().any(|step| {
+            needs_checkout(step.check(), &check_run(step.check(), check_seconds, &refuse))
+        }) {
+            self.prepare_judged_checkout(task, worktree)
+                .await
+                .map(Some)
+                .map_err(|error| error_chain(&error))
+        } else {
+            Ok(None)
+        };
+        let judged_dir = match &checkout {
+            Ok(Some(judged)) => judged.checkout().checkout().as_path(),
+            Ok(None) | Err(_) => worktree.as_path(),
+        };
         let context = CheckContext {
-            worktree: worktree.as_path(),
+            worktree: judged_dir,
             task_dir: &task_dir,
             run,
             check_seconds: 0,
             check_refuse: &refuse,
             envs: &[],
         };
-        let mut inline = Vec::new();
-        let mut commands: Vec<(Step, String)> = Vec::new();
-        for step in to_judge {
-            match check_run(step.check(), check_seconds, &refuse) {
-                CheckRun::Run(command) => commands.push((step.clone(), command.to_owned())),
-                CheckRun::Inline | CheckRun::Refused | CheckRun::Disabled => {
-                    let result = match execute_step_check(&context, step).await {
-                        Ok(result) => result,
-                        Err(error) => mismatch(
-                            step.check().map(ToString::to_string),
-                            format!("cannot run check: {}", error_chain(&error)),
-                        ),
-                    };
-                    inline.push((step.id(), result));
-                }
+        let (mut inline, commands) = judge_steps_in(to_judge, &checkout, &context, check_seconds, &refuse).await;
+        let noted = self.note_refused_gates(task, &inline);
+        if let Err(error) = noted {
+            if let Ok(Some(judged)) = checkout {
+                judged.close().await;
             }
+            return Err(error);
         }
-        self.note_refused_gates(task, &inline)?;
+        let Ok(Some(judged)) = checkout else {
+            return self.known_judgements(task, located, run, inline).await;
+        };
         if commands.is_empty() {
+            judged.close().await;
             return self.known_judgements(task, located, run, inline).await;
         }
-        match self.check_environment(located) {
-            Ok(envs) => {
-                let inline_records = if inline.is_empty() {
-                    Vec::new()
-                } else {
-                    let records = self.records_of(task, located, run, inline)?;
-                    drop(self.record_judgements(task, records.clone()).await?);
-                    records
-                };
-                let ids = commands
-                    .iter()
-                    .map(|(step, command)| (step.id(), command.clone()))
-                    .collect();
-                let job = Box::new(CheckJob {
-                    task: task.clone(),
-                    team: located.team.clone(),
-                    worktree: worktree.as_path().to_path_buf(),
-                    task_dir,
-                    run: run.cloned(),
-                    check_seconds,
-                    refuse,
-                    envs,
-                    commands,
-                    history: self.history.clone(),
-                    clock: self.parts.clock.clone(),
-                    lock_retry: LOCK_RETRY,
-                });
-                Ok(Judged::Waiting {
-                    inline_records,
-                    run: run.cloned(),
-                    commands: ids,
-                    job,
-                })
-            }
+        let envs = match self.check_environment(located) {
+            Ok(envs) => envs,
             Err(error) => {
+                judged.close().await;
                 let reason = error_chain(&error);
                 for (step, command) in &commands {
                     inline.push((
@@ -1437,9 +1551,78 @@ impl Owner {
                         ),
                     ));
                 }
-                self.known_judgements(task, located, run, inline).await
+                return self.known_judgements(task, located, run, inline).await;
             }
+        };
+        let inline_records = match self.persist_inline(task, located, run, inline).await {
+            Ok(records) => records,
+            Err(error) => {
+                judged.close().await;
+                return Err(error);
+            }
+        };
+        let ids = commands
+            .iter()
+            .map(|(step, command)| (step.id(), command.clone()))
+            .collect();
+        let job = Box::new(PlanJob {
+            job: CheckJob {
+                task: task.clone(),
+                team: located.team.clone(),
+                worktree: worktree.as_path().to_path_buf(),
+                task_dir,
+                run: run.cloned(),
+                check_seconds,
+                refuse,
+                envs,
+                commands,
+                history: self.history.clone(),
+                clock: self.parts.clock.clone(),
+                lock_retry: LOCK_RETRY,
+            },
+            checkout: judged,
+        });
+        Ok(Judged::Waiting {
+            inline_records,
+            run: run.cloned(),
+            commands: ids,
+            job,
+        })
+    }
+
+    /// Records the judgements of the steps that were judged without a command, and returns their records; none is
+    /// recorded when there are none.
+    async fn persist_inline(
+        &mut self,
+        task: &TaskId,
+        located: &Located,
+        run: Option<&RunId>,
+        inline: Vec<(ItemId, JudgementResult)>,
+    ) -> Result<Vec<JudgementRecord>, OwnerError> {
+        if inline.is_empty() {
+            return Ok(Vec::new());
         }
+        let records = self.records_of(task, located, run, inline)?;
+        drop(self.record_judgements(task, records.clone()).await?);
+        Ok(records)
+    }
+
+    /// The verification checkout of the commit `worktree` holds now, for the checks of `task`, under the daemon's
+    /// policy: the sandbox decided here, before any check of the commit starts.
+    ///
+    /// # Errors
+    /// [`JudgedCheckoutError`] when the worktree cannot be read or its checkout cannot be prepared.
+    async fn prepare_judged_checkout(
+        &self,
+        task: &TaskId,
+        worktree: &AbsolutePath,
+    ) -> Result<JudgedCheckout, JudgedCheckoutError> {
+        let settings = CheckoutSettings::new(
+            *self.parts.settings.config.verify(),
+            &self.test_lock_file,
+            self.parts.store.home().absolute_root(),
+        )?;
+        check_checkout::judge_worktree(&settings, task, worktree).await
     }
 
     /// The environment command checks of the task of `located` run with: what a run of its agent gets from the daemon.
@@ -1472,10 +1655,10 @@ impl Owner {
 
     /// Starts the command checks of a run in the background: the owner goes on while they run, and their batch is
     /// taken by [`Owner::check_batch_done`] when it ends.
-    pub(super) fn start_command_checks(&mut self, task: &TaskId, job: CheckJob) -> tokio::task::AbortHandle {
+    pub(super) fn start_command_checks(&mut self, task: &TaskId, job: PlanJob) -> tokio::task::AbortHandle {
         // The job runs on a task of its own: without the owner's subscriber its log records (the refusals of the busy test
         // lock among them) would reach no history.
-        let abort = self.checks.spawn(run_command_checks(job).with_current_subscriber());
+        let abort = self.checks.spawn(run_command_checks_in_checkout(job).with_current_subscriber());
         self.checking.insert(abort.id(), task.clone());
         abort
     }

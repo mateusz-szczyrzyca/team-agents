@@ -48,6 +48,7 @@ mod launch_tests;
 mod merged_snapshots;
 mod outside_round;
 mod owned_request;
+mod check_checkout;
 mod plan;
 mod plan_told;
 mod pool_wait;

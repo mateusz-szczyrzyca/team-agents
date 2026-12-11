@@ -1063,6 +1063,47 @@ pub async fn execute_step_check(context: &CheckContext<'_>, step: &Step) -> Resu
     }
 }
 
+/// Runs the check `check` of the step or request `id` in `checkout`, the verification checkout of the commit it judges:
+/// a command confined by the checkout's sandbox, a path read from the checkout's files, or a reviewer's check that is
+/// only declared.
+///
+/// # Errors
+/// [`CheckError`] when the command cannot be started, recorded or confined, or when its duration overflows.
+pub async fn execute_verified_request_check(
+    context: &CheckContext<'_>,
+    checkout: &crate::verification::VerificationCheckout,
+    id: &ItemId,
+    check: &Check,
+) -> Result<JudgementResult, CheckError> {
+    match check {
+        Check::Exists(path) => check_exists(checkout.checkout().as_path(), path, check.to_string()).await,
+        Check::Command(command) => run_command_check(context, Placement::Verified(checkout), *id, command).await,
+        Check::Reviewer => Ok(JudgementResult {
+            state: JudgementState::Declared,
+            check_line: Some(check.to_string()),
+            reason: None,
+            duration_ms: 0,
+            output_path: None,
+            tail: String::new(),
+            gate_refused: false,
+        }),
+    }
+}
+
+/// Runs the command check of `step`, `command_str`, in `checkout`, confined by its sandbox, as
+/// [`execute_command_check`] runs it in the live worktree.
+///
+/// # Errors
+/// [`CheckError`] when the command cannot be started, recorded or confined, or when its duration overflows.
+pub async fn execute_verified_command_check(
+    context: &CheckContext<'_>,
+    checkout: &crate::verification::VerificationCheckout,
+    step: &Step,
+    command_str: &str,
+) -> Result<JudgementResult, CheckError> {
+    run_command_check(context, Placement::Verified(checkout), step.id(), command_str).await
+}
+
 /// Runs the check of `step` in `checkout`, the verification checkout of the commit it judges.
 ///
 /// A command runs in the checkout, confined by its sandbox; an `exists` check reads the checkout's files. Checks that
@@ -1076,13 +1117,8 @@ pub async fn execute_verified_step_check(
     step: &Step,
 ) -> Result<JudgementResult, CheckError> {
     match step.check() {
-        Some(Check::Command(command)) => {
-            run_command_check(context, Placement::Verified(checkout), step.id(), command).await
-        }
-        Some(check @ Check::Exists(repo_path)) => {
-            check_exists(checkout.checkout().as_path(), repo_path, check.to_string()).await
-        }
-        None | Some(Check::Reviewer) => execute_step_check(context, step).await,
+        Some(check) => execute_verified_request_check(context, checkout, &step.id(), check).await,
+        None => execute_step_check(context, step).await,
     }
 }
 
