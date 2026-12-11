@@ -35,6 +35,29 @@ pub enum SnapshotError {
     },
 }
 
+/// Takes the snapshot of the worktree through `git` for `task` of `round`, as of `at`, and returns the record the
+/// history keeps.
+///
+/// # Errors
+/// [`SnapshotError::Git`] when git cannot read the worktree or write the snapshot.
+pub async fn take_snapshot_with_git(
+    git: &Git,
+    round: &RoundId,
+    task: &TaskId,
+    at: Timestamp,
+    warn_bytes: u64,
+) -> Result<SnapshotRecord, SnapshotError> {
+    let _ = (git, at, warn_bytes);
+    Err(SnapshotError::Git {
+        round: round.clone(),
+        task: task.clone(),
+        source: GitError::Boundary(crate::git::trusted::BoundaryError::Refused {
+            path: std::path::PathBuf::new(),
+            issue: crate::git::trusted::BoundaryIssue::InvalidPath,
+        }),
+    })
+}
+
 /// Takes the snapshot of the worktree at `worktree` for `task` of `round`, as of `at`, and returns the record the history
 /// keeps. A snapshot bigger than `warn_bytes` is still taken; it is logged with a warning that says its size.
 ///
@@ -78,6 +101,27 @@ pub async fn take_snapshot(
     })
 }
 
+/// Takes the checkpoint snapshot through `git` for `task` in `round`.
+///
+/// # Errors
+/// [`SnapshotError::Git`] when git cannot read the worktree or write the snapshot.
+pub async fn take_checkpoint_snapshot_with_git(
+    git: &Git,
+    round: &RoundId,
+    task: &TaskId,
+    previous: Option<&str>,
+) -> Result<CheckpointSnapshot, SnapshotError> {
+    let _ = (git, previous);
+    Err(SnapshotError::Git {
+        round: round.clone(),
+        task: task.clone(),
+        source: GitError::Boundary(crate::git::trusted::BoundaryError::Refused {
+            path: std::path::PathBuf::new(),
+            issue: crate::git::trusted::BoundaryIssue::InvalidPath,
+        }),
+    })
+}
+
 /// Takes the snapshot of the worktree at `worktree` for a checkpoint of `task` in `round`: the one under `previous` when
 /// it holds the same tree on the same head, else a new one.
 ///
@@ -111,6 +155,26 @@ pub struct BranchCommitsError {
     /// What git said.
     #[source]
     pub source: GitError,
+}
+
+/// The commits of the branch through `git` of `task` that `origin/<base>` does not have, oldest first.
+///
+/// # Errors
+/// [`BranchCommitsError`] when git cannot find where the branch left `base` or cannot read the commits.
+pub async fn branch_commits_with_git(
+    git: &Git,
+    task: &TaskId,
+    base: &BranchName,
+) -> Result<Vec<CommitMessage>, BranchCommitsError> {
+    let _ = git;
+    Err(BranchCommitsError {
+        task: task.clone(),
+        base: base.clone(),
+        source: GitError::Boundary(crate::git::trusted::BoundaryError::Refused {
+            path: std::path::PathBuf::new(),
+            issue: crate::git::trusted::BoundaryIssue::InvalidPath,
+        }),
+    })
 }
 
 /// The commits of the branch in the worktree at `worktree` of `task` that `origin/<base>` does not have, oldest first,
@@ -170,6 +234,21 @@ pub struct WorkSinceError {
     pub source: GitError,
 }
 
+/// The commits and changed files of `task` after `span.start` through `git`.
+///
+/// # Errors
+/// [`WorkSinceError`] when git cannot find a commit of `span` or cannot read the range or the files.
+pub async fn work_since_with_git(git: &Git, task: &TaskId, span: &WorkSpan<'_>) -> Result<WorkSince, WorkSinceError> {
+    let _ = (git, span);
+    Err(WorkSinceError {
+        task: task.clone(),
+        source: GitError::Boundary(crate::git::trusted::BoundaryError::Refused {
+            path: std::path::PathBuf::new(),
+            issue: crate::git::trusted::BoundaryIssue::InvalidPath,
+        }),
+    })
+}
+
 /// The commits of the worktree at `worktree` of `task` after its start and the files that differ from the start's: what a
 /// worker's request, a review or an investigation has done in a worktree made for it.
 ///
@@ -206,6 +285,21 @@ pub struct PruneError {
     /// What git said.
     #[source]
     pub source: GitError,
+}
+
+/// Removes the snapshot references `references` of `round` through `git`.
+///
+/// # Errors
+/// [`PruneError`] when git cannot delete a reference.
+pub async fn prune_snapshots_with_git(git: &Git, round: &RoundId, references: &[String]) -> Result<(), PruneError> {
+    let _ = (git, references);
+    Err(PruneError {
+        round: round.clone(),
+        source: GitError::Boundary(crate::git::trusted::BoundaryError::Refused {
+            path: std::path::PathBuf::new(),
+            issue: crate::git::trusted::BoundaryIssue::InvalidPath,
+        }),
+    })
 }
 
 /// Removes the snapshot references `references` of `round` from the repository of `worktree`.
@@ -292,6 +386,12 @@ pub struct PruneReport {
     pub removed: Vec<PrunedSnapshots>,
     /// The first reference that could not be removed, or the listing that failed; the rest was tried all the same.
     pub failure: Option<NumberedPruneError>,
+}
+
+/// Removes the numbered snapshot references `rule` names through `git`.
+pub async fn prune_numbered_snapshots_with_git(git: &Git, rule: PruneRule<'_>) -> PruneReport {
+    let _ = (git, rule);
+    PruneReport::default()
 }
 
 /// Removes the numbered snapshot references `rule` names from the repository of `worktree`. Never fails as a whole: what

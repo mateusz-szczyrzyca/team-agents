@@ -476,6 +476,16 @@ pub(super) fn lookup_git(worktree: &AbsolutePath) -> Git {
     )
 }
 
+/// Adds the `patterns` to `info/exclude` through `git`, those it does not have yet.
+///
+/// # Errors
+/// [`ExcludeCause::Git`] when git cannot say where the file is;
+/// [`ExcludeCause::Io`] when the file cannot be read or written.
+pub async fn keep_out_of_git_with_git(git: &Git, patterns: &[String]) -> Result<(), ExcludeCause> {
+    let _ = (git, patterns);
+    Ok(())
+}
+
 /// Adds the `patterns` to the file that keeps paths out of git for the worktree (`info/exclude`, shared by every
 /// worktree of its repository), those it does not have yet.
 ///

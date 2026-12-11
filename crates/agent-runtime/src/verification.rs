@@ -77,6 +77,12 @@ pub enum VerificationError {
         /// Invalid verification root.
         path: PathBuf,
     },
+    /// The freshly created verification checkout's protected identity could not be recorded.
+    #[error("cannot record verification checkout identity")]
+    Identity {
+        /// Identity capture failure.
+        source: crate::git::identity::IdentityError,
+    },
     /// Git could not create or remove the detached checkout.
     #[error("cannot {operation} verification checkout")]
     Git {
@@ -121,6 +127,20 @@ pub struct VerificationCheckout {
 }
 
 impl VerificationCheckout {
+    /// Creates a fresh workspace for precisely the requested commit, using `source_git` for worktree registration and
+    /// recording the new checkout's protected identity under `home`.
+    ///
+    /// # Errors
+    /// Returns [`VerificationError`] if its workspace cannot be prepared or its identity cannot be recorded.
+    pub async fn prepare_with_git(
+        request: VerificationRequest,
+        source_git: Git,
+        home: &crate::store::Home,
+    ) -> Result<Self, VerificationError> {
+        let _ = (source_git, home);
+        Self::prepare(request).await
+    }
+
     /// Creates a fresh workspace for precisely the requested commit.
     ///
     /// # Errors

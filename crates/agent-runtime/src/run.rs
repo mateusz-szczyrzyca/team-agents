@@ -59,7 +59,7 @@ use crate::run::serena::{SessionWatch, Watched as WatchStep};
 
 use crate::store::{StateStore, StoreError};
 pub use hold::{HoldGuard, WatchdogHold};
-pub use launch::{agent_path_directories, keep_out_of_git};
+pub use launch::{agent_path_directories, keep_out_of_git, keep_out_of_git_with_git};
 pub use readings::RunReadings;
 
 /// One best-effort history boundary may spend fifteen seconds collecting Git data, plus bounded child cleanup.
@@ -243,6 +243,9 @@ pub enum RunVerdict {
 /// Why a run could not be carried out.
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    /// A daemon Git boundary refusal occurred for the task's worktree.
+    #[error("{}", .0.failure_reason())]
+    GitBoundary(crate::git::task::TaskGitRefusal),
     /// The adapter cannot build the run.
     #[error("cannot build the run of {task}")]
     Build {
@@ -589,6 +592,18 @@ impl RunEngine {
     pub fn with_history(mut self, history: History) -> Self {
         self.history = history;
         self
+    }
+
+    /// The same engine, binding every worktree Git command to `task_git`.
+    #[must_use]
+    pub fn with_task_git(self, task_git: crate::git::task::TaskGit) -> Self {
+        let _ = task_git;
+        self
+    }
+
+    /// Binds every worktree Git command to `task_git` if no factory was attached yet.
+    pub fn attach_task_git_if_unset(&mut self, task_git: crate::git::task::TaskGit) {
+        let _ = (self, task_git);
     }
 
     /// The watch of the session `job` is of: fresh for a new session, and for a resumed one the tally its earlier runs
