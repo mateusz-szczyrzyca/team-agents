@@ -1609,6 +1609,29 @@ async fn mixed_inline_and_command_checks_keep_inline_states_in_status_when_histo
     )
     .unwrap();
 
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "Commit the check inputs"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let run_id: agent_core::ids::RunId = "run-20261122-060000-abcd".parse().unwrap();
     owner
@@ -1799,6 +1822,29 @@ async fn deferred_and_reviewer_target_cleanup_waits_until_parked_command_checks_
     )
     .unwrap();
 
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "Commit the check inputs"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let round_id = agent_core::ids::RoundId::derive(&team_id(0), 1);
     owner
@@ -1937,9 +1983,33 @@ async fn check_environment_failure_and_leftover_check_errors_are_reported() {
     use agent_core::plan::parse_plan;
 
     let daemon = with_bounces(&solo_state(), 0);
+    let dir = daemon.scenario(1, "done");
     let checks_dir = daemon.home.task_dir(&task(1)).join("checks");
     std::fs::create_dir_all(&checks_dir).unwrap();
     std::fs::write(checks_dir.join("running"), "not-a-pid\n").unwrap();
+
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "Commit the check inputs"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
 
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let leftover = owner.end_leftover_checks();
@@ -2003,6 +2073,29 @@ async fn completed_check_batch_after_halt_parked_check_is_ignored_without_unknow
         "Finish it.\n\n1. Work\n[x] 1.1 Quick\n    Check: /bin/sh -c 'exit 0'\n",
     )
     .unwrap();
+
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "Commit the check inputs"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
 
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let run_id: agent_core::ids::RunId = "run-20261122-060000-abcd".parse().unwrap();
@@ -2174,6 +2267,29 @@ async fn command_check_batch_propagates_clock_error_and_preserves_typed_judgemen
         "Finish it.\n\n1. Work\n[x] 1.1 Check\n    Check: /bin/sh -c 'exit 0'\n",
     )
     .unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "Commit the check inputs"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let run_id: agent_core::ids::RunId = "run-20261122-060500-clk1".parse().unwrap();
     owner
@@ -2709,7 +2825,7 @@ async fn legacy_member_and_roles_deliver_refused_gate_and_plain_mismatch_end_to_
         .transition(TaskStatus::Queued)
         .unwrap();
     std::fs::write(daemon.home.state_file(), waiting.to_json().unwrap()).unwrap();
-    daemon.scenario(1, "done");
+    daemon.scenario(1, "done-with-committed-inputs");
     daemon.start().await;
     let settled = daemon.status_is(1, TaskStatus::Done).await;
     daemon.stop().await.unwrap();
@@ -2732,9 +2848,13 @@ async fn legacy_member_and_roles_deliver_refused_gate_and_plain_mismatch_end_to_
             other.transition(TaskStatus::Stopped).unwrap();
         }
         let mut role_daemon = with_bounces(&team_done, 1);
-        let role_dir = role_daemon.scenario(active_task, "done-on-resume-after absent.txt");
+        let role_dir = role_daemon.scenario(active_task, "done-on-resume-after-with-committed-inputs absent.txt");
         std::fs::create_dir_all(role_dir.join(".agent")).unwrap();
-        std::fs::write(role_dir.join(".agent/plan.md"), MISSING_FILE_PLAN).unwrap();
+        std::fs::write(
+            role_dir.join(".agent/plan.md"),
+            MISSING_FILE_PLAN.replace("    Check:", "    For: R1\n    Check:"),
+        )
+        .unwrap();
         role_daemon.start().await;
         role_daemon
             .state_where("1 send-back of the active role", |s| {
