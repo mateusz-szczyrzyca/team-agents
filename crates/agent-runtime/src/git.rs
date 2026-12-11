@@ -44,6 +44,10 @@ mod size;
 mod snapshot;
 pub mod trusted;
 
+#[cfg(test)]
+#[path = "git/bound/tests.rs"]
+mod bound_tests;
+
 pub use bring_over::{BringOver, BringOverFailure, Merged, Written};
 pub use changes::WorkChanges;
 pub use range::{
@@ -375,6 +379,9 @@ pub enum ScratchError {
 /// Why a git operation failed.
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
+    /// Recorded worktree metadata failed the trusted boundary.
+    #[error(transparent)]
+    Boundary(#[from] trusted::BoundaryError),
     /// The command could not be run to its end: not started, over its time, or its output could not be read.
     #[error("cannot run git {operation}")]
     Run {
@@ -662,10 +669,15 @@ pub enum PickCleared {
 }
 
 /// Git, run in one checkout with one identity.
+///
+/// With [`Git::for_worktree`], every operation that spawns Git can also return
+/// [`GitError::Boundary`] if recorded metadata fails validation before or after the command.
 #[derive(Debug, Clone)]
 pub struct Git {
     /// The checkout (a repository or one of its worktrees) the commands run in.
     dir: AbsolutePath,
+    /// Independently recorded metadata, checked before and after each command of a bound handle.
+    worktree_identity: Option<trusted::WorktreeGitIdentity>,
     /// The identity of the commits.
     identity: CommitIdentity,
     /// Variables added to the environment of every command.
@@ -718,11 +730,28 @@ impl Git {
     pub fn new(dir: AbsolutePath, identity: CommitIdentity) -> Self {
         Self {
             dir,
+            worktree_identity: None,
             identity,
             env: BTreeMap::new(),
             limits: GitLimits::default(),
             deadline: None,
             ambient_config: AmbientConfig::Kept,
+        }
+    }
+
+    /// Git bound to independently recorded worktree paths, committing as `commit`.
+    ///
+    /// Every spawned command checks metadata before and after execution and returns [`GitError::Boundary`]
+    /// when it no longer describes the worktree or contains `config.worktree`. Commands use
+    /// the recorded directories, disable fsmonitor and external diff, and retain system/global
+    /// configuration and the common directory's hooks. A detected post-command change discards the result.
+    /// These checks do not exclude replacement between validation and Git's own metadata reads.
+    #[must_use]
+    pub fn for_worktree(identity: trusted::WorktreeGitIdentity, commit: CommitIdentity) -> Self {
+        let dir = identity.worktree.clone();
+        Self {
+            worktree_identity: Some(identity),
+            ..Self::new(dir, commit)
         }
     }
 
@@ -2004,6 +2033,16 @@ impl Git {
     fn command(&self, args: &[&OsStr]) -> Command {
         let mut command = Command::new("git");
         command.current_dir(self.dir.as_path());
+        if let Some(identity) = &self.worktree_identity {
+            let mut git_dir = OsString::from("--git-dir=");
+            git_dir.push(identity.admin.as_path());
+            let mut work_tree = OsString::from("--work-tree=");
+            work_tree.push(identity.worktree.as_path());
+            command
+                .arg(git_dir)
+                .arg(work_tree)
+                .args(["-c", "core.fsmonitor=false", "-c", "diff.external="]);
+        }
         match &self.identity.signing_key {
             Some(key) => {
                 let mut signing_key = OsString::from("user.signingkey=");
@@ -2030,6 +2069,10 @@ impl Git {
         for (name, value) in &self.env {
             command.env(name.as_str(), value);
         }
+        if let Some(identity) = &self.worktree_identity {
+            // Pin common configuration and objects; the files refs backend still consults commondir.
+            command.env("GIT_COMMON_DIR", identity.common.as_path());
+        }
         if self.ambient_config == AmbientConfig::Dropped {
             // Git ignores the numbered keys without the count.
             command
@@ -2054,7 +2097,11 @@ impl Git {
         feed: Feed<'_>,
     ) -> Result<Captured, GitError> {
         let span = git_span(operation);
-        async move {
+        let future = async move {
+            let metadata = match &self.worktree_identity {
+                Some(identity) => Some(self.boundary_metadata(identity, None).await?),
+                None => None,
+            };
             let timeout = match reach {
                 Reach::Local => self.limits.local_timeout,
                 Reach::Network => self.limits.network_timeout,
@@ -2075,6 +2122,15 @@ impl Git {
             let mut partial = PartialOutput::default();
             let captured = capture_feeding(process, limits, feed.input, self.deadline, &mut partial).await;
             let duration = started.elapsed();
+            if let (Some(identity), Some(before)) = (&self.worktree_identity, metadata)
+                && let Err(boundary) = self.boundary_metadata(identity, Some(before)).await
+            {
+                if let Err(source) = &captured {
+                    // Both failures matter; the boundary refusal takes precedence over process failure.
+                    tracing::warn!(error = %source, "git process also failed during a metadata refusal");
+                }
+                return Err(boundary);
+            }
             crate::history::calls::record(attempt, duration, &captured, &partial);
             match captured {
                 Ok(captured) => {
@@ -2092,8 +2148,44 @@ impl Git {
                 }
             }
         }
-        .instrument(span)
+        .instrument(span);
+        // Metadata checks add state to every caller; keep that state off their async stacks.
+        Box::pin(future).await
+    }
+
+    /// Inspects task metadata off the async runtime and logs refusals with its worktree and issue.
+    async fn boundary_metadata(
+        &self,
+        identity: &trusted::WorktreeGitIdentity,
+        before: Option<trusted::MetadataSnapshot>,
+    ) -> Result<trusted::MetadataSnapshot, GitError> {
+        let identity = identity.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let after = identity.command_metadata()?;
+            if let Some(before) = before {
+                before.check_unchanged(&after)?;
+            }
+            Ok(after)
+        })
         .await
+        .map_err(|source| trusted::BoundaryError::Inspect {
+            path: self.dir.as_path().to_owned(),
+            source: std::io::Error::other(source),
+        })
+        .and_then(std::convert::identity);
+        match result {
+            Ok(metadata) => Ok(metadata),
+            Err(issue) => {
+                tracing::warn!(
+                    event = agent_core::log::LogEvent::GitCallFailed.as_str(),
+                    task = self.dir.as_path().file_name().and_then(OsStr::to_str),
+                    worktree = %self.dir.as_path().display(),
+                    issue = %issue,
+                    "task git boundary refused: its .git or its git admin directory was changed"
+                );
+                Err(GitError::Boundary(issue))
+            }
+        }
     }
 
     /// Runs git with `args`; a command that ends with a failure is an error.
