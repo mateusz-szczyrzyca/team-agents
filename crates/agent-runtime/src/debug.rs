@@ -592,8 +592,13 @@ fn observe_accounts(collection: &mut collect::Collection, text: &str, secrets: &
         Ok(config) => {
             collection.accounts = agent_core::account_view::account_views(&config, secrets);
             let verify = config.verify();
+            // The census is its own line: the `verify:` line keeps its shape for the tools that read it.
+            let census = match verify.census() {
+                agent_core::config::Census::Off => "off",
+                agent_core::config::Census::Nextest => "nextest",
+            };
             let policy = format!(
-                "verify: sandbox={} keep_target={}",
+                "verify: sandbox={} keep_target={}\nverify census: {census}",
                 verify.sandbox(),
                 verify.keep_target()
             );
