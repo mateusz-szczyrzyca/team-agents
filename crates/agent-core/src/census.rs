@@ -147,7 +147,8 @@ pub fn summary_counts(captured: &str) -> Result<SummaryCounts, SummaryError> {
 fn nextest_summary(line: &str) -> Option<SummaryCounts> {
     let rest = line.split_once("Summary [")?.1;
     let (_, rest) = rest.split_once(']')?;
-    let (ran, rest) = rest.trim_start().split_once(" tests run")?;
+    let rest = rest.trim_start();
+    let (ran, rest) = rest.split_once(" tests run").or_else(|| rest.split_once(" test run"))?;
     let ran = ran.trim().parse::<usize>().ok()?;
     let words = rest.split_whitespace().collect::<Vec<_>>();
     let skipped = words
