@@ -514,7 +514,7 @@ impl Service {
         }
     }
 
-    /// Uses the daemon's shared [`TaskGit`] factory so refusals fail the owning task as well as the gate.
+    /// Uses the daemon's shared [`agent_runtime::git::task::TaskGit`] factory so refusals fail the owning task as well as the gate.
     fn with_task_git(mut self, task_git: agent_runtime::git::task::TaskGit) -> Self {
         self.task_git = task_git;
         self
@@ -1297,7 +1297,7 @@ fn absolute(path: &Path) -> Result<AbsolutePath, GateError> {
     })
 }
 
-/// Runs the gate service with an explicit shared [`TaskGit`] factory.
+/// Runs the gate service with an explicit shared [`agent_runtime::git::task::TaskGit`] factory.
 pub(super) async fn run_bound(
     mut jobs: mpsc::Receiver<GateJob>,
     parts: GateParts,

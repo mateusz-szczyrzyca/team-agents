@@ -1,6 +1,6 @@
 //! Protected identities recorded before a newly created worktree can run agent code.
 
-use crate::git::trusted::{BoundaryError, WorktreeGitIdentity, WorktreeGitPaths};
+use crate::git::trusted::{BoundaryError, BoundaryIssue, WorktreeGitIdentity, WorktreeGitPaths};
 use crate::store::Home;
 use agent_core::config::AbsolutePath;
 use std::io;
@@ -162,8 +162,6 @@ pub fn load(home: &Home, worktree: &Path) -> Result<WorktreeGitIdentity, Identit
 /// [`BoundaryIssue::WrongTarget`] when the record names another worktree, or another [`BoundaryError`] for invalid
 /// paths, malformed records, or changed metadata.
 pub fn load_for_git(home: &Home, worktree: &Path) -> Result<WorktreeGitIdentity, BoundaryError> {
-    use crate::git::trusted::BoundaryIssue;
-
     let key = record_path(home, worktree).map_err(|error| match error {
         IdentityError::File(source) if source.kind() == io::ErrorKind::InvalidInput => BoundaryError::Refused {
             path: worktree.to_owned(),

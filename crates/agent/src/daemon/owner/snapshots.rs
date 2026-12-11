@@ -103,7 +103,7 @@ impl Owner {
         }
     }
 
-    /// Records a snapshot that a producer took with `Git::snapshot` itself, not through [`take_snapshot`]: a bringing over
+    /// Records a snapshot that a producer took with `Git::snapshot` itself, not through [`take_snapshot_with_git`]: a bringing over
     /// or a worker's recovery. Then the task's older ones beyond `[snapshot] keep` are removed, as after any snapshot. A
     /// clock that gives no time is logged and nothing is recorded or removed: the next snapshot of the task tries again.
     pub(super) async fn note_snapshot(
