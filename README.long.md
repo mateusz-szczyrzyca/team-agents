@@ -2754,6 +2754,8 @@ and the temporary directory after the whole command group ends, including failur
 `[verify] keep_target = true` retains one task's Cargo target and Cargo home between gates; the default is `false`.
 Retention is faster, but an earlier commit's build can leave files that a later gate uses. Other caches remain fresh.
 
+`[verify] census = "nextest"` is an opt-in feature that compares the tests listed at the merge base and tip commits with the tests that the gate actually ran. When enabled, the daemon inventories the tests using `cargo nextest list --message-format json` for both the merge base and the tip commits, and compares them with the captured summary line from the gate output. Binary-qualified test names that disappeared from the tip inventory require human permission before the round can proceed. Base inventories are cached by the daemon under `AGENTS_HOME/verify/census/<sha>.json` and reused between gates of the same commit.
+
 The verification sandbox does not restrict networking or reads. Its private Cargo home downloads the dependencies
 named by `Cargo.lock`, with Cargo's checksum checks. Verified code can still read container secrets such as
 `/run/secrets`; pathname Unix socket connections are also unrestricted, including connections to privileged services.
