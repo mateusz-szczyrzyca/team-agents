@@ -5663,4 +5663,56 @@ git commit -qm 'Complete retained work'
             "the worker of the paused account served the request"
         );
     }
+
+    #[test]
+    fn a_worker_step_check_is_confined_to_its_committed_checkout_and_cleans_up() {
+        use agent_runtime::sandbox::{KernelSupport, probe_kernel};
+
+        let (mut world, member, worker) = world_with_a_served_request();
+        let worktree = world.worktree(&worker);
+        let task_dir = world.home.join("tasks").join(&worker);
+        let mut request: serde_json::Value = serde_json::from_str(MEMBER_REQUEST).unwrap();
+        request["check"] = serde_json::Value::String(format!(
+            "/bin/sh -c 'test -s docs/guide.md || exit 30; if echo bad > \"{}/forbidden\"; then exit 31; fi; if echo bad > \"{}/forbidden\"; then exit 32; fi; printf \"checkout=%s\\n\" \"$PWD\"; printf \"temporary=%s\\n\" \"$TMPDIR\"; git rev-parse HEAD'",
+            worktree.display(),
+            task_dir.display(),
+        ));
+        world.worker_ended_and_daemon_down(
+            &member,
+            &worker,
+            serde_json::json!({"stage": "ended"}),
+            &request.to_string(),
+        );
+        let head = world.git_output(&worker, &["rev-parse", "HEAD"]);
+        world.start();
+        eventually("the worker check settlement", || {
+            let status = &world.requests()["1"]["status"];
+            status == "done" || status == "failed"
+        });
+        match probe_kernel() {
+            KernelSupport::Landlock(_) => {
+                assert_eq!(world.requests()["1"]["status"], "done");
+                let output = std::fs::read_to_string(task_dir.join("checks/1.1.log")).unwrap();
+                for prefix in ["checkout=", "temporary="] {
+                    let path = Path::new(output.lines().find_map(|line| line.strip_prefix(prefix)).unwrap());
+                    if prefix == "checkout=" {
+                        assert!(path.starts_with(world.home.join("verify")));
+                    }
+                    assert!(!path.exists(), "{path:?} must be removed");
+                }
+                assert_eq!(output.lines().last().unwrap(), head.trim());
+                assert_eq!(world.file(&member, "docs/guide.md"), "the walkthrough\n");
+            }
+            KernelSupport::UnsupportedOs | KernelSupport::NoLandlock => {
+                assert_eq!(world.requests()["1"]["status"], "failed");
+                world.told("claude-1", "sandbox_unavailable");
+                assert!(!task_dir.join("checks/1.1.log").exists());
+            }
+        }
+        assert!(!worktree.join("forbidden").exists());
+        assert!(!task_dir.join("forbidden").exists());
+        let directory = world.home.join("verify").join(&worker);
+        assert!(!directory.exists() || std::fs::read_dir(directory).unwrap().next().is_none());
+        world.stop();
+    }
 }
