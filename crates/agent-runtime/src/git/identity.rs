@@ -33,20 +33,40 @@ struct Record {
     common: AbsolutePath,
 }
 
-/// Derives a record key only from a checkout below the daemon's worktrees directory.
+/// Derives a protected record key for a task or one of its verification checkouts.
 ///
 /// # Errors
-/// Returns an error when the checkout is not an ordinary two-component worktree key.
+/// Returns invalid input for non-ordinary task keys or malformed verification layouts.
 pub fn record_path(home: &Home, worktree: &Path) -> Result<PathBuf, IdentityError> {
-    let relative = worktree.strip_prefix(home.worktrees_dir()).map_err(io::Error::other)?;
-    if relative.components().count() != 2 || relative.components().any(|c| !matches!(c, Component::Normal(_))) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid protected worktree key").into());
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid protected worktree key");
+    let base = home.root().join("bus-host/identity");
+    if worktree.starts_with(home.worktrees_dir()) {
+        let relative = worktree.strip_prefix(home.worktrees_dir()).map_err(io::Error::other)?;
+        if relative.components().count() != 2 || relative.components().any(|c| !matches!(c, Component::Normal(_))) {
+            return Err(invalid().into());
+        }
+        return Ok(base.join(relative).with_extension("json"));
     }
-    Ok(home
-        .root()
-        .join("bus-host/identity")
-        .join(relative)
-        .with_extension("json"))
+    let relative = worktree
+        .strip_prefix(home.root().join("verify"))
+        .map_err(|source| io::Error::new(io::ErrorKind::InvalidInput, source))?;
+    let parts: Vec<_> = relative.components().collect();
+    let [
+        Component::Normal(task),
+        Component::Normal(number),
+        Component::Normal(checkout),
+    ] = parts.as_slice()
+    else {
+        return Err(invalid().into());
+    };
+    let number = number.to_str().ok_or_else(invalid)?;
+    let parsed = number
+        .parse::<std::num::NonZeroU32>()
+        .map_err(|source| io::Error::new(io::ErrorKind::InvalidInput, source))?;
+    if task != checkout || parsed.to_string() != number {
+        return Err(invalid().into());
+    }
+    Ok(base.join("verify").join(relative).with_extension("json"))
 }
 
 /// Converts a filesystem path without discarding its validation error.
