@@ -57,18 +57,17 @@ args = ["-c", "model_reasoning_effort=\"high\""]
 # terms before you use more than one subscription.
 # An agent or an investigator with an account is named `<owner>-...`. The secret variables of the account are
 # `[account_env.NAME]` in secrets.toml; a variable is set in `env` or there, never in both.
-[accounts.comp-claude]
+# [accounts.comp-claude]
 # owner = "comp"                                  # a lowercase word of letters and digits
 # max_runs = 1                                    # optional: at most this many runs of the account at once; no key, no limit
 # hold_at = 0.9                                   # optional, 0..1: from this share of a limit window no new run of the account starts until the window resets
-[accounts.comp-claude.env]
+# [accounts.comp-claude.env]
 # CLAUDE_CONFIG_DIR = "/home/you/.claude-comp"    # not a secret; Codex: CODEX_HOME
 #
-
-[investigators.comp-inv-opus]
-cli = "claude"
-model = "opus"
-account = "comp-claude"
+# [investigators.comp-inv-opus]
+# cli = "claude"
+# model = "opus"
+# account = "comp-claude"
 
 # --- Which agents are normal, which are workers -----------------------------------------------------------------
 # Every agent is in exactly one of the two lists. `normal`: takes task-list items, solo or in a team, and may
@@ -158,6 +157,7 @@ runs_per_worker = 1
 # is absent, turns it off.
 round_minutes = 120
 # Worked minutes per coordinator or solo holder before rotation; 0 (default) disables it, maximum 1440.
+# The daemon rotates on minute ticks once the round has a pull request; a gate may finish first (up to 15 minutes).
 lead_shift_minutes = 120
 
 # Reviews: "changes requested" goes back to the team at most `fix_passes` times; then you are asked. The checks
@@ -368,6 +368,8 @@ max_context = 150000
 # A session whose context reaches a share of its bound (`[session] max_context`, or the agent's own) is told once, on the
 # bus, to commit and to write down where it is, before the next run may start a new session. Codex tells no context, and
 # a session with no bound is never reminded.
+#   context_percent   percent of the bound at which a session is reminded, 0 to 100 (default: 80)
+
 [commit_reminder]
 lines = 300
 minutes = 30
@@ -450,7 +452,7 @@ protected_paths = [".github/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "Makefile"
 #   whatsnew   relative path to the release notes file
 #   fragment   relative path to the per-PR release notes fragment written by the PR branch
 #   tags       known tags in the order they appear in release notes headings and lines
-[repos.team-agents.release]
+# [repos.team-agents.release]
 # whatsnew = "WhatsNew.md"
 # fragment = "changes/next.md"
 # tags = ["agent", "agent-core", "agent-runtime", "agent-web", "agentbus"]
