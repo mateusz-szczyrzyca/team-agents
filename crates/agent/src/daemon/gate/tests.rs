@@ -1928,3 +1928,67 @@ async fn an_unreadable_plan_file_warns_but_the_gate_still_runs_and_is_recorded()
             .contains("plan.md")
     );
 }
+
+#[tokio::test]
+async fn verification_gate_ignores_live_artifacts_confines_writes_and_removes_its_checkout() {
+    let mut rig = Rig::new().await;
+    let live = rig.worktree(1);
+    std::fs::write(live.join(".gitignore"), "target/\n").expect("ignore build artifacts");
+    git(&live, &["add", ".gitignore"]);
+    git(&live, &["commit", "-qm", "Ignore build artifacts"]);
+    let judged = git(&live, &["rev-parse", "HEAD"]);
+    std::fs::create_dir(live.join("target")).expect("live target");
+    std::fs::write(live.join("target/poison"), "not committed").expect("ignored poison");
+    let executable = std::env::current_exe().expect("test executable");
+    rig.agent_binary_dir = abs(executable.parent().expect("deps").parent().expect("binary directory"));
+    let task_escape = rig.home.task_dir(&task(1)).join("escape");
+    let home_escape = rig.home.root().join("escape");
+    let script = format!(
+        "test ! -e target/poison || exit 37; \
+         if printf bad > {task_escape:?}; then exit 38; fi; \
+         if printf bad > {home_escape:?}; then exit 39; fi; \
+         printf 'checkout=%s\\n' \"$PWD\"; cat README.md"
+    );
+    let (job, _answer) = rig.job(1, &script, LONG);
+    let mut service = Service::new(rig.parts());
+    let result = service.execute(&job).await;
+    let supported = match agent_runtime::sandbox::probe_kernel() {
+        agent_runtime::sandbox::KernelSupport::UnsupportedOs | agent_runtime::sandbox::KernelSupport::NoLandlock => {
+            false
+        }
+        agent_runtime::sandbox::KernelSupport::Landlock(capabilities) => capabilities.fs_write,
+    };
+    if !supported {
+        assert_eq!(
+            result.expect_err("mandatory sandbox refusal").failure().kind,
+            FailureKind::Refused
+        );
+        assert!(!rig.record_file(1).exists());
+        return;
+    }
+    let record = result.expect("isolated verification");
+    assert_eq!(record.result.outcome, GateOutcome::Passed);
+    assert_eq!(record.result.head.as_str(), judged);
+    assert_eq!(record.tree, GateTree::Clean);
+    assert_eq!(rig.saved_record(1), record);
+    let root = rig.home.root().join("verify").join(task(1).as_str());
+    let log = std::fs::read_to_string(record.result.log.as_path()).expect("daemon-captured output");
+    let checkout = log
+        .lines()
+        .find_map(|line| line.strip_prefix("checkout="))
+        .expect("checkout location");
+    assert!(Path::new(checkout).starts_with(&root));
+    assert!(!Path::new(checkout).exists());
+    assert!(!task_escape.exists());
+    assert!(!home_escape.exists());
+    assert_eq!(
+        std::fs::read_to_string(live.join("target/poison")).expect("live artifact"),
+        "not committed"
+    );
+    assert_eq!(
+        git(&live, &["worktree", "list", "--porcelain"])
+            .matches("worktree ")
+            .count(),
+        1
+    );
+}
