@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ListedTest {
-    /// The test's name as nextest prints it, for example `tests::returns_not_found_when_user_is_missing`.
+    /// The binary ID and test name, each quoted and escaped with Rust string debug syntax, separated by `::`.
     pub name: String,
     /// Whether the test is `#[ignore]`d: a plain run skips it.
     pub ignored: bool,
@@ -50,10 +50,10 @@ impl CensusList {
     pub fn parse_nextest_list(text: &str) -> Result<Self, ListParseError> {
         let raw: RawNextestList = serde_json::from_str(text).map_err(|source| ListParseError::Json { source })?;
         let mut tests = BTreeSet::new();
-        for suite in raw.suites.into_values() {
+        for (binary, suite) in raw.suites {
             for (name, case) in suite.testcases {
                 tests.insert(ListedTest {
-                    name,
+                    name: format!("{binary:?}::{name:?}"),
                     ignored: case.ignored,
                 });
             }
