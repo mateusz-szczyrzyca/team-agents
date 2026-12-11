@@ -276,9 +276,9 @@ fn checked_environment(spec: &ProcessSpec, root: &Path, directory: &Path) -> BTr
         let path = Path::new(value);
         assert!(path.is_dir(), "{variable}");
         if variable == "TMPDIR" {
-            assert!(!path.starts_with(&root));
+            assert!(!path.starts_with(root));
         } else {
-            assert!(path.starts_with(&directory));
+            assert!(path.starts_with(directory));
         }
         paths.insert(variable, path.to_path_buf());
     }
