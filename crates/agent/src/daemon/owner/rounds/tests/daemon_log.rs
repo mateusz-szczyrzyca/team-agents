@@ -848,6 +848,9 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::RunRateLimited,
             LogEvent::BusDown,
             LogEvent::GitCallFailed,
+            "git_boundary_refused"
+                .parse::<LogEvent>()
+                .expect("required boundary event"),
             LogEvent::GithubCallFailed,
             LogEvent::GateCannotStart,
             LogEvent::GatePlanUnreadable,

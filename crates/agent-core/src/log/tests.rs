@@ -123,6 +123,13 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::BusDown, "bus_down", LogLevel::Warn),
         (LogEvent::BusHostFailed, "bus_host_failed", LogLevel::Error),
         (LogEvent::GitCallFailed, "git_call_failed", LogLevel::Warn),
+        (
+            "git_boundary_refused"
+                .parse::<LogEvent>()
+                .expect("required boundary event"),
+            "git_boundary_refused",
+            LogLevel::Warn,
+        ),
         (LogEvent::GithubCallFailed, "github_call_failed", LogLevel::Warn),
         (LogEvent::GateCannotStart, "gate_cannot_start", LogLevel::Warn),
         (LogEvent::GatePlanUnreadable, "gate_plan_unreadable", LogLevel::Warn),
