@@ -273,6 +273,9 @@ async fn restoring_retained_caches_never_creates_directories_through_their_symli
     std::fs::create_dir(&outside).expect("outside directory");
     std::os::unix::fs::symlink(&outside, &retained).expect("earlier cache symlink");
     let verification = VerificationCheckout::prepare(request).await.expect("restore");
-    assert!(!outside.exists(), "preparation must not follow retained cache symlinks");
+    assert!(
+        !outside.join("target").exists(),
+        "preparation must not follow retained cache symlinks"
+    );
     verification.close().await.expect("cleanup");
 }
