@@ -662,7 +662,9 @@ async fn a_sandboxed_gate_whose_wrapper_is_missing_is_refused_at_once_and_names_
             failure.message
         );
     } else {
+        // Without write access the kernel's refusal comes first: the wrapper is never named.
         assert!(failure.message.contains("sandbox"), "{}", failure.message);
+        assert!(!failure.message.contains("sandbox wrapper"), "{}", failure.message);
     }
 }
 
