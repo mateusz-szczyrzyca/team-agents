@@ -122,22 +122,6 @@ enum CommandPreparationError {
         #[source]
         source: agent_core::config::InvalidValue,
     },
-    /// The directory of the running agent binary is not a valid absolute path.
-    #[error("invalid agent binary directory {}", path.display())]
-    InvalidAgentBinaryDir {
-        /// The invalid directory.
-        path: PathBuf,
-        /// The underlying value error.
-        #[source]
-        source: agent_core::config::InvalidValue,
-    },
-    /// The running agent binary cannot be located, so its sandbox wrapper cannot be found.
-    #[error("cannot locate the agent binary for the sandbox wrapper")]
-    AgentBinary {
-        /// The operating system failure, or the missing directory.
-        #[source]
-        source: io::Error,
-    },
     /// The verification checkout refused to confine the command.
     #[error("cannot confine the check to its verification checkout")]
     Verification {
@@ -299,7 +283,7 @@ enum Placement<'a> {
     /// The task's live worktree.
     Worktree,
     /// The checkout of the judged commit, confined by its sandbox.
-    Verified(&'a crate::verification::VerificationCheckout),
+    Verified(&'a crate::verification::VerificationCheckout, &'a AbsolutePath),
 }
 
 impl Placement<'_> {
@@ -308,25 +292,9 @@ impl Placement<'_> {
     fn place(self, spec: ProcessSpec) -> Result<ProcessSpec, CommandPreparationError> {
         match self {
             Self::Worktree => Ok(spec),
-            Self::Verified(checkout) => {
-                let binary =
-                    std::env::current_exe().map_err(|source| CommandPreparationError::AgentBinary { source })?;
-                let dir = binary.parent().ok_or_else(|| CommandPreparationError::AgentBinary {
-                    source: io::Error::new(io::ErrorKind::NotFound, "the agent binary has no directory"),
-                })?;
-                let dir_text = dir.to_str().ok_or_else(|| CommandPreparationError::AgentBinary {
-                    source: io::Error::new(io::ErrorKind::InvalidData, "the agent binary directory is not UTF-8"),
-                })?;
-                let dir_path = AbsolutePath::from_str(dir_text).map_err(|source| {
-                    CommandPreparationError::InvalidAgentBinaryDir {
-                        path: dir.to_path_buf(),
-                        source,
-                    }
-                })?;
-                checkout
-                    .process_spec(spec, &dir_path)
-                    .map_err(|source| CommandPreparationError::Verification { source })
-            }
+            Self::Verified(checkout, agent_binary_dir) => checkout
+                .process_spec(spec, agent_binary_dir)
+                .map_err(|source| CommandPreparationError::Verification { source }),
         }
     }
 }
@@ -941,7 +909,7 @@ async fn run_command_check(
 
     let prepared = match placement {
         Placement::Worktree => prepare_process_spec(context, command_str, &record, log_path.clone()),
-        Placement::Verified(_) => prepare_verified_process_spec(context, command_str, &record, log_path.clone()),
+        Placement::Verified(_, _) => prepare_verified_process_spec(context, command_str, &record, log_path.clone()),
     };
     let spec = match prepared.and_then(|spec| placement.place(spec)) {
         Ok(spec) => spec,
@@ -1108,12 +1076,15 @@ pub async fn execute_step_check(context: &CheckContext<'_>, step: &Step) -> Resu
 pub async fn execute_verified_request_check(
     context: &CheckContext<'_>,
     checkout: &crate::verification::VerificationCheckout,
+    agent_binary_dir: &AbsolutePath,
     id: &ItemId,
     check: &Check,
 ) -> Result<JudgementResult, CheckError> {
     match check {
         Check::Exists(path) => check_exists(checkout.checkout().as_path(), path, check.to_string()).await,
-        Check::Command(command) => run_command_check(context, Placement::Verified(checkout), *id, command).await,
+        Check::Command(command) => {
+            run_command_check(context, Placement::Verified(checkout, agent_binary_dir), *id, command).await
+        }
         Check::Reviewer => Ok(JudgementResult {
             state: JudgementState::Declared,
             check_line: Some(check.to_string()),
@@ -1134,10 +1105,17 @@ pub async fn execute_verified_request_check(
 pub async fn execute_verified_command_check(
     context: &CheckContext<'_>,
     checkout: &crate::verification::VerificationCheckout,
+    agent_binary_dir: &AbsolutePath,
     step: &Step,
     command_str: &str,
 ) -> Result<JudgementResult, CheckError> {
-    run_command_check(context, Placement::Verified(checkout), step.id(), command_str).await
+    run_command_check(
+        context,
+        Placement::Verified(checkout, agent_binary_dir),
+        step.id(),
+        command_str,
+    )
+    .await
 }
 
 /// Runs the check of `step` in `checkout`, the verification checkout of the commit it judges.
@@ -1150,10 +1128,11 @@ pub async fn execute_verified_command_check(
 pub async fn execute_verified_step_check(
     context: &CheckContext<'_>,
     checkout: &crate::verification::VerificationCheckout,
+    agent_binary_dir: &AbsolutePath,
     step: &Step,
 ) -> Result<JudgementResult, CheckError> {
     match step.check() {
-        Some(check) => execute_verified_request_check(context, checkout, &step.id(), check).await,
+        Some(check) => execute_verified_request_check(context, checkout, agent_binary_dir, &step.id(), check).await,
         None => execute_step_check(context, step).await,
     }
 }

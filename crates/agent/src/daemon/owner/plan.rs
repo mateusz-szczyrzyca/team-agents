@@ -43,7 +43,6 @@ use agent_runtime::process::error_chain;
 use agent_runtime::run::compose::ComposeError;
 use agent_runtime::store::Home;
 use agent_runtime::text_file::{ReplaceError, TextFileError, read_text_file, replace_text_file};
-use agent_runtime::verification::VerificationCheckout;
 use tracing::instrument::WithSubscriber;
 
 use agent_runtime::agentbus::{Outgoing, Recipient};
@@ -506,7 +505,14 @@ async fn judge_steps_in(
         match check_run(step.check(), check_seconds, refuse) {
             CheckRun::Run(command) => commands.push((step.clone(), command.to_owned())),
             CheckRun::Inline | CheckRun::Refused | CheckRun::Disabled => {
-                let result = match execute_verified_step_check(context, judged.checkout(), step).await {
+                let result = match execute_verified_step_check(
+                    context,
+                    judged.checkout(),
+                    judged.agent_binary_dir(),
+                    step,
+                )
+                .await
+                {
                     Ok(mut result) => {
                         if let Some(note) = judged.not_judged() {
                             attach_note(&mut result, note);
@@ -584,12 +590,15 @@ fn attach_note(result: &mut JudgementResult, note: &str) {
 /// checkout the command runs in the worktree; with one, in the checkout of the judged commit, confined by its sandbox.
 async fn run_check_once(
     context: &CheckContext<'_>,
-    checkout: Option<&VerificationCheckout>,
+    checkout: Option<&JudgedCheckout>,
     step: &Step,
     command: &str,
 ) -> JudgementResult {
     let run = match checkout {
-        Some(checkout) => execute_verified_command_check(context, checkout, step, command).await,
+        Some(checkout) => {
+            execute_verified_command_check(context, checkout.checkout(), checkout.agent_binary_dir(), step, command)
+                .await
+        }
         None => execute_command_check(context, step, command).await,
     };
     match run {
@@ -607,7 +616,7 @@ async fn run_check_once(
 async fn run_check_until_the_lock_is_free(
     job: &CheckJob,
     context: &CheckContext<'_>,
-    checkout: Option<&VerificationCheckout>,
+    checkout: Option<&JudgedCheckout>,
     step: &Step,
     command: &str,
 ) -> JudgementResult {
@@ -638,7 +647,7 @@ async fn run_check_until_the_lock_is_free(
 /// they have ended. This is the batch the owner starts in the background.
 async fn run_command_checks_in_checkout(job: PlanJob) -> CheckBatch {
     let PlanJob { job, checkout } = job;
-    let batch = judge_commands(&job, Some(checkout.checkout()), checkout.not_judged()).await;
+    let batch = judge_commands(&job, Some(&checkout), checkout.not_judged()).await;
     checkout.close().await;
     batch
 }
@@ -654,11 +663,7 @@ async fn run_command_checks(job: CheckJob) -> CheckBatch {
 /// and returns their records. With `checkout`, the commands run in it, and `not_judged` is the note of the worktree's
 /// uncommitted paths that every judgement carries. Steps that name the same command are judged by one run of that
 /// command; each step still gets its own record, log line and history row with its own step ID.
-async fn judge_commands(
-    job: &CheckJob,
-    checkout: Option<&VerificationCheckout>,
-    not_judged: Option<&str>,
-) -> CheckBatch {
+async fn judge_commands(job: &CheckJob, checkout: Option<&JudgedCheckout>, not_judged: Option<&str>) -> CheckBatch {
     let mut records = Vec::with_capacity(job.commands.len());
 
     // Group steps by command string, preserving the order of first appearance.
@@ -684,7 +689,9 @@ async fn judge_commands(
             continue;
         };
         let context = CheckContext {
-            worktree: checkout.map_or(job.worktree.as_path(), |checkout| checkout.checkout().as_path()),
+            worktree: checkout.map_or(job.worktree.as_path(), |checkout| {
+                checkout.checkout().checkout().as_path()
+            }),
             task_dir: &job.task_dir,
             run: job.run.as_ref(),
             check_seconds: job.check_seconds,
@@ -1636,7 +1643,7 @@ impl Owner {
             &self.test_lock_file,
             self.parts.store.home().absolute_root(),
         )?;
-        check_checkout::judge_worktree(&settings, task, worktree).await
+        check_checkout::judge_worktree(&settings, task, worktree, self.parts.engine.agent_binary_dir()).await
     }
 
     /// The environment command checks of the task of `located` run with: what a run of its agent gets from the daemon.

@@ -1074,6 +1074,7 @@ impl Owner {
             let head = CommitId::from_str(head).map_err(|source| RequestVerificationError::InvalidHead { source })?;
             Ok(RequestVerification {
                 settings,
+                agent_binary_dir: self.parts.engine.agent_binary_dir().clone(),
                 task: pending.worker_task.clone(),
                 head,
             })
@@ -1540,6 +1541,8 @@ fn is_running_for(known: &DelegationRequest, worker_task: &TaskId, worker: &Agen
 struct RequestVerification {
     /// Verification policy, home and machine test lock captured before the check starts.
     settings: CheckoutSettings,
+    /// The daemon-resolved directory containing the sandbox wrapper.
+    agent_binary_dir: AbsolutePath,
     /// The worker whose verification directory owns this check.
     task: TaskId,
     /// The commit captured when the worker result was read, never a later HEAD.
@@ -1637,7 +1640,7 @@ async fn run_request_check(job: RequestCheck) -> Found {
             Err(error) => return failed(error_chain(error)),
         };
         match checkout_of_commit(&verification.settings, &verification.task, worktree, &verification.head).await {
-            Ok(checkout) => Some(checkout),
+            Ok(checkout) => Some((checkout, &verification.agent_binary_dir)),
             Err(error) => return failed(error_chain(&error)),
         }
     } else {
@@ -1646,7 +1649,7 @@ async fn run_request_check(job: RequestCheck) -> Found {
     let context = CheckContext {
         worktree: checkout
             .as_ref()
-            .map_or(job.task_dir.as_path(), |checkout| checkout.checkout().as_path()),
+            .map_or(job.task_dir.as_path(), |(checkout, _)| checkout.checkout().as_path()),
         task_dir: &job.task_dir,
         run: None,
         check_seconds: job.seconds,
@@ -1654,10 +1657,12 @@ async fn run_request_check(job: RequestCheck) -> Found {
         envs: &[],
     };
     let result = match &checkout {
-        Some(checkout) => execute_verified_request_check(&context, checkout, &job.step, &check).await,
+        Some((checkout, agent_binary_dir)) => {
+            execute_verified_request_check(&context, checkout, agent_binary_dir, &job.step, &check).await
+        }
         None => execute_request_check(&context, &job.step, &check).await,
     };
-    if let Some(checkout) = checkout {
+    if let Some((checkout, _)) = checkout {
         close_checkout(checkout).await;
     }
     match result {

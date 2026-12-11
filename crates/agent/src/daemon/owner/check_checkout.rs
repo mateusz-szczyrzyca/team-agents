@@ -103,6 +103,8 @@ impl CheckoutSettings {
 pub(super) struct JudgedCheckout {
     /// The checkout of the judged commit; closed by [`JudgedCheckout::close`].
     checkout: VerificationCheckout,
+    /// The daemon-resolved directory containing the sandbox wrapper.
+    agent_binary_dir: AbsolutePath,
     /// The note for each judgement when the worktree had changes: the paths named, and that they were not judged. `None`
     /// when the worktree was clean.
     not_judged: Option<String>,
@@ -112,6 +114,11 @@ impl JudgedCheckout {
     /// The checkout of the judged commit, where the check runs.
     pub(super) const fn checkout(&self) -> &VerificationCheckout {
         &self.checkout
+    }
+
+    /// The daemon-resolved directory containing the sandbox wrapper.
+    pub(super) const fn agent_binary_dir(&self) -> &AbsolutePath {
+        &self.agent_binary_dir
     }
 
     /// The note the judgements of this checkout carry, when the worktree had changes the commit does not hold.
@@ -142,6 +149,7 @@ pub(super) async fn judge_worktree(
     settings: &CheckoutSettings,
     task: &TaskId,
     worktree: &AbsolutePath,
+    agent_binary_dir: &AbsolutePath,
 ) -> Result<JudgedCheckout, JudgedCheckoutError> {
     let git = git_at(worktree.clone());
     let head = git
@@ -163,7 +171,11 @@ pub(super) async fn judge_worktree(
             Some(format!("uncommitted, not judged: {}; commit them", paths.join(", ")))
         }
     };
-    Ok(JudgedCheckout { checkout, not_judged })
+    Ok(JudgedCheckout {
+        checkout,
+        agent_binary_dir: agent_binary_dir.clone(),
+        not_judged,
+    })
 }
 
 /// The checkout of `head`, a commit of the repository of `source`, for a check of `task`: a detached worktree below the
