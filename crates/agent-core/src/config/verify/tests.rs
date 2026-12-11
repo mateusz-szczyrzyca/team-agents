@@ -1,5 +1,6 @@
 //! Verification configuration defaults and explicit policies.
 
+use super::Census;
 use crate::config::{Config, ConfigError};
 
 const AGENTS: &str = "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n";
@@ -29,6 +30,23 @@ fn verification_rejects_unknown_keys_and_non_boolean_values() {
         "[verify]\nkeep_target = 1\n",
     ] {
         let error = Config::from_toml_str(&format!("{AGENTS}{section}")).expect_err("invalid policy");
+        assert!(matches!(error, ConfigError::Parse(_)));
+    }
+}
+
+#[test]
+fn census_defaults_to_off_and_accepts_only_known_modes() {
+    for (section, expected) in [
+        ("", Census::Off),
+        ("[verify]\ncensus = \"off\"\n", Census::Off),
+        ("[verify]\ncensus = \"nextest\"\n", Census::Nextest),
+    ] {
+        let config = Config::from_toml_str(&format!("{AGENTS}{section}")).expect("valid census policy");
+        assert_eq!(config.verify().census(), expected);
+    }
+    for value in ["\"all\"", "true", "1"] {
+        let error =
+            Config::from_toml_str(&format!("{AGENTS}[verify]\ncensus = {value}\n")).expect_err("invalid census mode");
         assert!(matches!(error, ConfigError::Parse(_)));
     }
 }
