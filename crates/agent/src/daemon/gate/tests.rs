@@ -1,8 +1,7 @@
 //! The gate service against real `sh` gate commands and real git worktrees in a temporary home: the order of the
 //! queue, the timeout, the records and what is told when a gate ends.
 
-#[path = "../../../tests/support/recorded_worktree.rs"]
-mod recorded_worktree;
+use crate::recorded_worktree;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

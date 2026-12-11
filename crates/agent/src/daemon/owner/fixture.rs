@@ -1,8 +1,7 @@
 //! A daemon in a temporary home with a stand-in for the `claude` CLI, for the tests of what the human does to it:
 //! answering questions and the controls.
 
-#[path = "../../../tests/support/recorded_worktree.rs"]
-mod recorded_worktree;
+use crate::recorded_worktree;
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};

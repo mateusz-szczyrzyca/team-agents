@@ -50,7 +50,7 @@ pub fn create(home: &Home, worktree: &Path, readme: &str) {
                     .unwrap()
                     .block_on(async {
                         Git::new(
-                            &source,
+                            source,
                             CommitIdentity::new("Test".into(), "test@example.com".into(), None),
                         )
                         .worktree_add(
