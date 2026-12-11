@@ -1920,14 +1920,16 @@ async fn an_unreadable_plan_refuses_the_gate_without_running_recording_or_forget
 #[tokio::test]
 async fn removing_or_repairing_an_unreadable_plan_allows_the_gate_to_run_and_be_recorded() {
     for replacement in [None, Some("1. Work\n[x] 1.1 Fix\n    Files: README.md\n")] {
-        let rig = Rig::new().await;
+        let mut rig = Rig::new().await;
+        // The execution marker must survive outside the removed verification checkout.
+        rig.without_sandbox();
         let tree = rig.worktree(1);
         std::fs::write(tree.join(".git/info/exclude"), ".agent/\n").unwrap();
         std::fs::create_dir(tree.join(".agent")).unwrap();
         let plan = tree.join(".agent/plan.md");
         std::fs::write(&plan, "1. Work\n[>] 1.1 Fix\n    Files: /abs/path\n").unwrap();
         let marker = rig.home.root().join("ran");
-        let mut service = Service::new(rig.parts());
+        let mut service = Service::new(rig.parts()).with_verification(rig.verify, probe_kernel());
         let (job, _answer) = rig.job(1, &format!("touch {marker:?}"), LONG);
         let error = service
             .execute(&job)
