@@ -179,7 +179,7 @@ impl Daemon {
             "[agents.claude-1]\ncli = \"claude\"\n[agents.claude-2]\ncli = \"claude\"\n\
              [investigators.inv-1]\ncli = \"claude\"\n[plan]\nbounces = 0\n[tiers]\nnormal = [\"claude-1\", \"claude-2\"]\n[binaries]\nclaude = \"{}\"\n{bus_line}\
              [watchdog]\nhang_minutes = 1\nhang_strikes = 3\n\
-             [repos.team-agents]\nbase_branch = \"main\"\ngate = [\"true\"]\n[verify]\nsandbox = false\n",
+             [verify]\nsandbox = false\n[repos.team-agents]\nbase_branch = \"main\"\ngate = [\"true\"]\n",
             fake_cli()
         );
         std::fs::write(home.config_file(), config).unwrap();
