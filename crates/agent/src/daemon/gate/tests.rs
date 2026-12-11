@@ -2265,3 +2265,70 @@ async fn verification_gate_excludes_files_present_only_in_an_uncommitted_merge()
         "uncommitted merge\n"
     );
 }
+
+#[tokio::test]
+async fn verification_gate_records_its_mode_in_the_companion_and_daemon_history_without_polluting_output() {
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::LogLevel;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup, TracingReporter};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let (job, _answer) = rig.job(1, "printf gate-output", LONG);
+    let db = HistoryDb::open(&rig.home.history_file(), MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(rig.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+    let mut service = Service::new(rig.parts()).with_history(started.history.clone());
+    let result = tracing::instrument::WithSubscriber::with_subscriber(service.execute(&job), dispatch).await;
+    started.writer.close().unwrap();
+    if matches!(probe_kernel(), KernelSupport::NoLandlock | KernelSupport::UnsupportedOs) {
+        assert!(matches!(
+            result,
+            Err(GateError::Verification {
+                source: VerificationError::SandboxUnavailable { .. }
+            })
+        ));
+        return;
+    }
+    let record = result.unwrap();
+    assert_eq!(record.result.outcome, GateOutcome::Passed);
+    assert_eq!(
+        std::fs::read_to_string(record.result.log.as_path()).unwrap(),
+        "gate-output"
+    );
+    let metadata: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(record.result.log.as_path().with_extension("verification.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        metadata,
+        serde_json::json!({"head": record.result.head.as_str(), "sandbox": "writes"})
+    );
+    let rows = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let applied: Vec<_> = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::SandboxApplied)
+        .collect();
+    assert_eq!(applied.len(), 1, "{rows:?}");
+    assert_eq!(applied[0].task(), Some(&task(1)));
+    assert_eq!(applied[0].fields().get("mode"), Some(&serde_json::json!("writes")));
+    assert_eq!(
+        applied[0].fields().get("head"),
+        Some(&serde_json::json!(record.result.head.as_str()))
+    );
+}
