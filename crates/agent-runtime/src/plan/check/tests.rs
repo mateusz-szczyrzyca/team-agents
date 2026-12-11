@@ -1466,5 +1466,5 @@ async fn a_verified_child_exits_if_the_daemon_dies_before_recording_it() {
     let exit = process.wait().await.unwrap();
     assert_eq!(exit, crate::process::ExitReport::Exited { code: 125 });
     assert!(!env.worktree.join("ran").exists());
-    assert!(std::fs::read_to_string(record).unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(record).unwrap(), "");
 }
