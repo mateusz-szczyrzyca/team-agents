@@ -3,7 +3,6 @@
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use agent_core::config::{AbsolutePath, InvalidValue, Verify};
 use agent_core::ids::TaskId;
@@ -12,10 +11,6 @@ use agent_runtime::git::{CommitIdentity, Git, GitError, Revision, TreeState};
 use agent_runtime::process::error_chain;
 use agent_runtime::sandbox::probe_kernel;
 use agent_runtime::verification::{VerificationCheckout, VerificationError, VerificationRequest};
-
-/// Numbers the checkouts this process makes for checks. Each check has a directory of its own, so that no two checks
-/// share a checkout; the process id in the name keeps a directory left by an earlier daemon apart.
-static CHECK_CHECKOUTS: AtomicU64 = AtomicU64::new(0);
 
 /// Why a check's verification checkout could not be made, or its commit read.
 #[derive(Debug, thiserror::Error)]
@@ -50,6 +45,12 @@ pub(super) enum JudgedCheckoutError {
         /// Why the checkout could not be prepared.
         #[source]
         source: VerificationError,
+    },
+    /// Every directory number is already occupied.
+    #[error("no unused verification checkout directory remains for task {task}")]
+    DirectoryNamesExhausted {
+        /// The task whose directory numbers were exhausted.
+        task: TaskId,
     },
 }
 
@@ -160,25 +161,36 @@ pub(super) async fn checkout_of_commit(
     source: &Path,
     head: &CommitId,
 ) -> Result<VerificationCheckout, JudgedCheckoutError> {
-    let number = CHECK_CHECKOUTS.fetch_add(1, Ordering::Relaxed);
-    let directory = settings
-        .home
-        .as_path()
-        .join("verify")
-        .join(task.as_str())
-        .join(format!("check-{}-{number}", std::process::id()));
-    let request = VerificationRequest {
-        directory: absolute(&directory)?,
-        source: absolute(source)?,
-        head: head.clone(),
-        policy: settings.policy,
-        test_lock: settings.test_lock.clone(),
-        temporary_root: absolute(&std::env::temp_dir())?,
-        support: probe_kernel(),
-    };
-    VerificationCheckout::prepare(request)
-        .await
-        .map_err(|source| JudgedCheckoutError::Checkout { source })
+    for number in 0_u64..u64::MAX {
+        let directory = settings
+            .home
+            .as_path()
+            .join("verify")
+            .join(task.as_str())
+            .join(format!("check-{}-{number}", std::process::id()));
+        let request = VerificationRequest {
+            directory: absolute(&directory)?,
+            source: absolute(source)?,
+            head: head.clone(),
+            policy: settings.policy,
+            test_lock: settings.test_lock.clone(),
+            temporary_root: absolute(&std::env::temp_dir())?,
+            support: probe_kernel(),
+        };
+        match VerificationCheckout::prepare(request).await {
+            Ok(checkout) => return Ok(checkout),
+            Err(VerificationError::Io {
+                operation: "create",
+                path,
+                source,
+            }) if path == directory && source.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Exclusive directory creation arbitrates concurrent checks and skips leftovers across restarts,
+                // including containers that reuse the same daemon PID.
+            }
+            Err(source) => return Err(JudgedCheckoutError::Checkout { source }),
+        }
+    }
+    Err(JudgedCheckoutError::DirectoryNamesExhausted { task: task.clone() })
 }
 
 /// The git of the worktree at `worktree`, with the identity that reads need and never writes.

@@ -19,14 +19,14 @@ use agent_core::ids::{AgentName, ItemId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::plan::Check;
-use agent_core::plan::judge::JudgementState;
-use agent_core::state::{CommitId, Timestamp};
+use agent_core::plan::judge::{CheckRun, JudgementState, check_run};
+use agent_core::state::{CommitId, InvalidCommitId, Timestamp};
 use agent_runtime::agentbus::{
     DelegationRequest, DelegationStatus, DelegationUpdate, FailureClass, OwnedOutcome, RequestId,
 };
 use agent_runtime::git::{BringOver, CommitIdentity, Git, Revision};
 use agent_runtime::plan::check::{
-    CheckContext, execute_verified_request_check, read_check_tail, request_check_outcome,
+    CheckContext, execute_request_check, execute_verified_request_check, read_check_tail, request_check_outcome,
 };
 use agent_runtime::process::error_chain;
 use agent_runtime::request_workspace::{self, CompleteError, RequestWorkspace, WorkspaceError};
@@ -36,7 +36,7 @@ use agent_runtime::worker_request::{
     request_of_file, set_aside, write_pending,
 };
 
-use super::check_checkout::{CheckoutSettings, checkout_of_commit, close_checkout};
+use super::check_checkout::{CheckoutSettings, JudgedCheckoutError, checkout_of_commit, close_checkout};
 use super::request_end::{EndOutcome, EndedRequest};
 use super::teams::{Outbound, Served, is_transient};
 use super::{Owner, OwnerError};
@@ -921,9 +921,15 @@ impl Owner {
             outside: Vec::new(),
             found: None,
         };
-        // Every check judges the commit captured here, including a request for facts without named files. Only a
-        // request that writes files also needs its changed paths checked before anything is brought over.
-        if checked.step.is_some() && (scope_of(&checked.files) == Scope::Files || work.check.is_some()) {
+        let config = self.parts.settings.config.plan();
+        let reads_commit = work.check.as_deref().is_some_and(|text| match Check::from_str(text) {
+            Ok(check) => request_check_needs_checkout(&check, config.check_seconds(), config.check_refuse()),
+            // Parsing failures are reported by run_request_check; they cannot require reading a commit.
+            Err(_) => false,
+        });
+        // File results always validate Git, even when their check executes nothing. Facts-only checks capture HEAD
+        // only if they actually read the committed tree.
+        if checked.step.is_some() && (scope_of(&checked.files) == Scope::Files || reads_commit) {
             match self.what_the_worker_left(pending, &work.files, workspace).await {
                 Ok((head, committed, outside)) => {
                     checked.head = Some(head);
@@ -1063,12 +1069,9 @@ impl Owner {
                 &self.test_lock_file,
                 self.parts.store.home().absolute_root(),
             )
-            .map_err(|error| error_chain(&error))?;
-            let head = checked
-                .head
-                .as_deref()
-                .ok_or_else(|| "the worker left no commit to judge".to_owned())?;
-            let head = CommitId::from_str(head).map_err(|error| error_chain(&error))?;
+            .map_err(|source| RequestVerificationError::Settings { source })?;
+            let head = checked.head.as_deref().ok_or(RequestVerificationError::MissingHead)?;
+            let head = CommitId::from_str(head).map_err(|source| RequestVerificationError::InvalidHead { source })?;
             Ok(RequestVerification {
                 settings,
                 task: pending.worker_task.clone(),
@@ -1543,11 +1546,38 @@ struct RequestVerification {
     head: CommitId,
 }
 
+/// Why the captured inputs of a worker check cannot be prepared.
+#[derive(Debug, thiserror::Error)]
+enum RequestVerificationError {
+    /// The daemon's verification settings contain an unusable path.
+    #[error("cannot prepare the worker check's verification settings")]
+    Settings {
+        /// The invalid setting and its cause.
+        #[source]
+        source: JudgedCheckoutError,
+    },
+    /// The worker result did not capture a commit.
+    #[error("the worker left no commit to judge")]
+    MissingHead,
+    /// The captured commit is not a valid Git object ID.
+    #[error("the worker's captured commit is invalid")]
+    InvalidHead {
+        /// The rejected object ID.
+        #[source]
+        source: InvalidCommitId,
+    },
+}
+
+/// Whether this check reads or runs anything in the judged commit.
+fn request_check_needs_checkout(check: &Check, seconds: u64, refuse: &[String]) -> bool {
+    matches!(check, Check::Exists(_)) || matches!(check_run(Some(check), seconds, refuse), CheckRun::Run(_))
+}
+
 /// What a check in the background needs: it runs without the owner.
 #[derive(Debug)]
 struct RequestCheck {
     /// The verification inputs, or the cause retained in the failed result.
-    verification: Result<RequestVerification, String>,
+    verification: Result<RequestVerification, RequestVerificationError>,
     /// The worker's worktree, or the cause retained in the failed check result.
     worktree: Result<PathBuf, String>,
     /// The worker's task directory, where the output is kept.
@@ -1573,7 +1603,7 @@ impl RequestCheck {
         refuse: Vec<String>,
     ) -> Self {
         Self {
-            verification: Err("the check has no captured commit and verification policy".to_owned()),
+            verification: Err(RequestVerificationError::MissingHead),
             worktree,
             task_dir,
             step,
@@ -1597,29 +1627,39 @@ async fn run_request_check(job: RequestCheck) -> Found {
     let Ok(check) = Check::from_str(&job.text) else {
         return failed("the check is not one the harness can run".to_owned());
     };
-    let worktree = match &job.worktree {
-        Ok(path) => path,
-        Err(reason) => return failed(reason.clone()),
-    };
-    let verification = match &job.verification {
-        Ok(verification) => verification,
-        Err(reason) => return failed(reason.clone()),
-    };
-    let checkout =
-        match checkout_of_commit(&verification.settings, &verification.task, worktree, &verification.head).await {
-            Ok(checkout) => checkout,
-            Err(error) => return failed(error_chain(&error)),
+    let checkout = if request_check_needs_checkout(&check, job.seconds, &job.refuse) {
+        let worktree = match &job.worktree {
+            Ok(path) => path,
+            Err(reason) => return failed(reason.clone()),
         };
+        let verification = match &job.verification {
+            Ok(verification) => verification,
+            Err(error) => return failed(error_chain(error)),
+        };
+        match checkout_of_commit(&verification.settings, &verification.task, worktree, &verification.head).await {
+            Ok(checkout) => Some(checkout),
+            Err(error) => return failed(error_chain(&error)),
+        }
+    } else {
+        None
+    };
     let context = CheckContext {
-        worktree: checkout.checkout().as_path(),
+        worktree: checkout
+            .as_ref()
+            .map_or(job.task_dir.as_path(), |checkout| checkout.checkout().as_path()),
         task_dir: &job.task_dir,
         run: None,
         check_seconds: job.seconds,
         check_refuse: &job.refuse,
         envs: &[],
     };
-    let result = execute_verified_request_check(&context, &checkout, &job.step, &check).await;
-    close_checkout(checkout).await;
+    let result = match &checkout {
+        Some(checkout) => execute_verified_request_check(&context, checkout, &job.step, &check).await,
+        None => execute_request_check(&context, &job.step, &check).await,
+    };
+    if let Some(checkout) = checkout {
+        close_checkout(checkout).await;
+    }
     match result {
         Ok(result) => {
             let tail = match &result.output_path {

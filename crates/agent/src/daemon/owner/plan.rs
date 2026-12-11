@@ -485,42 +485,27 @@ pub(super) struct PlanJob {
 }
 
 impl PlanJob {
-    /// Removes the checkout of the checks of a run that ends here without starting them: the test entry of the end of a
-    /// run does not start its checks.
-    #[cfg(test)]
+    /// Removes the checkout when a finished run cannot start its prepared checks.
     pub(super) async fn close(self) {
         self.checkout.close().await;
     }
 }
 
-/// Judges the steps of `to_judge` at the end of a run: a step whose check needs no checkout is judged as it is, and the
-/// others in `checkout` (their judgement says why when it could not be made). Returns the judgements of the steps judged
-/// now, and the command checks to run in the background.
+/// Judges steps that read or execute against a prepared checkout. Returns inline judgements and the commands
+/// that must run in the background. Nonexecuting steps are partitioned out before preparing this checkout.
 async fn judge_steps_in(
     to_judge: Vec<&Step>,
-    checkout: &Result<Option<JudgedCheckout>, String>,
+    judged: &JudgedCheckout,
     context: &CheckContext<'_>,
     check_seconds: u64,
     refuse: &[String],
 ) -> (Vec<(ItemId, JudgementResult)>, Vec<(Step, String)>) {
     let mut inline = Vec::new();
-    let mut commands: Vec<(Step, String)> = Vec::new();
+    let mut commands = Vec::new();
     for step in to_judge {
-        let run_check = check_run(step.check(), check_seconds, refuse);
-        if !needs_checkout(step.check(), &run_check) {
-            let result = match execute_step_check(context, step).await {
-                Ok(result) => result,
-                Err(error) => mismatch(
-                    step.check().map(ToString::to_string),
-                    format!("cannot run check: {}", error_chain(&error)),
-                ),
-            };
-            inline.push((step.id(), result));
-            continue;
-        }
-        match (&checkout, run_check) {
-            (Ok(Some(_)), CheckRun::Run(command)) => commands.push((step.clone(), command.to_owned())),
-            (Ok(Some(judged)), _) => {
+        match check_run(step.check(), check_seconds, refuse) {
+            CheckRun::Run(command) => commands.push((step.clone(), command.to_owned())),
+            CheckRun::Inline | CheckRun::Refused | CheckRun::Disabled => {
                 let result = match execute_verified_step_check(context, judged.checkout(), step).await {
                     Ok(mut result) => {
                         if let Some(note) = judged.not_judged() {
@@ -535,22 +520,50 @@ async fn judge_steps_in(
                 };
                 inline.push((step.id(), result));
             }
-            (Ok(None) | Err(_), _) => {
-                let reason = match &checkout {
-                    Err(reason) => reason.clone(),
-                    Ok(_) => "no verification checkout was made".to_owned(),
-                };
-                inline.push((
-                    step.id(),
-                    mismatch(
-                        step.check().map(ToString::to_string),
-                        format!("cannot prepare the verification checkout of the commit: {reason}"),
-                    ),
-                ));
-            }
         }
     }
     (inline, commands)
+}
+
+/// Judges checks that do not read or execute against a commit, without requiring Git or a checkout.
+async fn judge_without_checkout(steps: Vec<&Step>, context: &CheckContext<'_>) -> Vec<(ItemId, JudgementResult)> {
+    let mut inline = Vec::new();
+    for step in steps {
+        let result = match execute_step_check(context, step).await {
+            Ok(result) => result,
+            Err(error) => mismatch(
+                step.check().map(ToString::to_string),
+                format!("cannot run check: {}", error_chain(&error)),
+            ),
+        };
+        inline.push((step.id(), result));
+    }
+    inline
+}
+
+/// Converts a preparation failure into the user-facing judgement for every step that needed that checkout.
+fn checkout_failures(steps: Vec<&Step>, error: &JudgedCheckoutError) -> Vec<(ItemId, JudgementResult)> {
+    let reason = match error {
+        JudgedCheckoutError::Checkout { .. } => error_chain(error),
+        JudgedCheckoutError::NotUtf8 { .. }
+        | JudgedCheckoutError::NotAbsolute { .. }
+        | JudgedCheckoutError::Git { .. }
+        | JudgedCheckoutError::DirectoryNamesExhausted { .. } => {
+            format!(
+                "cannot prepare the verification checkout of the commit: {}",
+                error_chain(error)
+            )
+        }
+    };
+    steps
+        .into_iter()
+        .map(|step| {
+            (
+                step.id(),
+                mismatch(step.check().map(ToString::to_string), reason.clone()),
+            )
+        })
+        .collect()
 }
 
 /// Whether the check of a step runs something or reads a file of the commit it judges, so that it needs a checkout:
@@ -1500,40 +1513,40 @@ impl Owner {
         let check_seconds = config.check_seconds();
         let refuse = config.check_refuse().to_vec();
         let task_dir = self.parts.store.home().task_dir(task);
-        let checkout = if to_judge
-            .iter()
-            .any(|step| needs_checkout(step.check(), &check_run(step.check(), check_seconds, &refuse)))
-        {
-            self.prepare_judged_checkout(task, worktree)
-                .await
-                .map(Some)
-                .map_err(|error| error_chain(&error))
-        } else {
-            Ok(None)
-        };
-        let judged_dir = match &checkout {
-            Ok(Some(judged)) => judged.checkout().checkout().as_path(),
-            Ok(None) | Err(_) => worktree.as_path(),
-        };
+        let (with_checkout, without_checkout): (Vec<_>, Vec<_>) = to_judge
+            .into_iter()
+            .partition(|step| needs_checkout(step.check(), &check_run(step.check(), check_seconds, &refuse)));
         let context = CheckContext {
-            worktree: judged_dir,
+            worktree: &task_dir,
             task_dir: &task_dir,
             run,
             check_seconds: 0,
             check_refuse: &refuse,
             envs: &[],
         };
-        let (mut inline, commands) = judge_steps_in(to_judge, &checkout, &context, check_seconds, &refuse).await;
-        let noted = self.note_refused_gates(task, &inline);
-        if let Err(error) = noted {
-            if let Ok(Some(judged)) = checkout {
-                judged.close().await;
+        let mut inline = judge_without_checkout(without_checkout, &context).await;
+        if with_checkout.is_empty() {
+            self.note_refused_gates(task, &inline)?;
+            return self.known_judgements(task, located, run, inline).await;
+        }
+        let judged = match self.prepare_judged_checkout(task, worktree).await {
+            Ok(judged) => judged,
+            Err(error) => {
+                inline.extend(checkout_failures(with_checkout, &error));
+                self.note_refused_gates(task, &inline)?;
+                return self.known_judgements(task, located, run, inline).await;
             }
+        };
+        let context = CheckContext {
+            worktree: judged.checkout().checkout().as_path(),
+            ..context
+        };
+        let (checked_inline, commands) = judge_steps_in(with_checkout, &judged, &context, check_seconds, &refuse).await;
+        inline.extend(checked_inline);
+        if let Err(error) = self.note_refused_gates(task, &inline) {
+            judged.close().await;
             return Err(error);
         }
-        let Ok(Some(judged)) = checkout else {
-            return self.known_judgements(task, located, run, inline).await;
-        };
         if commands.is_empty() {
             judged.close().await;
             return self.known_judgements(task, located, run, inline).await;

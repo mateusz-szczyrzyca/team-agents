@@ -293,10 +293,6 @@ fn running_record_path(task_dir: &Path) -> PathBuf {
     task_dir.join("checks").join(RUNNING_RECORD)
 }
 
-/// The child's handshake file in a verification checkout's directory. The sandboxed child writes its own process
-/// identity here, so the task's directory, which the sandbox does not allow it to write, is never written by it.
-const VERIFIED_HANDSHAKE: &str = "check.handshake";
-
 /// Where a command check runs: in the task's live worktree, or in the verification checkout of the commit it judges.
 #[derive(Clone, Copy)]
 enum Placement<'a> {
@@ -714,6 +710,38 @@ fn prepare_process_spec_for_daemon(
     daemon_pid: u32,
     daemon_ticks: u64,
 ) -> Result<ProcessSpec, CommandPreparationError> {
+    let gate_script = concat!(
+        "rec=\"$1\"; cmd=\"$2\"; dpid=\"$3\"; dticks=\"$4\"; ",
+        "[ -f \"$rec\" ] && ",
+        "read -r s < \"/proc/$$/stat\" && set -- ${s#*)} && cticks=\"${20}\" && ",
+        "read -r ds < \"/proc/$dpid/stat\" && set -- ${ds#*)} && [ \"$1\" != \"Z\" ] && [ \"${20}\" = \"$dticks\" ] && ",
+        "printf '%s %s\\n' \"$$\" \"$cticks\" > \"$rec.child\" && mv -f \"$rec.child\" \"$rec\" && ",
+        "if read -r ds < \"/proc/$dpid/stat\" && set -- ${ds#*)} && [ \"$1\" != \"Z\" ] && [ \"${20}\" = \"$dticks\" ]; then ",
+        "exec /bin/sh -c \"$cmd\"; ",
+        "else rm -f \"$rec\"; exit 125; fi"
+    )
+    .to_owned();
+    prepare_process_spec_with_script(
+        context,
+        command_str,
+        record,
+        log_path,
+        daemon_pid,
+        daemon_ticks,
+        gate_script,
+    )
+}
+
+/// Builds the process specification with the wrapper's chosen recovery handshake.
+fn prepare_process_spec_with_script(
+    context: &CheckContext<'_>,
+    command_str: &str,
+    record: &Path,
+    log_path: PathBuf,
+    daemon_pid: u32,
+    daemon_ticks: u64,
+    gate_script: String,
+) -> Result<ProcessSpec, CommandPreparationError> {
     let program = Program::posix_shell();
     let worktree_str = context
         .worktree
@@ -739,17 +767,6 @@ fn prepare_process_spec_for_daemon(
         })?;
         env_map.insert(name, val.clone());
     }
-    let gate_script = concat!(
-        "rec=\"$1\"; cmd=\"$2\"; dpid=\"$3\"; dticks=\"$4\"; ",
-        "[ -f \"$rec\" ] && ",
-        "read -r s < \"/proc/$$/stat\" && set -- ${s#*)} && cticks=\"${20}\" && ",
-        "read -r ds < \"/proc/$dpid/stat\" && set -- ${ds#*)} && [ \"$1\" != \"Z\" ] && [ \"${20}\" = \"$dticks\" ] && ",
-        "printf '%s %s\\n' \"$$\" \"$cticks\" > \"$rec.child\" && mv -f \"$rec.child\" \"$rec\" && ",
-        "if read -r ds < \"/proc/$dpid/stat\" && set -- ${ds#*)} && [ \"$1\" != \"Z\" ] && [ \"${20}\" = \"$dticks\" ]; then ",
-        "exec /bin/sh -c \"$cmd\"; ",
-        "else rm -f \"$rec\"; exit 125; fi"
-    )
-    .to_owned();
     Ok(ProcessSpec {
         program,
         args: vec![
@@ -831,7 +848,29 @@ fn prepare_verified_process_spec(
     record: &Path,
     log: PathBuf,
 ) -> Result<ProcessSpec, CommandPreparationError> {
-    prepare_process_spec(context, command, record, log)
+    let script = concat!(
+        "rec=\"$1\"; cmd=\"$2\"; dpid=\"$3\"; dticks=\"$4\"; ",
+        "read -r s < \"/proc/$$/stat\" || exit 125; set -- ${s#*)}; cticks=\"${20}\"; ",
+        "daemon_alive() { read -r ds < \"/proc/$dpid/stat\" && set -- ${ds#*)} && ",
+        "[ \"$1\" != \"Z\" ] && [ \"${20}\" = \"$dticks\" ]; }; ",
+        "while :; do daemon_alive || exit 125; ",
+        "if read -r pid ticks < \"$rec\" && [ \"$pid\" = \"$$\" ] && [ \"$ticks\" = \"$cticks\" ]; then break; fi; ",
+        "sleep 0.01 || exit 125; done; ",
+        "daemon_alive || exit 125; exec /bin/sh -c \"$cmd\""
+    );
+    // The child cannot write the task directory. Only the daemon releases it by atomically recording its identity;
+    // recovery can therefore trust an empty record to mean that no verified command has executed yet.
+    let daemon_pid = std::process::id();
+    let daemon_ticks = read_daemon_start_ticks_in(Path::new("/proc"), daemon_pid)?;
+    prepare_process_spec_with_script(
+        context,
+        command,
+        record,
+        log,
+        daemon_pid,
+        daemon_ticks,
+        script.to_owned(),
+    )
 }
 
 /// Executes a command check for `step` within `context`.
@@ -900,24 +939,11 @@ async fn run_command_check(
         }
     };
 
-    let handshake = match placement {
-        Placement::Worktree => record.clone(),
-        Placement::Verified(checkout) => {
-            let path = checkout.directory().as_path().join(VERIFIED_HANDSHAKE);
-            if let Err(error) = fs::write(&path, b"").await {
-                let reason = remove_running_record(
-                    &record,
-                    format!("cannot create the check handshake {}: {error}", path.display()),
-                )
-                .await;
-                return failure_without_output(command_str, reason, start);
-            }
-            path
-        }
+    let prepared = match placement {
+        Placement::Worktree => prepare_process_spec(context, command_str, &record, log_path.clone()),
+        Placement::Verified(_) => prepare_verified_process_spec(context, command_str, &record, log_path.clone()),
     };
-    let spec = match prepare_process_spec(context, command_str, &handshake, log_path.clone())
-        .and_then(|spec| placement.place(spec))
-    {
+    let spec = match prepared.and_then(|spec| placement.place(spec)) {
         Ok(spec) => spec,
         Err(error) => {
             let reason = remove_running_record(&record, format!("cannot prepare check command: {error}")).await;
