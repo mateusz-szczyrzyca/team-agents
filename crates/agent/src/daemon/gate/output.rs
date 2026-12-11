@@ -70,7 +70,11 @@ async fn collect(mut reader: tokio::net::UnixStream, path: &Path) -> Result<Vec<
 
 impl Service {
     /// Drains both pipes while the supervisor owns and reaps the complete process group.
-    pub(super) async fn capture_command(&self, run: RunControl<'_>, spec: ProcessSpec) -> Result<CommandOutput, GateError> {
+    pub(super) async fn capture_command(
+        &self,
+        run: RunControl<'_>,
+        spec: ProcessSpec,
+    ) -> Result<CommandOutput, GateError> {
         let (stdout, out) = pipe().map_err(|source| GateError::Output { source })?;
         let (stderr, err) = pipe().map_err(|source| GateError::Output { source })?;
         let stdout_file = spec.stdout_file.clone();

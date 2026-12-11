@@ -102,12 +102,13 @@ impl Service {
         cancel: &CancellationToken,
     ) -> Result<CensusList, GateError> {
         let path = self.census_path(head)?;
-        if let Some(cached) = read_text_file(&path, CENSUS_CACHE_BYTES)
-            .await
-            .map_err(|source| GateError::CensusCache {
-                path: path.clone(),
-                source,
-            })?
+        if let Some(cached) =
+            read_text_file(&path, CENSUS_CACHE_BYTES)
+                .await
+                .map_err(|source| GateError::CensusCache {
+                    path: path.clone(),
+                    source,
+                })?
         {
             return serde_json::from_str(&cached.text).map_err(|source| GateError::CensusCacheParse {
                 path: path.clone(),

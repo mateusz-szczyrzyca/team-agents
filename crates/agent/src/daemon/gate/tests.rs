@@ -2713,13 +2713,21 @@ async fn a_census_listing_of_a_commit_is_cached_and_listed_once() {
         .list(abs(&worktree), head.clone(), CancellationToken::new())
         .await
         .unwrap();
-    let second = census.list(abs(&worktree), head.clone(), CancellationToken::new()).await.unwrap();
+    let second = census
+        .list(abs(&worktree), head.clone(), CancellationToken::new())
+        .await
+        .unwrap();
 
     shutdown.cancel();
     service.await.unwrap();
     assert_eq!(first, second);
     assert_eq!(first.runnable_count(), 2);
     assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 1);
-    let cache = rig.home.root().join("verify").join("census").join(format!("{}.json", head.as_str()));
+    let cache = rig
+        .home
+        .root()
+        .join("verify")
+        .join("census")
+        .join(format!("{}.json", head.as_str()));
     assert!(cache.exists(), "{}", cache.display());
 }

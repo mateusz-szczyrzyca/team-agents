@@ -18,11 +18,11 @@ use agent_core::decide::checks::commits::{self, CommitFinding, Said, Settled};
 use agent_core::decide::checks::release::{
     ReleaseRound, ReleaseText, VersionRound, reserved_release_issues, version_or_release_issues,
 };
-use agent_core::decide::checks::{removed_test_issues, versions};
 use agent_core::decide::checks::{
     DirVersions, FileChange, Issue, Judge, RoundFacts, Subject, TargetVersion, UnchangedLine, allowance_holds,
     assess_pushed, markers,
 };
+use agent_core::decide::checks::{removed_test_issues, versions};
 use agent_core::decide::disclosure::{test_fix_section, with_section};
 use agent_core::decide::release_commits::pending_release;
 use agent_core::decide::round::{AskReason, Checking, ChecksPolicy, ChecksStep, CommitsLeft};
@@ -37,13 +37,13 @@ use agent_runtime::notify::Notification;
 use agent_runtime::text_file::replace_text_file;
 
 use super::super::start::next_number;
-use crate::daemon::gate::CensusQueue;
 use super::super::{Owner, OwnerError};
 use super::publish::{Ready, Site};
 use super::{Announcement, Lead, PublishError, Pulls};
 use crate::daemon::checks::{
     CommitQuestion, MAX_RELAYS, authored, grouped_decisions, named, questions_with_commits, reason, team_message,
 };
+use crate::daemon::gate::CensusQueue;
 use crate::daemon::notice::{NoticeContext, NoticeKind, layout_notification};
 use crate::daemon::questions;
 use crate::daemon::team::Why;
@@ -850,7 +850,6 @@ struct RoundOf {
     facts: RoundFacts,
 }
 
-/// What git says about a round.
 /// The tests the gate service lists at `commit` of the repository `source`, waiting for its answer.
 ///
 /// # Errors
@@ -873,6 +872,7 @@ async fn list_commit(
         })
 }
 
+/// What git says about a round.
 struct Gathered {
     /// The files, the commits and the added lines of the round.
     facts: RoundFacts,

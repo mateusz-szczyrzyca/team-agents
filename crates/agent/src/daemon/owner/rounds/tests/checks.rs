@@ -2552,3 +2552,73 @@ async fn census_mismatch_returns_the_counts_to_the_round_and_off_publishes() {
         }
     }
 }
+
+// ---- the tests of the base that the tip lost ----------------------------------------------------------------------------
+
+/// The listing of the fake `cargo nextest list`: the tests `a` and `b` while `names.txt` lists `b`, `a` alone once it does not.
+const LISTING_WITH_B: &str = r#"if grep -qx b names.txt; then echo '{"rust-suites":{"fixture":{"testcases":{"a":{"ignored":false},"b":{"ignored":false}}}}}'; else echo '{"rust-suites":{"fixture":{"testcases":{"a":{"ignored":false}}}}}'; fi"#;
+
+/// A rig whose base lists the tests `a` and `b` in `names.txt`, with the census `census` and the lead `lead`; the lead's
+/// `remove-name` script takes `b` out of the list.
+async fn removed_test_rig(lead: &'static str, census: &str) -> Rig {
+    let rig = checking_rig(lead, 2, SILENT, SILENT).await;
+    std::fs::write(rig.repo.join("names.txt"), "a\nb\n").unwrap();
+    git(&rig.repo, &["add", "-A"]);
+    git(&rig.repo, &["commit", "-q", "-m", "List the tests a and b"]);
+    git(&rig.repo, &["push", "-q", "origin", "main"]);
+    script(
+        &rig,
+        "remove-name",
+        "printf 'a\\n' > names.txt\ngit add names.txt\ncommit -m 'Remove the test b from the list'\n",
+    );
+    census_fixture(&rig, census, LISTING_WITH_B, 1);
+    rig
+}
+
+#[tokio::test]
+async fn a_test_of_the_base_the_tip_lost_is_asked_of_the_human_by_name_and_starts_no_review_until_they_allow_it() {
+    let mut rig = removed_test_rig("script:remove-name,questions,done", "nextest").await;
+    rig.start().await;
+
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.status_is(&tasks[0], TaskStatus::Questions).await;
+
+    // Held: the pull request is a draft and no review is asked.
+    assert_eq!(phase(&rig).kind(), PhaseKind::InProgress);
+    assert_eq!(rig.state().team(&team).unwrap().reviewers(), []);
+    assert!(rig.github.pulls()[0].draft);
+    // The question names the removed test.
+    let file = questions_of(&rig, &tasks[0], 1);
+    assert_eq!(file.entries().len(), 1);
+    assert!(
+        file.entries()[0].title().contains("\"fixture\"::\"b\""),
+        "{}",
+        file.entries()[0].title()
+    );
+
+    answer(&rig, &tasks[0], 1, "allow").await;
+    reviews_asked(&rig).await;
+    rig.stop().await.unwrap();
+
+    assert!(!rig.github.pulls()[0].draft);
+    let kept = record(&rig, &tasks[0]).await;
+    assert_eq!(
+        kept.allowed_of(&["1.1".parse().unwrap()]),
+        [Subject::RemovedTest {
+            name: "\"fixture\"::\"b\"".to_owned()
+        }]
+    );
+}
+
+#[tokio::test]
+async fn with_the_census_off_a_removed_test_is_not_judged_and_the_round_goes_to_review() {
+    let mut rig = removed_test_rig("script:remove-name,done", "off").await;
+    rig.start().await;
+
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    reviews_asked(&rig).await;
+    rig.stop().await.unwrap();
+
+    assert!(!rig.home.questions_file(&tasks[0], NonZeroU32::MIN).exists());
+    assert!(!rig.github.pulls()[0].draft);
+}
