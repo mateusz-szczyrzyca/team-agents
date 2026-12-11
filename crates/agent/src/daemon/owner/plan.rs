@@ -36,14 +36,14 @@ use agent_runtime::history::{
     History, JudgementRecord, PlanRead as HistoryPlanRead, PlanRecord, ReadError, Reader, log_decision,
 };
 use agent_runtime::plan::check::{
-    CheckContext, CheckError, JudgementResult, execute_command_check, execute_step_check, execute_verified_command_check,
-    execute_verified_step_check, recover_checks,
+    CheckContext, CheckError, JudgementResult, execute_command_check, execute_step_check,
+    execute_verified_command_check, execute_verified_step_check, recover_checks,
 };
 use agent_runtime::process::error_chain;
 use agent_runtime::run::compose::ComposeError;
-use agent_runtime::verification::VerificationCheckout;
 use agent_runtime::store::Home;
 use agent_runtime::text_file::{ReplaceError, TextFileError, read_text_file, replace_text_file};
+use agent_runtime::verification::VerificationCheckout;
 use tracing::instrument::WithSubscriber;
 
 use agent_runtime::agentbus::{Outgoing, Recipient};
@@ -1500,9 +1500,10 @@ impl Owner {
         let check_seconds = config.check_seconds();
         let refuse = config.check_refuse().to_vec();
         let task_dir = self.parts.store.home().task_dir(task);
-        let checkout = if to_judge.iter().any(|step| {
-            needs_checkout(step.check(), &check_run(step.check(), check_seconds, &refuse))
-        }) {
+        let checkout = if to_judge
+            .iter()
+            .any(|step| needs_checkout(step.check(), &check_run(step.check(), check_seconds, &refuse)))
+        {
             self.prepare_judged_checkout(task, worktree)
                 .await
                 .map(Some)
@@ -1658,7 +1659,9 @@ impl Owner {
     pub(super) fn start_command_checks(&mut self, task: &TaskId, job: PlanJob) -> tokio::task::AbortHandle {
         // The job runs on a task of its own: without the owner's subscriber its log records (the refusals of the busy test
         // lock among them) would reach no history.
-        let abort = self.checks.spawn(run_command_checks_in_checkout(job).with_current_subscriber());
+        let abort = self
+            .checks
+            .spawn(run_command_checks_in_checkout(job).with_current_subscriber());
         self.checking.insert(abort.id(), task.clone());
         abort
     }
