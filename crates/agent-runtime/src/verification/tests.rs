@@ -284,3 +284,36 @@ fn checked_environment(spec: &ProcessSpec, root: &Path, directory: &Path) -> BTr
     }
     paths
 }
+
+#[tokio::test]
+async fn checkouts_are_named_after_the_task_of_their_verification_directory() {
+    let fixture = tempfile::tempdir_in("/tmp").expect("fixture");
+    let source = fixture.path().join("source");
+    std::fs::create_dir(&source).expect("source");
+    git(&source, &["init", "-q"]).await;
+    std::fs::write(source.join("README"), "committed").expect("source file");
+    git(&source, &["add", "README"]).await;
+    git(&source, &["commit", "-qm", "Initial"]).await;
+    let head: CommitId = git(&source, &["rev-parse", "HEAD"]).await.parse().expect("head");
+    let config = Config::from_toml_str(
+        "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\n",
+    )
+    .expect("policy");
+    let mut names = Vec::new();
+    for task in ["task-a", "task-b"] {
+        let request = VerificationRequest {
+            directory: absolute(&fixture.path().join("verify").join(task).join("1")),
+            source: absolute(&source),
+            head: head.clone(),
+            policy: *config.verify(),
+            test_lock: absolute(&fixture.path().join("test.lock")),
+            temporary_root: absolute(fixture.path()),
+            support: KernelSupport::NoLandlock,
+        };
+        let verification = VerificationCheckout::prepare(request).await.expect("prepare");
+        let name = verification.checkout().as_path().file_name().expect("checkout name");
+        names.push(name.to_str().expect("utf-8 name").to_owned());
+        verification.close().await.expect("close");
+    }
+    assert_eq!(names, ["task-a", "task-b"]);
+}
