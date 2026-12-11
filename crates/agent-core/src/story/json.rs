@@ -147,6 +147,7 @@ fn client_json(client: &Client) -> Value {
     match client {
         Client::Cli => json!({"kind": "cli"}),
         Client::Dashboard { login } => json!({"kind": "dashboard", "login": login.as_str()}),
+        Client::Run { task } => json!({"kind": "run", "task": task.as_str()}),
     }
 }
 

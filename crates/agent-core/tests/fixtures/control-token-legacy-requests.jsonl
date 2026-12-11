@@ -1,0 +1,2 @@
+{"protocol":3,"id":2,"client":{"kind":"cli"},"request":{"command":"status"}}
+{"protocol":3,"id":11,"client":{"kind":"dashboard","login":"you@example.com"},"request":{"command":"subscribe"}}

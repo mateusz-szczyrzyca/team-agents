@@ -408,6 +408,8 @@ connection; a subscriber that falls 1024 events behind is let go (it subscribes 
 configured with, `prompt.md` for a prompt too long for a command line) and `tasks/<task>/questions-<number>.md`;
 `tasks/<task>/gate-<n>.log` and `tasks/<task>/gate.json` (below); `tasks/<reviewer task>/review-pr<N>-pass<K>.md` (the reports of the reviews, below); `worktrees/<repo>/<task>/`; `notifications/`.
 
+A request may carry the owner's token (the contents of `AGENTS_HOME/control.token`) or a run's token with its task; both are optional on the wire, sent only when there is one; the daemon does not check them yet.
+
 ### Automatic idle removal
 
 At startup and once per minute, `owner/idle` observes each team's saved runs, local task branches and worktree

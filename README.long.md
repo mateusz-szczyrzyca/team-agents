@@ -2765,6 +2765,17 @@ it as `Error 75` and exits with 2 itself.
 
 ### Compatibility and upgrades
 
+Socket requests may include an optional `token` beside `client`: the owner's token for `cli` or
+`dashboard`, or a run's token for `run` with its `task`. The token is omitted when absent, so existing
+CLI and dashboard requests retain their wire format and all supported protocol versions still read them.
+Tokens have redacted `Debug` and `Display` output and are separate from client identities recorded in
+history and subscription events. This protocol preparation does not create tokens or authenticate requests.
+Full control events retain a run's task identity; activity summaries classify runs as `cli` and read
+back without the run's task, without adding a history keyword or changing the database schema.
+This representation relies on the subsequent authorization layer restricting runs to their own task's
+gate and refusing their controls and answers. An older daemon can read requests without
+these additions; it refuses a request containing `token` or a `run` client.
+
 The optional `escalations` state field (agent-core 0.174.0) retains gate send-backs and human holds,
 split refusals, asleep-team wake counts and merge refusals across daemon restarts. Schema 15 stays unchanged: older state files load with empty escalations,
 and a state without counters or holds is written byte for byte as before. While any counter or hold remains,
