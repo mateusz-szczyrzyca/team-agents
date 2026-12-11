@@ -60,6 +60,28 @@ async fn output_of_exactly_the_capture_limit_is_kept_whole() {
 }
 
 #[tokio::test]
+async fn stderr_of_exactly_the_capture_limit_is_kept_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let (stdout, stdout_writer) = stream_pair();
+    let (stderr, mut writer) = stream_pair();
+    drop(stdout_writer);
+    let bytes = vec![b'x'; CAPTURE_BYTES];
+    let feeding = tokio::spawn(async move { writer.write_all(&bytes).await });
+
+    let output = capture_halting(
+        CancellationToken::new(),
+        std::future::ready(Ok(GateOutcome::Passed)),
+        (stdout, &dir.path().join("stdout.log")),
+        (stderr, &dir.path().join("stderr.log")),
+    )
+    .await
+    .unwrap();
+
+    feeding.await.unwrap().unwrap();
+    assert_eq!(output.stderr.len(), CAPTURE_BYTES);
+}
+
+#[tokio::test]
 async fn output_over_the_capture_limit_is_refused_and_halts_its_command() {
     for over_stdout in [true, false] {
         let dir = tempfile::tempdir().unwrap();
