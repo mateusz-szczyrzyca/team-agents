@@ -8,6 +8,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Stdio;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
 
 /// Maximum bytes retained per stream; excessive output refuses verification.
 pub(super) const CAPTURE_BYTES: usize = 16 * 1024 * 1024;
@@ -116,6 +117,16 @@ async fn capture(
         stdout,
         stderr,
     })
+}
+
+/// Collects both streams alongside their supervised command; the halt is not used yet.
+async fn capture_halting(
+    _halt: CancellationToken,
+    command: impl Future<Output = Result<GateOutcome, GateError>>,
+    stdout: (tokio::net::UnixStream, &Path),
+    stderr: (tokio::net::UnixStream, &Path),
+) -> Result<CommandOutput, GateError> {
+    capture(command, stdout, stderr).await
 }
 
 #[cfg(test)]
