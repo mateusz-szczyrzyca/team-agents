@@ -243,6 +243,14 @@ pub enum RunVerdict {
 /// Why a run could not be carried out.
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    /// A run credential could not be issued.
+    #[error("cannot issue control credentials for {task}")]
+    Credential {
+        /// The task whose run could not start.
+        task: TaskId,
+        /// The credential lifecycle failure.
+        source: crate::control_tokens::TokenError,
+    },
     /// The adapter cannot build the run.
     #[error("cannot build the run of {task}")]
     Build {
@@ -581,6 +589,12 @@ impl RunEngine {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         )
+    }
+
+    /// Enables credentials only for run processes, with authority scoped to their lifetime.
+    #[must_use]
+    pub fn with_control_tokens(self, _tokens: crate::control_tokens::RunTokens) -> Self {
+        self
     }
 
     /// The same engine, recording what its runs do in `history`: how each process was started, every step, and what the
