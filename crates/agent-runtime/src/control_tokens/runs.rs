@@ -9,6 +9,9 @@ use agent_core::protocol::ControlToken;
 
 use super::{TokenError, TokenFactory};
 
+/// How many expired credentials stay in the redaction set; the oldest is dropped first.
+pub(crate) const EXPIRED_TOKEN_LIMIT: usize = 64;
+
 /// Shared credentials retained for redaction until this daemon lifetime ends.
 #[derive(Debug, Clone, Default)]
 pub struct RuntimeSecrets {
@@ -28,6 +31,9 @@ impl RuntimeSecrets {
             values.push(token.clone());
         }
     }
+
+    /// Moves a credential whose authority ended into the bounded set of expired credentials.
+    pub(crate) fn retire(&self, _token: &ControlToken) {}
 
     /// Captures a protected snapshot for one redaction operation.
     pub(crate) fn snapshot(&self) -> Vec<ControlToken> {

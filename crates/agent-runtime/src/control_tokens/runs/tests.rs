@@ -79,3 +79,19 @@ fn runtime_secrets_ignore_empty_values_and_deduplicate_shared_registrations() {
     secrets.clone().register(&token());
     assert_eq!(secrets.snapshot(), vec![token()]);
 }
+
+#[test]
+fn expired_credentials_are_retained_up_to_a_bound_and_a_live_credential_is_never_evicted() {
+    let secrets = RuntimeSecrets::default();
+    let live = ControlToken::new("ff".repeat(32));
+    secrets.register(&live);
+    for number in 0..EXPIRED_TOKEN_LIMIT + 10 {
+        let expired = ControlToken::new(format!("{number:064x}"));
+        secrets.register(&expired);
+        secrets.retire(&expired);
+    }
+    let snapshot = secrets.snapshot();
+    assert_eq!(snapshot.len(), EXPIRED_TOKEN_LIMIT + 1);
+    assert!(snapshot.contains(&live));
+    assert!(!snapshot.contains(&ControlToken::new(format!("{:064x}", 0))));
+}
