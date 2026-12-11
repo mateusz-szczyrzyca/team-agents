@@ -119,8 +119,8 @@ mod gate_after_answer {
             home.config_file(),
             format!(
                 "[agents.claude-1]\ncli = \"claude\"\n[plan]\nbounces = 0\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{fake}\"\n\
-                 [repos.team-agents]\nbase_branch = \"main\"\ngate = [\"/bin/sh\", \"-c\", 'printf \"x\\n\" >> \"$0\"; exit 1', \"{}\"]\n\
-                 [disk]\nlow_free_gb = 0\nmin_free_gb = 0\n[verify]\nsandbox = false\n",
+                 [verify]\nsandbox = false\n[repos.team-agents]\nbase_branch = \"main\"\ngate = [\"/bin/sh\", \"-c\", 'printf \"x\\n\" >> \"$0\"; exit 1', \"{}\"]\n\
+                 [disk]\nlow_free_gb = 0\nmin_free_gb = 0\n",
                 runs.display()
             ),
         )
