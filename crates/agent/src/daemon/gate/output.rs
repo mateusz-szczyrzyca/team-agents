@@ -75,8 +75,10 @@ impl Service {
         let (stderr, err) = pipe().map_err(|source| GateError::Output { source })?;
         let stdout_file = spec.stdout_file.clone();
         let stderr_file = spec.stderr_file.clone();
-        capture(
-            self.run_command(job, spec, Some((out, err))),
+        let halt = CancellationToken::new();
+        capture_halting(
+            halt.clone(),
+            self.run_command(job, spec, Some((out, err)), halt),
             (stdout, &stdout_file),
             (stderr, &stderr_file),
         )
@@ -85,7 +87,11 @@ impl Service {
 }
 
 /// Collects both streams alongside their supervised command.
-async fn capture(
+///
+/// `halt` is the token the command was started with: when a stream is refused, it is cancelled, so the command is
+/// stopped and reaped before this returns. The command is never dropped while it may still run.
+async fn capture_halting(
+    halt: CancellationToken,
     command: impl Future<Output = Result<GateOutcome, GateError>>,
     stdout: (tokio::net::UnixStream, &Path),
     stderr: (tokio::net::UnixStream, &Path),
@@ -99,10 +105,17 @@ async fn capture(
     tokio::pin!(command, streams);
     let (outcome, output) = tokio::select! {
         result = &mut command => (result?, None),
-        result = &mut streams => {
-            let output = result?;
-            (command.await?, Some(output))
-        }
+        result = &mut streams => match result {
+            Ok(output) => (command.await?, Some(output)),
+            Err(error) => {
+                halt.cancel();
+                // The refusal is the error returned; the command's own result after its stop is only logged.
+                if let Err(stopped) = command.await {
+                    tracing::warn!(error = %stopped, "a refused gate output stopped its command with an error");
+                }
+                return Err(error);
+            }
+        },
     };
     let (stdout, stderr) = match output {
         Some(output) => output,
@@ -119,14 +132,14 @@ async fn capture(
     })
 }
 
-/// Collects both streams alongside their supervised command; the halt is not used yet.
-async fn capture_halting(
-    _halt: CancellationToken,
+/// Collects both streams alongside their supervised command, which nothing halts: the drain bound is what it tests.
+#[cfg(test)]
+async fn capture(
     command: impl Future<Output = Result<GateOutcome, GateError>>,
     stdout: (tokio::net::UnixStream, &Path),
     stderr: (tokio::net::UnixStream, &Path),
 ) -> Result<CommandOutput, GateError> {
-    capture(command, stdout, stderr).await
+    capture_halting(CancellationToken::new(), command, stdout, stderr).await
 }
 
 #[cfg(test)]

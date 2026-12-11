@@ -871,7 +871,7 @@ impl Service {
             self.capture_command(job, spec).await?
         } else {
             output::CommandOutput {
-                outcome: self.run_command(job, spec, None).await?,
+                outcome: self.run_command(job, spec, None, CancellationToken::new()).await?,
                 stdout: Vec::new(),
                 stderr: Vec::new(),
             }
@@ -1096,6 +1096,7 @@ impl Service {
         job: &GateJob,
         spec: ProcessSpec,
         output: Option<(std::process::Stdio, std::process::Stdio)>,
+        halt: CancellationToken,
     ) -> Result<GateOutcome, GateError> {
         let started = std::time::Instant::now();
         let command_args: String = std::iter::once(spec.program.as_path().display().to_string())
@@ -1111,6 +1112,7 @@ impl Service {
             exit = process.wait() => Ended::Exited(exit),
             () = tokio::time::sleep(job.timeout) => Ended::TimedOut,
             () = job.cancel.cancelled() => Ended::Cancelled,
+            () = halt.cancelled() => Ended::Cancelled,
         };
         let duration = started.elapsed();
         let supervise = |source| GateError::Supervise { source };
