@@ -1,6 +1,10 @@
 //! `agent renew` as a process, against a daemon whose agent is a stand-in: the next run of the task starts, in a new session.
 
 #[cfg(test)]
+#[path = "support/recorded_worktree.rs"]
+mod recorded_worktree;
+
+#[cfg(test)]
 mod renew_process {
     use std::path::Path;
     use std::process::{Child, Command, Output, Stdio};
@@ -116,7 +120,7 @@ mod renew_process {
         state.insert_team(team).unwrap();
         std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
         let worktree = home.worktree_dir(&repo(), &task());
-        std::fs::create_dir_all(&worktree).unwrap();
+        crate::recorded_worktree::create(&home, &worktree, "fixture\n");
         std::fs::write(worktree.join(".fake-scenario"), scenario).unwrap();
         (dir, home)
     }
