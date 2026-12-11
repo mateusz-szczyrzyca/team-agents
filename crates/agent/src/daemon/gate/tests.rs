@@ -2519,3 +2519,44 @@ async fn census_checks_captured_gate_counts_and_off_preserves_existing_behavior(
         );
     }
 }
+
+#[tokio::test]
+async fn census_listing_failure_preserves_a_failed_gate_and_refuses_a_passing_gate() {
+    for exit in [7, 0] {
+        let mut rig = Rig::new().await;
+        let config = agent_core::config::Config::from_toml_str(
+            "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\nsandbox=false\ncensus='nextest'\n",
+        )
+        .unwrap();
+        rig.verify = *config.verify();
+        census_cargo(&mut rig);
+        rig.worktree(1);
+        let mut service = Service::new(rig.parts()).with_verification(rig.verify, probe_kernel());
+        // A listing after the gate would succeed; the pristine checkout has no census.json.
+        let script = format!(
+            r#"printf '%s' '{{"rust-suites":{{}}}}' > census.json
+printf 'gate command ran\n'
+exit {exit}"#
+        );
+        let (job, _answer) = rig.job(1, &script, LONG);
+        let result = service.execute(&job).await;
+        let log = std::fs::read_to_string(rig.home.gate_log(&task(1), NonZeroU32::MIN)).unwrap();
+        assert!(
+            log.contains("gate command ran"),
+            "the gate must run after the listing fails"
+        );
+        if exit == 0 {
+            assert!(matches!(result, Err(GateError::CensusCommand { .. })));
+            assert!(!rig.record_file(1).exists());
+        } else {
+            let record = result.expect("the failed gate must be recorded despite the listing failure");
+            assert_eq!(
+                record.result.outcome,
+                GateOutcome::Failed {
+                    exit_code: std::num::NonZeroI32::new(exit).unwrap()
+                }
+            );
+            assert_eq!(rig.saved_record(1), record);
+        }
+    }
+}
