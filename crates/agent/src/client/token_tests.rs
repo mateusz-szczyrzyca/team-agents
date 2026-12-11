@@ -86,27 +86,33 @@ async fn gate_inside_a_matching_run_sends_only_its_run_credential() {
 
 #[tokio::test]
 async fn negotiated_reconnects_keep_the_run_identity_and_never_read_owner_credentials() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     let dir = tempfile::tempdir().unwrap();
     tokio::fs::create_dir(dir.path().join("control.token")).await.unwrap();
-    let attempts = AtomicUsize::new(0);
-    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), move |request| {
-        if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
-            Answer::Close
-        } else {
-            Answer::Lines(vec![
-                Frame::Response(Response::ok(request.id, Reply::Teams { teams: vec![] }))
+    let socket = dir.path().join("agent.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let serving = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for attempt in 0..2 {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let line = read_line(&mut BufReader::new(read), 1 << 20).await.unwrap().unwrap();
+            let request = Request::from_line_negotiated(&line).unwrap().0;
+            if attempt == 1 {
+                let line = Frame::Response(Response::ok(request.id, Reply::Teams { teams: vec![] }))
                     .to_line()
-                    .unwrap(),
-            ])
+                    .unwrap();
+                write_line(&mut write, &line).await.unwrap();
+            }
+            requests.push(request);
         }
+        requests
     });
     let run = RunEnvironment {
         task: Some(task(1).to_string().into()),
         token: Some("run-only".into()),
         home: Some(dir.path().to_owned()),
     };
-    let mut connection = Connection::connect_with_run(daemon.socket(), run).await.unwrap();
+    let mut connection = Connection::connect_with_run(&socket, run).await.unwrap();
     assert_eq!(
         connection
             .request(
@@ -117,7 +123,7 @@ async fn negotiated_reconnects_keep_the_run_identity_and_never_read_owner_creden
             .unwrap(),
         Reply::Teams { teams: vec![] }
     );
-    let requests = daemon.requests();
+    let requests = serving.await.unwrap();
     assert_eq!(requests.len(), 2);
     for request in requests {
         assert_eq!(request.client, Client::Run { task: task(1) });
