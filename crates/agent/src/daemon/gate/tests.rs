@@ -149,6 +149,10 @@ impl Rig {
     fn start(&mut self) {
         let parts = self.parts();
         let waiting = self.waiting.take().unwrap();
+        if self.verify == Verify::default() {
+            self.service = Some(tokio::spawn(run(waiting, parts, self.shutdown.clone())));
+            return;
+        }
         let configuration = GateConfiguration {
             build: Build::default(),
             verify: self.verify,
