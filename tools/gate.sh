@@ -45,6 +45,9 @@ for step in "${STEPS[@]}"; do
   start=$SECONDS
   if make -s -C "$ROOT" "$step" > "$log" 2>&1; then
     printf 'ok    %-16s %4ss\n' "$step" $((SECONDS - start))
+    if [[ $step == rust ]]; then   # nextest's summary of the passing test run — its test count stays in the short output
+      { grep -E '^[[:space:]]*Summary \[' "$log" | tail -n 1 || (($? == 1)); } | sed 's/^/  /'
+    fi
   else
     printf 'FAIL  %-16s %4ss  %s\n' "$step" $((SECONDS - start)) "${log#"$ROOT"/}"
     excerpt "$step" "$log"
