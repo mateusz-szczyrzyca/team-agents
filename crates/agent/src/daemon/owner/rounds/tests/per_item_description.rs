@@ -109,7 +109,10 @@ async fn a_holder_gate_that_passes_on_the_second_run_is_disclosed_in_its_pull_re
     .await;
     // A gate that fails the first time it runs in this home and passes afterwards, at the same commit.
     let marker = rig.home.root().join("gate-ran-once");
-    let flaky = format!("if [ -e {m} ]; then exit 0; else touch {m}; exit 1; fi", m = marker.display());
+    let flaky = format!(
+        "if [ -e {m} ]; then exit 0; else touch {m}; exit 1; fi",
+        m = marker.display()
+    );
     let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
     assert!(config.contains("test ! -e gate-fails"), "{config}");
     let config = config.replace("test ! -e gate-fails", &flaky);
