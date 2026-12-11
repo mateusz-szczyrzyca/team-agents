@@ -1,6 +1,9 @@
 //! The gate service against real `sh` gate commands and real git worktrees in a temporary home: the order of the
 //! queue, the timeout, the records and what is told when a gate ends.
 
+#[path = "../../../tests/support/recorded_worktree.rs"]
+mod recorded_worktree;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::str::FromStr;
@@ -169,11 +172,7 @@ impl Rig {
     /// The worktree of task `n`: a git repository on `main` with one commit.
     fn worktree(&self, n: u32) -> PathBuf {
         let dir = self.home.worktree_dir(&repo(), &task(n));
-        std::fs::create_dir_all(&dir).unwrap();
-        git(&dir, &["init", "-q", "-b", "main"]);
-        std::fs::write(dir.join("README.md"), format!("task {n}\n")).unwrap();
-        git(&dir, &["add", "README.md"]);
-        git(&dir, &["commit", "-q", "-m", "First"]);
+        recorded_worktree::create(&self.home, &dir, &format!("task {n}\n"));
         dir
     }
 
