@@ -9,7 +9,10 @@ use agent_core::state::CommitId;
 
 use crate::git::{CommitIdentity, Git, GitError, RemoveMode};
 use crate::process::ProcessSpec;
-use crate::sandbox::{KernelSupport, RulesError, SandboxRules, SandboxUnavailableError, decide};
+use crate::sandbox::{KernelSupport, RulesError, SandboxPlan, SandboxRules, SandboxUnavailableError, decide};
+
+/// Internal wrapper transcript destination, removed before executing verified code.
+pub const VERIFY_DIAGNOSTICS: &str = "AGENT_VERIFY_DIAGNOSTICS";
 
 /// Inputs resolved by the daemon before checking a commit.
 #[derive(Debug)]
@@ -110,7 +113,7 @@ pub struct VerificationCheckout {
     /// Task cache destination when the human enabled retention.
     retained: Option<PathBuf>,
     /// Daemon-written sandbox rules, absent only on an explicit human opt-out.
-    sandbox: Option<AbsolutePath>,
+    sandbox: Option<(AbsolutePath, SandboxPlan)>,
 }
 
 impl VerificationCheckout {
@@ -119,11 +122,13 @@ impl VerificationCheckout {
     /// # Errors
     /// Returns [`VerificationError`] if its workspace cannot be prepared.
     pub async fn prepare(request: VerificationRequest) -> Result<Self, VerificationError> {
-        if request.policy.sandbox() {
+        let plan = if request.policy.sandbox() {
             let json = rules_json(&request.directory, &request.temporary_root, &request.test_lock)?;
             let rules = SandboxRules::parse(&json).map_err(|source| VerificationError::Rules { source })?;
-            decide(&rules, request.support).map_err(|source| VerificationError::SandboxUnavailable { source })?;
-        }
+            Some(decide(&rules, request.support).map_err(|source| VerificationError::SandboxUnavailable { source })?)
+        } else {
+            None
+        };
         let parent = request
             .directory
             .as_path()
@@ -168,11 +173,9 @@ impl VerificationCheckout {
             });
         }
         let retained = request.policy.keep_target().then(|| parent.join("kept"));
-        let sandbox = if request.policy.sandbox() {
-            Some(absolute(&request.directory.as_path().join("sandbox-rules.json"))?)
-        } else {
-            None
-        };
+        let sandbox = plan
+            .map(|plan| absolute(&request.directory.as_path().join("sandbox-rules.json")).map(|path| (path, plan)))
+            .transpose()?;
         let workspace = Self {
             directory: request.directory,
             checkout,
@@ -217,7 +220,7 @@ impl VerificationCheckout {
     }
 
     async fn prepare_sandbox(&self, lock: &AbsolutePath) -> Result<(), VerificationError> {
-        let Some(rules_file) = &self.sandbox else {
+        let Some((rules_file, _plan)) = &self.sandbox else {
             return Ok(());
         };
         let [file, queue, progress] = lock_paths(lock)?;
@@ -260,6 +263,12 @@ impl VerificationCheckout {
         &self.directory
     }
 
+    /// Kernel protections the wrapper must report before executing the command.
+    #[must_use]
+    pub fn sandbox_plan(&self) -> Option<&SandboxPlan> {
+        self.sandbox.as_ref().map(|(_path, plan)| plan)
+    }
+
     /// Applies verification directories and the sandbox wrapper to a command.
     ///
     /// # Errors
@@ -274,7 +283,7 @@ impl VerificationCheckout {
             let name = EnvName::from_str(name).map_err(|source| VerificationError::Value { source })?;
             spec.env.insert(name, path_text(&path)?.to_owned());
         }
-        if let Some(rules) = &self.sandbox {
+        if let Some((rules, _plan)) = &self.sandbox {
             let mut args = vec![
                 "sandbox-exec".to_owned(),
                 "--rules".to_owned(),

@@ -31,7 +31,8 @@ use agent_runtime::process::{ExitReport, ProcessError, ProcessSpec, Supervisor, 
 use agent_runtime::run::HoldGuard;
 use agent_runtime::sandbox::{KernelSupport, probe_kernel};
 use agent_runtime::store::{StateStore, StoreError};
-use agent_runtime::verification::{VerificationCheckout, VerificationError, VerificationRequest};
+use agent_runtime::text_file::{ReplaceError, TextFileError, read_text_file, replace_text_file};
+use agent_runtime::verification::{VERIFY_DIAGNOSTICS, VerificationCheckout, VerificationError, VerificationRequest};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
@@ -168,9 +169,23 @@ const PATH_VARIABLE: &str = "PATH";
 /// a gate the daemon runs waits for another test run to end rather than fail for it.
 const TEST_LOCK_WAIT_VARIABLE: &str = "TEST_LOCK_WAIT";
 
+/// Maximum bytes accepted for the wrapper transcript or its small verification record.
+const VERIFICATION_METADATA_BYTES: usize = 4096;
+
 /// Why a gate could not be run or recorded.
 #[derive(Debug, thiserror::Error)]
 enum GateError {
+    /// The private wrapper transcript is absent, invalid or unreadable.
+    #[error("the gate command cannot be started: invalid sandbox diagnostics {path:?}")]
+    Wrapper {
+        /// Daemon-owned transcript outside the command's writable paths.
+        path: PathBuf,
+        /// Read failure, when the transcript could not be inspected.
+        source: Option<TextFileError>,
+    },
+    /// Verification metadata could not be published atomically.
+    #[error("cannot save gate verification metadata")]
+    Metadata(#[from] ReplaceError),
     /// The pinned verification checkout cannot be prepared or removed.
     #[error("cannot verify the gate commit")]
     Verification {
@@ -277,10 +292,13 @@ impl GateError {
     fn failure(&self) -> Failure {
         let kind = match self {
             Self::Cancelled => FailureKind::Conflict,
-            Self::PlanUnreadable { .. } | Self::Git { .. } | Self::Start { .. } | Self::Verification { .. } => {
-                FailureKind::Refused
-            }
-            Self::Log { .. }
+            Self::PlanUnreadable { .. }
+            | Self::Git { .. }
+            | Self::Start { .. }
+            | Self::Verification { .. }
+            | Self::Wrapper { .. } => FailureKind::Refused,
+            Self::Metadata(_)
+            | Self::Log { .. }
             | Self::LogNumbers { .. }
             | Self::Path { .. }
             | Self::AgentPath { .. }
@@ -296,6 +314,8 @@ impl GateError {
                 // The refusal already includes the parser text in the required repair instruction.
                 Self::PlanUnreadable { .. } => self.to_string(),
                 Self::Cancelled
+                | Self::Metadata(_)
+                | Self::Wrapper { .. }
                 | Self::Verification { .. }
                 | Self::Git { .. }
                 | Self::Start { .. }
@@ -517,6 +537,7 @@ impl Service {
         }
         let (log, log_text) = self.open_log(&job.task).await?;
         let checkout = self.prepare_verification(job, &before.head).await?;
+        let mode = checkout.sandbox_plan().map(agent_runtime::sandbox::SandboxPlan::mode);
         let executed = self
             .execute_checkout(job, &log, &checkout, started_at.as_ref().ok().copied())
             .await;
@@ -559,6 +580,12 @@ impl Service {
                 "a gate left a dirty worktree or moved HEAD"
             );
         }
+        let event = mode.map_or(LogEvent::ChecksDecided, |_mode| LogEvent::SandboxApplied);
+        let mode = mode.map_or("off", agent_runtime::sandbox::SandboxMode::as_str);
+        let metadata = serde_json::json!({"head": &record.result.head, "sandbox": mode});
+        replace_text_file(&log.with_extension("verification.json"), &metadata.to_string(), 0o600).await?;
+        tracing::info!(event = event.as_str(),
+            task = %job.task, head = %record.result.head, mode, log = %log.display(), "gate verification policy");
         match started_at {
             Ok(started_at) => self.record(job, started_at, &record),
             Err(ref error) => self.record_capture_loss(job, finished_at, error),
@@ -618,8 +645,41 @@ impl Service {
         checkout: &VerificationCheckout,
         started_at: Option<Timestamp>,
     ) -> Result<(GateOutcome, Timestamp, Inspected), GateError> {
-        let spec = checkout.process_spec(self.spec(job, log)?, &self.parts.agent_binary_dir)?;
+        let mut spec = checkout.process_spec(self.spec(job, log)?, &self.parts.agent_binary_dir)?;
+        let diagnostics = log.with_extension("sandbox");
+        if checkout.sandbox_plan().is_some() {
+            tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&diagnostics)
+                .await
+                .map_err(|source| GateError::Log {
+                    path: diagnostics.clone(),
+                    source,
+                })?;
+            let name = EnvName::from_str(VERIFY_DIAGNOSTICS).map_err(|source| GateError::EnvName {
+                name: VERIFY_DIAGNOSTICS,
+                source,
+            })?;
+            let path = absolute(&diagnostics)?;
+            spec.env.insert(name, path.as_path().display().to_string());
+        }
         let outcome = self.run_command(job, spec).await?;
+        if let Some(plan) = checkout.sandbox_plan() {
+            let transcript = read_text_file(&diagnostics, VERIFICATION_METADATA_BYTES)
+                .await
+                .map_err(|source| GateError::Wrapper {
+                    path: diagnostics.clone(),
+                    source: Some(source),
+                })?;
+            if transcript.as_ref().map(|file| file.text.as_str()) != Some(format!("{}\n", plan.status_line()).as_str())
+            {
+                return Err(GateError::Wrapper {
+                    path: diagnostics,
+                    source: None,
+                });
+            }
+        }
         let finished_at = Timestamp::now(&self.parts.clock)
             .inspect_err(|error| self.record_capture_loss_or_clock(job, started_at, error))?;
         let after = inspect(checkout.checkout())
@@ -697,6 +757,16 @@ impl Service {
             )
         };
         let earlier = record.result.log.as_path();
+        let metadata_path = earlier.with_extension("verification.json");
+        if let Some(metadata) = read_text_file(&metadata_path, VERIFICATION_METADATA_BYTES)
+            .await
+            .map_err(|source| GateError::Wrapper {
+                path: metadata_path,
+                source: Some(source),
+            })?
+        {
+            replace_text_file(&log.with_extension("verification.json"), &metadata.text, 0o600).await?;
+        }
         let mut text = match tokio::fs::read(earlier).await {
             Ok(text) => text,
             // The note matters more than the output: it is told without it, and the reader is told why.

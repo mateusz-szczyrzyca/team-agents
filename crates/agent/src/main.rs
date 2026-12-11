@@ -749,6 +749,14 @@ impl From<DebugArgs> for DebugCliArgs {
 /// Why `agent` could not finish its output.
 #[derive(Debug, thiserror::Error)]
 enum OutputError {
+    /// The daemon's private sandbox transcript could not be opened before restriction.
+    #[error("cannot open sandbox diagnostics {path:?}")]
+    Diagnostics {
+        /// Destination outside the verification's writable paths.
+        path: std::path::PathBuf,
+        /// Operating system failure.
+        source: io::Error,
+    },
     /// Standard output or standard error refused the text (a closed pipe, a full disk).
     #[error("cannot write the output of agent")]
     Write(#[source] io::Error),
@@ -909,7 +917,21 @@ where
         },
         // `sandbox-exec` runs on this single thread before any tokio runtime exists so Landlock restricts the whole
         // process before `exec`.
-        Ok(Invocation::SandboxExec(args)) => finish(sandbox_exec::run(&args, err).map_err(CommandError::from), err)?,
+        Ok(Invocation::SandboxExec(args)) => {
+            if let Some(path) = std::env::var_os(agent_runtime::verification::VERIFY_DIAGNOSTICS) {
+                let path = std::path::PathBuf::from(path);
+                let mut diagnostics = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .map_err(|source| OutputError::Diagnostics { path, source })?;
+                finish(
+                    sandbox_exec::run(&args, &mut diagnostics).map_err(CommandError::from),
+                    &mut diagnostics,
+                )?
+            } else {
+                finish(sandbox_exec::run(&args, err).map_err(CommandError::from), err)?
+            }
+        }
         // `--version` and `--help` arrive here too, as "errors" meant for stdout.
         Err(answer) if !answer.use_stderr() => {
             write_text(out, &answer.render().to_string())?;
