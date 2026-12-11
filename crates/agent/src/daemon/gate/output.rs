@@ -1,6 +1,6 @@
 //! Daemon-owned output capture for verification commands.
 
-use super::{GateError, GateJob, GateOutcome, ProcessSpec, Service};
+use super::{GateError, GateOutcome, ProcessSpec, RunControl, Service};
 use std::future::Future;
 use std::io;
 use std::os::fd::OwnedFd;
@@ -70,7 +70,7 @@ async fn collect(mut reader: tokio::net::UnixStream, path: &Path) -> Result<Vec<
 
 impl Service {
     /// Drains both pipes while the supervisor owns and reaps the complete process group.
-    pub(super) async fn capture_command(&self, job: &GateJob, spec: ProcessSpec) -> Result<CommandOutput, GateError> {
+    pub(super) async fn capture_command(&self, run: RunControl<'_>, spec: ProcessSpec) -> Result<CommandOutput, GateError> {
         let (stdout, out) = pipe().map_err(|source| GateError::Output { source })?;
         let (stderr, err) = pipe().map_err(|source| GateError::Output { source })?;
         let stdout_file = spec.stdout_file.clone();
@@ -78,7 +78,7 @@ impl Service {
         let halt = CancellationToken::new();
         capture_halting(
             halt.clone(),
-            self.run_command(job, spec, Some((out, err)), halt),
+            self.run_command(run, spec, Some((out, err)), halt),
             (stdout, &stdout_file),
             (stderr, &stderr_file),
         )
