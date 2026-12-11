@@ -17,7 +17,15 @@ pub(crate) fn generate() -> Result<ControlToken, TokenError> {
 fn generate_with(fill: impl FnOnce(&mut [u8; 32]) -> Result<(), std::io::Error>) -> Result<ControlToken, TokenError> {
     let mut bytes = [0; 32];
     fill(&mut bytes).map_err(|source| TokenError::Generate { source })?;
-    let encoded = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    // Each masked half-byte is in 0..=15, so both ASCII additions stay below 128.
+    let encoded = bytes
+        .iter()
+        .flat_map(|byte| [byte >> 4, byte & 0x0f])
+        .map(|nibble| match nibble {
+            0..=9 => char::from(b'0' + nibble),
+            _ => char::from(b'a' + nibble - 10),
+        })
+        .collect();
     Ok(ControlToken::new(encoded))
 }
 
