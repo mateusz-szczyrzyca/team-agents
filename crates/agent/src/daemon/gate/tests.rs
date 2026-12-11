@@ -2125,3 +2125,45 @@ async fn verification_gate_keeps_command_output_and_exit_one_without_wrapper_dia
         "sandbox: command output\n"
     );
 }
+
+#[tokio::test]
+async fn verification_gate_companion_binds_the_original_mode_and_commit_even_when_reused() {
+    for sandbox in [true, false] {
+        let mut rig = Rig::new().await;
+        if !sandbox {
+            rig.without_sandbox();
+        }
+        let live = rig.worktree(1);
+        let (job, _answer) = rig.job(1, "true", LONG);
+        let mut service = Service::new(rig.parts()).with_verification(rig.verify, probe_kernel());
+        let result = service.execute(&job).await;
+        if sandbox && matches!(probe_kernel(), KernelSupport::NoLandlock | KernelSupport::UnsupportedOs) {
+            assert!(matches!(
+                result,
+                Err(GateError::Verification {
+                    source: VerificationError::SandboxUnavailable { .. }
+                })
+            ));
+            continue;
+        }
+        let first = result.expect("verification record");
+        let companion = first.result.log.as_path().with_extension("verification.json");
+        assert_eq!(companion.is_file(), true, "verification metadata must be persisted");
+        let expected = serde_json::json!({
+            "head": git(&live, &["rev-parse", "HEAD"]),
+            "sandbox": if sandbox { "writes" } else { "off" }
+        });
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&companion).unwrap()).unwrap(),
+            expected
+        );
+        rig.without_sandbox();
+        service.verify = rig.verify;
+        let reused = service.execute(&job).await.expect("reused gate");
+        let companion = reused.result.log.as_path().with_extension("verification.json");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&companion).unwrap()).unwrap(),
+            expected
+        );
+    }
+}
