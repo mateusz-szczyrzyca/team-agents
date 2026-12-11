@@ -122,6 +122,29 @@ enum CommandPreparationError {
         #[source]
         source: agent_core::config::InvalidValue,
     },
+    /// The directory of the running agent binary is not a valid absolute path.
+    #[error("invalid agent binary directory {}", path.display())]
+    InvalidAgentBinaryDir {
+        /// The invalid directory.
+        path: PathBuf,
+        /// The underlying value error.
+        #[source]
+        source: agent_core::config::InvalidValue,
+    },
+    /// The running agent binary cannot be located, so its sandbox wrapper cannot be found.
+    #[error("cannot locate the agent binary for the sandbox wrapper")]
+    AgentBinary {
+        /// The operating system failure, or the missing directory.
+        #[source]
+        source: io::Error,
+    },
+    /// The verification checkout refused to confine the command.
+    #[error("cannot confine the check to its verification checkout")]
+    Verification {
+        /// Why the checkout refused the command.
+        #[source]
+        source: crate::verification::VerificationError,
+    },
     /// An environment variable name is invalid.
     #[error("invalid environment variable name {name:?}")]
     InvalidEnvName {
@@ -268,6 +291,48 @@ const RUNNING_RECORD: &str = "running";
 /// The record of the running command check of a task whose directory is `task_dir`.
 fn running_record_path(task_dir: &Path) -> PathBuf {
     task_dir.join("checks").join(RUNNING_RECORD)
+}
+
+/// The child's handshake file in a verification checkout's directory. The sandboxed child writes its own process
+/// identity here, so the task's directory, which the sandbox does not allow it to write, is never written by it.
+const VERIFIED_HANDSHAKE: &str = "check.handshake";
+
+/// Where a command check runs: in the task's live worktree, or in the verification checkout of the commit it judges.
+#[derive(Clone, Copy)]
+enum Placement<'a> {
+    /// The task's live worktree.
+    Worktree,
+    /// The checkout of the judged commit, confined by its sandbox.
+    Verified(&'a crate::verification::VerificationCheckout),
+}
+
+impl Placement<'_> {
+    /// Confines `spec` to this placement: its directory and environment, and the sandbox wrapper of the checkout.
+    /// The wrapper is the `agent` binary beside the running daemon, as for the runs.
+    fn place(self, spec: ProcessSpec) -> Result<ProcessSpec, CommandPreparationError> {
+        match self {
+            Self::Worktree => Ok(spec),
+            Self::Verified(checkout) => {
+                let binary =
+                    std::env::current_exe().map_err(|source| CommandPreparationError::AgentBinary { source })?;
+                let dir = binary.parent().ok_or_else(|| CommandPreparationError::AgentBinary {
+                    source: io::Error::new(io::ErrorKind::NotFound, "the agent binary has no directory"),
+                })?;
+                let dir_text = dir.to_str().ok_or_else(|| CommandPreparationError::AgentBinary {
+                    source: io::Error::new(io::ErrorKind::InvalidData, "the agent binary directory is not UTF-8"),
+                })?;
+                let dir_path = AbsolutePath::from_str(dir_text).map_err(|source| {
+                    CommandPreparationError::InvalidAgentBinaryDir {
+                        path: dir.to_path_buf(),
+                        source,
+                    }
+                })?;
+                checkout
+                    .process_spec(spec, &dir_path)
+                    .map_err(|source| CommandPreparationError::Verification { source })
+            }
+        }
+    }
 }
 
 /// Maximum number of bytes read from the end of a command's log file for tail extraction.
@@ -770,12 +835,13 @@ pub async fn execute_command_check(
     step: &Step,
     command_str: &str,
 ) -> Result<JudgementResult, CheckError> {
-    run_command_check(context, step.id(), command_str).await
+    run_command_check(context, Placement::Worktree, step.id(), command_str).await
 }
 
 /// Runs `command_str` as the check of the step `id`, with the limits of `context`.
 async fn run_command_check(
     context: &CheckContext<'_>,
+    placement: Placement<'_>,
     id: ItemId,
     command_str: &str,
 ) -> Result<JudgementResult, CheckError> {
@@ -824,7 +890,24 @@ async fn run_command_check(
         }
     };
 
-    let spec = match prepare_process_spec(context, command_str, &record, log_path.clone()) {
+    let handshake = match placement {
+        Placement::Worktree => record.clone(),
+        Placement::Verified(checkout) => {
+            let path = checkout.directory().as_path().join(VERIFIED_HANDSHAKE);
+            if let Err(error) = fs::write(&path, b"").await {
+                let reason = remove_running_record(
+                    &record,
+                    format!("cannot create the check handshake {}: {error}", path.display()),
+                )
+                .await;
+                return failure_without_output(command_str, reason, start);
+            }
+            path
+        }
+    };
+    let spec = match prepare_process_spec(context, command_str, &handshake, log_path.clone())
+        .and_then(|spec| placement.place(spec))
+    {
         Ok(spec) => spec,
         Err(error) => {
             let reason = remove_running_record(&record, format!("cannot prepare check command: {error}")).await;
@@ -895,7 +978,7 @@ pub async fn execute_request_check(
 ) -> Result<JudgementResult, CheckError> {
     match check {
         Check::Exists(path) => check_exists(context.worktree, path, check.to_string()).await,
-        Check::Command(command) => run_command_check(context, *id, command).await,
+        Check::Command(command) => run_command_check(context, Placement::Worktree, *id, command).await,
         Check::Reviewer => Ok(JudgementResult {
             state: JudgementState::Declared,
             check_line: Some(check.to_string()),
@@ -982,24 +1065,25 @@ pub async fn execute_step_check(context: &CheckContext<'_>, step: &Step) -> Resu
 
 /// Runs the check of `step` in `checkout`, the verification checkout of the commit it judges.
 ///
-/// Stub for the first red test: it judges nothing yet.
+/// A command runs in the checkout, confined by its sandbox; an `exists` check reads the checkout's files. Checks that
+/// the daemon does not run are judged as [`execute_step_check`] judges them.
 ///
 /// # Errors
-/// Not yet defined.
+/// [`CheckError`] when the command cannot be started, recorded or confined, or when its duration overflows.
 pub async fn execute_verified_step_check(
-    _context: &CheckContext<'_>,
-    _checkout: &crate::verification::VerificationCheckout,
-    _step: &Step,
+    context: &CheckContext<'_>,
+    checkout: &crate::verification::VerificationCheckout,
+    step: &Step,
 ) -> Result<JudgementResult, CheckError> {
-    Ok(JudgementResult {
-        state: JudgementState::Declared,
-        check_line: None,
-        reason: None,
-        duration_ms: 0,
-        output_path: None,
-        tail: String::new(),
-        gate_refused: false,
-    })
+    match step.check() {
+        Some(Check::Command(command)) => {
+            run_command_check(context, Placement::Verified(checkout), step.id(), command).await
+        }
+        Some(check @ Check::Exists(repo_path)) => {
+            check_exists(checkout.checkout().as_path(), repo_path, check.to_string()).await
+        }
+        None | Some(Check::Reviewer) => execute_step_check(context, step).await,
+    }
 }
 
 /// Ends the process group of a command check that a daemon which died left running in `task_dir`, when the recorded
