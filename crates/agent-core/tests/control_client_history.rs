@@ -93,7 +93,7 @@ fn stories_keep_run_identity_in_both_control_events_and_activity_steps() {
     let event: Value = serde_json::from_str(&lines[0]).unwrap();
     let step: Value = serde_json::from_str(&lines[1]).unwrap();
     assert_eq!(event["record"]["by"], json!({"kind": "run", "task": CALLER}));
-    assert_eq!(step["record"]["by"], json!({"kind": "run", "task": CALLER}));
+    assert_eq!(step["record"]["event"]["by"], json!({"kind": "run", "task": CALLER}));
     let text = render(
         &records,
         &selection,
