@@ -2480,8 +2480,20 @@ async fn sent_back_count(daemon: &Daemon, count: u32) {
 
 #[tokio::test]
 async fn a_mismatch_of_a_done_run_sends_it_back_and_the_repaired_step_settles() {
-    let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done-on-resume-after absent.txt");
+    let mut state = State::new();
+    let crew = Crew::solo(Member::new(task(1), normal("claude-1"))).unwrap();
+    state
+        .insert_team(Team::new(
+            team_id(0),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new("Finish it.".to_owned()).unwrap(),
+            crew,
+        ))
+        .unwrap();
+    let mut daemon = with_bounces(&state, 1);
+    let dir = daemon.scenario(1, "done-on-resume-after-with-committed-inputs absent.txt");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(dir.join(".agent/plan.md"), MISSING_FILE_PLAN).unwrap();
     daemon.start().await;
@@ -2626,8 +2638,20 @@ fn refused_gates_lists_only_the_refused_commands_in_order() {
 
 #[tokio::test]
 async fn mismatch_and_fault_bounce_once_with_40_line_tail_and_human_answers_work() {
-    let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done-on-resume-after run2-go.txt");
+    let mut state = State::new();
+    let crew = Crew::solo(Member::new(task(1), normal("claude-1"))).unwrap();
+    state
+        .insert_team(Team::new(
+            team_id(0),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new("Finish it.".to_owned()).unwrap(),
+            crew,
+        ))
+        .unwrap();
+    let mut daemon = with_bounces(&state, 1);
+    let dir = daemon.scenario(1, "done-on-resume-after-with-committed-inputs run2-go.txt");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     let plan_with_unfinished_and_failing_cmd = concat!(
         "Finish it.\n\n1. Work\n",
