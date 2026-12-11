@@ -234,6 +234,10 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   in `full`. Workspace scanning remains enabled, so delegation refuses immediately when no worker is free.
   macOS is not supported yet (non-`off` modes fail to start there).
 
+### What an agent's run may ask the daemon
+
+An agent's run is given the owner's token file, and a run's token in `AGENT_RUN_TOKEN` valid only while that run goes. A run is served only the gate of its own task and every other request is refused and logged as `control_refused`. The key `[control] require_token` enables this protection, which is complete only when the run cannot read `control.token` (the sandbox in full mode). Tokens are never logged.
+
 ### Security testing
 
 Be careful with tasks such as "find vulnerabilities", "test the security of X" or penetration tests. An agent
