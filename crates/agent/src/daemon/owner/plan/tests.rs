@@ -1210,11 +1210,13 @@ async fn a_command_check_past_its_limit_is_ended_with_its_children() {
         config.replace("[plan]\nbounces = 0\n", "[plan]\nbounces = 0\ncheck_seconds = 1\n"),
     )
     .unwrap();
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
+    let markers = dir.parent().unwrap();
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
-        "Finish it.\n\n1. Work\n[x] 1.1 Slow\n    Check: /bin/sh -c 'sleep 300 & echo $! > child.pid; sleep 300'\n",
+        "Finish it.\n\n1. Work\n[x] 1.1 Slow\n    Check: /bin/sh -c 'sleep 300 & echo $! > child.pid; sleep 300'\n"
+            .replace("child.pid", &markers.join("child.pid").display().to_string()),
     )
     .unwrap();
     let mut daemon = daemon;
@@ -1223,7 +1225,7 @@ async fn a_command_check_past_its_limit_is_ended_with_its_children() {
     let _state = daemon.status_is(1, TaskStatus::Done).await;
     daemon.stop().await.unwrap();
 
-    let child_pid: u32 = std::fs::read_to_string(dir.join("child.pid"))
+    let child_pid: u32 = std::fs::read_to_string(markers.join("child.pid"))
         .unwrap()
         .trim()
         .parse()
@@ -1451,16 +1453,18 @@ async fn stopping_or_pausing_a_task_while_its_command_check_runs_ends_the_check_
         ),
     ] {
         let mut daemon = with_bounces(&solo_state(), 0);
-        let dir = daemon.scenario(1, "done");
+        let dir = daemon.scenario(1, "done-with-committed-inputs");
+        let markers = dir.parent().unwrap();
         std::fs::create_dir_all(dir.join(".agent")).unwrap();
         std::fs::write(
             dir.join(".agent/plan.md"),
-            "Finish it.\n\n1. Work\n[x] 1.1 Long\n    Check: /bin/sh -c 'echo $$ > check.pid; sleep 300'\n",
+            "Finish it.\n\n1. Work\n[x] 1.1 Long\n    Check: /bin/sh -c 'echo $$ > check.pid; sleep 300'\n"
+                .replace("check.pid", &markers.join("check.pid").display().to_string()),
         )
         .unwrap();
         daemon.start().await;
 
-        let group = wait_for_pid_file(&dir.join("check.pid")).await;
+        let group = wait_for_pid_file(&markers.join("check.pid")).await;
         let reply = daemon.ask(control).await.unwrap();
         assert_eq!(reply, agent_core::protocol::Reply::Applied { tasks: vec![task(1)] });
 
@@ -1499,16 +1503,20 @@ async fn a_legacy_task_restarted_while_its_command_check_runs_settles_once_witho
         ))
         .unwrap();
     let mut daemon = with_bounces(&state, 1);
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
+    let markers = dir.parent().unwrap();
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
-        "Finish it.\n\n1. Work\n[x] 1.1 Legacy\n    Check: /bin/sh -c 'echo $$ > check.pid; if [ ! -f restarted.txt ]; then sleep 300; fi; touch legacy-checked.txt'\n",
+        "Finish it.\n\n1. Work\n[x] 1.1 Legacy\n    Check: /bin/sh -c 'echo $$ > check.pid; if [ ! -f restarted.txt ]; then sleep 300; fi; touch legacy-checked.txt'\n"
+            .replace("check.pid", &markers.join("check.pid").display().to_string())
+            .replace("legacy-checked.txt", &markers.join("legacy-checked.txt").display().to_string())
+            .replace("restarted.txt", &dir.join("restarted.txt").display().to_string()),
     )
     .unwrap();
     daemon.start().await;
 
-    let group = wait_for_pid_file(&dir.join("check.pid")).await;
+    let group = wait_for_pid_file(&markers.join("check.pid")).await;
     cleanup_group_if_alive(group);
     daemon.stop().await.unwrap();
 
@@ -1525,7 +1533,7 @@ async fn a_legacy_task_restarted_while_its_command_check_runs_settles_once_witho
         "legacy member's finished run must settle once without rerunning the CLI"
     );
     assert_eq!(member.plan_running_check(), None);
-    assert!(dir.join("legacy-checked.txt").exists());
+    assert!(markers.join("legacy-checked.txt").exists());
     assert_eq!(
         judgement_of(&daemon, "1.1").state,
         agent_core::plan::judge::JudgementState::Confirmed
@@ -1535,7 +1543,8 @@ async fn a_legacy_task_restarted_while_its_command_check_runs_settles_once_witho
 #[tokio::test]
 async fn a_restart_during_a_second_command_check_keeps_the_first_judgement_and_does_not_rerun_it() {
     let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
+    let markers = dir.parent().unwrap();
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     let plan = concat!(
         "Finish it.\n\n1. Work\n",
@@ -1543,11 +1552,15 @@ async fn a_restart_during_a_second_command_check_keeps_the_first_judgement_and_d
         "    Check: /bin/sh -c 'echo ran >> first.txt'\n",
         "[x] 1.2 Second\n",
         "    Check: /bin/sh -c 'echo $$ > second.pid; if [ ! -f restarted.txt ]; then sleep 300; fi; echo ran >> second.txt'\n",
-    );
+    )
+    .replace("first.txt", &markers.join("first.txt").display().to_string())
+    .replace("second.pid", &markers.join("second.pid").display().to_string())
+    .replace("second.txt", &markers.join("second.txt").display().to_string())
+    .replace("restarted.txt", &dir.join("restarted.txt").display().to_string());
     std::fs::write(dir.join(".agent/plan.md"), plan).unwrap();
     daemon.start().await;
 
-    let group = wait_for_pid_file(&dir.join("second.pid")).await;
+    let group = wait_for_pid_file(&markers.join("second.pid")).await;
     cleanup_group_if_alive(group);
     daemon.stop().await.unwrap();
 
@@ -1556,7 +1569,7 @@ async fn a_restart_during_a_second_command_check_keeps_the_first_judgement_and_d
     let _state = daemon.status_is(1, TaskStatus::Done).await;
     daemon.stop().await.unwrap();
 
-    let first_runs = std::fs::read_to_string(dir.join("first.txt")).unwrap();
+    let first_runs = std::fs::read_to_string(markers.join("first.txt")).unwrap();
     assert_eq!(
         first_runs.lines().count(),
         1,
