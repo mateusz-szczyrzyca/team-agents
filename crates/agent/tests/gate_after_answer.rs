@@ -114,12 +114,13 @@ mod gate_after_answer {
             "{}/../agent-runtime/tests/fixtures/run/fake-claude.sh",
             env!("CARGO_MANIFEST_DIR")
         );
+        // The gate records its runs in a file outside its checkout, which the sandbox refuses.
         std::fs::write(
             home.config_file(),
             format!(
                 "[agents.claude-1]\ncli = \"claude\"\n[plan]\nbounces = 0\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{fake}\"\n\
                  [repos.team-agents]\nbase_branch = \"main\"\ngate = [\"/bin/sh\", \"-c\", 'printf \"x\\n\" >> \"$0\"; exit 1', \"{}\"]\n\
-                 [disk]\nlow_free_gb = 0\nmin_free_gb = 0\n",
+                 [disk]\nlow_free_gb = 0\nmin_free_gb = 0\n[verify]\nsandbox = false\n",
                 runs.display()
             ),
         )
