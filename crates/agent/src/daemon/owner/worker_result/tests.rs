@@ -1046,3 +1046,45 @@ async fn a_damaged_file_returned_to_the_requester_is_one_record_of_the_history()
     assert_eq!(rows[0].fields()["step"], "2.1");
     assert_eq!(rows[0].fields()["request"], "H1");
 }
+
+#[tokio::test]
+async fn a_worker_check_judges_the_captured_commit_and_removes_its_checkout() {
+    use crate::fixtures::{repo, task};
+
+    let (daemon, mut owner) = pair_daemon().await;
+    let worktree = daemon.home.worktree_dir(&repo(), &task(2));
+    std::fs::create_dir_all(&worktree).unwrap();
+    git(&worktree, &["init", "-q", "-b", "main"]);
+    std::fs::write(worktree.join("marker.txt"), "judged\n").unwrap();
+    git(&worktree, &["add", "-A"]);
+    git(&worktree, &["commit", "-q", "-m", "Judged"]);
+    let head = git(&worktree, &["rev-parse", "HEAD"]).trim().to_owned();
+    std::fs::write(worktree.join("marker.txt"), "later\n").unwrap();
+    git(&worktree, &["commit", "-q", "-am", "Later"]);
+    std::fs::write(worktree.join("live-only.txt"), "uncommitted\n").unwrap();
+    let task_dir = daemon.home.task_dir(&task(2));
+    std::fs::create_dir_all(&task_dir).unwrap();
+    let mut captured = checked(&["marker.txt"], &[], None);
+    captured.head = Some(head.clone());
+
+    owner.start_request_check(
+        &task_dir,
+        a_matching_pending(),
+        captured,
+        "1.1".parse().unwrap(),
+        "/bin/sh -c 'test \"$(cat marker.txt)\" = judged && test ! -e live-only.txt && git rev-parse HEAD && pwd && printf \"%s\\n\" \"$TMPDIR\"'".to_owned(),
+        None,
+    );
+    let (_, found) = owner.request_checks.join_next_with_id().await.unwrap().unwrap();
+
+    assert_eq!(found.outcome, CheckOutcome::Passed, "{found:?}");
+    let lines: Vec<_> = found.tail.lines().collect();
+    assert_eq!(lines.len(), 3, "{found:?}");
+    assert_eq!(lines[0], head);
+    let checkout = Path::new(lines[1]);
+    let temporary = Path::new(lines[2]);
+    assert!(checkout.starts_with(daemon.home.root().join("verify")));
+    assert!(!checkout.exists(), "verification checkout must be removed");
+    assert!(!temporary.exists(), "verification TMPDIR must be removed");
+    assert_eq!(std::fs::read_to_string(worktree.join("marker.txt")).unwrap(), "later\n");
+}
