@@ -1397,7 +1397,7 @@ sandbox = false
 
     let step = parse_first_step("[ ] 1.1 Check the commit\n    Check: test -f marker.txt && test ! -f live-only.txt\n");
     let ctx = env.context(120, &[]);
-    let result = super::execute_verified_step_check(&ctx, &checkout, &step)
+    let result = super::execute_verified_step_check(&ctx, &checkout, &absolute(fixture.path()), &step)
         .await
         .expect("the check runs");
 
