@@ -178,13 +178,20 @@ impl HistoryLayer {
     }
 
     /// Shares dynamically generated credentials with history and fallback diagnostics.
-    pub fn use_runtime_secrets(&self, _secrets: crate::control_tokens::RuntimeSecrets) {}
+    pub fn use_runtime_secrets(&self, secrets: crate::control_tokens::RuntimeSecrets) {
+        let mut state = locked(&self.state);
+        state.redactor.runtime = secrets;
+        if let Some(ref history) = state.history {
+            history.configure_log_fallback(state.redactor.clone(), state.stderr_sink.clone());
+        }
+    }
 
     /// Updates the threshold level, clock, and secrets of this layer.
     pub fn configure(&self, level: LogLevel, clock: SharedClock, secrets: Secrets) {
-        let redactor = Redactor::new(secrets);
         {
             let mut state = locked(&self.state);
+            let mut redactor = Redactor::new(secrets);
+            redactor.runtime = state.redactor.runtime.clone();
             state.level = level;
             state.clock = clock;
             state.redactor = redactor.clone();

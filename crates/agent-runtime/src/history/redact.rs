@@ -20,6 +20,8 @@ pub(super) struct Redactor {
     secrets: Secrets,
     /// Debug-escaped forms of credentials whose representation differs from their original value.
     escaped: Vec<String>,
+    /// Runtime credentials remain protected after their authority expires.
+    pub(super) runtime: crate::control_tokens::RuntimeSecrets,
 }
 
 impl fmt::Debug for Redactor {
@@ -46,7 +48,11 @@ impl Redactor {
                 (escaped != value.expose()).then_some(escaped)
             })
             .collect();
-        Self { secrets, escaped }
+        Self {
+            secrets,
+            escaped,
+            runtime: crate::control_tokens::RuntimeSecrets::default(),
+        }
     }
 
     /// Values retain their protected type until matching is necessary.
@@ -60,31 +66,43 @@ impl Redactor {
     }
 
     /// Every literal representation that a debug-formatted event field can contain.
-    fn patterns(&self) -> impl Iterator<Item = &str> {
-        self.values()
-            .map(Secret::expose)
-            .chain(self.escaped.iter().map(String::as_str))
+    fn patterns(&self) -> Vec<String> {
+        let mut patterns: Vec<String> = self
+            .values()
+            .map(|value| value.expose().to_owned())
+            .chain(self.escaped.iter().cloned())
+            .collect();
+        for token in self.runtime.snapshot() {
+            let value = token.expose();
+            let escaped = value.escape_debug().to_string();
+            patterns.push(value.to_owned());
+            if escaped != value {
+                patterns.push(escaped);
+            }
+        }
+        patterns
     }
 
     /// Whether `text` contains a configured value, without printing the value in diagnostics.
     pub(super) fn contains(&self, text: &str) -> bool {
-        self.patterns().any(|pattern| text.contains(pattern))
+        self.patterns().iter().any(|pattern| text.contains(pattern))
     }
 
     /// Replaces the union of overlapping matches, so a shorter match cannot hide a longer one.
     pub(super) fn text(&self, text: &str) -> String {
-        if !self.contains(text) {
+        let patterns = self.patterns();
+        if !patterns.iter().any(|pattern| text.contains(pattern)) {
             return text.to_owned();
         }
         let mut result = String::with_capacity(text.len());
         let mut covered = 0;
         for (at, character) in text.char_indices() {
-            let end = self
-                .patterns()
+            let end = patterns
+                .iter()
                 .filter_map(|pattern| {
                     text.get(at..)
-                        .is_some_and(|rest| rest.starts_with(pattern))
-                        .then_some(at + pattern.len())
+                        .is_some_and(|rest| rest.starts_with(pattern.as_str()))
+                        .then_some(at.saturating_add(pattern.len()))
                 })
                 .max()
                 .unwrap_or(at);
@@ -103,7 +121,7 @@ impl Redactor {
 
     /// Redacts free text; returns false if a credential occurs in an identity that cannot be changed safely.
     pub(super) fn record(&self, record: &mut Record) -> bool {
-        if self.values().next().is_none() {
+        if self.patterns().is_empty() {
             return true;
         }
         // A replacement must itself be safe. An unusable marker fails closed rather than leaking.
@@ -259,7 +277,7 @@ impl Redactor {
     /// Redacts free text and structured JSON fields in `record`; returns `false` if a credential occurs in an identity
     /// or the replacement marker itself.
     pub(super) fn log_record(&self, record: &mut LogRecord) -> bool {
-        if self.values().next().is_none() {
+        if self.patterns().is_empty() {
             return true;
         }
         if self.contains(MARKER) {

@@ -562,7 +562,9 @@ impl History {
     }
 
     /// Attaches runtime credentials before a run or owner-file effect can expose them.
-    pub fn use_runtime_secrets(&self, _secrets: crate::control_tokens::RuntimeSecrets) {}
+    pub fn use_runtime_secrets(&self, secrets: crate::control_tokens::RuntimeSecrets) {
+        locked(&self.shared.redactor).runtime = secrets;
+    }
 
     /// Configures the redactor and optional `stderr` sink used when daemon log entries fall back to `stderr`.
     pub(super) fn configure_log_fallback(&self, redactor: Redactor, sink: Option<super::log::StderrSink>) {
