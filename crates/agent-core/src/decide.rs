@@ -22,6 +22,7 @@ pub mod commit_guard;
 pub mod commit_reminder;
 pub mod context;
 pub mod context_reminder;
+pub mod control;
 pub mod delivered;
 pub mod delivery;
 pub mod description_items;

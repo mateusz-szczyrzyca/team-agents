@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.263.0 — 11.12.2026 — PR #782
+
+### Enhancements
+- [agent-core] A shared authorization policy prepares daemon requests for owner and run credentials; daemon enforcement follows separately.
+
 ## agent 0.297.0 · agent-web 0.146.0 — 11.12.2026 — PR #778
 
 ### Enhancements
