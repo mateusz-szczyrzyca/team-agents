@@ -259,3 +259,59 @@ async fn bound_git_preserves_status_revision_commit_and_changed_files() {
     );
     fixture.assert_not_executed();
 }
+
+#[tokio::test]
+async fn bound_git_refuses_a_redirected_admin_gitdir() {
+    let fixture = Fixture::new();
+    let path = fixture.admin.join("gitdir");
+    std::fs::write(&path, fixture.planted.join(".git").as_os_str().as_encoded_bytes())
+        .expect("redirect reverse pointer");
+
+    let result = fixture.bound().tree_state().await;
+
+    fixture.assert_not_executed();
+    assert!(matches!(result, Err(GitError::Boundary(BoundaryError::Refused {
+        path: refused, issue: BoundaryIssue::WrongTarget,
+    })) if refused == path));
+}
+
+#[tokio::test]
+async fn bound_git_discards_commit_result_when_a_hook_replaces_admin_metadata() {
+    for (name, exit) in [
+        ("commondir", 0),
+        ("gitdir", 0),
+        (".git", 0),
+        ("commondir", 1),
+        ("gitdir", 1),
+        (".git", 1),
+    ] {
+        let fixture = Fixture::new();
+        let path = if name == ".git" {
+            fixture.worktree.join(name)
+        } else {
+            fixture.admin.join(name)
+        };
+        let hook = fixture.repo.join(".git/hooks/pre-commit");
+        std::fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\nset -eu\ncp '{0}' '{0}.replacement'\nmv '{0}.replacement' '{0}'\nexit {exit}\n",
+                path.display()
+            ),
+        )
+        .expect("metadata replacing hook");
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).expect("executable hook");
+        std::fs::write(fixture.worktree.join("new.txt"), "new content\n").expect("new file");
+        let changed = "new.txt".parse().expect("repository path");
+
+        let result = fixture.bound().commit_paths(&[changed], "Hook replaces metadata").await;
+
+        fixture.assert_not_executed();
+        assert!(
+            matches!(result, Err(GitError::Boundary(BoundaryError::Refused {
+            path: refused, issue: BoundaryIssue::MetadataChanged,
+        })) if refused == path),
+            "replacement of {name} must refuse the command result"
+        );
+    }
+}

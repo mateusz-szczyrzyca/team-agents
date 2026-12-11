@@ -78,6 +78,8 @@ pub enum BoundaryIssue {
     InvalidPointer,
     /// A pointer targets a different admin directory.
     WrongTarget,
+    /// A pointer was replaced or edited while a command was running.
+    MetadataChanged,
     /// Common attributes can select executable filters.
     AttributesPresent,
     /// Per-worktree configuration can select executable commands.
