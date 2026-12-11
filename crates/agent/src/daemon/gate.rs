@@ -18,7 +18,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_core::config::{AbsolutePath, Build, CommandLine, EnvName, InvalidValue};
+use agent_core::config::{AbsolutePath, Build, CommandLine, EnvName, InvalidValue, Verify};
 use agent_core::history::{EventRecord, HistoryEvent, LostCause, LostKind, Record};
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::log::LogEvent;
@@ -365,6 +365,11 @@ impl Service {
             next_log: HashMap::new(),
             last: HashMap::new(),
         }
+    }
+
+    /// The verification policy and kernel capabilities fixed when the daemon starts.
+    fn with_verification(self, _policy: Verify, _support: agent_runtime::sandbox::KernelSupport) -> Self {
+        self
     }
 
     /// The same service with the configured Cargo cache policy.

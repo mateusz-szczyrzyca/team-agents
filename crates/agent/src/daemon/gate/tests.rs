@@ -1992,3 +1992,38 @@ async fn verification_gate_ignores_live_artifacts_confines_writes_and_removes_it
         1
     );
 }
+
+#[tokio::test]
+async fn verification_gate_refuses_a_kernel_without_landlock_before_starting_the_command() {
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let marker = rig.home.root().join("must-not-start");
+    let (job, _answer) = rig.job(1, &format!("printf ran > {marker:?}"), LONG);
+    let mut service = Service::new(rig.parts())
+        .with_verification(Verify::default(), agent_runtime::sandbox::KernelSupport::NoLandlock);
+    let result = service.execute(&job).await;
+    assert_eq!(
+        result.expect_err("sandbox unavailable").failure().kind,
+        FailureKind::Refused
+    );
+    assert!(!marker.exists());
+    assert!(!rig.record_file(1).exists());
+}
+
+#[tokio::test]
+async fn verification_gate_human_opt_out_still_uses_a_detached_checkout_on_an_unsupported_kernel() {
+    let rig = Rig::new().await;
+    let live = rig.worktree(1);
+    let config = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\n",
+    )
+    .expect("human opt-out");
+    let script = format!("test \"$PWD\" != {live:?}; git symbolic-ref -q HEAD && exit 41; exit 0");
+    let (job, _answer) = rig.job(1, &script, LONG);
+    let mut service = Service::new(rig.parts())
+        .with_verification(*config.verify(), agent_runtime::sandbox::KernelSupport::NoLandlock);
+    let record = service.execute(&job).await.expect("explicit opt-out");
+    assert_eq!(record.result.outcome, GateOutcome::Passed);
+    assert_eq!(record.tree, GateTree::Clean);
+    assert_eq!(record.result.head.as_str(), git(&live, &["rev-parse", "HEAD"]));
+}
