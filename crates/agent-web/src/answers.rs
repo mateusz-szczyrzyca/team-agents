@@ -6,7 +6,7 @@ use std::time::Duration;
 use agent_core::config::TailscaleLogin;
 use agent_core::ids::TaskId;
 use agent_core::protocol::{
-    AnswerInput, AnswerList, AnswerRequest, Client, Command, Frame, Outcome, Reply, Request, RequestId,
+    AnswerInput, AnswerList, AnswerRequest, Client, Command, ControlToken, Frame, Outcome, Reply, Request, RequestId,
 };
 use agent_core::questions::{QuestionsFile, Verdict};
 use agent_runtime::store::Home;
@@ -24,6 +24,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 /// A control acknowledgement or refusal must fit in 64 KiB, including its newline.
 const MAX_REPLY_BYTES: usize = 65536;
+/// Maximum owner-token file size in bytes; daemon-generated hexadecimal credentials need only 64.
+const MAX_TOKEN_BYTES: u16 = 4096;
 
 /// A form cannot provide a complete, structurally valid answer list.
 #[derive(Debug, thiserror::Error)]
@@ -135,7 +137,7 @@ pub(crate) enum DaemonError {
 /// have `answer_timeout` together once the connection is made.
 ///
 /// # Errors
-/// [`DaemonError`] for socket, timeout, encoding or response-protocol failures.
+/// [`DaemonError`] for credential-file, socket, timeout, encoding or response-protocol failures.
 pub(crate) async fn send(
     home: &Home,
     login: TailscaleLogin,
@@ -143,7 +145,8 @@ pub(crate) async fn send(
     answer_timeout: Duration,
 ) -> Result<Submission, DaemonError> {
     let task = answer.task.clone();
-    let request = Request::new(RequestId(1), Client::Dashboard { login }, Command::Answer(answer));
+    let mut request = Request::new(RequestId(1), Client::Dashboard { login }, Command::Answer(answer));
+    request.token = owner_token(home).await?;
     let line = request.to_line()?;
     let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, UnixStream::connect(home.socket_file())).await??;
     tokio::time::timeout(answer_timeout, async {
@@ -172,6 +175,31 @@ pub(crate) async fn send(
         }
     })
     .await?
+}
+
+/// Reads the current owner's credential; absence keeps requests compatible with legacy daemons.
+async fn owner_token(home: &Home) -> Result<Option<ControlToken>, DaemonError> {
+    let path = home.root().join("control.token");
+    let file = match tokio::fs::File::open(&path).await {
+        Ok(file) => file,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(DaemonError::Token { path, source }),
+    };
+    let mut value = String::new();
+    file.take(u64::from(MAX_TOKEN_BYTES).saturating_add(1))
+        .read_to_string(&mut value)
+        .await
+        .map_err(|source| DaemonError::Token {
+            path: path.clone(),
+            source,
+        })?;
+    if value.len() > usize::from(MAX_TOKEN_BYTES) {
+        return Err(DaemonError::Token {
+            path,
+            source: std::io::Error::new(std::io::ErrorKind::InvalidData, "control token exceeds 4096 bytes"),
+        });
+    }
+    Ok(Some(ControlToken::new(value)))
 }
 
 /// A questions file read from the canonical task path, bounded before parsing.
