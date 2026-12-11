@@ -276,11 +276,18 @@ async fn a_gate_asked_through_the_socket_runs_in_the_worktree_and_answers_with_t
     assert_eq!(record.tree, GateTree::Clean);
     assert_eq!(record.result.outcome, GateOutcome::Passed);
     assert!(record.counts_as_pass());
-    let tree = daemon.home.worktree_dir(&repo(), &task(1));
+    // The gate runs in its own checkout of the commit it judges, named after its task, never in the live worktree.
+    let printed = std::fs::read_to_string(record.result.log.as_path()).unwrap();
+    let checkout = printed
+        .strip_prefix("gate ran in ")
+        .and_then(|path| path.strip_suffix('\n'))
+        .expect("the gate prints its working directory");
     assert_eq!(
-        std::fs::read_to_string(record.result.log.as_path()).unwrap(),
-        format!("gate ran in {}\n", tree.display())
+        Path::new(checkout).file_name(),
+        Some(std::ffi::OsStr::new(task(1).as_str()))
     );
+    assert!(Path::new(checkout).starts_with(daemon.home.root().join("verify").join(task(1).as_str())), "{printed}");
+    assert_ne!(Path::new(checkout), daemon.home.worktree_dir(&repo(), &task(1)).as_path());
     let finished = events
         .until("the gate's event", |event| match &event.event {
             agent_core::protocol::EventKind::GateFinished { task, outcome, .. } => Some((task.clone(), *outcome)),
