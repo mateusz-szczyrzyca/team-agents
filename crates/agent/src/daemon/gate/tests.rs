@@ -1416,6 +1416,8 @@ async fn a_gate_that_failed_twice_on_a_commit_is_not_run_a_third_time_and_says_w
 #[tokio::test]
 async fn a_new_commit_runs_the_gate_again_after_two_failures() {
     let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
     let dir = rig.worktree(1);
     rig.start();
     let count = rig.home.root().join("count");
