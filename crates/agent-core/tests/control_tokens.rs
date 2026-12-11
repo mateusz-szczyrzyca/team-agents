@@ -22,7 +22,7 @@ fn clients() -> [Value; 3] {
 }
 
 /// A request body independent of credential and client shape.
-fn wire(client: Value) -> Value {
+fn wire(client: &Value) -> Value {
     json!({"protocol": 3, "id": 7, "client": client, "request": {"command": "status"}})
 }
 
@@ -30,7 +30,7 @@ fn wire(client: Value) -> Value {
 fn every_client_round_trips_with_and_without_a_token() {
     for client in clients() {
         for token in [None, Some(TOKEN)] {
-            let mut original = wire(client.clone());
+            let mut original = wire(&client);
             if let Some(token) = token {
                 original["token"] = json!(token);
             }
@@ -46,7 +46,7 @@ fn every_client_round_trips_with_and_without_a_token() {
 #[test]
 fn every_supported_protocol_reads_optional_tokens_and_run_clients() {
     for version in [3, 4, 5, 6, 7, 8, 10, 11, 12, 13] {
-        let mut original = wire(json!({"kind": "run", "task": TASK}));
+        let mut original = wire(&json!({"kind": "run", "task": TASK}));
         original["protocol"] = json!(version);
         original["token"] = json!(TOKEN);
         let (request, format) = Request::from_line_negotiated(&original.to_string()).expect("supported version");
@@ -66,7 +66,7 @@ fn baseline_cli_and_dashboard_lines_read_and_write_unchanged() {
         Client::Cli,
         Command::Status(StatusRequest { target: None }),
     );
-    assert_eq!(serde_json::to_value(request).unwrap(), wire(json!({"kind": "cli"})));
+    assert_eq!(serde_json::to_value(request).unwrap(), wire(&json!({"kind": "cli"})));
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn credentials_are_redacted_from_debug_and_display_but_survive_transport() {
     assert_eq!(serde_json::to_value(&token).unwrap(), json!(TOKEN));
     assert_eq!(serde_json::from_value::<ControlToken>(json!(TOKEN)).unwrap(), token);
     for client in clients() {
-        let mut original = wire(client);
+        let mut original = wire(&client);
         original["token"] = json!(TOKEN);
         let request = Request::from_line(&original.to_string()).unwrap();
         assert!(!format!("{request:?}").contains(TOKEN));
@@ -102,11 +102,11 @@ fn unknown_fields_and_misplaced_credentials_are_still_refused() {
     ];
     for client in invalid_clients {
         assert!(matches!(
-            Request::from_line(&wire(client).to_string()),
+            Request::from_line(&wire(&client).to_string()),
             Err(ProtocolError::Malformed { .. })
         ));
     }
-    let mut extra = wire(json!({"kind": "cli"}));
+    let mut extra = wire(&json!({"kind": "cli"}));
     extra["extra"] = json!(1);
     assert!(matches!(
         Request::from_line(&extra.to_string()),
