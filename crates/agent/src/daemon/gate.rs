@@ -776,7 +776,17 @@ impl Service {
         started_at: Option<Timestamp>,
     ) -> Result<(GateOutcome, Timestamp, Inspected), GateError> {
         let listed = if self.verify.census() == agent_core::config::Census::Nextest {
-            Some(self.list_checkout(job, checkout, &log.with_extension("list.log")).await)
+            match self.list_checkout(job, checkout, &log.with_extension("list.log")).await {
+                Ok(listed) => Some(Ok(listed)),
+                // A listing that did not give an inventory is judged with the gate's own outcome below; any other
+                // failure (cancellation, a refused or unreadable capture, a sandbox problem) stops the gate before it runs.
+                Err(
+                    error @ (GateError::CensusCommand { .. }
+                    | GateError::CensusList { .. }
+                    | GateError::CensusEncoding { .. }),
+                ) => Some(Err(error)),
+                Err(error) => return Err(error),
+            }
         } else {
             None
         };
