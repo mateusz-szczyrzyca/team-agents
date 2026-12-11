@@ -343,18 +343,19 @@ async fn a_run_waiting_on_its_gate_is_not_cut_by_the_watchdog_and_is_when_the_ga
 
 #[tokio::test]
 async fn stopping_a_task_stops_its_gate_which_answers_the_client_and_records_nothing() {
-    let marker = "started";
-    let mut daemon = gated("hang", &format!("echo $$ > {marker}; sleep 30"));
+    // The gate's marker lives in a directory of the test, the gate's checkout being disposable.
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let marker = scratch.path().join("started");
+    let mut daemon = gated("hang", &format!("echo $$ > {}; sleep 30", marker.display()));
     daemon.start().await;
     daemon.status_is(1, TaskStatus::Running).await;
-    let worktree = daemon.home.worktree_dir(&repo(), &task(1));
     let mut connection = daemon.connect().await;
     let waiting = tokio::spawn(async move {
         connection
             .request(Client::Cli, Command::Gate(GateRequest { task: task(1) }))
             .await
     });
-    eventually("the gate to start", || worktree.join(marker).is_file()).await;
+    eventually("the gate to start", || marker.is_file()).await;
 
     daemon
         .ask(Command::Stop(agent_core::protocol::ControlRequest {
