@@ -91,6 +91,8 @@ struct Rig {
     agent_binary_dir: AbsolutePath,
     /// The directories of the gate command's `PATH`.
     agent_path: Vec<AbsolutePath>,
+    /// Per-case verification policy; confinement is enabled unless the fixture opts out.
+    verify: Verify,
 }
 
 impl Rig {
@@ -118,7 +120,17 @@ impl Rig {
                 .parent()
                 .expect("binary directory")),
             agent_path: vec![abs(Path::new("/usr/bin")), abs(Path::new("/bin"))],
+            verify: Verify::default(),
         }
+    }
+
+    /// Selects the explicit opt-out for infrastructure that writes outside its verification directory.
+    fn without_sandbox(&mut self) {
+        let config = agent_core::config::Config::from_toml_str(
+            "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\n",
+        )
+        .expect("infrastructure verification policy");
+        self.verify = *config.verify();
     }
 
     /// What the service is made of.
