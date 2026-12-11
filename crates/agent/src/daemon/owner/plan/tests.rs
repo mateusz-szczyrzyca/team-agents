@@ -255,6 +255,17 @@ async fn running_with_plan(state: &State, bounces: u32, plan: Option<&str>) -> D
     daemon
 }
 
+/// Like [`running_with_plan`] with a plan, but the fake run commits the worktree before it reports DONE: a command
+/// check judges a commit, as it does for a real agent.
+async fn running_with_committed_plan(state: &State, bounces: u32, plan: &str) -> Daemon {
+    let mut daemon = with_bounces(state, bounces);
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(dir.join(".agent/plan.md"), plan).unwrap();
+    daemon.start().await;
+    daemon
+}
+
 #[tokio::test]
 async fn a_plan_that_does_not_parse_sends_the_run_back_and_after_the_limit_the_human_is_asked_once() {
     let mut daemon = running_with_plan(&solo_state(), 1, Some("1. Work\nnot a step — zażółć\n")).await;
@@ -1057,10 +1068,10 @@ fn process_runs(pid: u32) -> bool {
 
 #[tokio::test]
 async fn the_daemon_answers_while_a_command_check_runs() {
-    let mut daemon = running_with_plan(
+    let mut daemon = running_with_committed_plan(
         &solo_state(),
         0,
-        Some("Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'sleep 5'\n"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'sleep 5'\n",
     )
     .await;
 
@@ -1084,10 +1095,10 @@ async fn the_daemon_answers_while_a_command_check_runs() {
 
 #[tokio::test]
 async fn stopping_the_daemon_ends_the_process_of_a_running_command_check() {
-    let mut daemon = running_with_plan(
+    let mut daemon = running_with_committed_plan(
         &solo_state(),
         0,
-        Some("Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'sleep 300'\n"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'sleep 300'\n",
     )
     .await;
 
@@ -1307,7 +1318,7 @@ async fn a_restart_after_the_judgement_is_recorded_settles_the_run_without_rerun
     use agent_runtime::history::Store;
 
     let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
