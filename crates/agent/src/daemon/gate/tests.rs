@@ -621,6 +621,37 @@ async fn a_gate_command_that_cannot_be_started_refuses_the_gate() {
 }
 
 #[tokio::test]
+async fn a_sandboxed_gate_whose_wrapper_is_missing_is_refused_at_once_and_names_the_wrapper() {
+    let mut rig = Rig::new().await;
+    // A directory of the daemon's binary that has no `agent` beside it: the sandboxed gate has no wrapper to run.
+    let binary_dir = tempfile::tempdir().unwrap();
+    rig.agent_binary_dir = abs(binary_dir.path());
+    rig.worktree(1);
+    let (reply, answer) = oneshot::channel();
+    rig.queue
+        .enqueue(GateJob {
+            task: task(1),
+            team: team_id(1),
+            worktree: abs(&rig.home.worktree_dir(&repo(), &task(1))),
+            command: CommandLine::try_from(vec!["/bin/true".to_owned()]).unwrap(),
+            timeout: LONG,
+            answered_at: None,
+            cancel: rig.shutdown.child_token(),
+            hold: None,
+            reply,
+        })
+        .unwrap();
+    rig.start();
+
+    let failure = refused(answer).await;
+
+    assert_eq!(failure.kind, FailureKind::Refused);
+    let wrapper = binary_dir.path().join("agent");
+    assert!(failure.message.contains("sandbox wrapper"), "{}", failure.message);
+    assert!(failure.message.contains(&wrapper.display().to_string()), "{}", failure.message);
+}
+
+#[tokio::test]
 async fn a_waiting_gate_holds_the_watchdog_off_its_run_until_it_is_answered() {
     let mut rig = Rig::new().await;
     rig.worktree(1);
