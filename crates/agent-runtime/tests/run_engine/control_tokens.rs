@@ -4,8 +4,8 @@ use super::*;
 use agent_core::protocol::ControlToken;
 use agent_runtime::control_tokens::{RunTokens, RuntimeSecrets, TokenError};
 
-fn token() -> Result<ControlToken, TokenError> {
-    Ok(ControlToken::new("cafe".repeat(16)))
+fn token() -> ControlToken {
+    ControlToken::new("cafe".repeat(16))
 }
 
 fn failed() -> Result<ControlToken, TokenError> {
@@ -17,7 +17,7 @@ fn failed() -> Result<ControlToken, TokenError> {
 #[tokio::test]
 async fn optional_run_credentials_set_all_three_variables_and_leave_checks_unchanged() {
     let mut env = env().await;
-    let registry = RunTokens::new(token, RuntimeSecrets::default());
+    let registry = RunTokens::new(|| Ok(token()), RuntimeSecrets::default());
     env.engine = env.engine.with_control_tokens(registry.clone());
     env.finished("env-names AGENT_RUN_TASK AGENT_RUN_TOKEN AGENT_RUN_HOME")
         .await;
@@ -26,7 +26,7 @@ async fn optional_run_credentials_set_all_three_variables_and_leave_checks_uncha
         format!(
             "AGENT_RUN_TASK={}\nAGENT_RUN_TOKEN={}\nAGENT_RUN_HOME={}\n",
             env.task,
-            token().unwrap().expose(),
+            token().expose(),
             env.home.root().display()
         )
     );
@@ -49,7 +49,7 @@ async fn optional_run_credentials_set_all_three_variables_and_leave_checks_uncha
 #[tokio::test]
 async fn cancellation_revokes_a_credential_that_was_live_while_the_process_ran() {
     let mut env = env().await;
-    let registry = RunTokens::new(token, RuntimeSecrets::default());
+    let registry = RunTokens::new(|| Ok(token()), RuntimeSecrets::default());
     env.engine = env.engine.with_control_tokens(registry.clone());
     let cancel = CancellationToken::new();
     let job = env.job("hang", Env::new_session());
@@ -73,7 +73,7 @@ async fn cancellation_revokes_a_credential_that_was_live_while_the_process_ran()
 #[tokio::test]
 async fn preparation_errors_and_entropy_failures_leave_no_live_registration() {
     let mut env = env().await;
-    let registry = RunTokens::new(token, RuntimeSecrets::default());
+    let registry = RunTokens::new(|| Ok(token()), RuntimeSecrets::default());
     env.engine = env.engine.with_control_tokens(registry.clone());
     let mut job = env.job("done", Env::new_session());
     job.working_dir = abs(&env.worktree.path().join("missing"));
@@ -93,7 +93,7 @@ async fn preparation_errors_and_entropy_failures_leave_no_live_registration() {
         matches!(error, RunError::Credential { source: TokenError::Generate { source }, .. } if source.kind() == std::io::ErrorKind::PermissionDenied)
     );
     assert_eq!(registry.active().len(), 0);
-    assert_eq!(env.worktree.path().join(".fake-child").try_exists().unwrap(), false);
+    assert!(!env.worktree.path().join(".fake-child").try_exists().unwrap());
 }
 
 #[tokio::test]
@@ -103,7 +103,7 @@ async fn credentials_redact_attached_history_in_either_builder_order() {
         let run = "run-20261112-100001-r1r1".parse().unwrap();
         let recorded = crate::activity_support::start(&env.home, env.task.clone(), run);
         let history = recorded.history.clone();
-        let registry = RunTokens::new(token, RuntimeSecrets::default());
+        let registry = RunTokens::new(|| Ok(token()), RuntimeSecrets::default());
         env.engine = if tokens_first {
             env.engine.with_control_tokens(registry).with_history(recorded.history)
         } else {
@@ -114,7 +114,7 @@ async fn credentials_redact_attached_history_in_either_builder_order() {
             run: "run-20261112-100001-r1r1".parse().unwrap(),
             number: 100.try_into().unwrap(),
             at: "2026-11-12T10:00:00Z".parse().unwrap(),
-            event: agent_core::cli::ActivityEvent::Text(token().unwrap().expose().to_owned()),
+            event: agent_core::cli::ActivityEvent::Text(token().expose().to_owned()),
         })));
         recorded.writer.close().unwrap();
         let events = agent_runtime::history::Reader::open(&env.home.history_file())
