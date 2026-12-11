@@ -125,7 +125,7 @@ mod daemon_process {
         state.insert_team(team).unwrap();
         std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
         let worktree = home.worktree_dir(&repo, &task);
-        crate::recorded_worktree::create(&home, &worktree, "fixture\n");
+        crate::recorded_worktree::create(home, &worktree, "fixture\n");
         std::fs::write(worktree.join(".fake-scenario"), scenario).unwrap();
     }
 
@@ -356,7 +356,7 @@ mod daemon_process {
         state.insert_team(team).unwrap();
         std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
         let worktree = home.worktree_dir(&repo, &task);
-        crate::recorded_worktree::create(&home, &worktree, "fixture\n");
+        crate::recorded_worktree::create(home, &worktree, "fixture\n");
         let questions = home.questions_file(&task, NonZeroU32::MIN);
         std::fs::write(
             worktree.join(".fake-scenario"),
