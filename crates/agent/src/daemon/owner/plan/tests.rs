@@ -396,7 +396,7 @@ async fn a_done_step_whose_check_fails_is_judged_mismatch_and_recorded_in_histor
 #[tokio::test]
 async fn a_done_step_with_a_passing_check_is_judged_confirmed() {
     let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
@@ -443,7 +443,7 @@ async fn a_refused_gate_check_is_judged_declared_and_recorded_in_history() {
 #[tokio::test]
 async fn unjudged_intervening_plan_causes_changed_step_to_be_rejudged() {
     let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
@@ -511,7 +511,7 @@ async fn unjudged_intervening_plan_causes_changed_step_to_be_rejudged() {
 #[tokio::test]
 async fn startup_cached_confirmations_do_not_show_stale_confirmed_for_edited_steps() {
     let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
@@ -559,7 +559,7 @@ async fn startup_cached_confirmations_do_not_show_stale_confirmed_for_edited_ste
 #[tokio::test]
 async fn startup_cached_confirmations_preserved_for_deduplicated_plan_runs() {
     let mut daemon = with_bounces(&solo_state(), 2);
-    let dir = daemon.scenario(1, "done-after-ok");
+    let dir = daemon.scenario(1, "done-after-ok-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     let plan = "Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: exists ok.txt\n[ ] 1.2 Later\n";
     std::fs::write(dir.join(".agent/plan.md"), plan).unwrap();
@@ -642,7 +642,7 @@ async fn startup_cached_confirmations_preserved_for_deduplicated_plan_runs() {
 #[tokio::test]
 async fn plan_steps_are_judged_when_run_fails() {
     let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "fail");
+    let dir = daemon.scenario(1, "fail-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
@@ -666,7 +666,7 @@ async fn plan_steps_are_judged_when_run_fails() {
 #[tokio::test]
 async fn plan_steps_are_judged_when_run_sleeps() {
     let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "sleep");
+    let dir = daemon.scenario(1, "sleep-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
@@ -693,7 +693,10 @@ async fn plan_steps_are_judged_when_run_asks_questions() {
 
     let mut daemon = with_bounces(&solo_state(), 1);
     let questions_file = daemon.home.questions_file(&task(1), NonZeroU32::new(1).unwrap());
-    let dir = daemon.scenario(1, &format!("questions {}", questions_file.display()));
+    let dir = daemon.scenario(
+        1,
+        &format!("questions-with-committed-inputs {}", questions_file.display()),
+    );
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
@@ -805,7 +808,7 @@ async fn stopped_run_keeps_its_cached_plan_steps() {
 #[tokio::test]
 async fn reopened_step_is_checked_again_when_marked_done() {
     let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
@@ -919,10 +922,10 @@ fn judgement_of(daemon: &Daemon, id: &str) -> agent_runtime::history::JudgementR
 
 #[tokio::test]
 async fn a_done_step_with_a_passing_command_is_judged_confirmed_by_the_daemon() {
-    let mut daemon = running_with_plan(
+    let mut daemon = running_with_committed_plan(
         &solo_state(),
         0,
-        Some("Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'exit 0'\n"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'exit 0'\n",
     )
     .await;
 
@@ -937,10 +940,10 @@ async fn a_done_step_with_a_passing_command_is_judged_confirmed_by_the_daemon() 
 
 #[tokio::test]
 async fn a_done_step_with_a_failing_command_is_judged_mismatch_and_keeps_its_output() {
-    let mut daemon = running_with_plan(
+    let mut daemon = running_with_committed_plan(
         &solo_state(),
         0,
-        Some("Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'echo failing-output; exit 3'\n"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'echo failing-output; exit 3'\n",
     )
     .await;
 
@@ -961,10 +964,10 @@ async fn a_done_step_with_a_failing_command_is_judged_mismatch_and_keeps_its_out
 
 #[tokio::test]
 async fn a_command_check_runs_with_the_environment_of_the_agents_runs() {
-    let mut daemon = running_with_plan(
+    let mut daemon = running_with_committed_plan(
         &solo_state(),
         0,
-        Some("Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'test -n \"$AGENTS_HOME\"'\n"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'test -n \"$AGENTS_HOME\"'\n",
     )
     .await;
 
@@ -1251,7 +1254,7 @@ async fn a_command_check_sees_the_agents_secret_and_not_the_daemons_secrets() {
     )
     .unwrap();
     std::fs::set_permissions(daemon.home.secrets_file(), std::fs::Permissions::from_mode(0o600)).unwrap();
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
@@ -3743,12 +3746,10 @@ pub(in crate::daemon::owner) async fn record_plan_check_lock_busy(
             })
             .unwrap_or_default()
     };
-    let mut daemon = running_with_plan(
+    let mut daemon = running_with_committed_plan(
         &solo_state(),
         0,
-        Some(
             "Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'echo \"another tests are running now\" >&2; exit 2'\n",
-        ),
     )
     .await;
     let deadline = std::time::Instant::now() + PATIENCE;
