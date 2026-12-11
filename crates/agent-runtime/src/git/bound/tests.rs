@@ -392,3 +392,150 @@ async fn bound_git_logs_task_worktree_and_changed_file_after_a_command() {
             .contains(path.to_str().expect("metadata path"))
     );
 }
+
+#[tokio::test]
+async fn bound_git_disables_fsmonitor_from_the_real_common_config() {
+    let fixture = Fixture::new();
+    raw(
+        &fixture.repo,
+        &[
+            "config",
+            "core.fsmonitor",
+            fixture.script.to_str().expect("script path"),
+        ],
+    );
+
+    assert_eq!(
+        fixture.bound().tree_state().await.expect("bound status"),
+        TreeState::Clean
+    );
+    fixture.assert_not_executed();
+    assert_eq!(
+        fixture.unbound().tree_state().await.expect("control status"),
+        TreeState::Clean
+    );
+    assert!(fixture.marker.try_exists().expect("control marker"));
+}
+
+#[tokio::test]
+async fn bound_git_disables_external_diff_from_the_real_common_config() {
+    let fixture = Fixture::new();
+    raw(
+        &fixture.repo,
+        &["config", "diff.external", fixture.script.to_str().expect("script path")],
+    );
+    std::fs::write(fixture.worktree.join("real.txt"), "changed tree\n").expect("modified file");
+    // Public diff operations also pass --no-ext-diff; exercise the process boundary directly
+    // so that this test specifically demands the bound handle's configuration override.
+    let args = [super::arg("diff"), super::arg("--ext-diff"), super::arg("HEAD")];
+    let output = fixture.bound().command(&args).output().await.expect("bound diff");
+    // An empty external command makes an explicitly requested external diff fail closed.
+    assert_eq!(output.status.code(), Some(128));
+    fixture.assert_not_executed();
+    let control = fixture.unbound().command(&args).output().await.expect("control diff");
+    assert!(control.status.success(), "{control:?}");
+    assert!(fixture.marker.try_exists().expect("control marker"));
+}
+
+#[tokio::test]
+async fn bound_git_pins_recorded_paths_over_environment_overrides() {
+    let fixture = Fixture::new();
+    let planted_common = fixture.planted.join(".git");
+    let git = fixture
+        .bound()
+        .with_env(
+            "GIT_DIR".parse().expect("env name"),
+            planted_common.to_str().expect("path"),
+        )
+        .with_env(
+            "GIT_WORK_TREE".parse().expect("env name"),
+            fixture.planted.to_str().expect("path"),
+        )
+        .with_env(
+            "GIT_COMMON_DIR".parse().expect("env name"),
+            planted_common.to_str().expect("path"),
+        );
+
+    assert_eq!(git.git_dir().await.expect("git dir"), fixture.admin);
+    assert_eq!(git.toplevel().await.expect("worktree"), abs(&fixture.worktree));
+    assert_eq!(git.common_dir().await.expect("common dir"), fixture.repo.join(".git"));
+    assert_eq!(git.tree_state().await.expect("status"), TreeState::Clean);
+    fixture.assert_not_executed();
+}
+
+#[tokio::test]
+async fn bound_git_refuses_a_dangling_worktree_config_symlink() {
+    let fixture = Fixture::new();
+    let path = fixture.admin.join("config.worktree");
+    symlink(fixture.admin.join("missing-config"), &path).expect("dangling config symlink");
+
+    let result = fixture.bound().tree_state().await;
+
+    assert!(
+        matches!(result, Err(GitError::Boundary(BoundaryError::Refused { path: actual, issue: BoundaryIssue::WorktreeConfig })) if actual == path)
+    );
+    fixture.assert_not_executed();
+}
+
+#[tokio::test]
+async fn bound_git_rejects_malformed_and_oversized_admin_pointers() {
+    for name in ["commondir", "gitdir"] {
+        for (contents, expected) in [
+            (Vec::new(), BoundaryIssue::InvalidPointer),
+            (b"bad\0path".to_vec(), BoundaryIssue::InvalidPointer),
+            (b"one\ntwo\n".to_vec(), BoundaryIssue::InvalidPointer),
+            (vec![b'x'; 4097], BoundaryIssue::TooLarge),
+        ] {
+            let fixture = Fixture::new();
+            let path = fixture.admin.join(name);
+            std::fs::write(&path, contents).expect("invalid pointer");
+
+            let result = fixture.bound().tree_state().await;
+
+            assert!(
+                matches!(result, Err(GitError::Boundary(BoundaryError::Refused { path: actual, issue })) if actual == path && issue == expected),
+                "{name}: expected {expected:?}"
+            );
+            fixture.assert_not_executed();
+        }
+    }
+}
+
+#[tokio::test]
+async fn bound_git_refuses_non_regular_admin_pointers() {
+    for name in ["commondir", "gitdir"] {
+        let fixture = Fixture::new();
+        let path = fixture.admin.join(name);
+        std::fs::remove_file(&path).expect("remove pointer");
+        std::fs::create_dir(&path).expect("directory pointer");
+
+        let result = fixture.bound().tree_state().await;
+
+        assert!(
+            matches!(result, Err(GitError::Boundary(BoundaryError::Refused { path: actual, issue: BoundaryIssue::NotRegular })) if actual == path)
+        );
+        fixture.assert_not_executed();
+    }
+}
+
+#[tokio::test]
+async fn bound_git_reports_the_no_follow_error_for_each_pointer_symlink() {
+    for name in [".git", "commondir", "gitdir"] {
+        let fixture = Fixture::new();
+        let pointer = if name == ".git" {
+            fixture.worktree.join(name)
+        } else {
+            fixture.admin.join(name)
+        };
+        let saved = fixture._temp.path().join("saved-pointer");
+        std::fs::rename(&pointer, &saved).expect("save pointer");
+        symlink(&saved, &pointer).expect("pointer symlink");
+
+        let result = fixture.bound().tree_state().await;
+
+        assert!(
+            matches!(result, Err(GitError::Boundary(BoundaryError::Inspect { path, source })) if path == pointer && matches!(source.raw_os_error(), Some(20 | 40)))
+        );
+        fixture.assert_not_executed();
+    }
+}
