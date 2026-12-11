@@ -38,6 +38,7 @@ mod delivery;
 pub use delivery::{DeliveryGitError, DeliveryRead};
 #[cfg(test)]
 mod deadline_tests;
+pub mod identity;
 mod range;
 mod release;
 mod size;
