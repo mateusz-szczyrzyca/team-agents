@@ -276,12 +276,22 @@ pub struct VerificationPlaces {
 ///
 /// Reads and network access remain unrestricted. The runtime activates requested scopes supported by the kernel.
 #[must_use]
-pub fn verification_rules(_places: &VerificationPlaces) -> SandboxRules {
+pub fn verification_rules(places: &VerificationPlaces) -> SandboxRules {
+    let mut writable = vec![
+        places.directory.clone(),
+        places.temporary.clone(),
+        places.null_device.clone(),
+    ];
+    writable.extend(places.test_lock.iter().cloned());
     SandboxRules {
         version: SANDBOX_RULES_VERSION,
-        writable: Vec::new(),
+        writable,
         readable: None,
-        scopes: Vec::new(),
+        scopes: vec![
+            SandboxScope::Signals,
+            SandboxScope::AbstractSockets,
+            SandboxScope::UnixPaths,
+        ],
         connectable: Vec::new(),
     }
 }
