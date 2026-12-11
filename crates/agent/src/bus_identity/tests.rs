@@ -317,3 +317,18 @@ async fn a_clean_gitlink_is_accepted_outside_the_hosted_bus_before_and_after_cap
     assert_eq!(before, crate::commands::board_done_check::Answer::Yes);
     assert_eq!(after, crate::commands::board_done_check::Answer::Yes);
 }
+
+#[test]
+fn load_refuses_a_record_for_another_worktree() {
+    let (root, home, worktree) = created();
+    capture(&home, &worktree).unwrap();
+    let path = record_path(&home, &worktree).unwrap();
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["worktree"] = serde_json::Value::String(root.path().join("another-worktree").to_str().unwrap().into());
+    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    let Err(IdentityError::File(source)) = load(&home, &worktree) else {
+        panic!("a record for another worktree was accepted");
+    };
+    assert_eq!(source.kind(), io::ErrorKind::InvalidData);
+}
