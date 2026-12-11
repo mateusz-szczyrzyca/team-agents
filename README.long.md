@@ -2757,8 +2757,8 @@ Retention is faster, but an earlier commit's build can leave files that a later 
 
 The checks of a plan and of a worker's steps follow the same rule as the gate. A check judges the commit the worktree
 holds at the end of its run (or the commit a worker left, for a worker's step), never the files that are only in the
-worktree. The daemon checks that commit out into `AGENTS_HOME/verify/<task>/check-<pid>-<n>/` with the same `[verify]` policy as
-the gate: a command runs there under `agent sandbox-exec` (writes confined to that directory and its temporary directory),
+worktree. The daemon checks that commit out into `AGENTS_HOME/verify/<task>/check-<pid>-<n>/<task>/` with the same `[verify]`
+policy as the gate: a command runs there under `agent sandbox-exec` (writes confined to that directory and its temporary directory),
 and an `exists` check reads that checkout. The sandbox is decided before the check starts: a kernel that cannot apply it
 fails the check with `sandbox_unavailable`. The checkout and its temporary directory are removed when the check has ended.
 A check of a run that ends with uncommitted changes in its worktree is still judged on the commit, and its judgement
