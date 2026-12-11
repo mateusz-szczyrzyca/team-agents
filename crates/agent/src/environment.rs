@@ -375,8 +375,12 @@ impl RunEnvironment {
     }
 
     /// Captures the three run variables through an injected process-environment lookup.
-    pub(crate) fn read_from(_lookup: impl FnMut(&str) -> Option<OsString>) -> Self {
-        Self::default()
+    pub(crate) fn read_from(mut lookup: impl FnMut(&str) -> Option<OsString>) -> Self {
+        Self {
+            task: lookup(RUN_TASK_VARIABLE),
+            token: lookup(RUN_TOKEN_VARIABLE),
+            home: lookup(RUN_HOME_VARIABLE).map(PathBuf::from),
+        }
     }
 }
 
