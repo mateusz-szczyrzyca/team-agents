@@ -37,7 +37,9 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
+mod census;
 mod output;
+pub(in crate::daemon) use census::CensusQueue;
 
 use super::owner::{GatePlanFileError as PlanFileError, try_read_plan};
 
@@ -270,6 +272,44 @@ pub(super) enum GateError {
         /// What git said.
         source: GitError,
     },
+    /// The census listing could not be queued: the service has as many requests waiting as it takes.
+    #[error("the census listing cannot be queued: the gate queue is full; ask again later")]
+    CensusQueueFull,
+    /// The census listing was not answered: the gate service has stopped, the daemon is shutting down.
+    #[error("the census listing was not answered: the gate service has stopped")]
+    CensusStopped,
+    /// The cached census listing of a commit cannot be read.
+    #[error("cannot read the cached test census {path:?}")]
+    CensusCache {
+        /// The cache file.
+        path: PathBuf,
+        /// What reading it failed with.
+        source: TextFileError,
+    },
+    /// The cached census listing of a commit does not parse, or cannot be written as JSON.
+    #[error("invalid cached test census {path:?}")]
+    CensusCacheParse {
+        /// The cache file.
+        path: PathBuf,
+        /// The JSON error.
+        source: serde_json::Error,
+    },
+    /// The cached census listing of a commit cannot be written.
+    #[error("cannot write the cached test census {path:?}")]
+    CensusCacheWrite {
+        /// The cache file.
+        path: PathBuf,
+        /// What writing it failed with.
+        source: ReplaceError,
+    },
+    /// The directory of the cached census listings cannot be made.
+    #[error("cannot make the census directory {path:?}")]
+    CensusDirectory {
+        /// The directory.
+        path: PathBuf,
+        /// What the operating system said.
+        source: io::Error,
+    },
     /// The file for the gate's output cannot be made.
     #[error("the gate cannot run: cannot make its log {path:?}")]
     Log {
@@ -353,6 +393,12 @@ impl GateError {
             | Self::Wrapper { .. } => FailureKind::Refused,
             Self::Output { .. }
             | Self::OutputLimit
+            | Self::CensusQueueFull
+            | Self::CensusStopped
+            | Self::CensusCache { .. }
+            | Self::CensusCacheParse { .. }
+            | Self::CensusCacheWrite { .. }
+            | Self::CensusDirectory { .. }
             | Self::CensusList { .. }
             | Self::CensusCommand { .. }
             | Self::CensusEncoding { .. }
@@ -377,6 +423,12 @@ impl GateError {
                 Self::Cancelled
                 | Self::Output { .. }
                 | Self::OutputLimit
+                | Self::CensusQueueFull
+                | Self::CensusStopped
+                | Self::CensusCache { .. }
+                | Self::CensusCacheParse { .. }
+                | Self::CensusCacheWrite { .. }
+                | Self::CensusDirectory { .. }
                 | Self::CensusList { .. }
                 | Self::CensusCommand { .. }
                 | Self::CensusEncoding { .. }
@@ -1286,8 +1338,24 @@ fn absolute(path: &Path) -> Result<AbsolutePath, GateError> {
 ///
 /// A job waits as long as the ones before it run; when its task is stopped it keeps its place, and is answered
 /// `conflict` without running when its turn comes.
+/// The service without census listings: what the tests of the gate service run with.
+#[cfg(test)]
 pub(super) async fn run_configured(
+    jobs: mpsc::Receiver<GateJob>,
+    parts: GateParts,
+    history: History,
+    configuration: impl Into<GateConfiguration>,
+    shutdown: CancellationToken,
+) {
+    // No census requests: the sender is dropped at once, so that branch of the loop is closed from the start.
+    let (_closed, census) = mpsc::channel(QUEUE);
+    run_configured_with_census(jobs, census, parts, history, configuration, shutdown).await;
+}
+
+/// [`run_configured`] that also serves the census listings of `census`, between the gates in the order they arrive.
+pub(super) async fn run_configured_with_census(
     mut jobs: mpsc::Receiver<GateJob>,
+    mut census: mpsc::Receiver<census::CensusJob>,
     parts: GateParts,
     history: History,
     configuration: impl Into<GateConfiguration>,
@@ -1298,15 +1366,19 @@ pub(super) async fn run_configured(
         .with_history(history)
         .with_build(configuration.build)
         .with_verification(configuration.verify, probe_kernel());
+    let mut census_open = true;
     loop {
-        let job = tokio::select! {
+        tokio::select! {
             () = shutdown.cancelled() => break,
             job = jobs.recv() => match job {
-                Some(job) => job,
+                Some(job) => service.serve(job).await,
                 None => break,
             },
-        };
-        service.serve(job).await;
+            request = census.recv(), if census_open => match request {
+                Some(request) => service.serve_census(request).await,
+                None => census_open = false,
+            },
+        }
     }
 }
 

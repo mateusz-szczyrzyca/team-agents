@@ -2650,3 +2650,76 @@ esac
         }
     );
 }
+
+/// A tiny nextest listing executable that also counts its runs in `counter`, so a test can tell how often it listed.
+fn census_counting_cargo(rig: &mut Rig, counter: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = rig.home.root().join("census-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    std::fs::write(
+        &cargo,
+        format!(
+            r#"#!/bin/sh
+set -eu
+[ "$*" = 'nextest list --workspace --all-features --locked --ignore-default-filter --message-format json' ]
+echo listed >> '{}'
+cat census.json
+"#,
+            counter.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
+    rig.agent_path.insert(0, abs(&bin));
+}
+
+#[tokio::test]
+async fn a_census_listing_of_a_commit_is_cached_and_listed_once() {
+    let mut rig = Rig::new().await;
+    let config = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\nsandbox=false\ncensus='nextest'\n",
+    )
+    .unwrap();
+    rig.verify = *config.verify();
+    let counter = rig.home.root().join("listings");
+    census_counting_cargo(&mut rig, &counter);
+    let worktree = rig.worktree(1);
+    std::fs::write(
+        worktree.join("census.json"),
+        r#"{"rust-suites":{"fixture":{"testcases":{"a":{"ignored":false},"b":{"ignored":false},"ignored":{"ignored":true}}}}}"#,
+    )
+    .unwrap();
+    git(&worktree, &["add", "census.json"]);
+    git(&worktree, &["commit", "-qm", "Add census fixture"]);
+    let head = agent_core::state::CommitId::from_str(git(&worktree, &["rev-parse", "HEAD"]).trim()).unwrap();
+    let (_gates, waiting) = GateQueue::new();
+    let (census, census_waiting) = CensusQueue::new();
+    let shutdown = CancellationToken::new();
+    let configuration = GateConfiguration {
+        build: Build::default(),
+        verify: rig.verify,
+    };
+    let service = tokio::spawn(run_configured_with_census(
+        waiting,
+        census_waiting,
+        rig.parts(),
+        History::disabled(),
+        configuration,
+        shutdown.clone(),
+    ));
+
+    let first = census
+        .list(abs(&worktree), head.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    let second = census.list(abs(&worktree), head.clone(), CancellationToken::new()).await.unwrap();
+
+    shutdown.cancel();
+    service.await.unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first.runnable_count(), 2);
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 1);
+    let cache = rig.home.root().join("verify").join("census").join(format!("{}.json", head.as_str()));
+    assert!(cache.exists(), "{}", cache.display());
+}

@@ -2571,6 +2571,7 @@ impl Owner {
                     PublishError::GitHub(_)
                     | PublishError::Release(_)
                     | PublishError::Git(_)
+                    | PublishError::Census { .. }
                     | PublishError::Bus { .. }
                     | PublishError::Findings(_)
                     | PublishError::Commit(_)

@@ -8,15 +8,17 @@
 //! (`checks.json`), so that a daemon that restarts goes on. Without a `checks` table for the repository nothing is checked.
 
 use std::path::PathBuf;
+use std::str::FromStr;
 
 use std::collections::BTreeMap;
 
-use agent_core::config::RepoName;
+use agent_core::census::removed_tests;
+use agent_core::config::{AbsolutePath, Census, RepoName};
 use agent_core::decide::checks::commits::{self, CommitFinding, Said, Settled};
 use agent_core::decide::checks::release::{
     ReleaseRound, ReleaseText, VersionRound, reserved_release_issues, version_or_release_issues,
 };
-use agent_core::decide::checks::versions;
+use agent_core::decide::checks::{removed_test_issues, versions};
 use agent_core::decide::checks::{
     DirVersions, FileChange, Issue, Judge, RoundFacts, Subject, TargetVersion, UnchangedLine, allowance_holds,
     assess_pushed, markers,
@@ -35,6 +37,7 @@ use agent_runtime::notify::Notification;
 use agent_runtime::text_file::replace_text_file;
 
 use super::super::start::next_number;
+use crate::daemon::gate::CensusQueue;
 use super::super::{Owner, OwnerError};
 use super::publish::{Ready, Site};
 use super::{Announcement, Lead, PublishError, Pulls};
@@ -566,6 +569,7 @@ impl Owner {
         };
         let versions = git.crate_versions(&merge_base, tip, &candidates).await?;
         let target = git.target_versions(&Revision::RemoteBranch(base), &candidates).await?;
+        let removed = self.removed_tests_of(&lead.task, &lead.repo, &merge_base, tip).await?;
         Ok(Gathered {
             facts,
             pushed,
@@ -574,7 +578,45 @@ impl Owner {
             versions,
             release,
             target,
+            removed,
         })
+    }
+
+    /// The tests that `base` lists and `tip` does not, when the repository's census is `nextest`; empty otherwise.
+    ///
+    /// The listings come from the gate service's cache or from a listing it makes now (see `census.rs` in the gate module).
+    ///
+    /// # Errors
+    /// [`PublishError::Path`] when the task's worktree is not a path, [`PublishError::Census`] when a listing fails.
+    async fn removed_tests_of(
+        &self,
+        task: &TaskId,
+        repo: &RepoName,
+        base: &CommitId,
+        tip: &CommitId,
+    ) -> Result<Vec<String>, PublishError> {
+        let Some(queue) = self.census.as_ref() else {
+            return Ok(Vec::new());
+        };
+        if self.parts.settings.config.verify().census() != Census::Nextest {
+            return Ok(Vec::new());
+        }
+        let path = self.parts.store.home().worktree_dir(repo, task);
+        let source = path
+            .to_str()
+            .ok_or_else(|| PublishError::Path {
+                path: path.clone(),
+                source: None,
+            })
+            .and_then(|text| {
+                AbsolutePath::from_str(text).map_err(|error| PublishError::Path {
+                    path: path.clone(),
+                    source: Some(error),
+                })
+            })?;
+        let base_tests = list_commit(queue, &source, base).await?;
+        let tip_tests = list_commit(queue, &source, tip).await?;
+        Ok(removed_tests(&base_tests, &tip_tests))
     }
 
     /// The release commit in force on the branch of a round and the commit it was made on; `None` when the branch has no
@@ -809,6 +851,28 @@ struct RoundOf {
 }
 
 /// What git says about a round.
+/// The tests the gate service lists at `commit` of the repository `source`, waiting for its answer.
+///
+/// # Errors
+/// [`PublishError::Census`] when the listing cannot be made.
+async fn list_commit(
+    queue: &CensusQueue,
+    source: &AbsolutePath,
+    commit: &CommitId,
+) -> Result<agent_core::census::CensusList, PublishError> {
+    queue
+        .list(
+            source.clone(),
+            commit.clone(),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .map_err(|source| PublishError::Census {
+            commit: commit.clone(),
+            source,
+        })
+}
+
 struct Gathered {
     /// The files, the commits and the added lines of the round.
     facts: RoundFacts,
@@ -824,6 +888,8 @@ struct Gathered {
     release: Option<ReleaseInputs>,
     /// The versions that the same directories have at the tip of the target branch, which may have raised them since.
     target: Vec<TargetVersion>,
+    /// The tests the round's merge base lists and its tip does not, by name; empty when the census is off.
+    removed: Vec<String>,
 }
 
 /// The owned release inputs gathered before the pure round decision.
@@ -949,6 +1015,7 @@ fn judge(
             .rest
             .extend(reserved_release_issues(&inputs.settings, &inputs.dirs, &inputs.after));
     }
+    found.rest.extend(removed_test_issues(&gathered.removed));
     let human_only = record.human_only_of(items);
     let allowed_for_all: Vec<Subject> = record
         .allowed_of(items)

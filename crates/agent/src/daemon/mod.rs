@@ -410,7 +410,15 @@ async fn run_with_rng_and_log_layer(
         stop_grace: timings.run.stop_grace,
     };
     let policy = gate::GateConfiguration::from(&settings.config);
-    let gate_service = gate::run_configured(gate_jobs, gate_parts, opened.history.clone(), policy, shutdown.clone());
+    let (census, census_jobs) = gate::CensusQueue::new();
+    let gate_service = gate::run_configured_with_census(
+        gate_jobs,
+        census_jobs,
+        gate_parts,
+        opened.history.clone(),
+        policy,
+        shutdown.clone(),
+    );
     sides.spawn(Scoped::new(gate_service, dispatch.clone()));
 
     let owner = Owner::new(
@@ -437,6 +445,7 @@ async fn run_with_rng_and_log_layer(
         shutdown.clone(),
     )
     .with_gate(gates)
+    .with_census(census)
     .with_history(opened.history.clone());
     let owner = attach_pulls(owner, daemon_texts.pulls, &dispatch);
     log_start(&setup.home, &dispatch);

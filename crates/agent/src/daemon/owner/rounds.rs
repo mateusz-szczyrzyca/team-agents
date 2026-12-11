@@ -350,6 +350,14 @@ pub(in crate::daemon::owner) enum PublishError {
     /// Git refused.
     #[error("git failed")]
     Git(#[from] GitError),
+    /// The tests of a commit cannot be listed for the precheck of a round.
+    #[error("cannot list the tests of commit {commit}")]
+    Census {
+        /// The commit that was to be listed.
+        commit: CommitId,
+        /// Why the gate service did not list it.
+        source: crate::daemon::gate::GateError,
+    },
     /// A finding about a commit cannot be described to the human.
     #[error("cannot describe a commit of the round")]
     Commit(#[from] agent_core::decide::checks::commits::NoteError),
