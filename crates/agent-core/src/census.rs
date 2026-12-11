@@ -9,7 +9,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -42,16 +42,29 @@ impl CensusList {
 
     /// Parses the one JSON object `cargo nextest list --message-format json` prints.
     ///
+    /// Every suite's test cases are merged; the fields of the object that are not a test are ignored, so a newer
+    /// nextest that adds one still parses.
+    ///
     /// # Errors
     /// [`ListParseError::Json`] if `text` is not that object.
-    pub fn parse_nextest_list(_text: &str) -> Result<Self, ListParseError> {
-        Ok(Self::default())
+    pub fn parse_nextest_list(text: &str) -> Result<Self, ListParseError> {
+        let raw: RawNextestList = serde_json::from_str(text).map_err(|source| ListParseError::Json { source })?;
+        let mut tests = BTreeSet::new();
+        for suite in raw.suites.into_values() {
+            for (name, case) in suite.testcases {
+                tests.insert(ListedTest {
+                    name,
+                    ignored: case.ignored,
+                });
+            }
+        }
+        Ok(Self { tests })
     }
 
     /// How many tests a plain run executes: the ones that are not ignored.
     #[must_use]
     pub fn runnable_count(&self) -> usize {
-        self.tests.len()
+        self.tests.iter().filter(|test| !test.ignored).count()
     }
 
     /// The names of the listed tests, in name order.
@@ -70,6 +83,28 @@ pub enum ListParseError {
         #[source]
         source: serde_json::Error,
     },
+}
+
+/// The one JSON object of `cargo nextest list --message-format json`; only its test cases are read.
+#[derive(Deserialize)]
+struct RawNextestList {
+    /// The suites nextest listed, by binary id.
+    #[serde(rename = "rust-suites")]
+    suites: BTreeMap<String, RawSuite>,
+}
+
+/// One suite of the nextest list.
+#[derive(Deserialize)]
+struct RawSuite {
+    /// Its test cases, by name.
+    testcases: BTreeMap<String, RawTestCase>,
+}
+
+/// One test case of the nextest list.
+#[derive(Deserialize)]
+struct RawTestCase {
+    /// Whether the test is `#[ignore]`d.
+    ignored: bool,
 }
 
 /// What a nextest `Summary [` line says about a test run.
@@ -94,13 +129,33 @@ pub enum SummaryError {
 
 /// Reads the counts of the one nextest `Summary [` line in the gate's captured output.
 ///
+/// A line counts only when it has nextest's whole form (`Summary [<duration>] <n> tests run: … <m> skipped`), so a
+/// line that merely starts like one is not mistaken for it.
+///
 /// # Errors
 /// [`SummaryError::Missing`] if there is no such line, [`SummaryError::Ambiguous`] if there is more than one.
-pub fn summary_counts(_captured: &str) -> Result<SummaryCounts, SummaryError> {
-    Ok(SummaryCounts {
-        ran: 0,
-        skipped: 0,
-    })
+pub fn summary_counts(captured: &str) -> Result<SummaryCounts, SummaryError> {
+    let mut summaries = captured.lines().filter_map(nextest_summary);
+    let only = summaries.next().ok_or(SummaryError::Missing)?;
+    if summaries.next().is_some() {
+        return Err(SummaryError::Ambiguous);
+    }
+    Ok(only)
+}
+
+/// Parses one line as a nextest summary, or `None` when it is not one.
+fn nextest_summary(line: &str) -> Option<SummaryCounts> {
+    let rest = line.split_once("Summary [")?.1;
+    let (_, rest) = rest.split_once(']')?;
+    let (ran, rest) = rest.trim_start().split_once(" tests run")?;
+    let ran = ran.trim().parse::<usize>().ok()?;
+    let words = rest.split_whitespace().collect::<Vec<_>>();
+    let skipped = words
+        .windows(2)
+        .rfind(|pair| pair.get(1) == Some(&"skipped"))
+        .and_then(|pair| pair.first().copied())
+        .and_then(|count| count.parse::<usize>().ok())?;
+    Some(SummaryCounts { ran, skipped })
 }
 
 /// The count comparison of a gate's summary and the tip's runnable tests.
@@ -137,15 +192,33 @@ pub struct CensusVerdict {
 
 /// Compares the base's and the tip's test lists with the gate's captured output.
 #[must_use]
-pub fn judge(_base: &CensusList, _tip: &CensusList, _captured: &str) -> CensusVerdict {
+pub fn judge(base: &CensusList, tip: &CensusList, captured: &str) -> CensusVerdict {
+    let runnable = tip.runnable_count();
+    let counts = match summary_counts(captured) {
+        Err(error) => CountVerdict::NoSummary(error),
+        Ok(counts) if counts.ran == runnable => CountVerdict::Complete {
+            runnable,
+            skipped: counts.skipped,
+        },
+        Ok(counts) => CountVerdict::Mismatch {
+            runnable,
+            ran: counts.ran,
+            skipped: counts.skipped,
+        },
+    };
     CensusVerdict {
-        counts: CountVerdict::NoSummary(SummaryError::Missing),
-        removed: Vec::new(),
+        counts,
+        removed: removed_tests(base, tip),
     }
 }
 
 /// The names of the tests in `base` that `tip` no longer lists: removed or renamed away.
 #[must_use]
-pub fn removed_tests(_base: &CensusList, _tip: &CensusList) -> Vec<String> {
-    vec![String::from("stub")]
+pub fn removed_tests(base: &CensusList, tip: &CensusList) -> Vec<String> {
+    let tip_names = tip.names().collect::<BTreeSet<_>>();
+    base.tests
+        .iter()
+        .filter(|test| !tip_names.contains(test.name.as_str()))
+        .map(|test| test.name.clone())
+        .collect()
 }
