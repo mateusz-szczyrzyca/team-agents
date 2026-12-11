@@ -643,9 +643,13 @@ async fn a_sandboxed_gate_whose_wrapper_is_missing_is_refused_at_once_and_names_
         .unwrap();
     rig.start();
 
-    // The kernel is probed by the gate itself: with Landlock the wrapper is what is missing; without it the
-    // refusal comes first, for the kernel, and the wrapper is never looked at.
-    let landlock = matches!(probe_kernel(), agent_runtime::sandbox::KernelSupport::Landlock(_));
+    // The kernel is probed by the gate itself: with write access under Landlock the wrapper is what is missing;
+    // without it (no Landlock, or an ABI without filesystem write rules) the refusal comes first, for the kernel,
+    // and the wrapper is never looked at.
+    let landlock = matches!(
+        probe_kernel(),
+        agent_runtime::sandbox::KernelSupport::Landlock(capabilities) if capabilities.fs_write
+    );
     let failure = refused(answer).await;
 
     assert_eq!(failure.kind, FailureKind::Refused);
