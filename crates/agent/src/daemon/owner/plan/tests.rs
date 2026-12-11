@@ -4863,16 +4863,6 @@ async fn exists_checks_judge_the_commit_and_name_uncommitted_paths_without_faili
     started.writer.close().unwrap();
     let committed = judgement_of(&daemon, "1.1");
     let uncommitted = judgement_of(&daemon, "1.2");
-    if matches!(
-        agent_runtime::sandbox::probe_kernel(),
-        agent_runtime::sandbox::KernelSupport::UnsupportedOs | agent_runtime::sandbox::KernelSupport::NoLandlock
-    ) {
-        for result in [&committed, &uncommitted] {
-            assert_eq!(result.state, JudgementState::Mismatch);
-            assert!(result.reason.as_deref().unwrap().contains("sandbox_unavailable"));
-        }
-        return;
-    }
     assert_eq!(committed.state, JudgementState::Confirmed);
     assert_eq!(uncommitted.state, JudgementState::Mismatch);
     for result in [&committed, &uncommitted] {
