@@ -9,12 +9,6 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.296.0 · agent-core 0.262.0 · agent-runtime 0.212.0 — 11.12.2026 — PR #777
-
-### Enhancements
-- [agent-core] The requests to the daemon can carry the owner's token or a run's token; nothing checks them yet.
-- [agent] [agent-runtime] Requests from an agent's run are recorded as command-line activity and answers.
-
 ## agent 0.295.0 — 10.12.2026 — PR #775
 
 ### Bug fixes
