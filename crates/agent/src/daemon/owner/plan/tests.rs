@@ -1275,11 +1275,15 @@ async fn a_command_check_sees_the_agents_secret_and_not_the_daemons_secrets() {
 #[tokio::test]
 async fn a_daemon_restarted_while_a_command_check_runs_reruns_the_check_and_settles_the_run_once() {
     let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
+    let markers = dir.parent().unwrap();
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
-        "Finish it.\n\n1. Work\n[x] 1.1 Recoverable\n    Check: /bin/sh -c 'if [ ! -f restarted.txt ]; then sleep 300; fi; touch attempt-2.txt'\n",
+        format!(
+            "Finish it.\n\n1. Work\n[x] 1.1 Recoverable\n    Check: /bin/sh -c 'if [ ! -f {}/restarted.txt ]; then sleep 300; fi; touch {}/attempt-2.txt'\n",
+            dir.display(), markers.display(),
+        ),
     )
     .unwrap();
     daemon.start().await;
@@ -1302,7 +1306,7 @@ async fn a_daemon_restarted_while_a_command_check_runs_reruns_the_check_and_sett
     let state = daemon.status_is(1, TaskStatus::Done).await;
     daemon.stop().await.unwrap();
 
-    assert!(dir.join("attempt-2.txt").exists(), "the check ran again on restart");
+    assert!(markers.join("attempt-2.txt").exists(), "the check ran again on restart");
     let member = state.find_task(&task(1)).unwrap().member;
     assert_eq!(
         member.runs().len(),
