@@ -197,17 +197,21 @@ impl VerificationCheckout {
     }
 
     async fn prepare_caches(&self) -> Result<(), VerificationError> {
+        for name in ["go-cache", "go-path", "xdg-cache"] {
+            create_directory(&self.directory.as_path().join(name)).await?;
+        }
         let build = self.directory.as_path().join("build");
         if let Some(retained) = &self.retained {
             match tokio::fs::rename(retained, &build).await {
-                Ok(()) => {}
+                // Retained contents are untrusted; only the confined command may traverse them.
+                Ok(()) => return Ok(()),
                 // A task's first verification has no retained build directory.
                 Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
                 Err(source) => return Err(io("restore retained build directory", retained, source)),
             }
         }
-        for path in self.environment_paths() {
-            create_directory(&path.1).await?;
+        for name in ["target", "cargo-home"] {
+            create_directory(&build.join(name)).await?;
         }
         Ok(())
     }
