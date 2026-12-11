@@ -261,6 +261,14 @@ enum GateError {
         /// What is wrong with it.
         source: InvalidValue,
     },
+    /// The sandbox wrapper of a gate is missing, so the gate is refused before it starts anything.
+    #[error("the gate command cannot be started: the sandbox wrapper {path:?} is missing")]
+    SandboxWrapper {
+        /// The `agent` binary the daemon runs its sandboxed gates through.
+        path: PathBuf,
+        /// Why the wrapper cannot be read; absent when it is there but is not a file.
+        source: Option<io::Error>,
+    },
     /// The gate command cannot be started.
     #[error("the gate command cannot be started: check `gate` of the repository in agents.toml")]
     Start {
@@ -295,6 +303,7 @@ impl GateError {
             Self::PlanUnreadable { .. }
             | Self::Git { .. }
             | Self::Start { .. }
+            | Self::SandboxWrapper { .. }
             | Self::Verification { .. }
             | Self::Wrapper { .. } => FailureKind::Refused,
             Self::Metadata(_)
@@ -319,6 +328,7 @@ impl GateError {
                 | Self::Verification { .. }
                 | Self::Git { .. }
                 | Self::Start { .. }
+                | Self::SandboxWrapper { .. }
                 | Self::Log { .. }
                 | Self::LogNumbers { .. }
                 | Self::Path { .. }
@@ -637,6 +647,19 @@ impl Service {
         })
     }
 
+    /// Refuses a sandboxed gate whose `agent` wrapper is not a file, before the gate command is started.
+    async fn check_wrapper(&self) -> Result<(), GateError> {
+        let path = self.parts.agent_binary_dir.as_path().join("agent");
+        match tokio::fs::metadata(&path).await {
+            Ok(metadata) if metadata.is_file() => Ok(()),
+            Ok(_) => Err(GateError::SandboxWrapper { path, source: None }),
+            Err(source) => Err(GateError::SandboxWrapper {
+                path,
+                source: Some(source),
+            }),
+        }
+    }
+
     /// Inspects the verification tree only after its complete process group has ended.
     async fn execute_checkout(
         &self,
@@ -645,6 +668,9 @@ impl Service {
         checkout: &VerificationCheckout,
         started_at: Option<Timestamp>,
     ) -> Result<(GateOutcome, Timestamp, Inspected), GateError> {
+        if checkout.sandbox_plan().is_some() {
+            self.check_wrapper().await?;
+        }
         let mut spec = checkout.process_spec(self.spec(job, log)?, &self.parts.agent_binary_dir)?;
         let diagnostics = log.with_extension("sandbox");
         if checkout.sandbox_plan().is_some() {
