@@ -89,14 +89,7 @@ impl GateRecord {
     #[must_use]
     pub fn summary(&self) -> String {
         let head: String = self.result.head.as_str().chars().take(SHORT_COMMIT_LEN).collect();
-        let how = match self.result.outcome {
-            GateOutcome::Passed => "passed".to_owned(),
-            GateOutcome::Failed { exit_code } => format!("failed (exit {exit_code})"),
-            GateOutcome::TimedOut => "timed out".to_owned(),
-            GateOutcome::TestCensusMismatch { listed, ran, skipped } => {
-                format!("test_census_mismatch (listed {listed}, ran {ran:?}, skipped {skipped:?})")
-            }
-        };
+        let how = self.result.outcome.describe();
         let tree = match self.tree {
             GateTree::Clean => "",
             GateTree::NotClean => ", tree not clean",
@@ -129,6 +122,28 @@ pub enum GateOutcome {
         /// The skipped count, absent when there was no unique summary.
         skipped: Option<usize>,
     },
+}
+
+impl GateOutcome {
+    /// How the gate ended, in words for a person; an absent census count reads `unknown`, never a Rust `Option`.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match *self {
+            Self::Passed => "passed".to_owned(),
+            Self::Failed { exit_code } => format!("failed (exit {exit_code})"),
+            Self::TimedOut => "timed out".to_owned(),
+            Self::TestCensusMismatch { listed, ran, skipped } => format!(
+                "test_census_mismatch (listed {listed}, ran {}, skipped {})",
+                count_or_unknown(ran),
+                count_or_unknown(skipped)
+            ),
+        }
+    }
+}
+
+/// A census count for a person: its number, or `unknown` when no unique summary gave it.
+fn count_or_unknown(count: Option<usize>) -> String {
+    count.map_or_else(|| "unknown".to_owned(), |count| count.to_string())
 }
 
 /// How a [`GateOutcome`] is read; see [`strict_enum!`].

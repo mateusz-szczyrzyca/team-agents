@@ -14,7 +14,7 @@ use crate::account_view::AccountView;
 use crate::config::RepoName;
 use crate::ids::{AgentName, BranchName, ItemId, RoundId, RunId, TaskId, TeamId};
 use crate::kinds::Role;
-use crate::state::{CommitId, GateOutcome, GateRecord, GateTree, RoundLife, Timestamp};
+use crate::state::{CommitId, GateRecord, GateTree, RoundLife, Timestamp};
 use crate::status::{ItemStatus, TaskStatus};
 
 /// Maximum byte limit for `SUMMARY.md`. The output must be strictly less than this limit.
@@ -810,14 +810,7 @@ fn render_gate(gates: &[TaskGateSummary], zone: Zone, out: &mut SummaryWriter) {
                 GateTree::Clean => "clean",
                 GateTree::NotClean => "dirty",
             };
-            let outcome = match rec.result.outcome {
-                GateOutcome::Passed => "passed".to_owned(),
-                GateOutcome::Failed { exit_code } => format!("failed (exit {exit_code})"),
-                GateOutcome::TimedOut => "timed out".to_owned(),
-                GateOutcome::TestCensusMismatch { listed, ran, skipped } => {
-                    format!("test_census_mismatch (listed {listed}, ran {ran:?}, skipped {skipped:?})")
-                }
-            };
+            let outcome = rec.result.outcome.describe();
             write_line(
                 out,
                 &format!(
