@@ -163,4 +163,32 @@ mod tests {
             assert!(!line.contains(&token.expose().escape_debug().to_string()));
         }
     }
+
+    #[test]
+    fn attaching_a_log_layer_after_the_history_got_runtime_secrets_keeps_them() {
+        let captured = Arc::new(Captured::default());
+        let reporter: Arc<dyn Reporter> = Arc::<Captured>::clone(&captured);
+        let started = History::start(
+            Memory(Arc::clone(&captured)),
+            Setup {
+                capacity: DEFAULT_QUEUE,
+                reporter,
+            },
+        )
+        .unwrap();
+        let secrets = RuntimeSecrets::default();
+        let token = ControlToken::new("late-registered-secret".to_owned());
+        secrets.register(&token);
+        started.history.use_runtime_secrets(secrets);
+        let layer = HistoryLayer::deferred(LogLevel::Info, SharedClock::new(FixedClock), Secrets::default());
+        layer.attach_history(started.history.clone());
+        started
+            .history
+            .record(step(ActivityEvent::Text(token.expose().to_owned())));
+        started.writer.close().unwrap();
+        assert_eq!(
+            *captured.records.lock().unwrap(),
+            vec![step(ActivityEvent::Text("[REDACTED]".to_owned()))]
+        );
+    }
 }
