@@ -88,24 +88,6 @@ fn abs(path: &Path) -> AbsolutePath {
     AbsolutePath::from_str(path.to_str().unwrap()).unwrap()
 }
 
-/// Makes `dir` a git repository with one commit of every file it holds, as the worktree of a task is when its checks
-/// are judged. Each git command must succeed: a fixture that cannot be committed would fail the test for another reason.
-pub(super) fn commit_worktree(dir: &Path) {
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["add", "-A"],
-        &["commit", "-q", "--allow-empty", "-m", "Fixture"],
-    ] {
-        let done = std::process::Command::new("git")
-            .current_dir(dir)
-            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
-    }
-}
-
 /// A question number from a literal.
 pub(super) fn n(number: u32) -> NonZeroU32 {
     NonZeroU32::new(number).unwrap()
@@ -343,7 +325,6 @@ impl Daemon {
         let dir = self.home.worktree_dir(&repo(), &task(n));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(".fake-scenario"), scenario).unwrap();
-        commit_worktree(&dir);
         dir
     }
 
