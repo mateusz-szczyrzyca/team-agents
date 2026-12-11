@@ -1359,6 +1359,8 @@ async fn a_gate_asked_again_on_a_clean_commit_it_passed_on_is_answered_with_that
 #[tokio::test]
 async fn a_gate_that_failed_once_on_a_commit_runs_once_more() {
     let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     rig.start();
     let count = rig.home.root().join("count");
