@@ -774,15 +774,22 @@ impl Service {
         started_at: Option<Timestamp>,
     ) -> Result<(GateOutcome, Timestamp, Inspected), GateError> {
         let listed = if self.verify.census() == agent_core::config::Census::Nextest {
-            Some(
-                self.list_checkout(job, checkout, &log.with_extension("list.log"))
-                    .await?,
-            )
+            Some(self.list_checkout(job, checkout, &log.with_extension("list.log")).await)
         } else {
             None
         };
         let captured = self.checkout_command(job, log, checkout, self.spec(job, log)?).await?;
         let mut outcome = captured.outcome;
+        let listed = match listed {
+            Some(Ok(listed)) => Some(listed),
+            Some(Err(error)) if outcome == GateOutcome::Passed => return Err(error),
+            Some(Err(error)) => {
+                // The gate independently failed; retain its actionable output and recorded failure.
+                tracing::debug!(task = %job.task, error = %error_chain(&error), "test inventory unavailable for failed gate");
+                None
+            }
+            None => None,
+        };
         if let Some(listed) = listed
             && outcome == GateOutcome::Passed
         {
