@@ -360,3 +360,63 @@ async fn closing_removes_read_only_directories_without_touching_symlink_targets(
         .mode();
     assert_eq!(mode & 0o777, 0o555);
 }
+
+#[tokio::test]
+async fn closing_a_kept_build_works_when_the_command_made_the_checkout_read_only() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = tempfile::tempdir().expect("fixture");
+    let mut request = sandbox_request(fixture.path(), KernelSupport::NoLandlock).await;
+    let config = Config::from_toml_str(
+        "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\nkeep_target = true\n",
+    )
+    .expect("kept build policy");
+    request.policy = *config.verify();
+    let verification = VerificationCheckout::prepare(request).await.expect("prepare");
+    let directory = verification.directory().as_path().to_path_buf();
+    std::fs::create_dir_all(directory.join("build")).expect("build directory");
+    std::fs::write(directory.join("build").join("artifact"), "kept").expect("build artifact");
+    // The command removed the write and search bits of the directory that holds the build: moving the build out
+    // of it needs them back first.
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o555)).expect("read-only directory");
+
+    verification.close().await.expect("cleanup of a kept build");
+
+    assert!(!directory.exists());
+}
+
+#[tokio::test]
+async fn verification_checks_out_the_captured_commit_when_the_source_has_moved_on() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let source = fixture.path().join("source");
+    std::fs::create_dir(&source).expect("source directory");
+    git(&source, &["init", "-q"]).await;
+    std::fs::write(source.join("README"), "judged").expect("judged source");
+    git(&source, &["add", "README"]).await;
+    git(&source, &["commit", "-qm", "Judged"]).await;
+    let head: CommitId = git(&source, &["rev-parse", "HEAD"]).await.parse().expect("commit");
+    // A commit made after the gate captured its commit: the gate judges the captured one, never HEAD.
+    std::fs::write(source.join("README"), "later").expect("later source");
+    git(&source, &["commit", "-qam", "Later"]).await;
+    let config = Config::from_toml_str(
+        "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\n",
+    )
+    .expect("policy");
+    let request = VerificationRequest {
+        directory: absolute(&fixture.path().join("verify/task/1")),
+        source: absolute(&source),
+        head,
+        policy: *config.verify(),
+        test_lock: absolute(&fixture.path().join("test.lock")),
+        temporary_root: absolute(fixture.path()),
+        support: KernelSupport::NoLandlock,
+    };
+
+    let verification = VerificationCheckout::prepare(request).await.expect("prepare");
+
+    assert_eq!(
+        std::fs::read_to_string(verification.checkout().as_path().join("README")).expect("checkout source"),
+        "judged"
+    );
+    verification.close().await.expect("cleanup");
+}

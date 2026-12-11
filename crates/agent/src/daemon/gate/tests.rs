@@ -345,7 +345,7 @@ async fn a_gate_on_a_merge_in_progress_is_run_and_recorded_as_not_clean() {
     assert_eq!(
         record.result.outcome,
         GateOutcome::Passed,
-        "the gate ran on the merged tree"
+        "the gate ran on the pinned commit's tree, without the file of the merge in progress"
     );
     assert_eq!(record.result.head.as_str(), git(&tree, &["rev-parse", "HEAD"]));
     assert!(
@@ -643,16 +643,23 @@ async fn a_sandboxed_gate_whose_wrapper_is_missing_is_refused_at_once_and_names_
         .unwrap();
     rig.start();
 
+    // The kernel is probed by the gate itself: with Landlock the wrapper is what is missing; without it the
+    // refusal comes first, for the kernel, and the wrapper is never looked at.
+    let landlock = matches!(probe_kernel(), agent_runtime::sandbox::KernelSupport::Landlock(_));
     let failure = refused(answer).await;
 
     assert_eq!(failure.kind, FailureKind::Refused);
-    let wrapper = binary_dir.path().join("agent");
-    assert!(failure.message.contains("sandbox wrapper"), "{}", failure.message);
-    assert!(
-        failure.message.contains(&wrapper.display().to_string()),
-        "{}",
-        failure.message
-    );
+    if landlock {
+        let wrapper = binary_dir.path().join("agent");
+        assert!(failure.message.contains("sandbox wrapper"), "{}", failure.message);
+        assert!(
+            failure.message.contains(&wrapper.display().to_string()),
+            "{}",
+            failure.message
+        );
+    } else {
+        assert!(failure.message.contains("sandbox"), "{}", failure.message);
+    }
 }
 
 #[tokio::test]
@@ -2114,12 +2121,65 @@ async fn verification_gate_refuses_a_kernel_without_landlock_before_starting_the
     let mut service = Service::new(rig.parts())
         .with_verification(Verify::default(), agent_runtime::sandbox::KernelSupport::NoLandlock);
     let result = service.execute(&job).await;
-    assert_eq!(
-        result.expect_err("sandbox unavailable").failure().kind,
-        FailureKind::Refused
-    );
+    let error = result.expect_err("sandbox unavailable");
+    assert!(matches!(
+        error,
+        GateError::Verification {
+            source: agent_runtime::verification::VerificationError::SandboxUnavailable { .. }
+        }
+    ));
+    assert_eq!(error.failure().kind, FailureKind::Refused);
     assert!(!marker.exists());
     assert!(!rig.record_file(1).exists());
+}
+
+#[tokio::test]
+async fn a_gate_refused_for_a_kernel_without_landlock_logs_sandbox_unavailable_with_its_task() {
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::LogLevel;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup, TracingReporter};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let (job, _answer) = rig.job(1, "true", LONG);
+    let db = HistoryDb::open(&rig.home.history_file(), MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(rig.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+    let mut service = Service::new(rig.parts())
+        .with_verification(Verify::default(), agent_runtime::sandbox::KernelSupport::NoLandlock)
+        .with_history(started.history.clone());
+
+    tracing::instrument::WithSubscriber::with_subscriber(service.serve(job), dispatch).await;
+    started.writer.close().unwrap();
+
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let refusals: Vec<_> = logs
+        .iter()
+        .filter(|row| row.event() == LogEvent::SandboxUnavailable)
+        .collect();
+    assert_eq!(refusals.len(), 1, "one sandbox_unavailable event per refused gate");
+    let row = refusals[0];
+    assert_eq!(row.level(), LogLevel::Error);
+    assert_eq!(row.task(), Some(&task(1)));
+    assert_eq!(
+        row.fields().get("cause").and_then(serde_json::Value::as_str),
+        Some("sandbox_unavailable")
+    );
 }
 
 #[tokio::test]
