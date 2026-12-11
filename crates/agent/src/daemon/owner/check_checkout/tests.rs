@@ -79,7 +79,7 @@ async fn plan_checkouts_report_the_injected_unavailable_sandbox_without_creating
     ] {
         let settings =
             CheckoutSettings::with_support(*config.verify(), &scratch.path().join("lock"), &home, support).unwrap();
-        let error = match judge_worktree(&settings, &task, &source).await {
+        let error = match judge_worktree(&settings, &task, &source, &home).await {
             Ok(checkout) => {
                 checkout.close().await;
                 panic!("unsupported kernel must refuse verification");
