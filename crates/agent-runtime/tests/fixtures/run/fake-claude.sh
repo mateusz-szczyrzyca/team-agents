@@ -270,6 +270,19 @@ case $scenario in
       result false 'Finished the item.\nSTATUS: DONE'
     fi
     ;;
+  done-on-resume-after-with-committed-inputs\ *)
+    path=${scenario#done-on-resume-after-with-committed-inputs }
+    init
+    if [[ $resumed == yes ]]; then
+      while [[ ! -f $path ]]; do
+        say "working"
+        sleep 0.02
+      done
+    fi
+    say "working"
+    commit_inputs
+    result false 'Finished the item.\nSTATUS: DONE'
+    ;;
   fail-with-committed-inputs)
     commit_inputs
     init; result false 'I could not do it.\nSTATUS: FAILED'
