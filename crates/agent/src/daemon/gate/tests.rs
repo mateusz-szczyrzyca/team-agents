@@ -820,6 +820,8 @@ async fn a_gate_that_leaves_an_untracked_file_is_recorded_as_not_clean() {
 #[tokio::test]
 async fn a_gate_that_commits_is_recorded_as_not_clean_at_the_commit_it_started_from() {
     let mut rig = Rig::new().await;
+    // Committing needs writes to git administrative files outside the verification checkout.
+    rig.without_sandbox();
     let tree = rig.worktree(1);
     let before = git(&tree, &["rev-parse", "HEAD"]);
     rig.start();
@@ -831,7 +833,11 @@ async fn a_gate_that_commits_is_recorded_as_not_clean_at_the_commit_it_started_f
     assert_eq!(record.result.outcome, GateOutcome::Passed);
     assert_eq!(record.result.head.as_str(), before);
     assert_eq!(record.tree, GateTree::NotClean);
-    assert_ne!(git(&tree, &["rev-parse", "HEAD"]), before, "the gate did commit");
+    assert_eq!(
+        git(&tree, &["rev-parse", "HEAD"]),
+        before,
+        "the gate must not move the live branch"
+    );
 }
 
 #[tokio::test]
