@@ -17,7 +17,7 @@ use tokio::io::AsyncWriteExt as _;
 use super::packed_refs::{PackedRefsOutcome, prepare_packed_refs};
 use super::{
     AGENT_PROGRAM, EngineParts, RunError, RunJob, SandboxRunContext, absolute, add_git_config, agent_path_directories,
-    env_name, lookup_git, utf8, write_file,
+    env_name, utf8, write_file,
 };
 use crate::agentbus::AgentBus;
 use crate::process::{ProcessSpec, error_chain};
@@ -54,9 +54,30 @@ struct ResolvedContext {
 /// [`RunError`] if stale sandbox files cannot be removed, `state.json` cannot be read, `HOME` is missing, CLI state
 /// paths cannot be prepared, rules cannot be serialized or validated, the host lacks the required Landlock support
 /// ([`RunError::SandboxUnavailable`]), or files cannot be written.
+#[cfg(test)]
 pub(super) async fn apply_sandbox(
     parts: &EngineParts,
     job: &RunJob,
+    sandbox: Option<&SandboxRunContext>,
+    kernel_support: Option<KernelSupport>,
+    process: &mut ProcessSpec,
+) -> Result<(), RunError> {
+    apply_sandbox_with_git(
+        parts,
+        job,
+        &super::lookup_git(&job.working_dir),
+        sandbox,
+        kernel_support,
+        process,
+    )
+    .await
+}
+
+/// Applies the Landlock sandbox wrapper using `git` for worktree metadata lookups.
+pub(super) async fn apply_sandbox_with_git(
+    parts: &EngineParts,
+    job: &RunJob,
+    git: &crate::git::Git,
     sandbox: Option<&SandboxRunContext>,
     kernel_support: Option<KernelSupport>,
     process: &mut ProcessSpec,
@@ -76,7 +97,7 @@ pub(super) async fn apply_sandbox(
         return Ok(());
     }
 
-    let task_places = build_task_places(parts, job, &context).await?;
+    let task_places = build_task_places(parts, job, git, &context).await?;
     let agent_config = AgentSandboxConfig {
         cli: job.cli,
         mode,
@@ -446,9 +467,9 @@ fn collect_teammate_places(home: &Home, team: &Team, self_task: &TaskId) -> Resu
 async fn build_task_places(
     parts: &EngineParts,
     job: &RunJob,
+    git: &crate::git::Git,
     context: &ResolvedContext,
 ) -> Result<TaskPlaces, RunError> {
-    let git = lookup_git(&job.working_dir);
     let git_common_dir = match git.common_dir().await {
         Ok(path) => Some(absolute(&path)?),
         Err(error) => {

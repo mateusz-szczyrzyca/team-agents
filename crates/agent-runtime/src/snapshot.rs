@@ -47,38 +47,11 @@ pub async fn take_snapshot_with_git(
     at: Timestamp,
     warn_bytes: u64,
 ) -> Result<SnapshotRecord, SnapshotError> {
-    let _ = (git, at, warn_bytes);
-    Err(SnapshotError::Git {
+    let taken = git.snapshot(round, task).await.map_err(|source| SnapshotError::Git {
         round: round.clone(),
         task: task.clone(),
-        source: GitError::Boundary(crate::git::trusted::BoundaryError::Refused {
-            path: std::path::PathBuf::new(),
-            issue: crate::git::trusted::BoundaryIssue::InvalidPath,
-        }),
-    })
-}
-
-/// Takes the snapshot of the worktree at `worktree` for `task` of `round`, as of `at`, and returns the record the history
-/// keeps. A snapshot bigger than `warn_bytes` is still taken; it is logged with a warning that says its size.
-///
-/// # Errors
-/// [`SnapshotError::Git`] when git cannot read the worktree or write the snapshot.
-pub async fn take_snapshot(
-    worktree: &AbsolutePath,
-    round: &RoundId,
-    task: &TaskId,
-    at: Timestamp,
-    warn_bytes: u64,
-) -> Result<SnapshotRecord, SnapshotError> {
-    let identity = CommitIdentity::new(SNAPSHOT_NAME.to_owned(), SNAPSHOT_EMAIL.to_owned(), None);
-    let taken = Git::new(worktree.clone(), identity)
-        .snapshot(round, task)
-        .await
-        .map_err(|source| SnapshotError::Git {
-            round: round.clone(),
-            task: task.clone(),
-            source,
-        })?;
+        source,
+    })?;
     if taken.bytes > warn_bytes {
         tracing::warn!(
             event = LogEvent::SnapshotLarge.as_str(),
@@ -101,6 +74,23 @@ pub async fn take_snapshot(
     })
 }
 
+/// Takes the snapshot of the worktree at `worktree` for `task` of `round`, as of `at`, and returns the record the history
+/// keeps. A snapshot bigger than `warn_bytes` is still taken; it is logged with a warning that says its size.
+///
+/// # Errors
+/// [`SnapshotError::Git`] when git cannot read the worktree or write the snapshot.
+pub async fn take_snapshot(
+    worktree: &AbsolutePath,
+    round: &RoundId,
+    task: &TaskId,
+    at: Timestamp,
+    warn_bytes: u64,
+) -> Result<SnapshotRecord, SnapshotError> {
+    let identity = CommitIdentity::new(SNAPSHOT_NAME.to_owned(), SNAPSHOT_EMAIL.to_owned(), None);
+    let git = Git::new(worktree.clone(), identity);
+    take_snapshot_with_git(&git, round, task, at, warn_bytes).await
+}
+
 /// Takes the checkpoint snapshot through `git` for `task` in `round`.
 ///
 /// # Errors
@@ -111,15 +101,13 @@ pub async fn take_checkpoint_snapshot_with_git(
     task: &TaskId,
     previous: Option<&str>,
 ) -> Result<CheckpointSnapshot, SnapshotError> {
-    let _ = (git, previous);
-    Err(SnapshotError::Git {
-        round: round.clone(),
-        task: task.clone(),
-        source: GitError::Boundary(crate::git::trusted::BoundaryError::Refused {
-            path: std::path::PathBuf::new(),
-            issue: crate::git::trusted::BoundaryIssue::InvalidPath,
-        }),
-    })
+    git.snapshot_unless_unchanged(round, task, previous)
+        .await
+        .map_err(|source| SnapshotError::Git {
+            round: round.clone(),
+            task: task.clone(),
+            source,
+        })
 }
 
 /// Takes the snapshot of the worktree at `worktree` for a checkpoint of `task` in `round`: the one under `previous` when
@@ -134,14 +122,8 @@ pub async fn take_checkpoint_snapshot(
     previous: Option<&str>,
 ) -> Result<CheckpointSnapshot, SnapshotError> {
     let identity = CommitIdentity::new(SNAPSHOT_NAME.to_owned(), SNAPSHOT_EMAIL.to_owned(), None);
-    Git::new(worktree.clone(), identity)
-        .snapshot_unless_unchanged(round, task, previous)
-        .await
-        .map_err(|source| SnapshotError::Git {
-            round: round.clone(),
-            task: task.clone(),
-            source,
-        })
+    let git = Git::new(worktree.clone(), identity);
+    take_checkpoint_snapshot_with_git(&git, round, task, previous).await
 }
 
 /// Why the commits of a task's branch could not be read.
@@ -166,15 +148,17 @@ pub async fn branch_commits_with_git(
     task: &TaskId,
     base: &BranchName,
 ) -> Result<Vec<CommitMessage>, BranchCommitsError> {
-    let _ = git;
-    Err(BranchCommitsError {
+    let failed = |source| BranchCommitsError {
         task: task.clone(),
         base: base.clone(),
-        source: GitError::Boundary(crate::git::trusted::BoundaryError::Refused {
-            path: std::path::PathBuf::new(),
-            issue: crate::git::trusted::BoundaryIssue::InvalidPath,
-        }),
-    })
+        source,
+    };
+    let head = git.rev_parse(&Revision::Head).await.map_err(failed)?;
+    let forked = git
+        .merge_base(&Revision::Head, &Revision::RemoteBranch(base.clone()))
+        .await
+        .map_err(failed)?;
+    git.range_messages(&forked, &head).await.map_err(failed)
 }
 
 /// The commits of the branch in the worktree at `worktree` of `task` that `origin/<base>` does not have, oldest first,
@@ -190,17 +174,7 @@ pub async fn branch_commits(
 ) -> Result<Vec<CommitMessage>, BranchCommitsError> {
     let identity = CommitIdentity::new(SNAPSHOT_NAME.to_owned(), SNAPSHOT_EMAIL.to_owned(), None);
     let git = Git::new(worktree.clone(), identity);
-    let failed = |source| BranchCommitsError {
-        task: task.clone(),
-        base: base.clone(),
-        source,
-    };
-    let head = git.rev_parse(&Revision::Head).await.map_err(failed)?;
-    let forked = git
-        .merge_base(&Revision::Head, &Revision::RemoteBranch(base.clone()))
-        .await
-        .map_err(failed)?;
-    git.range_messages(&forked, &head).await.map_err(failed)
+    branch_commits_with_git(&git, task, base).await
 }
 
 /// Where the work of a worktree stands, for [`work_since`].
@@ -239,14 +213,19 @@ pub struct WorkSinceError {
 /// # Errors
 /// [`WorkSinceError`] when git cannot find a commit of `span` or cannot read the range or the files.
 pub async fn work_since_with_git(git: &Git, task: &TaskId, span: &WorkSpan<'_>) -> Result<WorkSince, WorkSinceError> {
-    let _ = (git, span);
-    Err(WorkSinceError {
+    let failed = |source| WorkSinceError {
         task: task.clone(),
-        source: GitError::Boundary(crate::git::trusted::BoundaryError::Refused {
-            path: std::path::PathBuf::new(),
-            issue: crate::git::trusted::BoundaryIssue::InvalidPath,
-        }),
-    })
+        source,
+    };
+    let commits = git.range_messages(span.start, span.head).await.map_err(failed)?;
+    let changed = git
+        .changed_between(span.start, span.tree)
+        .await
+        .map_err(failed)?
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    Ok(WorkSince { commits, changed })
 }
 
 /// The commits of the worktree at `worktree` of `task` after its start and the files that differ from the start's: what a
@@ -261,19 +240,7 @@ pub async fn work_since(
 ) -> Result<WorkSince, WorkSinceError> {
     let identity = CommitIdentity::new(SNAPSHOT_NAME.to_owned(), SNAPSHOT_EMAIL.to_owned(), None);
     let git = Git::new(worktree.clone(), identity);
-    let failed = |source| WorkSinceError {
-        task: task.clone(),
-        source,
-    };
-    let commits = git.range_messages(span.start, span.head).await.map_err(failed)?;
-    let changed = git
-        .changed_between(span.start, span.tree)
-        .await
-        .map_err(failed)?
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    Ok(WorkSince { commits, changed })
+    work_since_with_git(&git, task, span).await
 }
 
 /// Why the snapshot references of a round could not be removed.
@@ -292,14 +259,12 @@ pub struct PruneError {
 /// # Errors
 /// [`PruneError`] when git cannot delete a reference.
 pub async fn prune_snapshots_with_git(git: &Git, round: &RoundId, references: &[String]) -> Result<(), PruneError> {
-    let _ = (git, references);
-    Err(PruneError {
-        round: round.clone(),
-        source: GitError::Boundary(crate::git::trusted::BoundaryError::Refused {
-            path: std::path::PathBuf::new(),
-            issue: crate::git::trusted::BoundaryIssue::InvalidPath,
-        }),
-    })
+    git.delete_snapshot_references(references)
+        .await
+        .map_err(|source| PruneError {
+            round: round.clone(),
+            source,
+        })
 }
 
 /// Removes the snapshot references `references` of `round` from the repository of `worktree`.
@@ -312,13 +277,8 @@ pub async fn prune_snapshots(
     references: &[String],
 ) -> Result<(), PruneError> {
     let identity = CommitIdentity::new(SNAPSHOT_NAME.to_owned(), SNAPSHOT_EMAIL.to_owned(), None);
-    Git::new(worktree.clone(), identity)
-        .delete_snapshot_references(references)
-        .await
-        .map_err(|source| PruneError {
-            round: round.clone(),
-            source,
-        })
+    let git = Git::new(worktree.clone(), identity);
+    prune_snapshots_with_git(&git, round, references).await
 }
 
 /// What a prune of numbered snapshots is to remove.
@@ -388,17 +348,17 @@ pub struct PruneReport {
     pub failure: Option<NumberedPruneError>,
 }
 
-/// Removes the numbered snapshot references `rule` names through `git`.
-pub async fn prune_numbered_snapshots_with_git(git: &Git, rule: PruneRule<'_>) -> PruneReport {
-    let _ = (git, rule);
-    PruneReport::default()
-}
-
 /// Removes the numbered snapshot references `rule` names from the repository of `worktree`. Never fails as a whole: what
 /// went is in the report and so is what did not.
 pub async fn prune_numbered_snapshots(worktree: &AbsolutePath, rule: PruneRule<'_>) -> PruneReport {
     let identity = CommitIdentity::new(SNAPSHOT_NAME.to_owned(), SNAPSHOT_EMAIL.to_owned(), None);
     let git = Git::new(worktree.clone(), identity);
+    prune_numbered_snapshots_with_git(&git, rule).await
+}
+
+/// Removes the numbered snapshot references `rule` names through `git`. Never fails as a whole: what went is in the
+/// report and so is what did not.
+pub async fn prune_numbered_snapshots_with_git(git: &Git, rule: PruneRule<'_>) -> PruneReport {
     let scope = match rule {
         PruneRule::Task { round, .. } => Some(round),
         PruneRule::Rounds(_) | PruneRule::Open { .. } => None,

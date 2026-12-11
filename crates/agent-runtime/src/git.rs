@@ -209,6 +209,9 @@ pub enum GitOperation {
     /// `git worktree remove`.
     #[strum(serialize = "worktree remove")]
     WorktreeRemove,
+    /// `git worktree prune`.
+    #[strum(serialize = "worktree prune")]
+    WorktreePrune,
     /// `git worktree list`.
     #[strum(serialize = "worktree list")]
     WorktreeList,
@@ -1326,6 +1329,20 @@ impl Git {
         self.run_ok(GitOperation::WorktreeRemove, Reach::Local, args)
             .await
             .map(drop)
+    }
+
+    /// Prunes stale worktree administrative entries whose checkout directories are already gone.
+    ///
+    /// # Errors
+    /// [`GitError::Run`], [`GitError::Failed`], [`GitError::OutputTooLong`], or [`GitError::Boundary`].
+    pub async fn worktree_prune(&self) -> Result<(), GitError> {
+        self.run_ok(
+            GitOperation::WorktreePrune,
+            Reach::Local,
+            &[arg("worktree"), arg("prune")],
+        )
+        .await
+        .map(drop)
     }
 
     /// Whether a fetched branch of `origin` contains the checkout's entire committed history.
