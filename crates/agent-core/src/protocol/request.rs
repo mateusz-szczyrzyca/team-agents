@@ -48,7 +48,7 @@ pub struct RequestId(pub u64);
 /// An opaque control credential, exposed only for authentication and wire transport.
 ///
 /// Possession is not proof of validity: the daemon decides whether a received token is authorized.
-/// Authentication must compare credentials in constant time; [`PartialEq`] is not suitable for it.
+/// Authentication uses [`Self::authenticates`] to compare every byte; [`PartialEq`] is not suitable for it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ControlToken(
@@ -67,6 +67,25 @@ impl ControlToken {
     #[must_use]
     pub fn expose(&self) -> &str {
         &self.0
+    }
+
+    /// Compares credential bytes without an early exit for a differing byte.
+    ///
+    /// The work depends only on the public byte lengths, which are 64 for generated tokens.
+    /// Optimization barriers keep the byte comparison and accumulated difference observable
+    /// to the compiler, rather than allowing a short-circuit string comparison.
+    #[must_use]
+    pub fn authenticates(&self, presented: &Self) -> bool {
+        use std::hint::black_box;
+
+        if self.0.len() != presented.0.len() {
+            return false;
+        }
+        let mut difference = 0_u8;
+        for (expected, supplied) in self.0.bytes().zip(presented.0.bytes()) {
+            difference = black_box(difference | (black_box(expected) ^ black_box(supplied)));
+        }
+        black_box(difference) == 0
     }
 }
 

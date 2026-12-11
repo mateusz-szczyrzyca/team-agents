@@ -1,0 +1,266 @@
+//! The policy grants a live run only its own gate, independently of dispatch and I/O.
+
+use std::collections::BTreeSet;
+
+use agent_core::decide::control::{Authority, LiveRun, Refusal, TokenRequirement, authorize};
+use agent_core::protocol::{Client, Command, ControlToken, GateRequest, ProtocolError, Request};
+use serde_json::json;
+
+/// The gate task in the baseline request fixture.
+const TASK: &str = "task-20261111-193002-k3x9";
+/// A different task used for identity and target mismatches.
+const OTHER: &str = "task-20261111-193003-a1b2";
+
+/// Includes the baseline commands plus the variants added since that fixture.
+fn requests() -> Result<Vec<Request>, ProtocolError> {
+    let mut requests = include_str!("fixtures/protocol-v3-requests.jsonl")
+        .lines()
+        .map(Request::from_line)
+        .collect::<Result<Vec<_>, _>>()?;
+    for command in [
+        json!({"command":"renew", "target":{"task":TASK}}),
+        json!({"command":"remove", "team":"team-20261111-193000-a1b2"}),
+        json!({"command":"swap", "task":TASK, "agent":"codex-1"}),
+        json!({"command":"add", "round":"round-20261111-193001-a1b2", "agent":"codex-1"}),
+    ] {
+        requests.push(Request::from_line(
+            &json!({"protocol":3,"id":1,"client":{"kind":"cli"},"request":command}).to_string(),
+        )?);
+    }
+    Ok(requests)
+}
+
+/// Exhaustiveness makes a newly added command require a policy test case.
+fn command_index(command: &Command) -> usize {
+    match command {
+        Command::Run(_) => 0,
+        Command::Status(_) => 1,
+        Command::Show(_) => 2,
+        Command::Answer(_) => 3,
+        Command::Stop(_) => 4,
+        Command::Pause(_) => 5,
+        Command::Unpause(_) => 6,
+        Command::Resume(_) => 7,
+        Command::Renew(_) => 8,
+        Command::Say(_) => 9,
+        Command::Gate(_) => 10,
+        Command::Subscribe(_) => 11,
+        Command::Remove(_) => 12,
+        Command::Swap(_) => 13,
+        Command::Add(_) => 14,
+    }
+}
+
+#[test]
+fn human_credentials_and_legacy_mode_are_checked_for_every_command() {
+    let owner = ControlToken::new("owner-test-credential".to_owned());
+    let wrong = ControlToken::new("wrong-test-credential".to_owned());
+    let requests = requests().unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| command_index(&r.command))
+            .collect::<BTreeSet<_>>(),
+        (0..15).collect()
+    );
+    for mut request in requests {
+        for requirement in [TokenRequirement::Optional, TokenRequirement::Required] {
+            for client in [
+                Client::Cli,
+                Client::Dashboard {
+                    login: "żaneta@example.com".parse().unwrap(),
+                },
+            ] {
+                request.client = client;
+                let missing = match requirement {
+                    TokenRequirement::Optional => Ok(Authority::Legacy),
+                    TokenRequirement::Required => Err(Refusal::InvalidOwnerToken),
+                };
+                for (token, expected) in [
+                    (None, missing),
+                    (Some(owner.clone()), Ok(Authority::Owner)),
+                    (Some(wrong.clone()), Err(Refusal::InvalidOwnerToken)),
+                ] {
+                    request.token = token;
+                    assert_eq!(authorize(&request, requirement, &owner, &[]), expected, "{request:?}");
+                }
+            }
+            request.client = Client::Run {
+                task: TASK.parse().unwrap(),
+            };
+            for token in [None, Some(owner.clone()), Some(wrong.clone())] {
+                request.token = token;
+                assert_eq!(
+                    authorize(&request, requirement, &owner, &[]),
+                    Err(Refusal::InvalidOwnerToken)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_live_run_can_request_only_its_gate_for_every_client_and_command() {
+    let owner = ControlToken::new("owner-test-credential".to_owned());
+    let token = ControlToken::new("live-run-test-credential".to_owned());
+    let task = TASK.parse().unwrap();
+    let run = "run-20261111-193004-a1b2".parse().unwrap();
+    let runs = [LiveRun {
+        task: &task,
+        run: &run,
+        token: &token,
+    }];
+    let denied = Refusal::RunOnlyOwnGate {
+        task: task.clone(),
+        run: run.clone(),
+    };
+    for mut request in requests().unwrap() {
+        for requirement in [TokenRequirement::Optional, TokenRequirement::Required] {
+            for client in [
+                Client::Cli,
+                Client::Dashboard {
+                    login: "żaneta@example.com".parse().unwrap(),
+                },
+                Client::Run { task: task.clone() },
+                Client::Run {
+                    task: OTHER.parse().unwrap(),
+                },
+            ] {
+                let own_identity = client
+                    != (Client::Run {
+                        task: OTHER.parse().unwrap(),
+                    });
+                request.client = client;
+                request.token = Some(token.clone());
+                let expected = if command_index(&request.command) == 10 && own_identity {
+                    Ok(Authority::Run {
+                        task: task.clone(),
+                        run: run.clone(),
+                    })
+                } else {
+                    Err(denied.clone())
+                };
+                assert_eq!(authorize(&request, requirement, &owner, &runs), expected, "{request:?}");
+            }
+        }
+    }
+    let mut request = requests().unwrap().remove(0);
+    request.client = Client::Run { task: task.clone() };
+    request.token = Some(token.clone());
+    request.command = Command::Gate(GateRequest {
+        task: OTHER.parse().unwrap(),
+    });
+    assert_eq!(
+        authorize(&request, TokenRequirement::Optional, &owner, &runs),
+        Err(denied)
+    );
+}
+
+#[test]
+fn ended_and_pre_restart_tokens_are_refused_while_a_new_live_run_is_accepted() {
+    let owner = ControlToken::new("new-owner-test-credential".to_owned());
+    let old_owner = ControlToken::new("old-owner-test-credential".to_owned());
+    let old_token = ControlToken::new("ended-run-test-credential".to_owned());
+    let token = ControlToken::new("new-run-test-credential".to_owned());
+    let task = TASK.parse().unwrap();
+    let run = "run-20261111-193005-a1b2".parse().unwrap();
+    let runs = [LiveRun {
+        task: &task,
+        run: &run,
+        token: &token,
+    }];
+    let mut request = requests().unwrap().remove(0);
+    request.command = Command::Gate(GateRequest { task: task.clone() });
+    for requirement in [TokenRequirement::Optional, TokenRequirement::Required] {
+        for client in [Client::Cli, Client::Run { task: task.clone() }] {
+            request.client = client;
+            for stale in [&old_token, &old_owner, &token] {
+                request.token = Some(stale.clone());
+                assert_eq!(
+                    authorize(&request, requirement, &owner, &[]),
+                    Err(Refusal::InvalidOwnerToken)
+                );
+            }
+            request.token = Some(old_token.clone());
+            assert_eq!(
+                authorize(&request, requirement, &owner, &runs),
+                Err(Refusal::InvalidOwnerToken)
+            );
+            request.token = Some(token.clone());
+            assert_eq!(
+                authorize(&request, requirement, &owner, &runs),
+                Ok(Authority::Run {
+                    task: task.clone(),
+                    run: run.clone()
+                })
+            );
+        }
+    }
+}
+
+#[test]
+fn live_run_credentials_take_precedence_over_a_colliding_owner_value() {
+    let token = ControlToken::new("colliding-test-credential".to_owned());
+    let task = TASK.parse().unwrap();
+    let run = "run-20261111-193005-a1b2".parse().unwrap();
+    let runs = [LiveRun {
+        task: &task,
+        run: &run,
+        token: &token,
+    }];
+    let mut request = requests().unwrap().remove(0);
+    request.client = Client::Cli;
+    request.token = Some(token.clone());
+    assert_eq!(
+        authorize(&request, TokenRequirement::Optional, &token, &runs),
+        Err(Refusal::RunOnlyOwnGate {
+            task: task.clone(),
+            run: run.clone()
+        })
+    );
+    request.command = Command::Gate(GateRequest { task: task.clone() });
+    assert_eq!(
+        authorize(&request, TokenRequirement::Required, &token, &runs),
+        Ok(Authority::Run { task, run })
+    );
+}
+
+#[test]
+fn credentials_select_their_actual_run_among_multiple_live_runs() {
+    let owner = ControlToken::new("owner-test-credential".to_owned());
+    let first_token = ControlToken::new("first-run-test-credential".to_owned());
+    let second_token = ControlToken::new("second-run-test-credential".to_owned());
+    let first_task = TASK.parse().unwrap();
+    let second_task = OTHER.parse().unwrap();
+    let first_run = "run-20261111-193004-a1b2".parse().unwrap();
+    let second_run = "run-20261111-193005-a1b2".parse().unwrap();
+    let runs = [
+        LiveRun {
+            task: &first_task,
+            run: &first_run,
+            token: &first_token,
+        },
+        LiveRun {
+            task: &second_task,
+            run: &second_run,
+            token: &second_token,
+        },
+    ];
+    let mut request = requests().unwrap().remove(0);
+    for live in &runs {
+        request.client = Client::Run {
+            task: live.task.clone(),
+        };
+        request.token = Some(live.token.clone());
+        request.command = Command::Gate(GateRequest {
+            task: live.task.clone(),
+        });
+        assert_eq!(
+            authorize(&request, TokenRequirement::Required, &owner, &runs),
+            Ok(Authority::Run {
+                task: live.task.clone(),
+                run: live.run.clone()
+            })
+        );
+    }
+}

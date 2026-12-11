@@ -234,6 +234,13 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   in `full`. Workspace scanning remains enabled, so delegation refuses immediately when no worker is free.
   macOS is not supported yet (non-`off` modes fail to start there).
 
+### Control-socket authorization policy
+
+The shared authorization policy distinguishes the owner's credential, tokenless human clients and live run
+credentials. It grants a run credential only the gate of that run's own task. This policy is preparatory: the
+daemon does not enforce it yet, so access to `agent.sock` still grants control of the daemon. Token lifecycle
+and daemon enforcement follow in the remaining parts of the control-socket change.
+
 ### Security testing
 
 Be careful with tasks such as "find vulnerabilities", "test the security of X" or penetration tests. An agent
