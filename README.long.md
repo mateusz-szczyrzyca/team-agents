@@ -2769,7 +2769,18 @@ Socket requests may include an optional `token` beside `client`: the owner's tok
 `dashboard`, or a run's token for `run` with its `task`. The token is omitted when absent, so existing
 CLI and dashboard requests retain their wire format and all supported protocol versions still read them.
 Tokens have redacted `Debug` and `Display` output and are separate from client identities recorded in
-history and subscription events. This protocol preparation does not create tokens or authenticate requests.
+history and subscription events. Before every request, CLI commands and dashboard answers read
+`AGENTS_HOME/control.token` if it exists. Token changes take effect on the next request, including an
+already connected command. When the file is absent, requests keep the legacy wire format; an unreadable
+file is an error that names its path. Token files must be UTF-8 and at most 4096 bytes.
+
+CLI commands started inside an agent run use `AGENT_RUN_TASK` and `AGENT_RUN_TOKEN` instead when
+`AGENT_RUN_HOME` resolves to the same canonical directory as the command's `AGENTS_HOME`. All three
+variables must be set. In that case the command neither reads nor sends the owner's token, including
+when it reconnects to negotiate an older protocol. Missing run variables or a different home select the
+owner's token instead, so a test daemon in a temporary home does not receive its parent run's identity.
+A complete run identity with an unresolvable home, invalid task or non-UTF-8 task/token fails explicitly.
+The dashboard always uses the owner's token. This transport does not create tokens or authenticate requests.
 Full control events retain a run's task identity; activity summaries classify runs as `cli` and read
 back without the run's task, without adding a history keyword or changing the database schema.
 This representation relies on the subsequent authorization layer restricting runs to their own task's
