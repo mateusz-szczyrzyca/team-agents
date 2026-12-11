@@ -316,10 +316,10 @@ impl Supervisor {
     pub async fn spawn_with_output(
         &self,
         spec: &ProcessSpec,
-        _stdout: Stdio,
-        _stderr: Stdio,
+        stdout: Stdio,
+        stderr: Stdio,
     ) -> Result<RunningProcess, ProcessError> {
-        self.spawn(spec).await
+        self.spawn_inner(spec, Some((stdout, stderr))).await
     }
 
     /// Starts `spec` in a new process group, its output going to its files.
@@ -328,14 +328,28 @@ impl Supervisor {
     /// [`ProcessError::Limit`] when the limit of running processes is reached (the caller decides whether to wait);
     /// [`ProcessError::CreateDir`], [`ProcessError::OpenOutput`], [`ProcessError::Spawn`] and [`ProcessError::Pid`].
     pub async fn spawn(&self, spec: &ProcessSpec) -> Result<RunningProcess, ProcessError> {
+        self.spawn_inner(spec, None).await
+    }
+
+    /// Acquires a process slot and selects file output or the caller's pipe destinations.
+    async fn spawn_inner(
+        &self,
+        spec: &ProcessSpec,
+        output: Option<(Stdio, Stdio)>,
+    ) -> Result<RunningProcess, ProcessError> {
         let slot = Arc::clone(&self.slots)
             .try_acquire_owned()
             .map_err(|source| ProcessError::Limit {
                 limit: self.limit.get(),
                 source,
             })?;
-        let stdout = open_output(&spec.stdout_file).await?;
-        let stderr = open_output(&spec.stderr_file).await?;
+        let (stdout, stderr) = match output {
+            Some(output) => output,
+            None => (
+                open_output(&spec.stdout_file).await?.into(),
+                open_output(&spec.stderr_file).await?.into(),
+            ),
+        };
         let mut command = Command::new(spec.program.as_path());
         for name in NOT_INHERITED {
             command.env_remove(name);
