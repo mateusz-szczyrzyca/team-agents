@@ -239,6 +239,39 @@ async fn verification_wraps_the_command_with_daemon_rules_and_machine_lock_place
 }
 
 #[tokio::test]
+async fn verification_names_its_temporary_directory_for_sqlite_too() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let mut request = sandbox_request(fixture.path(), KernelSupport::NoLandlock).await;
+    let config = Config::from_toml_str(
+        "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\n",
+    )
+    .expect("policy");
+    request.policy = *config.verify();
+    let verification = VerificationCheckout::prepare(request).await.expect("prepare");
+    let spec = verification
+        .process_spec(
+            ProcessSpec {
+                program: Program::from_str("/bin/true").expect("program"),
+                args: vec![],
+                env: BTreeMap::new(),
+                working_dir: absolute(fixture.path()),
+                stdout_file: fixture.path().join("stdout"),
+                stderr_file: fixture.path().join("stderr"),
+            },
+            &absolute(Path::new("/bin")),
+        )
+        .expect("spec");
+    let temporary = spec.env.get(&EnvName::from_str("TMPDIR").expect("name")).cloned();
+    let sqlite = spec
+        .env
+        .get(&EnvName::from_str("SQLITE_TMPDIR").expect("name"))
+        .cloned();
+    assert_eq!(sqlite, temporary);
+    assert!(sqlite.is_some());
+    verification.close().await.expect("cleanup");
+}
+
+#[tokio::test]
 async fn restoring_retained_caches_never_creates_directories_through_their_symlinks() {
     let fixture = tempfile::tempdir().expect("fixture");
     let mut request = sandbox_request(fixture.path(), KernelSupport::NoLandlock).await;
