@@ -2358,6 +2358,17 @@ fn an_allowance_matching_a_removed_tests_name_covers_it() {
     assert_eq!(unrelated.allowed_beforehand(&allowances), None);
 }
 
+// Rule: a removed test is listed by its binary and its name, both quoted; an `Allow:` line names the test by its path.
+#[test]
+fn an_allowance_names_a_removed_test_of_a_binary_by_its_path() {
+    let allowances = [crate::task_allowance::TaskAllowance::parse("census::tests::*").unwrap()];
+    let listed = Issue::RemovedTest {
+        name: r#""agent::bin/agent"::"census::tests::a_record_is_kept""#.to_owned(),
+    };
+
+    assert_eq!(listed.allowed_beforehand(&allowances), allowances.first());
+}
+
 // Rule: a removed-test subject is written and read back with its name.
 #[test]
 fn a_removed_test_subject_is_written_as_json_and_read_back() {
