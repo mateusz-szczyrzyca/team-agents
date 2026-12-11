@@ -153,6 +153,9 @@ pub enum LogEvent {
     SnapshotLarge,
     /// A client connection, subscription or request cannot be accepted or is refused.
     RequestRefused,
+    /// A request of the command line or the dashboard, or of an agent's run, is refused before dispatch by the
+    /// control authorization. Fields: `command`, and `task` and `run` for a run's credential. Never the credential.
+    ControlRefused,
     /// A task or thread in the daemon panicked.
     DaemonPanicked,
     /// A task of the daemon (a side task or the task of a client connection) ends with an error it does not handle.
@@ -442,6 +445,7 @@ impl LogEvent {
             | Self::SerenaReminderRefused
             | Self::PackedRefsNotRelocated => LogLevel::Warn,
             Self::PublishSkipped
+            | Self::ControlRefused
             | Self::TeamChanged
             | Self::MembersTraded
             | Self::FindingsShown
