@@ -669,10 +669,15 @@ pub enum PickCleared {
 }
 
 /// Git, run in one checkout with one identity.
+///
+/// With [`Git::for_worktree`], every operation that spawns Git can also return
+/// [`GitError::Boundary`] before starting the process if recorded metadata fails validation.
 #[derive(Debug, Clone)]
 pub struct Git {
     /// The checkout (a repository or one of its worktrees) the commands run in.
     dir: AbsolutePath,
+    /// Independently recorded metadata, checked before each command of a bound handle.
+    worktree_identity: Option<trusted::WorktreeGitIdentity>,
     /// The identity of the commits.
     identity: CommitIdentity,
     /// Variables added to the environment of every command.
@@ -725,6 +730,7 @@ impl Git {
     pub fn new(dir: AbsolutePath, identity: CommitIdentity) -> Self {
         Self {
             dir,
+            worktree_identity: None,
             identity,
             env: BTreeMap::new(),
             limits: GitLimits::default(),
@@ -736,10 +742,16 @@ impl Git {
     /// Git bound to independently recorded worktree paths, committing as `commit`.
     ///
     /// Every spawned command checks the recorded metadata and returns [`GitError::Boundary`]
-    /// when it no longer describes the worktree.
+    /// when it no longer describes the worktree or contains `config.worktree`. Commands use
+    /// the recorded directories, disable fsmonitor and external diff, and retain system/global
+    /// configuration and the common directory's hooks.
     #[must_use]
     pub fn for_worktree(identity: trusted::WorktreeGitIdentity, commit: CommitIdentity) -> Self {
-        Self::new(identity.worktree, commit)
+        let dir = identity.worktree.clone();
+        Self {
+            worktree_identity: Some(identity),
+            ..Self::new(dir, commit)
+        }
     }
 
     /// This handle, with the configuration that the environment gives git (`GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`)
@@ -2020,6 +2032,16 @@ impl Git {
     fn command(&self, args: &[&OsStr]) -> Command {
         let mut command = Command::new("git");
         command.current_dir(self.dir.as_path());
+        if let Some(identity) = &self.worktree_identity {
+            let mut git_dir = OsString::from("--git-dir=");
+            git_dir.push(identity.admin.as_path());
+            let mut work_tree = OsString::from("--work-tree=");
+            work_tree.push(identity.worktree.as_path());
+            command
+                .arg(git_dir)
+                .arg(work_tree)
+                .args(["-c", "core.fsmonitor=false", "-c", "diff.external="]);
+        }
         match &self.identity.signing_key {
             Some(key) => {
                 let mut signing_key = OsString::from("user.signingkey=");
@@ -2046,6 +2068,10 @@ impl Git {
         for (name, value) in &self.env {
             command.env(name.as_str(), value);
         }
+        if let Some(identity) = &self.worktree_identity {
+            // Pin common configuration and objects; the files refs backend still consults commondir.
+            command.env("GIT_COMMON_DIR", identity.common.as_path());
+        }
         if self.ambient_config == AmbientConfig::Dropped {
             // Git ignores the numbered keys without the count.
             command
@@ -2071,6 +2097,18 @@ impl Git {
     ) -> Result<Captured, GitError> {
         let span = git_span(operation);
         async move {
+            if let Some(identity) = &self.worktree_identity {
+                let identity = identity.clone();
+                tokio::task::spawn_blocking(move || {
+                    identity.validate()?;
+                    identity.reject_worktree_config()
+                })
+                .await
+                .map_err(|source| trusted::BoundaryError::Inspect {
+                    path: self.dir.as_path().to_owned(),
+                    source: std::io::Error::other(source),
+                })??;
+            }
             let timeout = match reach {
                 Reach::Local => self.limits.local_timeout,
                 Reach::Network => self.limits.network_timeout,

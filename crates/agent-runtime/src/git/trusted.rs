@@ -10,14 +10,14 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 use agent_core::config::AbsolutePath;
-use rustix::fs::{Mode, OFlags, open, openat};
+use rustix::fs::{AtFlags, Mode, OFlags, open, openat, statat};
 
 /// Maximum pointer length, matching the path bound used by daemon records.
 const POINTER_LIMIT: usize = 4096;
 /// One sentinel byte beyond the maximum accepted pointer size.
 const POINTER_READ_BOUND: u64 = 4097;
-/// Flags used for every directory component, including the last one.
-const DIRECTORY: OFlags = OFlags::RDONLY
+/// Path-only descriptors permit traversal through ancestors the sandbox cannot list.
+const DIRECTORY: OFlags = OFlags::PATH
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC)
     .union(OFlags::NOFOLLOW);
@@ -28,9 +28,9 @@ pub struct WorktreeGitIdentity {
     /// Expected worktree directory.
     pub(super) worktree: AbsolutePath,
     /// Actual admin directory recorded during worktree creation.
-    admin: AbsolutePath,
+    pub(super) admin: AbsolutePath,
     /// Repository's independently known common directory.
-    common: AbsolutePath,
+    pub(super) common: AbsolutePath,
 }
 
 /// Independently recorded paths used to construct a worktree identity.
@@ -48,12 +48,12 @@ pub struct WorktreeGitPaths {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum BoundaryError {
-    /// A descriptor-relative filesystem operation failed.
+    /// Metadata inspection could not complete.
     #[error("cannot inspect trusted git metadata {path:?}")]
     Inspect {
         /// Metadata path.
         path: PathBuf,
-        /// Filesystem failure.
+        /// Inspection failure, including a failed blocking worker.
         source: std::io::Error,
     },
     /// Metadata does not describe the recorded worktree.
@@ -150,6 +150,21 @@ impl WorktreeGitIdentity {
             return Err(refused(&pointer, BoundaryIssue::WrongTarget));
         }
         self.check_attributes(&common)
+    }
+
+    /// Even a dangling symlink or an unreadable config can select worktree-specific behaviour.
+    ///
+    /// # Errors
+    /// [`BoundaryError::Refused`] with [`BoundaryIssue::WorktreeConfig`] if the entry exists;
+    /// [`BoundaryError::Inspect`] if inspecting it fails.
+    pub(super) fn reject_worktree_config(&self) -> Result<(), BoundaryError> {
+        let admin = directory(self.admin.as_path())?;
+        let path = self.admin.as_path().join("config.worktree");
+        match statat(&admin, "config.worktree", AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => Err(refused(&path, BoundaryIssue::WorktreeConfig)),
+            Err(rustix::io::Errno::NOENT) => Ok(()), // The daemon never creates this optional file.
+            Err(source) => Err(inspect(&path, source.into())),
+        }
     }
 
     /// Common attributes override even a pinned attribute source, so only an empty file is safe.
