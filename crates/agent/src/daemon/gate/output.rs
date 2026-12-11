@@ -72,8 +72,8 @@ impl Service {
         let stderr_file = spec.stderr_file.clone();
         let (outcome, stdout, stderr) = tokio::try_join!(
             self.run_command(job, spec, Some((out, err))),
-            collect(stdout, &stdout_file),
-            collect(stderr, &stderr_file),
+            Box::pin(collect(stdout, &stdout_file)),
+            Box::pin(collect(stderr, &stderr_file)),
         )?;
         Ok(CommandOutput {
             outcome,

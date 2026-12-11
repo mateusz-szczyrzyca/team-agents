@@ -783,26 +783,26 @@ impl Service {
         };
         let captured = self.checkout_command(job, log, checkout, self.spec(job, log)?).await?;
         let mut outcome = captured.outcome;
-        if let Some(listed) = listed {
-            if outcome == GateOutcome::Passed {
-                let mut bytes = captured.stdout;
-                bytes.push(b'\n');
-                bytes.extend(captured.stderr);
-                let counts = std::str::from_utf8(&bytes).map(agent_core::census::summary_counts);
-                let runnable = listed.runnable_count();
-                let mismatch = match counts {
-                    Ok(Ok(counts)) if counts.ran == runnable => None,
-                    Ok(Ok(counts)) => Some((Some(counts.ran), Some(counts.skipped))),
-                    Ok(Err(_)) | Err(_) => Some((None, None)),
+        if let Some(listed) = listed
+            && outcome == GateOutcome::Passed
+        {
+            let mut bytes = captured.stdout;
+            bytes.push(b'\n');
+            bytes.extend(captured.stderr);
+            let counts = std::str::from_utf8(&bytes).map(agent_core::census::summary_counts);
+            let runnable = listed.runnable_count();
+            let mismatch = match counts {
+                Ok(Ok(counts)) if counts.ran == runnable => None,
+                Ok(Ok(counts)) => Some((Some(counts.ran), Some(counts.skipped))),
+                Ok(Err(_)) | Err(_) => Some((None, None)),
+            };
+            if let Some((ran, skipped)) = mismatch {
+                outcome = GateOutcome::TestCensusMismatch {
+                    listed: runnable,
+                    ran,
+                    skipped,
                 };
-                if let Some((ran, skipped)) = mismatch {
-                    outcome = GateOutcome::TestCensusMismatch {
-                        listed: runnable,
-                        ran,
-                        skipped,
-                    };
-                    tracing::warn!(event = LogEvent::TestCensusMismatch.as_str(), task = %job.task, listed = runnable, ran = ran, skipped = skipped, log = %log.display(), "gate test census mismatch");
-                }
+                tracing::warn!(event = LogEvent::TestCensusMismatch.as_str(), task = %job.task, listed = runnable, ran = ran, skipped = skipped, log = %log.display(), "gate test census mismatch");
             }
         }
         let finished_at = Timestamp::now(&self.parts.clock)
