@@ -12,7 +12,7 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     use rustix::fs::{Mode, OFlags, open, openat};
 
     const LIMIT: usize = 1 << 20;
-    const DIRECTORY: OFlags = OFlags::RDONLY
+    const DIRECTORY: OFlags = OFlags::PATH
         .union(OFlags::DIRECTORY)
         .union(OFlags::NOFOLLOW)
         .union(OFlags::CLOEXEC);

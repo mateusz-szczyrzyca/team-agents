@@ -1,14 +1,16 @@
 //! Deferred bound-Git factory and sticky task-scoped refusal registry for the daemon.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use agent_core::config::AbsolutePath;
 use agent_core::ids::TaskId;
+use agent_core::log::LogEvent;
 use tokio::sync::Notify;
 
 use crate::git::trusted::{BoundaryError, BoundaryIssue};
 use crate::git::{CommitIdentity, Git};
+use crate::process::error_chain;
 use crate::store::Home;
 
 #[cfg(test)]
@@ -22,6 +24,17 @@ pub enum TaskGitIssue {
     Refused(BoundaryIssue),
     /// Inspecting the protected record or worktree metadata failed.
     Inspect,
+}
+
+impl TaskGitIssue {
+    /// Classifies a [`BoundaryError`] without inspecting formatted text.
+    #[must_use]
+    pub const fn from_error(error: &BoundaryError) -> Self {
+        match error {
+            BoundaryError::Refused { issue, .. } => Self::Refused(*issue),
+            BoundaryError::Inspect { .. } => Self::Inspect,
+        }
+    }
 }
 
 /// One sticky boundary refusal attributed to its owning task.
@@ -67,6 +80,24 @@ struct TaskGitState {
     notify: Notify,
 }
 
+/// Deferred recorded-worktree binding carried by a [`Git`] handle created through [`TaskGit::git`].
+#[derive(Debug, Clone)]
+pub(super) struct DeferredTaskGit {
+    /// Owning task credited with any refusal from this handle.
+    pub(super) task: TaskId,
+    /// Worktree or verification checkout path whose identity record is loaded before execution.
+    pub(super) worktree: AbsolutePath,
+    /// Shared daemon factory and refusal registry.
+    pub(super) factory: TaskGit,
+}
+
+impl DeferredTaskGit {
+    /// Records the refusal on the shared registry and emits `git_boundary_refused`.
+    pub(super) fn record(&self, error: &BoundaryError) {
+        self.factory.record_refusal(&self.task, &self.worktree, error);
+    }
+}
+
 /// Shared daemon factory for bound task Git handles and their sticky refusal reports.
 #[derive(Debug, Clone)]
 pub struct TaskGit {
@@ -96,8 +127,14 @@ impl TaskGit {
     /// attributing any refusal to `task`.
     #[must_use]
     pub fn git(&self, task: &TaskId, worktree: &AbsolutePath, commit: CommitIdentity) -> Git {
-        let _ = (task, &self.home, &self.inner);
-        Git::new(worktree.clone(), commit)
+        Git::for_deferred_task(
+            DeferredTaskGit {
+                task: task.clone(),
+                worktree: worktree.clone(),
+                factory: self.clone(),
+            },
+            commit,
+        )
     }
 
     /// Returns `Err` if `task` has recorded any boundary refusal (even after acknowledgment).
@@ -105,20 +142,33 @@ impl TaskGit {
     /// # Errors
     /// Returns the first [`TaskGitRefusal`] observed for `task`.
     pub fn check(&self, task: &TaskId) -> Result<(), TaskGitRefusal> {
-        let _ = (task, &self.inner);
-        Ok(())
+        // The map holds only independent per-task entries; recovering after poison keeps every recorded refusal.
+        let guard = self.inner.refusals.lock().unwrap_or_else(PoisonError::into_inner);
+        match guard.get(task) {
+            Some(recorded) => Err(recorded.refusal.clone()),
+            None => Ok(()),
+        }
     }
 
     /// Returns all unacknowledged refusals in deterministic task order.
     #[must_use]
     pub fn pending(&self) -> Vec<TaskGitRefusal> {
-        let _ = &self.inner;
-        Vec::new()
+        // Simple read of independent per-task entries; poison recovery preserves refusals.
+        let guard = self.inner.refusals.lock().unwrap_or_else(PoisonError::into_inner);
+        guard
+            .values()
+            .filter(|entry| !entry.acknowledged)
+            .map(|entry| entry.refusal.clone())
+            .collect()
     }
 
     /// Marks `task`'s refusal as drained from `pending()` while keeping `check()` sticky.
     pub fn acknowledge(&self, task: &TaskId) {
-        let _ = (task, &self.inner);
+        // Single-flag update on an existing entry; poison recovery preserves consistency.
+        let mut guard = self.inner.refusals.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = guard.get_mut(task) {
+            entry.acknowledged = true;
+        }
     }
 
     /// Waits until a refusal is recorded.
@@ -128,6 +178,35 @@ impl TaskGit {
 
     /// Records the first boundary refusal for `task`, emits `git_boundary_refused`, and wakes the owner.
     pub(crate) fn record_refusal(&self, task: &TaskId, worktree: &AbsolutePath, error: &BoundaryError) {
-        let _ = (task, worktree, error, &self.inner);
+        tracing::warn!(
+            event = LogEvent::GitBoundaryRefused.as_str(),
+            task = %task,
+            worktree = %worktree.as_path().display(),
+            issue = %error,
+            "task git boundary refused: its .git or its git admin directory was changed"
+        );
+        let refusal = TaskGitRefusal {
+            task: task.clone(),
+            worktree: worktree.clone(),
+            issue: TaskGitIssue::from_error(error),
+            detail: error_chain(error),
+        };
+        let inserted = {
+            // Retain the first observed refusal so later repair or secondary errors cannot overwrite the root cause.
+            let mut guard = self.inner.refusals.lock().unwrap_or_else(PoisonError::into_inner);
+            match guard.entry(task.clone()) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(RecordedRefusal {
+                        refusal,
+                        acknowledged: false,
+                    });
+                    true
+                }
+                std::collections::btree_map::Entry::Occupied(_) => false,
+            }
+        };
+        if inserted {
+            self.inner.notify.notify_one();
+        }
     }
 }

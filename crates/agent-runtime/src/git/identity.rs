@@ -120,24 +120,28 @@ pub fn capture(home: &Home, worktree: &Path) -> Result<(), IdentityError> {
     Ok(())
 }
 
+/// Parses the JSON fields of a protected creation record.
+fn parse_record(bytes: &[u8]) -> Result<Record, IdentityError> {
+    let mut fields: std::collections::BTreeMap<String, AbsolutePath> = serde_json::from_slice(bytes)?;
+    let mut field = |key| {
+        fields
+            .remove(key)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "incomplete protected identity"))
+    };
+    Ok(Record {
+        worktree: field("worktree")?,
+        admin: field("admin")?,
+        common: field("common")?,
+    })
+}
+
 /// Loads an independently recorded identity, never repairing one from mutable metadata.
 ///
 /// # Errors
 /// Returns an error for missing or invalid records, a mismatched checkout, or changed metadata.
 pub fn load(home: &Home, worktree: &Path) -> Result<WorktreeGitIdentity, IdentityError> {
     let record_file = resolved(home, &record_path(home, worktree)?)?;
-    let mut fields: std::collections::BTreeMap<String, AbsolutePath> =
-        serde_json::from_slice(&crate::contained_file::read(&record_file)?)?;
-    let mut field = |key| {
-        fields
-            .remove(key)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "incomplete protected identity"))
-    };
-    let record = Record {
-        worktree: field("worktree")?,
-        admin: field("admin")?,
-        common: field("common")?,
-    };
+    let record = parse_record(&crate::contained_file::read(&record_file)?)?;
     let checkout = resolved(home, worktree)?;
     if record.worktree.as_path() != checkout {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "worktree record mismatch").into());
@@ -158,9 +162,73 @@ pub fn load(home: &Home, worktree: &Path) -> Result<WorktreeGitIdentity, Identit
 /// [`BoundaryIssue::WrongTarget`] when the record names another worktree, or another [`BoundaryError`] for invalid
 /// paths, malformed records, or changed metadata.
 pub fn load_for_git(home: &Home, worktree: &Path) -> Result<WorktreeGitIdentity, BoundaryError> {
-    let _ = home;
-    Err(BoundaryError::Refused {
-        path: worktree.to_owned(),
-        issue: crate::git::trusted::BoundaryIssue::InvalidPath,
-    })
+    use crate::git::trusted::BoundaryIssue;
+
+    let key = record_path(home, worktree).map_err(|error| match error {
+        IdentityError::File(source) if source.kind() == io::ErrorKind::InvalidInput => BoundaryError::Refused {
+            path: worktree.to_owned(),
+            issue: BoundaryIssue::InvalidPath,
+        },
+        IdentityError::File(source) => BoundaryError::Inspect {
+            path: worktree.to_owned(),
+            source,
+        },
+        IdentityError::Record(source) => BoundaryError::Inspect {
+            path: worktree.to_owned(),
+            source: io::Error::new(io::ErrorKind::InvalidData, source),
+        },
+        IdentityError::Boundary(boundary) => boundary,
+    })?;
+    let record_file = resolved(home, &key).map_err(|error| match error {
+        IdentityError::File(source) => BoundaryError::Inspect { path: key, source },
+        IdentityError::Record(source) => BoundaryError::Inspect {
+            path: key,
+            source: io::Error::new(io::ErrorKind::InvalidData, source),
+        },
+        IdentityError::Boundary(boundary) => boundary,
+    })?;
+    let bytes = crate::contained_file::read(&record_file).map_err(|source| {
+        if source.kind() == io::ErrorKind::NotFound {
+            BoundaryError::Refused {
+                path: record_file.clone(),
+                issue: BoundaryIssue::MissingRecord,
+            }
+        } else {
+            BoundaryError::Inspect {
+                path: record_file.clone(),
+                source,
+            }
+        }
+    })?;
+    let record = parse_record(&bytes).map_err(|error| match error {
+        IdentityError::Boundary(boundary) => boundary,
+        IdentityError::File(_) | IdentityError::Record(_) => BoundaryError::Refused {
+            path: record_file.clone(),
+            issue: BoundaryIssue::InvalidPointer,
+        },
+    })?;
+    let checkout = resolved(home, worktree).map_err(|error| match error {
+        IdentityError::File(source) => BoundaryError::Inspect {
+            path: worktree.to_owned(),
+            source,
+        },
+        IdentityError::Record(source) => BoundaryError::Inspect {
+            path: worktree.to_owned(),
+            source: io::Error::new(io::ErrorKind::InvalidData, source),
+        },
+        IdentityError::Boundary(boundary) => boundary,
+    })?;
+    if record.worktree.as_path() != checkout {
+        return Err(BoundaryError::Refused {
+            path: record_file,
+            issue: BoundaryIssue::WrongTarget,
+        });
+    }
+    let identity = WorktreeGitIdentity::from_paths(WorktreeGitPaths {
+        worktree: record.worktree,
+        admin: record.admin,
+        common: record.common,
+    });
+    identity.validate()?;
+    Ok(identity)
 }

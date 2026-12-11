@@ -670,16 +670,27 @@ pub enum PickCleared {
     Kept(PickKind),
 }
 
+/// How a [`Git`] handle binds to independently recorded worktree metadata.
+#[derive(Debug, Clone)]
+enum WorktreeBinding {
+    /// Standalone repository or bare/common directory: normal Git discovery.
+    Unbound,
+    /// Bound to an already-loaded identity ([`Git::for_worktree`]).
+    Bound(trusted::WorktreeGitIdentity),
+    /// Deferred load from the daemon's protected record store ([`task::TaskGit::git`]).
+    Deferred(task::DeferredTaskGit),
+}
+
 /// Git, run in one checkout with one identity.
 ///
-/// With [`Git::for_worktree`], every operation that spawns Git can also return
+/// With [`Git::for_worktree`] or [`task::TaskGit::git`], every operation that spawns Git can also return
 /// [`GitError::Boundary`] if recorded metadata fails validation before or after the command.
 #[derive(Debug, Clone)]
 pub struct Git {
     /// The checkout (a repository or one of its worktrees) the commands run in.
     dir: AbsolutePath,
-    /// Independently recorded metadata, checked before and after each command of a bound handle.
-    worktree_identity: Option<trusted::WorktreeGitIdentity>,
+    /// Independently recorded metadata binding, checked before and after each command.
+    binding: WorktreeBinding,
     /// The identity of the commits.
     identity: CommitIdentity,
     /// Variables added to the environment of every command.
@@ -732,7 +743,7 @@ impl Git {
     pub fn new(dir: AbsolutePath, identity: CommitIdentity) -> Self {
         Self {
             dir,
-            worktree_identity: None,
+            binding: WorktreeBinding::Unbound,
             identity,
             env: BTreeMap::new(),
             limits: GitLimits::default(),
@@ -752,7 +763,17 @@ impl Git {
     pub fn for_worktree(identity: trusted::WorktreeGitIdentity, commit: CommitIdentity) -> Self {
         let dir = identity.worktree.clone();
         Self {
-            worktree_identity: Some(identity),
+            binding: WorktreeBinding::Bound(identity),
+            ..Self::new(dir, commit)
+        }
+    }
+
+    /// Git bound lazily to a daemon-recorded worktree or verification checkout.
+    #[must_use]
+    fn for_deferred_task(deferred: task::DeferredTaskGit, commit: CommitIdentity) -> Self {
+        let dir = deferred.worktree.clone();
+        Self {
+            binding: WorktreeBinding::Deferred(deferred),
             ..Self::new(dir, commit)
         }
     }
@@ -2035,7 +2056,7 @@ impl Git {
     fn command(&self, args: &[&OsStr]) -> Command {
         let mut command = Command::new("git");
         command.current_dir(self.dir.as_path());
-        if let Some(identity) = &self.worktree_identity {
+        if let WorktreeBinding::Bound(identity) = &self.binding {
             let mut git_dir = OsString::from("--git-dir=");
             git_dir.push(identity.admin.as_path());
             let mut work_tree = OsString::from("--work-tree=");
@@ -2071,7 +2092,7 @@ impl Git {
         for (name, value) in &self.env {
             command.env(name.as_str(), value);
         }
-        if let Some(identity) = &self.worktree_identity {
+        if let WorktreeBinding::Bound(identity) = &self.binding {
             // Pin common configuration and objects; the files refs backend still consults commondir.
             command.env("GIT_COMMON_DIR", identity.common.as_path());
         }
@@ -2100,8 +2121,30 @@ impl Git {
     ) -> Result<Captured, GitError> {
         let span = git_span(operation);
         let future = async move {
-            let metadata = match &self.worktree_identity {
-                Some(identity) => Some(self.boundary_metadata(identity, None).await?),
+            let (bound_identity, deferred) = match &self.binding {
+                WorktreeBinding::Unbound => (None, None),
+                WorktreeBinding::Bound(identity) => (Some(identity.clone()), None),
+                WorktreeBinding::Deferred(deferred) => {
+                    let home = deferred.factory.home().clone();
+                    let worktree = deferred.worktree.as_path().to_owned();
+                    let loaded = tokio::task::spawn_blocking(move || identity::load_for_git(&home, &worktree))
+                        .await
+                        .map_err(|source| trusted::BoundaryError::Inspect {
+                            path: self.dir.as_path().to_owned(),
+                            source: std::io::Error::other(source),
+                        })
+                        .and_then(std::convert::identity);
+                    match loaded {
+                        Ok(identity) => (Some(identity), Some(deferred)),
+                        Err(issue) => {
+                            deferred.record(&issue);
+                            return Err(GitError::Boundary(issue));
+                        }
+                    }
+                }
+            };
+            let metadata = match &bound_identity {
+                Some(identity) => Some(self.boundary_metadata(identity, None, deferred).await?),
                 None => None,
             };
             let timeout = match reach {
@@ -2114,7 +2157,17 @@ impl Git {
                 }),
                 max_bytes: self.limits.max_output_bytes,
             };
-            let mut process = self.command(args);
+            let mut process = match &bound_identity {
+                Some(identity) if matches!(self.binding, WorktreeBinding::Deferred(_)) => {
+                    let mut effective = Self::for_worktree(identity.clone(), self.identity.clone());
+                    effective.env.clone_from(&self.env);
+                    effective.limits = self.limits;
+                    effective.deadline = self.deadline;
+                    effective.ambient_config = self.ambient_config;
+                    effective.command(args)
+                }
+                _ => self.command(args),
+            };
             for (name, value) in feed.env {
                 process.env(name, value);
             }
@@ -2124,8 +2177,8 @@ impl Git {
             let mut partial = PartialOutput::default();
             let captured = capture_feeding(process, limits, feed.input, self.deadline, &mut partial).await;
             let duration = started.elapsed();
-            if let (Some(identity), Some(before)) = (&self.worktree_identity, metadata)
-                && let Err(boundary) = self.boundary_metadata(identity, Some(before)).await
+            if let (Some(identity), Some(before)) = (&bound_identity, metadata)
+                && let Err(boundary) = self.boundary_metadata(identity, Some(before), deferred).await
             {
                 if let Err(source) = &captured {
                     // Both failures matter; the boundary refusal takes precedence over process failure.
@@ -2160,6 +2213,7 @@ impl Git {
         &self,
         identity: &trusted::WorktreeGitIdentity,
         before: Option<trusted::MetadataSnapshot>,
+        deferred: Option<&task::DeferredTaskGit>,
     ) -> Result<trusted::MetadataSnapshot, GitError> {
         let identity = identity.clone();
         let result = tokio::task::spawn_blocking(move || {
@@ -2178,13 +2232,17 @@ impl Git {
         match result {
             Ok(metadata) => Ok(metadata),
             Err(issue) => {
-                tracing::warn!(
-                    event = agent_core::log::LogEvent::GitCallFailed.as_str(),
-                    task = self.dir.as_path().file_name().and_then(OsStr::to_str),
-                    worktree = %self.dir.as_path().display(),
-                    issue = %issue,
-                    "task git boundary refused: its .git or its git admin directory was changed"
-                );
+                if let Some(deferred) = deferred {
+                    deferred.record(&issue);
+                } else {
+                    tracing::warn!(
+                        event = agent_core::log::LogEvent::GitBoundaryRefused.as_str(),
+                        task = self.dir.as_path().file_name().and_then(OsStr::to_str),
+                        worktree = %self.dir.as_path().display(),
+                        issue = %issue,
+                        "task git boundary refused: its .git or its git admin directory was changed"
+                    );
+                }
                 Err(GitError::Boundary(issue))
             }
         }
