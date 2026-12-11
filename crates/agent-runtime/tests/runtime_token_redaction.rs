@@ -153,7 +153,7 @@ fn log_layer_keeps_dynamic_secrets_through_configuration_attachment_and_late_std
     assert_eq!(logs.len(), 1);
     assert_eq!(logs[0].fields.get("token"), Some(&serde_json::json!("[REDACTED]")));
     let lines = stderr.lock().unwrap();
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.len(), 3);
     for line in lines.iter() {
         assert!(line.contains("[REDACTED]"));
         assert!(!line.contains(token.expose()));
