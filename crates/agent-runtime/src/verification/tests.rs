@@ -258,3 +258,21 @@ async fn verification_wraps_the_command_with_daemon_rules_and_machine_lock_place
     assert!(PathBuf::from(format!("{}.progress", lock.as_path().display())).is_file());
     verification.close().await.expect("cleanup");
 }
+
+#[tokio::test]
+async fn restoring_retained_caches_never_creates_directories_through_their_symlinks() {
+    let fixture = tempfile::tempdir_in("/tmp").expect("fixture");
+    let mut request = sandbox_request(fixture.path(), KernelSupport::NoLandlock).await;
+    let config = Config::from_toml_str(
+        "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\nkeep_target = true\n",
+    ).expect("retention policy");
+    request.policy = *config.verify();
+    let retained = fixture.path().join("verify/task/kept");
+    std::fs::create_dir_all(retained.parent().expect("task directory")).expect("task directory");
+    let outside = fixture.path().join("outside-cache");
+    std::fs::create_dir(&outside).expect("outside directory");
+    std::os::unix::fs::symlink(&outside, &retained).expect("earlier cache symlink");
+    let verification = VerificationCheckout::prepare(request).await.expect("restore");
+    assert!(!outside.exists(), "preparation must not follow retained cache symlinks");
+    verification.close().await.expect("cleanup");
+}
