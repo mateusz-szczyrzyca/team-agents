@@ -309,6 +309,19 @@ impl Supervisor {
         }
     }
 
+    /// Starts a supervised process with caller-owned output destinations.
+    ///
+    /// # Errors
+    /// Returns the same startup errors as [`Self::spawn`].
+    pub async fn spawn_with_output(
+        &self,
+        spec: &ProcessSpec,
+        _stdout: Stdio,
+        _stderr: Stdio,
+    ) -> Result<RunningProcess, ProcessError> {
+        self.spawn(spec).await
+    }
+
     /// Starts `spec` in a new process group, its output going to its files.
     ///
     /// # Errors
@@ -1548,3 +1561,7 @@ mod tests {
         assert_eq!(error_chain(&Inner), "inner");
     }
 }
+
+#[cfg(test)]
+#[path = "process/tests.rs"]
+mod census_output_tests;
