@@ -10,7 +10,7 @@ use agent_core::state::{
 };
 use agent_core::status::TaskStatus;
 
-use super::super::fixture::{Daemon, PATIENCE, answer, n};
+use super::super::fixture::{Daemon, PATIENCE, answer, commit_worktree, n};
 use super::PlanQuestion;
 use crate::fixtures::{LIST, at, normal, repo, solo_state, task, team_id};
 
@@ -1115,9 +1115,10 @@ async fn two_done_steps_with_commands_run_one_after_the_other_and_show_in_status
         "[x] 1.1 First\n",
         "    Check: /bin/sh -c 'echo first > order.txt'\n",
         "[x] 1.2 Second\n",
-        "    Check: /bin/sh -c 'test \"$(cat order.txt)\" = first && echo second >> order.txt && seq 1 60 && exit 7'\n",
+        "    Check: /bin/sh -c 'test \"$(cat order.txt)\" = first && echo second >> order.txt && printf \"first\\nsecond\\n\" | cmp - order.txt && seq 1 60 && exit 7'\n",
     );
     std::fs::write(dir.join(".agent/plan.md"), plan).unwrap();
+    commit_worktree(&dir);
     daemon.start().await;
 
     let _state = daemon.status_is(1, TaskStatus::Done).await;
@@ -1129,10 +1130,6 @@ async fn two_done_steps_with_commands_run_one_after_the_other_and_show_in_status
         .unwrap();
     daemon.stop().await.unwrap();
 
-    assert_eq!(
-        std::fs::read_to_string(dir.join("order.txt")).unwrap(),
-        "first\nsecond\n"
-    );
     let (agent_core::protocol::Reply::Teams { teams } | agent_core::protocol::Reply::Overview { teams, .. }) = reply
     else {
         panic!("expected Teams or Overview reply, got {reply:?}");
