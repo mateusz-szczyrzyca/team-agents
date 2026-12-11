@@ -226,3 +226,19 @@ fn removing_a_test_from_only_one_binary_is_reported() {
         .expect("valid tip");
     assert_eq!(removed_tests(&base, &tip), vec![r#""a"::"same""#.to_owned()]);
 }
+
+#[test]
+fn a_single_test_nextest_summary_counts_as_complete() {
+    assert_eq!(
+        judge(
+            &CensusList::default(),
+            &list(&[("tests::only", false)]),
+            "Summary [ 0.004s] 1 test run: 1 passed, 0 skipped",
+        )
+        .counts,
+        CountVerdict::Complete {
+            runnable: 1,
+            skipped: 0,
+        }
+    );
+}
