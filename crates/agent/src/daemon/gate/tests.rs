@@ -2148,7 +2148,7 @@ async fn verification_gate_companion_binds_the_original_mode_and_commit_even_whe
         }
         let first = result.expect("verification record");
         let companion = first.result.log.as_path().with_extension("verification.json");
-        assert_eq!(companion.is_file(), true, "verification metadata must be persisted");
+        assert!(companion.is_file(), "verification metadata must be persisted");
         let expected = serde_json::json!({
             "head": git(&live, &["rev-parse", "HEAD"]),
             "sandbox": if sandbox { "writes" } else { "off" }
