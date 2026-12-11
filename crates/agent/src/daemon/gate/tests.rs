@@ -111,7 +111,12 @@ impl Rig {
             shutdown: CancellationToken::new(),
             service: None,
             clock: ManualClock::new(crate::fixtures::at(0)),
-            agent_binary_dir: abs(Path::new("/opt/bin")),
+            agent_binary_dir: abs(std::env::current_exe()
+                .expect("test executable")
+                .parent()
+                .expect("deps directory")
+                .parent()
+                .expect("binary directory")),
             agent_path: vec![abs(Path::new("/usr/bin")), abs(Path::new("/bin"))],
         }
     }
