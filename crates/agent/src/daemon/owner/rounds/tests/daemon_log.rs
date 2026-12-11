@@ -853,6 +853,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::GatePlanUnreadable,
             LogEvent::GateTimedOut,
             LogEvent::GateDirtyTree,
+            LogEvent::TestCensusMismatch,
             LogEvent::QuestionsFileInvalid,
             LogEvent::RestartCorrected,
             LogEvent::WorkerRequestDamaged,
@@ -1383,6 +1384,101 @@ async fn record_gate_failure_events(dir: &Path, history: History) {
     gate_task.await.unwrap();
 }
 
+/// Records a census mismatch through the configured gate service.
+async fn record_census_failure_event(history: History) {
+    let gate_daemon = Daemon::new(&solo_state(), None);
+    let gate_store = Arc::new(
+        agent_runtime::store::StateStore::open(gate_daemon.home.clone())
+            .await
+            .unwrap(),
+    );
+    let (events_tx, _events_rx) = tokio::sync::broadcast::channel(16);
+    let (gate_queue, gate_rx) = crate::daemon::gate::GateQueue::new();
+    let gate_shutdown = tokio_util::sync::CancellationToken::new();
+    let abs = |p: &Path| p.to_str().unwrap().parse::<agent_core::config::AbsolutePath>().unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let bin = gate_daemon.home.root().join("census-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    std::fs::write(
+        &cargo,
+        r#"#!/bin/sh
+set -eu
+echo '{"rust-suites":{"fixture":{"testcases":{"a":{"ignored":false}}}}}'
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let gate_parts = crate::daemon::gate::GateParts {
+        store: Arc::clone(&gate_store),
+        clock: SharedClock::new(gate_daemon.clock.clone()),
+        events: events_tx,
+        agent_binary_dir: abs(Path::new("/opt/bin")),
+        agent_path: vec![abs(&bin), abs(Path::new("/usr/bin")), abs(Path::new("/bin"))],
+        stop_grace: Duration::from_secs(1),
+    };
+    let worktree = gate_daemon.home.worktree_dir(&crate::fixtures::repo(), &task(1));
+    std::fs::create_dir_all(&worktree).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "Test"][..],
+        &["config", "user.email", "test@example.com"][..],
+        &["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "init"][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&worktree)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    let cmd = |script: &str| {
+        agent_core::config::CommandLine::try_from(vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()]).unwrap()
+    };
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    gate_queue
+        .enqueue(crate::daemon::gate::GateJob {
+            task: task(1),
+            team: team_id(0),
+            worktree: abs(&worktree),
+            command: cmd("echo 'Summary [0.1s] 0 tests run: 0 passed, 0 skipped'"),
+            timeout: Duration::from_secs(5),
+            answered_at: None,
+            cancel: tokio_util::sync::CancellationToken::new(),
+            hold: None,
+            reply,
+        })
+        .unwrap();
+    // The gates of this test judge their records, not the sandbox: the daemon directory here has no `agent` wrapper.
+    let policy = agent_core::config::Config::from_toml_str(
+        r#"[agents.codex]
+cli = "codex"
+[tiers]
+normal = ["codex"]
+[verify]
+sandbox = false
+census = "nextest"
+"#,
+    )
+    .unwrap();
+    let gate_task = tokio::spawn(
+        crate::daemon::gate::run_configured(
+            gate_rx,
+            gate_parts,
+            history,
+            crate::daemon::gate::GateConfiguration::from(&policy),
+            gate_shutdown.clone(),
+        )
+        .with_subscriber(tracing::dispatcher::get_default(Clone::clone)),
+    );
+    answer.await.unwrap().unwrap();
+    gate_shutdown.cancel();
+    gate_task.await.unwrap();
+}
+
 /// Verifies that `logs` contains every owner, runtime, and gate failure event with its level and scope IDs.
 fn assert_owner_and_gate_failure_logs(logs: &[agent_core::log::LogEntry], observed: &mut BTreeSet<LogEvent>) {
     for run_event in [
@@ -1434,6 +1530,13 @@ fn assert_owner_and_gate_failure_logs(logs: &[agent_core::log::LogEntry], observ
         assert!(row.task().is_some());
     }
     observed.insert(LogEvent::ConfigurationNameMissing);
+    let census = logs
+        .iter()
+        .find(|row| row.event() == LogEvent::TestCensusMismatch)
+        .unwrap();
+    assert_eq!(census.fields().get("listed"), Some(&serde_json::json!(1)));
+    assert_eq!(census.fields().get("ran"), Some(&serde_json::json!(0)));
+    assert_eq!(census.fields().get("skipped"), Some(&serde_json::json!(0)));
 
     for (event, expected_team, expected_task) in [
         (LogEvent::RestartCorrected, None, None),
@@ -1444,6 +1547,7 @@ fn assert_owner_and_gate_failure_logs(logs: &[agent_core::log::LogEntry], observ
         (LogEvent::GateCannotStart, Some(team_id(0)), Some(task(1))),
         (LogEvent::GateTimedOut, Some(team_id(0)), Some(task(1))),
         (LogEvent::GateDirtyTree, Some(team_id(0)), Some(task(1))),
+        (LogEvent::TestCensusMismatch, Some(team_id(0)), Some(task(1))),
     ] {
         let row = logs
             .iter()
@@ -1492,6 +1596,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     Box::pin(async {
         Box::pin(record_owner_and_runtime_failure_events(dir.path(), &base_daemon)).await;
         record_gate_failure_events(dir.path(), started.history.clone()).await;
+        record_census_failure_event(started.history.clone()).await;
         {
             use agent_core::state::{DeliveryNotice, PendingInvestigationDelivery};
             use std::os::unix::fs::PermissionsExt;
