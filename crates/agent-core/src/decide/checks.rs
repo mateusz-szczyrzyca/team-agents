@@ -509,8 +509,17 @@ fn allowance_for_name<'a>(
     allowances: &'a [crate::task_allowance::TaskAllowance],
     name: &str,
 ) -> Option<&'a crate::task_allowance::TaskAllowance> {
-    let path = name.parse::<RepoPath>().ok()?;
+    let path = name_path(name).parse::<RepoPath>().ok()?;
     allowances.iter().find(|allowance| allowance.matches(&path))
+}
+
+/// The test path of a name the census lists as `"binary"::"path"`; any other name is its own path.
+///
+/// The binary is left out because a person writes the test's path in an `Allow:` line, not the binary of the test.
+fn name_path(name: &str) -> &str {
+    name.split_once("\"::\"")
+        .and_then(|(_, path)| path.strip_suffix('"'))
+        .unwrap_or(name)
 }
 
 /// The issues the checks find in `facts`, under the lists of `rules`, without those about a [`Subject`] in `allowed`:
