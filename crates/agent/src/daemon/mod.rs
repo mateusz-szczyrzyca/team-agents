@@ -20,10 +20,12 @@ use std::time::Duration;
 use agent_core::config::{AbsolutePath, OpenQuestions};
 use agent_core::local_time::Zone;
 use agent_core::log::LogEvent;
+use agent_core::protocol::ControlToken;
 use agent_runtime::agentbus::AgentBus;
 use agent_runtime::autopilot_prompts::{AutopilotPrompts, AutopilotPromptsError};
 use agent_runtime::checks_prompts::{ChecksPrompts, ChecksPromptsError};
 use agent_runtime::clock::SharedClock;
+use agent_runtime::control_tokens::{RunTokens, RuntimeSecrets, TokenError, remove_owner, write_owner};
 use agent_runtime::editor::{SocketDirs, VscodeOpener};
 use agent_runtime::harness_prompts::{HarnessPrompts, HarnessPromptsError};
 use agent_runtime::history::{HistoryLayer, Scoped};
@@ -148,6 +150,12 @@ pub(crate) enum DaemonError {
     /// The socket cannot be removed.
     #[error("cannot remove the socket of the daemon")]
     RemoveSocket(#[source] std::io::Error),
+    /// The owner's token cannot be generated, written or removed; the daemon does not serve without it.
+    #[error("cannot maintain the owner's control token")]
+    OwnerToken(#[source] TokenError),
+    /// A task that writes or removes the owner's token ends without a result.
+    #[error("the task of the owner's control token did not finish")]
+    OwnerTokenTask(#[source] JoinError),
     /// The owner of the state stopped with an error.
     #[error("the owner of the state stopped")]
     Owner(#[from] OwnerError),
@@ -340,6 +348,10 @@ async fn load_daemon_texts(setup: &DaemonSetup, settings: &Settings) -> Result<D
 }
 
 /// Runs the daemon with either the process-wide logging layer supplied by the command or a scoped test layer.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the start and the stop of the daemon are one sequence; the owner's token adds one step to each"
+)]
 async fn run_with_rng_and_log_layer(
     setup: DaemonSetup,
     surroundings: Surroundings,
@@ -370,6 +382,7 @@ async fn run_with_rng_and_log_layer(
         Some(dir) => dir,
         None => resolve_agent_binary_dir()?,
     };
+    let (owner_token, run_tokens) = control_credentials(&log_layer)?;
     let engine = RunEngine::new(EngineParts {
         store: Arc::clone(&store),
         texts: Arc::clone(&daemon_texts.texts),
@@ -382,9 +395,11 @@ async fn run_with_rng_and_log_layer(
         agent_binary_dir: agent_binary_dir.clone(),
     })
     .with_history(opened.history.clone())
+    .with_control_tokens(run_tokens.clone())
     .with_prompts_dir(setup.prompts_dir.clone());
     let notifier = Notifier::from_config(settings.config.notifications(), store.home(), &settings.secrets);
     let listener = server::bind(&setup.home).await?;
+    write_owner_token(setup.home.root().to_path_buf(), owner_token.clone()).await?;
 
     let (inbox, requests) = mpsc::channel(INBOX);
     let (notices, deliveries) = mpsc::channel(notifier::QUEUE);
@@ -449,8 +464,10 @@ async fn run_with_rng_and_log_layer(
     log_layer.detach_history();
     history::close(opened.writer).await;
     server::remove(&setup.home).await.map_err(DaemonError::RemoveSocket)?;
+    let owner_removed = remove_owner_token(setup.home.root().to_path_buf()).await;
     owned_end?;
-    failure.map_or(Ok(()), Err)
+    failure.map_or(Ok(()), Err)?;
+    owner_removed
 }
 
 /// Configures the installed process layer, or creates the isolated layer used by daemon tests.
@@ -590,4 +607,31 @@ fn vscode_opener(settings: &Settings, surroundings: &Surroundings) -> VscodeOpen
             fallback: surroundings.fallback_dir.clone(),
         },
     )
+}
+
+/// Writes the owner's token into `home` on a blocking thread, before the socket serves a request.
+async fn write_owner_token(home: PathBuf, token: ControlToken) -> Result<(), DaemonError> {
+    tokio::task::spawn_blocking(move || write_owner(&home, &token))
+        .await
+        .map_err(DaemonError::OwnerTokenTask)?
+        .map_err(DaemonError::OwnerToken)
+}
+
+/// Removes the owner's token from `home` on a blocking thread, once the socket has stopped serving.
+async fn remove_owner_token(home: PathBuf) -> Result<(), DaemonError> {
+    tokio::task::spawn_blocking(move || remove_owner(&home))
+        .await
+        .map_err(DaemonError::OwnerTokenTask)?
+        .map_err(DaemonError::OwnerToken)
+}
+
+/// Makes the owner's token and the registry of the runs' tokens, and gives the secrets they make to the log layer, so
+/// that the history and the log redact them; the layer is already attached to the history and takes the same set.
+fn control_credentials(log_layer: &HistoryLayer) -> Result<(ControlToken, RunTokens), DaemonError> {
+    let owner = crate::control_tokens::generate().map_err(DaemonError::OwnerToken)?;
+    let secrets = RuntimeSecrets::default();
+    secrets.register(&owner);
+    log_layer.use_runtime_secrets(secrets.clone());
+    let runs = RunTokens::new(crate::control_tokens::generate, secrets);
+    Ok((owner, runs))
 }
