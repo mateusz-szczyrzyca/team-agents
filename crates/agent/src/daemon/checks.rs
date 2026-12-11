@@ -68,6 +68,7 @@ fn short(id: &CommitId) -> String {
 pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, ChecksTextError> {
     let (prompt, values) = match issue {
         Issue::TestChanged { path, how } => test_change_reason(path, how)?,
+        Issue::RemovedTest { .. } => (ChecksPrompt::IssueNoTests, Variables::new()),
         Issue::ProtectedChanged { path, change } => (
             ChecksPrompt::IssueProtected,
             Variables::new()
@@ -200,6 +201,7 @@ fn bullets<'a>(texts: &ChecksPrompts, issues: impl IntoIterator<Item = &'a Issue
 pub(super) fn named(texts: &ChecksPrompts, subject: &Subject) -> Result<String, ChecksTextError> {
     Ok(match subject {
         Subject::Path(path) => format!("`{path}`"),
+        Subject::RemovedTest { .. } => "a removed test".to_owned(),
         Subject::NoTests => texts
             .render(ChecksPrompt::QuestionTitleNoTests, &Variables::new())?
             .trim()
@@ -341,7 +343,7 @@ pub(super) fn questions_with_commits(
                     ChecksPrompt::QuestionTitlePath,
                     &Variables::new().with("path", path.as_str())?,
                 )?,
-                Subject::NoTests | Subject::Commit { .. } => {
+                Subject::RemovedTest { .. } | Subject::NoTests | Subject::Commit { .. } => {
                     texts.render(ChecksPrompt::QuestionTitleNoTests, &Variables::new())?
                 }
                 Subject::CodeBeforeRed => texts.render(ChecksPrompt::QuestionTitleCodeBeforeRed, &Variables::new())?,

@@ -9,6 +9,8 @@
 //!
 //! - **An existing test file changed other than by added lines**, removed or renamed ([`Issue::TestChanged`]): only the
 //!   human may allow it.
+//! - **A test that the round's merge base listed and the tip no longer does** ([`Issue::RemovedTest`]): the gate counts
+//!   the tests and sends the round back as for a changed existing test, naming it; only the human may allow it.
 //! - **A protected file changed** ([`Issue::ProtectedChanged`]): only the human may allow it.
 //! - **A test file that a `RED:` commit touched has lines removed or replaced by a later commit**
 //!   ([`Issue::RedTestEdited`], TDD-14), unless that commit touches test files only, its subject starts with
@@ -200,6 +202,11 @@ pub enum Issue {
         /// What was done to it.
         how: TestChange,
     },
+    /// A test that the merge base listed and the tip no longer does: the gate's census found it gone.
+    RemovedTest {
+        /// The test's name as `cargo nextest list` prints it.
+        name: String,
+    },
     /// A protected file was changed.
     ProtectedChanged {
         /// The file; where it was, when it moved.
@@ -336,6 +343,11 @@ pub enum Judge {
 pub enum Subject {
     /// A file.
     Path(RepoPath),
+    /// A test that the round's merge base listed and the tip no longer does: the name as `cargo nextest list` prints it.
+    RemovedTest {
+        /// The test's name.
+        name: String,
+    },
     /// That the round has no tests for the code it changes.
     NoTests,
     /// That the round committed production code before the `RED:` commit with its tests: one decision for the round.
@@ -373,6 +385,8 @@ impl FileChange {
 pub enum IssueKind {
     /// Existing test changes retain the specific change kind, but not its payload.
     TestChanged(std::mem::Discriminant<TestChange>),
+    /// A test of the base that the tip no longer lists, whatever its name.
+    RemovedTest,
     /// A protected path was changed.
     ProtectedChanged,
     /// A test frozen by RED was edited.
@@ -407,6 +421,7 @@ impl Issue {
         allowances: &'a [crate::task_allowance::TaskAllowance],
     ) -> Option<&'a crate::task_allowance::TaskAllowance> {
         let path = match self {
+            Self::RemovedTest { name } => return allowance_for_name(allowances, name),
             Self::TestChanged { path, .. } | Self::ProtectedChanged { path, .. } | Self::RedTestEdited { path, .. } => {
                 path
             }
@@ -429,6 +444,7 @@ impl Issue {
     pub fn kind(&self) -> IssueKind {
         match self {
             Self::TestChanged { how, .. } => IssueKind::TestChanged(std::mem::discriminant(how)),
+            Self::RemovedTest { .. } => IssueKind::RemovedTest,
             Self::ProtectedChanged { .. } => IssueKind::ProtectedChanged,
             Self::RedTestEdited { .. } => IssueKind::RedTestEdited,
             Self::NoTests => IssueKind::NoTests,
@@ -448,7 +464,7 @@ impl Issue {
     #[must_use]
     pub const fn judge(&self) -> Judge {
         match self {
-            Self::TestChanged { .. } | Self::ProtectedChanged { .. } => Judge::Human,
+            Self::TestChanged { .. } | Self::RemovedTest { .. } | Self::ProtectedChanged { .. } => Judge::Human,
             Self::RedTestEdited { .. }
             | Self::NoTests
             | Self::CodeBeforeRed { .. }
@@ -477,10 +493,23 @@ impl Issue {
             | Self::ReleaseFragmentInvalid { fragment, .. }
             | Self::ReleaseFragmentTags { fragment, .. }
             | Self::ReleaseFragmentWithoutCode { fragment } => Subject::Path(fragment.clone()),
+            Self::RemovedTest { name } => Subject::RemovedTest { name: name.clone() },
             Self::NoTests => Subject::NoTests,
             Self::CodeBeforeRed { .. } => Subject::CodeBeforeRed,
         }
     }
+}
+
+/// The task allowance that covers the removed test `name`, or `None` when none does.
+///
+/// A test name is not a path, but an `Allow:` line matches it the same way: `*` and `?` over its `/`-separated
+/// segments, anchored at the root, so `Allow: tests::*` covers `tests::a_record_is_kept`. A name that cannot be a
+/// root-relative path is covered by no allowance; the human's answer still allows it.
+fn allowance_for_name<'a>(
+    _allowances: &'a [crate::task_allowance::TaskAllowance],
+    _name: &str,
+) -> Option<&'a crate::task_allowance::TaskAllowance> {
+    None
 }
 
 /// The issues the checks find in `facts`, under the lists of `rules`, without those about a [`Subject`] in `allowed`:
@@ -519,6 +548,14 @@ pub fn assess_pushed(
     issues.extend(markers_added(rules, facts, unchanged));
     issues.retain(|issue| !allowed.contains(&issue.subject()));
     issues
+}
+
+/// The issues for the tests `removed` that the merge base listed and the tip no longer does, in order: one issue for
+/// each name, the cause the census adds beside [`Issue::TestChanged`]. The caller judges, allows and groups them as any
+/// other issue, so a round with a removed test is sent back exactly as a round that changed an existing test.
+#[must_use]
+pub fn removed_test_issues(_removed: &[String]) -> Vec<Issue> {
+    Vec::new()
 }
 
 /// The protected paths `file` touches: where it was when it moved out of one and where it is when it is in one, each

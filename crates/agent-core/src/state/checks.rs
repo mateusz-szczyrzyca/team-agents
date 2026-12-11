@@ -222,7 +222,11 @@ impl ChecksRecord {
                     {
                         Some(path.clone())
                     }
-                    Subject::Path(_) | Subject::NoTests | Subject::CodeBeforeRed | Subject::Commit { .. } => None,
+                    Subject::Path(_)
+                    | Subject::NoTests
+                    | Subject::CodeBeforeRed
+                    | Subject::Commit { .. }
+                    | Subject::RemovedTest { .. } => None,
                 })
                 .collect();
             for path in unbounded {
@@ -309,7 +313,10 @@ impl ChecksRecord {
             held.allowed_at
                 .extend(subjects.iter().filter_map(|subject| match subject {
                     Subject::Path(path) => Some((path.clone(), basis.head.clone())),
-                    Subject::NoTests | Subject::CodeBeforeRed | Subject::Commit { .. } => None,
+                    Subject::NoTests
+                    | Subject::CodeBeforeRed
+                    | Subject::Commit { .. }
+                    | Subject::RemovedTest { .. } => None,
                 }));
         }
     }

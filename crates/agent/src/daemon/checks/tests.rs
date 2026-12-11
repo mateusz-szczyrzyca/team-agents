@@ -955,3 +955,36 @@ async fn the_lead_is_told_that_a_refusal_about_a_commit_asks_nothing_of_it() {
         "{text}"
     );
 }
+
+// Rule: a test the base listed and the tip lost is told as such, naming it, and only the human may allow it.
+#[tokio::test]
+async fn the_reason_of_a_removed_test_names_it_and_says_only_the_human_may_allow_it() {
+    let texts = texts().await;
+
+    let text = reason(
+        &texts,
+        &Issue::RemovedTest {
+            name: "census::tests::a_record_is_kept".to_owned(),
+        },
+    )
+    .unwrap();
+
+    for needle in ["census::tests::a_record_is_kept", "only the human"] {
+        assert!(text.contains(needle), "lacks {needle:?}: {text}");
+    }
+    assert!(!text.contains("{{"), "{text}");
+}
+
+// Rule: the question about a removed test is titled with its name.
+#[tokio::test]
+async fn a_question_about_a_removed_test_is_titled_with_its_name() {
+    let texts = texts().await;
+    let name = "census::tests::a_record_is_kept";
+    let issues = [Issue::RemovedTest { name: name.to_owned() }];
+
+    let asked = questions(&texts, &team(), &task(), &issues, AskReason::OnlyTheHumanMayAllow, 0).unwrap();
+
+    assert_eq!(asked.subjects, [Subject::RemovedTest { name: name.to_owned() }]);
+    let entry = &asked.file.entries()[0];
+    assert!(entry.title().contains(name), "{}", entry.title());
+}
