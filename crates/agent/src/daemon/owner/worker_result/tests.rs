@@ -1088,3 +1088,53 @@ async fn a_worker_check_judges_the_captured_commit_and_removes_its_checkout() {
     assert!(!temporary.exists(), "verification TMPDIR must be removed");
     assert_eq!(std::fs::read_to_string(worktree.join("marker.txt")).unwrap(), "later\n");
 }
+
+#[tokio::test]
+async fn a_request_without_files_captures_its_commit_before_starting_its_check() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::super::fixture::{Daemon, pair_state};
+    use crate::fixtures::{repo, task};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let program = scratch.path().join("bus");
+    let command =
+        "/bin/sh -c 'test \"$(cat marker.txt)\" = judged && test ! -e live-only.txt && git rev-parse HEAD && pwd'";
+    let work = serde_json::json!({"step": "1.1", "check": command, "files": []});
+    std::fs::write(&program, format!("#!/bin/sh\ncat <<'WORK'\n{work}\nWORK\n")).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let daemon = Daemon::new(&pair_state(), Some(&program));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let worktree = daemon.home.worktree_dir(&repo(), &task(2));
+    std::fs::create_dir_all(&worktree).unwrap();
+    git(&worktree, &["init", "-q", "-b", "main"]);
+    std::fs::write(worktree.join("marker.txt"), "judged\n").unwrap();
+    git(&worktree, &["add", "-A"]);
+    git(&worktree, &["commit", "-q", "-m", "Judged"]);
+    let head = git(&worktree, &["rev-parse", "HEAD"]).trim().to_owned();
+    let pending = a_matching_pending();
+
+    let super::Gathered::Check(captured, step, text) = owner.gather_request(&pending, None).await else {
+        panic!("a request with a step and command must be checked");
+    };
+    assert_eq!(captured.head.as_deref(), Some(head.as_str()));
+    assert_eq!(captured.files, Vec::<String>::new());
+    assert!(!captured.committed, "facts need no new commit");
+    std::fs::write(worktree.join("marker.txt"), "later\n").unwrap();
+    git(&worktree, &["commit", "-q", "-am", "Later"]);
+    std::fs::write(worktree.join("live-only.txt"), "uncommitted\n").unwrap();
+    let task_dir = daemon.home.task_dir(&task(2));
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    owner.start_request_check(&task_dir, pending, captured, step, text, None);
+    let (_, found) = owner.request_checks.join_next_with_id().await.unwrap().unwrap();
+
+    assert_eq!(found.outcome, CheckOutcome::Passed, "{found:?}");
+    let lines: Vec<_> = found.tail.lines().collect();
+    assert_eq!(lines.len(), 2, "{found:?}");
+    assert_eq!(lines[0], head);
+    let checkout = Path::new(lines[1]);
+    assert!(checkout.starts_with(daemon.home.root().join("verify")));
+    assert!(!checkout.exists(), "verification checkout must be removed");
+    assert_eq!(std::fs::read_to_string(worktree.join("marker.txt")).unwrap(), "later\n");
+}
