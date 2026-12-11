@@ -1675,6 +1675,8 @@ async fn a_gate_command_is_told_to_wait_in_line_for_the_machine_test_lock() {
 #[tokio::test]
 async fn a_gate_that_finds_the_machine_test_lock_held_waits_for_it_and_runs_instead_of_being_refused() {
     let mut rig = Rig::new().await;
+    // This fixture writes its test lock outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     rig.start();
     let lock = rig.home.root().join("test.lck");
