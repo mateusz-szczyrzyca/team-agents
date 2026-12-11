@@ -476,7 +476,6 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `investigation_requeued` | `info` | An unsuccessful attempt is requeued privately: `id`, `investigator`, `reason`. |
 | `investigation_failed` | `info` | A request ends unsuccessfully: `id`, `reason`. |
 | `checkpoint_failed` | `warn` | A checkpoint of a round could not be taken or recorded (the snapshot of the worktree failed, the worktree is gone, the history refused the record, the commits of the branch cannot be read for its content): the round goes on, and the record is written without a snapshot where it can be. Fields: `round`, `task`, `cause` (the step), `error`. Also logged once, with `cause` `history_stalled` and no `task`, when the history's writer did not answer in 2 seconds: the daemon does not wait for it again until it answers. Also logged once, with `cause` `commit` and the error "the worktree of the job is gone", when the once-a-minute look at a job (a worker's request, a review, an investigation) finds its worktree gone: the job is forgotten and not looked at again. Stored in daemon history from schema 33. |
-| `test_census_mismatch` | `warn` | The gate ran a different number of tests than the tip commit lists, or its captured output has no unique nextest summary. Fields: `task`, `listed` (non-ignored tests in the tip inventory), `ran` (tests run), `skipped` (tests skipped), `log` (the gate log). Counts are numeric; `ran` and `skipped` are absent when the summary is missing or ambiguous. |
 
 The bus/tracing diagnostic `worker_result_dropped` reports stale or replayed owned request transitions
 with `request`, `worker`, `task`, `run` and `outcome`. The bus writes it at `warn` to its JSON logs and
@@ -530,3 +529,9 @@ that were shown to the agent. These events are recorded in both the daemon's std
 | `sandbox_applied` | `info` | A sandboxed run started or a verification gate finished with Landlock protections active. Run fields: `task`, `run`, `agent`, `mode` (`writes` or `full`), `status` (the formatted status line, e.g. `sandbox: full (files, signals, abstract_sockets)`). Gate fields: `task`, `head`, `mode` (`writes`), `log`; command output remains in the gate log and its sandbox mode is also saved in `gate-<n>.verification.json`. Stored in daemon history from schema 67. |
 | `sandbox_unavailable` | `error` | A sandboxed run or verification gate could not start because the kernel or system lacks the required Landlock level; it never runs unrestricted. Run fields: `task`, `run`, `agent`, `mode`, `error`. Gate fields: `task`, `cause` (`sandbox_unavailable`), `error`; the gate is refused before its command starts. Stored in daemon history from schema 67. |
 | `packed_refs_not_relocated` | `warn` | `<common>/packed-refs` could not be relocated into `<common>/packed-refs.d/` before starting a sandboxed run; the run proceeds anyway (git may still print `packed-refs.lock: Permission denied`). Fields: `task`, `run`, `common`, `reason` (`busy`, `unexpected`, `io_error`, or `task_failed`), and optionally `operation` and `error`. Stored in daemon history from schema 69. |
+
+### Gate test census
+
+| Event | Level | Meaning |
+|---|---|---|
+| `test_census_mismatch` | `warn` | The gate ran a different number of tests than the tip commit lists, or its captured output has no unique nextest summary. Fields: `task`, `listed` (non-ignored tests in the tip inventory), `ran` (tests run), `skipped` (tests skipped), `log` (the gate log). Counts are numeric; `ran` and `skipped` are absent when the summary is missing or ambiguous. |
