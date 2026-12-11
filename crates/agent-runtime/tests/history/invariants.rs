@@ -12,6 +12,52 @@ use rusqlite::{Connection, ErrorCode};
 
 use super::support::{complete, database};
 
+#[test]
+fn run_control_activity_round_trips_as_cli_without_login_or_run_task() {
+    use agent_core::cli::ActivityEvent;
+    use agent_core::history::Step;
+    use agent_core::protocol::{Client, ControlAction};
+
+    let (_dir, path, mut db) = database();
+    let start = complete(1).runs.remove(0).start;
+    let step = Step {
+        run: start.run.clone(),
+        number: NonZeroU32::new(1).unwrap(),
+        at: start.at,
+        event: ActivityEvent::Control {
+            action: ControlAction::Pause,
+            by: Client::Run {
+                task: start.task.clone(),
+            },
+        },
+    };
+
+    db.write(&[
+        Record::Run(Box::new(start.clone())),
+        Record::Step(Box::new(step.clone())),
+    ])
+    .unwrap();
+
+    let raw = Connection::open(&path).unwrap();
+    let identity: (String, Option<String>) = raw
+        .query_row("SELECT client, login FROM steps", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(identity, ("cli".to_owned(), None));
+    let expected = Step {
+        event: ActivityEvent::Control {
+            action: ControlAction::Pause,
+            by: Client::Cli,
+        },
+        ..step
+    };
+    let reader = Reader::open(&path).unwrap();
+    let steps = reader.steps(&start.run).unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].value, expected);
+}
+
 /// Proves the database enforces the constraint, then bypasses it to exercise the reader independently.
 fn corrupt(raw: &Connection, sql: &str, value: &str) {
     let error = raw.execute(sql, [value]).unwrap_err();

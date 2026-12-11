@@ -247,6 +247,10 @@ impl Redactor {
                 by: Client::Dashboard { login },
                 ..
             } => return !self.contains(login.as_str()),
+            ActivityEvent::Control {
+                by: Client::Run { task },
+                ..
+            } => return !self.contains(task.as_str()),
             ActivityEvent::Control { by: Client::Cli, .. } => {}
         }
         true

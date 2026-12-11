@@ -874,8 +874,10 @@ impl HistoryEvent {
                     Target::Task(id) => id.as_str(),
                     Target::Round(id) => id.as_str(),
                 }];
-                if let Client::Dashboard { login } = by {
-                    found.push(login.as_str());
+                match by {
+                    Client::Cli => {}
+                    Client::Dashboard { login } => found.push(login.as_str()),
+                    Client::Run { task } => found.push(task.as_str()),
                 }
                 found.extend(tasks.iter().map(TaskId::as_str));
                 found

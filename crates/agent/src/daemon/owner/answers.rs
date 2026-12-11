@@ -258,7 +258,7 @@ impl Owner {
             }));
         }
         let via = match client {
-            Client::Cli => AnsweredVia::Command,
+            Client::Cli | Client::Run { .. } => AnsweredVia::Command,
             Client::Dashboard { .. } => AnsweredVia::Dashboard,
         };
         let split = self.record_answer(&task, &open, via, &answered).await?;
