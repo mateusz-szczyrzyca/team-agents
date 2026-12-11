@@ -4602,3 +4602,94 @@ async fn correction_prompt_quotes_the_refused_path_and_its_rule() {
         assert!(prompt.contains(detail), "missing {detail:?} in {prompt}");
     }
 }
+
+#[tokio::test]
+async fn exists_checks_judge_the_commit_and_name_uncommitted_paths_without_failing_a_pass() {
+    use crate::daemon::settle::Settled;
+    use agent_core::plan::judge::JudgementState;
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+
+    let daemon = with_bounces(&solo_state(), 0);
+    let worktree = daemon.scenario(1, "done");
+    std::fs::create_dir_all(worktree.join(".agent")).unwrap();
+    std::fs::write(
+        worktree.join(".agent/plan.md"),
+        concat!(
+            "Finish it.\n\n1. Work\n",
+            "[x] 1.1 Committed file\n    Check: exists committed.txt\n",
+            "[x] 1.2 Uncommitted file\n    Check: exists live-only.txt\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(worktree.join("committed.txt"), "committed\n").unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "Judged"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&worktree)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    std::fs::remove_file(worktree.join("committed.txt")).unwrap();
+    std::fs::write(worktree.join("live-only.txt"), "not committed\n").unwrap();
+    let started = history_for_test(&daemon.home.history_file());
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let mut owner = owner.with_history(started.history.clone());
+    let located = owner.locate(&task(1)).unwrap();
+
+    owner
+        .plan_at_end(
+            &task(1),
+            &located,
+            &RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+            Settled::Status(TaskStatus::Done),
+        )
+        .await
+        .unwrap();
+
+    started.writer.close().unwrap();
+    let committed = judgement_of(&daemon, "1.1");
+    let uncommitted = judgement_of(&daemon, "1.2");
+    if matches!(
+        agent_runtime::sandbox::probe_kernel(),
+        agent_runtime::sandbox::KernelSupport::UnsupportedOs | agent_runtime::sandbox::KernelSupport::NoLandlock
+    ) {
+        for result in [&committed, &uncommitted] {
+            assert_eq!(result.state, JudgementState::Mismatch);
+            assert!(result.reason.as_deref().unwrap().contains("sandbox_unavailable"));
+        }
+        return;
+    }
+    assert_eq!(committed.state, JudgementState::Confirmed);
+    assert_eq!(uncommitted.state, JudgementState::Mismatch);
+    for result in [&committed, &uncommitted] {
+        let reason = result.reason.as_deref().expect("uncommitted paths must be named");
+        for text in [
+            "uncommitted, not judged:",
+            "committed.txt",
+            "live-only.txt",
+            "commit them",
+        ] {
+            assert!(reason.contains(text), "{reason}");
+        }
+    }
+    let verify = daemon.home.root().join("verify").join(task(1).as_str());
+    assert_eq!(std::fs::read_dir(verify).unwrap().count(), 0);
+}
