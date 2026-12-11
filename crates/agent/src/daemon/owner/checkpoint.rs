@@ -21,10 +21,11 @@ use agent_core::log::LogEvent;
 use agent_core::plan::judge::JudgementState;
 use agent_core::state::{CommitId, Completion, ItemPhase, PhaseKind, PrNumber, Round, RoundEnd, Timestamp};
 use agent_core::task_list::requirements::Requirement;
+use agent_runtime::git::CommitIdentity;
 use agent_runtime::git::Revision;
 use agent_runtime::history::{Flush, Reader};
 use agent_runtime::process::error_chain;
-use agent_runtime::snapshot::{branch_commits, prune_snapshots, take_checkpoint_snapshot};
+use agent_runtime::snapshot::{branch_commits_with_git, prune_snapshots_with_git, take_checkpoint_snapshot_with_git};
 
 use super::Owner;
 use super::briefing::{PlanFileError, standing_states, try_read_plan};
@@ -521,9 +522,20 @@ impl Owner {
             .get(&(round.clone(), facts.task.clone()))
             .and_then(|last| last.snapshot.clone());
         let taken = match validate_worktree_path(&facts.worktree) {
-            Ok(worktree) => take_checkpoint_snapshot(&worktree, round, &facts.task, previous.as_deref())
-                .await
-                .map_err(|error| error_chain(&error)),
+            Ok(worktree) => {
+                let git = self.task_git_with_identity(
+                    &facts.task,
+                    &worktree,
+                    CommitIdentity::new(
+                        "team-agents".to_owned(),
+                        "team-agents@team-agents.invalid".to_owned(),
+                        None,
+                    ),
+                );
+                take_checkpoint_snapshot_with_git(&git, round, &facts.task, previous.as_deref())
+                    .await
+                    .map_err(|error| error_chain(&error))
+            }
             Err(cause) => Err(cause),
         };
         if cause == CheckpointCause::DaemonStarted
@@ -617,7 +629,16 @@ impl Owner {
             failed("the repository of the team is not configured any more");
             return None;
         };
-        let commits = match branch_commits(&worktree, &facts.task, base).await {
+        let git = self.task_git_with_identity(
+            &facts.task,
+            &worktree,
+            CommitIdentity::new(
+                "team-agents".to_owned(),
+                "team-agents@team-agents.invalid".to_owned(),
+                None,
+            ),
+        );
+        let commits = match branch_commits_with_git(&git, &facts.task, base).await {
             Ok(commits) => commits,
             Err(error) => {
                 failed(&error_chain(&error));
@@ -720,9 +741,19 @@ impl Owner {
             return;
         };
         let pruned = match validate_worktree_path(worktree) {
-            Ok(worktree) => prune_snapshots(&worktree, round, &references)
-                .await
-                .map_err(|error| error_chain(&error)),
+            Ok(worktree) => {
+                let git = self.git_for_checkout(
+                    &worktree,
+                    CommitIdentity::new(
+                        "team-agents".to_owned(),
+                        "team-agents@team-agents.invalid".to_owned(),
+                        None,
+                    ),
+                );
+                prune_snapshots_with_git(&git, round, &references)
+                    .await
+                    .map_err(|error| error_chain(&error))
+            }
             Err(cause) => Err(cause),
         };
         if let Err(error) = pruned {

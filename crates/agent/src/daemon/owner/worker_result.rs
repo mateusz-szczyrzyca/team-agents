@@ -24,7 +24,7 @@ use agent_core::state::{CommitId, Timestamp};
 use agent_runtime::agentbus::{
     DelegationRequest, DelegationStatus, DelegationUpdate, FailureClass, OwnedOutcome, RequestId,
 };
-use agent_runtime::git::{BringOver, CommitIdentity, Git, Revision};
+use agent_runtime::git::{BringOver, Git, Revision};
 use agent_runtime::plan::check::{CheckContext, execute_request_check, read_check_tail, request_check_outcome};
 use agent_runtime::process::error_chain;
 use agent_runtime::request_workspace::{self, CompleteError, RequestWorkspace, WorkspaceError};
@@ -170,10 +170,7 @@ impl Owner {
     /// there.
     pub(super) fn git_of(&self, team: &TeamId, task: &TaskId, agent: &AgentName) -> Option<Git> {
         let worktree = self.worktree_of_task(team, task)?;
-        Some(Git::new(
-            worktree,
-            CommitIdentity::for_agent(self.parts.settings.config.git(), agent),
-        ))
+        Some(self.task_git_for(task, &worktree, agent))
     }
 
     /// The worktree of `task`, a task of `team`.
@@ -958,10 +955,7 @@ impl Owner {
                     error_chain(&error)
                 ))
             })?;
-            Git::new(
-                worktree,
-                CommitIdentity::for_agent(self.parts.settings.config.git(), &pending.worker),
-            )
+            self.task_git_for(&record.record().worker_task, &worktree, &pending.worker)
         } else {
             let Some(git) = self.git_of(&pending.team, &pending.worker_task, &pending.worker) else {
                 return Err(fail("the worker's worktree cannot be reached".to_owned()));

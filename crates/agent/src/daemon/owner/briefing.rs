@@ -29,7 +29,7 @@ use agent_runtime::run::compose::{
     BriefingStep, CheckpointFacts, ComposeError, PlanHeadings, briefing_variables_with, checkpoint_state_variables,
 };
 use agent_runtime::run::outcome::read_outcome;
-use agent_runtime::snapshot::{SnapshotError, take_snapshot};
+use agent_runtime::snapshot::{SnapshotError, take_snapshot_with_git};
 use agent_runtime::text_file::read_text_file;
 
 use super::plan_told::PlanTextDigest;
@@ -366,7 +366,7 @@ impl Owner {
             source,
         })?;
         // The bus retargets unread messages to the replacement before its run starts.
-        let git = Git::new(worktree.clone(), CommitIdentity::for_agent(config.git(), &agent));
+        let git = self.task_git_for(task, &worktree, &agent);
         let reader = (agent, team.id().clone());
         // What the runs of the task did is read before anything of the checkpoints: a history that cannot be read fails the
         // start with the error of the runs.
@@ -794,7 +794,16 @@ impl Owner {
     ) -> Result<String, BriefingProblem> {
         let now = Timestamp::now(&self.parts.clock)?;
         let warn_bytes = self.parts.settings.config.snapshot().warn_mb.saturating_mul(MEGABYTE);
-        let record = take_snapshot(worktree, round, task, now, warn_bytes).await?;
+        let git = self.task_git_with_identity(
+            task,
+            worktree,
+            CommitIdentity::new(
+                "team-agents".to_owned(),
+                "team-agents@team-agents.invalid".to_owned(),
+                None,
+            ),
+        );
+        let record = take_snapshot_with_git(&git, round, task, now, warn_bytes).await?;
         let reference = format!("refs/agents/snapshots/{round}/{task}/{}", record.number);
         self.history.record(Record::Snapshot(Box::new(record)));
         self.prune_after_snapshot(worktree, round, task, now).await;

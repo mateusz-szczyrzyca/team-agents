@@ -10,7 +10,7 @@ use agent_core::state::{InvalidTimestamp, TaskRef, Timestamp};
 use agent_runtime::agentbus::{AgentBus, AgentBusError};
 use agent_runtime::clock::SharedClock;
 use agent_runtime::findings::{ShownFindings, ShownFindingsError};
-use agent_runtime::git::{ChangedFilesError, CommitIdentity, Git};
+use agent_runtime::git::{ChangedFilesError, CommitIdentity};
 use agent_runtime::harness_prompts::{HarnessPrompts, RenderTextError};
 use agent_runtime::store::Home;
 use std::path::PathBuf;
@@ -233,7 +233,8 @@ async fn owner_paths(
         .ok_or_else(|| FindingsError::NonUtf8 { path: worktree.clone() })?
         .parse::<AbsolutePath>()?;
     let identity = CommitIdentity::for_agent(ctx.settings.config.git(), &source.member.agent().name().parse()?);
-    let mut paths = Git::new(absolute, identity).changed_files(&"main".parse()?).await?;
+    let git = agent_runtime::git::task::TaskGit::new(ctx.home.clone()).git(source.member.task(), &absolute, identity);
+    let mut paths = git.changed_files(&"main".parse()?).await?;
     if let Some(item) = super::start::assigned_item(source.team, source.member.agent()) {
         for text in [
             Some(item.title.as_str()),

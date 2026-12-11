@@ -167,7 +167,7 @@ impl Owner {
                 let identity = AgentName::from_str(agent)
                     .map(|name| CommitIdentity::for_agent(self.parts.settings.config.git(), &name))
                     .map_err(|error| error_chain(&error))?;
-                Ok(Git::new(worktree, identity))
+                Ok(self.task_git_with_identity(task, &worktree, identity))
             });
         let outcome = match git {
             Ok(git) => put_on(&git, &target).await,

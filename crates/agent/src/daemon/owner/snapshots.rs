@@ -11,10 +11,10 @@ use agent_core::ids::{RoundId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::snapshot_prune::{HeldSnapshot, PruneReason, SnapshotPrune};
 use agent_core::state::{RunEnd, RunState, Timestamp};
-use agent_runtime::git::{CommitIdentity, Git, Snapshot as GitSnapshot};
+use agent_runtime::git::{CommitIdentity, Snapshot as GitSnapshot};
 use agent_runtime::history::Reader;
 use agent_runtime::process::error_chain;
-use agent_runtime::snapshot::{PruneRule, PrunedSnapshots, prune_numbered_snapshots, take_snapshot};
+use agent_runtime::snapshot::{PruneRule, PrunedSnapshots, prune_numbered_snapshots_with_git, take_snapshot_with_git};
 use tracing::Instrument;
 
 use super::Owner;
@@ -69,7 +69,12 @@ impl Owner {
                     continue;
                 }
             };
-            match take_snapshot(&worktree, &target.round, &target.task, now, warn_bytes)
+            let git = self.task_git_with_identity(
+                &target.task,
+                &worktree,
+                CommitIdentity::new(CHECKOUT_NAME.to_owned(), CHECKOUT_EMAIL.to_owned(), None),
+            );
+            match take_snapshot_with_git(&git, &target.round, &target.task, now, warn_bytes)
                 .instrument(span.clone())
                 .await
             {
@@ -169,7 +174,11 @@ impl Owner {
         now: Timestamp,
     ) -> Vec<PrunedSnapshots> {
         self.remember_checkout(worktree).await;
-        let report = prune_numbered_snapshots(worktree, rule).await;
+        let git = self.git_for_checkout(
+            worktree,
+            CommitIdentity::new(CHECKOUT_NAME.to_owned(), CHECKOUT_EMAIL.to_owned(), None),
+        );
+        let report = prune_numbered_snapshots_with_git(&git, rule).await;
         if let Some(failure) = &report.failure {
             tracing::warn!(
                 event = LogEvent::SnapshotFailed.as_str(),
@@ -196,11 +205,12 @@ impl Owner {
     /// be pruned once every worktree of the repository is gone. Only a change of the record is written. A failure is logged
     /// and the prune goes on: the next prune records it again.
     pub(super) async fn remember_checkout(&self, worktree: &AbsolutePath) {
-        let Some((repo, _task)) = self.parts.store.home().worktree_of(worktree.as_path()) else {
+        let Some((repo, task)) = self.parts.store.home().worktree_of(worktree.as_path()) else {
             return;
         };
-        let git = Git::new(
-            worktree.clone(),
+        let git = self.task_git_with_identity(
+            &task,
+            worktree,
             CommitIdentity::new(CHECKOUT_NAME.to_owned(), CHECKOUT_EMAIL.to_owned(), None),
         );
         let checkout = match checkout_of(&git).await {

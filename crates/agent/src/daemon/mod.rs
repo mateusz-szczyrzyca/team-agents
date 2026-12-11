@@ -366,23 +366,18 @@ async fn run_with_rng_and_log_layer(
         .with_subscriber(dispatch.clone())
         .await;
     log_layer.attach_history(opened.history.clone());
-    let agent_binary_dir = match setup.agent_binary_dir {
-        Some(dir) => dir,
-        None => resolve_agent_binary_dir()?,
-    };
-    let engine = RunEngine::new(EngineParts {
-        store: Arc::clone(&store),
-        texts: Arc::clone(&daemon_texts.texts),
-        config: Arc::new(settings.config.clone()),
-        secrets: Arc::new(settings.secrets.clone()),
-        supervisor: Supervisor::new(MAX_RUNS),
-        clock: setup.clock.clone(),
-        local_offset: setup.local_offset,
-        timings: timings.run,
-        agent_binary_dir: agent_binary_dir.clone(),
-    })
-    .with_history(opened.history.clone())
-    .with_prompts_dir(setup.prompts_dir.clone());
+    let agent_binary_dir = setup
+        .agent_binary_dir
+        .clone()
+        .map_or_else(resolve_agent_binary_dir, Ok)?;
+    let task_git = agent_runtime::git::task::TaskGit::new(store.home().clone());
+    let engine = build_run_engine(
+        (&store, &daemon_texts, &settings, &setup),
+        timings.run,
+        agent_binary_dir.clone(),
+        opened.history.clone(),
+        task_git.clone(),
+    );
     let notifier = Notifier::from_config(settings.config.notifications(), store.home(), &settings.secrets);
     let listener = server::bind(&setup.home).await?;
 
@@ -410,7 +405,8 @@ async fn run_with_rng_and_log_layer(
         stop_grace: timings.run.stop_grace,
     };
     let policy = gate::GateConfiguration::from(&settings.config);
-    let gate_service = gate::run_configured(gate_jobs, gate_parts, opened.history.clone(), policy, shutdown.clone());
+    let hist = opened.history.clone();
+    let gate_service = gate::run_bound(gate_jobs, gate_parts, hist, policy, task_git.clone(), shutdown.clone());
     sides.spawn(Scoped::new(gate_service, dispatch.clone()));
 
     let owner = Owner::new(
@@ -437,7 +433,8 @@ async fn run_with_rng_and_log_layer(
         shutdown.clone(),
     )
     .with_gate(gates)
-    .with_history(opened.history.clone());
+    .with_history(opened.history.clone())
+    .with_task_git(task_git);
     let owner = attach_pulls(owner, daemon_texts.pulls, &dispatch);
     log_start(&setup.home, &dispatch);
     let owned_end = Scoped::new(owner.run(requests), dispatch.clone()).await;
@@ -451,6 +448,30 @@ async fn run_with_rng_and_log_layer(
     server::remove(&setup.home).await.map_err(DaemonError::RemoveSocket)?;
     owned_end?;
     failure.map_or(Ok(()), Err)
+}
+
+/// Builds the daemon's run engine sharing `task_git` and `history`.
+fn build_run_engine(
+    (store, daemon_texts, settings, setup): (&Arc<StateStore>, &DaemonTexts, &Settings, &DaemonSetup),
+    timings: agent_runtime::run::RunTimings,
+    agent_binary_dir: AbsolutePath,
+    history: agent_runtime::history::History,
+    task_git: agent_runtime::git::task::TaskGit,
+) -> RunEngine {
+    RunEngine::new(EngineParts {
+        store: Arc::clone(store),
+        texts: Arc::clone(&daemon_texts.texts),
+        config: Arc::new(settings.config.clone()),
+        secrets: Arc::new(settings.secrets.clone()),
+        supervisor: Supervisor::new(MAX_RUNS),
+        clock: setup.clock.clone(),
+        local_offset: setup.local_offset,
+        timings,
+        agent_binary_dir,
+    })
+    .with_history(history)
+    .with_prompts_dir(setup.prompts_dir.clone())
+    .with_task_git(task_git)
 }
 
 /// Configures the installed process layer, or creates the isolated layer used by daemon tests.

@@ -1094,10 +1094,8 @@ fn git_of(ctx: &Context<'_>, found: &TaskRef<'_>, working: &std::path::Path) -> 
         path: working.to_path_buf(),
         source: Some(source),
     })?;
-    Ok(Git::new(
-        worktree,
-        CommitIdentity::for_agent(ctx.settings.config.git(), &found.member.agent().name().parse()?),
-    ))
+    let identity = CommitIdentity::for_agent(ctx.settings.config.git(), &found.member.agent().name().parse()?);
+    Ok(agent_runtime::git::task::TaskGit::new(ctx.home.clone()).git(found.member.task(), &worktree, identity))
 }
 
 /// Uses the reviewed commit when it remains an ancestor, otherwise explains the base diff.
