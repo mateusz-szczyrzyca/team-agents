@@ -29,7 +29,7 @@ async fn supervised_output_goes_to_the_daemons_pipe_instead_of_checkout_files() 
     let mut captured = String::new();
     reader.read_to_string(&mut captured).await?;
     assert_eq!(captured, "stdoutstderr");
-    assert_eq!(spec.stdout_file.try_exists()?, false);
-    assert_eq!(spec.stderr_file.try_exists()?, false);
+    assert!(!spec.stdout_file.try_exists()?);
+    assert!(!spec.stderr_file.try_exists()?);
     Ok(())
 }
