@@ -1093,3 +1093,32 @@ fn oversized_sandbox_status_is_reported_unreadable_without_aborting_debug() {
     );
     assert!(!summary.contains("- sandbox: xxxx"), "{summary}");
 }
+
+#[tokio::test]
+async fn debug_reports_verification_defaults_and_explicit_cache_and_sandbox_policies() {
+    for (setting, expected) in [
+        ("", "- verify: sandbox=true keep_target=false"),
+        (
+            "[verify]\nsandbox = false\nkeep_target = true\n",
+            "- verify: sandbox=false keep_target=true",
+        ),
+    ] {
+        let (_dir, home, args) = fixture();
+        std::fs::write(
+            home.config_file(),
+            format!("[agents.codex-1]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex-1\"]\n{setting}"),
+        )
+        .expect("configuration");
+        let result = execute_debug(&home, args, None, &mut Vec::new())
+            .await
+            .expect("debug bundle");
+        let summary = std::fs::read_to_string(result.summary_path).expect("summary");
+        assert_eq!(
+            summary
+                .lines()
+                .filter(|line| line.contains("verify:"))
+                .collect::<Vec<_>>(),
+            vec![expected]
+        );
+    }
+}
