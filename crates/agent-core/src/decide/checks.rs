@@ -506,10 +506,11 @@ impl Issue {
 /// segments, anchored at the root, so `Allow: tests::*` covers `tests::a_record_is_kept`. A name that cannot be a
 /// root-relative path is covered by no allowance; the human's answer still allows it.
 fn allowance_for_name<'a>(
-    _allowances: &'a [crate::task_allowance::TaskAllowance],
-    _name: &str,
+    allowances: &'a [crate::task_allowance::TaskAllowance],
+    name: &str,
 ) -> Option<&'a crate::task_allowance::TaskAllowance> {
-    None
+    let path = name.parse::<RepoPath>().ok()?;
+    allowances.iter().find(|allowance| allowance.matches(&path))
 }
 
 /// The issues the checks find in `facts`, under the lists of `rules`, without those about a [`Subject`] in `allowed`:
@@ -554,8 +555,11 @@ pub fn assess_pushed(
 /// each name, the cause the census adds beside [`Issue::TestChanged`]. The caller judges, allows and groups them as any
 /// other issue, so a round with a removed test is sent back exactly as a round that changed an existing test.
 #[must_use]
-pub fn removed_test_issues(_removed: &[String]) -> Vec<Issue> {
-    Vec::new()
+pub fn removed_test_issues(removed: &[String]) -> Vec<Issue> {
+    removed
+        .iter()
+        .map(|name| Issue::RemovedTest { name: name.clone() })
+        .collect()
 }
 
 /// The protected paths `file` touches: where it was when it moved out of one and where it is when it is in one, each
