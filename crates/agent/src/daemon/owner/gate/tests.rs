@@ -286,8 +286,14 @@ async fn a_gate_asked_through_the_socket_runs_in_the_worktree_and_answers_with_t
         Path::new(checkout).file_name(),
         Some(std::ffi::OsStr::new(task(1).as_str()))
     );
-    assert!(Path::new(checkout).starts_with(daemon.home.root().join("verify").join(task(1).as_str())), "{printed}");
-    assert_ne!(Path::new(checkout), daemon.home.worktree_dir(&repo(), &task(1)).as_path());
+    assert!(
+        Path::new(checkout).starts_with(daemon.home.root().join("verify").join(task(1).as_str())),
+        "{printed}"
+    );
+    assert_ne!(
+        Path::new(checkout),
+        daemon.home.worktree_dir(&repo(), &task(1)).as_path()
+    );
     let finished = events
         .until("the gate's event", |event| match &event.event {
             agent_core::protocol::EventKind::GateFinished { task, outcome, .. } => Some((task.clone(), *outcome)),
