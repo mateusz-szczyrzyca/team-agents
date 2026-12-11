@@ -420,6 +420,7 @@ impl LogEvent {
             | Self::SnapshotFailed
             | Self::SnapshotLarge
             | Self::RequestRefused
+            | Self::ControlRefused
             | Self::DeliveryClosed
             | Self::WorktreeSwitchRefused
             | Self::PublishOffBranch
@@ -445,7 +446,6 @@ impl LogEvent {
             | Self::SerenaReminderRefused
             | Self::PackedRefsNotRelocated => LogLevel::Warn,
             Self::PublishSkipped
-            | Self::ControlRefused
             | Self::TeamChanged
             | Self::MembersTraded
             | Self::FindingsShown
