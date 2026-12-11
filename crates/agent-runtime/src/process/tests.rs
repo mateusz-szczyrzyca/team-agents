@@ -1,3 +1,5 @@
+//! Supervisor pipe capture without checkout-visible output files.
+
 use super::*;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;

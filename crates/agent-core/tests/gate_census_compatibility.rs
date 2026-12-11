@@ -1,3 +1,5 @@
+//! Compatibility of baseline gate records and census mismatch outcomes.
+
 use agent_core::state::GateRecord;
 
 #[test]
