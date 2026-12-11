@@ -1368,7 +1368,7 @@ pub(super) async fn run_configured(
     run_configured_with_census(jobs, census, parts, history, configuration, shutdown).await;
 }
 
-/// [`run_configured`] that also serves the census listings of `census`, between the gates in the order they arrive.
+/// Like `run_configured`, but also serves the census listings of `census`, between the gates in the order they arrive.
 pub(super) async fn run_configured_with_census(
     mut jobs: mpsc::Receiver<GateJob>,
     mut census: mpsc::Receiver<census::CensusJob>,
