@@ -554,6 +554,8 @@ async fn a_gate_of_a_task_that_was_stopped_while_it_waited_is_not_run() {
 #[tokio::test]
 async fn a_gate_that_is_stopped_while_it_runs_ends_with_what_it_started_and_records_nothing() {
     let mut rig = Rig::new().await;
+    // This fixture writes its PID outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     let pid_file = rig.home.root().join("pid");
     let (job, answer) = rig.job(1, &format!("echo $$ > {pid_file:?}; sleep 30"), LONG);
