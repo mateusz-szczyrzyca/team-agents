@@ -2,6 +2,10 @@
 //! refused, and a SIGTERM that ends the daemon and its runs with no process of theirs left.
 
 #[cfg(test)]
+#[path = "support/recorded_worktree.rs"]
+mod recorded_worktree;
+
+#[cfg(test)]
 mod daemon_process {
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Output, Stdio};
@@ -121,7 +125,7 @@ mod daemon_process {
         state.insert_team(team).unwrap();
         std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
         let worktree = home.worktree_dir(&repo, &task);
-        std::fs::create_dir_all(&worktree).unwrap();
+        crate::recorded_worktree::create(&home, &worktree, "fixture\n");
         std::fs::write(worktree.join(".fake-scenario"), scenario).unwrap();
     }
 
@@ -352,7 +356,7 @@ mod daemon_process {
         state.insert_team(team).unwrap();
         std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
         let worktree = home.worktree_dir(&repo, &task);
-        std::fs::create_dir_all(&worktree).unwrap();
+        crate::recorded_worktree::create(&home, &worktree, "fixture\n");
         let questions = home.questions_file(&task, NonZeroU32::MIN);
         std::fs::write(
             worktree.join(".fake-scenario"),
