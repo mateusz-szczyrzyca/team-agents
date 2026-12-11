@@ -948,8 +948,13 @@ impl Member {
     /// Moves a task to [`TaskStatus::Failed`] after a daemon Git boundary refusal, without requiring a current run or
     /// loosening ordinary status transitions. Returns `true` when the status changed and `false` if already failed.
     pub fn fail_git_boundary(&mut self) -> bool {
-        let _ = self;
-        false
+        if self.status == TaskStatus::Failed {
+            return false;
+        }
+        self.status = TaskStatus::Failed;
+        self.waiting_since = None;
+        self.idle = None;
+        true
     }
 
     /// Records that the task is started anew, in a new session, after `trouble` made the runs of the session it had go
