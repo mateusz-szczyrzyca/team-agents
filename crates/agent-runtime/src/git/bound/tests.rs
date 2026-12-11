@@ -527,7 +527,7 @@ async fn bound_git_reports_the_no_follow_error_for_each_pointer_symlink() {
         } else {
             fixture.admin.join(name)
         };
-        let saved = fixture._temp.path().join("saved-pointer");
+        let saved = fixture.worktree.parent().expect("fixture root").join("saved-pointer");
         std::fs::rename(&pointer, &saved).expect("save pointer");
         symlink(&saved, &pointer).expect("pointer symlink");
 
