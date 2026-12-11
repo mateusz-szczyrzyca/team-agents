@@ -127,3 +127,20 @@ async fn credentials_redact_attached_history_in_either_builder_order() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_failed_launch_preparation_after_issuing_a_credential_revokes_it() {
+    let mut env = env().await;
+    let registry = RunTokens::new(|| Ok(token()), RuntimeSecrets::default());
+    env.engine = env.engine.with_control_tokens(registry.clone());
+    let blocked = env.home.task_dir(&env.task).join("session-prompt.md");
+    std::fs::create_dir_all(&blocked).unwrap();
+    let error = env
+        .engine
+        .run(env.job("done", Env::new_session()), &CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, RunError::LayDown { .. }));
+    assert_eq!(registry.active().len(), 0);
+    assert!(!env.worktree.path().join(".fake-child").try_exists().unwrap());
+}
