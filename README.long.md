@@ -238,8 +238,13 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
 
 The shared authorization policy distinguishes the owner's credential, tokenless human clients and live run
 credentials. It grants a run credential only the gate of that run's own task. This policy is preparatory: the
-daemon does not enforce it yet, so access to `agent.sock` still grants control of the daemon. Token lifecycle
-and daemon enforcement follow in the remaining parts of the control-socket change.
+daemon does not enforce it yet, so access to `agent.sock` still grants control of the daemon. The runtime now
+provides private, atomically replaced owner-token files and in-memory run credentials
+whose authority ends with their run. Optional engine wiring supplies `AGENT_RUN_TASK`, `AGENT_RUN_TOKEN` and
+`AGENT_RUN_HOME`; command-check environments stay unchanged. These facilities are not activated by the daemon
+yet. Registered runtime credentials are redacted from history and logs, including late output after a run ends;
+`agent debug` also cuts the contents of an existing `control.token` from collected data. Daemon activation and
+enforcement follow in the remaining part of the control-socket change.
 
 ### Security testing
 
