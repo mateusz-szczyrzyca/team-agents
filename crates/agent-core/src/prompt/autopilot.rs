@@ -131,6 +131,8 @@ pub enum AutopilotPrompt {
     NoticePublishQuestion,
     /// What the lead is told when it is done and the gate has not passed at the tip of its branch.
     GateNotPassed,
+    /// What the lead is told when the gate ran fewer tests than the branch lists.
+    GateTestCensusMismatch,
     /// What the lead is told when it is done, the gate passed, and its branch contains none of the finished items.
     BranchNotJoined,
     /// What the holder of a `PerItem` branch is told when its branch carries commits from another item or a non-base merge.
@@ -357,6 +359,7 @@ impl AutopilotPrompt {
         Self::RewrittenBranch,
         Self::NoticePublishQuestion,
         Self::GateNotPassed,
+        Self::GateTestCensusMismatch,
         Self::BranchNotJoined,
         Self::ForeignCommits,
         Self::TeamAsleep,
@@ -544,6 +547,7 @@ impl AutopilotPrompt {
             Self::ReviewGate => "harness/review/gate.md",
             Self::ReviewGateMissing => "harness/review/gate-missing.md",
             Self::GateNotPassed => "harness/pr/gate-not-passed.md",
+            Self::GateTestCensusMismatch => "harness/pr/gate-test-census-mismatch.md",
             Self::BranchNotJoined => "harness/pr/branch-not-joined.md",
             Self::ForeignCommits => "harness/pr/foreign-commits.md",
             Self::TeamAsleep => "harness/pr/team-asleep.md",
@@ -712,6 +716,7 @@ impl AutopilotPrompt {
             Self::PrLeadInstructions => &["description_file"],
             Self::ReviewGateMissing => &["head"],
             Self::GateNotPassed => &["branch", "reason", "sent", "limit"],
+            Self::GateTestCensusMismatch => &["branch", "listed", "ran", "skipped", "log", "sent", "limit"],
             Self::BranchNotJoined => BRANCH_VARIABLES,
             Self::ForeignCommits => &["branch", "base", "commits"],
             Self::TeamAsleep => &["team", "items", "minutes", "tasks", "woken", "limit"],

@@ -2481,3 +2481,74 @@ async fn a_checks_answer_saved_by_the_human_during_a_lead_run_that_ends_done_is_
         "{logs:?}"
     );
 }
+
+/// Installs a nextest boundary fake without changing any existing CLI behavior.
+fn census_fixture(rig: &Rig, mode: &str, inventory: &str, ran: usize) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = rig.home.root().join("census-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    std::fs::write(&cargo, format!("#!/bin/sh\nset -eu\n{inventory}\n")).unwrap();
+    std::fs::set_permissions(cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    let config = config
+        .replace("[verify]", &format!("[verify]\ncensus = \"{mode}\""))
+        .replace(
+            "[binaries]",
+            &format!(
+                "[binaries]\nagent_path = [\"{}\", \"/usr/bin\", \"/bin\"]",
+                bin.display()
+            ),
+        )
+        .replace(
+            "test ! -e gate-fails",
+            &format!("echo 'Summary [0.1s] {ran} tests run: {ran} passed, 0 skipped'"),
+        );
+    std::fs::write(rig.home.config_file(), config).unwrap();
+}
+
+#[tokio::test]
+async fn census_mismatch_returns_the_counts_to_the_round_and_off_publishes() {
+    for mode in ["nextest", "off"] {
+        let mut rig = Rig::new(
+            &[
+                normal("claude-1", "commit-clean,sleep"),
+                investigator("inv-r1", APPROVE),
+                investigator("inv-r2", APPROVE),
+            ],
+            5,
+            false,
+        )
+        .await;
+        census_fixture(
+            &rig,
+            mode,
+            r#"echo '{"rust-suites":{"fixture":{"testcases":{"a":{"ignored":false},"b":{"ignored":false}}}}}'"#,
+            1,
+        );
+        rig.start().await;
+        let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+        if mode == "nextest" {
+            rig.wait_for("the second run to retain its census prompt", || {
+                rig.repo
+                    .join(".git/fake-records")
+                    .join(tasks[0].as_str())
+                    .join(".fake-prompt-2")
+                    .exists()
+            })
+            .await;
+            let prompt = rig.kept_prompt(&tasks[0], 2);
+            rig.stop().await.unwrap();
+            assert!(prompt.contains("THE GATE DID NOT RUN EVERY TEST"), "{prompt}");
+            assert!(prompt.contains("lists 2 tests"), "{prompt}");
+            assert!(prompt.contains("ran 1 of them"), "{prompt}");
+            assert!(prompt.contains("gate-2.log"), "{prompt}");
+            assert_eq!(rig.github.calls("POST", &format!("/repos/{SLUG}/pulls")), []);
+        } else {
+            rig.item_where("1.1", "done", |phase| matches!(phase, ItemPhase::Done { .. }))
+                .await;
+            rig.stop().await.unwrap();
+            assert_eq!(rig.kept_runs(&tasks[0]), 1);
+        }
+    }
+}

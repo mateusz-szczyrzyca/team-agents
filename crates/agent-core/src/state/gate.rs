@@ -89,11 +89,7 @@ impl GateRecord {
     #[must_use]
     pub fn summary(&self) -> String {
         let head: String = self.result.head.as_str().chars().take(SHORT_COMMIT_LEN).collect();
-        let how = match self.result.outcome {
-            GateOutcome::Passed => "passed".to_owned(),
-            GateOutcome::Failed { exit_code } => format!("failed (exit {exit_code})"),
-            GateOutcome::TimedOut => "timed out".to_owned(),
-        };
+        let how = self.result.outcome.describe();
         let tree = match self.tree {
             GateTree::Clean => "",
             GateTree::NotClean => ", tree not clean",
@@ -117,6 +113,37 @@ pub enum GateOutcome {
     },
     /// The command ran longer than the configured gate timeout and was stopped.
     TimedOut,
+    /// The captured nextest summary did not account for all runnable tests.
+    TestCensusMismatch {
+        /// The number of non-ignored tests listed at the judged commit.
+        listed: usize,
+        /// The run count, absent when there was no unique summary.
+        ran: Option<usize>,
+        /// The skipped count, absent when there was no unique summary.
+        skipped: Option<usize>,
+    },
+}
+
+impl GateOutcome {
+    /// How the gate ended, in words for a person; an absent census count reads `unknown`, never a Rust `Option`.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match *self {
+            Self::Passed => "passed".to_owned(),
+            Self::Failed { exit_code } => format!("failed (exit {exit_code})"),
+            Self::TimedOut => "timed out".to_owned(),
+            Self::TestCensusMismatch { listed, ran, skipped } => format!(
+                "test_census_mismatch (listed {listed}, ran {}, skipped {})",
+                count_or_unknown(ran),
+                count_or_unknown(skipped)
+            ),
+        }
+    }
+}
+
+/// A census count for a person: its number, or `unknown` when no unique summary gave it.
+fn count_or_unknown(count: Option<usize>) -> String {
+    count.map_or_else(|| "unknown".to_owned(), |count| count.to_string())
 }
 
 /// How a [`GateOutcome`] is read; see [`strict_enum!`].
@@ -132,6 +159,15 @@ enum GateOutcomeWire {
     },
     /// See [`GateOutcome::TimedOut`].
     TimedOut,
+    /// See [`GateOutcome::TestCensusMismatch`].
+    TestCensusMismatch {
+        /// See [`GateOutcome::TestCensusMismatch`].
+        listed: usize,
+        /// See [`GateOutcome::TestCensusMismatch`].
+        ran: Option<usize>,
+        /// See [`GateOutcome::TestCensusMismatch`].
+        skipped: Option<usize>,
+    },
 }
 
 strict_enum!(GateOutcome, GateOutcomeWire);
@@ -220,6 +256,27 @@ mod tests {
 
         for (tree, outcome, expected) in cases {
             assert_eq!(record(tree, outcome).summary(), expected);
+        }
+    }
+
+    #[test]
+    fn a_census_mismatch_summary_writes_the_counts_as_numbers_or_unknown() {
+        let cases = [
+            (Some(1), Some(1), "ran 1, skipped 1"),
+            (None, None, "ran unknown, skipped unknown"),
+        ];
+
+        for (ran, skipped, expected) in cases {
+            let outcome = GateOutcome::TestCensusMismatch {
+                listed: 2,
+                ran,
+                skipped,
+            };
+
+            assert_eq!(
+                record(GateTree::Clean, outcome).summary(),
+                format!("test_census_mismatch (listed 2, {expected}) at 26b65de")
+            );
         }
     }
 

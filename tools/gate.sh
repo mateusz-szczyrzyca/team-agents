@@ -45,6 +45,9 @@ for step in "${STEPS[@]}"; do
   start=$SECONDS
   if make -s -C "$ROOT" "$step" > "$log" 2>&1; then
     printf 'ok    %-16s %4ss\n' "$step" $((SECONDS - start))
+    if [[ $step == rust ]]; then   # every nextest summary line of the passing run: the daemon counts them, a second one is refused
+      { grep -E '^[[:space:]]*Summary \[' "$log" || (($? == 1)); } | sed 's/^/  /'
+    fi
   else
     printf 'FAIL  %-16s %4ss  %s\n' "$step" $((SECONDS - start)) "${log#"$ROOT"/}"
     excerpt "$step" "$log"

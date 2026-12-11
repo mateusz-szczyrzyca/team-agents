@@ -51,7 +51,7 @@ mod worker_step_config_tests;
 pub use replacement::Replacement;
 pub use review_count::{ReviewCount, ReviewCountError};
 pub use sandbox::{InvalidSandboxMode, Sandbox, SandboxMode, SandboxPath, SandboxPathError, SandboxPathKey};
-pub use verify::Verify;
+pub use verify::{Census, Verify};
 
 use crate::state::RenewalLimit;
 use std::collections::{BTreeMap, HashSet};
