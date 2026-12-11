@@ -2560,3 +2560,61 @@ exit {exit}"#
         }
     }
 }
+
+#[tokio::test]
+async fn census_rejects_a_run_that_omits_a_default_filtered_binary() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut rig = Rig::new().await;
+    let config = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\nsandbox=false\ncensus='nextest'\n",
+    )
+    .unwrap();
+    rig.verify = *config.verify();
+    let bin = rig.home.root().join("filter-cargo");
+    std::fs::create_dir(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    std::fs::write(
+        &cargo,
+        r#"#!/bin/sh
+set -eu
+[ -f .config/nextest.toml ]
+case " $* " in
+    *' --ignore-default-filter '*) cat census-full.json ;;
+    *) cat census-filtered.json ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
+    rig.agent_path.insert(0, abs(&bin));
+    let worktree = rig.worktree(1);
+    std::fs::create_dir(worktree.join(".config")).unwrap();
+    std::fs::write(
+        worktree.join(".config/nextest.toml"),
+        "[profile.default]\ndefault-filter = 'not binary(hidden)'\n",
+    )
+    .unwrap();
+    std::fs::write(worktree.join("census-filtered.json"), r#"{"rust-suites":{"visible":{"status":"listed","testcases":{"one":{"ignored":false}}},"hidden":{"status":"skipped-default-filter","testcases":{}}}}"#).unwrap();
+    std::fs::write(worktree.join("census-full.json"), r#"{"rust-suites":{"visible":{"status":"listed","testcases":{"one":{"ignored":false}}},"hidden":{"status":"listed","testcases":{"one":{"ignored":false}}}}}"#).unwrap();
+    git(
+        &worktree,
+        &[
+            "add",
+            ".config/nextest.toml",
+            "census-filtered.json",
+            "census-full.json",
+        ],
+    );
+    git(&worktree, &["commit", "-qm", "Configure a default-filtered binary"]);
+    rig.start();
+    let record = recorded(rig.ask(1, "printf 'Summary [0.1s] 1 test run: 1 passed, 1 skipped\n'", LONG)).await;
+    assert_eq!(
+        record.result.outcome,
+        GateOutcome::TestCensusMismatch {
+            listed: 2,
+            ran: Some(1),
+            skipped: Some(1)
+        }
+    );
+}
