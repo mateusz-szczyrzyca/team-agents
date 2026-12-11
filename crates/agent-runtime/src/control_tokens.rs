@@ -1,9 +1,13 @@
 //! Private owner credentials and live-run credentials prepared for daemon activation.
 
-use std::io;
+use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use agent_core::protocol::ControlToken;
+
+/// Owner credentials may be read and written only by their owner.
+const OWNER_MODE: u32 = 0o600;
 
 /// Why a credential could not be generated or its owner file maintained.
 #[derive(Debug, thiserror::Error)]
@@ -41,8 +45,19 @@ pub type TokenFactory = fn() -> Result<ControlToken, TokenError>;
 /// Call on a blocking thread; the daemon owns the home lock before calling this.
 /// # Errors
 /// Returns [`TokenError::Write`] when writing, syncing or renaming fails.
-pub fn write_owner(_home: &Path, _token: &ControlToken) -> Result<(), TokenError> {
-    Ok(())
+pub fn write_owner(home: &Path, token: &ControlToken) -> Result<(), TokenError> {
+    let path = home.join("control.token");
+    let write = || -> io::Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(home)?;
+        file.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(OWNER_MODE))?;
+        file.write_all(token.expose().as_bytes())?;
+        file.flush()?;
+        file.as_file().sync_all()?;
+        file.persist(&path).map_err(|failed| failed.error)?;
+        std::fs::File::open(home)?.sync_all()
+    };
+    write().map_err(|source| TokenError::Write { path, source })
 }
 
 /// Removes the owner's file on clean shutdown; an already absent file is harmless.
@@ -50,6 +65,11 @@ pub fn write_owner(_home: &Path, _token: &ControlToken) -> Result<(), TokenError
 /// Call on a blocking thread after socket service has ended.
 /// # Errors
 /// Returns [`TokenError::Remove`] on a filesystem error other than a missing file.
-pub fn remove_owner(_home: &Path) -> Result<(), TokenError> {
-    Ok(())
+pub fn remove_owner(home: &Path) -> Result<(), TokenError> {
+    let path = home.join("control.token");
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(TokenError::Remove { path, source }),
+    }
 }
