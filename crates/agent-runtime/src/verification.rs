@@ -136,7 +136,14 @@ impl VerificationCheckout {
             .ok_or_else(|| VerificationError::Parent {
                 path: request.directory.as_path().to_owned(),
             })?;
-        let checkout = absolute(&request.directory.as_path().join("checkout"))?;
+        // The checkout carries its task's name, so the working directory of a gate tells which task it judges.
+        let task = parent
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| VerificationError::Parent {
+                path: request.directory.as_path().to_owned(),
+            })?;
+        let checkout = absolute(&request.directory.as_path().join(task))?;
         create_directory(parent).await?;
         tokio::fs::create_dir(request.directory.as_path())
             .await
