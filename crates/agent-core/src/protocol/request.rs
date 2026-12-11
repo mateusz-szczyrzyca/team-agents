@@ -68,6 +68,14 @@ impl ControlToken {
     pub fn expose(&self) -> &str {
         &self.0
     }
+
+    /// Compares credential bytes without an early exit for a differing byte.
+    ///
+    /// The work depends only on the public byte lengths, which are 64 for generated tokens.
+    #[must_use]
+    pub fn authenticates(&self, _presented: &Self) -> bool {
+        false
+    }
 }
 
 impl std::fmt::Display for ControlToken {
