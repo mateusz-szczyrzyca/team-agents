@@ -64,6 +64,8 @@ pub(super) struct CheckoutSettings {
     test_lock: AbsolutePath,
     /// The daemon's home; the checkouts are made below its `verify` directory.
     home: AbsolutePath,
+    /// Kernel capabilities used to decide whether verification can be confined before preparing a checkout.
+    support: KernelSupport,
 }
 
 impl CheckoutSettings {
@@ -84,12 +86,13 @@ impl CheckoutSettings {
         policy: Verify,
         test_lock: &Path,
         home: &AbsolutePath,
-        _support: KernelSupport,
+        support: KernelSupport,
     ) -> Result<Self, JudgedCheckoutError> {
         Ok(Self {
             policy,
             test_lock: absolute(test_lock)?,
             home: home.clone(),
+            support,
         })
     }
 }
@@ -188,7 +191,7 @@ pub(super) async fn checkout_of_commit(
             policy: settings.policy,
             test_lock: settings.test_lock.clone(),
             temporary_root: absolute(&std::env::temp_dir())?,
-            support: probe_kernel(),
+            support: settings.support,
         };
         match VerificationCheckout::prepare(request).await {
             Ok(checkout) => return Ok(checkout),
