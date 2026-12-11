@@ -1842,14 +1842,9 @@ async fn deferred_and_reviewer_target_cleanup_waits_until_parked_command_checks_
     ] {
         let output = std::process::Command::new("git")
             .current_dir(&dir)
-            .args([
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.com",
-                "-c",
-                "commit.gpgsign=false",
-            ])
+            .args(["-c", "user.name=Fixture"])
+            .args(["-c", "user.email=fixture@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .args(args)
