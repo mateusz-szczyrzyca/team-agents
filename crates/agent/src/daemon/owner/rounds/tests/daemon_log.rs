@@ -1967,7 +1967,7 @@ struct SandboxEventFixture {
     texts: Arc<agent_runtime::harness_prompts::HarnessPrompts>,
     /// Configuration with `sandbox.mode = "writes"`.
     config: Arc<agent_core::config::Config>,
-    /// Secrets setting a fake `HOME`.
+    /// Secrets setting a fake `HOME` and the `TMPDIR` of the runs, beside the home.
     secrets: Arc<agent_core::config::Secrets>,
 }
 
@@ -1980,14 +1980,21 @@ impl SandboxEventFixture {
         use agent_runtime::harness_prompts::HarnessPrompts;
         use agent_runtime::store::{Home, StateStore};
 
-        let dir = tempfile::Builder::new().prefix("ev-").tempdir_in("/var/tmp").unwrap();
+        // The home sits under the process's TMPDIR; the run's own TMPDIR is a sibling of it, as a sandboxed run refuses a
+        // home that overlaps a writable place.
+        let dir = tempfile::Builder::new()
+            .prefix("ev-")
+            .tempdir_in(std::env::temp_dir())
+            .unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let home_root = root.join("agents-home");
+        let home_root = root.join("h");
         let worktree = root.join("wt");
         let fake_home = root.join("fake-home");
+        let run_temp = root.join("run-tmp");
         let bin_dir = root.join("bin");
         std::fs::create_dir_all(&worktree).unwrap();
         std::fs::create_dir_all(&fake_home).unwrap();
+        std::fs::create_dir_all(&run_temp).unwrap();
         std::fs::create_dir_all(&bin_dir).unwrap();
         let git_init = std::process::Command::new("git")
             .args(["init", "-q"])
@@ -2011,8 +2018,17 @@ impl SandboxEventFixture {
             ))
             .unwrap(),
         );
-        let secrets =
-            Arc::new(Secrets::parse(&format!("[agent_env]\nHOME = \"{}\"\n", fake_home.display()), 0o600).unwrap());
+        let secrets = Arc::new(
+            Secrets::parse(
+                &format!(
+                    "[agent_env]\nHOME = \"{}\"\nTMPDIR = \"{}\"\n",
+                    fake_home.display(),
+                    run_temp.display()
+                ),
+                0o600,
+            )
+            .unwrap(),
+        );
         let prompts_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
         let texts = Arc::new(HarnessPrompts::load(&prompts_dir, &Language::default()).await.unwrap());
         Self {

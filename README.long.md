@@ -2749,7 +2749,8 @@ the gate still runs in the detached checkout. `agent debug` shows the configured
 
 Every gate gets fresh `CARGO_TARGET_DIR`, `CARGO_HOME`, `GOCACHE`, `GOPATH` and `XDG_CACHE_HOME` beneath its verification
 directory. `TMPDIR` is a fresh directory on the daemon's temporary filesystem, normally `/tmp`, rather than the
-`AGENTS_HOME` filesystem: tests can then use file timestamps beyond ext4's limit. The daemon removes both the checkout
+`AGENTS_HOME` filesystem: tests can then use file timestamps beyond ext4's limit. `SQLITE_TMPDIR` is set to the same
+directory, so SQLite does not fall back to `/var/tmp`, which the sandbox refuses. The daemon removes both the checkout
 and the temporary directory after the whole command group ends, including failure, timeout and cancellation.
 `[verify] keep_target = true` retains one task's Cargo target and Cargo home between gates; the default is `false`.
 Retention is faster, but an earlier commit's build can leave files that a later gate uses. Other caches remain fresh.
