@@ -921,9 +921,9 @@ impl Owner {
             outside: Vec::new(),
             found: None,
         };
-        // A request that writes files is judged by what the worker committed: whatever cannot be established is a reason to
-        // return the step, never a reason to bring something over.
-        if scope_of(&checked.files) == Scope::Files && checked.step.is_some() {
+        // Every check judges the commit captured here, including a request for facts without named files. Only a
+        // request that writes files also needs its changed paths checked before anything is brought over.
+        if checked.step.is_some() && (scope_of(&checked.files) == Scope::Files || work.check.is_some()) {
             match self.what_the_worker_left(pending, &work.files, workspace).await {
                 Ok((head, committed, outside)) => {
                     checked.head = Some(head);
@@ -941,7 +941,8 @@ impl Owner {
 
     /// What the worker's worktree holds: its commit, whether it committed since the request was given to it, the files its
     /// commits changed outside `allowed`; or why that cannot be established, or the worker left changes uncommitted. The
-    /// worktree and the commit the worker started from are the workspace's when the request was served in one.
+    /// worktree and the commit the worker started from are the workspace's when the request was served in one. A request
+    /// without named files only captures the current commit; it neither needs a new commit nor brings changes over.
     async fn what_the_worker_left(
         &self,
         pending: &Pending,
@@ -975,6 +976,9 @@ impl Owner {
             .rev_parse(&Revision::Head)
             .await
             .map_err(|error| fail(format!("the worker's commit cannot be read: {}", error_chain(&error))))?;
+        if allowed.is_empty() {
+            return Ok((head.to_string(), false, Vec::new()));
+        }
         // The commit the worker started from: the pending's base, or the workspace's base when the pending carries none.
         let base = pending
             .base
