@@ -410,8 +410,10 @@ async fn run_with_rng_and_log_layer(
     .with_control_tokens(run_tokens.clone())
     .with_prompts_dir(setup.prompts_dir.clone());
     let notifier = Notifier::from_config(settings.config.notifications(), store.home(), &settings.secrets);
-    let listener = server::bind(&setup.home).await?;
+    // The token is written before the socket is bound: a client that finds the socket must find the token too. A daemon
+    // that fails to bind leaves the file behind; no daemon listens then, and the next start replaces it.
     write_owner_token(setup.home.root().to_path_buf(), owner_token.clone()).await?;
+    let listener = server::bind(&setup.home).await?;
 
     let (inbox, requests) = mpsc::channel(INBOX);
     let (notices, deliveries) = mpsc::channel(notifier::QUEUE);
