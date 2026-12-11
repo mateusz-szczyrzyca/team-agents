@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use agent_core::config::{AbsolutePath, Config, EnvName, Program};
@@ -150,4 +151,110 @@ async fn verification_uses_pinned_detached_sources_and_private_environment_for_b
             1
         );
     }
+}
+
+async fn sandbox_request(fixture: &Path, support: KernelSupport) -> VerificationRequest {
+    let source = fixture.join("source");
+    std::fs::create_dir(&source).expect("source");
+    git(&source, &["init", "-q"]).await;
+    std::fs::write(source.join("README"), "committed").expect("source file");
+    git(&source, &["add", "README"]).await;
+    git(&source, &["commit", "-qm", "Initial"]).await;
+    let config = Config::from_toml_str(
+        r#"[agents.codex]
+cli = "codex"
+[tiers]
+normal = ["codex"]
+"#,
+    )
+    .expect("defaults");
+    VerificationRequest {
+        directory: absolute(&fixture.join("verify/task/1")),
+        source: absolute(&source),
+        head: git(&source, &["rev-parse", "HEAD"]).await.parse().expect("head"),
+        policy: *config.verify(),
+        test_lock: absolute(&fixture.join("machine.lock")),
+        temporary_root: absolute(fixture),
+        support,
+    }
+}
+
+#[tokio::test]
+async fn verification_refuses_before_creating_a_checkout_when_landlock_is_unavailable() {
+    let fixture = tempfile::tempdir_in("/tmp").expect("fixture");
+    let request = sandbox_request(fixture.path(), KernelSupport::NoLandlock).await;
+    let directory = request.directory.clone();
+    let result = VerificationCheckout::prepare(request).await;
+    assert!(matches!(
+        result,
+        Err(super::VerificationError::SandboxUnavailable {
+            source: crate::sandbox::SandboxUnavailableError::NoLandlock,
+        })
+    ));
+    assert!(!directory.as_path().exists());
+}
+
+#[tokio::test]
+async fn verification_wraps_the_command_with_daemon_rules_and_machine_lock_places() {
+    use crate::sandbox::{LandlockCapabilities, SupportedScopes};
+    let fixture = tempfile::tempdir_in("/tmp").expect("fixture");
+    let support = KernelSupport::Landlock(LandlockCapabilities {
+        fs_write: true,
+        fs_read: true,
+        ioctl_dev: true,
+        scopes: SupportedScopes {
+            signals: true,
+            abstract_sockets: true,
+            unix_paths: true,
+        },
+    });
+    let request = sandbox_request(fixture.path(), support).await;
+    let lock = request.test_lock.clone();
+    let verification = VerificationCheckout::prepare(request).await.expect("prepare");
+    let spec = verification
+        .process_spec(
+            ProcessSpec {
+                program: Program::from_str("/bin/sh").expect("program"),
+                args: vec!["-c".into(), "printf checked".into()],
+                env: BTreeMap::new(),
+                working_dir: absolute(fixture.path()),
+                stdout_file: fixture.path().join("stdout"),
+                stderr_file: fixture.path().join("stderr"),
+            },
+            &absolute(Path::new("/daemon/bin")),
+        )
+        .expect("wrapped spec");
+    assert_eq!(spec.program.as_path(), Path::new("/daemon/bin/agent"));
+    let rules_path = verification.directory().as_path().join("sandbox-rules.json");
+    assert_eq!(
+        spec.args,
+        vec![
+            "sandbox-exec",
+            "--rules",
+            rules_path.to_str().expect("UTF-8"),
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf checked"
+        ]
+    );
+    let rules: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&rules_path).expect("daemon rules")).expect("JSON");
+    let tmp = spec
+        .env
+        .get(&EnvName::from_str("TMPDIR").expect("name"))
+        .expect("TMPDIR");
+    assert_eq!(
+        rules,
+        serde_json::json!({
+            "version": 1,
+            "writable": [verification.directory().as_path(), Path::new(tmp), Path::new("/dev/null"), lock.as_path(),
+                PathBuf::from(format!("{}.queue", lock.as_path().display())), PathBuf::from(format!("{}.progress", lock.as_path().display()))],
+            "readable": null, "connectable": [], "scopes": ["signals", "abstract_sockets", "unix_paths"]
+        })
+    );
+    assert!(lock.as_path().is_file());
+    assert!(PathBuf::from(format!("{}.queue", lock.as_path().display())).is_dir());
+    assert!(PathBuf::from(format!("{}.progress", lock.as_path().display())).is_file());
+    verification.close().await.expect("cleanup");
 }

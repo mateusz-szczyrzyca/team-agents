@@ -8,7 +8,7 @@ use agent_core::state::CommitId;
 
 use crate::git::{CommitIdentity, Git, GitError, RemoveMode};
 use crate::process::ProcessSpec;
-use crate::sandbox::KernelSupport;
+use crate::sandbox::{KernelSupport, SandboxUnavailableError};
 
 /// Inputs resolved by the daemon before checking a commit.
 #[derive(Debug)]
@@ -33,6 +33,12 @@ pub struct VerificationRequest {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum VerificationError {
+    /// The kernel cannot enforce mandatory verification isolation.
+    #[error("sandbox_unavailable: verification requires Landlock; set [verify] sandbox = false to opt out")]
+    SandboxUnavailable {
+        /// Kernel capability that is missing.
+        source: SandboxUnavailableError,
+    },
     /// A verification path or environment name could not be represented.
     #[error("invalid verification value")]
     Value {
