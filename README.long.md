@@ -234,9 +234,12 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   in `full`. Workspace scanning remains enabled, so delegation refuses immediately when no worker is free.
   macOS is not supported yet (non-`off` modes fail to start there).
 
-### What an agent's run may ask the daemon
+### Control-socket authorization policy
 
-An agent's run is given the owner's token file, and a run's token in `AGENT_RUN_TOKEN` valid only while that run goes. A run is served only the gate of its own task and every other request is refused and logged as `control_refused`. The key `[control] require_token` enables this protection, which is complete only when the run cannot read `control.token` (the sandbox in full mode). Tokens are never logged.
+The shared authorization policy distinguishes the owner's credential, tokenless human clients and live run
+credentials. It grants a run credential only the gate of that run's own task. This policy is preparatory: the
+daemon does not enforce it yet, so access to `agent.sock` still grants control of the daemon. Token lifecycle
+and daemon enforcement follow in the remaining parts of the control-socket change.
 
 ### Security testing
 

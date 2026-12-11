@@ -48,7 +48,7 @@ pub struct RequestId(pub u64);
 /// An opaque control credential, exposed only for authentication and wire transport.
 ///
 /// Possession is not proof of validity: the daemon decides whether a received token is authorized.
-/// Authentication must compare credentials in constant time; [`PartialEq`] is not suitable for it.
+/// Authentication uses [`Self::authenticates`] to compare every byte; [`PartialEq`] is not suitable for it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ControlToken(
