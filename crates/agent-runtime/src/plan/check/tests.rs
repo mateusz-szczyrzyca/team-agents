@@ -1332,3 +1332,75 @@ fn proc_scan_rejects_negative_groups_other_than_exact_minus_one() {
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "group {group}");
     }
 }
+
+/// Runs `git` in `path` for a fixture repository, panicking when it fails.
+fn fixture_git(path: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(path)
+        .output()
+        .expect("run git");
+    assert!(output.status.success(), "git {args:?} failed");
+    String::from_utf8(output.stdout).expect("git output").trim().to_owned()
+}
+
+#[tokio::test]
+async fn a_command_check_of_a_verification_checkout_runs_in_the_checkout_of_the_judged_commit() {
+    use std::str::FromStr;
+
+    use agent_core::config::{AbsolutePath, Config};
+
+    use crate::sandbox::KernelSupport;
+    use crate::verification::{VerificationCheckout, VerificationRequest};
+
+    let env = TestEnv::new();
+    fs::write(env.worktree.join("live-only.txt"), "live").expect("live file");
+    let fixture = TempDir::new().expect("fixture");
+    let source = fixture.path().join("source");
+    fs::create_dir(&source).expect("source");
+    fixture_git(&source, &["init", "-q"]);
+    fs::write(source.join("marker.txt"), "committed").expect("marker");
+    fixture_git(&source, &["add", "marker.txt"]);
+    fixture_git(&source, &["commit", "-qm", "Initial"]);
+    let head = fixture_git(&source, &["rev-parse", "HEAD"]);
+    let config = Config::from_toml_str(
+        r#"[agents.codex]
+cli = "codex"
+[tiers]
+normal = ["codex"]
+[verify]
+sandbox = false
+"#,
+    )
+    .expect("config");
+    let absolute =
+        |path: &std::path::Path| AbsolutePath::from_str(path.to_str().expect("UTF-8 path")).expect("absolute path");
+    let checkout = VerificationCheckout::prepare(VerificationRequest {
+        directory: absolute(&fixture.path().join("verify/task/1")),
+        source: absolute(&source),
+        head: head.parse().expect("commit id"),
+        policy: *config.verify(),
+        test_lock: absolute(&fixture.path().join("machine.lock")),
+        temporary_root: absolute(fixture.path()),
+        support: KernelSupport::NoLandlock,
+    })
+    .await
+    .expect("verification checkout");
+
+    let step = parse_first_step("[ ] 1.1 Check the commit\n    Check: test -f marker.txt && test ! -f live-only.txt\n");
+    let ctx = env.context(120, &[]);
+    let result = super::execute_verified_step_check(&ctx, &checkout, &step)
+        .await
+        .expect("the check runs");
+
+    assert_eq!(result.state, JudgementState::Confirmed);
+    checkout.close().await.expect("checkout closes");
+}

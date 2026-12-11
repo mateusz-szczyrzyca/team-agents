@@ -980,6 +980,28 @@ pub async fn execute_step_check(context: &CheckContext<'_>, step: &Step) -> Resu
     }
 }
 
+/// Runs the check of `step` in `checkout`, the verification checkout of the commit it judges.
+///
+/// Stub for the first red test: it judges nothing yet.
+///
+/// # Errors
+/// Not yet defined.
+pub async fn execute_verified_step_check(
+    _context: &CheckContext<'_>,
+    _checkout: &crate::verification::VerificationCheckout,
+    _step: &Step,
+) -> Result<JudgementResult, CheckError> {
+    Ok(JudgementResult {
+        state: JudgementState::Declared,
+        check_line: None,
+        reason: None,
+        duration_ms: 0,
+        output_path: None,
+        tail: String::new(),
+        gate_refused: false,
+    })
+}
+
 /// Ends the process group of a command check that a daemon which died left running in `task_dir`, when the recorded
 /// process start time still matches `/proc/<pid>/stat`, and removes its record.
 ///
