@@ -568,13 +568,13 @@ impl History {
 
     /// Configures the redactor and optional `stderr` sink used when daemon log entries fall back to `stderr`.
     /// Credentials registered before the call stay redacted.
-    /// The history keeps the run credentials it already has: the incoming set joins them, and both share one set.
+    /// The history keeps the run credentials it already has: they join the incoming set, and the history then uses
+    /// that set itself, so a credential registered in it later is redacted here too.
     pub(super) fn configure_log_fallback(&self, mut redactor: Redactor, sink: Option<super::log::StderrSink>) {
         let mut current = locked(&self.shared.redactor);
-        for token in redactor.runtime.snapshot() {
-            current.runtime.register(&token);
+        for token in current.runtime.snapshot() {
+            redactor.runtime.register(&token);
         }
-        redactor.runtime = current.runtime.clone();
         *current = redactor;
         *locked(&self.shared.stderr_sink) = sink;
     }
