@@ -741,10 +741,11 @@ impl Git {
 
     /// Git bound to independently recorded worktree paths, committing as `commit`.
     ///
-    /// Every spawned command checks the recorded metadata and returns [`GitError::Boundary`]
+    /// Every spawned command checks metadata before and after execution and returns [`GitError::Boundary`]
     /// when it no longer describes the worktree or contains `config.worktree`. Commands use
     /// the recorded directories, disable fsmonitor and external diff, and retain system/global
-    /// configuration and the common directory's hooks.
+    /// configuration and the common directory's hooks. A detected post-command change discards the result.
+    /// These checks do not exclude replacement between validation and Git's own metadata reads.
     #[must_use]
     pub fn for_worktree(identity: trusted::WorktreeGitIdentity, commit: CommitIdentity) -> Self {
         let dir = identity.worktree.clone();
@@ -2097,18 +2098,10 @@ impl Git {
     ) -> Result<Captured, GitError> {
         let span = git_span(operation);
         async move {
-            if let Some(identity) = &self.worktree_identity {
-                let identity = identity.clone();
-                tokio::task::spawn_blocking(move || {
-                    identity.validate()?;
-                    identity.reject_worktree_config()
-                })
-                .await
-                .map_err(|source| trusted::BoundaryError::Inspect {
-                    path: self.dir.as_path().to_owned(),
-                    source: std::io::Error::other(source),
-                })??;
-            }
+            let metadata = match &self.worktree_identity {
+                Some(identity) => Some(self.boundary_metadata(identity, None).await?),
+                None => None,
+            };
             let timeout = match reach {
                 Reach::Local => self.limits.local_timeout,
                 Reach::Network => self.limits.network_timeout,
@@ -2129,6 +2122,15 @@ impl Git {
             let mut partial = PartialOutput::default();
             let captured = capture_feeding(process, limits, feed.input, self.deadline, &mut partial).await;
             let duration = started.elapsed();
+            if let (Some(identity), Some(before)) = (&self.worktree_identity, metadata)
+                && let Err(boundary) = self.boundary_metadata(identity, Some(before)).await
+            {
+                if let Err(source) = &captured {
+                    // Both failures matter; the boundary refusal takes precedence over process failure.
+                    tracing::warn!(error = %source, "git process also failed during a metadata refusal");
+                }
+                return Err(boundary);
+            }
             crate::history::calls::record(attempt, duration, &captured, &partial);
             match captured {
                 Ok(captured) => {
@@ -2148,6 +2150,32 @@ impl Git {
         }
         .instrument(span)
         .await
+    }
+
+    /// Inspects task metadata off the async runtime and logs refusals with its worktree and issue.
+    async fn boundary_metadata(
+        &self,
+        identity: &trusted::WorktreeGitIdentity,
+        before: Option<trusted::MetadataSnapshot>,
+    ) -> Result<trusted::MetadataSnapshot, GitError> {
+        let identity = identity.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let after = identity.command_metadata()?;
+            if let Some(before) = before {
+                before.check_unchanged(&after)?;
+            }
+            Ok(after)
+        })
+        .await
+        .map_err(|source| trusted::BoundaryError::Inspect {
+            path: self.dir.as_path().to_owned(),
+            source: std::io::Error::other(source),
+        })
+        .and_then(std::convert::identity);
+        match result {
+            Ok(metadata) => Ok(metadata),
+            Err(issue) => Err(GitError::Boundary(issue)),
+        }
     }
 
     /// Runs git with `args`; a command that ends with a failure is an error.

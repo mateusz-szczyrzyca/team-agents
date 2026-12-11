@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::Read;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use agent_core::config::AbsolutePath;
@@ -123,35 +124,34 @@ impl WorktreeGitIdentity {
             .strip_prefix(b"gitdir: ")
             .filter(|target| !target.is_empty() && !target.contains(&0) && !target.contains(&b'\n'))
             .ok_or_else(|| refused(&pointer, BoundaryIssue::InvalidPointer))?;
-        let target = Path::new(std::ffi::OsStr::from_bytes(target));
-        let mut normalized = if target.is_absolute() {
-            PathBuf::new()
-        } else {
-            self.worktree.as_path().to_owned()
-        };
-        let mut leading_parents = !target.is_absolute();
-        for component in target.components() {
-            match component {
-                Component::RootDir => normalized.push(component),
-                Component::Normal(_) => {
-                    leading_parents = false;
-                    normalized.push(component);
-                }
-                Component::CurDir => {}
-                Component::ParentDir if leading_parents => {
-                    if !normalized.pop() {
-                        return Err(refused(&pointer, BoundaryIssue::WrongTarget));
-                    }
-                }
-                Component::ParentDir | Component::Prefix(_) => {
-                    return Err(refused(&pointer, BoundaryIssue::InvalidPointer));
-                }
-            }
-        }
-        if normalized != self.admin.as_path() {
-            return Err(refused(&pointer, BoundaryIssue::WrongTarget));
-        }
+        check_target(target, self.worktree.as_path(), self.admin.as_path(), &pointer)?;
         self.check_attributes(&common)
+    }
+
+    /// Captures validated pointers for a single bound command; this does not exclude concurrent writers.
+    pub(super) fn command_metadata(&self) -> Result<MetadataSnapshot, BoundaryError> {
+        self.validate()?;
+        self.reject_worktree_config()?;
+        let worktree = directory(self.worktree.as_path())?;
+        let admin = directory(self.admin.as_path())?;
+        let pointer = pointer_snapshot(&worktree, ".git", self.worktree.as_path())?;
+        let common = pointer_snapshot(&admin, "commondir", self.admin.as_path())?;
+        let reverse = pointer_snapshot(&admin, "gitdir", self.admin.as_path())?;
+        check_target(
+            pointer_target(&common)?,
+            self.admin.as_path(),
+            self.common.as_path(),
+            &common.path,
+        )?;
+        check_target(
+            pointer_target(&reverse)?,
+            self.admin.as_path(),
+            &self.worktree.as_path().join(".git"),
+            &reverse.path,
+        )?;
+        Ok(MetadataSnapshot {
+            files: [pointer, common, reverse],
+        })
     }
 
     /// Even a dangling symlink or an unreadable config can select worktree-specific behaviour.
@@ -191,6 +191,104 @@ impl WorktreeGitIdentity {
         }
         Ok(())
     }
+}
+
+/// The three pointer files inspected on both sides of a command.
+#[derive(Debug)]
+pub(super) struct MetadataSnapshot {
+    /// Worktree pointer, common pointer and reverse worktree pointer, in that order.
+    files: [PointerSnapshot; 3],
+}
+
+impl MetadataSnapshot {
+    /// Refuses a result if any pointer was edited or replaced during execution.
+    pub(super) fn check_unchanged(&self, after: &Self) -> Result<(), BoundaryError> {
+        for (before, after) in self.files.iter().zip(&after.files) {
+            if before != after {
+                return Err(refused(&before.path, BoundaryIssue::MetadataChanged));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Bounded contents and filesystem identity of one regular metadata pointer.
+#[derive(Debug, PartialEq, Eq)]
+struct PointerSnapshot {
+    /// Metadata file, including the task worktree or admin directory in its path.
+    path: PathBuf,
+    /// At most `POINTER_LIMIT` bytes of pointer contents.
+    bytes: Vec<u8>,
+    /// Device, inode, modification time and change time (seconds and nanoseconds).
+    identity: (u64, u64, i64, i64, i64, i64),
+}
+
+/// Reads only a bounded regular file through a no-follow parent descriptor.
+fn pointer_snapshot(parent: &OwnedFd, name: &str, base: &Path) -> Result<PointerSnapshot, BoundaryError> {
+    let path = base.join(name);
+    let file = regular(parent, name, &path)?;
+    let metadata = file.metadata().map_err(|source| inspect(&path, source))?;
+    let mut bytes = Vec::new();
+    file.take(POINTER_READ_BOUND)
+        .read_to_end(&mut bytes)
+        .map_err(|source| inspect(&path, source))?;
+    if bytes.len() > POINTER_LIMIT {
+        return Err(refused(&path, BoundaryIssue::TooLarge));
+    }
+    Ok(PointerSnapshot {
+        path,
+        bytes,
+        identity: (
+            metadata.dev(),
+            metadata.ino(),
+            metadata.mtime(),
+            metadata.mtime_nsec(),
+            metadata.ctime(),
+            metadata.ctime_nsec(),
+        ),
+    })
+}
+
+/// Git's admin pointers hold one nonempty path, with an optional final newline.
+fn pointer_target(snapshot: &PointerSnapshot) -> Result<&[u8], BoundaryError> {
+    let bytes = snapshot.bytes.strip_suffix(b"\n").unwrap_or(&snapshot.bytes);
+    if bytes.is_empty() || bytes.contains(&0) || bytes.contains(&b'\n') {
+        return Err(refused(&snapshot.path, BoundaryIssue::InvalidPointer));
+    }
+    Ok(bytes)
+}
+
+/// Resolves only leading parent traversal, excluding ambiguous symlink/parent combinations.
+fn check_target(target: &[u8], base: &Path, expected: &Path, pointer: &Path) -> Result<(), BoundaryError> {
+    let target = Path::new(std::ffi::OsStr::from_bytes(target));
+    let mut normalized = if target.is_absolute() {
+        PathBuf::new()
+    } else {
+        base.to_owned()
+    };
+    let mut leading_parents = !target.is_absolute();
+    for component in target.components() {
+        match component {
+            Component::RootDir => normalized.push(component),
+            Component::Normal(_) => {
+                leading_parents = false;
+                normalized.push(component);
+            }
+            Component::CurDir => {}
+            Component::ParentDir if leading_parents => {
+                if !normalized.pop() {
+                    return Err(refused(pointer, BoundaryIssue::WrongTarget));
+                }
+            }
+            Component::ParentDir | Component::Prefix(_) => {
+                return Err(refused(pointer, BoundaryIssue::InvalidPointer));
+            }
+        }
+    }
+    if normalized != expected {
+        return Err(refused(pointer, BoundaryIssue::WrongTarget));
+    }
+    Ok(())
 }
 
 /// Opens absolute directory components from the filesystem root without following any symlink.
