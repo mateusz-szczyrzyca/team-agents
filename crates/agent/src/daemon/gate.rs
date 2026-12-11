@@ -748,6 +748,8 @@ impl Service {
             "--workspace",
             "--all-features",
             "--locked",
+            // A default filter would hide tests from the list and from the run alike, and the counts would match.
+            "--ignore-default-filter",
             "--message-format",
             "json",
         ]
