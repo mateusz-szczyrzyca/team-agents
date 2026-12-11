@@ -266,4 +266,28 @@ mod control_daemon_process {
         assert!(String::from_utf8_lossy(&old.stderr).contains("no valid owner's token"));
         drop(stop(second));
     }
+
+    #[test]
+    fn each_refused_run_request_is_logged_as_control_refused_and_changes_nothing() {
+        let (_dir, home) = home();
+        let commands = format!("say {TEAM} hello\ngate {OTHER_TASK}\ngate\nstop {TEAM}\n");
+        let results_file = seed_run(&home, &commands);
+        let daemon = start_daemon(&home);
+        eventually("the answer to stop", || results(&results_file).len() == 4);
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+
+        let log = String::from_utf8_lossy(&ended.stderr).into_owned();
+        let refused: Vec<&str> = log.lines().filter(|line| line.contains("event=control_refused")).collect();
+        assert_eq!(refused.len(), 3, "say, another task's gate and stop are refused: {log}");
+        for command in ["say", "gate", "stop"] {
+            let quoted = format!("\"command\":\"{command}\"");
+            assert!(refused.iter().any(|line| line.contains(&quoted)), "{command} is logged: {refused:?}");
+        }
+        let run_task = format!("task={TASK} ");
+        assert!(refused.iter().all(|line| line.contains(&run_task)), "each record names the run's task: {refused:?}");
+        assert!(!log.contains("hello"), "the refused say is not delivered: {log}");
+        let state = std::fs::read_to_string(home.state_file()).unwrap();
+        assert!(state.contains(TEAM), "the refused stop leaves the team in the state");
+    }
 }
