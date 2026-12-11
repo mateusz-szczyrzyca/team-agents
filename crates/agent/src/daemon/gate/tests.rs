@@ -2092,3 +2092,36 @@ async fn verification_gate_human_opt_out_still_uses_a_detached_checkout_on_an_un
     assert_eq!(record.tree, GateTree::Clean);
     assert_eq!(record.result.head.as_str(), git(&live, &["rev-parse", "HEAD"]));
 }
+
+#[tokio::test]
+async fn verification_gate_keeps_command_output_and_exit_one_without_wrapper_diagnostics() {
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let (job, _answer) = rig.job(
+        1,
+        "test -z \"${AGENT_VERIFY_DIAGNOSTICS+x}\" || exit 42; printf 'sandbox: command output\\n'; exit 1",
+        LONG,
+    );
+    let mut service = Service::new(rig.parts());
+    let result = service.execute(&job).await;
+    if matches!(probe_kernel(), KernelSupport::NoLandlock | KernelSupport::UnsupportedOs) {
+        assert!(matches!(
+            result,
+            Err(GateError::Verification {
+                source: VerificationError::SandboxUnavailable { .. }
+            })
+        ));
+        return;
+    }
+    let record = result.expect("sandboxed command");
+    assert_eq!(
+        record.result.outcome,
+        GateOutcome::Failed {
+            exit_code: NonZeroI32::new(1).unwrap()
+        }
+    );
+    assert_eq!(
+        std::fs::read_to_string(record.result.log.as_path()).unwrap(),
+        "sandbox: command output\n"
+    );
+}
