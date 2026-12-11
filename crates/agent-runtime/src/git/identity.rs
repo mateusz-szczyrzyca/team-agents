@@ -6,6 +6,9 @@ use agent_core::config::AbsolutePath;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(test)]
+mod tests;
+
 /// Why a protected creation record could not be established or read.
 #[derive(Debug, thiserror::Error)]
 pub enum IdentityError {
