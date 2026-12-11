@@ -197,4 +197,73 @@ mod control_daemon_process {
         assert_ne!(answers[3][0], "0", "stop must be refused: {:?}", answers[3]);
         assert!(answers[3][2].contains(&refused_line), "{:?}", answers[3]);
     }
+
+    /// Writes `[control] require_token` into the home's configuration.
+    fn set_require_token(home: &Home, value: bool) {
+        let mut config = std::fs::read_to_string(home.config_file()).unwrap();
+        config.push_str(&format!("[control]\nrequire_token = {value}\n"));
+        std::fs::write(home.config_file(), config).unwrap();
+    }
+
+    /// `agent status --json` run as the owner: no run's variables, so the command sends the owner's token it reads.
+    fn owner_status(home: &Home) -> Output {
+        agent()
+            .arg("status")
+            .arg("--json")
+            .env("AGENTS_HOME", home.root())
+            .env_remove("AGENT_RUN_HOME")
+            .env_remove("AGENT_RUN_TASK")
+            .env_remove("AGENT_RUN_TOKEN")
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn owner_request_with_require_token_true_needs_the_owner_token_file() {
+        let (_dir, home) = home();
+        set_require_token(&home, true);
+        let token_file = home.root().join("control.token");
+        let daemon = start_daemon(&home);
+        eventually("the socket", || home.socket_file().exists());
+
+        let with_token = owner_status(&home);
+        assert!(with_token.status.success(), "{}", String::from_utf8_lossy(&with_token.stderr));
+
+        std::fs::write(&token_file, "0".repeat(64)).unwrap();
+        let wrong = owner_status(&home);
+        assert!(!wrong.status.success(), "a wrong owner's token is refused");
+        assert!(String::from_utf8_lossy(&wrong.stderr).contains("no valid owner's token"));
+
+        std::fs::remove_file(&token_file).unwrap();
+        let missing = owner_status(&home);
+        assert!(!missing.status.success(), "a request without the owner's token is refused");
+        assert!(String::from_utf8_lossy(&missing.stderr).contains("no valid owner's token"));
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let log = String::from_utf8_lossy(&ended.stderr);
+        assert!(log.contains("control_refused"), "a refused owner request is logged: {log}");
+    }
+
+    #[test]
+    fn owner_request_with_require_token_false_is_served_without_a_token_but_not_with_a_wrong_or_old_one() {
+        let (_dir, home) = home();
+        let token_file = home.root().join("control.token");
+        let first = start_daemon(&home);
+        eventually("the socket", || home.socket_file().exists());
+        let old_token = owner_token(&home);
+        drop(stop(first));
+
+        let second = start_daemon(&home);
+        eventually("the socket of the second daemon", || home.socket_file().exists());
+        std::fs::remove_file(&token_file).unwrap();
+        let without = owner_status(&home);
+        assert!(without.status.success(), "{}", String::from_utf8_lossy(&without.stderr));
+
+        std::fs::write(&token_file, &old_token).unwrap();
+        let old = owner_status(&home);
+        assert!(!old.status.success(), "a token of an earlier start is refused");
+        assert!(String::from_utf8_lossy(&old.stderr).contains("no valid owner's token"));
+        drop(stop(second));
+    }
 }
