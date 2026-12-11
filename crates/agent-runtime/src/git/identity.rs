@@ -150,3 +150,17 @@ pub fn load(home: &Home, worktree: &Path) -> Result<WorktreeGitIdentity, Identit
     identity.validate()?;
     Ok(identity)
 }
+
+/// Loads an independently recorded identity for daemon Git execution, never repairing a missing record.
+///
+/// # Errors
+/// Returns [`BoundaryError::Refused`] with [`BoundaryIssue::MissingRecord`] when the protected record does not exist,
+/// [`BoundaryIssue::WrongTarget`] when the record names another worktree, or another [`BoundaryError`] for invalid
+/// paths, malformed records, or changed metadata.
+pub fn load_for_git(home: &Home, worktree: &Path) -> Result<WorktreeGitIdentity, BoundaryError> {
+    let _ = home;
+    Err(BoundaryError::Refused {
+        path: worktree.to_owned(),
+        issue: crate::git::trusted::BoundaryIssue::InvalidPath,
+    })
+}

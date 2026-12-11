@@ -43,6 +43,7 @@ mod range;
 mod release;
 mod size;
 mod snapshot;
+pub mod task;
 pub mod trusted;
 
 #[cfg(test)]
