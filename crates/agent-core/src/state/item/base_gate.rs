@@ -118,7 +118,9 @@ pub(super) fn check(item: &ItemProgress) -> Result<std::collections::HashSet<usi
         }
         match cause.gate.outcome {
             super::super::GateOutcome::Passed => return Err(InvalidBaseGateFixPass::Passed { pass: cause.pass }),
-            super::super::GateOutcome::Failed { .. } | super::super::GateOutcome::TimedOut => {}
+            super::super::GateOutcome::Failed { .. }
+            | super::super::GateOutcome::TimedOut
+            | super::super::GateOutcome::TestCensusMismatch { .. } => {}
         }
         positions.insert(index);
         previous = Some(cause.pass);
@@ -149,7 +151,9 @@ impl ItemProgress {
         };
         match gate.outcome {
             super::super::GateOutcome::Passed => return Err(StartBaseGateFixError::PassedGate { head: gate.head }),
-            super::super::GateOutcome::Failed { .. } | super::super::GateOutcome::TimedOut => {}
+            super::super::GateOutcome::Failed { .. }
+            | super::super::GateOutcome::TimedOut
+            | super::super::GateOutcome::TestCensusMismatch { .. } => {}
         }
         let pass = number_pass(self.fix_passes.len())?;
         let next = ItemPhase::Fixing {

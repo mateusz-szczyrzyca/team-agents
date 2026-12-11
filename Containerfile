@@ -27,7 +27,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PATH=/usr/local/cargo/bin:/usr/local/go/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 RUN apt-get update && apt-get install -y --no-install-recommends \
       bash build-essential ca-certificates curl gh git jq make \
-      openssh-client pkg-config procps python3 ripgrep tar util-linux xz-utils \
+      openssh-client pkg-config procps psmisc python3 ripgrep sqlite3 tar util-linux xz-utils \
     && rm -rf /var/lib/apt/lists/* \
     && git config --system credential.https://github.com.helper '' \
     && git config --system --add credential.https://github.com.helper \

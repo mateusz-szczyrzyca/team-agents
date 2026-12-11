@@ -9,6 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.299.0 · agent-core 0.265.0 · agent-runtime 0.215.0 — 11.12.2026 — PR #787
+
+### New features
+- [agent] [agent-core] The gate counts the tests: a round whose test run count differs from its non-ignored tests is sent back with the counts.
+- [agent-runtime] **Action:** the history database is upgraded when the daemon starts and an older daemon cannot open it afterwards: back it up first.
+
+### Configuration
+- [agent-core] new: `[verify] census` (default `"off"`) — `"nextest"` compares the non-ignored tests listed at the tip with the tests the gate ran.
+
 ## agent-runtime 0.214.0 — 11.12.2026 — PR #786
 
 ### Bug fixes

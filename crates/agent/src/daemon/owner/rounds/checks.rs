@@ -972,14 +972,14 @@ fn judge(
         .iter()
         .filter_map(|subject| match subject {
             Subject::Path(path) => Some((path.clone(), heads.get(path).or_else(|| covered.get(path)).cloned())),
-            Subject::NoTests | Subject::CodeBeforeRed | Subject::Commit { .. } => None,
+            Subject::NoTests | Subject::CodeBeforeRed | Subject::Commit { .. } | Subject::RemovedTest { .. } => None,
         })
         .collect();
     let refused_paths: BTreeMap<RepoPath, Option<CommitId>> = refused
         .iter()
         .filter_map(|subject| match subject {
             Subject::Path(path) => Some((path.clone(), covered.get(path).cloned())),
-            Subject::NoTests | Subject::CodeBeforeRed | Subject::Commit { .. } => None,
+            Subject::NoTests | Subject::CodeBeforeRed | Subject::Commit { .. } | Subject::RemovedTest { .. } => None,
         })
         .collect();
     let lifted = commits::lifted_refusals(&found.commits, &gathered.facts, &refused_paths);
