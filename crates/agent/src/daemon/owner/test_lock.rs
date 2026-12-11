@@ -8,7 +8,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// The file of the test lock when `TEST_LOCK_FILE` does not name another.
-pub(super) const DEFAULT_LOCK_FILE: &str = "/tmp/.make.command.lck";
+pub(in crate::daemon) const DEFAULT_LOCK_FILE: &str = "/tmp/.make.command.lck";
 
 /// Who holds the test lock, as far as one worktree is concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

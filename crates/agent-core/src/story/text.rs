@@ -802,6 +802,7 @@ fn client(client: &Client) -> String {
     match client {
         Client::Cli => "from the terminal".to_owned(),
         Client::Dashboard { login } => format!("through the dashboard as {}", login.as_str()),
+        Client::Run { task } => format!("from a run of {task}"),
     }
 }
 

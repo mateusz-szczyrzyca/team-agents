@@ -32,6 +32,9 @@ pub struct Request {
     pub id: RequestId,
     /// Who is asking: the activity of a control names them.
     pub client: Client,
+    /// The owner's or run's credential, kept out of recorded and broadcast client identities.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<ControlToken>,
     /// What is asked.
     #[serde(rename = "request")]
     pub command: Command,
@@ -41,6 +44,62 @@ pub struct Request {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct RequestId(pub u64);
+
+/// An opaque control credential, exposed only for authentication and wire transport.
+///
+/// Possession is not proof of validity: the daemon decides whether a received token is authorized.
+/// Authentication uses [`Self::authenticates`] to compare every byte; [`PartialEq`] is not suitable for it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ControlToken(
+    /// The credential, accessed explicitly for authentication and wire transport.
+    String,
+);
+
+impl ControlToken {
+    /// Wraps a credential without deciding whether it is authorized.
+    #[must_use]
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    /// Borrows the credential for authentication or transport; never log this value.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// Compares credential bytes without an early exit for a differing byte.
+    ///
+    /// The work depends only on the public byte lengths, which are 64 for generated tokens.
+    /// Optimization barriers keep the byte comparison and accumulated difference observable
+    /// to the compiler, rather than allowing a short-circuit string comparison.
+    #[must_use]
+    pub fn authenticates(&self, presented: &Self) -> bool {
+        use std::hint::black_box;
+
+        if self.0.len() != presented.0.len() {
+            return false;
+        }
+        let mut difference = 0_u8;
+        for (expected, supplied) in self.0.bytes().zip(presented.0.bytes()) {
+            difference = black_box(difference | (black_box(expected) ^ black_box(supplied)));
+        }
+        black_box(difference) == 0
+    }
+}
+
+impl std::fmt::Display for ControlToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+impl std::fmt::Debug for ControlToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ControlToken(<redacted>)")
+    }
+}
 
 /// Who sends a request.
 ///
@@ -54,6 +113,11 @@ pub enum Client {
     Dashboard {
         /// The Tailscale login the dashboard saw.
         login: TailscaleLogin,
+    },
+    /// The command line invoked by an agent's run.
+    Run {
+        /// The task whose run is asking.
+        task: TaskId,
     },
 }
 
@@ -69,6 +133,11 @@ enum ClientWire {
         /// See [`Client::Dashboard`].
         login: TailscaleLogin,
     },
+    /// See [`Client::Run`].
+    Run {
+        /// See [`Client::Run`].
+        task: TaskId,
+    },
 }
 
 impl From<ClientWire> for Client {
@@ -76,6 +145,7 @@ impl From<ClientWire> for Client {
         match wire {
             ClientWire::Cli {} => Self::Cli,
             ClientWire::Dashboard { login } => Self::Dashboard { login },
+            ClientWire::Run { task } => Self::Run { task },
         }
     }
 }
@@ -441,6 +511,7 @@ impl Request {
             protocol: ProtocolVersion,
             id,
             client,
+            token: None,
             command,
         }
     }

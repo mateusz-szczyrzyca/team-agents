@@ -1,0 +1,485 @@
+//! Detached, disposable verification of a pinned commit.
+
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use agent_core::config::{AbsolutePath, EnvName, InvalidValue, Program, Verify};
+use agent_core::sandbox::{VerificationPlaces, verification_rules};
+use agent_core::state::CommitId;
+
+use crate::git::{CommitIdentity, Git, GitError, RemoveMode};
+use crate::process::ProcessSpec;
+use crate::sandbox::{KernelSupport, RulesError, SandboxPlan, SandboxRules, SandboxUnavailableError, decide};
+
+/// Internal wrapper transcript destination, removed before executing verified code.
+pub const VERIFY_DIAGNOSTICS: &str = "AGENT_VERIFY_DIAGNOSTICS";
+
+/// Mode bits the daemon needs on a directory to list it and remove what it holds.
+const OWNER_ACCESS: u32 = 0o700;
+
+/// Inputs resolved by the daemon before checking a commit.
+#[derive(Debug)]
+pub struct VerificationRequest {
+    /// Unique verification directory below `AGENTS_HOME/verify/<task>`.
+    pub directory: AbsolutePath,
+    /// Repository from which to create a detached worktree.
+    pub source: AbsolutePath,
+    /// Exact commit to judge, never a later HEAD.
+    pub head: CommitId,
+    /// Sandbox and retained build cache configuration.
+    pub policy: Verify,
+    /// Machine test lock, resolved once at daemon startup.
+    pub test_lock: AbsolutePath,
+    /// Daemon temporary filesystem, separate from `AGENTS_HOME`.
+    pub temporary_root: AbsolutePath,
+    /// Probed kernel support, injected so refusal is deterministic.
+    pub support: KernelSupport,
+}
+
+/// Failure preparing, executing or removing a verification checkout.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum VerificationError {
+    /// Portable verification rules could not be serialized.
+    #[error("cannot encode verification sandbox rules")]
+    Encode {
+        /// JSON encoder failure.
+        source: serde_json::Error,
+    },
+    /// Portable rules did not satisfy runtime sandbox validation.
+    #[error("invalid verification sandbox rules")]
+    Rules {
+        /// Rules parser failure.
+        source: RulesError,
+    },
+    /// The kernel cannot enforce mandatory verification isolation.
+    #[error("sandbox_unavailable: verification requires Landlock; set [verify] sandbox = false to opt out")]
+    SandboxUnavailable {
+        /// Kernel capability that is missing.
+        source: SandboxUnavailableError,
+    },
+    /// A verification path or environment name could not be represented.
+    #[error("invalid verification value")]
+    Value {
+        /// Validation failure with the offending value.
+        source: InvalidValue,
+    },
+    /// A filesystem path is not representable in the command environment.
+    #[error("verification path is not UTF-8: {path:?}")]
+    Encoding {
+        /// Unrepresentable path.
+        path: PathBuf,
+    },
+    /// A verification path has no parent for its task's retained cache.
+    #[error("verification directory has no parent: {path:?}")]
+    Parent {
+        /// Invalid verification root.
+        path: PathBuf,
+    },
+    /// Git could not create or remove the detached checkout.
+    #[error("cannot {operation} verification checkout")]
+    Git {
+        /// Failed worktree operation.
+        operation: &'static str,
+        /// Git's failure, preserved for the reporter.
+        source: GitError,
+    },
+    /// The temporary-directory worker could not be joined.
+    #[error("cannot join verification temporary-directory worker")]
+    Worker {
+        /// Runtime task failure.
+        source: tokio::task::JoinError,
+    },
+    /// A filesystem operation failed at the named verification place.
+    #[error("cannot {operation} verification path {path:?}")]
+    Io {
+        /// Failed filesystem operation.
+        operation: &'static str,
+        /// File or directory involved.
+        path: PathBuf,
+        /// Operating system failure.
+        source: std::io::Error,
+    },
+}
+
+/// Owned verification workspace, closed after the entire command group has ended.
+#[derive(Debug)]
+pub struct VerificationCheckout {
+    /// Disposable verification root.
+    directory: AbsolutePath,
+    /// Detached source checkout below the disposable root.
+    checkout: AbsolutePath,
+    /// Repository that owns the detached worktree registration.
+    git: Git,
+    /// Independent temporary filesystem directory.
+    temporary: AbsolutePath,
+    /// Task cache destination when the human enabled retention.
+    retained: Option<PathBuf>,
+    /// Daemon-written sandbox rules, absent only on an explicit human opt-out.
+    sandbox: Option<(AbsolutePath, SandboxPlan)>,
+}
+
+impl VerificationCheckout {
+    /// Creates a fresh workspace for precisely the requested commit.
+    ///
+    /// # Errors
+    /// Returns [`VerificationError`] if its workspace cannot be prepared.
+    pub async fn prepare(request: VerificationRequest) -> Result<Self, VerificationError> {
+        let plan = if request.policy.sandbox() {
+            let json = rules_json(&request.directory, &request.temporary_root, &request.test_lock)?;
+            let rules = SandboxRules::parse(&json).map_err(|source| VerificationError::Rules { source })?;
+            Some(decide(&rules, request.support).map_err(|source| VerificationError::SandboxUnavailable { source })?)
+        } else {
+            None
+        };
+        let parent = request
+            .directory
+            .as_path()
+            .parent()
+            .ok_or_else(|| VerificationError::Parent {
+                path: request.directory.as_path().to_owned(),
+            })?;
+        // The checkout carries its task's name, so the working directory of a gate tells which task it judges.
+        let task = parent
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| VerificationError::Parent {
+                path: request.directory.as_path().to_owned(),
+            })?;
+        let checkout = absolute(&request.directory.as_path().join(task))?;
+        create_directory(parent).await?;
+        tokio::fs::create_dir(request.directory.as_path())
+            .await
+            .map_err(|source| io("create", request.directory.as_path(), source))?;
+        let temporary_root = request.temporary_root;
+        let temporary = tokio::task::spawn_blocking(move || {
+            tempfile::Builder::new()
+                .prefix("agent-verify-")
+                .tempdir_in(temporary_root.as_path())
+                .map(tempfile::TempDir::keep)
+                .map_err(|source| io("create temporary directory in", temporary_root.as_path(), source))
+        })
+        .await
+        .map_err(|source| VerificationError::Worker { source });
+        let temporary = match temporary.and_then(std::convert::identity) {
+            Ok(path) => absolute(&path)?,
+            Err(error) => {
+                if let Err(error) = remove_directory(request.directory.as_path()).await {
+                    // Preparation is already failing; retain its cause and report cleanup separately.
+                    tracing::warn!(%error, "cannot remove failed verification directory");
+                }
+                return Err(error);
+            }
+        };
+        let git = Git::new(
+            request.source,
+            CommitIdentity::new("Verification".into(), "verification@example.com".into(), None),
+        );
+        if let Err(source) = git.worktree_add_detached(&checkout, &request.head).await {
+            cleanup_directories(&request.directory, &temporary).await;
+            return Err(VerificationError::Git {
+                operation: "create",
+                source,
+            });
+        }
+        let retained = request.policy.keep_target().then(|| parent.join("kept"));
+        let sandbox = plan
+            .map(|plan| absolute(&request.directory.as_path().join("sandbox-rules.json")).map(|path| (path, plan)))
+            .transpose()?;
+        let workspace = Self {
+            directory: request.directory,
+            checkout,
+            git,
+            temporary,
+            retained,
+            sandbox,
+        };
+        let initialized = async {
+            workspace.prepare_caches().await?;
+            workspace.prepare_sandbox(&request.test_lock).await
+        }
+        .await;
+        if let Err(error) = initialized {
+            if let Err(cleanup) = workspace.close().await {
+                // The initialization failure is the primary error.
+                tracing::warn!(%cleanup, "cannot clean failed verification checkout");
+            }
+            return Err(error);
+        }
+        Ok(workspace)
+    }
+
+    async fn prepare_caches(&self) -> Result<(), VerificationError> {
+        for name in ["go-cache", "go-path", "xdg-cache"] {
+            create_directory(&self.directory.as_path().join(name)).await?;
+        }
+        let build = self.directory.as_path().join("build");
+        if let Some(retained) = &self.retained {
+            match tokio::fs::rename(retained, &build).await {
+                // Retained contents are untrusted; only the confined command may traverse them.
+                Ok(()) => return Ok(()),
+                // A task's first verification has no retained build directory.
+                Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => return Err(io("restore retained build directory", retained, source)),
+            }
+        }
+        for name in ["target", "cargo-home"] {
+            create_directory(&build.join(name)).await?;
+        }
+        Ok(())
+    }
+
+    async fn prepare_sandbox(&self, lock: &AbsolutePath) -> Result<(), VerificationError> {
+        let Some((rules_file, _plan)) = &self.sandbox else {
+            return Ok(());
+        };
+        let [file, queue, progress] = lock_paths(lock)?;
+        create_directory(queue.as_path()).await?;
+        for path in [file.as_path(), progress.as_path()] {
+            tokio::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .await
+                .map_err(|source| io("open machine lock", path, source))?;
+        }
+        let json = rules_json(&self.directory, &self.temporary, lock)?;
+        tokio::fs::write(rules_file.as_path(), json)
+            .await
+            .map_err(|source| io("write sandbox rules", rules_file.as_path(), source))
+    }
+
+    fn environment_paths(&self) -> [(&'static str, PathBuf); 6] {
+        let root = self.directory.as_path();
+        [
+            ("CARGO_TARGET_DIR", root.join("build/target")),
+            ("CARGO_HOME", root.join("build/cargo-home")),
+            ("GOCACHE", root.join("go-cache")),
+            ("GOPATH", root.join("go-path")),
+            ("XDG_CACHE_HOME", root.join("xdg-cache")),
+            ("TMPDIR", self.temporary.as_path().to_owned()),
+        ]
+    }
+
+    /// Source tree in which verification runs.
+    #[must_use]
+    pub const fn checkout(&self) -> &AbsolutePath {
+        &self.checkout
+    }
+
+    /// Disposable root, including the source checkout and build caches.
+    #[must_use]
+    pub const fn directory(&self) -> &AbsolutePath {
+        &self.directory
+    }
+
+    /// Kernel protections the wrapper must report before executing the command.
+    #[must_use]
+    pub fn sandbox_plan(&self) -> Option<&SandboxPlan> {
+        self.sandbox.as_ref().map(|(_path, plan)| plan)
+    }
+
+    /// Applies verification directories and the sandbox wrapper to a command.
+    ///
+    /// # Errors
+    /// Returns [`VerificationError`] if a path or sandbox specification is invalid.
+    pub fn process_spec(
+        &self,
+        mut spec: ProcessSpec,
+        agent_binary_dir: &AbsolutePath,
+    ) -> Result<ProcessSpec, VerificationError> {
+        spec.working_dir = self.checkout.clone();
+        for (name, path) in self.environment_paths() {
+            let name = EnvName::from_str(name).map_err(|source| VerificationError::Value { source })?;
+            spec.env.insert(name, path_text(&path)?.to_owned());
+        }
+        if let Some((rules, _plan)) = &self.sandbox {
+            let mut args = vec![
+                "sandbox-exec".to_owned(),
+                "--rules".to_owned(),
+                path_text(rules.as_path())?.to_owned(),
+                "--".to_owned(),
+                path_text(spec.program.as_path())?.to_owned(),
+            ];
+            args.extend(spec.args);
+            let program = agent_binary_dir.as_path().join("agent");
+            spec.program =
+                Program::from_str(path_text(&program)?).map_err(|source| VerificationError::Value { source })?;
+            spec.args = args;
+        }
+        Ok(spec)
+    }
+
+    /// Removes the checkout and temporary files, preserving only explicitly retained build artifacts.
+    ///
+    /// # Errors
+    /// Returns [`VerificationError`] if cleanup fails.
+    pub async fn close(self) -> Result<(), VerificationError> {
+        let mut failure = None;
+        if self.retained.is_some()
+            && let Err(error) = restore_root_access(self.directory.as_path().to_owned()).await
+        {
+            record_cleanup(&mut failure, error);
+        }
+        if let Some(retained) = &self.retained
+            && let Err(source) = tokio::fs::rename(self.directory.as_path().join("build"), retained).await
+        {
+            record_cleanup(&mut failure, io("retain build directory", retained, source));
+        }
+        for path in [self.directory.as_path(), self.temporary.as_path()] {
+            if let Err(error) = restore_owner_access(path.to_owned()).await {
+                record_cleanup(&mut failure, error);
+            }
+        }
+        if let Err(source) = self.git.worktree_remove(&self.checkout, RemoveMode::Force).await {
+            record_cleanup(
+                &mut failure,
+                VerificationError::Git {
+                    operation: "remove",
+                    source,
+                },
+            );
+        }
+        for path in [self.directory.as_path(), self.temporary.as_path()] {
+            if let Err(error) = remove_directory(path).await {
+                record_cleanup(&mut failure, error);
+            }
+        }
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
+fn lock_paths(lock: &AbsolutePath) -> Result<[AbsolutePath; 3], VerificationError> {
+    let mut queue = lock.as_path().as_os_str().to_owned();
+    queue.push(".queue");
+    let mut progress = lock.as_path().as_os_str().to_owned();
+    progress.push(".progress");
+    Ok([
+        lock.clone(),
+        absolute(Path::new(&queue))?,
+        absolute(Path::new(&progress))?,
+    ])
+}
+
+fn rules_json(
+    directory: &AbsolutePath,
+    temporary: &AbsolutePath,
+    lock: &AbsolutePath,
+) -> Result<String, VerificationError> {
+    let places = VerificationPlaces {
+        directory: directory.clone(),
+        temporary: temporary.clone(),
+        test_lock: lock_paths(lock)?,
+        null_device: absolute(Path::new("/dev/null"))?,
+    };
+    serde_json::to_string(&verification_rules(&places)).map_err(|source| VerificationError::Encode { source })
+}
+
+fn record_cleanup(failure: &mut Option<VerificationError>, error: VerificationError) {
+    if failure.is_some() {
+        // Cleanup continues after a failure so other temporary places are not left behind.
+        tracing::warn!(%error, "verification cleanup also failed");
+    } else {
+        *failure = Some(error);
+    }
+}
+
+async fn cleanup_directories(directory: &AbsolutePath, temporary: &AbsolutePath) {
+    for path in [directory.as_path(), temporary.as_path()] {
+        if let Err(error) = remove_directory(path).await {
+            // A checkout creation error is already being returned to the caller.
+            tracing::warn!(%error, "cannot clean failed verification preparation");
+        }
+    }
+}
+
+fn io(operation: &'static str, path: &Path, source: std::io::Error) -> VerificationError {
+    VerificationError::Io {
+        operation,
+        path: path.to_owned(),
+        source,
+    }
+}
+
+fn path_text(path: &Path) -> Result<&str, VerificationError> {
+    path.to_str()
+        .ok_or_else(|| VerificationError::Encoding { path: path.to_owned() })
+}
+
+fn absolute(path: &Path) -> Result<AbsolutePath, VerificationError> {
+    AbsolutePath::from_str(path_text(path)?).map_err(|source| VerificationError::Value { source })
+}
+
+async fn create_directory(path: &Path) -> Result<(), VerificationError> {
+    tokio::fs::create_dir_all(path)
+        .await
+        .map_err(|source| io("create directory", path, source))
+}
+
+/// Gives the daemon back read, write and search on every directory of `root`, so that a tree the verified command left
+/// read-only (Go makes its module cache so) can be removed. Symlinks are neither followed nor changed.
+async fn restore_owner_access(root: PathBuf) -> Result<(), VerificationError> {
+    tokio::task::spawn_blocking(move || {
+        let mut pending = vec![root];
+        while let Some(directory) = pending.pop() {
+            let metadata =
+                std::fs::symlink_metadata(&directory).map_err(|source| io("inspect directory", &directory, source))?;
+            // A root the command replaced with a link or a file is left for its removal to report.
+            if !metadata.is_dir() {
+                continue;
+            }
+            let mut permissions = metadata.permissions();
+            if permissions.mode() & OWNER_ACCESS != OWNER_ACCESS {
+                permissions.set_mode(permissions.mode() | OWNER_ACCESS);
+                std::fs::set_permissions(&directory, permissions)
+                    .map_err(|source| io("make removable", &directory, source))?;
+            }
+            let entries = std::fs::read_dir(&directory).map_err(|source| io("list directory", &directory, source))?;
+            for entry in entries {
+                let entry = entry.map_err(|source| io("list directory", &directory, source))?;
+                // The type of the entry itself: a symlink to a directory is not one.
+                let kind = entry
+                    .file_type()
+                    .map_err(|source| io("inspect entry", &entry.path(), source))?;
+                if kind.is_dir() {
+                    pending.push(entry.path());
+                }
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|source| VerificationError::Worker { source })?
+}
+
+/// Gives the owner search and write access to `root` itself and not to what is in it: moving a build
+/// directory out of `root` needs both on `root` before the rest of the tree is restored.
+async fn restore_root_access(root: PathBuf) -> Result<(), VerificationError> {
+    tokio::task::spawn_blocking(move || {
+        let metadata = std::fs::symlink_metadata(&root).map_err(|source| io("inspect directory", &root, source))?;
+        if !metadata.is_dir() {
+            return Ok(());
+        }
+        let mut permissions = metadata.permissions();
+        if permissions.mode() & OWNER_ACCESS != OWNER_ACCESS {
+            permissions.set_mode(permissions.mode() | OWNER_ACCESS);
+            std::fs::set_permissions(&root, permissions).map_err(|source| io("make removable", &root, source))?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|source| VerificationError::Worker { source })?
+}
+
+async fn remove_directory(path: &Path) -> Result<(), VerificationError> {
+    tokio::fs::remove_dir_all(path)
+        .await
+        .map_err(|source| io("remove directory", path, source))
+}
+
+#[cfg(test)]
+mod tests;

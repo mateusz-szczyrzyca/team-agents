@@ -259,6 +259,47 @@ pub fn sandbox_rules(task: &TaskPlaces, agent: &AgentSandboxConfig, env: &RunEnv
     })
 }
 
+/// Filesystem places writable during verification of a committed tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerificationPlaces {
+    /// Checkout, rules file and build directories belonging to this verification.
+    pub directory: AbsolutePath,
+    /// Fresh temporary directory on the daemon's temporary filesystem.
+    pub temporary: AbsolutePath,
+    /// Machine-wide test lock, its queue directory and its progress file.
+    pub test_lock: [AbsolutePath; 3],
+    /// Null device used by build tools without granting access to other devices.
+    pub null_device: AbsolutePath,
+}
+
+/// Restricts verification writes to its own files and the machine's test lock.
+///
+/// Reads and network access remain unrestricted. The runtime activates requested scopes supported by the kernel
+/// and valid for write-only mode; pathname socket connections remain unrestricted.
+#[must_use]
+pub fn verification_rules(places: &VerificationPlaces) -> SandboxRules {
+    let mut writable = vec![
+        places.directory.clone(),
+        places.temporary.clone(),
+        places.null_device.clone(),
+    ];
+    writable.extend(places.test_lock.iter().cloned());
+    SandboxRules {
+        version: SANDBOX_RULES_VERSION,
+        writable,
+        readable: None,
+        scopes: vec![
+            SandboxScope::Signals,
+            SandboxScope::AbstractSockets,
+            SandboxScope::UnixPaths,
+        ],
+        connectable: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod verification_tests;
+
 /// Builds the deduplicated list of writable paths for both `writes` and `full` modes.
 fn build_writable(
     task: &TaskPlaces,

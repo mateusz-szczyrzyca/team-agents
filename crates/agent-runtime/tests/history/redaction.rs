@@ -9,6 +9,76 @@ use agent_runtime::history::{DEFAULT_QUEUE, History, Problem, Reporter, Setup, S
 
 use super::support::world;
 
+/// A control whose client identity is independent of every enclosing record identity.
+fn run_control_record() -> Record {
+    let start = super::support::complete(9).runs.remove(0).start;
+    Record::Step(Box::new(agent_core::history::Step {
+        run: start.run,
+        number: 1.try_into().unwrap(),
+        at: start.at,
+        event: ActivityEvent::Control {
+            action: agent_core::protocol::ControlAction::Pause,
+            by: agent_core::protocol::Client::Run {
+                task: "task-20261211-100000-leak".parse().unwrap(),
+            },
+        },
+    }))
+}
+
+#[test]
+fn safe_run_control_activity_survives_with_configured_secrets() {
+    let record = run_control_record();
+    let store = Memory::default();
+    let stored = Arc::clone(&store.0);
+    let reports = Arc::new(Reports::default());
+    let reporter: Arc<dyn Reporter> = Arc::<Reports>::clone(&reports);
+    let started = History::start_with_secrets(
+        store,
+        Setup {
+            capacity: DEFAULT_QUEUE,
+            reporter,
+        },
+        Secrets::parse("github_token = 'unrelated-secret-é😀'", 0o600).unwrap(),
+    )
+    .unwrap();
+
+    started.history.record(record.clone());
+    started.writer.close().unwrap();
+
+    assert_eq!(*stored.lock().unwrap(), vec![record]);
+    assert_eq!(started.history.health().lost, 0);
+    assert_eq!(*reports.0.lock().unwrap(), Vec::new());
+}
+
+#[test]
+fn secret_only_in_run_client_task_drops_activity_and_reports_loss_once() {
+    let record = run_control_record();
+    let store = Memory::default();
+    let stored = Arc::clone(&store.0);
+    let reports = Arc::new(Reports::default());
+    let reporter: Arc<dyn Reporter> = Arc::<Reports>::clone(&reports);
+    let started = History::start_with_secrets(
+        store,
+        Setup {
+            capacity: DEFAULT_QUEUE,
+            reporter,
+        },
+        Secrets::parse("github_token = 'task-20261211-100000-leak'", 0o600).unwrap(),
+    )
+    .unwrap();
+
+    started.history.record(record.clone());
+    started.history.record(record);
+    started.writer.close().unwrap();
+
+    assert_eq!(*stored.lock().unwrap(), Vec::new());
+    assert_eq!(started.history.health().lost, 2);
+    let problems = reports.0.lock().unwrap();
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].cause, agent_runtime::history::Cause::SecretIdentity);
+    assert!(!format!("{problems:?}").contains("task-20261211-100000-leak"));
+}
+
 /// What crossed the persistence boundary.
 #[derive(Debug, Default, Clone)]
 struct Memory(Arc<Mutex<Vec<Record>>>);

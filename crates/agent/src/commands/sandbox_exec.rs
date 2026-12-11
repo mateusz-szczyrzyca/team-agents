@@ -97,7 +97,11 @@ pub(crate) fn run(args: &SandboxExecArgs, err: &mut impl Write) -> Result<(), Sa
 fn exec_program(program: &OsStr, args: &[OsString]) -> Result<(), SandboxExecError> {
     use std::os::unix::process::CommandExt;
 
-    let source = Command::new(program).args(args).env_remove(STRIPPED_DBUS_ENV).exec();
+    let source = Command::new(program)
+        .args(args)
+        .env_remove(STRIPPED_DBUS_ENV)
+        .env_remove(agent_runtime::verification::VERIFY_DIAGNOSTICS)
+        .exec();
     Err(SandboxExecError::Exec {
         program: program.to_os_string(),
         source,

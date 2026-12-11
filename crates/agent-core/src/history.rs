@@ -335,7 +335,7 @@ impl EndKind {
 )]
 #[strum(serialize_all = "snake_case", parse_err_ty = UnknownKeyword, parse_err_fn = UnknownKeyword::of::<ClientKind>)]
 pub enum ClientKind {
-    /// The command line.
+    /// The command line, including an invocation from an agent's run.
     Cli,
     /// The dashboard.
     Dashboard,
@@ -350,7 +350,7 @@ impl ClientKind {
     #[must_use]
     pub const fn of(client: &Client) -> Self {
         match client {
-            Client::Cli => Self::Cli,
+            Client::Cli | Client::Run { .. } => Self::Cli,
             Client::Dashboard { .. } => Self::Dashboard,
         }
     }

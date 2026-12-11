@@ -91,6 +91,8 @@ struct Rig {
     agent_binary_dir: AbsolutePath,
     /// The directories of the gate command's `PATH`.
     agent_path: Vec<AbsolutePath>,
+    /// Per-case verification policy; confinement is enabled unless the fixture opts out.
+    verify: Verify,
 }
 
 impl Rig {
@@ -111,9 +113,24 @@ impl Rig {
             shutdown: CancellationToken::new(),
             service: None,
             clock: ManualClock::new(crate::fixtures::at(0)),
-            agent_binary_dir: abs(Path::new("/opt/bin")),
+            agent_binary_dir: abs(std::env::current_exe()
+                .expect("test executable")
+                .parent()
+                .expect("deps directory")
+                .parent()
+                .expect("binary directory")),
             agent_path: vec![abs(Path::new("/usr/bin")), abs(Path::new("/bin"))],
+            verify: Verify::default(),
         }
+    }
+
+    /// Selects the explicit opt-out for infrastructure that writes outside its verification directory.
+    fn without_sandbox(&mut self) {
+        let config = agent_core::config::Config::from_toml_str(
+            "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\n",
+        )
+        .expect("infrastructure verification policy");
+        self.verify = *config.verify();
     }
 
     /// What the service is made of.
@@ -132,7 +149,21 @@ impl Rig {
     fn start(&mut self) {
         let parts = self.parts();
         let waiting = self.waiting.take().unwrap();
-        self.service = Some(tokio::spawn(run(waiting, parts, self.shutdown.clone())));
+        if self.verify == Verify::default() {
+            self.service = Some(tokio::spawn(run(waiting, parts, self.shutdown.clone())));
+            return;
+        }
+        let configuration = GateConfiguration {
+            build: Build::default(),
+            verify: self.verify,
+        };
+        self.service = Some(tokio::spawn(run_configured(
+            waiting,
+            parts,
+            History::disabled(),
+            configuration,
+            self.shutdown.clone(),
+        )));
     }
 
     /// The worktree of task `n`: a git repository on `main` with one commit.
@@ -220,10 +251,12 @@ async fn refused(answer: Answer) -> Failure {
 #[tokio::test]
 async fn two_gates_waiting_run_one_after_the_other_in_the_order_they_were_asked() {
     let mut rig = Rig::new().await;
+    // This fixture writes its queue order outside the verification checkout.
+    rig.without_sandbox();
     let (first_tree, second_tree) = (rig.worktree(1), rig.worktree(2));
     let order = rig.home.root().join("order");
     let script = format!(
-        "echo \"start $(basename \"$PWD\")\" >> {order:?}; sleep 0.2; echo \"end $(basename \"$PWD\")\" >> {order:?}"
+        "task=$(basename \"$(dirname \"$(dirname \"$PWD\")\")\"); echo \"start $task\" >> {order:?}; sleep 0.2; echo \"end $task\" >> {order:?}"
     );
     // Both are waiting before the service takes the first.
     let first = rig.ask(1, &script, LONG);
@@ -306,13 +339,13 @@ async fn a_gate_on_a_merge_in_progress_is_run_and_recorded_as_not_clean() {
     git(&tree, &["merge", "-q", "--no-commit", "--no-ff", "side"]);
     rig.start();
 
-    let record = recorded(rig.ask(1, "test -f side.txt", LONG)).await;
+    let record = recorded(rig.ask(1, "test ! -f side.txt && test -f README.md", LONG)).await;
 
     assert_eq!(record.tree, GateTree::NotClean);
     assert_eq!(
         record.result.outcome,
         GateOutcome::Passed,
-        "the gate ran on the merged tree"
+        "the gate ran on the pinned commit's tree, without the file of the merge in progress"
     );
     assert_eq!(record.result.head.as_str(), git(&tree, &["rev-parse", "HEAD"]));
     assert!(
@@ -340,6 +373,8 @@ async fn a_gate_on_a_tree_with_an_untracked_or_a_changed_file_is_recorded_as_not
 #[tokio::test]
 async fn a_gate_over_its_timeout_is_stopped_with_what_it_started_and_recorded_as_timed_out() {
     let mut rig = Rig::new().await;
+    // This fixture writes its PID outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     let pid_file = rig.home.root().join("pid");
     rig.start();
@@ -525,6 +560,8 @@ async fn a_gate_of_a_task_that_was_stopped_while_it_waited_is_not_run() {
 #[tokio::test]
 async fn a_gate_that_is_stopped_while_it_runs_ends_with_what_it_started_and_records_nothing() {
     let mut rig = Rig::new().await;
+    // This fixture writes its PID outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     let pid_file = rig.home.root().join("pid");
     let (job, answer) = rig.job(1, &format!("echo $$ > {pid_file:?}; sleep 30"), LONG);
@@ -581,6 +618,54 @@ async fn a_gate_command_that_cannot_be_started_refuses_the_gate() {
 
     assert_eq!(failure.kind, FailureKind::Refused);
     assert!(failure.message.contains("gate"), "{}", failure.message);
+}
+
+#[tokio::test]
+async fn a_sandboxed_gate_whose_wrapper_is_missing_is_refused_at_once_and_names_the_wrapper() {
+    let mut rig = Rig::new().await;
+    // A directory of the daemon's binary that has no `agent` beside it: the sandboxed gate has no wrapper to run.
+    let binary_dir = tempfile::tempdir().unwrap();
+    rig.agent_binary_dir = abs(binary_dir.path());
+    rig.worktree(1);
+    let (reply, answer) = oneshot::channel();
+    rig.queue
+        .enqueue(GateJob {
+            task: task(1),
+            team: team_id(1),
+            worktree: abs(&rig.home.worktree_dir(&repo(), &task(1))),
+            command: CommandLine::try_from(vec!["/bin/true".to_owned()]).unwrap(),
+            timeout: LONG,
+            answered_at: None,
+            cancel: rig.shutdown.child_token(),
+            hold: None,
+            reply,
+        })
+        .unwrap();
+    rig.start();
+
+    // The kernel is probed by the gate itself: with write access under Landlock the wrapper is what is missing;
+    // without it (no Landlock, or an ABI without filesystem write rules) the refusal comes first, for the kernel,
+    // and the wrapper is never looked at.
+    let landlock = matches!(
+        probe_kernel(),
+        agent_runtime::sandbox::KernelSupport::Landlock(capabilities) if capabilities.fs_write
+    );
+    let failure = refused(answer).await;
+
+    assert_eq!(failure.kind, FailureKind::Refused);
+    if landlock {
+        let wrapper = binary_dir.path().join("agent");
+        assert!(failure.message.contains("sandbox wrapper"), "{}", failure.message);
+        assert!(
+            failure.message.contains(&wrapper.display().to_string()),
+            "{}",
+            failure.message
+        );
+    } else {
+        // Without write access the kernel's refusal comes first: the wrapper is never named.
+        assert!(failure.message.contains("sandbox"), "{}", failure.message);
+        assert!(!failure.message.contains("sandbox wrapper"), "{}", failure.message);
+    }
 }
 
 #[tokio::test]
@@ -783,6 +868,8 @@ async fn a_gate_that_leaves_an_untracked_file_is_recorded_as_not_clean() {
 #[tokio::test]
 async fn a_gate_that_commits_is_recorded_as_not_clean_at_the_commit_it_started_from() {
     let mut rig = Rig::new().await;
+    // Committing needs writes to git administrative files outside the verification checkout.
+    rig.without_sandbox();
     let tree = rig.worktree(1);
     let before = git(&tree, &["rev-parse", "HEAD"]);
     rig.start();
@@ -794,7 +881,11 @@ async fn a_gate_that_commits_is_recorded_as_not_clean_at_the_commit_it_started_f
     assert_eq!(record.result.outcome, GateOutcome::Passed);
     assert_eq!(record.result.head.as_str(), before);
     assert_eq!(record.tree, GateTree::NotClean);
-    assert_ne!(git(&tree, &["rev-parse", "HEAD"]), before, "the gate did commit");
+    assert_eq!(
+        git(&tree, &["rev-parse", "HEAD"]),
+        before,
+        "the gate must not move the live branch"
+    );
 }
 
 #[tokio::test]
@@ -1247,6 +1338,8 @@ async fn a_gate_whose_worktree_git_cannot_read_before_it_ran_counts_a_capture_lo
 #[tokio::test]
 async fn the_path_of_a_gate_starts_with_the_agent_binary_directory() {
     let mut rig = Rig::new().await;
+    // This fixture writes its PATH marker outside the verification checkout.
+    rig.without_sandbox();
     rig.agent_binary_dir = abs(Path::new("/injected/gate/bin"));
     rig.agent_path = vec![abs(Path::new("/usr/bin")), abs(Path::new("/bin"))];
     let marker = rig.worktree(1).join("path.txt");
@@ -1261,6 +1354,8 @@ async fn the_path_of_a_gate_starts_with_the_agent_binary_directory() {
 #[tokio::test]
 async fn an_agent_path_naming_the_agent_binary_directory_has_it_once_in_the_gate() {
     let mut rig = Rig::new().await;
+    // This fixture writes its PATH marker outside the verification checkout.
+    rig.without_sandbox();
     let bin_dir = abs(Path::new("/injected/gate/bin"));
     rig.agent_binary_dir = bin_dir.clone();
     rig.agent_path = vec![abs(Path::new("/opt/bin")), bin_dir, abs(Path::new("/usr/bin"))];
@@ -1293,6 +1388,8 @@ fn told(record: &GateRecord) -> String {
 #[tokio::test]
 async fn a_gate_asked_again_on_a_clean_commit_it_passed_on_is_answered_with_that_pass_without_running() {
     let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     rig.start();
     let count = rig.home.root().join("count");
@@ -1322,6 +1419,8 @@ async fn a_gate_asked_again_on_a_clean_commit_it_passed_on_is_answered_with_that
 #[tokio::test]
 async fn a_gate_that_failed_once_on_a_commit_runs_once_more() {
     let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     rig.start();
     let count = rig.home.root().join("count");
@@ -1340,6 +1439,8 @@ async fn a_gate_that_failed_once_on_a_commit_runs_once_more() {
 #[tokio::test]
 async fn a_gate_that_failed_twice_on_a_commit_is_not_run_a_third_time_and_says_what_to_do() {
     let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     rig.start();
     let count = rig.home.root().join("count");
@@ -1375,6 +1476,8 @@ async fn a_gate_that_failed_twice_on_a_commit_is_not_run_a_third_time_and_says_w
 #[tokio::test]
 async fn a_new_commit_runs_the_gate_again_after_two_failures() {
     let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
     let dir = rig.worktree(1);
     rig.start();
     let count = rig.home.root().join("count");
@@ -1394,6 +1497,8 @@ async fn a_new_commit_runs_the_gate_again_after_two_failures() {
 #[tokio::test]
 async fn a_gate_on_a_tree_changed_since_a_pass_runs_again() {
     let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
     let dir = rig.worktree(1);
     rig.start();
     let count = rig.home.root().join("count");
@@ -1410,6 +1515,8 @@ async fn a_gate_on_a_tree_changed_since_a_pass_runs_again() {
 #[tokio::test]
 async fn a_changed_gate_command_runs_again_after_a_pass() {
     let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     rig.start();
     let count = rig.home.root().join("count");
@@ -1529,6 +1636,8 @@ fn exiting_in_turn(count: &Path, codes: &[i32]) -> String {
 #[tokio::test]
 async fn gates_refused_by_the_busy_lock_twice_do_not_stop_the_third_from_running_and_passing() {
     let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     rig.start();
     let count = rig.home.root().join("count");
@@ -1547,6 +1656,8 @@ async fn gates_refused_by_the_busy_lock_twice_do_not_stop_the_third_from_running
 #[tokio::test]
 async fn gates_refused_by_the_busy_lock_three_times_on_a_commit_all_run() {
     let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     rig.start();
     let count = rig.home.root().join("count");
@@ -1573,6 +1684,8 @@ async fn gates_refused_by_the_busy_lock_three_times_on_a_commit_all_run() {
 #[tokio::test]
 async fn a_refusal_by_the_busy_lock_between_two_failures_does_not_reset_or_add_to_their_count() {
     let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     rig.start();
     let count = rig.home.root().join("count");
@@ -1622,6 +1735,8 @@ async fn a_gate_command_is_told_to_wait_in_line_for_the_machine_test_lock() {
 #[tokio::test]
 async fn a_gate_that_finds_the_machine_test_lock_held_waits_for_it_and_runs_instead_of_being_refused() {
     let mut rig = Rig::new().await;
+    // This fixture writes its test lock outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     rig.start();
     let lock = rig.home.root().join("test.lck");
@@ -1648,6 +1763,8 @@ async fn a_gate_that_finds_the_machine_test_lock_held_waits_for_it_and_runs_inst
 #[tokio::test]
 async fn a_process_the_test_run_of_a_gate_leaves_behind_in_a_group_of_its_own_does_not_keep_the_machine_test_lock() {
     let mut rig = Rig::new().await;
+    // This fixture writes its test lock and PID outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     rig.start();
     let lock = rig.home.root().join("test.lck");
@@ -1714,6 +1831,8 @@ fn a_failure_is_not_reused_after_an_answer() {
 #[tokio::test]
 async fn a_failure_after_an_answer_counts_from_one_again() {
     let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     rig.start();
     let count = rig.home.root().join("count");
@@ -1849,14 +1968,16 @@ async fn an_unreadable_plan_refuses_the_gate_without_running_recording_or_forget
 #[tokio::test]
 async fn removing_or_repairing_an_unreadable_plan_allows_the_gate_to_run_and_be_recorded() {
     for replacement in [None, Some("1. Work\n[x] 1.1 Fix\n    Files: README.md\n")] {
-        let rig = Rig::new().await;
+        let mut rig = Rig::new().await;
+        // The execution marker must survive outside the removed verification checkout.
+        rig.without_sandbox();
         let tree = rig.worktree(1);
         std::fs::write(tree.join(".git/info/exclude"), ".agent/\n").unwrap();
         std::fs::create_dir(tree.join(".agent")).unwrap();
         let plan = tree.join(".agent/plan.md");
         std::fs::write(&plan, "1. Work\n[>] 1.1 Fix\n    Files: /abs/path\n").unwrap();
         let marker = rig.home.root().join("ran");
-        let mut service = Service::new(rig.parts());
+        let mut service = Service::new(rig.parts()).with_verification(rig.verify, probe_kernel());
         let (job, _answer) = rig.job(1, &format!("touch {marker:?}"), LONG);
         let error = service
             .execute(&job)
@@ -1883,7 +2004,9 @@ async fn an_unreadable_plan_file_warns_but_the_gate_still_runs_and_is_recorded()
     use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup, TracingReporter};
     use tracing_subscriber::layer::SubscriberExt;
 
-    let rig = Rig::new().await;
+    let mut rig = Rig::new().await;
+    // The execution marker must survive outside the removed verification checkout.
+    rig.without_sandbox();
     let tree = rig.worktree(1);
     std::fs::write(tree.join(".git/info/exclude"), ".agent/\n").unwrap();
     // A directory at the plan's path makes reading fail independently of permissions.
@@ -1906,7 +2029,9 @@ async fn an_unreadable_plan_file_warns_but_the_gate_still_runs_and_is_recorded()
         Some(started.history.clone()),
     );
     let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
-    let mut service = Service::new(rig.parts()).with_history(started.history.clone());
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_history(started.history.clone());
 
     tracing::instrument::WithSubscriber::with_subscriber(service.serve(job), dispatch).await;
     let record = recorded(answer).await;
@@ -1926,5 +2051,402 @@ async fn an_unreadable_plan_file_warns_but_the_gate_still_runs_and_is_recorded()
             .and_then(serde_json::Value::as_str)
             .unwrap()
             .contains("plan.md")
+    );
+}
+
+#[tokio::test]
+async fn verification_gate_ignores_live_artifacts_confines_writes_and_removes_its_checkout() {
+    let mut rig = Rig::new().await;
+    let live = rig.worktree(1);
+    std::fs::write(live.join(".gitignore"), "target/\n").expect("ignore build artifacts");
+    git(&live, &["add", ".gitignore"]);
+    git(&live, &["commit", "-qm", "Ignore build artifacts"]);
+    let judged = git(&live, &["rev-parse", "HEAD"]);
+    std::fs::create_dir(live.join("target")).expect("live target");
+    std::fs::write(live.join("target/poison"), "not committed").expect("ignored poison");
+    let executable = std::env::current_exe().expect("test executable");
+    rig.agent_binary_dir = abs(executable.parent().expect("deps").parent().expect("binary directory"));
+    let task_escape = rig.home.task_dir(&task(1)).join("escape");
+    let home_escape = rig.home.root().join("escape");
+    let script = format!(
+        "test ! -e target/poison || exit 37; \
+         if printf bad > {task_escape:?}; then exit 38; fi; \
+         if printf bad > {home_escape:?}; then exit 39; fi; \
+         printf 'checkout=%s\\n' \"$PWD\"; cat README.md"
+    );
+    let (job, _answer) = rig.job(1, &script, LONG);
+    let mut service = Service::new(rig.parts());
+    let result = service.execute(&job).await;
+    let supported = match agent_runtime::sandbox::probe_kernel() {
+        agent_runtime::sandbox::KernelSupport::UnsupportedOs | agent_runtime::sandbox::KernelSupport::NoLandlock => {
+            false
+        }
+        agent_runtime::sandbox::KernelSupport::Landlock(capabilities) => capabilities.fs_write,
+    };
+    if !supported {
+        assert_eq!(
+            result.expect_err("mandatory sandbox refusal").failure().kind,
+            FailureKind::Refused
+        );
+        assert!(!rig.record_file(1).exists());
+        return;
+    }
+    let record = result.expect("isolated verification");
+    assert_eq!(record.result.outcome, GateOutcome::Passed);
+    assert_eq!(record.result.head.as_str(), judged);
+    assert_eq!(record.tree, GateTree::Clean);
+    assert_eq!(rig.saved_record(1), record);
+    let root = rig.home.root().join("verify").join(task(1).as_str());
+    let log = std::fs::read_to_string(record.result.log.as_path()).expect("daemon-captured output");
+    let checkout = log
+        .lines()
+        .find_map(|line| line.strip_prefix("checkout="))
+        .expect("checkout location");
+    assert!(Path::new(checkout).starts_with(&root));
+    assert!(!Path::new(checkout).exists());
+    assert!(!task_escape.exists());
+    assert!(!home_escape.exists());
+    assert_eq!(
+        std::fs::read_to_string(live.join("target/poison")).expect("live artifact"),
+        "not committed"
+    );
+    assert_eq!(
+        git(&live, &["worktree", "list", "--porcelain"])
+            .matches("worktree ")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn verification_gate_refuses_a_kernel_without_landlock_before_starting_the_command() {
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let marker = rig.home.root().join("must-not-start");
+    let (job, _answer) = rig.job(1, &format!("printf ran > {marker:?}"), LONG);
+    let mut service = Service::new(rig.parts())
+        .with_verification(Verify::default(), agent_runtime::sandbox::KernelSupport::NoLandlock);
+    let result = service.execute(&job).await;
+    let error = result.expect_err("sandbox unavailable");
+    assert!(matches!(
+        error,
+        GateError::Verification {
+            source: agent_runtime::verification::VerificationError::SandboxUnavailable { .. }
+        }
+    ));
+    assert_eq!(error.failure().kind, FailureKind::Refused);
+    assert!(!marker.exists());
+    assert!(!rig.record_file(1).exists());
+}
+
+#[tokio::test]
+async fn a_gate_refused_for_a_kernel_without_landlock_logs_sandbox_unavailable_with_its_task() {
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::LogLevel;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup, TracingReporter};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let (job, _answer) = rig.job(1, "true", LONG);
+    let db = HistoryDb::open(&rig.home.history_file(), MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(rig.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+    let mut service = Service::new(rig.parts())
+        .with_verification(Verify::default(), agent_runtime::sandbox::KernelSupport::NoLandlock)
+        .with_history(started.history.clone());
+
+    tracing::instrument::WithSubscriber::with_subscriber(service.serve(job), dispatch).await;
+    started.writer.close().unwrap();
+
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let refusals: Vec<_> = logs
+        .iter()
+        .filter(|row| row.event() == LogEvent::SandboxUnavailable)
+        .collect();
+    assert_eq!(refusals.len(), 1, "one sandbox_unavailable event per refused gate");
+    let row = refusals[0];
+    assert_eq!(row.level(), LogLevel::Error);
+    assert_eq!(row.task(), Some(&task(1)));
+    assert_eq!(
+        row.fields().get("cause").and_then(serde_json::Value::as_str),
+        Some("sandbox_unavailable")
+    );
+}
+
+#[tokio::test]
+async fn verification_gate_human_opt_out_still_uses_a_detached_checkout_on_an_unsupported_kernel() {
+    let rig = Rig::new().await;
+    let live = rig.worktree(1);
+    let config = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\n",
+    )
+    .expect("human opt-out");
+    let script = format!("test \"$PWD\" != {live:?}; git symbolic-ref -q HEAD && exit 41; exit 0");
+    let (job, _answer) = rig.job(1, &script, LONG);
+    let mut service = Service::new(rig.parts())
+        .with_verification(*config.verify(), agent_runtime::sandbox::KernelSupport::NoLandlock);
+    let record = service.execute(&job).await.expect("explicit opt-out");
+    assert_eq!(record.result.outcome, GateOutcome::Passed);
+    assert_eq!(record.tree, GateTree::Clean);
+    assert_eq!(record.result.head.as_str(), git(&live, &["rev-parse", "HEAD"]));
+}
+
+#[tokio::test]
+async fn verification_gate_keeps_command_output_and_exit_one_without_wrapper_diagnostics() {
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let (job, _answer) = rig.job(
+        1,
+        "test -z \"${AGENT_VERIFY_DIAGNOSTICS+x}\" || exit 42; printf 'sandbox: command output\\n'; exit 1",
+        LONG,
+    );
+    let mut service = Service::new(rig.parts());
+    let result = service.execute(&job).await;
+    if !matches!(probe_kernel(), KernelSupport::Landlock(capabilities) if capabilities.fs_write) {
+        assert!(matches!(
+            result,
+            Err(GateError::Verification {
+                source: VerificationError::SandboxUnavailable { .. }
+            })
+        ));
+        return;
+    }
+    let record = result.expect("sandboxed command");
+    assert_eq!(
+        record.result.outcome,
+        GateOutcome::Failed {
+            exit_code: NonZeroI32::new(1).unwrap()
+        }
+    );
+    assert_eq!(
+        std::fs::read_to_string(record.result.log.as_path()).unwrap(),
+        "sandbox: command output\n"
+    );
+}
+
+#[tokio::test]
+async fn a_reused_gate_whose_earlier_verification_metadata_is_unreadable_fails_as_internal() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let (job, _answer) = rig.job(1, "true", LONG);
+    let mut service = Service::new(rig.parts()).with_verification(rig.verify, probe_kernel());
+    let first = service.execute(&job).await.expect("first gate");
+    let companion = first.result.log.as_path().with_extension("verification.json");
+    std::fs::remove_file(&companion).unwrap();
+    // A directory where the companion file is expected: reading it fails for the daemon's own record.
+    std::fs::create_dir(&companion).unwrap();
+    let error = service.execute(&job).await.expect_err("the metadata cannot be read");
+    assert!(matches!(&error, GateError::ReadMetadata { path, .. } if *path == companion));
+    assert_eq!(error.failure().kind, FailureKind::Internal);
+}
+
+#[tokio::test]
+async fn verification_gate_companion_binds_the_original_mode_and_commit_even_when_reused() {
+    for sandbox in [true, false] {
+        let mut rig = Rig::new().await;
+        if !sandbox {
+            rig.without_sandbox();
+        }
+        let live = rig.worktree(1);
+        let (job, _answer) = rig.job(1, "true", LONG);
+        let mut service = Service::new(rig.parts()).with_verification(rig.verify, probe_kernel());
+        let result = service.execute(&job).await;
+        if sandbox && !matches!(probe_kernel(), KernelSupport::Landlock(capabilities) if capabilities.fs_write) {
+            assert!(matches!(
+                result,
+                Err(GateError::Verification {
+                    source: VerificationError::SandboxUnavailable { .. }
+                })
+            ));
+            continue;
+        }
+        let first = result.expect("verification record");
+        let companion = first.result.log.as_path().with_extension("verification.json");
+        assert!(companion.is_file(), "verification metadata must be persisted");
+        let expected = serde_json::json!({
+            "head": git(&live, &["rev-parse", "HEAD"]),
+            "sandbox": if sandbox { "writes" } else { "off" }
+        });
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&companion).unwrap()).unwrap(),
+            expected
+        );
+        rig.without_sandbox();
+        service.verify = rig.verify;
+        let reused = service.execute(&job).await.expect("reused gate");
+        let companion = reused.result.log.as_path().with_extension("verification.json");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&companion).unwrap()).unwrap(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn verification_gate_keeps_its_sources_and_record_when_the_live_worktree_changes_mid_gate() {
+    for commit_change in [false, true] {
+        let mut rig = Rig::new().await;
+        let live = rig.worktree(1);
+        let judged = git(&live, &["rev-parse", "HEAD"]);
+        rig.start();
+        let answer = rig.ask(
+            1,
+            "mkfifo release; printf 'ready=%s\\n' \"$PWD\"; read release < release; rm release; test \"$(cat README.md)\" = 'task 1'",
+            LONG,
+        );
+        let log = rig.home.gate_log(&task(1), std::num::NonZeroU32::new(1).unwrap());
+        if !matches!(probe_kernel(), KernelSupport::Landlock(capabilities) if capabilities.fs_write) {
+            assert_eq!(answer.await.unwrap().unwrap_err().kind, FailureKind::Refused);
+            rig.shutdown.cancel();
+            rig.service.take().unwrap().await.unwrap();
+            continue;
+        }
+        eventually("gate readiness in captured output", || {
+            match std::fs::read_to_string(&log) {
+                Ok(text) => text.starts_with("ready="),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => panic!("cannot read gate readiness: {error}"),
+            }
+        })
+        .await;
+        let output = std::fs::read_to_string(&log).unwrap();
+        let checkout = Path::new(output.trim().strip_prefix("ready=").unwrap());
+        std::fs::write(live.join("README.md"), "changed during verification\n").unwrap();
+        if commit_change {
+            git(&live, &["add", "README.md"]);
+            git(&live, &["commit", "-qm", "Live change during gate"]);
+        }
+        std::fs::write(checkout.join("release"), "continue\n").unwrap();
+        let record = recorded(answer).await;
+        rig.shutdown.cancel();
+        rig.service.take().unwrap().await.unwrap();
+        assert_eq!(record.result.outcome, GateOutcome::Passed);
+        assert_eq!(record.result.head.as_str(), judged);
+        assert_eq!(rig.saved_record(1), record);
+        assert_eq!(
+            std::fs::read_to_string(live.join("README.md")).unwrap(),
+            "changed during verification\n"
+        );
+        assert_eq!(git(&live, &["rev-parse", "HEAD"]) == judged, !commit_change);
+        assert!(!checkout.exists());
+    }
+}
+
+#[tokio::test]
+async fn verification_gate_excludes_files_present_only_in_an_uncommitted_merge() {
+    let rig = Rig::new().await;
+    let live = rig.worktree(1);
+    let judged = git(&live, &["rev-parse", "HEAD"]);
+    git(&live, &["switch", "-q", "-c", "side"]);
+    std::fs::write(live.join("merge-only"), "uncommitted merge\n").unwrap();
+    git(&live, &["add", "merge-only"]);
+    git(&live, &["commit", "-qm", "Side"]);
+    git(&live, &["switch", "-q", "main"]);
+    git(&live, &["merge", "-q", "--no-commit", "--no-ff", "side"]);
+    let merge_before = git(&live, &["rev-parse", "MERGE_HEAD"]);
+    let (job, _answer) = rig.job(1, "test ! -e merge-only", LONG);
+    let mut service = Service::new(rig.parts());
+    let result = service.execute(&job).await;
+    if !matches!(probe_kernel(), KernelSupport::Landlock(capabilities) if capabilities.fs_write) {
+        assert!(matches!(
+            result,
+            Err(GateError::Verification {
+                source: VerificationError::SandboxUnavailable { .. }
+            })
+        ));
+        return;
+    }
+    let record = result.unwrap();
+    assert_eq!(record.result.outcome, GateOutcome::Passed);
+    assert_eq!(record.result.head.as_str(), judged);
+    assert_eq!(record.tree, GateTree::NotClean);
+    assert!(!record.counts_as_pass());
+    assert_eq!(git(&live, &["rev-parse", "MERGE_HEAD"]), merge_before);
+    assert_eq!(
+        std::fs::read_to_string(live.join("merge-only")).unwrap(),
+        "uncommitted merge\n"
+    );
+}
+
+#[tokio::test]
+async fn verification_gate_records_its_mode_in_the_companion_and_daemon_history_without_polluting_output() {
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::LogLevel;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup, TracingReporter};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let (job, _answer) = rig.job(1, "printf gate-output", LONG);
+    let db = HistoryDb::open(&rig.home.history_file(), MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(rig.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+    let mut service = Service::new(rig.parts()).with_history(started.history.clone());
+    let result = tracing::instrument::WithSubscriber::with_subscriber(service.execute(&job), dispatch).await;
+    started.writer.close().unwrap();
+    if !matches!(probe_kernel(), KernelSupport::Landlock(capabilities) if capabilities.fs_write) {
+        assert!(matches!(
+            result,
+            Err(GateError::Verification {
+                source: VerificationError::SandboxUnavailable { .. }
+            })
+        ));
+        return;
+    }
+    let record = result.unwrap();
+    assert_eq!(record.result.outcome, GateOutcome::Passed);
+    assert_eq!(
+        std::fs::read_to_string(record.result.log.as_path()).unwrap(),
+        "gate-output"
+    );
+    let metadata: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(record.result.log.as_path().with_extension("verification.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        metadata,
+        serde_json::json!({"head": record.result.head.as_str(), "sandbox": "writes"})
+    );
+    let rows = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let applied: Vec<_> = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::SandboxApplied)
+        .collect();
+    assert_eq!(applied.len(), 1, "{rows:?}");
+    assert_eq!(applied[0].task(), Some(&task(1)));
+    assert_eq!(applied[0].fields().get("mode"), Some(&serde_json::json!("writes")));
+    assert_eq!(
+        applied[0].fields().get("head"),
+        Some(&serde_json::json!(record.result.head.as_str()))
     );
 }

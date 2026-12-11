@@ -1240,6 +1240,26 @@ impl Git {
         Ok(())
     }
 
+    /// Adds a detached worktree at exactly `head`, independently of the source worktree's HEAD.
+    ///
+    /// # Errors
+    /// [`GitError::Failed`] when git refuses the checkout; [`GitError::Run`].
+    pub async fn worktree_add_detached(&self, path: &AbsolutePath, head: &CommitId) -> Result<(), GitError> {
+        self.run_ok(
+            GitOperation::WorktreeAdd,
+            Reach::Local,
+            &[
+                arg("worktree"),
+                arg("add"),
+                arg("--detach"),
+                path.as_path().as_os_str(),
+                arg(head.as_str()),
+            ],
+        )
+        .await
+        .map(drop)
+    }
+
     /// Removes the worktree at `path`.
     ///
     /// # Errors

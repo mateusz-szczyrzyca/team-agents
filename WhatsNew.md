@@ -9,6 +9,31 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.298.0 · agent-core 0.264.0 · agent-runtime 0.213.0 — 11.12.2026 — PR #779
+
+### Enhancements
+- [agent] [agent-runtime] The gate runs on a fresh checkout of the commit it judges, in the sandbox: files outside the commit, a build left by an earlier commit, or a change of the worktree during the gate no longer change its result.
+
+### Configuration
+- [agent-core] new: `[verify] sandbox` (default `true`) — run the gate and the checks in the sandbox.
+- [agent-core] new: `[verify] keep_target` (default `false`) — keep one build directory per task between its gates.
+
+## agent-core 0.263.0 — 11.12.2026 — PR #782
+
+### Enhancements
+- [agent-core] A shared authorization policy prepares daemon requests for owner and run credentials; daemon enforcement follows separately.
+
+## agent 0.297.0 · agent-web 0.146.0 — 11.12.2026 — PR #778
+
+### Enhancements
+- [agent] [agent-web] The `agent` commands and the dashboard send the owner's token from `control.token` when the daemon wrote one; inside an agent's run the `agent` commands send that run's token instead.
+
+## agent 0.296.0 · agent-core 0.262.0 · agent-runtime 0.212.0 — 11.12.2026 — PR #777
+
+### Enhancements
+- [agent-core] The requests to the daemon can carry the owner's token or a run's token; nothing checks them yet.
+- [agent] [agent-runtime] Requests from an agent's run are recorded as command-line activity and answers.
+
 ## agent 0.295.0 — 10.12.2026 — PR #775
 
 ### Bug fixes

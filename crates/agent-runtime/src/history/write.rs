@@ -370,7 +370,7 @@ fn insert_step(tx: &Transaction<'_>, step: &Step, limit: MaxTextBytes) -> Result
             action = Some(done.to_string());
             client = Some(ClientKind::of(by).to_string());
             login = match by {
-                agent_core::protocol::Client::Cli => None,
+                agent_core::protocol::Client::Cli | agent_core::protocol::Client::Run { .. } => None,
                 agent_core::protocol::Client::Dashboard { login } => Some(login.as_str().to_owned()),
             };
         }

@@ -17,6 +17,9 @@ use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::timeout;
 
+mod credentials;
+
+use crate::environment::RunEnvironment;
 use crate::lines::{LineError, read_line, write_line};
 
 /// The number of a connection's first request.
@@ -31,6 +34,9 @@ pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Why a request to the daemon failed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ClientError {
+    /// The request identity could not be selected.
+    #[error(transparent)]
+    Credentials(#[from] credentials::CredentialError),
     /// Nothing listens on the socket: the daemon is not running.
     #[error("the daemon is not running (nothing listens on {socket:?}): start it with `agent daemon`")]
     NotRunning {
@@ -89,6 +95,8 @@ pub(crate) enum ClientError {
 /// A connection to the daemon.
 #[derive(Debug)]
 pub(crate) struct Connection {
+    /// Inherited run variables, retained across reconnects.
+    run: RunEnvironment,
     /// What the daemon sends.
     reader: BufReader<OwnedReadHalf>,
     /// What is sent to it.
@@ -124,6 +132,11 @@ impl Connection {
     /// [`ClientError::NotRunning`] when nothing listens there, [`ClientError::Connect`] and
     /// [`ClientError::ConnectTimeout`].
     pub(crate) async fn connect(socket: &Path) -> Result<Self, ClientError> {
+        Self::connect_with_run(socket, RunEnvironment::from_process()).await
+    }
+
+    /// Connects using a captured environment, including when protocol negotiation reconnects.
+    async fn connect_with_run(socket: &Path, run: RunEnvironment) -> Result<Self, ClientError> {
         let stream = match timeout(CONNECT_TIMEOUT, UnixStream::connect(socket)).await {
             Ok(Ok(stream)) => stream,
             Ok(Err(source))
@@ -153,6 +166,7 @@ impl Connection {
         };
         let (read, writer) = stream.into_split();
         Ok(Self {
+            run,
             reader: BufReader::new(read),
             writer,
             next_id: FIRST_REQUEST,
@@ -337,7 +351,7 @@ impl Connection {
             {
                 tracing::debug!(error = %agent_runtime::process::error_chain(&error),
                     "daemon refused protocol eleven; keeping the protocol eight format");
-                *self = Self::connect(&self.socket).await?;
+                *self = Self::connect_with_run(&self.socket, self.run.clone()).await?;
                 self.format = Some(ReplyFormat::FailedReason);
                 Ok(None)
             }
@@ -373,7 +387,7 @@ impl Connection {
             {
                 tracing::debug!(error = %agent_runtime::process::error_chain(&error),
                     "daemon refused protocol thirteen; keeping the protocol eleven format");
-                *self = Self::connect(&self.socket).await?;
+                *self = Self::connect_with_run(&self.socket, self.run.clone()).await?;
                 self.format = Some(ReplyFormat::Shares);
                 Ok(None)
             }
@@ -422,7 +436,7 @@ impl Connection {
                 {
                     tracing::debug!(error = %agent_runtime::process::error_chain(&error), ?format,
                         "daemon refused status protocol; reconnecting for an older format");
-                    *self = Self::connect(&self.socket).await?;
+                    *self = Self::connect_with_run(&self.socket, self.run.clone()).await?;
                 }
                 Err(error) => return Err(error),
             }
@@ -458,7 +472,7 @@ impl Connection {
             {
                 // Old peers may reject the tag with request zero, or close it before parsing the request.
                 tracing::debug!(error = %agent_runtime::process::error_chain(&error), "legacy daemon refused split protocol; reconnecting once");
-                *self = Self::connect(&self.socket).await?;
+                *self = Self::connect_with_run(&self.socket, self.run.clone()).await?;
                 ReplyFormat::Legacy
             }
             Err(error) => return Err(error),
@@ -487,7 +501,11 @@ impl Connection {
     ) -> Result<Reply, ClientError> {
         let id = RequestId(self.next_id);
         self.next_id = self.next_id.saturating_add(1);
-        let line = Request::new(id, client, command).to_line_for(format)?;
+        let home = self.socket.parent().unwrap_or_else(|| Path::new("."));
+        let (client, token) = credentials::select(home, &self.run, client).await?;
+        let mut request = Request::new(id, client, command);
+        request.token = token;
+        let line = request.to_line_for(format)?;
         let conversation = async {
             write_line(&mut self.writer, &line).await?;
             self.read_response(id, format).await
@@ -546,3 +564,7 @@ mod tests;
 #[cfg(test)]
 #[path = "client/resume_tests.rs"]
 mod resume_tests;
+
+#[cfg(test)]
+#[path = "client/token_tests.rs"]
+mod token_tests;
