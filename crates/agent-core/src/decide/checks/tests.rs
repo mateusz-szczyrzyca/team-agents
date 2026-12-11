@@ -2357,3 +2357,16 @@ fn an_allowance_matching_a_removed_tests_name_covers_it() {
     assert_eq!(elsewhere.allowed_beforehand(&allowances), allowances.get(1));
     assert_eq!(unrelated.allowed_beforehand(&allowances), None);
 }
+
+// Rule: a removed-test subject is written and read back with its name.
+#[test]
+fn a_removed_test_subject_is_written_as_json_and_read_back() {
+    let subject = Subject::RemovedTest {
+        name: "census::tests::a_record_is_kept".to_owned(),
+    };
+
+    let json = serde_json::to_string(&subject).unwrap();
+
+    assert_eq!(json, r#"{"removed_test":{"name":"census::tests::a_record_is_kept"}}"#);
+    assert_eq!(serde_json::from_str::<Subject>(&json).unwrap(), subject);
+}
