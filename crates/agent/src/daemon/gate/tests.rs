@@ -2519,3 +2519,47 @@ async fn census_checks_captured_gate_counts_and_off_preserves_existing_behavior(
         );
     }
 }
+
+#[tokio::test]
+async fn census_lists_pinned_commits_and_reuses_the_daemons_cached_base() {
+    let mut rig = Rig::new().await;
+    let config = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\nsandbox=false\ncensus='nextest'\n",
+    )
+    .unwrap();
+    rig.verify = *config.verify();
+    census_cargo(&mut rig);
+    let worktree = rig.worktree(1);
+    std::fs::write(
+        worktree.join("census.json"),
+        r#"{"rust-suites":{"fixture":{"testcases":{"a":{"ignored":false},"b":{"ignored":false}}}}}"#,
+    )
+    .unwrap();
+    git(&worktree, &["add", "census.json"]);
+    git(&worktree, &["commit", "-qm", "Base inventory"]);
+    let base: CommitId = git(&worktree, &["rev-parse", "HEAD"]).parse().unwrap();
+    std::fs::write(
+        worktree.join("census.json"),
+        r#"{"rust-suites":{"fixture":{"testcases":{"a":{"ignored":false}}}}}"#,
+    )
+    .unwrap();
+    git(&worktree, &["commit", "-qam", "Tip inventory"]);
+    let tip: CommitId = git(&worktree, &["rev-parse", "HEAD"]).parse().unwrap();
+    // Uncommitted files cannot influence either pinned inventory.
+    std::fs::write(worktree.join("census.json"), "not JSON").unwrap();
+    let (job, _answer) = rig.job(1, "true", LONG);
+    let mut service = Service::new(rig.parts()).with_verification(rig.verify, probe_kernel());
+    assert_eq!(
+        service.removed_in_round(&job, &base, &tip).await.unwrap(),
+        vec![r#""fixture"::"b""#.to_owned()]
+    );
+    let cache = rig.home.root().join("verify/census").join(format!("{base}.json"));
+    let cached: agent_core::census::CensusList = serde_json::from_slice(&std::fs::read(cache).unwrap()).unwrap();
+    assert_eq!(cached.runnable_count(), 2);
+    std::fs::write(rig.home.root().join("census-bin/cargo"), "#!/bin/sh\nexit 19\n").unwrap();
+    let mut restarted = Service::new(rig.parts()).with_verification(rig.verify, probe_kernel());
+    assert_eq!(
+        restarted.removed_in_round(&job, &base, &tip).await.unwrap(),
+        vec![r#""fixture"::"b""#.to_owned()]
+    );
+}

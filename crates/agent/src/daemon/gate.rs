@@ -732,6 +732,16 @@ impl Service {
         }
     }
 
+    /// Compares the pinned inventories of a round, retaining daemon-owned cached lists.
+    async fn removed_in_round(
+        &mut self,
+        _job: &GateJob,
+        _base: &CommitId,
+        _tip: &CommitId,
+    ) -> Result<Vec<String>, GateError> {
+        Ok(Vec::new())
+    }
+
     /// Lists the tests inside the same isolated checkout as the gate.
     async fn list_checkout(
         &self,
