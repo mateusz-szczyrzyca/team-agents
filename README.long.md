@@ -321,7 +321,8 @@ You can run the daemon and the read-only dashboard as two rootless Podman contai
 `team-agents-web`) built from one image (`localhost/team-agents:latest`), managed by `systemd --user` through Quadlet.
 The image packages `agent`, `agent-web`, `agentbus`, `prompts/` (via `AGENTS_PROMPTS_DIR=/usr/local/share/team-agents/prompts`),
 pinned Rust, Go, and Node.js toolchains, what `agent gate` needs in a run (`cargo-nextest`, `python3`, and the linters of
-`make lint`, with the pins of `tools/install-linters.sh` — no `make tools` in the container), and all four agent CLIs
+`make lint`, with the pins of `tools/install-linters.sh` — no `make tools` in the container), `sqlite3` (to query
+`history.db`) and `psmisc` (`pstree`, `killall`) for the agents' diagnostics, and all four agent CLIs
 (`claude`, `codex`, `agy`, `opencode`) with `DISABLE_AUTOUPDATER=1`, so you do not need to install those toolchains or
 CLIs on the host.
 
