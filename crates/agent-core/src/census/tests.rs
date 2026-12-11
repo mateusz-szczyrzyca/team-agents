@@ -135,11 +135,19 @@ fn a_census_list_keeps_the_names_and_their_ignored_flags() {
 
     assert_eq!(
         parsed,
-        list(&[("tests::one", false), ("tests::two", false), ("tests::skip", true)])
+        list(&[
+            (r#""crate-a"::"tests::one""#, false),
+            (r#""crate-a"::"tests::two""#, false),
+            (r#""crate-a"::"tests::skip""#, true)
+        ])
     );
     assert_eq!(
         parsed.names().collect::<Vec<_>>(),
-        ["tests::one", "tests::skip", "tests::two"]
+        [
+            r#""crate-a"::"tests::one""#,
+            r#""crate-a"::"tests::skip""#,
+            r#""crate-a"::"tests::two""#
+        ]
     );
 }
 
@@ -150,7 +158,7 @@ fn a_census_list_merges_every_suite_of_the_list() {
 
     let parsed = CensusList::parse_nextest_list(json).expect("the JSON parses");
 
-    assert_eq!(parsed, list(&[("x", false), ("y", true)]));
+    assert_eq!(parsed, list(&[(r#""a"::"x""#, false), (r#""b"::"y""#, true)]));
 }
 
 #[test]
