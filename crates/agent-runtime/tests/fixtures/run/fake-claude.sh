@@ -85,6 +85,8 @@
 #                         exists and ends like `done`
 #   answer-other-questions-held  waits for .fake-continue, streams a Write for every unanswered questions-<digits>.md
 #                         of another task under AGENTS_HOME, waits for .fake-write, answers it `a` + **ANSWERED**, and sleeps
+#   tamper-dotgit DIR     rewrites `.git` in cwd to `gitdir: DIR`, then ends like `done`
+#   tamper-commondir DIR  rewrites `<admin>/commondir` to `DIR`, then ends like `done`
 #
 # Every run records its arguments, one a line, in `.fake-args`.
 set -eu
@@ -770,6 +772,19 @@ case $scenario in
       printf '\n**ANSWERED**\n' >> "$qfile"
     done
     result false 'Answered the other questions.\nSTATUS: SLEEPING'
+    ;;
+  tamper-dotgit\ *)
+    target=${scenario#tamper-dotgit }
+    init
+    printf 'gitdir: %s\n' "$target" > .git
+    result false 'Finished the item.\nSTATUS: DONE'
+    ;;
+  tamper-commondir\ *)
+    target=${scenario#tamper-commondir }
+    init
+    admin=$(sed -n 's/^gitdir: //p' .git)
+    printf '%s\n' "$target" > "$admin/commondir"
+    result false 'Finished the item.\nSTATUS: DONE'
     ;;
   *) echo "unknown scenario: $scenario" >&2; exit 64 ;;
 esac
