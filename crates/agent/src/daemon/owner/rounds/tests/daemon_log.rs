@@ -1987,7 +1987,7 @@ impl SandboxEventFixture {
             .tempdir_in(std::env::temp_dir())
             .unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let home_root = root.join("agents-home");
+        let home_root = root.join("h");
         let worktree = root.join("wt");
         let fake_home = root.join("fake-home");
         let run_temp = root.join("run-tmp");
