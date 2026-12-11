@@ -106,6 +106,14 @@ pub(crate) enum Submission {
 /// The daemon socket did not produce a valid answer acknowledgement.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DaemonError {
+    /// The owner's credential exists but cannot be read.
+    #[error("cannot read the owner's control token at {path:?}")]
+    Token {
+        /// Credential file being read.
+        path: std::path::PathBuf,
+        /// Filesystem failure.
+        source: std::io::Error,
+    },
     /// A socket operation failed.
     #[error("cannot exchange the dashboard answer with the daemon")]
     Io(#[from] std::io::Error),
@@ -238,3 +246,6 @@ fn decode(encoded: &[u8]) -> Result<String, FormError> {
     }
     Ok(String::from_utf8(bytes)?)
 }
+
+#[cfg(test)]
+mod tests;
