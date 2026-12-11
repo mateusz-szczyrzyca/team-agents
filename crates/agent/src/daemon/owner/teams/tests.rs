@@ -255,12 +255,12 @@ impl Fixture {
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = tempfile::Builder::new()
-            .prefix("teams-test-")
+            .prefix("t-")
             .tempdir_in(std::env::temp_dir())
             .unwrap();
         let root = dir.path().canonicalize().unwrap();
         let agentbus = agentbus_binary();
-        let home = Home::new(&abs(&root.join("home")));
+        let home = Home::new(&abs(&root.join("h")));
         std::fs::create_dir_all(home.root()).unwrap();
         std::fs::write(home.config_file(), config(agents, agentbus, &home)).unwrap();
         let run_temp = root.join("run-tmp");
