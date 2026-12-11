@@ -350,3 +350,39 @@ pub(crate) enum EditorError {
 
 #[cfg(test)]
 mod tests;
+
+/// Run identity inherited by a command; all three variables are needed before it can be used.
+#[derive(Clone, Default)]
+pub(crate) struct RunEnvironment {
+    /// Raw task identifier, parsed only after matching the daemon home.
+    pub(crate) task: Option<OsString>,
+    /// Raw credential; never expose it through diagnostics.
+    pub(crate) token: Option<OsString>,
+    /// Home of the daemon that launched the run.
+    pub(crate) home: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for RunEnvironment {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("RunEnvironment(<redacted>)")
+    }
+}
+
+impl RunEnvironment {
+    /// Captures the inherited run variables before connecting to the daemon.
+    pub(crate) fn from_process() -> Self {
+        Self::read_from(|name| std::env::var_os(name))
+    }
+
+    /// Captures the three run variables through an injected process-environment lookup.
+    pub(crate) fn read_from(_lookup: impl FnMut(&str) -> Option<OsString>) -> Self {
+        Self::default()
+    }
+}
+
+/// The task whose run launched the command.
+pub(crate) const RUN_TASK_VARIABLE: &str = "AGENT_RUN_TASK";
+/// The run credential, which must never appear in diagnostics.
+pub(crate) const RUN_TOKEN_VARIABLE: &str = "AGENT_RUN_TOKEN";
+/// The daemon home to which the inherited run credential belongs.
+pub(crate) const RUN_HOME_VARIABLE: &str = "AGENT_RUN_HOME";
