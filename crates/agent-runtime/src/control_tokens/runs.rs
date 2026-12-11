@@ -1,6 +1,6 @@
 //! Run credentials and the shared set of runtime-only values to redact.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use agent_core::decide::control::LiveRun;
@@ -9,14 +9,24 @@ use agent_core::protocol::ControlToken;
 
 use super::{TokenError, TokenFactory};
 
-/// How many expired credentials stay in the redaction set; the oldest is dropped first.
+/// How many expired credentials stay in the redaction set. Expired credentials cannot authorize anything,
+/// so the oldest one is dropped first; live credentials are never dropped by this bound.
 pub(crate) const EXPIRED_TOKEN_LIMIT: usize = 64;
 
-/// Shared credentials retained for redaction until this daemon lifetime ends.
+/// Credentials held for redaction: the live ones and a bounded number of expired ones.
+#[derive(Debug, Default)]
+struct Retained {
+    /// Credentials whose authority is still held by a live lease.
+    live: Vec<ControlToken>,
+    /// Credentials whose lease ended, oldest first, at most [`EXPIRED_TOKEN_LIMIT`].
+    expired: VecDeque<ControlToken>,
+}
+
+/// Shared credentials retained for redaction until this daemon lifetime ends, bounded for expired ones.
 #[derive(Debug, Clone, Default)]
 pub struct RuntimeSecrets {
     /// Protected values shared by every writer and fallback sink.
-    values: Arc<Mutex<Vec<ControlToken>>>,
+    values: Arc<Mutex<Retained>>,
 }
 
 impl RuntimeSecrets {
@@ -27,17 +37,29 @@ impl RuntimeSecrets {
             return;
         }
         let mut values = locked(&self.values);
-        if !values.contains(token) {
-            values.push(token.clone());
+        if !values.live.contains(token) && !values.expired.contains(token) {
+            values.live.push(token.clone());
         }
     }
 
     /// Moves a credential whose authority ended into the bounded set of expired credentials.
-    pub(crate) fn retire(&self, _token: &ControlToken) {}
+    /// A credential that is not live is left as it is.
+    pub(crate) fn retire(&self, token: &ControlToken) {
+        let mut values = locked(&self.values);
+        let Some(at) = values.live.iter().position(|live| live == token) else {
+            return;
+        };
+        let retired = values.live.remove(at);
+        values.expired.push_back(retired);
+        while values.expired.len() > EXPIRED_TOKEN_LIMIT {
+            drop(values.expired.pop_front());
+        }
+    }
 
-    /// Captures a protected snapshot for one redaction operation.
+    /// Captures a protected snapshot for one redaction operation: live credentials first, then expired ones.
     pub(crate) fn snapshot(&self) -> Vec<ControlToken> {
-        locked(&self.values).clone()
+        let values = locked(&self.values);
+        values.live.iter().chain(values.expired.iter()).cloned().collect()
     }
 }
 
@@ -106,6 +128,7 @@ impl RunTokens {
         Ok(RunLease {
             credential,
             live: Arc::clone(&self.live),
+            secrets: self.secrets.clone(),
         })
     }
 
@@ -130,6 +153,8 @@ pub struct RunLease {
     live: Arc<Mutex<BTreeMap<RunId, RunCredential>>>,
     /// Identity and protected credential supplied to the run environment.
     credential: RunCredential,
+    /// The redaction set that keeps this credential, moved to its expired part when the lease drops.
+    secrets: RuntimeSecrets,
 }
 
 impl RunLease {
@@ -143,6 +168,7 @@ impl RunLease {
 impl Drop for RunLease {
     fn drop(&mut self) {
         locked(&self.live).retain(|run, _| run != &self.credential.run);
+        self.secrets.retire(&self.credential.token);
     }
 }
 
