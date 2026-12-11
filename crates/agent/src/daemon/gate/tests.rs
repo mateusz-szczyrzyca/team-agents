@@ -648,7 +648,11 @@ async fn a_sandboxed_gate_whose_wrapper_is_missing_is_refused_at_once_and_names_
     assert_eq!(failure.kind, FailureKind::Refused);
     let wrapper = binary_dir.path().join("agent");
     assert!(failure.message.contains("sandbox wrapper"), "{}", failure.message);
-    assert!(failure.message.contains(&wrapper.display().to_string()), "{}", failure.message);
+    assert!(
+        failure.message.contains(&wrapper.display().to_string()),
+        "{}",
+        failure.message
+    );
 }
 
 #[tokio::test]
