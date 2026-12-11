@@ -23,6 +23,7 @@ mod client;
 #[path = "tests/commands.rs"]
 mod command_tests;
 mod commands;
+mod control_tokens;
 mod daemon;
 #[cfg(test)]
 #[path = "tests/debug_command.rs"]
