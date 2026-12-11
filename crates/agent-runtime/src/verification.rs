@@ -3,12 +3,13 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use agent_core::config::{AbsolutePath, EnvName, InvalidValue, Verify};
+use agent_core::config::{AbsolutePath, EnvName, InvalidValue, Program, Verify};
+use agent_core::sandbox::{VerificationPlaces, verification_rules};
 use agent_core::state::CommitId;
 
 use crate::git::{CommitIdentity, Git, GitError, RemoveMode};
 use crate::process::ProcessSpec;
-use crate::sandbox::{KernelSupport, SandboxUnavailableError};
+use crate::sandbox::{KernelSupport, RulesError, SandboxRules, SandboxUnavailableError, decide};
 
 /// Inputs resolved by the daemon before checking a commit.
 #[derive(Debug)]
@@ -33,6 +34,18 @@ pub struct VerificationRequest {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum VerificationError {
+    /// Portable verification rules could not be serialized.
+    #[error("cannot encode verification sandbox rules")]
+    Encode {
+        /// JSON encoder failure.
+        source: serde_json::Error,
+    },
+    /// Portable rules did not satisfy runtime sandbox validation.
+    #[error("invalid verification sandbox rules")]
+    Rules {
+        /// Rules parser failure.
+        source: RulesError,
+    },
     /// The kernel cannot enforce mandatory verification isolation.
     #[error("sandbox_unavailable: verification requires Landlock; set [verify] sandbox = false to opt out")]
     SandboxUnavailable {
@@ -96,6 +109,8 @@ pub struct VerificationCheckout {
     temporary: AbsolutePath,
     /// Task cache destination when the human enabled retention.
     retained: Option<PathBuf>,
+    /// Daemon-written sandbox rules, absent only on an explicit human opt-out.
+    sandbox: Option<AbsolutePath>,
 }
 
 impl VerificationCheckout {
@@ -104,6 +119,11 @@ impl VerificationCheckout {
     /// # Errors
     /// Returns [`VerificationError`] if its workspace cannot be prepared.
     pub async fn prepare(request: VerificationRequest) -> Result<Self, VerificationError> {
+        if request.policy.sandbox() {
+            let json = rules_json(&request.directory, &request.temporary_root, &request.test_lock)?;
+            let rules = SandboxRules::parse(&json).map_err(|source| VerificationError::Rules { source })?;
+            decide(&rules, request.support).map_err(|source| VerificationError::SandboxUnavailable { source })?;
+        }
         let parent = request
             .directory
             .as_path()
@@ -148,14 +168,25 @@ impl VerificationCheckout {
             });
         }
         let retained = request.policy.keep_target().then(|| parent.join("kept"));
+        let sandbox = if request.policy.sandbox() {
+            Some(absolute(&request.directory.as_path().join("sandbox-rules.json"))?)
+        } else {
+            None
+        };
         let workspace = Self {
             directory: request.directory,
             checkout,
             git,
             temporary,
             retained,
+            sandbox,
         };
-        if let Err(error) = workspace.prepare_caches().await {
+        let initialized = async {
+            workspace.prepare_caches().await?;
+            workspace.prepare_sandbox(&request.test_lock).await
+        }
+        .await;
+        if let Err(error) = initialized {
             if let Err(cleanup) = workspace.close().await {
                 // The initialization failure is the primary error.
                 tracing::warn!(%cleanup, "cannot clean failed verification checkout");
@@ -179,6 +210,26 @@ impl VerificationCheckout {
             create_directory(&path.1).await?;
         }
         Ok(())
+    }
+
+    async fn prepare_sandbox(&self, lock: &AbsolutePath) -> Result<(), VerificationError> {
+        let Some(rules_file) = &self.sandbox else {
+            return Ok(());
+        };
+        let [file, queue, progress] = lock_paths(lock)?;
+        create_directory(queue.as_path()).await?;
+        for path in [file.as_path(), progress.as_path()] {
+            tokio::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .await
+                .map_err(|source| io("open machine lock", path, source))?;
+        }
+        let json = rules_json(&self.directory, &self.temporary, lock)?;
+        tokio::fs::write(rules_file.as_path(), json)
+            .await
+            .map_err(|source| io("write sandbox rules", rules_file.as_path(), source))
     }
 
     fn environment_paths(&self) -> [(&'static str, PathBuf); 6] {
@@ -212,12 +263,26 @@ impl VerificationCheckout {
     pub fn process_spec(
         &self,
         mut spec: ProcessSpec,
-        _agent_binary_dir: &AbsolutePath,
+        agent_binary_dir: &AbsolutePath,
     ) -> Result<ProcessSpec, VerificationError> {
         spec.working_dir = self.checkout.clone();
         for (name, path) in self.environment_paths() {
             let name = EnvName::from_str(name).map_err(|source| VerificationError::Value { source })?;
             spec.env.insert(name, path_text(&path)?.to_owned());
+        }
+        if let Some(rules) = &self.sandbox {
+            let mut args = vec![
+                "sandbox-exec".to_owned(),
+                "--rules".to_owned(),
+                path_text(rules.as_path())?.to_owned(),
+                "--".to_owned(),
+                path_text(spec.program.as_path())?.to_owned(),
+            ];
+            args.extend(spec.args);
+            let program = agent_binary_dir.as_path().join("agent");
+            spec.program =
+                Program::from_str(path_text(&program)?).map_err(|source| VerificationError::Value { source })?;
+            spec.args = args;
         }
         Ok(spec)
     }
@@ -252,6 +317,32 @@ impl VerificationCheckout {
             None => Ok(()),
         }
     }
+}
+
+fn lock_paths(lock: &AbsolutePath) -> Result<[AbsolutePath; 3], VerificationError> {
+    let mut queue = lock.as_path().as_os_str().to_owned();
+    queue.push(".queue");
+    let mut progress = lock.as_path().as_os_str().to_owned();
+    progress.push(".progress");
+    Ok([
+        lock.clone(),
+        absolute(Path::new(&queue))?,
+        absolute(Path::new(&progress))?,
+    ])
+}
+
+fn rules_json(
+    directory: &AbsolutePath,
+    temporary: &AbsolutePath,
+    lock: &AbsolutePath,
+) -> Result<String, VerificationError> {
+    let places = VerificationPlaces {
+        directory: directory.clone(),
+        temporary: temporary.clone(),
+        test_lock: lock_paths(lock)?,
+        null_device: absolute(Path::new("/dev/null"))?,
+    };
+    serde_json::to_string(&verification_rules(&places)).map_err(|source| VerificationError::Encode { source })
 }
 
 fn record_cleanup(failure: &mut Option<VerificationError>, error: VerificationError) {
