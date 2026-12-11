@@ -42,6 +42,33 @@ pub struct Request {
 #[serde(transparent)]
 pub struct RequestId(pub u64);
 
+/// An opaque control credential, exposed only for authentication and wire transport.
+///
+/// Possession is not proof of validity: the daemon decides whether a received token is authorized.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ControlToken(String);
+
+impl ControlToken {
+    /// Wraps a credential without deciding whether it is authorized.
+    #[must_use]
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    /// Borrows the credential for authentication or transport; never log this value.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for ControlToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Who sends a request.
 ///
 /// Reading refuses fields that the variant does not have, `cli` included (see `ClientWire`).
