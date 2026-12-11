@@ -851,7 +851,7 @@ enum DelegationCheckError {
 /// Runs `agent` with the command line `args` (the program name first), writing to `out` and `err`.
 ///
 /// # Errors
-/// [`OutputError::Write`] when `out` or `err` refuses the text.
+/// [`OutputError::Write`] when `out` or `err` refuses the text, [`OutputError::Diagnostics`] when the diagnostics cannot be written.
 fn run<I, T>(args: I, out: &mut impl Write, err: &mut impl Write) -> Result<ExitCode, OutputError>
 where
     I: IntoIterator<Item = T>,
@@ -863,7 +863,7 @@ where
 /// Runs `agent` with the command line `args` in `environment`.
 ///
 /// # Errors
-/// [`OutputError::Write`] when `out` or `err` refuses the text.
+/// [`OutputError::Write`] when `out` or `err` refuses the text, [`OutputError::Diagnostics`] when the diagnostics cannot be written.
 fn run_in<I, T>(
     environment: &Environment,
     args: I,

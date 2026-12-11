@@ -317,6 +317,11 @@ impl VerificationCheckout {
     /// Returns [`VerificationError`] if cleanup fails.
     pub async fn close(self) -> Result<(), VerificationError> {
         let mut failure = None;
+        if self.retained.is_some()
+            && let Err(error) = restore_root_access(self.directory.as_path().to_owned()).await
+        {
+            record_cleanup(&mut failure, error);
+        }
         if let Some(retained) = &self.retained
             && let Err(source) = tokio::fs::rename(self.directory.as_path().join("build"), retained).await
         {
@@ -444,6 +449,25 @@ async fn restore_owner_access(root: PathBuf) -> Result<(), VerificationError> {
                     pending.push(entry.path());
                 }
             }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|source| VerificationError::Worker { source })?
+}
+
+/// Gives the owner search and write access to `root` itself and not to what is in it: moving a build
+/// directory out of `root` needs both on `root` before the rest of the tree is restored.
+async fn restore_root_access(root: PathBuf) -> Result<(), VerificationError> {
+    tokio::task::spawn_blocking(move || {
+        let metadata = std::fs::symlink_metadata(&root).map_err(|source| io("inspect directory", &root, source))?;
+        if !metadata.is_dir() {
+            return Ok(());
+        }
+        let mut permissions = metadata.permissions();
+        if permissions.mode() & OWNER_ACCESS != OWNER_ACCESS {
+            permissions.set_mode(permissions.mode() | OWNER_ACCESS);
+            std::fs::set_permissions(&root, permissions).map_err(|source| io("make removable", &root, source))?;
         }
         Ok(())
     })

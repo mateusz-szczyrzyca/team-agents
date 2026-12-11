@@ -96,7 +96,7 @@ impl From<Build> for GateConfiguration {
 /// One gate to run.
 #[derive(Debug)]
 pub(super) struct GateJob {
-    /// The task whose worktree the gate runs in.
+    /// The task whose commit the gate judges; the command runs in a detached checkout of that commit.
     pub(super) task: TaskId,
     /// The task's team.
     pub(super) team: TeamId,
@@ -182,6 +182,14 @@ enum GateError {
         path: PathBuf,
         /// Read failure, when the transcript could not be inspected.
         source: Option<TextFileError>,
+    },
+    /// The verification metadata of an earlier gate could not be read: the daemon's own record, not the command's.
+    #[error("cannot read the verification metadata of an earlier gate {path:?}")]
+    ReadMetadata {
+        /// Daemon-owned companion file of the earlier gate's log.
+        path: PathBuf,
+        /// Read failure of the companion file.
+        source: TextFileError,
     },
     /// Verification metadata could not be published atomically.
     #[error("cannot save gate verification metadata")]
@@ -307,6 +315,7 @@ impl GateError {
             | Self::Verification { .. }
             | Self::Wrapper { .. } => FailureKind::Refused,
             Self::Metadata(_)
+            | Self::ReadMetadata { .. }
             | Self::Log { .. }
             | Self::LogNumbers { .. }
             | Self::Path { .. }
@@ -324,6 +333,7 @@ impl GateError {
                 Self::PlanUnreadable { .. } => self.to_string(),
                 Self::Cancelled
                 | Self::Metadata(_)
+                | Self::ReadMetadata { .. }
                 | Self::Wrapper { .. }
                 | Self::Verification { .. }
                 | Self::Git { .. }
@@ -437,8 +447,10 @@ impl Service {
             build: Build::default(),
             verify: Verify::default(),
             support: probe_kernel(),
-            test_lock: std::env::var_os("TEST_LOCK_FILE")
-                .map_or_else(|| PathBuf::from("/tmp/.make.command.lck"), PathBuf::from),
+            test_lock: std::env::var_os("TEST_LOCK_FILE").map_or_else(
+                || PathBuf::from(crate::daemon::owner::test_lock::DEFAULT_LOCK_FILE),
+                PathBuf::from,
+            ),
             history: History::disabled(),
             supervisor: Supervisor::new(NonZeroUsize::MIN),
             next_log: HashMap::new(),
@@ -482,6 +494,17 @@ impl Service {
                         task = %task,
                         error = %error_chain(&error),
                         "a gate was not run or not recorded"
+                    );
+                } else if let GateError::Verification {
+                    source: VerificationError::SandboxUnavailable { .. },
+                } = &error
+                {
+                    tracing::error!(
+                        event = LogEvent::SandboxUnavailable.as_str(),
+                        task = %task,
+                        cause = "sandbox_unavailable",
+                        error = %error_chain(&error),
+                        "gate sandbox unavailable: the gate is refused before its command starts"
                     );
                 } else if let GateError::PlanUnreadable { error } = &error {
                     tracing::warn!(
@@ -590,12 +613,15 @@ impl Service {
                 "a gate left a dirty worktree or moved HEAD"
             );
         }
-        let event = mode.map_or(LogEvent::ChecksDecided, |_mode| LogEvent::SandboxApplied);
-        let mode = mode.map_or("off", agent_runtime::sandbox::SandboxMode::as_str);
-        let metadata = serde_json::json!({"head": &record.result.head, "sandbox": mode});
+        let mode_name = mode.map_or("off", agent_runtime::sandbox::SandboxMode::as_str);
+        let metadata = serde_json::json!({"head": &record.result.head, "sandbox": mode_name});
         replace_text_file(&log.with_extension("verification.json"), &metadata.to_string(), 0o600).await?;
-        tracing::info!(event = event.as_str(),
-            task = %job.task, head = %record.result.head, mode, log = %log.display(), "gate verification policy");
+        // Only a sandboxed gate logs an event: `sandbox_applied` is documented for Landlock protections;
+        // an unsandboxed gate keeps its mode in the companion file and logs nothing here.
+        if let Some(mode) = mode {
+            tracing::info!(event = LogEvent::SandboxApplied.as_str(),
+                task = %job.task, head = %record.result.head, mode = mode.as_str(), log = %log.display(), "gate verification policy");
+        }
         match started_at {
             Ok(started_at) => self.record(job, started_at, &record),
             Err(ref error) => self.record_capture_loss(job, finished_at, error),
@@ -638,13 +664,7 @@ impl Service {
             support: self.support,
         })
         .await
-        .map_err(|source| {
-            if matches!(source, VerificationError::SandboxUnavailable { .. }) {
-                tracing::error!(event = LogEvent::SandboxUnavailable.as_str(), task = %job.task,
-                    cause = "sandbox_unavailable", error = %error_chain(&source), "gate sandbox unavailable");
-            }
-            GateError::Verification { source }
-        })
+        .map_err(|source| GateError::Verification { source })
     }
 
     /// Refuses a sandboxed gate whose `agent` wrapper is not a file, before the gate command is started.
@@ -786,9 +806,9 @@ impl Service {
         let metadata_path = earlier.with_extension("verification.json");
         if let Some(metadata) = read_text_file(&metadata_path, VERIFICATION_METADATA_BYTES)
             .await
-            .map_err(|source| GateError::Wrapper {
+            .map_err(|source| GateError::ReadMetadata {
                 path: metadata_path,
-                source: Some(source),
+                source,
             })?
         {
             replace_text_file(&log.with_extension("verification.json"), &metadata.text, 0o600).await?;

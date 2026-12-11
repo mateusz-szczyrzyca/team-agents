@@ -2728,7 +2728,7 @@ does not run, no gate result or gate output log is written, and the previous gat
 or readable plan allows the gate to proceed. A failure to read the file also warns and proceeds.
 
 Before the command starts, the daemon pins the task's commit and creates a detached git worktree under
-`AGENTS_HOME/verify/<task>/<n>/checkout/`. Ignored build files, uncommitted changes and processes changing the live
+`AGENTS_HOME/verify/<task>/<n>/<task>/`. Ignored build files, uncommitted changes and processes changing the live
 worktree cannot change what this command builds. The existing record format is unchanged: `result.head` names the
 pinned commit, so a commit made in the live worktree during the gate is not covered by its pass.
 
