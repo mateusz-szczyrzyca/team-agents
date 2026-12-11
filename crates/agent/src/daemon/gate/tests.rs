@@ -247,10 +247,12 @@ async fn refused(answer: Answer) -> Failure {
 #[tokio::test]
 async fn two_gates_waiting_run_one_after_the_other_in_the_order_they_were_asked() {
     let mut rig = Rig::new().await;
+    // This fixture writes its queue order outside the verification checkout.
+    rig.without_sandbox();
     let (first_tree, second_tree) = (rig.worktree(1), rig.worktree(2));
     let order = rig.home.root().join("order");
     let script = format!(
-        "echo \"start $(basename \"$PWD\")\" >> {order:?}; sleep 0.2; echo \"end $(basename \"$PWD\")\" >> {order:?}"
+        "task=$(basename \"$(dirname \"$(dirname \"$PWD\")\")\"); echo \"start $task\" >> {order:?}; sleep 0.2; echo \"end $task\" >> {order:?}"
     );
     // Both are waiting before the service takes the first.
     let first = rig.ask(1, &script, LONG);
