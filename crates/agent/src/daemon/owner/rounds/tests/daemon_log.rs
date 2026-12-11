@@ -1386,6 +1386,8 @@ async fn record_gate_failure_events(dir: &Path, history: History) {
 
 /// Records a census mismatch through the configured gate service.
 async fn record_census_failure_event(history: History) {
+    use std::os::unix::fs::PermissionsExt;
+
     let gate_daemon = Daemon::new(&solo_state(), None);
     let gate_store = Arc::new(
         agent_runtime::store::StateStore::open(gate_daemon.home.clone())
@@ -1396,7 +1398,6 @@ async fn record_census_failure_event(history: History) {
     let (gate_queue, gate_rx) = crate::daemon::gate::GateQueue::new();
     let gate_shutdown = tokio_util::sync::CancellationToken::new();
     let abs = |p: &Path| p.to_str().unwrap().parse::<agent_core::config::AbsolutePath>().unwrap();
-    use std::os::unix::fs::PermissionsExt;
     let bin = gate_daemon.home.root().join("census-bin");
     std::fs::create_dir_all(&bin).unwrap();
     let cargo = bin.join("cargo");
