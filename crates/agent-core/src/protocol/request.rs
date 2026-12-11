@@ -72,9 +72,20 @@ impl ControlToken {
     /// Compares credential bytes without an early exit for a differing byte.
     ///
     /// The work depends only on the public byte lengths, which are 64 for generated tokens.
+    /// Optimization barriers keep the byte comparison and accumulated difference observable
+    /// to the compiler, rather than allowing a short-circuit string comparison.
     #[must_use]
-    pub fn authenticates(&self, _presented: &Self) -> bool {
-        false
+    pub fn authenticates(&self, presented: &Self) -> bool {
+        use std::hint::black_box;
+
+        if self.0.len() != presented.0.len() {
+            return false;
+        }
+        let mut difference = 0_u8;
+        for (expected, supplied) in self.0.bytes().zip(presented.0.bytes()) {
+            difference = black_box(difference | (black_box(expected) ^ black_box(supplied)));
+        }
+        black_box(difference) == 0
     }
 }
 
