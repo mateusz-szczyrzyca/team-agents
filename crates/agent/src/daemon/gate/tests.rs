@@ -1294,6 +1294,8 @@ async fn the_path_of_a_gate_starts_with_the_agent_binary_directory() {
 #[tokio::test]
 async fn an_agent_path_naming_the_agent_binary_directory_has_it_once_in_the_gate() {
     let mut rig = Rig::new().await;
+    // This fixture writes its PATH marker outside the verification checkout.
+    rig.without_sandbox();
     let bin_dir = abs(Path::new("/injected/gate/bin"));
     rig.agent_binary_dir = bin_dir.clone();
     rig.agent_path = vec![abs(Path::new("/opt/bin")), bin_dir, abs(Path::new("/usr/bin"))];
