@@ -204,7 +204,7 @@ async fn task_git_deferred_handle_records_sticky_refusal_and_emits_git_boundary_
 
     // Acknowledge drains pending() but keeps check() sticky even after metadata repair.
     factory.acknowledge(&fixture.task);
-    assert!(factory.pending().is_empty());
+    assert_eq!(factory.pending(), Vec::new());
     fs::write(
         fixture.worktree.as_path().join(".git"),
         format!("gitdir: {}\n", fixture.admin.display()),
