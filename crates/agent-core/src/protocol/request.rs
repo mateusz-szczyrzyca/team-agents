@@ -50,7 +50,10 @@ pub struct RequestId(pub u64);
 /// Possession is not proof of validity: the daemon decides whether a received token is authorized.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct ControlToken(String);
+pub struct ControlToken(
+    /// The credential, accessed explicitly for authentication and wire transport.
+    String,
+);
 
 impl ControlToken {
     /// Wraps a credential without deciding whether it is authorized.

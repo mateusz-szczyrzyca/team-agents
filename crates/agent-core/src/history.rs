@@ -350,9 +350,8 @@ impl ClientKind {
     #[must_use]
     pub const fn of(client: &Client) -> Self {
         match client {
-            Client::Cli => Self::Cli,
+            Client::Cli | Client::Run { .. } => Self::Cli,
             Client::Dashboard { .. } => Self::Dashboard,
-            Client::Run { .. } => Self::Cli,
         }
     }
 }
