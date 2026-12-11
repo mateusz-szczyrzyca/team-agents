@@ -248,18 +248,29 @@ impl Fixture {
         Self::with_agentbus(agents, agentbus_binary())
     }
 
-    /// The same home, under a temporary directory in `/var/tmp`: a sandboxed run refuses a home under a writable place,
-    /// and the sandbox grants the temporary directory writable. `/var/tmp` is short enough for the bus socket's path.
+    /// The same home, under a temporary directory of the process's `TMPDIR`. A sandboxed run refuses a home that overlaps
+    /// a writable place, and its `TMPDIR` is writable: it is a separate directory beside the home, set in `secrets.toml`.
+    /// The names keep the paths short enough for the bus socket.
     fn outside_tmp(agents: &[Agent]) -> Self {
+        use std::os::unix::fs::PermissionsExt as _;
+
         let dir = tempfile::Builder::new()
             .prefix("teams-test-")
-            .tempdir_in("/var/tmp")
+            .tempdir_in(std::env::temp_dir())
             .unwrap();
         let root = dir.path().canonicalize().unwrap();
         let agentbus = agentbus_binary();
         let home = Home::new(&abs(&root.join("home")));
         std::fs::create_dir_all(home.root()).unwrap();
         std::fs::write(home.config_file(), config(agents, agentbus, &home)).unwrap();
+        let run_temp = root.join("run-tmp");
+        std::fs::create_dir(&run_temp).unwrap();
+        std::fs::write(
+            home.secrets_file(),
+            format!("[agent_env]\nTMPDIR = \"{}\"\n", run_temp.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(home.secrets_file(), std::fs::Permissions::from_mode(0o600)).unwrap();
         std::fs::write(home.root().join("real-agentbus"), agentbus.to_str().unwrap()).unwrap();
         let repo = root.join("example");
         std::fs::create_dir(&repo).unwrap();
