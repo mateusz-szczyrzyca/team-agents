@@ -200,7 +200,10 @@ async fn a_gate_that_fails_once_and_then_passes_is_run_again_by_the_harness_and_
     let mut rig = gate_rig("commit-clean").await;
     // A gate that fails the first time it runs in this home and passes afterwards, whatever the tree has.
     let marker = rig.home.root().join("gate-ran-once");
-    let flaky = format!("if [ -e {m} ]; then exit 0; else touch {m}; exit 1; fi", m = marker.display());
+    let flaky = format!(
+        "if [ -e {m} ]; then exit 0; else touch {m}; exit 1; fi",
+        m = marker.display()
+    );
     let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
     assert!(config.contains("test ! -e gate-fails"), "{config}");
     std::fs::write(rig.home.config_file(), config.replace("test ! -e gate-fails", &flaky)).unwrap();
