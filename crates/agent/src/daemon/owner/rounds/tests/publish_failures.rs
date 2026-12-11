@@ -421,7 +421,7 @@ fn setup_gated_split_worktree(rig: &Rig, task_id: &agent_core::ids::TaskId, bran
     // The publications judge their gates' results, not the sandbox: a unit-test binary has no `agent` wrapper beside it.
     let config_file = rig.home.config_file();
     let mut config_text = std::fs::read_to_string(&config_file).unwrap();
-    config_text.push_str("\n[log]\nlevel = \"debug\"\n\n[merge]\nconflict_passes = 2\n\n[repos.team-agents]\nbase_branch = \"main\"\ngate = [\"sh\", \"-c\", \"test ! -e gate-fails\"]\n[verify]\nsandbox = false\n");
+    config_text.push_str("\n[verify]\nsandbox = false\n[log]\nlevel = \"debug\"\n\n[merge]\nconflict_passes = 2\n\n[repos.team-agents]\nbase_branch = \"main\"\ngate = [\"sh\", \"-c\", \"test ! -e gate-fails\"]\n");
     std::fs::write(&config_file, config_text).unwrap();
 
     let repo_name: agent_core::config::RepoName = "team-agents".parse().unwrap();
@@ -660,7 +660,7 @@ async fn split_part_legitimate_exhaustion_stays_held_without_bypassing() {
     // The publications judge their gates' results, not the sandbox: a unit-test binary has no `agent` wrapper beside it.
     let config_file = rig.home.config_file();
     let mut config_text = std::fs::read_to_string(&config_file).unwrap();
-    config_text.push_str("\n[log]\nlevel = \"debug\"\n\n[merge]\nconflict_passes = 2\n\n[repos.team-agents]\nbase_branch = \"main\"\ngate = [\"sh\", \"-c\", \"test ! -e gate-fails\"]\n[verify]\nsandbox = false\n");
+    config_text.push_str("\n[verify]\nsandbox = false\n[log]\nlevel = \"debug\"\n\n[merge]\nconflict_passes = 2\n\n[repos.team-agents]\nbase_branch = \"main\"\ngate = [\"sh\", \"-c\", \"test ! -e gate-fails\"]\n");
     std::fs::write(&config_file, config_text).unwrap();
 
     // Set up task worktree with gated tip:
@@ -777,7 +777,7 @@ async fn split_part_ungated_correction_stays_held_without_bypassing() {
     // The publications judge their gates' results, not the sandbox: a unit-test binary has no `agent` wrapper beside it.
     let config_file = rig.home.config_file();
     let mut config_text = std::fs::read_to_string(&config_file).unwrap();
-    config_text.push_str("\n[log]\nlevel = \"debug\"\n\n[merge]\nconflict_passes = 2\n\n[repos.team-agents]\nbase_branch = \"main\"\ngate = [\"sh\", \"-c\", \"test ! -e gate-fails\"]\n[verify]\nsandbox = false\n");
+    config_text.push_str("\n[verify]\nsandbox = false\n[log]\nlevel = \"debug\"\n\n[merge]\nconflict_passes = 2\n\n[repos.team-agents]\nbase_branch = \"main\"\ngate = [\"sh\", \"-c\", \"test ! -e gate-fails\"]\n");
     std::fs::write(&config_file, config_text).unwrap();
 
     // Set up task worktree WITHOUT a valid gate record:
