@@ -2561,6 +2561,38 @@ exit {exit}"#
     }
 }
 
+/// A nextest listing that prints more than the capture keeps, so its output is refused.
+fn census_cargo_flooding(rig: &mut Rig) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = rig.home.root().join("census-flood-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    std::fs::write(&cargo, "#!/bin/sh\nhead -c 16777217 /dev/zero\n").unwrap();
+    std::fs::set_permissions(cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
+    rig.agent_path.insert(0, abs(&bin));
+}
+
+#[tokio::test]
+async fn a_census_listing_that_is_refused_stops_the_gate_before_it_runs() {
+    let mut rig = Rig::new().await;
+    let config = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\nsandbox=false\ncensus='nextest'\n",
+    )
+    .unwrap();
+    rig.verify = *config.verify();
+    census_cargo_flooding(&mut rig);
+    rig.worktree(1);
+    let mut service = Service::new(rig.parts()).with_verification(rig.verify, probe_kernel());
+    // The gate fails, which is the case where a refused listing used to be recorded as a plain failure.
+    let (job, _answer) = rig.job(1, "exit 7", LONG);
+    let result = service.execute(&job).await;
+    assert!(
+        matches!(result, Err(GateError::OutputLimit)),
+        "a refused listing must stop the gate with its own error"
+    );
+    assert!(!rig.record_file(1).exists(), "no gate record for a refused listing");
+}
+
 #[tokio::test]
 async fn census_rejects_a_run_that_omits_a_default_filtered_binary() {
     use std::os::unix::fs::PermissionsExt;
