@@ -149,7 +149,17 @@ impl Rig {
     fn start(&mut self) {
         let parts = self.parts();
         let waiting = self.waiting.take().unwrap();
-        self.service = Some(tokio::spawn(run(waiting, parts, self.shutdown.clone())));
+        let configuration = GateConfiguration {
+            build: Build::default(),
+            verify: self.verify,
+        };
+        self.service = Some(tokio::spawn(run_configured(
+            waiting,
+            parts,
+            History::disabled(),
+            configuration,
+            self.shutdown.clone(),
+        )));
     }
 
     /// The worktree of task `n`: a git repository on `main` with one commit.
