@@ -1278,6 +1278,8 @@ async fn a_gate_whose_worktree_git_cannot_read_before_it_ran_counts_a_capture_lo
 #[tokio::test]
 async fn the_path_of_a_gate_starts_with_the_agent_binary_directory() {
     let mut rig = Rig::new().await;
+    // This fixture writes its PATH marker outside the verification checkout.
+    rig.without_sandbox();
     rig.agent_binary_dir = abs(Path::new("/injected/gate/bin"));
     rig.agent_path = vec![abs(Path::new("/usr/bin")), abs(Path::new("/bin"))];
     let marker = rig.worktree(1).join("path.txt");
