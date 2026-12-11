@@ -14,8 +14,11 @@ pub(crate) fn generate() -> Result<ControlToken, TokenError> {
 }
 
 /// Injects the entropy boundary so failures and byte encoding can be checked deterministically.
-fn generate_with(_fill: impl FnOnce(&mut [u8; 32]) -> Result<(), std::io::Error>) -> Result<ControlToken, TokenError> {
-    Ok(ControlToken::new(String::new()))
+fn generate_with(fill: impl FnOnce(&mut [u8; 32]) -> Result<(), std::io::Error>) -> Result<ControlToken, TokenError> {
+    let mut bytes = [0; 32];
+    fill(&mut bytes).map_err(|source| TokenError::Generate { source })?;
+    let encoded = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(ControlToken::new(encoded))
 }
 
 #[cfg(test)]
