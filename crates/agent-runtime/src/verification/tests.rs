@@ -42,7 +42,7 @@ async fn git(path: &Path, args: &[&str]) -> String {
 #[tokio::test]
 async fn verification_uses_pinned_detached_sources_and_private_environment_for_both_cache_policies() {
     for keep in [false, true] {
-        let fixture = tempfile::tempdir_in("/tmp").expect("fixture");
+        let fixture = tempfile::tempdir().expect("fixture");
         let source = fixture.path().join("source");
         std::fs::create_dir(&source).expect("source directory");
         git(&source, &["init", "-q"]).await;
@@ -160,7 +160,7 @@ normal = ["codex"]
 
 #[tokio::test]
 async fn verification_refuses_before_creating_a_checkout_when_landlock_is_unavailable() {
-    let fixture = tempfile::tempdir_in("/tmp").expect("fixture");
+    let fixture = tempfile::tempdir().expect("fixture");
     let request = sandbox_request(fixture.path(), KernelSupport::NoLandlock).await;
     let directory = request.directory.clone();
     let result = VerificationCheckout::prepare(request).await;
@@ -176,7 +176,7 @@ async fn verification_refuses_before_creating_a_checkout_when_landlock_is_unavai
 #[tokio::test]
 async fn verification_wraps_the_command_with_daemon_rules_and_machine_lock_places() {
     use crate::sandbox::{LandlockCapabilities, SupportedScopes};
-    let fixture = tempfile::tempdir_in("/tmp").expect("fixture");
+    let fixture = tempfile::tempdir().expect("fixture");
     let support = KernelSupport::Landlock(LandlockCapabilities {
         fs_write: true,
         fs_read: true,
@@ -240,7 +240,7 @@ async fn verification_wraps_the_command_with_daemon_rules_and_machine_lock_place
 
 #[tokio::test]
 async fn restoring_retained_caches_never_creates_directories_through_their_symlinks() {
-    let fixture = tempfile::tempdir_in("/tmp").expect("fixture");
+    let fixture = tempfile::tempdir().expect("fixture");
     let mut request = sandbox_request(fixture.path(), KernelSupport::NoLandlock).await;
     let config = Config::from_toml_str(
         "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\nkeep_target = true\n",
@@ -287,7 +287,7 @@ fn checked_environment(spec: &ProcessSpec, root: &Path, directory: &Path) -> BTr
 
 #[tokio::test]
 async fn checkouts_are_named_after_the_task_of_their_verification_directory() {
-    let fixture = tempfile::tempdir_in("/tmp").expect("fixture");
+    let fixture = tempfile::tempdir().expect("fixture");
     let source = fixture.path().join("source");
     std::fs::create_dir(&source).expect("source");
     git(&source, &["init", "-q"]).await;
