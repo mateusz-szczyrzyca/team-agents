@@ -1,5 +1,6 @@
 //! Detached, disposable verification of a pinned commit.
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -13,6 +14,9 @@ use crate::sandbox::{KernelSupport, RulesError, SandboxPlan, SandboxRules, Sandb
 
 /// Internal wrapper transcript destination, removed before executing verified code.
 pub const VERIFY_DIAGNOSTICS: &str = "AGENT_VERIFY_DIAGNOSTICS";
+
+/// Mode bits the daemon needs on a directory to list it and remove what it holds.
+const OWNER_ACCESS: u32 = 0o700;
 
 /// Inputs resolved by the daemon before checking a commit.
 #[derive(Debug)]
@@ -318,6 +322,11 @@ impl VerificationCheckout {
         {
             record_cleanup(&mut failure, io("retain build directory", retained, source));
         }
+        for path in [self.directory.as_path(), self.temporary.as_path()] {
+            if let Err(error) = restore_owner_access(path.to_owned()).await {
+                record_cleanup(&mut failure, error);
+            }
+        }
         if let Err(source) = self.git.worktree_remove(&self.checkout, RemoveMode::Force).await {
             record_cleanup(
                 &mut failure,
@@ -404,6 +413,42 @@ async fn create_directory(path: &Path) -> Result<(), VerificationError> {
     tokio::fs::create_dir_all(path)
         .await
         .map_err(|source| io("create directory", path, source))
+}
+
+/// Gives the daemon back read, write and search on every directory of `root`, so that a tree the verified command left
+/// read-only (Go makes its module cache so) can be removed. Symlinks are neither followed nor changed.
+async fn restore_owner_access(root: PathBuf) -> Result<(), VerificationError> {
+    tokio::task::spawn_blocking(move || {
+        let mut pending = vec![root];
+        while let Some(directory) = pending.pop() {
+            let metadata =
+                std::fs::symlink_metadata(&directory).map_err(|source| io("inspect directory", &directory, source))?;
+            // A root the command replaced with a link or a file is left for its removal to report.
+            if !metadata.is_dir() {
+                continue;
+            }
+            let mut permissions = metadata.permissions();
+            if permissions.mode() & OWNER_ACCESS != OWNER_ACCESS {
+                permissions.set_mode(permissions.mode() | OWNER_ACCESS);
+                std::fs::set_permissions(&directory, permissions)
+                    .map_err(|source| io("make removable", &directory, source))?;
+            }
+            let entries = std::fs::read_dir(&directory).map_err(|source| io("list directory", &directory, source))?;
+            for entry in entries {
+                let entry = entry.map_err(|source| io("list directory", &directory, source))?;
+                // The type of the entry itself: a symlink to a directory is not one.
+                let kind = entry
+                    .file_type()
+                    .map_err(|source| io("inspect entry", &entry.path(), source))?;
+                if kind.is_dir() {
+                    pending.push(entry.path());
+                }
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|source| VerificationError::Worker { source })?
 }
 
 async fn remove_directory(path: &Path) -> Result<(), VerificationError> {
