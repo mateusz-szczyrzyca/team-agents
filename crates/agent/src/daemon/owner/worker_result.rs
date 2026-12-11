@@ -2,8 +2,8 @@
 //!
 //! When a worker's run ends `STATUS: DONE`, [`Owner::keep_worker_result`] writes the request to a file of the worker's
 //! task directory and the next look at the team settles it, stage by stage, writing the file again after each stage:
-//! the harness runs the request's check in the worker's worktree, [`decide`] says what the result is worth, a result that
-//! is good is brought over to the requester's branch, and the requester is told. A daemon that stops between two stages
+//! the harness checks the worker's captured commit in a verification checkout, [`decide`] says what the result is worth,
+//! a good result is brought over to the requester's branch, and the requester is told. A daemon that stops between two stages
 //! goes on from the stage the file names, so that the check runs once and a commit is brought over once.
 
 mod again;
@@ -25,7 +25,9 @@ use agent_runtime::agentbus::{
     DelegationRequest, DelegationStatus, DelegationUpdate, FailureClass, OwnedOutcome, RequestId,
 };
 use agent_runtime::git::{BringOver, CommitIdentity, Git, Revision};
-use agent_runtime::plan::check::{CheckContext, execute_request_check, read_check_tail, request_check_outcome};
+use agent_runtime::plan::check::{
+    CheckContext, execute_verified_request_check, read_check_tail, request_check_outcome,
+};
 use agent_runtime::process::error_chain;
 use agent_runtime::request_workspace::{self, CompleteError, RequestWorkspace, WorkspaceError};
 use agent_runtime::team_prompts::TeamPrompts;
@@ -34,6 +36,7 @@ use agent_runtime::worker_request::{
     request_of_file, set_aside, write_pending,
 };
 
+use super::check_checkout::{CheckoutSettings, checkout_of_commit, close_checkout};
 use super::request_end::{EndOutcome, EndedRequest};
 use super::teams::{Outbound, Served, is_transient};
 use super::{Owner, OwnerError};
@@ -1027,7 +1030,7 @@ impl Owner {
     }
 
     /// Starts the check `text` of the request in the background, so that the owner goes on while it runs. The check runs
-    /// in the workspace's worktree when the request was served in one, and in the worker's own worktree otherwise.
+    /// from the workspace repository when served there, and from the worker's repository otherwise.
     fn start_request_check(
         &mut self,
         task_dir: &Path,
@@ -1050,7 +1053,25 @@ impl Owner {
                 .worker_worktree(&pending.team, &pending.worker_task)
                 .ok_or_else(|| "the worker's worktree cannot be reached".to_owned()),
         };
-        let job = RequestCheck::new(
+        let verification = (|| {
+            let settings = CheckoutSettings::new(
+                *config.verify(),
+                &self.test_lock_file,
+                self.parts.store.home().absolute_root(),
+            )
+            .map_err(|error| error_chain(&error))?;
+            let head = checked
+                .head
+                .as_deref()
+                .ok_or_else(|| "the worker left no commit to judge".to_owned())?;
+            let head = CommitId::from_str(head).map_err(|error| error_chain(&error))?;
+            Ok(RequestVerification {
+                settings,
+                task: pending.worker_task.clone(),
+                head,
+            })
+        })();
+        let mut job = RequestCheck::new(
             worktree,
             task_dir.to_owned(),
             step,
@@ -1058,6 +1079,7 @@ impl Owner {
             config.plan().check_seconds(),
             config.plan().check_refuse().to_vec(),
         );
+        job.verification = verification;
         let abort = self.request_checks.spawn(run_request_check(job));
         self.request_checking.insert(
             abort.id(),
@@ -1506,9 +1528,22 @@ fn is_running_for(known: &DelegationRequest, worker_task: &TaskId, worker: &Agen
     matches!(known.status, DelegationStatus::Running | DelegationStatus::Starting) && hers
 }
 
+/// The captured commit and daemon policy a worker check must judge.
+#[derive(Debug)]
+struct RequestVerification {
+    /// Verification policy, home and machine test lock captured before the check starts.
+    settings: CheckoutSettings,
+    /// The worker whose verification directory owns this check.
+    task: TaskId,
+    /// The commit captured when the worker result was read, never a later HEAD.
+    head: CommitId,
+}
+
 /// What a check in the background needs: it runs without the owner.
 #[derive(Debug)]
 struct RequestCheck {
+    /// The verification inputs, or the cause retained in the failed result.
+    verification: Result<RequestVerification, String>,
     /// The worker's worktree, or the cause retained in the failed check result.
     worktree: Result<PathBuf, String>,
     /// The worker's task directory, where the output is kept.
@@ -1534,6 +1569,7 @@ impl RequestCheck {
         refuse: Vec<String>,
     ) -> Self {
         Self {
+            verification: Err("the check has no captured commit and verification policy".to_owned()),
             worktree,
             task_dir,
             step,
@@ -1544,7 +1580,7 @@ impl RequestCheck {
     }
 }
 
-/// Runs the check of a request in the worker's worktree.
+/// Runs a request check in a disposable checkout of the worker's captured commit.
 async fn run_request_check(job: RequestCheck) -> Found {
     let failed = |reason: String| Found {
         outcome: CheckOutcome::Failed,
@@ -1561,15 +1597,26 @@ async fn run_request_check(job: RequestCheck) -> Found {
         Ok(path) => path,
         Err(reason) => return failed(reason.clone()),
     };
+    let verification = match &job.verification {
+        Ok(verification) => verification,
+        Err(reason) => return failed(reason.clone()),
+    };
+    let checkout =
+        match checkout_of_commit(&verification.settings, &verification.task, worktree, &verification.head).await {
+            Ok(checkout) => checkout,
+            Err(error) => return failed(error_chain(&error)),
+        };
     let context = CheckContext {
-        worktree,
+        worktree: checkout.checkout().as_path(),
         task_dir: &job.task_dir,
         run: None,
         check_seconds: job.seconds,
         check_refuse: &job.refuse,
         envs: &[],
     };
-    match execute_request_check(&context, &job.step, &check).await {
+    let result = execute_verified_request_check(&context, &checkout, &job.step, &check).await;
+    close_checkout(checkout).await;
+    match result {
         Ok(result) => {
             let tail = match &result.output_path {
                 Some(path) => match read_check_tail(&job.task_dir.join(path)).await {
