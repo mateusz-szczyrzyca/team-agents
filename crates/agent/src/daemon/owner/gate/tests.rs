@@ -350,7 +350,7 @@ async fn a_run_waiting_on_its_gate_is_not_cut_by_the_watchdog_and_is_when_the_ga
 #[tokio::test]
 async fn stopping_a_task_stops_its_gate_which_answers_the_client_and_records_nothing() {
     // The gate's marker lives in a directory of the test, the gate's checkout being disposable.
-    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let scratch = tempfile::tempdir().unwrap();
     let marker = scratch.path().join("started");
     let mut daemon = gated("hang", &format!("echo $$ > {}; sleep 30", marker.display()));
     daemon.start().await;
