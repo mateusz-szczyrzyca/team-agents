@@ -337,7 +337,7 @@ async fn record_base_update(file: &str, expected: &[LogEvent], observed: &mut BT
         agent_path: owner.parts.settings.config.binaries().agent_path.clone(),
         stop_grace: Duration::from_secs(5),
     };
-    let build = *owner.parts.settings.config.build();
+    let build = crate::daemon::gate::GateConfiguration::from(&owner.parts.settings.config);
     let service = tokio::spawn(crate::daemon::gate::run_configured(
         jobs,
         gate_parts,
@@ -438,7 +438,7 @@ async fn per_item_base_gate_failure_sends_the_item_back_to_its_holder() {
         agent_path: owner.parts.settings.config.binaries().agent_path.clone(),
         stop_grace: Duration::from_secs(5),
     };
-    let build = *owner.parts.settings.config.build();
+    let build = crate::daemon::gate::GateConfiguration::from(&owner.parts.settings.config);
     let service = tokio::spawn(crate::daemon::gate::run_configured(
         jobs,
         gate_parts,
@@ -533,7 +533,7 @@ async fn per_item_base_gate_failure_asks_the_human_after_the_send_backs_are_used
         agent_path: owner.parts.settings.config.binaries().agent_path.clone(),
         stop_grace: Duration::from_secs(5),
     };
-    let build = *owner.parts.settings.config.build();
+    let build = crate::daemon::gate::GateConfiguration::from(&owner.parts.settings.config);
     let service = tokio::spawn(crate::daemon::gate::run_configured(
         jobs,
         gate_parts,
@@ -749,7 +749,7 @@ async fn per_item_base_merge_alone_is_merged_once_its_gate_passed() {
         agent_path: owner.parts.settings.config.binaries().agent_path.clone(),
         stop_grace: Duration::from_secs(5),
     };
-    let build = *owner.parts.settings.config.build();
+    let build = crate::daemon::gate::GateConfiguration::from(&owner.parts.settings.config);
     let service = tokio::spawn(crate::daemon::gate::run_configured(
         jobs,
         gate_parts,
@@ -855,7 +855,7 @@ async fn per_item_base_gate_on_a_not_clean_tree_does_not_fail_the_look() {
         agent_path: owner.parts.settings.config.binaries().agent_path.clone(),
         stop_grace: Duration::from_secs(5),
     };
-    let build = *owner.parts.settings.config.build();
+    let build = crate::daemon::gate::GateConfiguration::from(&owner.parts.settings.config);
     let service = tokio::spawn(crate::daemon::gate::run_configured(
         jobs,
         gate_parts,
@@ -998,7 +998,7 @@ impl GateService {
             agent_path: owner.parts.settings.config.binaries().agent_path.clone(),
             stop_grace: Duration::from_secs(5),
         };
-        let build = *owner.parts.settings.config.build();
+        let build = crate::daemon::gate::GateConfiguration::from(&owner.parts.settings.config);
         let service = tokio::spawn(crate::daemon::gate::run_configured(
             jobs,
             parts,
