@@ -570,7 +570,7 @@ impl History {
     /// Credentials registered before the call stay redacted.
     /// The history keeps the run credentials it already has: they join the incoming set, and the history then uses
     /// that set itself, so a credential registered in it later is redacted here too.
-    pub(super) fn configure_log_fallback(&self, mut redactor: Redactor, sink: Option<super::log::StderrSink>) {
+    pub(super) fn configure_log_fallback(&self, redactor: Redactor, sink: Option<super::log::StderrSink>) {
         let mut current = locked(&self.shared.redactor);
         for token in current.runtime.snapshot() {
             redactor.runtime.register(&token);
