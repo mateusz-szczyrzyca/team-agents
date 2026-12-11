@@ -2116,7 +2116,7 @@ async fn verification_gate_keeps_command_output_and_exit_one_without_wrapper_dia
     );
     let mut service = Service::new(rig.parts());
     let result = service.execute(&job).await;
-    if matches!(probe_kernel(), KernelSupport::NoLandlock | KernelSupport::UnsupportedOs) {
+    if !matches!(probe_kernel(), KernelSupport::Landlock(capabilities) if capabilities.fs_write) {
         assert!(matches!(
             result,
             Err(GateError::Verification {
@@ -2149,7 +2149,7 @@ async fn verification_gate_companion_binds_the_original_mode_and_commit_even_whe
         let (job, _answer) = rig.job(1, "true", LONG);
         let mut service = Service::new(rig.parts()).with_verification(rig.verify, probe_kernel());
         let result = service.execute(&job).await;
-        if sandbox && matches!(probe_kernel(), KernelSupport::NoLandlock | KernelSupport::UnsupportedOs) {
+        if sandbox && !matches!(probe_kernel(), KernelSupport::Landlock(capabilities) if capabilities.fs_write) {
             assert!(matches!(
                 result,
                 Err(GateError::Verification {
@@ -2193,7 +2193,7 @@ async fn verification_gate_keeps_its_sources_and_record_when_the_live_worktree_c
             LONG,
         );
         let log = rig.home.gate_log(&task(1), std::num::NonZeroU32::new(1).unwrap());
-        if matches!(probe_kernel(), KernelSupport::NoLandlock | KernelSupport::UnsupportedOs) {
+        if !matches!(probe_kernel(), KernelSupport::Landlock(capabilities) if capabilities.fs_write) {
             assert_eq!(answer.await.unwrap().unwrap_err().kind, FailureKind::Refused);
             rig.shutdown.cancel();
             rig.service.take().unwrap().await.unwrap();
@@ -2245,7 +2245,7 @@ async fn verification_gate_excludes_files_present_only_in_an_uncommitted_merge()
     let (job, _answer) = rig.job(1, "test ! -e merge-only", LONG);
     let mut service = Service::new(rig.parts());
     let result = service.execute(&job).await;
-    if matches!(probe_kernel(), KernelSupport::NoLandlock | KernelSupport::UnsupportedOs) {
+    if !matches!(probe_kernel(), KernelSupport::Landlock(capabilities) if capabilities.fs_write) {
         assert!(matches!(
             result,
             Err(GateError::Verification {
@@ -2296,7 +2296,7 @@ async fn verification_gate_records_its_mode_in_the_companion_and_daemon_history_
     let mut service = Service::new(rig.parts()).with_history(started.history.clone());
     let result = tracing::instrument::WithSubscriber::with_subscriber(service.execute(&job), dispatch).await;
     started.writer.close().unwrap();
-    if matches!(probe_kernel(), KernelSupport::NoLandlock | KernelSupport::UnsupportedOs) {
+    if !matches!(probe_kernel(), KernelSupport::Landlock(capabilities) if capabilities.fs_write) {
         assert!(matches!(
             result,
             Err(GateError::Verification {
