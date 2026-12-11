@@ -44,6 +44,10 @@ mod size;
 mod snapshot;
 pub mod trusted;
 
+#[cfg(test)]
+#[path = "git/bound/tests.rs"]
+mod bound_tests;
+
 pub use bring_over::{BringOver, BringOverFailure, Merged, Written};
 pub use changes::WorkChanges;
 pub use range::{
@@ -375,6 +379,9 @@ pub enum ScratchError {
 /// Why a git operation failed.
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
+    /// Recorded worktree metadata failed the trusted boundary.
+    #[error(transparent)]
+    Boundary(#[from] trusted::BoundaryError),
     /// The command could not be run to its end: not started, over its time, or its output could not be read.
     #[error("cannot run git {operation}")]
     Run {
@@ -724,6 +731,15 @@ impl Git {
             deadline: None,
             ambient_config: AmbientConfig::Kept,
         }
+    }
+
+    /// Git bound to independently recorded worktree paths, committing as `commit`.
+    ///
+    /// Every spawned command checks the recorded metadata and returns [`GitError::Boundary`]
+    /// when it no longer describes the worktree.
+    #[must_use]
+    pub fn for_worktree(identity: trusted::WorktreeGitIdentity, commit: CommitIdentity) -> Self {
+        Self::new(identity.worktree, commit)
     }
 
     /// This handle, with the configuration that the environment gives git (`GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`)

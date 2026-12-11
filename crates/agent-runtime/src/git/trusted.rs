@@ -26,7 +26,7 @@ const DIRECTORY: OFlags = OFlags::RDONLY
 #[derive(Debug, Clone)]
 pub struct WorktreeGitIdentity {
     /// Expected worktree directory.
-    worktree: AbsolutePath,
+    pub(super) worktree: AbsolutePath,
     /// Actual admin directory recorded during worktree creation.
     admin: AbsolutePath,
     /// Repository's independently known common directory.
@@ -80,6 +80,10 @@ pub enum BoundaryIssue {
     WrongTarget,
     /// Common attributes can select executable filters.
     AttributesPresent,
+    /// Per-worktree configuration can select executable commands.
+    WorktreeConfig,
+    /// The daemon has no independent worktree identity record.
+    MissingRecord,
     /// Recorded paths must be absolute and contain no parent traversal.
     InvalidPath,
 }
