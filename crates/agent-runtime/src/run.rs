@@ -514,6 +514,8 @@ fn classify_and_log(
 pub struct RunEngine {
     /// What the engine is made of.
     parts: EngineParts,
+    /// Optional live authority; absent until daemon activation in part c.
+    control_tokens: Option<crate::control_tokens::RunTokens>,
     /// Where the launch, the steps and the changes of every run are recorded; off unless [`RunEngine::with_history`].
     history: History,
     /// The count of the sessions its runs made of code without Serena, by session: a session that goes on in a resumed
@@ -538,6 +540,7 @@ impl RunEngine {
         Self {
             parts,
             history: History::disabled(),
+            control_tokens: None,
             serena_sessions: Arc::new(Mutex::new(BTreeMap::new())),
             due_reminders: Arc::new(Mutex::new(Vec::new())),
             shown_readings: Arc::new(Mutex::new(Vec::new())),
@@ -593,7 +596,9 @@ impl RunEngine {
 
     /// Enables credentials only for run processes, with authority scoped to their lifetime.
     #[must_use]
-    pub fn with_control_tokens(self, _tokens: crate::control_tokens::RunTokens) -> Self {
+    pub fn with_control_tokens(mut self, tokens: crate::control_tokens::RunTokens) -> Self {
+        self.history.use_runtime_secrets(tokens.secrets());
+        self.control_tokens = Some(tokens);
         self
     }
 
@@ -601,6 +606,9 @@ impl RunEngine {
     /// run changed.
     #[must_use]
     pub fn with_history(mut self, history: History) -> Self {
+        if let Some(tokens) = &self.control_tokens {
+            history.use_runtime_secrets(tokens.secrets());
+        }
         self.history = history;
         self
     }
@@ -773,6 +781,30 @@ impl RunEngine {
         Ok(launch)
     }
 
+    /// Keeps the optional credential lease alive alongside the prepared launch.
+    async fn prepare_run_launch(
+        &self,
+        job: &RunJob,
+        account: Option<&agent_core::config::AccountName>,
+        sandbox: Option<&SandboxRunContext>,
+    ) -> Result<(launch::Launch, Option<crate::control_tokens::RunLease>), RunError> {
+        // The lease spans preparation, execution and cleanup; every early return revokes authority.
+        let credential = self
+            .control_tokens
+            .as_ref()
+            .map(|tokens| tokens.issue(&job.task, &job.run))
+            .transpose()
+            .map_err(|source| RunError::Credential {
+                task: job.task.clone(),
+                source,
+            })?;
+        let mut launch = self.prepare_launch(job, account, sandbox).await?;
+        if let Some(credential) = &credential {
+            launch::set_run_credentials(&mut launch, job, self.parts.store.home().root(), credential.token())?;
+        }
+        Ok((launch, credential))
+    }
+
     /// Carries out the process lifecycle whose completion is logged by [`Self::run_held`].
     async fn run_held_lifecycle(
         &self,
@@ -782,7 +814,7 @@ impl RunEngine {
         cancel: &CancellationToken,
         hold: &WatchdogHold,
     ) -> Result<RunVerdict, RunError> {
-        let launch = self.prepare_launch(&job, account, sandbox).await?;
+        let (launch, _credential) = self.prepare_run_launch(&job, account, sandbox).await?;
         let stdout = launch.process.stdout_file.clone();
         let stderr = launch.process.stderr_file.clone();
         let head_before = self.head_of_worktree(&job).await;
