@@ -12,6 +12,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// Maximum bytes retained per stream; excessive output refuses verification.
 pub(super) const CAPTURE_BYTES: usize = 16 * 1024 * 1024;
 
+/// Maximum time to drain output after the supervised command ends, even if a descendant retained a pipe.
+const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Output received directly from the child, never reopened from a checkout-visible file.
 pub(super) struct CommandOutput {
     /// The supervised command's result.
@@ -86,11 +89,28 @@ async fn capture(
     stdout: (tokio::net::UnixStream, &Path),
     stderr: (tokio::net::UnixStream, &Path),
 ) -> Result<CommandOutput, GateError> {
-    let (outcome, stdout, stderr) = tokio::try_join!(
-        command,
-        Box::pin(collect(stdout.0, stdout.1)),
-        Box::pin(collect(stderr.0, stderr.1)),
-    )?;
+    let streams = async {
+        tokio::try_join!(
+            Box::pin(collect(stdout.0, stdout.1)),
+            Box::pin(collect(stderr.0, stderr.1)),
+        )
+    };
+    tokio::pin!(command, streams);
+    let (outcome, output) = tokio::select! {
+        result = &mut command => (result?, None),
+        result = &mut streams => {
+            let output = result?;
+            (command.await?, Some(output))
+        }
+    };
+    let (stdout, stderr) = match output {
+        Some(output) => output,
+        None => tokio::time::timeout(DRAIN_TIMEOUT, streams)
+            .await
+            .map_err(|source| GateError::Output {
+                source: io::Error::new(io::ErrorKind::TimedOut, source),
+            })??,
+    };
     Ok(CommandOutput {
         outcome,
         stdout,
