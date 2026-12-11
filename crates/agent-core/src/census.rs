@@ -145,7 +145,7 @@ pub fn summary_counts(captured: &str) -> Result<SummaryCounts, SummaryError> {
 
 /// Parses one line as a nextest summary, or `None` when it is not one.
 fn nextest_summary(line: &str) -> Option<SummaryCounts> {
-    let rest = line.split_once("Summary [")?.1;
+    let rest = line.trim_start().strip_prefix("Summary [")?;
     let (_, rest) = rest.split_once(']')?;
     let rest = rest.trim_start();
     let (ran, rest) = rest.split_once(" tests run").or_else(|| rest.split_once(" test run"))?;
