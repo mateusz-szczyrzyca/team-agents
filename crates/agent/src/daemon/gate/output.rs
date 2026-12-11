@@ -1,6 +1,7 @@
 //! Daemon-owned output capture for verification commands.
 
 use super::{GateError, GateJob, GateOutcome, ProcessSpec, Service};
+use std::future::Future;
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -70,15 +71,32 @@ impl Service {
         let (stderr, err) = pipe().map_err(|source| GateError::Output { source })?;
         let stdout_file = spec.stdout_file.clone();
         let stderr_file = spec.stderr_file.clone();
-        let (outcome, stdout, stderr) = tokio::try_join!(
+        capture(
             self.run_command(job, spec, Some((out, err))),
-            Box::pin(collect(stdout, &stdout_file)),
-            Box::pin(collect(stderr, &stderr_file)),
-        )?;
-        Ok(CommandOutput {
-            outcome,
-            stdout,
-            stderr,
-        })
+            (stdout, &stdout_file),
+            (stderr, &stderr_file),
+        )
+        .await
     }
 }
+
+/// Collects both streams alongside their supervised command.
+async fn capture(
+    command: impl Future<Output = Result<GateOutcome, GateError>>,
+    stdout: (tokio::net::UnixStream, &Path),
+    stderr: (tokio::net::UnixStream, &Path),
+) -> Result<CommandOutput, GateError> {
+    let (outcome, stdout, stderr) = tokio::try_join!(
+        command,
+        Box::pin(collect(stdout.0, stdout.1)),
+        Box::pin(collect(stderr.0, stderr.1)),
+    )?;
+    Ok(CommandOutput {
+        outcome,
+        stdout,
+        stderr,
+    })
+}
+
+#[cfg(test)]
+mod tests;
