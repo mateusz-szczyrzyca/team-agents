@@ -317,3 +317,46 @@ async fn checkouts_are_named_after_the_task_of_their_verification_directory() {
     }
     assert_eq!(names, ["task-a", "task-b"]);
 }
+
+#[tokio::test]
+async fn closing_removes_read_only_directories_without_touching_symlink_targets() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = tempfile::tempdir().expect("fixture");
+    let mut request = sandbox_request(fixture.path(), KernelSupport::NoLandlock).await;
+    let config = Config::from_toml_str(
+        "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\n",
+    )
+    .expect("opt-out policy");
+    request.policy = *config.verify();
+    let outside = fixture.path().join("outside");
+    std::fs::create_dir(&outside).expect("outside directory");
+    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o555)).expect("outside mode");
+    let verification = VerificationCheckout::prepare(request).await.expect("prepare");
+    let directory = verification.directory().as_path().to_path_buf();
+    let temporary = verification.temporary.as_path().to_path_buf();
+    // A Go module cache is read-only all the way down; a test may leave the same in its sources or TMPDIR.
+    for root in [
+        directory.join("go-path/pkg/mod"),
+        verification.checkout().as_path().join("left-behind"),
+        temporary.join("left-behind"),
+    ] {
+        let module = root.join("module@v1");
+        std::fs::create_dir_all(&module).expect("module directory");
+        std::fs::write(module.join("file.go"), "package module").expect("module file");
+        std::os::unix::fs::symlink(&outside, module.join("link")).expect("link out of the verification");
+        for path in [&module, &root] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o555)).expect("read-only mode");
+        }
+    }
+
+    verification.close().await.expect("cleanup");
+
+    assert!(!directory.exists());
+    assert!(!temporary.exists());
+    let mode = std::fs::metadata(&outside)
+        .expect("outside survives")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o555);
+}
