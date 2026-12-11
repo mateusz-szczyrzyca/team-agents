@@ -203,3 +203,18 @@ fn the_removed_tests_are_empty_when_the_lists_agree() {
 
     assert_eq!(removed_tests(&both, &both), Vec::<String>::new());
 }
+
+#[test]
+fn identical_test_names_in_two_binaries_count_twice() {
+    let json = r#"{"rust-suites":{"a":{"testcases":{"same":{"ignored":false}}},"b":{"testcases":{"same":{"ignored":false}}}}}"#;
+    let parsed = CensusList::parse_nextest_list(json).expect("valid nextest list");
+    assert_eq!(parsed.runnable_count(), 2);
+}
+
+#[test]
+fn removing_a_test_from_only_one_binary_is_reported() {
+    let base = CensusList::parse_nextest_list(r#"{"rust-suites":{"a":{"testcases":{"same":{"ignored":false}}},"b":{"testcases":{"same":{"ignored":false}}}}}"#).expect("valid base");
+    let tip = CensusList::parse_nextest_list(r#"{"rust-suites":{"b":{"testcases":{"same":{"ignored":false}}}}}"#)
+        .expect("valid tip");
+    assert_eq!(removed_tests(&base, &tip), vec![r#""a"::"same""#.to_owned()]);
+}
