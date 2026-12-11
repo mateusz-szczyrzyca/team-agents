@@ -2461,7 +2461,7 @@ fn census_cargo(rig: &mut Rig) {
         &cargo,
         r#"#!/bin/sh
 set -eu
-[ "$*" = 'nextest list --workspace --all-features --locked --message-format json' ]
+[ "$*" = 'nextest list --workspace --all-features --locked --ignore-default-filter --message-format json' ]
 cat census.json
 "#,
     )
