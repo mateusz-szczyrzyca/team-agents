@@ -686,6 +686,19 @@ These keys are read and checked at load, but the daemon does not apply the sandb
 | `keep_target` | `true` or `false` | `false` | `true` keeps one build directory per task between its gates (faster; an earlier commit's build can then leave files a later gate uses) |
 | `census` | `"off"` or `"nextest"` | `"off"` | `"nextest"` compares the tip's non-ignored test inventory with exactly one nextest summary captured directly from the gate process; a default filter that leaves runnable tests out of the gate fails the census |
 
+### `[control]`
+
+Who may ask the running daemon for a command. The daemon writes the owner's token to `AGENTS_HOME/control.token` at each
+start (mode `0600`, a new token at every start) and removes it at a clean shutdown. The `agent` command line and the
+dashboard send it with their requests. An agent's run gets a token of its own, valid only while that run goes, and
+its requests are served only when they ask for the gate of the run's own task.
+
+| Key | Values | Default | Meaning |
+|---|---|---|---|
+| `require_token` | `true` or `false` | `false` | `true` refuses a request of the command line or the dashboard that does not carry the owner's token from `control.token`; `false` serves such a request as before. A wrong token is refused in both settings. |
+
+A run's request for anything but the gate of its own task is refused in both settings and logged as `control_refused`.
+
 ## `secrets.toml`
 
 ```toml
