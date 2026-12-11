@@ -1624,6 +1624,8 @@ async fn gates_refused_by_the_busy_lock_three_times_on_a_commit_all_run() {
 #[tokio::test]
 async fn a_refusal_by_the_busy_lock_between_two_failures_does_not_reset_or_add_to_their_count() {
     let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
     rig.worktree(1);
     rig.start();
     let count = rig.home.root().join("count");
