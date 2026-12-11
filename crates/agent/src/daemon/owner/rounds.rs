@@ -355,8 +355,8 @@ pub(in crate::daemon::owner) enum PublishError {
     Census {
         /// The commit that was to be listed.
         commit: CommitId,
-        /// Why the gate service did not list it.
-        source: crate::daemon::gate::GateError,
+        /// Why the gate service did not list it; boxed, so that this variant does not grow the error type of every publish step.
+        source: Box<crate::daemon::gate::GateError>,
     },
     /// A finding about a commit cannot be described to the human.
     #[error("cannot describe a commit of the round")]

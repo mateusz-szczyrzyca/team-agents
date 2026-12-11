@@ -127,6 +127,8 @@ pub(super) struct GateJob {
 pub(super) struct GateQueue {
     /// The jobs waiting, oldest first.
     jobs: mpsc::Sender<GateJob>,
+    /// The census listings the service takes too; `None` when the owner was given no census, so that it lists nothing.
+    census: Option<CensusQueue>,
 }
 
 /// A job that could not be queued, given back so that its client can be answered.
@@ -142,7 +144,18 @@ impl GateQueue {
     /// A queue and the end the service takes jobs from.
     pub(super) fn new() -> (Self, mpsc::Receiver<GateJob>) {
         let (jobs, waiting) = mpsc::channel(QUEUE);
-        (Self { jobs }, waiting)
+        (Self { jobs, census: None }, waiting)
+    }
+
+    /// The same queue, with the census listings of the rounds' prechecks asked of `census`.
+    pub(super) fn with_census(mut self, census: CensusQueue) -> Self {
+        self.census = Some(census);
+        self
+    }
+
+    /// The census listings queue, `None` when this queue has none.
+    pub(super) fn census(&self) -> Option<&CensusQueue> {
+        self.census.as_ref()
     }
 
     /// Puts `job` behind the ones waiting.

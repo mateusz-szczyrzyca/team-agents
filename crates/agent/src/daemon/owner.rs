@@ -148,7 +148,7 @@ pub(crate) use self::rounds::{Pulls, PullsError};
 use self::start::{Context, Plan, StartProblem, next_number, plan, run_why};
 use self::teams::{BUS_SENDER, Outbound, Served};
 use super::control::{Halt, Steer, after_halt, halted_status};
-use super::gate::{CensusQueue, GateQueue};
+use super::gate::GateQueue;
 use super::history::health_to_tell;
 use super::notice::{AccountPausedNotice, Notice, NoticeContext, TaskWords, item_line};
 use super::notifier::Delivery;
@@ -865,8 +865,6 @@ pub(super) struct Owner {
     shift_tracking: Box<shift::Tracking>,
     /// The queue of the gate service; `None` for an owner that runs without one, which refuses every gate.
     gate: Option<GateQueue>,
-    /// The queue of the census listings of the gate service; `None` for an owner that runs without one, which lists nothing.
-    census: Option<CensusQueue>,
     /// The autopilot; `None` for an owner that runs without one: no pull request is opened.
     pulls: Option<Pulls>,
     /// The clients of GitHub, by repository.
@@ -1040,7 +1038,6 @@ impl Owner {
             gate_answers: JoinSet::new(),
             shift_tracking: Box::default(),
             gate: None,
-            census: None,
             pulls: None,
             github: HashMap::new(),
             watch: Box::default(),
@@ -1078,12 +1075,6 @@ impl Owner {
     /// The same, with the gates it is asked for going to `queue`.
     pub(super) fn with_gate(mut self, queue: GateQueue) -> Self {
         self.gate = Some(queue);
-        self
-    }
-
-    /// The same, with the census listings of the rounds' prechecks asked of `queue`.
-    pub(super) fn with_census(mut self, queue: CensusQueue) -> Self {
-        self.census = Some(queue);
         self
     }
 

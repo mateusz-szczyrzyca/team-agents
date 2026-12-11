@@ -43,7 +43,7 @@ use super::{Announcement, Lead, PublishError, Pulls};
 use crate::daemon::checks::{
     CommitQuestion, MAX_RELAYS, authored, grouped_decisions, named, questions_with_commits, reason, team_message,
 };
-use crate::daemon::gate::CensusQueue;
+use crate::daemon::gate::{CensusQueue, GateQueue};
 use crate::daemon::notice::{NoticeContext, NoticeKind, layout_notification};
 use crate::daemon::questions;
 use crate::daemon::team::Why;
@@ -595,7 +595,7 @@ impl Owner {
         base: &CommitId,
         tip: &CommitId,
     ) -> Result<Vec<String>, PublishError> {
-        let Some(queue) = self.census.as_ref() else {
+        let Some(queue) = self.gate.as_ref().and_then(GateQueue::census) else {
             return Ok(Vec::new());
         };
         if self.parts.settings.config.verify().census() != Census::Nextest {
@@ -868,7 +868,7 @@ async fn list_commit(
         .await
         .map_err(|source| PublishError::Census {
             commit: commit.clone(),
-            source,
+            source: Box::new(source),
         })
 }
 

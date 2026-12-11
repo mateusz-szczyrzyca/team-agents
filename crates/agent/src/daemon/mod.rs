@@ -340,6 +340,10 @@ async fn load_daemon_texts(setup: &DaemonSetup, settings: &Settings) -> Result<D
 }
 
 /// Runs the daemon with either the process-wide logging layer supplied by the command or a scoped test layer.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the start-up wires the gate service and its census queue in one place; the census adds seven lines"
+)]
 async fn run_with_rng_and_log_layer(
     setup: DaemonSetup,
     surroundings: Surroundings,
@@ -409,14 +413,13 @@ async fn run_with_rng_and_log_layer(
         agent_path: settings.config.binaries().agent_path.clone(),
         stop_grace: timings.run.stop_grace,
     };
-    let policy = gate::GateConfiguration::from(&settings.config);
     let (census, census_jobs) = gate::CensusQueue::new();
     let gate_service = gate::run_configured_with_census(
         gate_jobs,
         census_jobs,
         gate_parts,
         opened.history.clone(),
-        policy,
+        gate::GateConfiguration::from(&settings.config),
         shutdown.clone(),
     );
     sides.spawn(Scoped::new(gate_service, dispatch.clone()));
@@ -444,8 +447,7 @@ async fn run_with_rng_and_log_layer(
         },
         shutdown.clone(),
     )
-    .with_gate(gates)
-    .with_census(census)
+    .with_gate(gates.with_census(census))
     .with_history(opened.history.clone());
     let owner = attach_pulls(owner, daemon_texts.pulls, &dispatch);
     log_start(&setup.home, &dispatch);
