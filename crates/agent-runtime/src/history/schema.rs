@@ -650,6 +650,10 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
     },
     Migration {
         version: 73,
-        sql: include_str!("073-gate-log-copy-event.sql"),
+        sql: include_str!("073-gate-lock-wait-expired.sql"),
+    },
+    Migration {
+        version: 74,
+        sql: include_str!("074-gate-log-copy-event.sql"),
     },
 ];

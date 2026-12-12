@@ -134,6 +134,7 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::GateCannotStart, "gate_cannot_start", LogLevel::Warn),
         (LogEvent::GatePlanUnreadable, "gate_plan_unreadable", LogLevel::Warn),
         (LogEvent::GateTimedOut, "gate_timed_out", LogLevel::Warn),
+        (LogEvent::GateLockWaitExpired, "gate_lock_wait_expired", LogLevel::Warn),
         (LogEvent::GateDirtyTree, "gate_dirty_tree", LogLevel::Warn),
         (LogEvent::GateLogCopyFailed, "gate_log_copy_failed", LogLevel::Warn),
         (LogEvent::StateSaveFailed, "state_save_failed", LogLevel::Error),

@@ -620,6 +620,8 @@ of a run that started before — and counts them.
 
 ## Versions and migrations
 
+Migration `73` admits the `gate_lock_wait_expired` warn event; it preserves existing log IDs, round links, search entries and cursors.
+
 Migration `67` admits the `sandbox_applied` info event and the `sandbox_unavailable` error event; it preserves existing log IDs, round links, search entries and cursors.
 
 Migration `65` admits the `serena_reminder_refused` warn event; it preserves existing log IDs, round links, search entries and cursors.

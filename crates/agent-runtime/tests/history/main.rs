@@ -7,6 +7,8 @@ mod bus_host_migration;
 #[cfg(test)]
 mod docs;
 #[cfg(test)]
+mod gate_lock_wait_migration;
+#[cfg(test)]
 mod gate_rounds;
 #[cfg(test)]
 mod invariants;

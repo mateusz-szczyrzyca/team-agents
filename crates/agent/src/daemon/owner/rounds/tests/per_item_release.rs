@@ -241,6 +241,7 @@ async fn gate_and_merge(stepped: &mut Stepped, rig: &Rig, team: &agent_core::ids
         agent_binary_dir: agent_core::config::AbsolutePath::from_str("/opt/bin").unwrap(),
         agent_path: stepped.owner.parts.settings.config.binaries().agent_path.clone(),
         stop_grace: Duration::from_secs(5),
+        lock_wait_limit: crate::daemon::gate::LOCK_WAIT_LIMIT,
     };
     let service = tokio::spawn(crate::daemon::gate::run_configured(
         jobs,
