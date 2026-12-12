@@ -49,7 +49,7 @@ async fn answers_from_a_run_client_are_recorded_as_command_line() {
     let result = daemon
         .connect()
         .await
-        .request(Client::Run { task: task(1) }, answer(1, 1, &[(1, "ok")]))
+        .request_until_answered(Client::Run { task: task(1) }, answer(1, 1, &[(1, "ok")]))
         .await;
 
     let (kind, message) = refusal(result);
