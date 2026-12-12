@@ -2401,7 +2401,11 @@ fn an_exit_call_in_a_test_file_is_an_issue_for_the_team() {
 
 #[test]
 fn an_exit_call_in_production_code_is_no_issue() {
-    let facts = marked(&["src/lib.rs"], vec![line("src/lib.rs", 5, "std::process::exit(0);")], "");
+    let facts = marked(
+        &["src/lib.rs"],
+        vec![line("src/lib.rs", 5, "std::process::exit(0);")],
+        "",
+    );
 
     assert_eq!(found(&facts), Vec::<Issue>::new());
 }

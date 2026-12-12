@@ -324,7 +324,10 @@ fn rust_and_go_lines_that_end_the_process_are_read_for_the_exit_calls() {
             ("let s = \"std::process::exit(0)\";", &[]),
         ],
     );
-    expect("go", &[("\tos.Exit(0)", &[Marker::ExitsTheProcess]), ("// os.Exit(0)", &[])]);
+    expect(
+        "go",
+        &[("\tos.Exit(0)", &[Marker::ExitsTheProcess]), ("// os.Exit(0)", &[])],
+    );
 }
 
 // Rule: a manifest that adds a build script or a proc macro is read for its table and its key; a comment that names
@@ -363,9 +366,18 @@ fn a_cfg_other_than_test_on_a_test_module_is_read_with_the_module() {
         [(7, Marker::HidesTests)]
     );
     assert_eq!(markers_in("rs", &[(10, "#[cfg(test)]"), (11, "mod tests;")]), []);
-    assert_eq!(markers_in("rs", &[(10, "#[cfg(feature = \"x\")]"), (11, "fn helper() {}")]), []);
-    assert_eq!(markers_in("rs", &[(10, "// #[cfg(all(test, any()))]"), (11, "mod tests;")]), []);
-    assert_eq!(markers_in("rs", &[(10, "#[cfg(all(test, any()))]"), (12, "mod tests;")]), []);
+    assert_eq!(
+        markers_in("rs", &[(10, "#[cfg(feature = \"x\")]"), (11, "fn helper() {}")]),
+        []
+    );
+    assert_eq!(
+        markers_in("rs", &[(10, "// #[cfg(all(test, any()))]"), (11, "mod tests;")]),
+        []
+    );
+    assert_eq!(
+        markers_in("rs", &[(10, "#[cfg(all(test, any()))]"), (12, "mod tests;")]),
+        []
+    );
 }
 
 // Rule: the `cfg` of a test module that was there already is read when the round adds the module's line.
