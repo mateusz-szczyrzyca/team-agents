@@ -166,7 +166,10 @@ async fn a_run_token_is_scrubbed_when_reading_the_stderr_fails() {
     std::fs::create_dir(dir.join("err.log")).unwrap();
     cancel.cancel();
 
-    running.await.unwrap().expect_err("the stderr of the run cannot be read");
+    running
+        .await
+        .unwrap()
+        .expect_err("the stderr of the run cannot be read");
 
     assert_eq!(registry.active().len(), 0);
     let stdout = std::fs::read_to_string(dir.join("out.jsonl")).unwrap();
