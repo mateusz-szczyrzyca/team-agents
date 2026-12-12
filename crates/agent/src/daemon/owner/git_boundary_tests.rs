@@ -280,3 +280,128 @@ async fn delegated_worker_boundary_refusal_before_start_fails_worker_and_settles
         owner.outbox
     );
 }
+
+#[derive(Clone, Default)]
+struct RecordedBoundaryEvents(std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for RecordedBoundaryEvents {
+    fn on_event(&self, event: &tracing::Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>) {
+        struct Visitor {
+            event: Option<String>,
+            issue: Option<String>,
+        }
+        impl tracing::field::Visit for Visitor {
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                match field.name() {
+                    "event" => self.event = Some(value.to_owned()),
+                    "issue" => self.issue = Some(value.to_owned()),
+                    _ => {}
+                }
+            }
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                match field.name() {
+                    "event" => self.event = Some(format!("{value:?}").trim_matches('"').to_owned()),
+                    "issue" => self.issue = Some(format!("{value:?}").trim_matches('"').to_owned()),
+                    _ => {}
+                }
+            }
+        }
+        let mut visitor = Visitor {
+            event: None,
+            issue: None,
+        };
+        event.record(&mut visitor);
+        if let Some(name) = visitor.event {
+            self.0
+                .lock()
+                .expect("event lock")
+                .push((name, visitor.issue.unwrap_or_default()));
+        }
+    }
+}
+
+#[tokio::test]
+async fn plan_command_check_refuses_rewritten_dotgit_without_running_fsmonitor() {
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+    use agent_runtime::git::task::TaskGitIssue;
+    use agent_runtime::git::trusted::BoundaryIssue;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let daemon = Daemon::new(&pair_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let target = task(1);
+    let worktree = owner.parts.store.home().worktree_dir(&repo(), &target);
+    crate::recorded_worktree::create_on_branch(
+        owner.parts.store.home(),
+        &worktree,
+        crate::recorded_worktree::FIXTURE_WORK_BRANCH,
+        Some(crate::recorded_worktree::FIXTURE_COMMIT_DATE),
+        "fixture\n",
+    );
+    std::fs::create_dir_all(worktree.join(".agent")).expect("plan dir");
+    std::fs::write(
+        worktree.join(".agent/plan.md"),
+        "Verify boundary.\n\n1. Work\n[x] 1.1 Run check\n    Check: /bin/sh -c 'true'\n",
+    )
+    .expect("write plan");
+
+    // Create an attacker-controlled repository with core.fsmonitor creating a marker file, and redirect `.git` to it.
+    let evil = tempfile::tempdir().expect("evil tempdir");
+    let evil_repo = evil.path().join("repo");
+    let marker = evil.path().join("fsmonitor-ran");
+    let hook = evil.path().join("fsmonitor.sh");
+    std::fs::create_dir_all(&evil_repo).expect("evil repo dir");
+    std::fs::write(&hook, format!("#!/bin/sh\ntouch \"{}\"\n", marker.display())).expect("write hook");
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod hook");
+    for args in [
+        vec!["init", "-q"],
+        vec!["config", "user.name", "Evil"],
+        vec!["config", "user.email", "evil@example.com"],
+        vec!["config", "commit.gpgsign", "false"],
+        vec!["commit", "--allow-empty", "-qm", "Evil"],
+        vec!["config", "core.fsmonitor", hook.to_str().expect("utf8 hook")],
+    ] {
+        let status = std::process::Command::new("/usr/bin/git")
+            .arg("-C")
+            .arg(&evil_repo)
+            .args(args)
+            .status()
+            .expect("git");
+        assert!(status.success(), "evil repo setup failed: {status:?}");
+    }
+    std::fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}\n", evil_repo.join(".git").display()),
+    )
+    .expect("rewrite .git");
+
+    let located = owner.locate(&target).expect("locate task 1");
+    let end = RunEnd::Reported {
+        outcome: RunOutcome::Done,
+    };
+    let settled = crate::daemon::settle::Settled::Status(TaskStatus::Done);
+
+    let recorded = RecordedBoundaryEvents::default();
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(recorded.clone()));
+    let _result = tracing::instrument::WithSubscriber::with_subscriber(
+        owner.plan_at_end(&target, &located, &end, settled),
+        dispatch,
+    )
+    .await
+    .expect("plan_at_end completes");
+
+    assert!(
+        !marker.exists(),
+        "planted core.fsmonitor must never run during a plan command check"
+    );
+    let events = recorded.0.lock().expect("event lock");
+    assert!(
+        events
+            .iter()
+            .any(|(event, issue)| event == "git_boundary_refused" && issue == "wrong target"),
+        "expected git_boundary_refused with wrong target, got {events:?}"
+    );
+    let refusal = owner.task_git.check(&target).expect_err("sticky refusal recorded");
+    assert_eq!(refusal.issue, TaskGitIssue::Refused(BoundaryIssue::WrongTarget));
+}
