@@ -524,14 +524,23 @@ fn table_keys(line: &str) -> Vec<&str> {
 /// the same quote character.
 fn header_before_comment(line: &str) -> &str {
     let mut quote: Option<char> = None;
+    // Whether the previous character was the backslash of a basic string: the next character is then escaped and
+    // cannot close the quote.
+    let mut escaped = false;
     for (at, c) in line.char_indices() {
         match (quote, c) {
             // `at` is the byte index of a char from `char_indices`, so it is a boundary and the slice exists.
             (None, '#') => return line.get(..at).unwrap_or(line),
             (None, '\'' | '"') => quote = Some(c),
-            (Some(open), _) if open == c => quote = None,
+            // A backslash escapes the next character in a basic string only; a literal string has no escapes.
+            (Some('"'), '\\') if !escaped => {
+                escaped = true;
+                continue;
+            }
+            (Some(open), _) if open == c && !escaped => quote = None,
             _ => {}
         }
+        escaped = false;
     }
     line
 }
