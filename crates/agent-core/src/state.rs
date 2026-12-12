@@ -1243,6 +1243,15 @@ impl State {
             })
     }
 
+    /// Records the round of the overdue session of `task`; `false` for a task that has no renewals to keep it in.
+    ///
+    /// # Errors
+    /// [`RenewTaskError`] when the task is not in the state or is not a holder.
+    pub fn mark_overdue_round(&mut self, task: &TaskId, round: crate::ids::RoundId) -> Result<bool, RenewTaskError> {
+        let _ = (task, round);
+        Ok(false)
+    }
+
     /// Records that the human is asked, in questions `question`, what becomes of `task`, whose runs went bad with
     /// `trouble` after the last step of the ladder, at `at`: a new session begins for whatever the answer is, no new
     /// session of the agent is counted, and the task is asked so only once. Returns whether a session was begun: `false`

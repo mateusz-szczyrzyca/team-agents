@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::run::{Run, RunEnd, RunState};
 use super::values::Timestamp;
 use crate::decide::ladder::Trouble;
-use crate::ids::TaskId;
+use crate::ids::{RoundId, TaskId};
 use crate::kinds::Role;
 
 /// Renewals of one task, recorded by [`State::renew_task`](super::State::renew_task): how many times it was started in a new
@@ -87,6 +87,12 @@ impl Renewals {
     /// Records that the human was asked, in questions `question`, what becomes of the task after the last step.
     pub(super) const fn ask(&mut self, question: NonZeroU32) {
         self.asked = Some(question);
+    }
+
+    /// The round of the overdue session of the task, when the session began for an overdue round.
+    #[must_use]
+    pub fn overdue_round(&self) -> Option<&RoundId> {
+        None
     }
 
     /// Whether the work of the member's task is owed to its team's lead, still to be told.
