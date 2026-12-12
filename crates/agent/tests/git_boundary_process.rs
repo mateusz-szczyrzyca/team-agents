@@ -194,6 +194,21 @@ mod git_boundary_process {
             .unwrap_or("")
     }
 
+    fn assert_failure_reason_names_worktree(home: &Home, worktree: &Path) {
+        let reader = Reader::open(&home.history_file()).expect("open history");
+        let logs = reader.daemon_logs().expect("read daemon logs");
+        let worktree_str = worktree.to_str().expect("utf8");
+        assert!(
+            logs.iter().any(|entry| {
+                entry.event() == LogEvent::RunEndedWithoutStatus
+                    && entry.task().map(TaskId::as_str) == Some(TASK)
+                    && field_str(entry, "reason").contains(worktree_str)
+                    && field_str(entry, "reason").contains("its .git or its git admin directory was changed")
+            }),
+            "expected RunEndedWithoutStatus reason naming {worktree_str} and metadata change, got {logs:?}"
+        );
+    }
+
     #[test]
     fn task_git_tampered_dotgit_fails_task_and_never_runs_planted_fsmonitor() {
         let (dir, home) = make_home("[\"true\"]");
@@ -208,11 +223,12 @@ mod git_boundary_process {
         assert!(
             events.iter().any(|entry| {
                 entry.task().map(TaskId::as_str) == Some(TASK)
-                    && field_str(entry, "issue").contains("wrong target")
+                    && field_str(entry, "issue") == "wrong target"
                     && field_str(entry, "worktree").contains(worktree.to_str().expect("utf8"))
             }),
-            "expected git_boundary_refused with wrong target and worktree, got {events:?}"
+            "expected git_boundary_refused with exact wrong target and worktree, got {events:?}"
         );
+        assert_failure_reason_names_worktree(&home, &worktree);
     }
 
     #[test]
@@ -229,11 +245,12 @@ mod git_boundary_process {
         assert!(
             events.iter().any(|entry| {
                 entry.task().map(TaskId::as_str) == Some(TASK)
-                    && field_str(entry, "issue").contains("wrong target")
+                    && field_str(entry, "issue") == "wrong target"
                     && field_str(entry, "worktree").contains(worktree.to_str().expect("utf8"))
             }),
-            "expected git_boundary_refused with wrong target for commondir, got {events:?}"
+            "expected git_boundary_refused with exact wrong target for commondir, got {events:?}"
         );
+        assert_failure_reason_names_worktree(&home, &worktree);
     }
 
     #[test]
@@ -259,10 +276,11 @@ mod git_boundary_process {
         let events = history_boundary_events(&home);
         assert!(
             events.iter().any(|entry| {
-                entry.task().map(TaskId::as_str) == Some(TASK) && field_str(entry, "issue").contains("missing record")
+                entry.task().map(TaskId::as_str) == Some(TASK) && field_str(entry, "issue") == "missing record"
             }),
-            "expected git_boundary_refused with missing record, got {events:?}"
+            "expected git_boundary_refused with exact missing record, got {events:?}"
         );
+        assert_failure_reason_names_worktree(&home, &worktree);
     }
 
     #[test]
@@ -302,5 +320,17 @@ mod git_boundary_process {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(!marker.exists(), "planted fsmonitor must never execute during gate");
+        wait_task_status(&home, TaskStatus::Failed);
+        let verify_root = home.root().join("verify").join(TASK);
+        let events = history_boundary_events(&home);
+        assert!(
+            events.iter().any(|entry| {
+                entry.task().map(TaskId::as_str) == Some(TASK)
+                    && field_str(entry, "issue") == "wrong target"
+                    && field_str(entry, "worktree").contains(verify_root.to_str().expect("utf8"))
+            }),
+            "expected git_boundary_refused for verification checkout under {} with exact wrong target, got {events:?}",
+            verify_root.display()
+        );
     }
 }
