@@ -139,6 +139,8 @@ pub enum LogEvent {
     GateTimedOut,
     /// A gate runs on or leaves a dirty worktree or moves `HEAD`.
     GateDirtyTree,
+    /// A full log of a failed gate step cannot be copied next to the gate's log; the gate's outcome is not changed.
+    GateLogCopyFailed,
     /// The daemon's state file or the activity log of a task cannot be saved.
     StateSaveFailed,
     /// A questions file is missing or not valid, or cannot be prepared, watched or opened.
@@ -414,6 +416,7 @@ impl LogEvent {
             | Self::TestCensusMismatch
             | Self::GateTimedOut
             | Self::GateDirtyTree
+            | Self::GateLogCopyFailed
             | Self::QuestionsFileInvalid
             | Self::RestartCorrected
             | Self::WorkerRequestDamaged
