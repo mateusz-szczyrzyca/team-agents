@@ -1,7 +1,12 @@
 //! `agent renew` as a process, against a daemon whose agent is a stand-in: the next run of the task starts, in a new session.
 
 #[cfg(test)]
+#[path = "support/daemon_output.rs"]
+mod daemon_output;
+
+#[cfg(test)]
 mod renew_process {
+    use crate::daemon_output::{self, DaemonOutputFiles};
     use std::path::Path;
     use std::process::{Child, Command, Output, Stdio};
     use std::str::FromStr;
@@ -133,8 +138,7 @@ mod renew_process {
                 .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"))
                 .env("AGENTS_HOME", home.root())
                 .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
+                .daemon_output_in(home.root())
                 .spawn()
                 .unwrap(),
         );
@@ -173,10 +177,10 @@ mod renew_process {
             .to_owned()
     }
 
-    fn stop_daemon(daemon: Reaped) {
+    fn stop_daemon(home: &Home, daemon: Reaped) {
         let pid = Pid::from_raw(i32::try_from(daemon.id()).unwrap()).unwrap();
         rustix::process::kill_process(pid, Signal::TERM).unwrap();
-        let output = daemon.into_child().wait_with_output().unwrap();
+        let output = daemon_output::wait(daemon.into_child(), home.root());
         assert!(output.status.success(), "{output:?}");
     }
 
@@ -200,6 +204,6 @@ mod renew_process {
             format!("Renewed {TASK}: its next run starts a new session\n")
         );
         eventually("the task to be done", || task_line(&home).ends_with("  done"));
-        stop_daemon(daemon);
+        stop_daemon(&home, daemon);
     }
 }
