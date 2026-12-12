@@ -2747,6 +2747,11 @@ fn census_script(rig: &mut Rig, script: &str) -> PathBuf {
 #[tokio::test]
 async fn census_sandboxed_failure_can_be_retried_without_leftover_attempt_files() {
     let mut rig = Rig::new().await;
+    let config = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\ncensus='nextest'\n",
+    )
+    .unwrap();
+    rig.verify = *config.verify();
     let cargo = census_script(&mut rig, "exit 1");
     let worktree = rig.worktree(1);
     let head = CommitId::from_str(&git(&worktree, &["rev-parse", "HEAD"])).unwrap();
@@ -2758,7 +2763,10 @@ async fn census_sandboxed_failure_can_be_retried_without_leftover_attempt_files(
         requests,
         rig.parts(),
         History::disabled(),
-        Build::default(),
+        GateConfiguration {
+            build: Build::default(),
+            verify: rig.verify,
+        },
         shutdown.clone(),
     ));
     let first = census
