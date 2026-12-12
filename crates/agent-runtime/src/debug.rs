@@ -359,16 +359,7 @@ async fn execute_debug_internal(
             command: finding.suggested_command(),
         })
         .collect();
-    collection.summary.unreadable_parts = collection
-        .assessment
-        .unreadable
-        .iter()
-        .map(|part| agent_core::debug_summary::UnreadablePartSummary {
-            section: part.section,
-            name: part.part.clone(),
-            reason: part.reason.clone(),
-        })
-        .collect();
+    collection.summary.unreadable_parts = unreadable_parts(&collection);
     let calls_fact = collection.outside_calls.map_or_else(String::new, |count| {
         format!(
             "Outside calls of the task: {count} (calls.jsonl, the newest {})\n",
@@ -392,16 +383,11 @@ async fn execute_debug_internal(
     )
     .map_err(DebugRuntimeError::Summary)?;
     // The count is a number the daemon computed, so it needs no redaction.
-    let summary = match collection.outside_calls {
-        Some(count) => format!(
-            "{summary}\n- Outside calls of the task: {count} (calls.jsonl, the newest {})\n",
-            collect::CALLS_KEPT
-        ),
-        None => summary,
-    };
-    let summary = format!(
-        "{summary}\n{}\n",
-        control_line(collection.require_token, live_run_count)
+    let summary = with_bundle_facts(
+        summary,
+        collection.outside_calls,
+        collection.require_token,
+        live_run_count,
     );
     let parent = args.out.unwrap_or_else(|| home.root().join("debug"));
     collect::persist(
@@ -578,6 +564,38 @@ async fn observe_notifications(collection: &mut collect::Collection, home: &Home
                 reason: crate::process::error_chain(&error),
             }),
     }
+}
+
+/// The parts of the bundle that could not be read, as the summary lists them.
+fn unreadable_parts(collection: &collect::Collection) -> Vec<agent_core::debug_summary::UnreadablePartSummary> {
+    collection
+        .assessment
+        .unreadable
+        .iter()
+        .map(|part| agent_core::debug_summary::UnreadablePartSummary {
+            section: part.section,
+            name: part.part.clone(),
+            reason: part.reason.clone(),
+        })
+        .collect()
+}
+
+/// Appends the facts the daemon computed to the summary: the outside calls of a task and the control line. Both are
+/// counts or flags, so they need no redaction and are added after the summary was budgeted.
+fn with_bundle_facts(
+    summary: String,
+    outside_calls: Option<usize>,
+    require_token: Option<bool>,
+    live_run_count: usize,
+) -> String {
+    let summary = match outside_calls {
+        Some(count) => format!(
+            "{summary}\n- Outside calls of the task: {count} (calls.jsonl, the newest {})\n",
+            collect::CALLS_KEPT
+        ),
+        None => summary,
+    };
+    format!("{summary}\n{}\n", control_line(require_token, live_run_count))
 }
 
 /// The summary line about the daemon's control: whether `[control] require_token` is on, and how many run tokens are live.
