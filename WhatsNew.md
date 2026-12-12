@@ -9,6 +9,13 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.305.0 · agent-core 0.269.0 · agent-runtime 0.221.0 — 12.12.2026 — PR #801
+
+### Enhancements
+- [agent-core] The checks before review now also stop a test that ends the process itself, tests hidden by a `cfg` on their module, and a new or changed build script, unless the PR names them and why.
+- [agent] The team gets the text of each of these three checks when the round goes back to it.
+- [agent-runtime] The checks before review read the `Cargo.toml` files of a round as well, so a new `[build-dependencies]` section or `proc-macro = true` in one is stopped unless the PR names it.
+
 ## agent 0.304.0 · agent-core 0.268.0 · agent-runtime 0.220.0 — 12.12.2026 — PR #800
 
 ### Bug fixes
