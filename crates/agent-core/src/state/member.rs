@@ -113,6 +113,10 @@ pub struct Member {
     /// written before renewals existed.
     #[serde(skip_serializing_if = "Option::is_none")]
     renewals: Option<renewal::Renewals>,
+    /// The round in which the task got its one new session for an overdue round; `None` until then, and in a state
+    /// written before it was kept. Kept here, not in [`renewal::Renewals`], which is `Copy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    overdue_round: Option<RoundId>,
     /// The agents that held the task before the one that holds it now, oldest first; empty until it is handed over.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     past_holders: Vec<holding::Holding>,
@@ -188,6 +192,9 @@ struct MemberWire {
     /// See [`Member`]; a member written before renewals existed has none.
     #[serde(default)]
     renewals: Option<renewal::Renewals>,
+    /// See [`Member`].
+    #[serde(default)]
+    overdue_round: Option<RoundId>,
     /// See [`Member`]; a member written before waits existed has none.
     #[serde(default)]
     waiting_since: Option<Timestamp>,
@@ -333,6 +340,11 @@ impl CheckedMut<'_, Member> {
     /// See [`Member::owe_busy_notice`].
     pub(crate) fn owe_busy_notice(&mut self, owed: bool) {
         self.value.owe_busy_notice(owed);
+    }
+
+    /// See [`Member::mark_overdue_round`].
+    pub(crate) fn mark_overdue_round(&mut self, round: RoundId) -> bool {
+        self.value.mark_overdue_round(round)
     }
 
     /// See [`Member::lead_told`].
@@ -584,6 +596,7 @@ impl Member {
             refused_gate: Vec::new(),
             running_check: None,
             renewals: None,
+            overdue_round: None,
             past_holders: Vec::new(),
             human_handovers: 0,
             waiting_since: None,
@@ -618,6 +631,7 @@ impl Member {
             refused_gate: Vec::new(),
             running_check: None,
             renewals: None,
+            overdue_round: None,
             past_holders: Vec::new(),
             human_handovers: 0,
             waiting_since: None,
@@ -644,6 +658,7 @@ impl Member {
             refused_gate: Vec::new(),
             running_check: None,
             renewals: None,
+            overdue_round: None,
             past_holders: Vec::new(),
             human_handovers: 0,
             waiting_since: None,
@@ -1037,6 +1052,21 @@ impl Member {
         if let Some(renewals) = self.renewals.as_mut() {
             renewals.owe_busy_notice(owed);
         }
+    }
+
+    /// Records the round of the overdue session of the task; `false` for a task with no renewals, which records nothing.
+    pub(crate) fn mark_overdue_round(&mut self, round: RoundId) -> bool {
+        if self.renewals.is_none() {
+            return false;
+        }
+        self.overdue_round = Some(round);
+        true
+    }
+
+    /// The round of the overdue session of the task, when the session began for an overdue round.
+    #[must_use]
+    pub fn overdue_round(&self) -> Option<&RoundId> {
+        self.overdue_round.as_ref()
     }
 
     /// Records the start of a new session, by `start`, after `trouble`, at `at`; `false` for a task with no run.
@@ -1445,6 +1475,7 @@ mod tests {
                 refused_gate: wire.refused_gate,
                 running_check: wire.running_check,
                 renewals: None,
+                overdue_round: None,
                 past_holders: Vec::new(),
                 human_handovers: wire.human_handovers,
                 waiting_since: None,

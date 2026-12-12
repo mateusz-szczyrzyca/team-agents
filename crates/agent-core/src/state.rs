@@ -1248,8 +1248,19 @@ impl State {
     /// # Errors
     /// [`RenewTaskError`] when the task is not in the state or is not a holder.
     pub fn mark_overdue_round(&mut self, task: &TaskId, round: crate::ids::RoundId) -> Result<bool, RenewTaskError> {
-        let _ = (task, round);
-        Ok(false)
+        let (role, mut member) = self
+            .find_task_mut(task)
+            .ok_or_else(|| RenewTaskError::NoTask { task: task.clone() })?;
+        match role {
+            Role::Solo | Role::Coordinator | Role::Member => {}
+            Role::Worker | Role::Reviewer | Role::Investigator => {
+                return Err(RenewTaskError::Role {
+                    task: task.clone(),
+                    role,
+                });
+            }
+        }
+        Ok(member.mark_overdue_round(round))
     }
 
     /// Records that the human is asked, in questions `question`, what becomes of `task`, whose runs went bad with
