@@ -37,6 +37,9 @@ enum Place {
     /// The text is an attribute that the `cfg_attr` the line starts with applies, as a word of its own:
     /// `#[cfg_attr(miri, ignore)]`, but not `#[cfg_attr(test, my_allow(x))]`.
     Applied,
+    /// The line is a key and its value in a TOML manifest, with or without white space around the `=`: the texts are
+    /// written without white space, and the line is read without it.
+    Assignment,
     /// The line is a table header of a TOML manifest (it starts with `[`) and has the text in it:
     /// `[target.'cfg(unix)'.build-dependencies]`, but not a comment that names it.
     Table,
@@ -117,17 +120,8 @@ const RULES: &[Rule] = &[
     Rule {
         extensions: TOML,
         marker: Marker::BuildScript,
-        place: Place::Start,
-        texts: &[
-            "proc-macro = true",
-            "proc-macro=true",
-            "proc_macro = true",
-            "proc_macro=true",
-            "build = \"",
-            "build=\"",
-            "build = '",
-            "build='",
-        ],
+        place: Place::Assignment,
+        texts: &["proc-macro=true", "proc_macro=true", "build=\"", "build='"],
     },
     Rule {
         extensions: SHELL,
@@ -443,12 +437,13 @@ fn hiding_tests(extension: &str, lines: &[Line<'_>]) -> Vec<(u32, Marker)> {
     }
     let mut found = Vec::new();
     for (index, line) in lines.iter().enumerate() {
-        let Some(rest) = hiding_cfg(line.text.trim()) else {
+        let Some(after) = hiding_cfg(line.text.trim()) else {
             continue;
         };
+        // What follows the `cfg` on its line, past further attributes and a comment: a test module there is hidden too,
+        // and an item there is the one the `cfg` applies to, so the next line is not hidden by it.
+        let rest = after_attributes(after);
         let same_line = is_tests_module(rest);
-        // The attribute applies to the next line only when nothing else is on its own line: `#[cfg(unix)] const X: u8 = 1;`
-        // is an item that the `cfg` applies to, and the next line is not hidden by it.
         let next_line = lines
             .get(index + 1)
             .filter(|_| rest.is_empty())
@@ -465,14 +460,55 @@ fn hiding_tests(extension: &str, lines: &[Line<'_>]) -> Vec<(u32, Marker)> {
 /// The text after `#[cfg(…)]` when `text` starts with a `cfg` attribute whose condition is not `test`; `None` otherwise.
 fn hiding_cfg(text: &str) -> Option<&str> {
     let (condition, after) = text.strip_prefix("#[cfg(")?.split_once(")]")?;
-    (condition != "test").then_some(after.trim())
+    (condition.trim() != "test").then_some(after.trim())
+}
+
+/// What is left of `text` after the attributes and the comment at its start: `#[path = "t.rs"] mod tests;` leaves
+/// `mod tests;`, and a comment leaves nothing. Text that does not start with an attribute or a comment is returned as it
+/// is.
+fn after_attributes(text: &str) -> &str {
+    let mut rest = text.trim();
+    loop {
+        if rest.starts_with("//") {
+            return "";
+        }
+        let Some(end) = attribute_end(rest) else {
+            return rest;
+        };
+        let Some(tail) = rest.get(end..) else {
+            return rest;
+        };
+        rest = tail.trim();
+    }
+}
+
+/// The byte length of the attribute that `text` starts with, through the bracket that closes its `[`; `None` when `text`
+/// does not start with an attribute or the attribute is not closed on this line.
+fn attribute_end(text: &str) -> Option<usize> {
+    if !text.starts_with("#[") {
+        return None;
+    }
+    let mut depth = 0_usize;
+    for (at, c) in text.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(at + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The keys of the table header that `line` of a TOML manifest is: `[target.'cfg(unix)'.build-dependencies]` has the keys
 /// `target`, `cfg(unix)` and `build-dependencies`. A comment after the header is not part of it, and a line that is not
 /// a header has none.
 fn table_keys(line: &str) -> Vec<&str> {
-    let header = line.split_once('#').map_or(line, |(before, _)| before).trim();
+    let header = header_before_comment(line).trim();
     if !header.starts_with('[') {
         return Vec::new();
     }
@@ -482,6 +518,22 @@ fn table_keys(line: &str) -> Vec<&str> {
         .split('.')
         .map(|key| key.trim().trim_matches(['\'', '"']))
         .collect()
+}
+
+/// The part of a TOML line before its comment: a `#` inside a quoted key or value is no comment. A quote is closed by
+/// the same quote character.
+fn header_before_comment(line: &str) -> &str {
+    let mut quote: Option<char> = None;
+    for (at, c) in line.char_indices() {
+        match (quote, c) {
+            // `at` is the byte index of a char from `char_indices`, so it is a boundary and the slice exists.
+            (None, '#') => return line.get(..at).unwrap_or(line),
+            (None, '\'' | '"') => quote = Some(c),
+            (Some(open), _) if open == c => quote = None,
+            _ => {}
+        }
+    }
+    line
 }
 
 /// Whether `text` starts a test module: `mod tests`, with or without a visibility, as a word of its own.
@@ -507,6 +559,7 @@ impl Place {
                 .match_indices(text)
                 .any(|(at, _)| line.get(..at).is_some_and(|before| !before.contains(['"', '`', '/']))),
             Self::Anywhere => line.contains(text),
+            Self::Assignment => line.replace(' ', "").starts_with(text),
             Self::Table => table_keys(line).contains(&text),
             Self::Applied => {
                 CFG_ATTR.iter().any(|start| line.starts_with(start))
