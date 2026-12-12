@@ -84,8 +84,11 @@ pub fn run_token_dir(home: &Path) -> PathBuf {
 /// renamed over the old one, so a reader sees either no token or the whole token.
 ///
 /// # Errors
-/// [`TokenError::Write`] when the directory or the file cannot be created, written, synced or renamed.
+/// [`TokenError::Lock`] when the run-token lock cannot be taken, [`TokenError::Write`] when the directory or the file
+/// cannot be created, written, synced or renamed.
 pub fn write_run_token(home: &Path, run: &RunId, token: &ControlToken) -> Result<(), TokenError> {
+    // Held until the file is written: a debug collection that holds the lock reads a fixed set of tokens.
+    let _lock = super::lock::acquire_run_token_lock(home)?;
     let dir = run_token_dir(home);
     let path = token_path(&dir, run.as_str());
     let write = || -> io::Result<()> {
@@ -114,8 +117,10 @@ pub fn write_run_token(home: &Path, run: &RunId, token: &ControlToken) -> Result
 /// Removes the token file of `run`; a file that is already absent is not an error.
 ///
 /// # Errors
-/// [`TokenError::Remove`] on a filesystem error other than a missing file.
+/// [`TokenError::Lock`] when the run-token lock cannot be taken, [`TokenError::Remove`] on a filesystem error other than
+/// a missing file.
 pub fn remove_run_token(home: &Path, run: &RunId) -> Result<(), TokenError> {
+    let _lock = super::lock::acquire_run_token_lock(home)?;
     let path = token_path(&run_token_dir(home), run.as_str());
     match std::fs::remove_file(&path) {
         Ok(()) => Ok(()),

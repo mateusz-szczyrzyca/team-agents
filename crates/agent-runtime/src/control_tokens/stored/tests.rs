@@ -203,3 +203,23 @@ fn stored_skips_a_token_file_whose_name_is_not_a_run_id() {
         .collect();
     assert_eq!(names, vec!["run-20261211-100000-runa".to_owned()]);
 }
+
+#[test]
+fn a_token_file_is_not_written_while_the_run_token_lock_is_held() {
+    let home = tempfile::tempdir().expect("temp home");
+    let held = crate::control_tokens::acquire_run_token_lock(home.path()).expect("the lock is taken");
+    let file = run_token_dir(home.path()).join("run-20261211-100000-runa.token");
+    let home_path = home.path().to_path_buf();
+    let writer =
+        std::thread::spawn(move || write_run_token(&home_path, &run("run-20261211-100000-runa"), &token("ab")));
+
+    // The write waits while the debug collection holds the lock: the file cannot exist before the release.
+    assert!(!file.exists());
+
+    drop(held);
+    writer
+        .join()
+        .expect("the writer thread ends")
+        .expect("the token is written once the lock is free");
+    assert!(file.is_file());
+}
