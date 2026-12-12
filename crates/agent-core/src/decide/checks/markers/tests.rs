@@ -630,3 +630,20 @@ fn a_hex_or_escape_e_in_a_quoted_key_names_its_character() {
         ],
     );
 }
+
+// Rule: a raw byte or C string (`br"…"`, `cr#"…"#`) is a raw string, so its quote and bracket do not end the attribute.
+#[test]
+fn a_raw_byte_or_c_string_keeps_its_quote_and_bracket() {
+    assert_eq!(
+        markers_in("rs", &[(1, r###"#[cfg(any())] #[doc = br#"a"]"#]"###), (2, "mod tests;")]),
+        [(1, Marker::HidesTests)]
+    );
+    assert_eq!(
+        markers_in("rs", &[(1, r###"#[cfg(any())] #[doc = cr#"a"]"#]"###), (2, "mod tests;")]),
+        [(1, Marker::HidesTests)]
+    );
+    assert_eq!(
+        markers_in("rs", &[(1, r###"#[cfg(any())] #[doc = br#"]"#]"###), (2, "mod tests;")]),
+        [(1, Marker::HidesTests)]
+    );
+}
