@@ -3,7 +3,10 @@
 //! A token file lives in `AGENTS_HOME/run-tokens`, not in a task directory: a run in `full` mode reads the task
 //! directories of its teammates, and must not be able to read a token of another run.
 
+use std::ffi::OsStr;
 use std::fmt;
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use agent_core::ids::RunId;
@@ -75,11 +78,35 @@ pub fn run_token_dir(home: &Path) -> PathBuf {
 
 /// Writes the token of `run` to its file, atomically, before the run's CLI starts.
 ///
+/// The directory is created with mode `0700` when it is absent. The file is written through a temporary file that is
+/// renamed over the old one, so a reader sees either no token or the whole token.
+///
 /// # Errors
 /// [`TokenError::Write`] when the directory or the file cannot be created, written, synced or renamed.
 pub fn write_run_token(home: &Path, run: &RunId, token: &ControlToken) -> Result<(), TokenError> {
-    let _ = (home, run, token);
-    Ok(())
+    let dir = run_token_dir(home);
+    let path = token_path(&dir, run.as_str());
+    let write = || -> io::Result<()> {
+        match std::fs::DirBuilder::new().mode(DIR_MODE).create(&dir) {
+            Ok(()) => {}
+            // An existing directory is the normal case; its mode is set below in every case.
+            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(source) => return Err(source),
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(DIR_MODE))?;
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+        file.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(FILE_MODE))?;
+        file.write_all(token.expose().as_bytes())?;
+        file.flush()?;
+        file.as_file().sync_all()?;
+        file.persist(&path).map_err(|failed| failed.error)?;
+        std::fs::File::open(&dir)?.sync_all()
+    };
+    write().map_err(|source| TokenError::Write {
+        path: token_path(&run_token_dir(home), run.as_str()),
+        source,
+    })
 }
 
 /// Removes the token file of `run`; a file that is already absent is not an error.
@@ -87,15 +114,58 @@ pub fn write_run_token(home: &Path, run: &RunId, token: &ControlToken) -> Result
 /// # Errors
 /// [`TokenError::Remove`] on a filesystem error other than a missing file.
 pub fn remove_run_token(home: &Path, run: &RunId) -> Result<(), TokenError> {
-    let _ = (home, run);
-    Ok(())
+    let path = token_path(&run_token_dir(home), run.as_str());
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(TokenError::Remove { path, source }),
+    }
 }
 
-/// Reads every token file of the run token directory; an absent directory holds no tokens.
+/// Reads every token file of the run token directory; an absent directory holds no tokens. A name that does not end
+/// in `.token` is not a token and is skipped, so a half-written temporary file cannot be mistaken for one.
 ///
 /// # Errors
 /// [`TokenError::List`] when the directory cannot be listed, [`TokenError::Read`] when a token file cannot be read.
 pub fn stored_run_tokens(home: &Path) -> Result<Vec<StoredRunToken>, TokenError> {
-    let _ = home;
-    Ok(Vec::new())
+    let dir = run_token_dir(home);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(TokenError::List { path: dir, source }),
+    };
+    let mut stored = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| TokenError::List {
+            path: dir.clone(),
+            source,
+        })?;
+        let path = entry.path();
+        if path.extension() != Some(OsStr::new(TOKEN_EXTENSION)) {
+            continue;
+        }
+        let run = path
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .ok_or_else(|| TokenError::List {
+                path: path.clone(),
+                source: io::Error::new(io::ErrorKind::InvalidData, "a token file name is not UTF-8"),
+            })?
+            .to_owned();
+        let text = std::fs::read_to_string(&path).map_err(|source| TokenError::Read {
+            path: path.clone(),
+            source,
+        })?;
+        stored.push(StoredRunToken {
+            run,
+            token: ControlToken::new(text),
+            path,
+        });
+    }
+    Ok(stored)
+}
+
+/// The file of the token of the run named `run` inside `dir`.
+fn token_path(dir: &Path, run: &str) -> PathBuf {
+    dir.join(format!("{run}.{TOKEN_EXTENSION}"))
 }
