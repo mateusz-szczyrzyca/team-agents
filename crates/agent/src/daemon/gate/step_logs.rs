@@ -122,60 +122,63 @@ pub(super) async fn keep(checkout: &Path, log: &Path, task: &TaskId) {
     let worker_checkout = checkout.to_path_buf();
     let worker_log = log.to_path_buf();
     let worker_task = task.clone();
-    // The files are read with blocking calls: they run on a blocking thread, not on the runtime.
+    // The files are read with blocking calls: they run on a blocking thread, not on the runtime. The failures are
+    // reported here, not on that thread: a blocking thread does not carry this task's log subscriber or span.
     let kept = tokio::task::spawn_blocking(move || keep_all(&worker_checkout, &worker_log, &worker_task)).await;
-    if let Err(source) = kept {
-        report(
+    match kept {
+        Ok(errors) => {
+            for error in &errors {
+                report(task, error);
+            }
+        }
+        Err(source) => report(
             task,
             &KeepError::Worker {
                 path: log.to_path_buf(),
                 source,
             },
-        );
+        ),
     }
 }
 
-/// Keeps every step log of the checkout. A failure of one is reported and the others are still kept.
-fn keep_all(checkout: &Path, log: &Path, task: &TaskId) {
+/// Keeps every step log of the checkout and returns the failures, in the order they happened. A failure of one is
+/// returned and the others are still kept.
+fn keep_all(checkout: &Path, log: &Path, task: &TaskId) -> Vec<KeepError> {
     let directory_path = STEP_LOG_DIRS
         .iter()
         .fold(checkout.to_path_buf(), |path, part| path.join(part));
     let directory = match open_step_directory(checkout) {
         Ok(Some(directory)) => directory,
         // A script that wrote no step log has none to keep.
-        Ok(None) => return,
+        Ok(None) => return Vec::new(),
         Err(source) => {
-            report(
-                task,
-                &KeepError::Directory {
-                    path: directory_path,
-                    source,
-                },
-            );
-            return;
+            return vec![KeepError::Directory {
+                path: directory_path,
+                source,
+            }];
         }
     };
+    let mut errors = Vec::new();
     let mut buffer = [MaybeUninit::<u8>::uninit(); LISTING_BUFFER_BYTES];
     let mut entries = RawDir::new(&directory, &mut buffer[..]);
     while let Some(entry) = entries.next() {
         match entry {
             Ok(entry) => {
                 if let Err(error) = keep_one(&directory, &directory_path, &entry, log, task) {
-                    report(task, &error);
+                    errors.push(error);
                 }
             }
             Err(source) => {
-                report(
-                    task,
-                    &KeepError::List {
-                        path: directory_path,
-                        source: source.into(),
-                    },
-                );
-                return;
+                // The listing cannot go on past a failed read: the entries not yet listed are not kept.
+                errors.push(KeepError::List {
+                    path: directory_path,
+                    source: source.into(),
+                });
+                return errors;
             }
         }
     }
+    errors
 }
 
 /// Opens `build/gate` of the checkout, each component from the descriptor of the one before, with no link followed.
