@@ -1,4 +1,4 @@
-PRAGMA user_version = 71;
+PRAGMA user_version = 72;
 
 CREATE TABLE teams (
     team TEXT NOT NULL PRIMARY KEY,
