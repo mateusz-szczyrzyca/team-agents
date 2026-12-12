@@ -26,7 +26,8 @@ try:
     report['board']=rpc(2,'tools/call',{'name':'board_list','arguments':{}})
 except Exception as error: report['error']=str(error)
 p.stdin.close(); p.wait(timeout=10)
-with open('.hosted-report.json','w') as f: json.dump(report,f)
+with open('.hosted-report.tmp','w') as f: json.dump(report,f)
+os.replace('.hosted-report.tmp','.hosted-report.json')
 print(json.dumps({'type':'system','subtype':'init','session_id':'hosted-session'}))
 print(json.dumps({'type':'result','subtype':'success','session_id':'hosted-session','result':'STATUS: SLEEPING'}))
 ";
