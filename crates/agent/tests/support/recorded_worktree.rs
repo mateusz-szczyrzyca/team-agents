@@ -17,6 +17,7 @@ pub(crate) const FIXTURE_WORK_BRANCH: &str = "fixture-work";
 pub(crate) const FIXTURE_COMMIT_DATE: &str = "2026-11-01T00:00:00Z";
 
 const _: (&str, &str, &str) = (FIXTURE_SOURCE_BRANCH, FIXTURE_WORK_BRANCH, FIXTURE_COMMIT_DATE);
+const _: fn(&Home, &Path, &str) = create;
 
 /// Creates a linked checkout on `main`, with one README commit dated with the real clock and its protected identity.
 pub(crate) fn create(home: &Home, worktree: &Path, readme: &str) {

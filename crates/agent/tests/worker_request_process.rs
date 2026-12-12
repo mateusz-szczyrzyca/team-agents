@@ -2211,6 +2211,18 @@ Integrate the guide.
             member,
             &["worktree", "add", "-b", &branch, path.to_str().unwrap(), &base],
         );
+        agent_runtime::git::identity::capture(
+            &agent_runtime::store::Home::new(
+                &world
+                    .home
+                    .to_str()
+                    .unwrap()
+                    .parse::<agent_core::config::AbsolutePath>()
+                    .unwrap(),
+            ),
+            &path,
+        )
+        .unwrap();
         if guide {
             let status = Command::new("bash")
                 .arg(world.home.join("fake-scripts/guide.sh"))

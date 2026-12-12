@@ -120,7 +120,13 @@ mod renew_process {
         state.insert_team(team).unwrap();
         std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
         let worktree = home.worktree_dir(&repo(), &task());
-        crate::recorded_worktree::create(&home, &worktree, "fixture\n");
+        crate::recorded_worktree::create_on_branch(
+            &home,
+            &worktree,
+            crate::recorded_worktree::FIXTURE_WORK_BRANCH,
+            None,
+            "fixture\n",
+        );
         std::fs::write(worktree.join(".fake-scenario"), scenario).unwrap();
         (dir, home)
     }
