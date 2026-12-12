@@ -878,11 +878,8 @@ impl RunEngine {
         follow.unreadable.report(&job);
         let usage = follow.parser.usage();
         let output = follow.parser.finish(&stderr, self.parts.config.limits().tail_lines);
-        self.record_outcome(&job, usage, output.final_message.clone()).await;
-        // The process has ended, so the files it wrote are complete; the lease is still live until this function returns.
-        if let Some(lease) = &credential {
-            self.scrub_run_files(&job, lease.token()).await;
-        }
+        self.record_outcome(&job, usage, output.final_message.clone(), credential.as_ref())
+            .await;
         let (stopped_by, exit) = match stopped_by {
             Ended::Cancelled => {
                 return Ok(RunVerdict::Interrupted {
@@ -1126,9 +1123,16 @@ impl RunEngine {
         }
     }
 
-    /// Writes the run's outcome to its own directory. Best-effort: a refused write is logged with its cause, and the owner
-    /// then reads the size of the session from the history, as it did before the file existed.
-    async fn record_outcome(&self, job: &RunJob, usage: RunUsage, final_message: Option<String>) {
+    /// Writes the run's outcome to its own directory, then removes the run's token from the run's files while its lease
+    /// is live. Best-effort: a refused write is logged with its cause, and the owner then reads the size of the session
+    /// from the history, as it did before the file existed.
+    async fn record_outcome(
+        &self,
+        job: &RunJob,
+        usage: RunUsage,
+        final_message: Option<String>,
+        lease: Option<&crate::control_tokens::RunLease>,
+    ) {
         let dir = self.parts.store.home().run_dir(&job.task, &job.run);
         let outcome = outcome::RunOutcome {
             last_context: usage.last_context,
@@ -1142,6 +1146,10 @@ impl RunEngine {
                 error = %error_chain(&error),
                 "the outcome of a run was not written: the size of its session comes from the history"
             );
+        }
+        // The process has ended, so the files it wrote are complete; the lease is still live until the run returns.
+        if let Some(lease) = lease {
+            self.scrub_run_files(job, lease.token()).await;
         }
     }
 
