@@ -1350,11 +1350,7 @@ fn absolute(path: &Path) -> Result<AbsolutePath, GateError> {
     })
 }
 
-/// Runs the jobs of `jobs`, one at a time in the order they arrive, until `shutdown` is cancelled or the queue is closed.
-///
-/// A job waits as long as the ones before it run; when its task is stopped it keeps its place, and is answered
-/// `conflict` without running when its turn comes.
-/// The service without census listings: what the tests of the gate service run with.
+/// Runs the gate service without census requests for callers testing gate jobs alone.
 #[cfg(test)]
 pub(super) async fn run_configured(
     jobs: mpsc::Receiver<GateJob>,
@@ -1364,11 +1360,14 @@ pub(super) async fn run_configured(
     shutdown: CancellationToken,
 ) {
     // No census requests: the sender is dropped at once, so that branch of the loop is closed from the start.
-    let (_closed, census) = mpsc::channel(QUEUE);
+    let (_, census) = mpsc::channel(QUEUE);
     run_configured_with_census(jobs, census, parts, history, configuration, shutdown).await;
 }
 
-/// Like `run_configured`, but also serves the census listings of `census`, between the gates in the order they arrive.
+/// Runs gates and census requests one at a time until shutdown or the gate queue closes.
+///
+/// Stopped gate jobs keep their queue position and return `conflict` without running.
+/// Active census requests are cancelled and cleaned up before shutdown returns.
 pub(super) async fn run_configured_with_census(
     mut jobs: mpsc::Receiver<GateJob>,
     mut census: mpsc::Receiver<census::CensusJob>,
