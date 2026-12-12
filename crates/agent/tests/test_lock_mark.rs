@@ -130,4 +130,26 @@ mod test_lock_mark {
             "a run without TEST_LOCK_MARK must write no mark beside the lock"
         );
     }
+
+    #[test]
+    fn an_unwritable_mark_warns_on_one_stderr_line_and_still_runs_the_command() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let lock = dir.path().join("test.lck");
+        let mark = dir.path().join("missing-parent/test-lock.mark");
+
+        let output = lock_script(&lock, Some(&mark))
+            .args(["runner", "true"])
+            .output()
+            .expect("run the lock");
+
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!(lines.len(), 1, "expected exactly one stderr line, got: {stderr:?}");
+        assert!(
+            lines[0].contains("test-lock: cannot write the wait mark"),
+            "unexpected warning line: {:?}",
+            lines[0]
+        );
+    }
 }
