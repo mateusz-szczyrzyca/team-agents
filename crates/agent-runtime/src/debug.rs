@@ -272,6 +272,7 @@ pub async fn execute_debug_at(
         location,
         std::path::Path::new("/proc"),
         &std::env::temp_dir(),
+        &|| {},
     )
     .await
 }
@@ -287,7 +288,30 @@ pub(super) async fn execute_debug_with_procfs(
         zone: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
         checkout: None,
     };
-    execute_debug_internal(home, args, None, location, procfs, temp_dir).await
+    execute_debug_internal(home, args, None, location, procfs, temp_dir, &|| {}).await
+}
+
+/// Runs the collection as [`execute_debug`] does, but calls `paused` once the token snapshot is taken, while the lock is held.
+#[cfg(test)]
+pub(super) async fn execute_debug_paused_after_snapshot(
+    home: &Home,
+    args: DebugArgs,
+    paused: &dyn Fn(),
+) -> Result<DebugResult, DebugRuntimeError> {
+    let location = DebugLocation {
+        zone: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
+        checkout: None,
+    };
+    execute_debug_internal(
+        home,
+        args,
+        None,
+        location,
+        std::path::Path::new("/proc"),
+        &std::env::temp_dir(),
+        paused,
+    )
+    .await
 }
 
 /// Maximum owner credential input, matching the socket clients' bounded read.
@@ -300,6 +324,7 @@ async fn execute_debug_internal(
     location: DebugLocation,
     procfs: &std::path::Path,
     temp_dir: &std::path::Path,
+    after_token_snapshot: &dyn Fn(),
 ) -> Result<DebugResult, DebugRuntimeError> {
     let secrets = load_debug_secrets(home).await?;
     let token_path = home.root().join("control.token");
@@ -329,6 +354,8 @@ async fn execute_debug_internal(
     let live_tokens = live_run_tokens(home.root())?;
     let live_run_count = live_tokens.len();
     let cut = SecretsCut::new(&secrets, base_environment.into_iter().chain(live_tokens));
+    // Called while the lock is held, after the snapshot: a test pauses the collection here to start a run mid-way.
+    after_token_snapshot();
     let state = load_debug_state(home).await?;
     let id = resolve_debug_target_with_history(home, &state, &args.target).await?;
     let team = state
