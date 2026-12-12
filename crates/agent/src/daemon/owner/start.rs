@@ -25,6 +25,7 @@ use agent_runtime::autopilot_prompts::AutopilotPrompts;
 use agent_runtime::checks_prompts::ChecksPrompts;
 use agent_runtime::clock::SharedClock;
 use agent_runtime::git::CommitIdentity;
+use agent_runtime::git::task::TaskGit;
 use agent_runtime::harness_prompts::HarnessPrompts;
 use agent_runtime::prompts::PromptLoader;
 use agent_runtime::questions_prompts::QuestionsPrompts;
@@ -200,9 +201,17 @@ fn agent_setup(config: &Config, participant: &Participant) -> Option<AgentSetup>
     }
 }
 
+/// Context and shared [`TaskGit`] passed into [`plan`] by the owner.
+pub(super) struct PlanEnv<'a> {
+    /// Immutable daemon state, settings, and prompt catalogues.
+    pub(super) ctx: &'a Context<'a>,
+    /// Owner's shared bound-Git factory and sticky refusal registry.
+    pub(super) task_git: &'a TaskGit,
+}
+
 /// Finishes the prompt of a run with answers from the human and the sections of the autopilot.
 async fn compose_run_prompt(
-    ctx: &Context<'_>,
+    env: &PlanEnv<'_>,
     texts: &PromptTexts<'_>,
     found: &TaskRef<'_>,
     working: &Path,
@@ -210,6 +219,7 @@ async fn compose_run_prompt(
     prompt: String,
     zone: agent_core::local_time::Zone,
 ) -> Result<(String, Option<String>), StartProblem> {
+    let ctx = env.ctx;
     if matches!(
         kind,
         PromptKind::Resume(ResumeReason::TurnLimit | ResumeReason::NoStatus | ResumeReason::CommitOrder { .. })
@@ -227,7 +237,9 @@ async fn compose_run_prompt(
         let answers = answers_text(ctx, found.member, plan_start_of(ctx, found)?).await?;
         let prompt = team_prompt(ctx, texts, found, prompt, answers.as_deref())?;
         let (prompt, addition) = match ctx.autopilot {
-            Some(autopilot) => match sections_for_in(ctx, autopilot, found, working, ctx.why, zone).await? {
+            Some(autopilot) => match sections_for_in(ctx, env.task_git, autopilot, found, working, ctx.why, zone)
+                .await?
+            {
                 Some(Addition::Append(sections)) => (format!("{}\n\n{sections}", prompt.trim_end()), Some(sections)),
                 Some(Addition::Replace(text)) => (format!("{text}\n"), Some(text)),
                 None => (prompt, None),
@@ -249,7 +261,7 @@ async fn compose_run_prompt(
 /// # Errors
 /// [`StartProblem`] when a text of the installation does not take the values given it.
 async fn with_run_sections(
-    ctx: &Context<'_>,
+    env: &PlanEnv<'_>,
     found: &TaskRef<'_>,
     kind: PromptKind,
     prompt: String,
@@ -257,6 +269,7 @@ async fn with_run_sections(
     last_message: Option<&LastMessage>,
     zone: agent_core::local_time::Zone,
 ) -> Result<String, StartProblem> {
+    let ctx = env.ctx;
     let (team, role, member, task) = (found.team, found.role, found.member, found.member.task());
     let prompt = with_plan(ctx, role, member, kind, prompt, plan_start_of(ctx, found)?)?;
     let prompt = super::split::with_correction(ctx.team_texts, team, role, prompt)?;
@@ -271,7 +284,7 @@ async fn with_run_sections(
             .render_reviewed(ctx.texts, task, &prompt, briefed.review, briefed.checkpoint)?,
         None => prompt,
     };
-    let prompt = match super::findings::for_owner(ctx, found, zone).await {
+    let prompt = match super::findings::for_owner(ctx, env.task_git, found, zone).await {
         Some(section) => format!("{}\n\n{section}", prompt.trim_end()),
         None => prompt,
     };
@@ -389,7 +402,7 @@ fn with_commit_order(ctx: &Context<'_>, kind: PromptKind, prompt: String) -> Res
     reason = "the steps that build a run's prompt and job read as one sequence"
 )]
 pub(super) async fn plan(
-    ctx: &Context<'_>,
+    env: &PlanEnv<'_>,
     zone: agent_core::local_time::Zone,
     rng: &mut impl Rng,
     task: &TaskId,
@@ -397,6 +410,7 @@ pub(super) async fn plan(
     last_message: Option<&LastMessage>,
     previous_role: Option<Role>,
 ) -> Result<Plan, StartProblem> {
+    let ctx = env.ctx;
     let found = ctx
         .state
         .find_task(task)
@@ -485,8 +499,8 @@ pub(super) async fn plan(
         team.publication(),
     )?;
     let prompt = with_commit_order(ctx, kind, prompt)?;
-    let (prompt, addition) = compose_run_prompt(ctx, &texts, &found, &working, kind, prompt, zone).await?;
-    let prompt = with_run_sections(ctx, &found, kind, prompt, briefing, last_message, zone).await?;
+    let (prompt, addition) = compose_run_prompt(env, &texts, &found, &working, kind, prompt, zone).await?;
+    let prompt = with_run_sections(env, &found, kind, prompt, briefing, last_message, zone).await?;
     let run = RunId::generate(ctx.clock, rng)?;
     let (mode, recorded_session) = if let Some(session_id) = session {
         (RunMode::Resume { session_id }, member.last_session().cloned())

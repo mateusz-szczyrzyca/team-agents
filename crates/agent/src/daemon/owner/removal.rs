@@ -586,10 +586,10 @@ impl Owner {
             if !exists(&dir.join(".git")).await? {
                 continue;
             }
-            let git = self.git_for_checkout(
-                &absolute(&dir)?,
-                CommitIdentity::for_agent(self.parts.settings.config.git(), agent),
-            );
+            let Some((_, task)) = self.parts.store.home().worktree_of(&dir) else {
+                continue;
+            };
+            let git = self.task_git_for(&task, &absolute(&dir)?, agent);
             if let Ok(found) = checkout_of(&git).await {
                 return Ok(Some(found));
             }

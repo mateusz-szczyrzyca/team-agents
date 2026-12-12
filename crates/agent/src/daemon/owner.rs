@@ -2350,7 +2350,8 @@ impl Owner {
                 reason: refusal.failure_reason(),
             }),
         )
-        .await
+        .await?;
+        self.after_run(task, &located, &RunEnd::NoStatus { exit_code: None }, None)
     }
 
     /// A run that could not be carried out: its task fails.
@@ -4515,9 +4516,13 @@ impl Owner {
                 autopilot: self.pulls.as_ref().map(Pulls::texts),
                 checks: self.pulls.as_ref().map(Pulls::checks),
             };
+            let env = start::PlanEnv {
+                ctx: &context,
+                task_git: &self.task_git,
+            };
             // Boxed: the planning future is large, and the owner's run futures must stay under the size clippy allows.
             Box::pin(plan(
-                &context,
+                &env,
                 self.parts.zone,
                 &mut self.parts.rng,
                 task,
@@ -5164,6 +5169,12 @@ fn idle_cause_for_finish(
         | TaskStatus::Failed
         | TaskStatus::Done => None,
     }
+}
+
+/// Builds an isolated [`TaskGit`] for unit tests that call `rounds::prompts::sections_for` directly without an [`Owner`].
+#[cfg(test)]
+pub(in crate::daemon::owner) fn test_task_git(home: agent_runtime::store::Home) -> agent_runtime::git::task::TaskGit {
+    agent_runtime::git::task::TaskGit::new(home)
 }
 
 #[cfg(test)]
