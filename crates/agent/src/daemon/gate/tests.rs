@@ -2802,3 +2802,155 @@ async fn census_sandboxed_failure_can_be_retried_without_leftover_attempt_files(
     assert_eq!(entries.len(), 1, "only the successful cached JSON remains: {entries:?}");
     assert_eq!(entries.first().unwrap().extension().unwrap(), "json");
 }
+
+#[tokio::test]
+async fn census_queue_reports_full_and_stopped_without_running_a_command() {
+    let rig = Rig::new().await;
+    let worktree = rig.worktree(1);
+    let head = CommitId::from_str(&git(&worktree, &["rev-parse", "HEAD"])).unwrap();
+    let (queue, waiting) = CensusQueue::new();
+    for _ in 0..super::QUEUE {
+        let pending = queue.list(abs(&worktree), head.clone(), CancellationToken::new());
+        tokio::pin!(pending);
+        assert!(
+            std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(pending.as_mut(), cx)))
+                .await
+                .is_pending()
+        );
+    }
+    let full = queue.list(abs(&worktree), head.clone(), CancellationToken::new()).await;
+    assert!(matches!(full, Err(GateError::CensusQueueFull)));
+    drop(waiting);
+    let stopped = queue.list(abs(&worktree), head, CancellationToken::new()).await;
+    assert!(matches!(stopped, Err(GateError::CensusStopped)));
+}
+
+/// Executes a census request with explicit kernel capabilities, without a second gate service task.
+async fn census_answer(
+    rig: &Rig,
+    head: &CommitId,
+    support: KernelSupport,
+) -> Result<agent_core::census::CensusList, GateError> {
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    let mut service = Service::new(rig.parts()).with_verification(rig.verify, support);
+    service
+        .serve_census(super::census::CensusJob {
+            source: abs(&rig.home.worktree_dir(&repo(), &task(1))),
+            head: head.clone(),
+            cancel: CancellationToken::new(),
+            reply,
+        })
+        .await;
+    answer.await.unwrap()
+}
+
+#[tokio::test]
+async fn census_refuses_a_kernel_without_landlock_and_creates_no_checkout() {
+    let rig = Rig::new().await;
+    let worktree = rig.worktree(1);
+    let head = CommitId::from_str(&git(&worktree, &["rev-parse", "HEAD"])).unwrap();
+    let result = census_answer(&rig, &head, KernelSupport::NoLandlock).await;
+    assert!(matches!(
+        result,
+        Err(GateError::Verification {
+            source: VerificationError::SandboxUnavailable { .. }
+        })
+    ));
+    assert_eq!(
+        std::fs::read_dir(rig.home.root().join("verify/census"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn census_distinguishes_unreadable_invalid_and_uncreatable_cache_paths() {
+    for kind in ["unreadable", "invalid", "directory"] {
+        let rig = Rig::new().await;
+        let worktree = rig.worktree(1);
+        let head = CommitId::from_str(&git(&worktree, &["rev-parse", "HEAD"])).unwrap();
+        let directory = rig.home.root().join("verify/census");
+        std::fs::create_dir_all(directory.parent().unwrap()).unwrap();
+        let path = directory.join(format!("{}.json", head.as_str()));
+        match kind {
+            "unreadable" => std::fs::create_dir_all(&path).unwrap(),
+            "invalid" => {
+                std::fs::create_dir(&directory).unwrap();
+                std::fs::write(&path, "{").unwrap();
+            }
+            "directory" => std::fs::write(&directory, "blocked").unwrap(),
+            _ => panic!("unknown fixture"),
+        }
+        let result = census_answer(&rig, &head, KernelSupport::NoLandlock).await;
+        match kind {
+            "unreadable" => {
+                assert!(matches!(result, Err(GateError::CensusCache { path: failed, .. }) if failed == path))
+            }
+            "invalid" => {
+                assert!(matches!(result, Err(GateError::CensusCacheParse { path: failed, .. }) if failed == path))
+            }
+            "directory" => {
+                assert!(matches!(result, Err(GateError::CensusDirectory { path: failed, .. }) if failed == directory))
+            }
+            _ => panic!("unknown fixture"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn census_service_shutdown_cancels_an_active_listing() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    let marker = rig.home.root().join("listing-started");
+    census_script(
+        &mut rig,
+        &format!(
+            "mkfifo waiting\nprintf started > '{}'\nread release < waiting",
+            marker.display()
+        ),
+    );
+    let worktree = rig.worktree(1);
+    let head = CommitId::from_str(&git(&worktree, &["rev-parse", "HEAD"])).unwrap();
+    let (_gates, waiting) = GateQueue::new();
+    let (queue, requests) = CensusQueue::new();
+    let shutdown = CancellationToken::new();
+    let mut service = tokio::spawn(run_configured_with_census(
+        waiting,
+        requests,
+        rig.parts(),
+        History::disabled(),
+        GateConfiguration {
+            build: Build::default(),
+            verify: rig.verify,
+        },
+        shutdown.clone(),
+    ));
+    let cancel = CancellationToken::new();
+    let requested = cancel.clone();
+    let listing = tokio::spawn(async move { queue.list(abs(&worktree), head, requested).await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !marker.exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the fake listing started");
+    shutdown.cancel();
+    let stopped = tokio::time::timeout(Duration::from_secs(5), &mut service).await;
+    let ended_on_shutdown = stopped.is_ok();
+    match stopped {
+        Ok(result) => result.unwrap(),
+        Err(_) => {
+            // Cancel explicitly to clean up the failing implementation before asserting the shutdown behaviour.
+            cancel.cancel();
+            service.await.unwrap();
+        }
+    }
+    let result = listing.await.unwrap();
+    assert!(matches!(result, Err(GateError::Cancelled)));
+    assert!(
+        ended_on_shutdown,
+        "service shutdown must cancel its active census listing"
+    );
+}
