@@ -682,16 +682,18 @@ fn edited_red_tests(rules: &Checks, facts: &RoundFacts) -> Vec<Issue> {
     issues
 }
 
-/// The first-parent changes when that parent carries the RED commit. Other-parent diffs describe incoming work,
-/// including an ours merge's deliberately discarded branch, rather than edits made by this merge.
+/// A merge's resolution-owned lines, regardless of which parent carries RED. Unread combined diffs retain the
+/// first-parent fallback: other-parent diffs can describe incoming work or an ours merge's discarded branch.
 fn changes_after<'a>(commit: &'a CommitFacts, having: &HashSet<&CommitId>) -> impl Iterator<Item = &'a FileChange> {
     let files = if commit.parents.len() > 1 {
-        commit
-            .parents
-            .first()
-            .filter(|parent| having.contains(parent))
-            .and_then(|_| commit.merge_files.first())
-            .map_or(&[][..], Vec::as_slice)
+        commit.merge_own.as_deref().unwrap_or_else(|| {
+            commit
+                .parents
+                .first()
+                .filter(|parent| having.contains(parent))
+                .and_then(|_| commit.merge_files.first())
+                .map_or(&[][..], Vec::as_slice)
+        })
     } else {
         &commit.files
     };

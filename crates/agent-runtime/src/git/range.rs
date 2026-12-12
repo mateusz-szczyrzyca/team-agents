@@ -445,7 +445,7 @@ impl Git {
 
     /// The commits after `base` up to `head`, oldest first (a commit after its parents), each with its parents, its
     /// message and the files it changed against its first parent; a rename is a deletion and an addition. A merge has
-    /// no files of its own but those it changed against each of its parents.
+    /// per-parent changes and, separately, the lines its resolution changed against every parent.
     ///
     /// # Errors
     /// [`GitError::TooManyCommits`] when the range has more than [`GitLimits::max_commits`](super::GitLimits); the
@@ -483,6 +483,7 @@ impl Git {
                     against_each.push(self.commit_files(&commit.id, Some(parent)).await?);
                 }
                 commit.merge_files = against_each;
+                commit.merge_own = Some(self.merge_resolution_files(commit).await?);
             } else {
                 commit.files = self.commit_files(&commit.id, None).await?;
             }
@@ -753,6 +754,62 @@ impl Git {
         parse_tree_diff(operation, whole(operation, &captured.stdout, self.limits)?)
     }
 
+    /// Files with lines the merge resolution changed against every parent, excluding lines taken from either side.
+    async fn merge_resolution_files(&self, commit: &CommitFacts) -> Result<Vec<FileChange>, GitError> {
+        let operation = GitOperation::DiffTree;
+        let id = commit.id.to_string();
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[
+                    arg("diff-tree"),
+                    arg("-c"),
+                    arg("-r"),
+                    arg("-z"),
+                    arg("--no-renames"),
+                    arg("--name-only"),
+                    arg("--no-commit-id"),
+                    arg(&id),
+                    arg("--"),
+                ],
+            )
+            .await?;
+        let candidates = whole(operation, &captured.stdout, self.limits)?;
+        let mut own = Vec::new();
+        for token in candidates.split(|byte| *byte == 0).filter(|token| !token.is_empty()) {
+            let path = repo_path(operation, token)?;
+            let captured = self
+                .run_ok(
+                    operation,
+                    Reach::Local,
+                    &[
+                        arg("diff-tree"),
+                        arg("--cc"),
+                        arg("-p"),
+                        arg("--no-renames"),
+                        arg("--no-ext-diff"),
+                        arg("--no-textconv"),
+                        arg("--no-commit-id"),
+                        arg(&id),
+                        arg("--"),
+                        arg(&literal(&path)),
+                    ],
+                )
+                .await?;
+            let combined = whole(operation, &captured.stdout, self.limits)?;
+            if let Some(lines) = combined_lines(commit.parents.len(), combined)? {
+                let change = commit
+                    .merge_files
+                    .first()
+                    .and_then(|files| files.iter().find(|file| file.path == path))
+                    .map_or(Change::Modified, |file| file.change.clone());
+                own.push(FileChange { path, change, lines });
+            }
+        }
+        Ok(own)
+    }
+
     /// The lines added to the file `path` between `base` and `head`; `from` is where the file was when it was renamed.
     async fn added_in(
         &self,
@@ -796,6 +853,35 @@ impl Git {
         let captured = patching.run_ok(operation, Reach::Local, &args).await?;
         parse_patch(operation, path, whole(operation, &captured.stdout, patching.limits)?)
     }
+}
+
+/// Counts only lines marked as added or removed against every parent in a combined patch.
+fn combined_lines(parents: usize, patch: &[u8]) -> Result<Option<Lines>, GitError> {
+    let mut in_hunk = false;
+    let mut added = 0_u32;
+    let mut removed = 0_u32;
+    for line in patch.split(|byte| *byte == b'\n') {
+        if line.starts_with(b"Binary files ") {
+            return Ok(Some(Lines::Binary));
+        }
+        if line.iter().take_while(|byte| **byte == b'@').count() == parents.saturating_add(1) {
+            in_hunk = true;
+        }
+        if !in_hunk {
+            continue;
+        }
+        let Some(columns) = line.get(..parents) else { continue };
+        if columns.iter().all(|byte| *byte == b'+') {
+            added = added
+                .checked_add(1)
+                .ok_or_else(|| unexpected(GitOperation::DiffTree, line))?;
+        } else if columns.iter().all(|byte| *byte == b'-') {
+            removed = removed
+                .checked_add(1)
+                .ok_or_else(|| unexpected(GitOperation::DiffTree, line))?;
+        }
+    }
+    Ok((added != 0 || removed != 0).then_some(Lines::Text { added, removed }))
 }
 
 /// The pathspec that names exactly `path`: no wildcard of it is a pattern.
