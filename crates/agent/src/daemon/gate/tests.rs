@@ -2650,3 +2650,440 @@ esac
         }
     );
 }
+
+/// A tiny nextest listing executable that also counts its runs in `counter`, so a test can tell how often it listed.
+fn census_counting_cargo(rig: &mut Rig, counter: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = rig.home.root().join("census-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    std::fs::write(
+        &cargo,
+        format!(
+            r#"#!/bin/sh
+set -eu
+[ "$*" = 'nextest list --workspace --all-features --locked --ignore-default-filter --message-format json' ]
+echo listed >> '{}'
+cat census.json
+"#,
+            counter.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
+    rig.agent_path.insert(0, abs(&bin));
+}
+
+#[tokio::test]
+async fn a_census_listing_of_a_commit_is_cached_and_listed_once() {
+    let mut rig = Rig::new().await;
+    let config = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\nsandbox=false\ncensus='nextest'\n",
+    )
+    .unwrap();
+    rig.verify = *config.verify();
+    let counter = rig.home.root().join("listings");
+    census_counting_cargo(&mut rig, &counter);
+    let worktree = rig.worktree(1);
+    std::fs::write(
+        worktree.join("census.json"),
+        r#"{"rust-suites":{"fixture":{"testcases":{"a":{"ignored":false},"b":{"ignored":false},"ignored":{"ignored":true}}}}}"#,
+    )
+    .unwrap();
+    git(&worktree, &["add", "census.json"]);
+    git(&worktree, &["commit", "-qm", "Add census fixture"]);
+    let head = agent_core::state::CommitId::from_str(git(&worktree, &["rev-parse", "HEAD"]).trim()).unwrap();
+    let (_gates, waiting) = GateQueue::new();
+    let (census, census_waiting) = CensusQueue::new();
+    let shutdown = CancellationToken::new();
+    let configuration = GateConfiguration {
+        build: Build::default(),
+        verify: rig.verify,
+    };
+    let service = tokio::spawn(run_configured_with_census(
+        waiting,
+        census_waiting,
+        rig.parts(),
+        History::disabled(),
+        configuration,
+        shutdown.clone(),
+    ));
+
+    let first = census
+        .list(abs(&worktree), head.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    let second = census
+        .list(abs(&worktree), head.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+
+    shutdown.cancel();
+    service.await.unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first.runnable_count(), 2);
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 1);
+    let cache = rig
+        .home
+        .root()
+        .join("verify")
+        .join("census")
+        .join(format!("{}.json", head.as_str()));
+    assert!(cache.exists(), "{}", cache.display());
+}
+
+/// A fake nextest executable whose output stays inside the daemon's captured pipes.
+fn census_script(rig: &mut Rig, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = rig.home.root().join("census-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    std::fs::write(&cargo, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
+    rig.agent_path.insert(0, abs(&bin));
+    cargo
+}
+
+#[tokio::test]
+async fn census_sandboxed_failure_can_be_retried_without_leftover_attempt_files() {
+    let mut rig = Rig::new().await;
+    let config = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\ncensus='nextest'\n",
+    )
+    .unwrap();
+    rig.verify = *config.verify();
+    let cargo = census_script(&mut rig, "exit 1");
+    let worktree = rig.worktree(1);
+    let head = CommitId::from_str(&git(&worktree, &["rev-parse", "HEAD"])).unwrap();
+    let (_gates, waiting) = GateQueue::new();
+    let (census, requests) = CensusQueue::new();
+    let shutdown = CancellationToken::new();
+    let service = tokio::spawn(run_configured_with_census(
+        waiting,
+        requests,
+        rig.parts(),
+        History::disabled(),
+        GateConfiguration {
+            build: Build::default(),
+            verify: rig.verify,
+        },
+        shutdown.clone(),
+    ));
+    let first = census
+        .list(abs(&worktree), head.clone(), CancellationToken::new())
+        .await;
+    std::fs::write(&cargo, "#!/bin/sh\nprintf '%s' '{\"rust-suites\":{}}'\n").unwrap();
+    let second = census.list(abs(&worktree), head, CancellationToken::new()).await;
+    shutdown.cancel();
+    service.await.unwrap();
+    if !matches!(probe_kernel(), KernelSupport::Landlock(capabilities) if capabilities.fs_write) {
+        for result in [first, second] {
+            assert!(matches!(
+                result,
+                Err(GateError::Verification {
+                    source: VerificationError::SandboxUnavailable { .. }
+                })
+            ));
+        }
+        return;
+    }
+    assert!(matches!(
+        first,
+        Err(GateError::CensusCommand {
+            outcome: GateOutcome::Failed { .. }
+        })
+    ));
+    assert_eq!(second.unwrap().runnable_count(), 0);
+    let directory = rig.home.root().join("verify/census");
+    let entries: Vec<_> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(entries.len(), 1, "only the successful cached JSON remains: {entries:?}");
+    assert_eq!(entries.first().unwrap().extension().unwrap(), "json");
+}
+
+#[tokio::test]
+async fn census_queue_reports_full_and_stopped_without_running_a_command() {
+    let rig = Rig::new().await;
+    let worktree = rig.worktree(1);
+    let head = CommitId::from_str(&git(&worktree, &["rev-parse", "HEAD"])).unwrap();
+    let (queue, waiting) = CensusQueue::new();
+    for _ in 0..super::QUEUE {
+        let pending = queue.list(abs(&worktree), head.clone(), CancellationToken::new());
+        tokio::pin!(pending);
+        assert!(
+            std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(pending.as_mut(), cx)))
+                .await
+                .is_pending()
+        );
+    }
+    let full = queue.list(abs(&worktree), head.clone(), CancellationToken::new()).await;
+    assert!(matches!(full, Err(GateError::CensusQueueFull)));
+    drop(waiting);
+    let stopped = queue.list(abs(&worktree), head, CancellationToken::new()).await;
+    assert!(matches!(stopped, Err(GateError::CensusStopped)));
+}
+
+/// Executes a census request with explicit kernel capabilities, without a second gate service task.
+async fn census_answer(
+    rig: &Rig,
+    head: &CommitId,
+    support: KernelSupport,
+) -> Result<agent_core::census::CensusList, GateError> {
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    let mut service = Service::new(rig.parts()).with_verification(rig.verify, support);
+    service
+        .serve_census(super::census::CensusJob {
+            source: abs(&rig.home.worktree_dir(&repo(), &task(1))),
+            head: head.clone(),
+            cancel: CancellationToken::new(),
+            reply,
+        })
+        .await;
+    answer.await.unwrap()
+}
+
+#[tokio::test]
+async fn census_refuses_a_kernel_without_landlock_and_creates_no_checkout() {
+    let rig = Rig::new().await;
+    let worktree = rig.worktree(1);
+    let head = CommitId::from_str(&git(&worktree, &["rev-parse", "HEAD"])).unwrap();
+    let result = census_answer(&rig, &head, KernelSupport::NoLandlock).await;
+    assert!(matches!(
+        result,
+        Err(GateError::Verification {
+            source: VerificationError::SandboxUnavailable { .. }
+        })
+    ));
+    assert_eq!(
+        std::fs::read_dir(rig.home.root().join("verify/census"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+/// Records warning messages emitted by census cleanup, without installing a global subscriber.
+#[derive(Clone, Default)]
+struct CensusWarnings(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CensusWarnings {
+    fn on_event(&self, event: &tracing::Event<'_>, _context: tracing_subscriber::layer::Context<'_, S>) {
+        if *event.metadata().level() == tracing::Level::WARN {
+            event.record(&mut self.clone());
+        }
+    }
+}
+
+impl tracing::field::Visit for CensusWarnings {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0.lock().unwrap().push(format!("{value:?}"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn census_reports_cleanup_failure_without_losing_the_listing_error() {
+    use tracing_subscriber::layer::SubscriberExt;
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    let worktree = rig.worktree(1);
+    let head = CommitId::from_str(&git(&worktree, &["rev-parse", "HEAD"])).unwrap();
+    census_script(&mut rig, "rm .git\nexit 1");
+    let warnings = CensusWarnings::default();
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(warnings.clone()));
+
+    let result = tracing::instrument::WithSubscriber::with_subscriber(
+        census_answer(&rig, &head, KernelSupport::NoLandlock),
+        dispatch,
+    )
+    .await;
+
+    assert!(matches!(result, Err(GateError::CensusCommand { .. })));
+    assert!(
+        warnings
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|message| message.contains("cannot remove census verification checkout"))
+    );
+}
+
+#[tokio::test]
+async fn census_reports_a_cache_write_failure_after_a_successful_listing() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.verify = *agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\nsandbox=false\ncensus='nextest'\n",
+    )
+    .unwrap()
+    .verify();
+    let worktree = rig.worktree(1);
+    let head = CommitId::from_str(&git(&worktree, &["rev-parse", "HEAD"])).unwrap();
+    let path = rig
+        .home
+        .root()
+        .join("verify/census")
+        .join(format!("{}.json", head.as_str()));
+    census_script(
+        &mut rig,
+        &format!("mkdir '{}'\nprintf '%s' '{{\"rust-suites\":{{}}}}'", path.display()),
+    );
+
+    let result = census_answer(&rig, &head, KernelSupport::NoLandlock).await;
+
+    assert!(matches!(result, Err(GateError::CensusCacheWrite { path: failed, .. }) if failed == path));
+}
+
+#[tokio::test]
+async fn census_distinguishes_unreadable_invalid_and_uncreatable_cache_paths() {
+    for kind in ["unreadable", "invalid", "directory"] {
+        let rig = Rig::new().await;
+        let worktree = rig.worktree(1);
+        let head = CommitId::from_str(&git(&worktree, &["rev-parse", "HEAD"])).unwrap();
+        let directory = rig.home.root().join("verify/census");
+        std::fs::create_dir_all(directory.parent().unwrap()).unwrap();
+        let path = directory.join(format!("{}.json", head.as_str()));
+        match kind {
+            "unreadable" => std::fs::create_dir_all(&path).unwrap(),
+            "invalid" => {
+                std::fs::create_dir(&directory).unwrap();
+                std::fs::write(&path, "{").unwrap();
+            }
+            "directory" => std::fs::write(&directory, "blocked").unwrap(),
+            _ => panic!("unknown fixture"),
+        }
+        let result = census_answer(&rig, &head, KernelSupport::NoLandlock).await;
+        match kind {
+            "unreadable" => {
+                assert!(matches!(result, Err(GateError::CensusCache { path: failed, .. }) if failed == path));
+            }
+            "invalid" => {
+                assert!(matches!(result, Err(GateError::CensusCacheParse { path: failed, .. }) if failed == path));
+            }
+            "directory" => {
+                assert!(matches!(result, Err(GateError::CensusDirectory { path: failed, .. }) if failed == directory));
+            }
+            _ => panic!("unknown fixture"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn census_service_shutdown_cancels_an_active_listing() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    let marker = rig.home.root().join("listing-started");
+    census_script(
+        &mut rig,
+        &format!(
+            "mkfifo waiting\nprintf started > '{}'\nread release < waiting",
+            marker.display()
+        ),
+    );
+    let worktree = rig.worktree(1);
+    let head = CommitId::from_str(&git(&worktree, &["rev-parse", "HEAD"])).unwrap();
+    let (_gates, waiting) = GateQueue::new();
+    let (queue, requests) = CensusQueue::new();
+    let shutdown = CancellationToken::new();
+    let mut service = tokio::spawn(run_configured_with_census(
+        waiting,
+        requests,
+        rig.parts(),
+        History::disabled(),
+        GateConfiguration {
+            build: Build::default(),
+            verify: rig.verify,
+        },
+        shutdown.clone(),
+    ));
+    let cancel = CancellationToken::new();
+    let requested = cancel.clone();
+    let listing = tokio::spawn(async move { queue.list(abs(&worktree), head, requested).await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !marker.exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the fake listing started");
+    shutdown.cancel();
+    let stopped = tokio::time::timeout(Duration::from_secs(5), &mut service).await;
+    let ended_on_shutdown = stopped.is_ok();
+    if let Ok(result) = stopped {
+        result.unwrap();
+    } else {
+        // Cancel explicitly to clean up the failing implementation before asserting the shutdown behaviour.
+        cancel.cancel();
+        service.await.unwrap();
+    }
+    let result = listing.await.unwrap();
+    assert!(matches!(result, Err(GateError::Cancelled)));
+    assert!(
+        ended_on_shutdown,
+        "service shutdown must cancel its active census listing"
+    );
+}
+
+#[tokio::test]
+async fn census_never_retains_or_restores_builds_when_keep_target_is_enabled() {
+    let mut rig = Rig::new().await;
+    let config = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\nsandbox=false\nkeep_target=true\ncensus='nextest'\n",
+    )
+    .unwrap();
+    rig.verify = *config.verify();
+    census_script(
+        &mut rig,
+        r#"test ! -e "$CARGO_TARGET_DIR/poison"
+# Occupy the retention destination: fresh census builds never rename into it.
+mkdir -p "$CARGO_TARGET_DIR/../../../kept"
+printf sentinel > "$CARGO_TARGET_DIR/../../../kept/sentinel"
+printf '%s' '{"rust-suites":{}}'"#,
+    );
+    let worktree = rig.worktree(1);
+    let head = CommitId::from_str(&git(&worktree, &["rev-parse", "HEAD"])).unwrap();
+    let directory = rig.home.root().join("verify/census");
+    let planted = directory.join("kept");
+    std::fs::create_dir_all(planted.join("target")).unwrap();
+    std::fs::write(planted.join("target/poison"), "untrusted retained build").unwrap();
+    let (_gates, waiting) = GateQueue::new();
+    let (census, requests) = CensusQueue::new();
+    let shutdown = CancellationToken::new();
+    let service = tokio::spawn(run_configured_with_census(
+        waiting,
+        requests,
+        rig.parts(),
+        History::disabled(),
+        GateConfiguration {
+            build: Build::default(),
+            verify: rig.verify,
+        },
+        shutdown.clone(),
+    ));
+
+    let listed = census
+        .list(abs(&worktree), head.clone(), CancellationToken::new())
+        .await;
+    shutdown.cancel();
+    service.await.unwrap();
+
+    assert_eq!(listed.unwrap().runnable_count(), 0);
+    assert_eq!(
+        std::fs::read_to_string(planted.join("target/poison")).unwrap(),
+        "untrusted retained build"
+    );
+    // Remove only the pre-existing fixture; the listing must leave no build of its own.
+    std::fs::remove_dir_all(planted).unwrap();
+    let entries: Vec<_> = std::fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        entries,
+        vec![std::ffi::OsString::from(format!("{}.json", head.as_str()))]
+    );
+}

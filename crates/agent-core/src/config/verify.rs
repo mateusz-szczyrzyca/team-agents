@@ -36,6 +36,15 @@ pub enum Census {
 }
 
 impl Verify {
+    /// Uses fresh build artifacts even when task verifications retain theirs.
+    #[must_use]
+    pub const fn fresh_target(self) -> Self {
+        Self {
+            keep_target: false,
+            ..self
+        }
+    }
+
     /// Selected test inventory policy.
     #[must_use]
     pub const fn census(self) -> Census {
