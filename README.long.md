@@ -270,7 +270,8 @@ file mode `0600`, and the file holds the token alone. The daemon writes it befor
 once the run's output is clean of the token. A daemon that died during a run leaves that file behind; the next start
 replaces the token in the run's `out.jsonl` and `outcome.json` with `[REDACTED]`, even when the CLI printed it bare,
 and removes the file. A file that cannot be cleaned stays for the next start, and a warning says why. `agent debug`
-cuts every live token from its bundle and does not copy this directory. In `full` sandbox mode a run cannot read or
+cuts every live token from its bundle and does not copy this directory. A run that starts while `agent debug`
+collects waits for the collection, as described in [Diagnostics](#diagnostics-agent-debug). In `full` sandbox mode a run cannot read or
 write it. Nothing read these files before this version: no older tool depends on them.
 
 When a run ends, the daemon removes its token from the run's raw output (`out.jsonl`) and its outcome (`outcome.json`):
@@ -1585,6 +1586,12 @@ It works offline, reports unreadable parts, and changes no task or git ref. Befo
 exact values from `secrets.toml` and environment variables ending in `TOKEN`, `SECRET`, `PASSWORD` or `KEY` with
 `<cut>`, including JSON-escaped values in daemon logs. An unreadable secrets file stops collection before any
 bundle is written.
+
+While the collection goes, it holds the run-token lock of the home (a `flock` on `AGENTS_HOME` itself; no file is
+created): a run that starts during a collection waits for the lock before its token file is written, so its output
+cannot reach the bundle's read of the runs. A collection can therefore delay a run's start by its own length. The bundle
+cuts the tokens of every run that was live when the collection began; the summary's `[control]` line gives
+`require_token` and the number of live run tokens, never a token.
 
 The summary has a section `## Accounts` before the machine's: each account of `agents.toml` with its owner, the agents
 and investigators that run with it, the names of the variables of its `env` and the names of the variables of its
