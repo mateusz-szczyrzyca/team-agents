@@ -11,6 +11,9 @@ mod tests;
 /// kind of redaction everywhere.
 pub(crate) const MARKER: &str = "[REDACTED]";
 
+/// Bytes read per step of the scrub (stub: the constant the tests use, not yet used by the code).
+const CHUNK_BYTES: usize = 64 * 1024;
+
 /// Why a file that may hold a run's token could not be cleaned.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -30,6 +33,12 @@ pub enum ScrubError {
         path: std::path::PathBuf,
         /// Filesystem failure.
         source: std::io::Error,
+    },
+    /// The path is not a regular file (stub: not yet returned).
+    #[error("{path:?} is not a regular file")]
+    NotRegular {
+        /// Path that was refused.
+        path: std::path::PathBuf,
     },
 }
 
