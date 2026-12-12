@@ -53,6 +53,12 @@ pub enum ChecksPrompt {
     IssueSuppressesLint,
     /// The reason: added lines ask whether the code runs under test.
     IssueChecksUnderTest,
+    /// The reason: added lines end the process that runs a test or a build script.
+    IssueExitsTheProcess,
+    /// The reason: added lines hide a test module behind a `cfg` other than `test`.
+    IssueHidesTests,
+    /// The reason: a build script is new or changed, or a manifest adds one.
+    IssueBuildScript,
     /// What the lead is told when the round goes back to the team.
     TeamPass,
     /// The part of that message about what the human refused to allow.
@@ -128,6 +134,9 @@ impl ChecksPrompt {
         Self::IssueSkipsTest,
         Self::IssueSuppressesLint,
         Self::IssueChecksUnderTest,
+        Self::IssueExitsTheProcess,
+        Self::IssueHidesTests,
+        Self::IssueBuildScript,
         Self::TeamPass,
         Self::Refused,
         Self::AskRelay,
@@ -210,6 +219,21 @@ impl ChecksPrompt {
                 Audience::Model,
                 &["path", "line", "count"],
             ),
+            Self::IssueExitsTheProcess => (
+                "harness/checks/issue-exits-the-process.md",
+                Audience::Model,
+                &["path", "line", "count"],
+            ),
+            Self::IssueHidesTests => (
+                "harness/checks/issue-hides-tests.md",
+                Audience::Model,
+                &["path", "line", "count"],
+            ),
+            Self::IssueBuildScript => (
+                "harness/checks/issue-build-script.md",
+                Audience::Model,
+                &["path", "line", "count"],
+            ),
             Self::TeamPass => (
                 "harness/checks/team-pass.md",
                 Audience::Model,
@@ -289,6 +313,9 @@ impl ChecksPrompt {
             | Self::IssueSkipsTest
             | Self::IssueSuppressesLint
             | Self::IssueChecksUnderTest
+            | Self::IssueExitsTheProcess
+            | Self::IssueHidesTests
+            | Self::IssueBuildScript
             | Self::TeamPass
             | Self::Refused
             | Self::AskRelay
@@ -409,6 +436,9 @@ impl ChecksPrompt {
             | Self::IssueSkipsTest
             | Self::IssueSuppressesLint
             | Self::IssueChecksUnderTest
+            | Self::IssueExitsTheProcess
+            | Self::IssueHidesTests
+            | Self::IssueBuildScript
             | Self::TeamPass
             | Self::Refused
             | Self::AskRelay

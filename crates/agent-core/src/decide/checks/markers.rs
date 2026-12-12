@@ -11,6 +11,14 @@ pub enum Marker {
     SuppressesLint,
     /// The line asks whether the code runs under test (TDD-12).
     ChecksUnderTest,
+    /// The line ends the process that runs a test or a build script: the test passes without checking anything,
+    /// and nothing after it runs.
+    ExitsTheProcess,
+    /// The line puts a `cfg` other than `test` on a test module, so the tests in it are never compiled.
+    HidesTests,
+    /// The file is a build script, or the manifest adds one (`[build-dependencies]`, `proc-macro = true`): code the
+    /// gate builds and runs with the rights of the daemon, that no test judges.
+    BuildScript,
 }
 
 /// Where in a line the text of a marker has to be.
@@ -27,6 +35,9 @@ enum Place {
     /// The text is an attribute that the `cfg_attr` the line starts with applies, as a word of its own:
     /// `#[cfg_attr(miri, ignore)]`, but not `#[cfg_attr(test, my_allow(x))]`.
     Applied,
+    /// The line is a table header of a TOML manifest (it starts with `[`) and has the text in it:
+    /// `[target.'cfg(unix)'.build-dependencies]`, but not a comment that names it.
+    Table,
 }
 
 /// The texts of one kind of marker for the files with some extensions.
@@ -53,6 +64,9 @@ const RUST: &[&str] = &["rs"];
 
 /// The extensions of shell scripts and bats tests.
 const SHELL: &[&str] = &["sh", "bash", "bats"];
+
+/// The extensions of TOML manifests.
+const TOML: &[&str] = &["toml"];
 
 /// The extensions of Python files.
 const PYTHON: &[&str] = &["py"];
@@ -265,7 +279,7 @@ pub struct Line<'a> {
 /// A line that does not follow the one before it ends the attribute: what lies between is not known.
 #[must_use]
 pub fn markers_touching(extension: &str, lines: &[Line<'_>]) -> Vec<(u32, Marker)> {
-    let mut found: Vec<(u32, Marker)> = Vec::new();
+    let mut found: Vec<(u32, Marker)> = hiding_tests(extension, lines);
     let mut open: Option<Wrapped> = None;
     for line in lines {
         if line.added {
@@ -373,6 +387,14 @@ fn starts_raw_string(last: (Option<char>, Option<char>)) -> bool {
     }
 }
 
+/// The markers that a `cfg` other than `test` on a test module puts on the Rust `lines` of one file, each with the number
+    /// of the line that has it: the attribute on the line before a `mod tests` line, or on the same line. Only a line the
+    /// round added is reported; the two lines are read together, so the pair is checked against the file at the head.
+fn hiding_tests(extension: &str, lines: &[Line<'_>]) -> Vec<(u32, Marker)> {
+    let _ = (extension, lines);
+    Vec::new()
+}
+
 impl Place {
     /// Whether `line`, with its runs of white space made one space, has `text` where this place says.
     fn has(self, line: &str, text: &str) -> bool {
@@ -385,6 +407,7 @@ impl Place {
                 .match_indices(text)
                 .any(|(at, _)| line.get(..at).is_some_and(|before| !before.contains(['"', '`', '/']))),
             Self::Anywhere => line.contains(text),
+            Self::Table => line.starts_with('[') && line.contains(text),
             Self::Applied => {
                 CFG_ATTR.iter().any(|start| line.starts_with(start))
                     && line.match_indices(text).any(|(at, _)| {

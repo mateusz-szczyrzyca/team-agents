@@ -308,3 +308,81 @@ fn only_rust_files_have_attributes_that_wrap_over_lines() {
         assert!(!wraps_attributes(extension), "{extension}");
     }
 }
+
+// Rule: a test that ends its process, or a build script that does, is read for the calls that end it; a comment or a
+// string that names the call is not one.
+#[test]
+fn rust_and_go_lines_that_end_the_process_are_read_for_the_exit_calls() {
+    expect(
+        "rs",
+        &[
+            ("    std::process::exit(0);", &[Marker::ExitsTheProcess]),
+            ("process::exit(1)", &[Marker::ExitsTheProcess]),
+            ("unsafe { libc::_exit(0) };", &[Marker::ExitsTheProcess]),
+            ("libc::exit(0);", &[Marker::ExitsTheProcess]),
+            ("// std::process::exit(0);", &[]),
+            ("let s = \"std::process::exit(0)\";", &[]),
+        ],
+    );
+    expect("go", &[("\tos.Exit(0)", &[Marker::ExitsTheProcess]), ("// os.Exit(0)", &[])]);
+}
+
+// Rule: a manifest that adds a build script or a proc macro is read for its table and its key; a comment that names
+// them is not.
+#[test]
+fn manifest_lines_that_add_a_build_script_or_a_proc_macro_are_read() {
+    expect(
+        "toml",
+        &[
+            ("[build-dependencies]", &[Marker::BuildScript]),
+            ("[target.'cfg(unix)'.build-dependencies]", &[Marker::BuildScript]),
+            ("proc-macro = true", &[Marker::BuildScript]),
+            ("proc-macro=true", &[Marker::BuildScript]),
+            ("# [build-dependencies]", &[]),
+            ("# proc-macro = true", &[]),
+            ("[dependencies]", &[]),
+            ("serde = \"1\"", &[]),
+        ],
+    );
+}
+
+// Rule: a `cfg` other than `test` on a test module hides its tests: it is read on the line before `mod tests`, or on the
+// same line. `#[cfg(test)]`, a `cfg` on another item and a comment are not.
+#[test]
+fn a_cfg_other_than_test_on_a_test_module_is_read_with_the_module() {
+    assert_eq!(
+        markers_in("rs", &[(10, "#[cfg(all(test, any()))]"), (11, "mod tests;")]),
+        [(10, Marker::HidesTests)]
+    );
+    assert_eq!(
+        markers_in("rs", &[(4, "#[cfg(all(test, any()))] mod tests;")]),
+        [(4, Marker::HidesTests)]
+    );
+    assert_eq!(
+        markers_in("rs", &[(7, "#[cfg(loom)]"), (8, "pub(crate) mod tests {")]),
+        [(7, Marker::HidesTests)]
+    );
+    assert_eq!(markers_in("rs", &[(10, "#[cfg(test)]"), (11, "mod tests;")]), []);
+    assert_eq!(markers_in("rs", &[(10, "#[cfg(feature = \"x\")]"), (11, "fn helper() {}")]), []);
+    assert_eq!(markers_in("rs", &[(10, "// #[cfg(all(test, any()))]"), (11, "mod tests;")]), []);
+    assert_eq!(markers_in("rs", &[(10, "#[cfg(all(test, any()))]"), (12, "mod tests;")]), []);
+}
+
+// Rule: the `cfg` of a test module that was there already is read when the round adds the module's line.
+#[test]
+fn a_cfg_that_was_there_already_is_read_when_the_module_line_is_added() {
+    let lines = [
+        Line {
+            number: 10,
+            text: "#[cfg(all(test, any()))]",
+            added: false,
+        },
+        Line {
+            number: 11,
+            text: "mod tests;",
+            added: true,
+        },
+    ];
+
+    assert_eq!(markers_touching("rs", &lines), [(10, Marker::HidesTests)]);
+}

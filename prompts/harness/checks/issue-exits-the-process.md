@@ -1,0 +1,1 @@
+`{{path}}` has {{count}} added line(s) that end the process running a test or a build script, the first at line {{line}}. Such a test passes without checking anything, and a build script must not end the gate. Remove the call, or name `{{path}}` in the description of the pull request with the reason it is needed.
