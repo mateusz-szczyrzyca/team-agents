@@ -39,7 +39,10 @@ impl Verify {
     /// Uses fresh build artifacts even when task verifications retain theirs.
     #[must_use]
     pub const fn fresh_target(self) -> Self {
-        self
+        Self {
+            keep_target: false,
+            ..self
+        }
     }
 
     /// Selected test inventory policy.

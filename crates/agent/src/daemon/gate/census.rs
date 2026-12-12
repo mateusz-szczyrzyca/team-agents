@@ -189,7 +189,7 @@ impl Service {
             directory: absolute(&directory)?,
             source: source.clone(),
             head: head.clone(),
-            policy: self.verify,
+            policy: self.verify.fresh_target(),
             test_lock: absolute(&self.test_lock)?,
             temporary_root: absolute(&std::env::temp_dir())?,
             support: self.support,
