@@ -145,6 +145,7 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::TeamNotStarted, "team_not_started", LogLevel::Error),
         (LogEvent::NotificationFailed, "notification_failed", LogLevel::Error),
         (HistoryRecordIncomplete, "history_record_incomplete", LogLevel::Warn),
+        (LogEvent::ControlTokenCleanupFailed, "control_token_cleanup_failed", LogLevel::Warn),
         (LogEvent::TeamChanged, "team_changed", LogLevel::Info),
         (LogEvent::MembersTraded, "members_traded", LogLevel::Info),
         (LogEvent::SplitRefusedSolo, "split_refused_solo", LogLevel::Warn),

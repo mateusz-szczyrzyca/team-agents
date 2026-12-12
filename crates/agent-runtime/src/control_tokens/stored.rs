@@ -245,7 +245,7 @@ fn recover_one(home: &Path, stored: &StoredRunToken) -> Result<RunTokenRecovery,
         Ok(()) => Ok(RunTokenRecovery::Scrubbed),
         Err(source) => {
             tracing::warn!(
-                event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
+                event = agent_core::log::LogEvent::ControlTokenCleanupFailed.as_str(),
                 run = stored.run(),
                 error = %source,
                 "the token file of a run could not be removed after its files were cleaned"
@@ -277,7 +277,7 @@ pub(crate) fn scrub_files(files: &[PathBuf], token: &ControlToken) -> bool {
         if let Err(error) = result {
             clean = false;
             tracing::warn!(
-                event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
+                event = agent_core::log::LogEvent::ControlTokenCleanupFailed.as_str(),
                 file = ?path,
                 error = %error,
                 "a file of a run could not be cleaned of its token"

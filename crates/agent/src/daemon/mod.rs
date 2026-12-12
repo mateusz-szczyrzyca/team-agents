@@ -657,12 +657,12 @@ async fn recover_run_tokens(home: PathBuf) {
         // Each run that could not be cleaned was logged with its cause where the cleaning failed.
         Ok(Ok(_runs)) => {}
         Ok(Err(error)) => tracing::warn!(
-            event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
+            event = agent_core::log::LogEvent::ControlTokenCleanupFailed.as_str(),
             error = %error,
             "the run tokens of an earlier daemon could not be listed: they are left for the next start"
         ),
         Err(error) => tracing::warn!(
-            event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
+            event = agent_core::log::LogEvent::ControlTokenCleanupFailed.as_str(),
             error = %error,
             "the run tokens of an earlier daemon could not be cleaned: the cleaning task failed"
         ),

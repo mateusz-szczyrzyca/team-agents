@@ -166,6 +166,8 @@ pub enum LogEvent {
     NotificationFailed,
     /// A record of the history cannot be made as it should: it is left out, counted as lost or made with a fallback.
     HistoryRecordIncomplete,
+    /// A run's token file cannot be cleaned or removed: the file stays for the next start, and the run's output may still hold the token until then.
+    ControlTokenCleanupFailed,
     /// A team is started or closed.
     TeamChanged,
     /// The daemon repaired the crossed task bindings of two team members.
@@ -434,6 +436,7 @@ impl LogEvent {
             | Self::CheckpointFailed
             | Self::FindingsUnavailable
             | Self::HistoryRecordIncomplete
+            | Self::ControlTokenCleanupFailed
             | Self::CommitGuardOff
             | Self::CommitGuardBypassed
             | Self::CommitRefusedForeignMerge
