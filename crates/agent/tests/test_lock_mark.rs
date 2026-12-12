@@ -98,7 +98,13 @@ mod test_lock_mark {
             .expect("start the waiter");
 
         let waiting = wait_for_mark(&mark, "waiting");
-        assert!(waiting.starts_with("waiting "), "{waiting:?}");
+        let waiting_ts: u64 = waiting
+            .strip_prefix("waiting ")
+            .expect("waiting prefix")
+            .trim()
+            .parse()
+            .expect("waiting unix seconds");
+        assert!(waiting_ts > 0, "{waiting:?}");
         assert!(
             waiter.try_wait().expect("poll the waiter").is_none(),
             "the waiter ended while the lock was held"
@@ -109,7 +115,13 @@ mod test_lock_mark {
         let output = waiter.wait_with_output().expect("wait for the waiter");
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let held = std::fs::read_to_string(&mark).expect("read the mark");
-        assert!(held.starts_with("held "), "{held:?}");
+        let held_ts: u64 = held
+            .strip_prefix("held ")
+            .expect("held prefix")
+            .trim()
+            .parse()
+            .expect("held unix seconds");
+        assert!(held_ts >= waiting_ts, "held={held:?} waiting={waiting:?}");
         assert!(ran.exists(), "the waiting run's command must run");
     }
 
