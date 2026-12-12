@@ -692,8 +692,8 @@ fn full_mode_grants_no_access_to_the_run_token_files_of_agents_home() {
     reviewer.teammate_places = vec![mate];
     for task in [solo, reviewer] {
         for cli in [CliKind::Claude, CliKind::Gemini] {
-            let rules = sandbox_rules(&task, &base_agent(cli, SandboxMode::Full), &base_env())
-                .expect("full mode yields rules");
+            let rules =
+                sandbox_rules(&task, &base_agent(cli, SandboxMode::Full), &base_env()).expect("full mode yields rules");
             let readable = rules.readable().expect("full mode has readable list");
             assert!(
                 !grants_access_to(readable, run_tokens),
