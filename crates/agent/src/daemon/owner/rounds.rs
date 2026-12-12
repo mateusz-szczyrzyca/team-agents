@@ -447,7 +447,8 @@ pub(in crate::daemon::owner) enum PublishError {
 impl PublishError {
     /// Whether a census attempt ended because the daemon or its gate service stopped.
     fn is_census_shutdown(&self) -> bool {
-        false
+        matches!(self, Self::Census { source, .. }
+            if matches!(source.as_ref(), crate::daemon::gate::GateError::Cancelled | crate::daemon::gate::GateError::CensusStopped))
     }
 }
 

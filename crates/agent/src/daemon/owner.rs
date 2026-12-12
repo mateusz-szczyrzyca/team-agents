@@ -17,6 +17,7 @@ mod answers;
 mod bound;
 mod briefing;
 mod bus_records;
+mod census;
 mod checkpoint;
 mod commit_reminder;
 mod context_reminder;
@@ -249,6 +250,9 @@ pub(crate) enum OwnerError {
     /// A gate answer task failed before its completion could be recorded.
     #[error("cannot settle a gate answer")]
     GateAnswer(#[source] JoinError),
+    /// A background census comparison ended before it could return its result.
+    #[error("cannot settle a census comparison")]
+    CensusJoin(#[source] JoinError),
     /// The words that name a task in a notification cannot be made.
     #[error("cannot make the words of a notification")]
     TaskWords(#[from] super::notice::TaskWordsError),
@@ -861,6 +865,8 @@ pub(super) struct Owner {
     gate_stops: HashMap<TaskId, CancellationToken>,
     /// Replies whose arrival proves the gate service has finished using task files.
     gate_answers: JoinSet<()>,
+    /// Listings and results keyed by the exact round commits, without blocking the owner loop.
+    census_checks: census::Comparisons,
     /// Gate and shift bookkeeping is boxed to keep lifecycle futures compact.
     shift_tracking: Box<shift::Tracking>,
     /// The queue of the gate service; `None` for an owner that runs without one, which refuses every gate.
@@ -964,18 +970,7 @@ impl Owner {
     /// An owner made of `parts`.
     pub(super) fn new(mut parts: OwnerParts, shutdown: CancellationToken) -> Self {
         queue_legacy_team_replaces(&mut parts.state);
-        let (watcher, saved) = match Watcher::new() {
-            Ok((watcher, saves)) => (Some(watcher), Some(saves)),
-            Err(error) => {
-                // The daemon is useful without it: the answers still come through `agent answer` and the dashboard.
-                tracing::warn!(
-                    event = LogEvent::QuestionsFileInvalid.as_str(),
-                    error = %error_chain(&error),
-                    "the questions files are not watched: a saved answer is not noticed"
-                );
-                (None, None)
-            }
-        };
+        let (watcher, saved) = question_watcher();
         Self {
             started_at: agent_core::ids::Clock::now(&parts.clock),
             bus_inputs: std::sync::Arc::new(super::bus_host::prepare(parts.store.home(), &parts.settings.config)),
@@ -1036,6 +1031,7 @@ impl Owner {
             holds: HashMap::new(),
             gate_stops: HashMap::new(),
             gate_answers: JoinSet::new(),
+            census_checks: census::Comparisons::default(),
             shift_tracking: Box::default(),
             gate: None,
             pulls: None,
@@ -1145,6 +1141,10 @@ impl Owner {
                     None => break,
                 },
                 Some(joined) = self.gate_answers.join_next_with_id() => self.gate_answer_done(joined)?,
+                Some(joined) = self.census_checks.next() => {
+                    self.census_checks.complete(joined)?;
+                    self.look_at_every_team();
+                },
                 Some(joined) = self.runs.join_next_with_id() => self.settle_joined(joined).await?,
                 Some(report) = next_report(&mut self.saved) => self.reported(report).await?,
                 Some(joined) = self.disk_jobs.join_next_with_id() => self.disk_job_done(joined).await,
@@ -1161,6 +1161,7 @@ impl Owner {
                 }
             }
         }
+        let census_stopped = self.census_checks.stop().await;
         let checks_stopped = self.stop_checks().await;
         let stopped = self.stop_runs().await;
         // What the runs' ends told the bus is carried out before the daemon ends: a lead given a member's work at the end
@@ -1182,6 +1183,7 @@ impl Owner {
         while let Some(joined) = self.gate_answers.join_next_with_id().await {
             self.gate_answer_done(joined)?;
         }
+        census_stopped?;
         checks_stopped?;
         stopped
     }
@@ -5025,3 +5027,19 @@ mod idle_tests;
 mod sandbox_overlap_tests;
 #[cfg(test)]
 mod sandbox_tests;
+
+/// Opens the optional question watcher, retaining socket-based answers when it is unavailable.
+fn question_watcher() -> (Option<Watcher>, Option<Saves>) {
+    match Watcher::new() {
+        Ok((watcher, saves)) => (Some(watcher), Some(saves)),
+        Err(error) => {
+            // The daemon is useful without it: the answers still come through `agent answer` and the dashboard.
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                error = %error_chain(&error),
+                "the questions files are not watched: a saved answer is not noticed"
+            );
+            (None, None)
+        }
+    }
+}
