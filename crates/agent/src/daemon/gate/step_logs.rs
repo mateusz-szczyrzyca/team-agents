@@ -11,10 +11,13 @@ use agent_core::ids::TaskId;
 use agent_core::log::LogEvent;
 use agent_runtime::process::error_chain;
 use tokio::fs::DirEntry;
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 /// Directory of a verification checkout where `tools/gate.sh` writes the full log of each step.
 const STEP_LOG_DIR: &str = "build/gate";
+
+/// The step whose kept copy would take the name of the gate's census listing (`gate-N.list.log`), so it is named apart.
+const CENSUS_LISTING_STEP: &str = "list";
 
 /// The most of a step's log that is kept. The end of a long log holds the failure, so the start is what is cut.
 const KEPT_BYTES: u64 = 20 * 1024 * 1024;
@@ -156,7 +159,12 @@ async fn keep_one(entry: &DirEntry, log: &Path, task: &TaskId) -> Result<(), Kee
         .ok_or_else(|| KeepError::Name {
             path: log.to_path_buf(),
         })?;
-    let kept_name = format!("{log_stem}.{step}.log");
+    // The gate writes its census listing as `gate-N.list.log`: a copy of a step named `list` gets a name of its own.
+    let kept_name = if step == CENSUS_LISTING_STEP {
+        format!("{log_stem}.step-{step}.log")
+    } else {
+        format!("{log_stem}.{step}.log")
+    };
     let destination = log.with_file_name(&kept_name);
     copy_capped(&step_path, &destination)
         .await
@@ -178,16 +186,34 @@ async fn copy_capped(source: &Path, destination: &Path) -> io::Result<()> {
     copy_open_capped(&mut input, length, destination).await
 }
 
-/// Opens a step log for copying and returns it with its length at open. RED stub: a plain open, which accepts a
-/// symbolic link, a directory or a FIFO.
+/// `O_NOFOLLOW` on Linux, the only platform the daemon runs on: the open fails on a symbolic link instead of following
+/// it, so a step log swapped for a link after the directory check is not read from elsewhere.
+const O_NOFOLLOW: i32 = 0o400_000;
+
+/// `O_NONBLOCK` on Linux: the open of a FIFO returns at once instead of waiting for a writer, which would hold the gate
+/// (the process group of the gate is killed only when the gate ends, and a child may keep a FIFO open).
+const O_NONBLOCK: i32 = 0o4_000;
+
+/// Opens a step log for copying and returns it with its length at open. Only a regular file is accepted: the open does
+/// not follow a link and does not wait for a FIFO, and the check is made on the open handle, not on the path.
 async fn open_regular(source: &Path) -> io::Result<(tokio::fs::File, u64)> {
-    let input = tokio::fs::File::open(source).await?;
-    let length = input.metadata().await?.len();
-    Ok((input, length))
+    let input = tokio::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+        .open(source)
+        .await?;
+    let metadata = input.metadata().await?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a step log must be a regular file",
+        ));
+    }
+    Ok((input, metadata.len()))
 }
 
-/// Copies the step log `input`, whose length at open was `length`, to a new file `destination`. RED: the copy still
-/// reads to the end of the file, so bytes appended after the open are copied too.
+/// Copies the step log `input`, whose length at open was `length`, to a new file `destination`. The copy stops at that
+/// length, so bytes that a process appends to the file after the open are not copied and cannot make the copy endless.
 async fn copy_open_capped(input: &mut tokio::fs::File, length: u64, destination: &Path) -> io::Result<()> {
     let cut = length.saturating_sub(KEPT_BYTES);
     let mut output = tokio::fs::OpenOptions::new()
@@ -201,7 +227,7 @@ async fn copy_open_capped(input: &mut tokio::fs::File, length: u64, destination:
             .await?;
         input.seek(SeekFrom::Start(cut)).await?;
     }
-    tokio::io::copy(input, &mut output).await?;
+    tokio::io::copy(&mut input.take(length.saturating_sub(cut)), &mut output).await?;
     output.flush().await
 }
 
