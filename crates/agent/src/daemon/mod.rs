@@ -648,7 +648,6 @@ async fn write_owner_token(home: PathBuf, token: ControlToken) -> Result<(), Dae
         .map_err(DaemonError::OwnerToken)
 }
 
-/// Removes the owner's token from `home` on a blocking thread, once the socket has stopped serving.
 /// Cleans the runs that a dead daemon left: the token of each is replaced in its files and its token file is removed.
 /// Best-effort: a failure is logged where it happens, and the daemon starts anyway; a token file that stayed is tried
 /// again at the next start.
@@ -670,6 +669,7 @@ async fn recover_run_tokens(home: PathBuf) {
     }
 }
 
+/// Removes the owner's token from `home` on a blocking thread, once the socket has stopped serving.
 async fn remove_owner_token(home: PathBuf) -> Result<(), DaemonError> {
     tokio::task::spawn_blocking(move || remove_owner(&home))
         .await

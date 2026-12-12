@@ -1164,9 +1164,9 @@ impl RunEngine {
         }
     }
 
-    /// Writes the run's outcome to its own directory, then removes the run's token from the run's files while its lease
-    /// is live. Best-effort: a refused write is logged with its cause, and the owner then reads the size of the session
-    /// from the history, as it did before the file existed.
+    /// Writes the run's outcome to its own directory. The run's token is removed from the run's files by
+    /// [`Self::end_run_token`], which runs after this. Best-effort: a refused write is logged with its cause, and the
+    /// owner then reads the size of the session from the history, as it did before the file existed.
     async fn record_outcome(&self, job: &RunJob, usage: RunUsage, final_message: Option<String>) {
         let dir = self.parts.store.home().run_dir(&job.task, &job.run);
         let outcome = outcome::RunOutcome {

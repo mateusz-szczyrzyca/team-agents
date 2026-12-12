@@ -712,7 +712,7 @@ pub struct DebugLocation {
 }
 
 /// The token of each run whose token file `home` holds, as environment-like pairs whose names end in TOKEN, the suffix
-/// the cut keeps. A run\x27s output may print its token while the run goes, so the bundle cuts every live one.
+/// the cut keeps. A run's output may print its token while the run goes, so the bundle cuts every live one.
 ///
 /// # Errors
 /// [`DebugRuntimeError::RunTokens`] when the token files cannot be read.
