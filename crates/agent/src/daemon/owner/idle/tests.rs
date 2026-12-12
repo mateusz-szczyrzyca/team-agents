@@ -392,7 +392,7 @@ async fn reviewer_worktree_commits_keep_the_team_alive() {
         &daemon.home,
         &path,
         "main",
-        crate::recorded_worktree::FIXTURE_COMMIT_DATE,
+        Some(crate::recorded_worktree::FIXTURE_COMMIT_DATE),
         "fixture\n",
     );
     git(&path, 7100, &["commit", "--allow-empty", "-qm", "Review work"]);

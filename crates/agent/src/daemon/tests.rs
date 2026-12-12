@@ -91,7 +91,7 @@ impl Fixture {
             &self.home,
             &dir,
             crate::recorded_worktree::FIXTURE_WORK_BRANCH,
-            crate::recorded_worktree::FIXTURE_COMMIT_DATE,
+            Some(crate::recorded_worktree::FIXTURE_COMMIT_DATE),
             "fixture\n",
         );
         std::fs::write(dir.join(".fake-scenario"), scenario).unwrap();

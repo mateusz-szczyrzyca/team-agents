@@ -32,7 +32,7 @@ fn prepare_b(daemon: &Daemon) {
     std::fs::write(path, format!("{config}\n[agents.claude-3]\ncli = \"claude\"\n")).unwrap();
     let worktree = daemon.scenario(3, "hold");
     for args in [
-        vec!["init", "--initial-branch=main"],
+        vec!["checkout", "-B", "main"],
         vec![
             "-c",
             "user.name=Example",

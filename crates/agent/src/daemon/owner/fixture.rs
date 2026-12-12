@@ -329,7 +329,7 @@ impl Daemon {
             &self.home,
             &dir,
             recorded_worktree::FIXTURE_WORK_BRANCH,
-            recorded_worktree::FIXTURE_COMMIT_DATE,
+            Some(recorded_worktree::FIXTURE_COMMIT_DATE),
             "fixture\n",
         );
         std::fs::write(dir.join(".fake-scenario"), scenario).unwrap();

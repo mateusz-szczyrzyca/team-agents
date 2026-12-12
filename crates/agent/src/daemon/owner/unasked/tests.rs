@@ -40,7 +40,7 @@ fn solo_daemon(scenario: &str) -> Daemon {
         &daemon.home,
         &worktree,
         crate::recorded_worktree::FIXTURE_WORK_BRANCH,
-        crate::recorded_worktree::FIXTURE_COMMIT_DATE,
+        Some(crate::recorded_worktree::FIXTURE_COMMIT_DATE),
         "fixture\n",
     );
     daemon
