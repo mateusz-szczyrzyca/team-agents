@@ -137,7 +137,9 @@ pub(super) async fn keep(checkout: &Path, log: &Path, task: &TaskId) {
 
 /// Keeps every step log of the checkout. A failure of one is reported and the others are still kept.
 fn keep_all(checkout: &Path, log: &Path, task: &TaskId) {
-    let directory_path = STEP_LOG_DIRS.iter().fold(checkout.to_path_buf(), |path, part| path.join(part));
+    let directory_path = STEP_LOG_DIRS
+        .iter()
+        .fold(checkout.to_path_buf(), |path, part| path.join(part));
     let directory = match open_step_directory(checkout) {
         Ok(Some(directory)) => directory,
         // A script that wrote no step log has none to keep.
@@ -179,7 +181,11 @@ fn keep_all(checkout: &Path, log: &Path, task: &TaskId) {
 /// Opens `build/gate` of the checkout, each component from the descriptor of the one before, with no link followed.
 /// `None` when the checkout has no such directory.
 fn open_step_directory(checkout: &Path) -> io::Result<Option<OwnedFd>> {
-    let mut current = match open(checkout, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()) {
+    let mut current = match open(
+        checkout,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
         Ok(fd) => fd,
         Err(errno) if errno == Errno::NOENT => return Ok(None),
         Err(errno) => return Err(errno.into()),
