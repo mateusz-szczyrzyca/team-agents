@@ -8,7 +8,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use agent_core::config::{AbsolutePath, RepoName};
+use agent_core::config::{AbsolutePath, EnvName, RepoName};
 use agent_core::ids::{AgentName, BranchName, TaskId, TeamId};
 use agent_core::prompt::{HarnessPrompt, Variables};
 use agent_core::protocol::{Client, Failure, FailureKind, Removal, RemoveRequest, Reply, Target};
@@ -94,7 +94,7 @@ async fn inspect_worktrees(
         if !exists(&dir.as_path().join(".git")).await? {
             continue;
         }
-        let handle = owner.task_git_for(task, dir, agent);
+        let handle = owner.housekeeping_git(task, dir, agent).await?;
         match handle
             .tree_state()
             .await
@@ -541,6 +541,58 @@ impl Owner {
         })
     }
 
+    /// Reads the trusted checkout retained for worktrees created before identity records existed.
+    async fn saved_checkout(&self, worktree: &Path) -> Result<AbsolutePath, Failure> {
+        let home = self.parts.store.home();
+        let (repo, _) = home.worktree_of(worktree).ok_or_else(|| Failure {
+            kind: FailureKind::Internal,
+            message: format!("cannot identify the repository of {}", worktree.display()),
+        })?;
+        let file = home.snapshot_checkout_file(&repo);
+        let text = tokio::fs::read_to_string(&file)
+            .await
+            .map_err(|error| internal(&format!("cannot read saved checkout {}", file.display()), &error))?;
+        AbsolutePath::from_str(text.trim_end_matches('\n'))
+            .map_err(|error| internal(&format!("invalid saved checkout in {}", file.display()), &error))
+    }
+
+    /// Recorded trees retain their task boundary; legacy trees are read from the trusted checkout's admin directory.
+    ///
+    /// # Errors
+    /// Returns [`Failure`] if the saved checkout cannot be read or its repository metadata cannot be located.
+    pub(super) async fn housekeeping_git(
+        &self,
+        task: &TaskId,
+        worktree: &AbsolutePath,
+        agent: &AgentName,
+    ) -> Result<Git, Failure> {
+        if has_record(self.parts.store.home(), worktree.as_path()) {
+            return Ok(self.task_git_for(task, worktree, agent));
+        }
+        let checkout = self.saved_checkout(worktree.as_path()).await?;
+        let mut git = self.git_at(&checkout, agent);
+        let common = git
+            .common_dir()
+            .await
+            .map_err(|error| internal("cannot find the repository of the saved checkout", &error))?;
+        let admin = absolute(&common.join("worktrees").join(task.as_str()))?;
+        let common = absolute(&common)?;
+        // Explicit metadata paths avoid discovering anything through the legacy worktree's mutable .git file.
+        for (name, value) in [
+            ("GIT_DIR", &admin),
+            ("GIT_COMMON_DIR", &common),
+            ("GIT_WORK_TREE", worktree),
+        ] {
+            let name = EnvName::from_str(name).map_err(|error| internal("invalid Git environment name", &error))?;
+            let text = value.as_path().to_str().ok_or_else(|| Failure {
+                kind: FailureKind::Internal,
+                message: format!("the Git path {} is not UTF-8", value.as_path().display()),
+            })?;
+            git = git.with_env(name, text);
+        }
+        Ok(git)
+    }
+
     /// Finds a repository through a surviving worktree, refusing damaged Git metadata.
     async fn removal_checkout(
         &self,
@@ -552,6 +604,14 @@ impl Owner {
         let mut checkout = None;
         let mut notes = Vec::new();
         for (task, dir, _) in worktrees {
+            if !has_record(self.parts.store.home(), dir.as_path()) {
+                if exists(&dir.as_path().join(".git")).await? {
+                    checkout = Some(self.saved_checkout(dir.as_path()).await?);
+                    break;
+                }
+                notes.push(format!("worktree of {task} is not a git checkout"));
+                continue;
+            }
             match checkout_of(&self.task_git_for(task, dir, agent)).await {
                 Ok(found) => {
                     checkout = Some(found);
@@ -595,6 +655,9 @@ impl Owner {
             let Some((_, task)) = self.parts.store.home().worktree_of(&dir) else {
                 continue;
             };
+            if !has_record(self.parts.store.home(), &dir) {
+                return self.saved_checkout(&dir).await.map(Some);
+            }
             let git = self.task_git_for(&task, &absolute(&dir)?, agent);
             if let Ok(found) = checkout_of(&git).await {
                 return Ok(Some(found));
