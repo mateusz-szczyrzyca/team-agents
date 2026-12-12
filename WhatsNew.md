@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.309.0 — 12.12.2026 — PR #819
+
+### Bug fixes
+- [agent] The round limit (`[limits] round_minutes`) no longer stops a task while its gate is queued or running, nor while its team's lead has a question open for the member's round: that time is left out of the round's clock, so a task is not cut while its gate runs.
+
 ## agent 0.308.0 · agent-core 0.271.0 · agent-runtime 0.223.0 — 12.12.2026 — PR #810
 
 ### Bug fixes
