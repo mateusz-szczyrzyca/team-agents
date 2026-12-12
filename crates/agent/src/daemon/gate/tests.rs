@@ -3027,3 +3027,63 @@ async fn census_service_shutdown_cancels_an_active_listing() {
         "service shutdown must cancel its active census listing"
     );
 }
+
+#[tokio::test]
+async fn census_never_retains_or_restores_builds_when_keep_target_is_enabled() {
+    let mut rig = Rig::new().await;
+    let config = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\nsandbox=false\nkeep_target=true\ncensus='nextest'\n",
+    )
+    .unwrap();
+    rig.verify = *config.verify();
+    census_script(
+        &mut rig,
+        r#"test ! -e "$CARGO_TARGET_DIR/poison"
+# Occupy the retention destination: fresh census builds never rename into it.
+mkdir -p "$CARGO_TARGET_DIR/../../../kept"
+printf sentinel > "$CARGO_TARGET_DIR/../../../kept/sentinel"
+printf '%s' '{"rust-suites":{}}'"#,
+    );
+    let worktree = rig.worktree(1);
+    let head = CommitId::from_str(&git(&worktree, &["rev-parse", "HEAD"])).unwrap();
+    let directory = rig.home.root().join("verify/census");
+    let planted = directory.join("kept");
+    std::fs::create_dir_all(planted.join("target")).unwrap();
+    std::fs::write(planted.join("target/poison"), "untrusted retained build").unwrap();
+    let (_gates, waiting) = GateQueue::new();
+    let (census, requests) = CensusQueue::new();
+    let shutdown = CancellationToken::new();
+    let service = tokio::spawn(run_configured_with_census(
+        waiting,
+        requests,
+        rig.parts(),
+        History::disabled(),
+        GateConfiguration {
+            build: Build::default(),
+            verify: rig.verify,
+        },
+        shutdown.clone(),
+    ));
+
+    let listed = census
+        .list(abs(&worktree), head.clone(), CancellationToken::new())
+        .await;
+    shutdown.cancel();
+    service.await.unwrap();
+
+    assert_eq!(listed.unwrap().runnable_count(), 0);
+    assert_eq!(
+        std::fs::read_to_string(planted.join("target/poison")).unwrap(),
+        "untrusted retained build"
+    );
+    // Remove only the pre-existing fixture; the listing must leave no build of its own.
+    std::fs::remove_dir_all(planted).unwrap();
+    let entries: Vec<_> = std::fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        entries,
+        vec![std::ffi::OsString::from(format!("{}.json", head.as_str()))]
+    );
+}
