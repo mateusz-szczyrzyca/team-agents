@@ -1,6 +1,7 @@
 //! Contracts of the token files: their modes and contents, their listing, and the errors of a damaged directory.
 
 use super::*;
+use crate::control_tokens::scrub::MARKER;
 use std::os::unix::fs::PermissionsExt;
 use std::str::FromStr;
 
@@ -105,4 +106,85 @@ fn the_debug_output_of_a_stored_token_never_shows_the_token() {
     let shown = format!("{entry:?}");
     assert!(!shown.contains(&"ab".repeat(32)), "{shown}");
     assert!(shown.contains("run-20261211-100000-runa"), "{shown}");
+}
+
+/// A run directory of `home` with the files a run leaves: `out.jsonl` and `outcome.json`, where given.
+fn run_dir_with(home: &Path, run: &str, out: Option<&str>, outcome: Option<&str>) -> PathBuf {
+    let dir = home
+        .join("tasks")
+        .join("task-20261211-100000-taska")
+        .join("runs")
+        .join(run);
+    std::fs::create_dir_all(&dir).expect("run directory");
+    if let Some(text) = out {
+        std::fs::write(dir.join("out.jsonl"), text).expect("out.jsonl written");
+    }
+    if let Some(text) = outcome {
+        std::fs::write(dir.join("outcome.json"), text).expect("outcome.json written");
+    }
+    dir
+}
+
+#[test]
+fn recovery_scrubs_a_bare_token_from_both_files_and_removes_the_token_file() {
+    let home = tempfile::tempdir().expect("temp home");
+    let secret = "cd".repeat(32);
+    let id = run("run-20261211-100000-runa");
+    let dir = run_dir_with(
+        home.path(),
+        id.as_str(),
+        Some(&format!("{{\"text\":\"Saw {secret}\"}}\n")),
+        Some(&format!("{{\"final\":\"{secret}\"}}")),
+    );
+    write_run_token(home.path(), &id, &ControlToken::new(secret.clone())).expect("token written");
+
+    let outcomes = recover_run_tokens(home.path()).expect("recovered");
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].run(), id.as_str());
+    assert_eq!(outcomes[0].outcome(), RunTokenRecovery::Scrubbed);
+    let out = std::fs::read_to_string(dir.join("out.jsonl")).expect("out read");
+    let outcome = std::fs::read_to_string(dir.join("outcome.json")).expect("outcome read");
+    assert_eq!(out, format!("{{\"text\":\"Saw {MARKER}\"}}\n"));
+    assert_eq!(outcome, format!("{{\"final\":\"{MARKER}\"}}"));
+    assert!(stored_run_tokens(home.path()).expect("listed").is_empty());
+}
+
+#[test]
+fn recovery_of_a_run_that_left_no_output_files_still_removes_its_token_file() {
+    let home = tempfile::tempdir().expect("temp home");
+    let id = run("run-20261211-100000-runb");
+    run_dir_with(home.path(), id.as_str(), None, None);
+    write_run_token(home.path(), &id, &token("ab")).expect("token written");
+
+    let outcomes = recover_run_tokens(home.path()).expect("recovered");
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].outcome(), RunTokenRecovery::Scrubbed);
+    assert!(stored_run_tokens(home.path()).expect("listed").is_empty());
+}
+
+#[test]
+fn recovery_removes_the_token_file_of_a_run_without_a_run_directory() {
+    let home = tempfile::tempdir().expect("temp home");
+    let id = run("run-20261211-100000-runc");
+    write_run_token(home.path(), &id, &token("ab")).expect("token written");
+
+    let outcomes = recover_run_tokens(home.path()).expect("recovered");
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].outcome(), RunTokenRecovery::NoRun);
+    assert!(stored_run_tokens(home.path()).expect("listed").is_empty());
+}
+
+#[test]
+fn recovery_keeps_the_token_file_when_a_file_of_the_run_cannot_be_read() {
+    let home = tempfile::tempdir().expect("temp home");
+    let id = run("run-20261211-100000-rund");
+    let dir = run_dir_with(home.path(), id.as_str(), None, None);
+    // A directory in the place of `out.jsonl` cannot be read as a file: the cleaning of the run is not known to be done.
+    std::fs::create_dir_all(dir.join("out.jsonl")).expect("a directory in the place of the output");
+    write_run_token(home.path(), &id, &token("ab")).expect("token written");
+
+    let outcomes = recover_run_tokens(home.path()).expect("recovered");
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].outcome(), RunTokenRecovery::Kept);
+    assert_eq!(stored_run_tokens(home.path()).expect("listed").len(), 1);
 }

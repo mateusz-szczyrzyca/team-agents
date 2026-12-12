@@ -169,3 +169,53 @@ pub fn stored_run_tokens(home: &Path) -> Result<Vec<StoredRunToken>, TokenError>
 fn token_path(dir: &Path, run: &str) -> PathBuf {
     dir.join(format!("{run}.{TOKEN_EXTENSION}"))
 }
+
+/// What the daemon's start did with the token file of one run that it found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RunTokenRecovery {
+    /// The files of the run were cleaned of the token, and the token file was removed.
+    Scrubbed,
+    /// The token file stays for the next start: a file of the run could not be cleaned, or the token file could not
+    /// be removed. A warning has been logged with the cause.
+    Kept,
+    /// No run directory has the run's name: the token file was removed, there is nothing to clean.
+    NoRun,
+}
+
+/// The outcome of the recovery for the token file of one run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveredRunToken {
+    /// Name of the run whose token file was found.
+    run: String,
+    /// What was done with the token file.
+    outcome: RunTokenRecovery,
+}
+
+impl RecoveredRunToken {
+    /// The name of the run whose token file was found.
+    #[must_use]
+    pub fn run(&self) -> &str {
+        &self.run
+    }
+
+    /// What was done with the token file.
+    #[must_use]
+    pub fn outcome(&self) -> RunTokenRecovery {
+        self.outcome
+    }
+}
+
+/// Cleans the files of every run that the token files of `home` name, after a daemon that died while those runs went:
+/// the token is found in each file of the run and replaced by the marker, then the token file is removed. A file that
+/// cannot be cleaned keeps its token file for the next start. A token file whose run directory is gone is removed.
+///
+/// Call on a blocking thread, before any run can start.
+///
+/// # Errors
+/// [`TokenError::List`] or [`TokenError::Read`] when the token files cannot be listed or read: no token file was
+/// changed then.
+pub fn recover_run_tokens(home: &Path) -> Result<Vec<RecoveredRunToken>, TokenError> {
+    let _ = home;
+    Ok(Vec::new())
+}
