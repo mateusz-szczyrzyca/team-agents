@@ -223,6 +223,7 @@ async fn required_text(path: &std::path::Path, limit: usize) -> Result<crate::te
 ///
 /// `status` is the existing status command's output, or its connection/read failure. No daemon
 /// mutation or history write is made. Missing optional inputs become assessment read failures.
+/// An unreadable owner-token file fails collection because its contents could otherwise enter the bundle.
 ///
 /// # Errors
 /// [`DebugRuntimeError`] when required state/secrets, rendering or bundle persistence fails.
@@ -281,6 +282,9 @@ pub(super) async fn execute_debug_with_procfs(
     execute_debug_internal(home, args, None, location, procfs, temp_dir).await
 }
 
+/// Maximum owner credential input, matching the socket clients' bounded read.
+const MAX_CONTROL_TOKEN_BYTES: usize = 4096;
+
 async fn execute_debug_internal(
     home: &Home,
     args: DebugArgs,
@@ -290,7 +294,20 @@ async fn execute_debug_internal(
     temp_dir: &std::path::Path,
 ) -> Result<DebugResult, DebugRuntimeError> {
     let secrets = load_debug_secrets(home).await?;
-    let cut = SecretsCut::new(&secrets, std::env::vars_os());
+    let token_path = home.root().join("control.token");
+    let owner = read_text_file(&token_path, MAX_CONTROL_TOKEN_BYTES)
+        .await
+        .map_err(|source| DebugRuntimeError::Input {
+            path: token_path,
+            source,
+        })?;
+    let owner = owner.map(|file| {
+        (
+            std::ffi::OsString::from("AGENT_OWNER_TOKEN"),
+            std::ffi::OsString::from(file.text),
+        )
+    });
+    let cut = SecretsCut::new(&secrets, std::env::vars_os().chain(owner));
     let state = load_debug_state(home).await?;
     let id = resolve_debug_target_with_history(home, &state, &args.target).await?;
     let team = state

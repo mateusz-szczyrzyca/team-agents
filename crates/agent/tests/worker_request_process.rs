@@ -1107,11 +1107,19 @@ Integrate the guide.
     #[test]
     fn a_daemon_that_went_down_after_the_workers_end_runs_the_check_once_and_brings_the_commit_over_once() {
         let (mut world, member, worker) = world_with_a_served_request();
+        let config_path = world.home.join("agents.toml");
+        let config = std::fs::read_to_string(&config_path).unwrap();
+        std::fs::write(config_path, format!("{config}\n[verify]\nsandbox = false\n")).unwrap();
+        let mut request: serde_json::Value = serde_json::from_str(&counting_request()).unwrap();
+        request["check"] = serde_json::json!(format!(
+            "echo run >> '{}' && test -s docs/guide.md",
+            world.worktree(&worker).join(".fake-check-count").display()
+        ));
         world.worker_ended_and_daemon_down(
             &member,
             &worker,
             serde_json::json!({"stage": "ended"}),
-            &counting_request(),
+            &request.to_string(),
         );
 
         world.start();
@@ -1366,12 +1374,26 @@ Integrate the guide.
             ("glm-1", "worker", "sleep,script:guide"),
         ]);
         world.script("guide", &commit_script("the walkthrough", &[]));
+        let config_path = world.home.join("agents.toml");
+        let config = std::fs::read_to_string(&config_path).unwrap();
+        std::fs::write(config_path, format!("{config}\n[verify]\nsandbox = false\n")).unwrap();
+        let signals = world.home.join("check-signals");
+        std::fs::create_dir(&signals).unwrap();
+        let check = HELD_CHECK
+            .replace(
+                ".fake-check-started",
+                &format!("'{}'", signals.join(".fake-check-started").display()),
+            )
+            .replace(
+                ".fake-check-go",
+                &format!("'{}'", signals.join(".fake-check-go").display()),
+            );
         let mut request: serde_json::Value = serde_json::from_str(MEMBER_REQUEST).unwrap();
-        request["check"] = serde_json::Value::String(HELD_CHECK.to_owned());
+        request["check"] = serde_json::Value::String(check);
         let tasks = answered_request(&mut world, &request.to_string());
-        let (member, worker) = (task(&tasks, "claude-1"), task(&tasks, "glm-1"));
+        let member = task(&tasks, "claude-1");
         std::fs::write(world.worktree(member).join(".fake-ask"), "").unwrap();
-        let started = world.worktree(worker).join(".fake-check-started");
+        let started = signals.join(".fake-check-started");
         eventually("the check to start", || started.exists());
 
         // The check holds until the test lets it go: a daemon that waited for it would answer after it gave up, and the
@@ -1379,7 +1401,7 @@ Integrate the guide.
         let output = world.agent(&["status"]);
 
         assert!(output.status.success());
-        std::fs::write(world.worktree(worker).join(".fake-check-go"), "").unwrap();
+        std::fs::write(signals.join(".fake-check-go"), "").unwrap();
         world.request_is("1", "done");
     }
 
@@ -1408,12 +1430,26 @@ Integrate the guide.
             ("glm-1", "worker", "sleep,script:guide"),
             ("glm-2", "worker", "sleep,sleep"),
         ]);
+        let config_path = world.home.join("agents.toml");
+        let config = std::fs::read_to_string(&config_path).unwrap();
+        std::fs::write(config_path, format!("{config}\n[verify]\nsandbox = false\n")).unwrap();
+        let signals = world.home.join("check-signals");
+        std::fs::create_dir(&signals).unwrap();
+        let check = HELD_CHECK
+            .replace(
+                ".fake-check-started",
+                &format!("'{}'", signals.join(".fake-check-started").display()),
+            )
+            .replace(
+                ".fake-check-go",
+                &format!("'{}'", signals.join(".fake-check-go").display()),
+            );
         let mut request: serde_json::Value = serde_json::from_str(MEMBER_REQUEST).unwrap();
-        request["check"] = serde_json::Value::String(HELD_CHECK.to_owned());
+        request["check"] = serde_json::Value::String(check);
         let tasks = two_workers_one_request(&mut world, &request.to_string());
-        let (member, first) = (task(&tasks, "claude-1"), task(&tasks, "glm-1"));
+        let member = task(&tasks, "claude-1");
         std::fs::write(world.worktree(member).join(".fake-ask"), "").unwrap();
-        let started = world.worktree(first).join(".fake-check-started");
+        let started = signals.join(".fake-check-started");
         eventually("the check of the first request to start", || started.exists());
 
         let second = answers(&world.delegate_as(member, MEMBER_REQUEST));
@@ -1430,7 +1466,7 @@ Integrate the guide.
             "glm-2",
             "the worker whose result is being checked was given the next request"
         );
-        std::fs::write(world.worktree(first).join(".fake-check-go"), "").unwrap();
+        std::fs::write(signals.join(".fake-check-go"), "").unwrap();
         world.request_is("1", "done");
     }
 
@@ -2275,6 +2311,14 @@ Integrate the guide.
     #[test]
     fn a_pending_and_try_of_the_main_era_settle_a_served_request() {
         let (mut world, member, worker) = world_with_a_served_request();
+        let config_path = world.home.join("agents.toml");
+        let config = std::fs::read_to_string(&config_path).unwrap();
+        std::fs::write(config_path, format!("{config}\n[verify]\nsandbox = false\n")).unwrap();
+        let mut request: serde_json::Value = serde_json::from_str(&counting_request()).unwrap();
+        request["check"] = serde_json::json!(format!(
+            "echo run >> '{}' && test -s docs/guide.md",
+            world.worktree(&worker).join(".fake-check-count").display()
+        ));
         // The worker's run committed the guide in its worktree.
         let base = world.git_output(&worker, &["rev-parse", "HEAD"]);
         let status = Command::new("bash")
@@ -2287,7 +2331,7 @@ Integrate the guide.
         assert!(status.success());
         std::fs::create_dir_all(world.worktree(&member).join(".agent")).unwrap();
         std::fs::write(world.worktree(&member).join(".agent/plan.md"), MEMBER_PLAN).unwrap();
-        let got = answers(&world.delegate_as(&member, &counting_request()));
+        let got = answers(&world.delegate_as(&member, &request.to_string()));
         assert!(!got[0].0, "{got:?}");
         world.bus_cli(&["helper-set", "--id", "1", "--status", "running", "--task", &worker]);
         // The files the daemon of the main era would have written: the pending of the ended run and its try, with the
@@ -3508,6 +3552,20 @@ Integrate the guide.
             None,
         );
         world.script("guide", &commit_script("the walkthrough", &[]));
+        let config_path = world.home.join("agents.toml");
+        let config = std::fs::read_to_string(&config_path).unwrap();
+        std::fs::write(config_path, format!("{config}\n[verify]\nsandbox = false\n")).unwrap();
+        let signals = world.home.join("check-signals");
+        std::fs::create_dir(&signals).unwrap();
+        let check = HELD_CHECK
+            .replace(
+                ".fake-check-started",
+                &format!("'{}'", signals.join(".fake-check-started").display()),
+            )
+            .replace(
+                ".fake-check-go",
+                &format!("'{}'", signals.join(".fake-check-go").display()),
+            );
         world.start();
 
         let tasks1 = world.run(&["claude-1", "inv-opus"]);
@@ -3524,19 +3582,14 @@ Integrate the guide.
 
         // 1. Team 1 delegates with a held check so the check starts and holds (unsettled result)
         let mut req: serde_json::Value = serde_json::from_str(MEMBER_REQUEST).unwrap();
-        req["check"] = serde_json::Value::String(HELD_CHECK.to_owned());
+        req["check"] = serde_json::Value::String(check);
         let reply1 = world.delegate_as(member1, &req.to_string());
         assert!(!answers(&reply1)[0].0, "{reply1}");
 
         eventually("the worker run to start", || {
             world.requests().get("1").is_some_and(|r| r["status"] == "running")
         });
-        let worker_task = world.requests()["1"]["helper_task"].as_str().unwrap().to_owned();
-        let started = world
-            .home
-            .join("worktrees/example")
-            .join(&worker_task)
-            .join(".fake-check-started");
+        let started = signals.join(".fake-check-started");
         eventually("the check to start", || started.exists());
 
         // 2. While w-1's check is held (result is unsettled), Team 2 delegates -> refused because w-1 has unsettled result
@@ -3546,11 +3599,7 @@ Integrate the guide.
         assert!(got2[0].1.contains("no worker of the pool is free now"), "{got2:?}");
 
         // 3. Allow check to pass and settle
-        let go = world
-            .home
-            .join("worktrees/example")
-            .join(&worker_task)
-            .join(".fake-check-go");
+        let go = signals.join(".fake-check-go");
         std::fs::write(go, "").unwrap();
         world.request_is("1", "done");
         world.feedback_as(member1, 1, "used");
@@ -5674,5 +5723,57 @@ git commit -qm 'Complete retained work'
             !world.home.join("env-seen-comp-glm-1.txt").exists(),
             "the worker of the paused account served the request"
         );
+    }
+
+    #[test]
+    fn a_worker_step_check_is_confined_to_its_committed_checkout_and_cleans_up() {
+        use agent_runtime::sandbox::{KernelSupport, probe_kernel};
+
+        let (mut world, member, worker) = world_with_a_served_request();
+        let worktree = world.worktree(&worker);
+        let task_dir = world.home.join("tasks").join(&worker);
+        let mut request: serde_json::Value = serde_json::from_str(MEMBER_REQUEST).unwrap();
+        request["check"] = serde_json::Value::String(format!(
+            "/bin/sh -c 'test -s docs/guide.md || exit 30; if echo bad > \"{}/forbidden\"; then exit 31; fi; if echo bad > \"{}/forbidden\"; then exit 32; fi; printf \"checkout=%s\\n\" \"$PWD\"; printf \"temporary=%s\\n\" \"$TMPDIR\"; git rev-parse HEAD'",
+            worktree.display(),
+            task_dir.display(),
+        ));
+        world.worker_ended_and_daemon_down(
+            &member,
+            &worker,
+            serde_json::json!({"stage": "ended"}),
+            &request.to_string(),
+        );
+        let head = world.git_output(&worker, &["rev-parse", "HEAD"]);
+        world.start();
+        eventually("the worker check settlement", || {
+            let status = &world.requests()["1"]["status"];
+            status == "done" || status == "failed"
+        });
+        match probe_kernel() {
+            KernelSupport::Landlock(_) => {
+                assert_eq!(world.requests()["1"]["status"], "done");
+                let output = std::fs::read_to_string(task_dir.join("checks/1.1.log")).unwrap();
+                for prefix in ["checkout=", "temporary="] {
+                    let path = Path::new(output.lines().find_map(|line| line.strip_prefix(prefix)).unwrap());
+                    if prefix == "checkout=" {
+                        assert!(path.starts_with(world.home.join("verify")));
+                    }
+                    assert!(!path.exists(), "{path:?} must be removed");
+                }
+                assert_eq!(output.lines().last().unwrap(), head.trim());
+                assert_eq!(world.file(&member, "docs/guide.md"), "the walkthrough\n");
+            }
+            KernelSupport::UnsupportedOs | KernelSupport::NoLandlock => {
+                assert_eq!(world.requests()["1"]["status"], "failed");
+                world.told("claude-1", "sandbox_unavailable");
+                assert!(!task_dir.join("checks/1.1.log").exists());
+            }
+        }
+        assert!(!worktree.join("forbidden").exists());
+        assert!(!task_dir.join("forbidden").exists());
+        let directory = world.home.join("verify").join(&worker);
+        assert!(!directory.exists() || std::fs::read_dir(directory).unwrap().next().is_none());
+        world.stop();
     }
 }

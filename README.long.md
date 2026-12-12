@@ -227,7 +227,7 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
 - **Recognising and fixing a refused access.** A blocked read or write fails with `Permission denied` on a path outside
   the allowed places. Add the needed path to `[sandbox] extra_writable` or `[sandbox] extra_readable` (an absolute path
   or a path under `~`; the path must exist when the configuration is loaded).
-- **What is not sandboxed and known limits.** Gates use their own verification sandbox (see "The gate"). Plan checks started directly by the daemon still run outside it.
+- **What is not sandboxed and known limits.** Gates and the checks of plans and workers' steps use their own verification sandbox and checkout (see "The gate" and the checks paragraph below it).
   Because the task's own directory (`tasks/<task>/`) is writable, records the daemon reads from it (`gate.json`,
   `checks.json`) could still be modified by a sandboxed agent until a later isolation layer moves them.
   The daemon hosts each sandboxed run's bus outside Landlock; the run cannot write the bus directory or read it
@@ -241,8 +241,13 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
 
 The shared authorization policy distinguishes the owner's credential, tokenless human clients and live run
 credentials. It grants a run credential only the gate of that run's own task. This policy is preparatory: the
-daemon does not enforce it yet, so access to `agent.sock` still grants control of the daemon. Token lifecycle
-and daemon enforcement follow in the remaining parts of the control-socket change.
+daemon does not enforce it yet, so access to `agent.sock` still grants control of the daemon. The runtime now
+provides private, atomically replaced owner-token files and in-memory run credentials
+whose authority ends with their run. Optional engine wiring supplies `AGENT_RUN_TASK`, `AGENT_RUN_TOKEN` and
+`AGENT_RUN_HOME`; command-check environments stay unchanged. These facilities are not activated by the daemon
+yet. Registered runtime credentials are redacted from history and logs, including late output after a run ends;
+`agent debug` also cuts the contents of an existing `control.token` from collected data. Daemon activation and
+enforcement follow in the remaining part of the control-socket change.
 
 ### Security testing
 
@@ -2759,9 +2764,20 @@ and the temporary directory after the whole command group ends, including failur
 `[verify] keep_target = true` retains one task's Cargo target and Cargo home between gates; the default is `false`.
 Retention is faster, but an earlier commit's build can leave files that a later gate uses. Other caches remain fresh.
 
-`[verify] census = "nextest"` makes the daemon run `cargo nextest list --ignore-default-filter --workspace --all-features --locked --message-format json` in the pinned tip's verification checkout. It counts every binary-qualified, non-ignored test and compares that count with exactly one nextest `Summary [` line captured directly from the gate process. A default filter that leaves runnable tests out of the gate fails the census. A missing or ambiguous summary, or a different run count, sends the round back with `test_census_mismatch`, the counts and the gate log. The daemon never reads counts back from a checkout-visible file. If the inventory command fails, the gate still runs: a failing gate keeps its output and failure record, while a passing gate is refused without a usable inventory. Captured output is limited to 16 MiB per stream; a pipe left open for five seconds after the supervised command ends refuses verification. The default, `"off"`, preserves exit-status gate decisions. Base inventory caching and removed-test enforcement are delivered in the next part.
+The checks of a plan and of a worker's steps follow the same rule as the gate. A check judges the commit the worktree
+holds at the end of its run (or the commit a worker left, for a worker's step), never the files that are only in the
+worktree. The daemon checks that commit out into `AGENTS_HOME/verify/<task>/check-<pid>-<n>/<task>/` with the same `[verify]`
+policy as the gate: a command runs there under `agent sandbox-exec` (writes confined to that directory and its temporary directory),
+and an `exists` check reads that checkout. The sandbox is decided before the check starts: a kernel that cannot apply it
+fails the check with `sandbox_unavailable`. The checkout and its temporary directory are removed when the check has ended.
+A check of a run that ends with uncommitted changes in its worktree is still judged on the commit, and its judgement
+names the paths left out: `uncommitted, not judged: <paths>; commit them`. A check that passes on the commit still passes.
+
+`[verify] census = "nextest"` makes the daemon run `cargo nextest list --ignore-default-filter --workspace --all-features --locked --message-format json` in the pinned tip's verification checkout. It counts every binary-qualified, non-ignored test and compares that count with exactly one nextest `Summary [` line captured directly from the gate process. A default filter that leaves runnable tests out of the gate fails the census. A missing or ambiguous summary, or a different run count, sends the round back with `test_census_mismatch`, the counts and the gate log. The daemon never reads counts back from a checkout-visible file. If the inventory command fails, the gate still runs: a failing gate keeps its output and failure record, while a passing gate is refused without a usable inventory. Captured output is limited to 16 MiB per stream; a pipe left open for five seconds after the supervised command ends refuses verification. The default, `"off"`, preserves exit-status gate decisions.
 
 The census adds a `test_census_mismatch` gate outcome carrying the listed, run and skipped counts. Old gate records still load; older binaries cannot read the new outcome. History schema 70 admits the warning and preserves existing logs, round links, search entries and cursors. Keep a pre-upgrade history backup before downgrading: older daemons refuse a newer history schema.
+
+With the same setting the precheck of a round also lists the tests of the round's merge base, once per commit: the listing is cached in `AGENTS_HOME/verify/census/<commit>.json`. A round whose tip no longer lists a test that its merge base listed is sent back to the team, naming each removed test, the same way as a round that changes an existing test: only the human allows it, with an `Allow:` line or an answer to the question. A test that the base listed under a different name counts as removed and as added. These comparisons run in background jobs while the daemon continues handling socket requests and heartbeats. Each listing attempt has its own checkout and temporary logs, removed after completion, and always uses fresh build artifacts even with `keep_target = true`.
 
 The verification sandbox does not restrict networking or reads. Its private Cargo home downloads the dependencies
 named by `Cargo.lock`, with Cargo's checksum checks. Verified code can still read container secrets such as

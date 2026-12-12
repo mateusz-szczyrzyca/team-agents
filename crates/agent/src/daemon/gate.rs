@@ -18,7 +18,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_core::config::{AbsolutePath, Build, CommandLine, EnvName, InvalidValue, Verify};
+use agent_core::config::{AbsolutePath, Build, CommandLine, EnvName, InvalidValue, Program, Verify};
 use agent_core::history::{EventRecord, HistoryEvent, LostCause, LostKind, Record};
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::log::LogEvent;
@@ -37,7 +37,9 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
+mod census;
 mod output;
+pub(in crate::daemon) use census::CensusQueue;
 
 use super::owner::{GatePlanFileError as PlanFileError, try_read_plan};
 
@@ -125,6 +127,8 @@ pub(super) struct GateJob {
 pub(super) struct GateQueue {
     /// The jobs waiting, oldest first.
     jobs: mpsc::Sender<GateJob>,
+    /// The census listings the service takes too; `None` when the owner was given no census, so that it lists nothing.
+    census: Option<CensusQueue>,
 }
 
 /// A job that could not be queued, given back so that its client can be answered.
@@ -140,7 +144,18 @@ impl GateQueue {
     /// A queue and the end the service takes jobs from.
     pub(super) fn new() -> (Self, mpsc::Receiver<GateJob>) {
         let (jobs, waiting) = mpsc::channel(QUEUE);
-        (Self { jobs }, waiting)
+        (Self { jobs, census: None }, waiting)
+    }
+
+    /// The same queue, with the census listings of the rounds' prechecks asked of `census`.
+    pub(super) fn with_census(mut self, census: CensusQueue) -> Self {
+        self.census = Some(census);
+        self
+    }
+
+    /// The census listings queue, `None` when this queue has none.
+    pub(super) fn census(&self) -> Option<&CensusQueue> {
+        self.census.as_ref()
     }
 
     /// Puts `job` behind the ones waiting.
@@ -270,6 +285,44 @@ pub(super) enum GateError {
         /// What git said.
         source: GitError,
     },
+    /// The census listing could not be queued: the service has as many requests waiting as it takes.
+    #[error("the census listing cannot be queued: the gate queue is full; ask again later")]
+    CensusQueueFull,
+    /// The census listing was not answered: the gate service has stopped, the daemon is shutting down.
+    #[error("the census listing was not answered: the gate service has stopped")]
+    CensusStopped,
+    /// The cached census listing of a commit cannot be read.
+    #[error("cannot read the cached test census {path:?}")]
+    CensusCache {
+        /// The cache file.
+        path: PathBuf,
+        /// What reading it failed with.
+        source: TextFileError,
+    },
+    /// The cached census listing of a commit does not parse, or cannot be written as JSON.
+    #[error("invalid cached test census {path:?}")]
+    CensusCacheParse {
+        /// The cache file.
+        path: PathBuf,
+        /// The JSON error.
+        source: serde_json::Error,
+    },
+    /// The cached census listing of a commit cannot be written.
+    #[error("cannot write the cached test census {path:?}")]
+    CensusCacheWrite {
+        /// The cache file.
+        path: PathBuf,
+        /// What writing it failed with.
+        source: ReplaceError,
+    },
+    /// The directory of the cached census listings cannot be made.
+    #[error("cannot make the census directory {path:?}")]
+    CensusDirectory {
+        /// The directory.
+        path: PathBuf,
+        /// What the operating system said.
+        source: io::Error,
+    },
     /// The file for the gate's output cannot be made.
     #[error("the gate cannot run: cannot make its log {path:?}")]
     Log {
@@ -353,6 +406,12 @@ impl GateError {
             | Self::Wrapper { .. } => FailureKind::Refused,
             Self::Output { .. }
             | Self::OutputLimit
+            | Self::CensusQueueFull
+            | Self::CensusStopped
+            | Self::CensusCache { .. }
+            | Self::CensusCacheParse { .. }
+            | Self::CensusCacheWrite { .. }
+            | Self::CensusDirectory { .. }
             | Self::CensusList { .. }
             | Self::CensusCommand { .. }
             | Self::CensusEncoding { .. }
@@ -377,6 +436,12 @@ impl GateError {
                 Self::Cancelled
                 | Self::Output { .. }
                 | Self::OutputLimit
+                | Self::CensusQueueFull
+                | Self::CensusStopped
+                | Self::CensusCache { .. }
+                | Self::CensusCacheParse { .. }
+                | Self::CensusCacheWrite { .. }
+                | Self::CensusDirectory { .. }
                 | Self::CensusList { .. }
                 | Self::CensusCommand { .. }
                 | Self::CensusEncoding { .. }
@@ -457,6 +522,25 @@ struct LastGate {
     record: GateRecord,
     /// How many gates ran and failed in a row on `head` with `command`, this one included; 0 when it passed.
     failures: u32,
+}
+
+/// How long a command may run and what stops it early: the gate job's, or a census listing's own.
+#[derive(Debug, Clone, Copy)]
+struct RunControl<'a> {
+    /// How long the command may run before it is stopped and counts as timed out.
+    timeout: Duration,
+    /// Cancelled when the work the command belongs to is cancelled: the command is stopped.
+    cancel: &'a CancellationToken,
+}
+
+impl<'a> RunControl<'a> {
+    /// The control the gate `job` runs its commands with.
+    fn of(job: &'a GateJob) -> Self {
+        Self {
+            timeout: job.timeout,
+            cancel: &job.cancel,
+        }
+    }
 }
 
 /// What a wait for the gate command saw.
@@ -780,14 +864,13 @@ impl Service {
     /// Lists the tests inside the same isolated checkout as the gate.
     async fn list_checkout(
         &self,
-        job: &GateJob,
+        run: RunControl<'_>,
         checkout: &VerificationCheckout,
         log: &Path,
     ) -> Result<agent_core::census::CensusList, GateError> {
-        let mut spec = self.spec(job, log)?;
-        spec.program =
+        let program =
             agent_core::config::Program::from_str("cargo").map_err(|source| GateError::CensusProgram { source })?;
-        spec.args = [
+        let args: Vec<String> = [
             "nextest",
             "list",
             "--workspace",
@@ -801,7 +884,8 @@ impl Service {
         .into_iter()
         .map(str::to_owned)
         .collect();
-        let captured = self.checkout_command(job, log, checkout, spec).await?;
+        let spec = self.command_spec(&program, &args, checkout.checkout(), log)?;
+        let captured = self.checkout_command(run, log, checkout, spec).await?;
         if captured.outcome != GateOutcome::Passed {
             return Err(GateError::CensusCommand {
                 outcome: captured.outcome,
@@ -821,7 +905,10 @@ impl Service {
         started_at: Option<Timestamp>,
     ) -> Result<(GateOutcome, Timestamp, Inspected), GateError> {
         let listed = if self.verify.census() == agent_core::config::Census::Nextest {
-            match self.list_checkout(job, checkout, &log.with_extension("list.log")).await {
+            match self
+                .list_checkout(RunControl::of(job), checkout, &log.with_extension("list.log"))
+                .await
+            {
                 Ok(listed) => Some(Ok(listed)),
                 // A listing that did not give an inventory is judged with the gate's own outcome below; any other
                 // failure (cancellation, a refused or unreadable capture, a sandbox problem) stops the gate before it runs.
@@ -835,7 +922,9 @@ impl Service {
         } else {
             None
         };
-        let captured = self.checkout_command(job, log, checkout, self.spec(job, log)?).await?;
+        let captured = self
+            .checkout_command(RunControl::of(job), log, checkout, self.spec(job, log)?)
+            .await?;
         let mut outcome = captured.outcome;
         let listed = match listed {
             Some(Ok(listed)) => Some(listed),
@@ -886,7 +975,7 @@ impl Service {
     /// Executes one step and checks the daemon-owned sandbox diagnostics before trusting its output.
     async fn checkout_command(
         &self,
-        job: &GateJob,
+        run: RunControl<'_>,
         log: &Path,
         checkout: &VerificationCheckout,
         spec: ProcessSpec,
@@ -914,10 +1003,10 @@ impl Service {
             spec.env.insert(name, path.as_path().display().to_string());
         }
         let result = if self.verify.census() == agent_core::config::Census::Nextest {
-            self.capture_command(job, spec).await?
+            self.capture_command(run, spec).await?
         } else {
             output::CommandOutput {
-                outcome: self.run_command(job, spec, None, CancellationToken::new()).await?,
+                outcome: self.run_command(run, spec, None, CancellationToken::new()).await?,
                 stdout: Vec::new(),
                 stderr: Vec::new(),
             }
@@ -1103,6 +1192,17 @@ impl Service {
 
     /// The process of `job`, its output going to `log`.
     fn spec(&self, job: &GateJob, log: &Path) -> Result<ProcessSpec, GateError> {
+        self.command_spec(job.command.program(), job.command.args().as_slice(), &job.worktree, log)
+    }
+
+    /// The process of `program` with `args` in `worktree`, writing its output to `log`, with the gate's environment.
+    fn command_spec(
+        &self,
+        program: &Program,
+        args: &[String],
+        worktree: &AbsolutePath,
+        log: &Path,
+    ) -> Result<ProcessSpec, GateError> {
         let directories =
             agent_runtime::run::agent_path_directories(self.parts.agent_binary_dir.as_path(), &self.parts.agent_path);
         let path = std::env::join_paths(directories)
@@ -1126,10 +1226,10 @@ impl Service {
             source,
         })?;
         Ok(ProcessSpec {
-            program: job.command.program().clone(),
-            args: job.command.args().as_slice().to_vec(),
+            program: program.clone(),
+            args: args.to_vec(),
             env: BTreeMap::from([(name, path), (incremental, value.to_owned()), (wait, "1".to_owned())]),
-            working_dir: job.worktree.clone(),
+            working_dir: worktree.clone(),
             // One file for both streams, as `> log 2>&1` makes it: both are opened for appending.
             stdout_file: log.to_path_buf(),
             stderr_file: log.to_path_buf(),
@@ -1139,7 +1239,7 @@ impl Service {
     /// Runs the command of `job` to its end, its timeout or its cancellation.
     async fn run_command(
         &self,
-        job: &GateJob,
+        run: RunControl<'_>,
         spec: ProcessSpec,
         output: Option<(std::process::Stdio, std::process::Stdio)>,
         halt: CancellationToken,
@@ -1156,8 +1256,8 @@ impl Service {
         .map_err(|source| GateError::Start { source })?;
         let ended = tokio::select! {
             exit = process.wait() => Ended::Exited(exit),
-            () = tokio::time::sleep(job.timeout) => Ended::TimedOut,
-            () = job.cancel.cancelled() => Ended::Cancelled,
+            () = tokio::time::sleep(run.timeout) => Ended::TimedOut,
+            () = run.cancel.cancelled() => Ended::Cancelled,
             () = halt.cancelled() => Ended::Cancelled,
         };
         let duration = started.elapsed();
@@ -1297,9 +1397,14 @@ fn absolute(path: &Path) -> Result<AbsolutePath, GateError> {
     })
 }
 
-/// Runs the gate service with an explicit shared [`agent_runtime::git::task::TaskGit`] factory.
+/// Runs gates and census requests one at a time until shutdown or the gate queue closes,
+/// using an explicit shared [`agent_runtime::git::task::TaskGit`] factory.
+///
+/// Stopped gate jobs keep their queue position and return `conflict` without running.
+/// Active census requests are cancelled and cleaned up before shutdown returns.
 pub(super) async fn run_bound(
     mut jobs: mpsc::Receiver<GateJob>,
+    mut census: mpsc::Receiver<census::CensusJob>,
     parts: GateParts,
     history: History,
     configuration: impl Into<GateConfiguration>,
@@ -1312,22 +1417,48 @@ pub(super) async fn run_bound(
         .with_build(configuration.build)
         .with_verification(configuration.verify, probe_kernel())
         .with_task_git(task_git);
+    let mut census_open = true;
     loop {
-        let job = tokio::select! {
+        tokio::select! {
             () = shutdown.cancelled() => break,
             job = jobs.recv() => match job {
-                Some(job) => job,
+                Some(job) => service.serve(job).await,
                 None => break,
             },
-        };
-        service.serve(job).await;
+            request = census.recv(), if census_open => match request {
+                Some(request) => {
+                    let cancel = request.cancel.clone();
+                    let serving = service.serve_census(request);
+                    tokio::pin!(serving);
+                    tokio::select! {
+                        () = &mut serving => {},
+                        () = shutdown.cancelled() => {
+                            cancel.cancel();
+                            serving.await;
+                        },
+                    }
+                },
+                None => census_open = false,
+            },
+        }
     }
 }
 
-/// Runs the jobs of `jobs`, one at a time in the order they arrive, until `shutdown` is cancelled or the queue is closed.
-///
-/// A job waits as long as the ones before it run; when its task is stopped it keeps its place, and is answered
-/// `conflict` without running when its turn comes.
+/// Runs gates and census requests one at a time until shutdown or the gate queue closes.
+#[cfg(test)]
+pub(super) async fn run_configured_with_census(
+    jobs: mpsc::Receiver<GateJob>,
+    census: mpsc::Receiver<census::CensusJob>,
+    parts: GateParts,
+    history: History,
+    configuration: impl Into<GateConfiguration>,
+    shutdown: CancellationToken,
+) {
+    let task_git = agent_runtime::git::task::TaskGit::new(parts.store.home().clone());
+    run_bound(jobs, census, parts, history, configuration, task_git, shutdown).await;
+}
+
+/// Runs the gate service without census requests for callers testing gate jobs alone.
 #[cfg(test)]
 pub(super) async fn run_configured(
     jobs: mpsc::Receiver<GateJob>,
@@ -1336,8 +1467,9 @@ pub(super) async fn run_configured(
     configuration: impl Into<GateConfiguration>,
     shutdown: CancellationToken,
 ) {
-    let task_git = agent_runtime::git::task::TaskGit::new(parts.store.home().clone());
-    run_bound(jobs, parts, history, configuration, task_git, shutdown).await;
+    // No census requests: the sender is dropped at once, so that branch of the loop is closed from the start.
+    let (_, census) = mpsc::channel(QUEUE);
+    run_configured_with_census(jobs, census, parts, history, configuration, shutdown).await;
 }
 
 /// Runs a service with the default build policy for callers that do not supply configuration.

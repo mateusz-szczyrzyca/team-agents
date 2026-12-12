@@ -14,6 +14,7 @@ pub mod cli;
 pub mod clock;
 pub mod commit_guard;
 pub mod contained_file;
+pub mod control_tokens;
 pub mod debug;
 mod debug_redaction;
 pub mod disk;

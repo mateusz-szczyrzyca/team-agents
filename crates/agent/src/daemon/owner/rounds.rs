@@ -350,6 +350,14 @@ pub(in crate::daemon::owner) enum PublishError {
     /// Git refused.
     #[error("git failed")]
     Git(#[from] GitError),
+    /// The tests of a commit cannot be listed for the precheck of a round.
+    #[error("cannot list the tests of commit {commit}")]
+    Census {
+        /// The commit that was to be listed.
+        commit: CommitId,
+        /// Why the gate service did not list it; boxed, so that this variant does not grow the error type of every publish step.
+        source: Box<crate::daemon::gate::GateError>,
+    },
     /// A finding about a commit cannot be described to the human.
     #[error("cannot describe a commit of the round")]
     Commit(#[from] agent_core::decide::checks::commits::NoteError),
@@ -434,6 +442,14 @@ pub(in crate::daemon::owner) enum PublishError {
     /// An internal owner error.
     #[error(transparent)]
     Owner(#[from] Box<super::OwnerError>),
+}
+
+impl PublishError {
+    /// Whether a census attempt ended because the daemon or its gate service stopped.
+    fn is_census_shutdown(&self) -> bool {
+        matches!(self, Self::Census { source, .. }
+            if matches!(source.as_ref(), crate::daemon::gate::GateError::Cancelled | crate::daemon::gate::GateError::CensusStopped))
+    }
 }
 
 impl From<super::OwnerError> for PublishError {

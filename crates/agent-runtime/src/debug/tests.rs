@@ -1094,6 +1094,8 @@ fn oversized_sandbox_status_is_reported_unreadable_without_aborting_debug() {
     assert!(!summary.contains("- sandbox: xxxx"), "{summary}");
 }
 
+mod control_tokens;
+
 #[tokio::test]
 async fn debug_reports_verification_defaults_and_explicit_cache_and_sandbox_policies() {
     for (setting, expected) in [

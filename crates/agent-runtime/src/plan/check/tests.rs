@@ -1332,3 +1332,139 @@ fn proc_scan_rejects_negative_groups_other_than_exact_minus_one() {
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "group {group}");
     }
 }
+
+/// Runs `git` in `path` for a fixture repository, panicking when it fails.
+fn fixture_git(path: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(path)
+        .output()
+        .expect("run git");
+    assert!(output.status.success(), "git {args:?} failed");
+    String::from_utf8(output.stdout).expect("git output").trim().to_owned()
+}
+
+#[tokio::test]
+async fn a_command_check_of_a_verification_checkout_runs_in_the_checkout_of_the_judged_commit() {
+    use std::str::FromStr;
+
+    use agent_core::config::{AbsolutePath, Config};
+
+    use crate::sandbox::KernelSupport;
+    use crate::verification::{VerificationCheckout, VerificationRequest};
+
+    let env = TestEnv::new();
+    fs::write(env.worktree.join("live-only.txt"), "live").expect("live file");
+    let fixture = TempDir::new().expect("fixture");
+    let source = fixture.path().join("source");
+    fs::create_dir(&source).expect("source");
+    fixture_git(&source, &["init", "-q"]);
+    fs::write(source.join("marker.txt"), "committed").expect("marker");
+    fixture_git(&source, &["add", "marker.txt"]);
+    fixture_git(&source, &["commit", "-qm", "Initial"]);
+    let head = fixture_git(&source, &["rev-parse", "HEAD"]);
+    let config = Config::from_toml_str(
+        r#"[agents.codex]
+cli = "codex"
+[tiers]
+normal = ["codex"]
+[verify]
+sandbox = false
+"#,
+    )
+    .expect("config");
+    let absolute =
+        |path: &std::path::Path| AbsolutePath::from_str(path.to_str().expect("UTF-8 path")).expect("absolute path");
+    let checkout = VerificationCheckout::prepare(VerificationRequest {
+        directory: absolute(&fixture.path().join("verify/task/1")),
+        source: absolute(&source),
+        head: head.parse().expect("commit id"),
+        policy: *config.verify(),
+        test_lock: absolute(&fixture.path().join("machine.lock")),
+        temporary_root: absolute(fixture.path()),
+        support: KernelSupport::NoLandlock,
+    })
+    .await
+    .expect("verification checkout");
+
+    let step = parse_first_step("[ ] 1.1 Check the commit\n    Check: test -f marker.txt && test ! -f live-only.txt\n");
+    let ctx = env.context(120, &[]);
+    let result = super::execute_verified_step_check(&ctx, &checkout, &absolute(fixture.path()), &step)
+        .await
+        .expect("the check runs");
+
+    assert_eq!(result.state, JudgementState::Confirmed);
+    checkout.close().await.expect("checkout closes");
+}
+
+#[tokio::test]
+async fn a_verified_child_cannot_execute_before_the_daemon_records_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = TestEnv::new();
+    let checks = env.task_dir.join("checks");
+    std::fs::create_dir_all(&checks).unwrap();
+    let record = checks.join("running");
+    std::fs::write(&record, "").unwrap();
+    let bin = env.task_dir.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let waiting = env.task_dir.join("waiting");
+    std::fs::write(
+        bin.join("sleep"),
+        format!("#!/bin/sh\ntouch '{}'\nexec /bin/sleep 0.01\n", waiting.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("sleep"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let envs = vec![("PATH".to_owned(), format!("{}:/usr/bin:/bin", bin.display()))];
+    let mut ctx = env.context(10, &[]);
+    ctx.envs = &envs;
+    let spec = super::prepare_verified_process_spec(&ctx, "touch ran", &record, checks.join("log")).unwrap();
+    let supervisor = crate::process::Supervisor::new(std::num::NonZeroUsize::MIN);
+    let process = supervisor.spawn(&spec).await.unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !waiting.exists() && !env.worktree.join("ran").exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "child reached neither waiting nor execution"
+        );
+        tokio::task::yield_now().await;
+    }
+    let before = std::fs::read_to_string(&record).unwrap();
+    let ran = env.worktree.join("ran").exists();
+    let _stopped = process.stop(std::time::Duration::ZERO).await.unwrap();
+    assert!(
+        before.is_empty(),
+        "the child cannot write the daemon-owned record: {before}"
+    );
+    assert!(!ran, "the child must wait for the recoverable record");
+}
+
+#[tokio::test]
+async fn a_verified_child_exits_if_the_daemon_dies_before_recording_it() {
+    let env = TestEnv::new();
+    let checks = env.task_dir.join("checks");
+    std::fs::create_dir_all(&checks).unwrap();
+    let record = checks.join("running");
+    std::fs::write(&record, "").unwrap();
+    let mut daemon = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    let ticks = super::process_start_ticks(daemon.id()).unwrap().unwrap();
+    let mut spec =
+        super::prepare_verified_process_spec(&env.context(10, &[]), "touch ran", &record, checks.join("log")).unwrap();
+    *spec.args.get_mut(5).unwrap() = daemon.id().to_string();
+    *spec.args.get_mut(6).unwrap() = ticks.to_string();
+    let supervisor = crate::process::Supervisor::new(std::num::NonZeroUsize::MIN);
+    let mut process = supervisor.spawn(&spec).await.unwrap();
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+    let exit = process.wait().await.unwrap();
+    assert_eq!(exit, crate::process::ExitReport::Exited { code: 125 });
+    assert!(!env.worktree.join("ran").exists());
+    assert_eq!(std::fs::read_to_string(record).unwrap(), "");
+}
