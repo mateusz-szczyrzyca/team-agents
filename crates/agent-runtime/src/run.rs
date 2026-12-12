@@ -801,8 +801,33 @@ impl RunEngine {
         let mut launch = self.prepare_launch(job, account, sandbox).await?;
         if let Some(credential) = &credential {
             launch::set_run_credentials(&mut launch, job, self.parts.store.home().root(), credential.token())?;
+            self.store_run_token(job, credential.token()).await?;
         }
         Ok((launch, credential))
+    }
+
+    /// Writes the token of the run to its token file before its CLI starts, so that a daemon that dies during the run
+    /// leaves the token where its next start looks for it. A failure stops the launch: no CLI runs without its file.
+    async fn store_run_token(&self, job: &RunJob, token: &agent_core::protocol::ControlToken) -> Result<(), RunError> {
+        let home = self.parts.store.home().root().to_path_buf();
+        let run = job.run.clone();
+        let token = token.clone();
+        let written =
+            tokio::task::spawn_blocking(move || crate::control_tokens::write_run_token(&home, &run, &token)).await;
+        match written {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(source)) => Err(RunError::Credential {
+                task: job.task.clone(),
+                source,
+            }),
+            Err(error) => Err(RunError::Credential {
+                task: job.task.clone(),
+                source: crate::control_tokens::TokenError::Write {
+                    path: crate::control_tokens::run_token_dir(self.parts.store.home().root()),
+                    source: std::io::Error::other(error),
+                },
+            }),
+        }
     }
 
     /// Carries out the process lifecycle whose completion is logged by [`Self::run_held`].
@@ -815,111 +840,119 @@ impl RunEngine {
         hold: &WatchdogHold,
     ) -> Result<RunVerdict, RunError> {
         let (launch, credential) = self.prepare_run_launch(&job, account, sandbox).await?;
-        // Every return of the body, error or not, reaches the cleanup below: the run's files lose its token
-        // before its credential is dropped.
-        let result: Result<RunVerdict, RunError> = async {
-            let stdout = launch.process.stdout_file.clone();
-            let stderr = launch.process.stderr_file.clone();
-            let head_before = self.head_of_worktree(&job).await;
-            let judged_from = second_look::start_of(&self.parts, &job).await;
-            let process = self
-                .parts
-                .supervisor
-                .spawn(&launch.process)
-                .await
-                .map_err(|source| RunError::Spawn {
-                    task: job.task.clone(),
-                    cli: job.cli,
-                    source,
-                })?;
-            self.record_launch(&job, &launch, head_before.clone());
-            let mut follow = Follow {
-                engine: self,
-                task: &job.task,
-                run: &job.run,
-                tail: OutputTail::new(stdout),
-                parser: launch.parser,
-                known_session: match &job.mode {
-                    RunMode::Resume { session_id } => Some(session_id.clone()),
-                    RunMode::New { session_id } if job.cli == CliKind::Claude => Some(session_id.clone()),
-                    RunMode::New { .. } => None,
-                },
-                watch: self.serena_watch(&job).await,
-                session_key: session_key(&job.mode),
-                after: remind_after(&job, &self.parts.config),
-                cli: job.cli,
-                steps: 0,
-                calls: call_steps::CallSteps::default(),
-                progress: Progress::Nothing,
-                used_tool: false,
-                unreadable: Unreadable::default(),
-                written_context: None,
-            };
-            let stopped_by = self.supervise(&job, process, &mut follow, cancel, hold).await?;
-            follow.drain().await?;
-            follow.report_unfinished()?;
-            let readings = match self.rollout_lookup(&job, &launch.process.env, &*follow.parser)? {
-                Some(lookup) => read_rollout(&job, lookup).await,
-                None => follow.parser.readings(),
-            };
-            self.keep_shown_readings(&job, &readings)?;
-            let ended = match &stopped_by {
-                Ended::By(_, exit) => Some(exit),
-                Ended::Cancelled => None,
-            };
-            self.record_process_end(
-                &job,
-                StartHeads {
-                    recorded: head_before,
-                    judged_from,
-                },
-                follow.parser.usage(),
-                ended,
-            )
-            .await;
-            let stderr = read_end(&stderr).await?;
-            follow.unreadable.report(&job);
-            let usage = follow.parser.usage();
-            let output = follow.parser.finish(&stderr, self.parts.config.limits().tail_lines);
-            self.record_outcome(&job, usage, output.final_message.clone()).await;
-            let (stopped_by, exit) = match stopped_by {
-                Ended::Cancelled => {
-                    return Ok(RunVerdict::Interrupted {
-                        session: output.session_id,
-                    });
-                }
-                Ended::By(stopped_by, exit) => (stopped_by, exit),
-            };
-            let finish = RunFinish {
-                exit: match exit {
-                    ExitReport::Exited { code } => ExitStatus::Code(code),
-                    ExitReport::Signaled { .. } => ExitStatus::Signal,
-                },
-                stopped_by,
-            };
-            let context = LimitContext {
-                limits: self.parts.config.limits(),
-                now: Timestamp::now(&self.parts.clock)?,
-                local_offset: self.parts.local_offset,
-            };
-            let classified = classify_and_log(&output, finish, &context).map_err(|source| RunError::Classify {
-                task: job.task.clone(),
-                source,
-            })?;
-            Ok(RunVerdict::Finished(Box::new(FinishedRun {
-                classified,
-                finish,
-                session: output.session_id,
-                final_message: output.final_message,
-                progress: follow.progress,
-                used_tool: follow.used_tool,
-            })))
-        }
-        .await;
+        // Every return of the run, error or not, reaches the cleanup below: the run's files lose its token before its
+        // token file is removed.
+        let result = self.run_launched(&job, launch, cancel, hold).await;
         if let Some(credential) = &credential {
-            self.scrub_run_files(&job, credential.token()).await;
+            self.end_run_token(&job, credential.token()).await;
         }
         result
+    }
+
+    /// Carries a prepared launch to the end of its process, or to its cancellation, and returns what the run came to.
+    async fn run_launched(
+        &self,
+        job: &RunJob,
+        launch: launch::Launch,
+        cancel: &CancellationToken,
+        hold: &WatchdogHold,
+    ) -> Result<RunVerdict, RunError> {
+        let stdout = launch.process.stdout_file.clone();
+        let stderr = launch.process.stderr_file.clone();
+        let head_before = self.head_of_worktree(job).await;
+        let judged_from = second_look::start_of(&self.parts, job).await;
+        let process = self
+            .parts
+            .supervisor
+            .spawn(&launch.process)
+            .await
+            .map_err(|source| RunError::Spawn {
+                task: job.task.clone(),
+                cli: job.cli,
+                source,
+            })?;
+        self.record_launch(job, &launch, head_before.clone());
+        let mut follow = Follow {
+            engine: self,
+            task: &job.task,
+            run: &job.run,
+            tail: OutputTail::new(stdout),
+            parser: launch.parser,
+            known_session: match &job.mode {
+                RunMode::Resume { session_id } => Some(session_id.clone()),
+                RunMode::New { session_id } if job.cli == CliKind::Claude => Some(session_id.clone()),
+                RunMode::New { .. } => None,
+            },
+            watch: self.serena_watch(job).await,
+            session_key: session_key(&job.mode),
+            after: remind_after(job, &self.parts.config),
+            cli: job.cli,
+            steps: 0,
+            calls: call_steps::CallSteps::default(),
+            progress: Progress::Nothing,
+            used_tool: false,
+            unreadable: Unreadable::default(),
+            written_context: None,
+        };
+        let stopped_by = self.supervise(job, process, &mut follow, cancel, hold).await?;
+        follow.drain().await?;
+        follow.report_unfinished()?;
+        let readings = match self.rollout_lookup(job, &launch.process.env, &*follow.parser)? {
+            Some(lookup) => read_rollout(job, lookup).await,
+            None => follow.parser.readings(),
+        };
+        self.keep_shown_readings(job, &readings)?;
+        let ended = match &stopped_by {
+            Ended::By(_, exit) => Some(exit),
+            Ended::Cancelled => None,
+        };
+        self.record_process_end(
+            job,
+            StartHeads {
+                recorded: head_before,
+                judged_from,
+            },
+            follow.parser.usage(),
+            ended,
+        )
+        .await;
+        let stderr = read_end(&stderr).await?;
+        follow.unreadable.report(job);
+        let usage = follow.parser.usage();
+        let output = follow.parser.finish(&stderr, self.parts.config.limits().tail_lines);
+        self.record_outcome(job, usage, output.final_message.clone()).await;
+        let (stopped_by, exit) = match stopped_by {
+            Ended::Cancelled => {
+                return Ok(RunVerdict::Interrupted {
+                    session: output.session_id,
+                });
+            }
+            Ended::By(stopped_by, exit) => (stopped_by, exit),
+        };
+        let finish = RunFinish {
+            exit: match exit {
+                ExitReport::Exited { code } => ExitStatus::Code(code),
+                ExitReport::Signaled { .. } => ExitStatus::Signal,
+            },
+            stopped_by,
+        };
+        let context = LimitContext {
+            limits: self.parts.config.limits(),
+            now: Timestamp::now(&self.parts.clock)?,
+            local_offset: self.parts.local_offset,
+        };
+        let classified = classify_and_log(&output, finish, &context).map_err(|source| RunError::Classify {
+            task: job.task.clone(),
+            source,
+        })?;
+        Ok(RunVerdict::Finished(Box::new(FinishedRun {
+            classified,
+            finish,
+            session: output.session_id,
+            final_message: output.final_message,
+            progress: follow.progress,
+            used_tool: follow.used_tool,
+        })))
     }
 
     /// The place of the readings a Codex run leaves, when its stream shows none: the session file in the Codex home of
@@ -1151,47 +1184,38 @@ impl RunEngine {
         }
     }
 
-    /// Removes the run's token from the files the run left behind, its raw output and its outcome, while its lease is still
-    /// live. Best-effort: a file that cannot be cleaned is logged with its cause, and the run's end goes on.
-    async fn scrub_run_files(&self, job: &RunJob, token: &agent_core::protocol::ControlToken) {
+    /// Ends the token of a run whose process has ended: cleans the run's files of the token, then removes its token file,
+    /// but only when every file is known to be clean; a file that could not be cleaned keeps the token file for the next
+    /// start. Best-effort: a failure is logged with its cause and the run's end goes on.
+    async fn end_run_token(&self, job: &RunJob, token: &agent_core::protocol::ControlToken) {
+        let home = self.parts.store.home().root().to_path_buf();
         let dir = self.parts.store.home().run_dir(&job.task, &job.run);
-        let files = [dir.join(launch::STDOUT_FILE), dir.join(outcome::OUTCOME_FILE)];
+        let run = job.run.clone();
         let token = token.clone();
         // Files can be large: the copy runs on a blocking thread, not on the runtime's.
-        let scrubbed = tokio::task::spawn_blocking(move || {
-            files
-                .into_iter()
-                .map(|path| {
-                    let result = crate::control_tokens::scrub_file(&path, &token);
-                    (path, result)
-                })
-                .collect::<Vec<_>>()
+        let ended = tokio::task::spawn_blocking(move || -> Result<(), crate::control_tokens::TokenError> {
+            if !crate::control_tokens::scrub_files(&token_bearing_files(&dir), &token) {
+                return Ok(());
+            }
+            crate::control_tokens::remove_run_token(&home, &run)
         })
         .await;
-        let results = match scrubbed {
-            Ok(results) => results,
-            Err(error) => {
-                tracing::warn!(
-                    event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
-                    task = %job.task,
-                    run = %job.run,
-                    error = %error,
-                    "the files of a run could not be checked for its token: the cleaning task failed"
-                );
-                return;
-            }
-        };
-        for (path, result) in results {
-            if let Err(error) = result {
-                tracing::warn!(
-                    event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
-                    task = %job.task,
-                    run = %job.run,
-                    file = ?path,
-                    error = %error_chain(&error),
-                    "a file of a run could not be cleaned of its token"
-                );
-            }
+        match ended {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(
+                event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
+                task = %job.task,
+                run = %job.run,
+                error = %error_chain(&error),
+                "the token file of a run could not be removed at its end"
+            ),
+            Err(error) => tracing::warn!(
+                event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
+                task = %job.task,
+                run = %job.run,
+                error = %error,
+                "the files of a run could not be checked for its token: the cleaning task failed"
+            ),
         }
     }
 

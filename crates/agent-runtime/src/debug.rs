@@ -91,6 +91,9 @@ pub enum DebugRuntimeError {
     /// Secrets cannot safely be used for redaction.
     #[error("cannot use secrets file")]
     Secrets(#[source] SecretsError),
+    /// The run token files of the home cannot be read, so the bundle could not be kept free of a live run's token.
+    #[error("cannot read the run tokens of the home")]
+    RunTokens(#[source] crate::control_tokens::TokenError),
     /// The saved state violates its schema or invariants.
     #[error("cannot parse diagnostic state")]
     State(#[source] StateError),
@@ -307,7 +310,10 @@ async fn execute_debug_internal(
             std::ffi::OsString::from(file.text),
         )
     });
-    let cut = SecretsCut::new(&secrets, std::env::vars_os().chain(owner));
+    // Every live run's token is cut too: a run's output may print it, and the bundle copies that output while the run goes.
+    // The names end in TOKEN, the suffix the cut keeps.
+    let run_tokens = live_run_tokens(home.root())?;
+    let cut = SecretsCut::new(&secrets, std::env::vars_os().chain(owner).chain(run_tokens));
     let state = load_debug_state(home).await?;
     let id = resolve_debug_target_with_history(home, &state, &args.target).await?;
     let team = state
@@ -668,4 +674,23 @@ pub struct DebugLocation {
     pub zone: agent_core::local_time::Zone,
     /// Clone from which diagnostics were requested, when known.
     pub checkout: Option<PathBuf>,
+}
+
+/// The token of each run whose token file `home` holds, as environment-like pairs whose names end in TOKEN, the suffix
+/// the cut keeps. A run\x27s output may print its token while the run goes, so the bundle cuts every live one.
+///
+/// # Errors
+/// [`DebugRuntimeError::RunTokens`] when the token files cannot be read.
+fn live_run_tokens(home: &std::path::Path) -> Result<Vec<(std::ffi::OsString, std::ffi::OsString)>, DebugRuntimeError> {
+    let stored = crate::control_tokens::stored_run_tokens(home).map_err(DebugRuntimeError::RunTokens)?;
+    Ok(stored
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            (
+                std::ffi::OsString::from(format!("RUN_{index}_TOKEN")),
+                std::ffi::OsString::from(entry.token().expose()),
+            )
+        })
+        .collect())
 }

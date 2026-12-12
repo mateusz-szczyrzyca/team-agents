@@ -413,6 +413,7 @@ async fn run_with_rng_and_log_layer(
     // The token is written before the socket is bound: a client that finds the socket must find the token too. A daemon
     // that fails to bind leaves the file behind; no daemon listens then, and the next start replaces it.
     write_owner_token(setup.home.root().to_path_buf(), owner_token.clone()).await?;
+    recover_run_tokens(setup.home.root().to_path_buf()).await;
     let listener = server::bind(&setup.home).await?;
 
     let (inbox, requests) = mpsc::channel(INBOX);
@@ -635,6 +636,27 @@ async fn write_owner_token(home: PathBuf, token: ControlToken) -> Result<(), Dae
 }
 
 /// Removes the owner's token from `home` on a blocking thread, once the socket has stopped serving.
+/// Cleans the runs that a dead daemon left: the token of each is replaced in its files and its token file is removed.
+/// Best-effort: a failure is logged where it happens, and the daemon starts anyway; a token file that stayed is tried
+/// again at the next start.
+async fn recover_run_tokens(home: PathBuf) {
+    let recovered = tokio::task::spawn_blocking(move || agent_runtime::control_tokens::recover_run_tokens(&home)).await;
+    match recovered {
+        // Each run that could not be cleaned was logged with its cause where the cleaning failed.
+        Ok(Ok(_runs)) => {}
+        Ok(Err(error)) => tracing::warn!(
+            event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
+            error = %error,
+            "the run tokens of an earlier daemon could not be listed: they are left for the next start"
+        ),
+        Err(error) => tracing::warn!(
+            event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
+            error = %error,
+            "the run tokens of an earlier daemon could not be cleaned: the cleaning task failed"
+        ),
+    }
+}
+
 async fn remove_owner_token(home: PathBuf) -> Result<(), DaemonError> {
     tokio::task::spawn_blocking(move || remove_owner(&home))
         .await

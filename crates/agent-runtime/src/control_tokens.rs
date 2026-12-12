@@ -11,6 +11,7 @@ mod scrub;
 mod stored;
 pub use runs::{RunCredential, RunLease, RunTokens, RuntimeSecrets};
 pub use scrub::{ScrubError, scrub_file};
+pub(crate) use stored::scrub_files;
 pub use stored::{
     RUN_TOKENS_DIR, RecoveredRunToken, RunTokenRecovery, StoredRunToken, recover_run_tokens, remove_run_token,
     run_token_dir, stored_run_tokens, write_run_token,
