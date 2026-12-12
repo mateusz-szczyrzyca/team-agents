@@ -470,5 +470,6 @@ protected_paths = [".github/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "Makefile"
 # sandbox = true
 # true keeps one build directory per task between its gates: faster, less strict
 # keep_target = false
-# "off" leaves tests uncounted; "nextest" compares the tip inventory with the gate summary (use for this repository)
+# "off" leaves tests uncounted; "nextest" compares the tip inventory with the gate summary
+# and asks about tests removed since the merge base (use for this repository)
 # census = "off"

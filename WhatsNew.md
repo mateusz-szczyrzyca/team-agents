@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.302.0 · agent-core 0.266.0 — 12.12.2026 — PR #795
+
+### New features
+- [agent] [agent-core] A round that removes a test its merge base had is sent back to the team with the name of each removed test; only the human can allow it, as for a changed test. The base's tests are listed once per commit, with `[verify] census = "nextest"`.
+
+### Configuration
+- [agent] changed: `[verify] census = "nextest"` also compares the tests of the merge base with the tip: a removed test sends the round back.
+
 ## agent 0.301.0 · agent-runtime 0.218.0 — 12.12.2026 — PR #794
 
 ### Enhancements

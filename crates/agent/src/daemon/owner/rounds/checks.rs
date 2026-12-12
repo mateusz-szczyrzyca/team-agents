@@ -8,19 +8,20 @@
 //! (`checks.json`), so that a daemon that restarts goes on. Without a `checks` table for the repository nothing is checked.
 
 use std::path::PathBuf;
+use std::str::FromStr;
 
 use std::collections::BTreeMap;
 
-use agent_core::config::RepoName;
+use agent_core::config::{AbsolutePath, Census, RepoName};
 use agent_core::decide::checks::commits::{self, CommitFinding, Said, Settled};
 use agent_core::decide::checks::release::{
     ReleaseRound, ReleaseText, VersionRound, reserved_release_issues, version_or_release_issues,
 };
-use agent_core::decide::checks::versions;
 use agent_core::decide::checks::{
     DirVersions, FileChange, Issue, Judge, RoundFacts, Subject, TargetVersion, UnchangedLine, allowance_holds,
     assess_pushed, markers,
 };
+use agent_core::decide::checks::{removed_test_issues, versions};
 use agent_core::decide::disclosure::{test_fix_section, with_section};
 use agent_core::decide::release_commits::pending_release;
 use agent_core::decide::round::{AskReason, Checking, ChecksPolicy, ChecksStep, CommitsLeft};
@@ -41,6 +42,7 @@ use super::{Announcement, Lead, PublishError, Pulls};
 use crate::daemon::checks::{
     CommitQuestion, MAX_RELAYS, authored, grouped_decisions, named, questions_with_commits, reason, team_message,
 };
+use crate::daemon::gate::GateQueue;
 use crate::daemon::notice::{NoticeContext, NoticeKind, layout_notification};
 use crate::daemon::questions;
 use crate::daemon::team::Why;
@@ -150,7 +152,9 @@ impl Owner {
                 }
             }
         }
-        let (gathered, assessed) = self.assess_round(site, reviewing, &mut record, &rules).await?;
+        let Some((gathered, assessed)) = self.assess_round(site, reviewing, &mut record, &rules).await? else {
+            return Ok(Some(Held::Waiting));
+        };
         let Assessed {
             issues,
             settled,
@@ -205,15 +209,17 @@ impl Owner {
 
     /// What the checks find in the round of `reviewing`, with what the human and the task list allowed taken away.
     async fn assess_round(
-        &self,
+        &mut self,
         site: Site<'_>,
         reviewing: &Reviewing<'_>,
         record: &mut ChecksRecord,
         rules: &agent_core::config::Checks,
-    ) -> Result<(Gathered, Assessed), PublishError> {
+    ) -> Result<Option<(Gathered, Assessed)>, PublishError> {
         let lead = site.lead;
         let written = self.written_description(site, reviewing).await?;
-        let gathered = self.gather(lead, reviewing, &written).await?;
+        let Some(gathered) = self.gather(lead, reviewing, &written).await? else {
+            return Ok(None);
+        };
         let team_allowances = self
             .parts
             .state
@@ -241,7 +247,7 @@ impl Owner {
             lifted: first.lifted,
             ..judge(&gathered, rules, record, reviewing.items, &team_allowances)
         };
-        Ok((gathered, assessed))
+        Ok(Some((gathered, assessed)))
     }
 
     /// Sends the round back to its lead with what `back` says.
@@ -504,11 +510,11 @@ impl Owner {
 
     /// What git says about the round of `reviewing`, whose pull request somebody described as `description`.
     async fn gather(
-        &self,
+        &mut self,
         lead: &Lead,
         reviewing: &Reviewing<'_>,
         description: &str,
-    ) -> Result<Gathered, PublishError> {
+    ) -> Result<Option<Gathered>, PublishError> {
         let git = &reviewing.ready.git;
         let tip = &reviewing.ready.tip;
         let base = self.base_branch(&lead.repo)?;
@@ -566,7 +572,10 @@ impl Owner {
         };
         let versions = git.crate_versions(&merge_base, tip, &candidates).await?;
         let target = git.target_versions(&Revision::RemoteBranch(base), &candidates).await?;
-        Ok(Gathered {
+        let Some(removed) = self.removed_tests_of(&lead.task, &lead.repo, &merge_base, tip)? else {
+            return Ok(None);
+        };
+        Ok(Some(Gathered {
             facts,
             pushed,
             unchanged,
@@ -574,7 +583,53 @@ impl Owner {
             versions,
             release,
             target,
-        })
+            removed,
+        }))
+    }
+
+    /// The tests that `base` lists and `tip` does not, when the repository's census is `nextest`; empty otherwise.
+    ///
+    /// The listings come from the gate service's cache or from a listing it makes now (see `census.rs` in the gate module).
+    ///
+    /// # Errors
+    /// [`PublishError::Path`] when the task's worktree is not a path, [`PublishError::Census`] when a listing fails.
+    fn removed_tests_of(
+        &mut self,
+        task: &TaskId,
+        repo: &RepoName,
+        base: &CommitId,
+        tip: &CommitId,
+    ) -> Result<Option<Vec<String>>, PublishError> {
+        if self.parts.settings.config.verify().census() != Census::Nextest {
+            return Ok(Some(Vec::new()));
+        }
+        let queue = self
+            .gate
+            .as_ref()
+            .and_then(GateQueue::census)
+            .ok_or_else(|| PublishError::Census {
+                commit: base.clone(),
+                source: Box::new(crate::daemon::gate::GateError::CensusStopped),
+            })?;
+        let path = self.parts.store.home().worktree_dir(repo, task);
+        let source = path
+            .to_str()
+            .ok_or_else(|| PublishError::Path {
+                path: path.clone(),
+                source: None,
+            })
+            .and_then(|text| {
+                AbsolutePath::from_str(text).map_err(|error| PublishError::Path {
+                    path: path.clone(),
+                    source: Some(error),
+                })
+            })?;
+        self.census_checks.get_or_start(
+            queue.clone(),
+            source,
+            (task.clone(), base.clone(), tip.clone()),
+            &self.shutdown,
+        )
     }
 
     /// The release commit in force on the branch of a round and the commit it was made on; `None` when the branch has no
@@ -824,6 +879,8 @@ struct Gathered {
     release: Option<ReleaseInputs>,
     /// The versions that the same directories have at the tip of the target branch, which may have raised them since.
     target: Vec<TargetVersion>,
+    /// The tests the round's merge base lists and its tip does not, by name; empty when the census is off.
+    removed: Vec<String>,
 }
 
 /// The owned release inputs gathered before the pure round decision.
@@ -949,6 +1006,7 @@ fn judge(
             .rest
             .extend(reserved_release_issues(&inputs.settings, &inputs.dirs, &inputs.after));
     }
+    found.rest.extend(removed_test_issues(&gathered.removed));
     let human_only = record.human_only_of(items);
     let allowed_for_all: Vec<Subject> = record
         .allowed_of(items)
@@ -1088,3 +1146,7 @@ async fn pushed_head(git: &Git, branch: &BranchName) -> Result<Option<CommitId>,
 }
 
 mod release;
+
+#[cfg(test)]
+#[path = "tests/census.rs"]
+mod census_tests;
