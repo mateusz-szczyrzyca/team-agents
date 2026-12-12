@@ -267,6 +267,11 @@ mode makes it unreadable to a run; without the sandbox a run that reads the file
 The tokens are never written to the log, the history, the debug bundle or the screen: the daemon redacts them like the
 other secrets.
 
+When a run ends, the daemon removes its token from the run's raw output (`out.jsonl`) and its outcome (`outcome.json`):
+each occurrence is replaced by `[REDACTED]`, and the file is rewritten only when the token occurs in it. A run that
+prints its own environment therefore leaves no token in its debug bundle. If a file cannot be cleaned, the daemon logs
+it as `history_record_incomplete` and the run still ends.
+
 ### Security testing
 
 Be careful with tasks such as "find vulnerabilities", "test the security of X" or penetration tests. An agent

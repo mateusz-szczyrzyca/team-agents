@@ -3,3 +3,6 @@
 
 ### Configuration
 - [agent-core] new: `[control] require_token` (default `false`) — `true` refuses requests of the command line and the dashboard that do not carry the owner's token from `AGENTS_HOME/control.token`.
+
+### Enhancements
+- [agent-runtime] A run's token is removed from its raw output and its outcome when the run ends: each occurrence is replaced by `[REDACTED]`, so a debug bundle holds no run token.
