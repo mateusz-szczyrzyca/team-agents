@@ -398,3 +398,78 @@ fn a_cfg_that_was_there_already_is_read_when_the_module_line_is_added() {
 
     assert_eq!(markers_touching("rs", &lines), [(10, Marker::HidesTests)]);
 }
+
+// Rule: a manifest line is a build-script marker only when its table header, not a comment after it, names the
+// build dependencies: `[dependencies] # see [build-dependencies]` is an ordinary table.
+#[test]
+fn a_comment_that_names_the_build_dependencies_is_no_table_header() {
+    expect(
+        "toml",
+        &[
+            ("[dependencies] # see [build-dependencies] for build-only crates", &[]),
+            ("serde = \"1\" # [build-dependencies]", &[]),
+            ("[dependencies.build-dependencies-helper]", &[]),
+        ],
+    );
+}
+
+// Rule: a build-dependencies table of one crate, and the `build_dependencies` spelling Cargo accepts, are read as the
+// table itself is.
+#[test]
+fn build_dependencies_tables_of_one_crate_and_the_underscore_spelling_are_read() {
+    expect(
+        "toml",
+        &[
+            ("[build-dependencies.cc]", &[Marker::BuildScript]),
+            ("[target.'cfg(unix)'.build-dependencies.cc]", &[Marker::BuildScript]),
+            ("[build_dependencies]", &[Marker::BuildScript]),
+            ("[build_dependencies.cc]", &[Marker::BuildScript]),
+        ],
+    );
+}
+
+// Rule: a `build` key of the package names a build script under another name than `build.rs`, so a line that sets it
+// to a file is a build script; `build = false` and a comment are not.
+#[test]
+fn a_build_key_that_names_a_script_is_read_as_a_build_script() {
+    expect(
+        "toml",
+        &[
+            ("build = \"gen.rs\"", &[Marker::BuildScript]),
+            ("build=\"gen.rs\"", &[Marker::BuildScript]),
+            ("build = 'gen.rs'", &[Marker::BuildScript]),
+            ("build = false", &[]),
+            ("# build = \"gen.rs\"", &[]),
+            ("rebuild = \"gen.rs\"", &[]),
+        ],
+    );
+}
+
+// Rule: a `cfg` on an item that is on the same line as the item does not hide the test module of the next line: the
+// `cfg` applies to that item only.
+#[test]
+fn a_cfg_on_an_item_of_its_own_line_does_not_hide_the_next_test_module() {
+    assert_eq!(
+        markers_in(
+            "rs",
+            &[(1, "#[cfg(unix)] const PLATFORM: bool = true;"), (2, "mod tests;")]
+        ),
+        []
+    );
+    assert_eq!(
+        markers_in("rs", &[(1, "#[cfg(unix)]"), (2, "mod tests;")]),
+        [(1, Marker::HidesTests)]
+    );
+}
+
+// Rule: the Cargo manifest is read by its name, and the other TOML files and lock files are not read for markers.
+#[test]
+fn the_cargo_manifest_is_scanned_by_its_name_and_no_other_toml_file() {
+    let scanned = |text: &str| scans_file(&text.parse::<crate::repo_path::RepoPath>().unwrap());
+    assert!(scanned("Cargo.toml"));
+    assert!(scanned("crates/x/Cargo.toml"));
+    assert!(scanned("src/lib.rs"));
+    assert!(!scanned("config/agents.toml"));
+    assert!(!scanned("Cargo.lock"));
+    assert!(!scanned("README.md"));
+}

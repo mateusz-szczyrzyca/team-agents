@@ -1070,4 +1070,32 @@ mod git_range {
         let git_facts = handle(&repo).round_git_facts(&base, &non_red).await.unwrap();
         assert_eq!(git_facts.inline_tests, []);
     }
+
+    // Rule: the added lines of a round include the lines a Cargo manifest adds, so that a build dependency or a proc macro
+    // reaches the checks; the other lines of a manifest, and the lock file, are not read.
+    #[tokio::test]
+    async fn the_lines_a_manifest_adds_are_in_the_facts_of_a_round() {
+        let (_tmp, repo) = repository();
+        write(&repo, "Cargo.toml", b"[package]\nname = \"x\"\n");
+        write(&repo, "Cargo.lock", b"version = 3\n");
+        let base = commit_all(&repo, "base");
+        write(
+            &repo,
+            "Cargo.toml",
+            b"[package]\nname = \"x\"\n\n[build-dependencies]\ncc = \"1\"\n",
+        );
+        write(&repo, "Cargo.lock", b"version = 3\n# [build-dependencies]\n");
+        let head = commit_all(&repo, "head");
+
+        let facts = handle(&repo).round_facts(&base, &head, "").await.unwrap();
+
+        assert_eq!(
+            facts.added,
+            [
+                added_line("Cargo.toml", 3, ""),
+                added_line("Cargo.toml", 4, "[build-dependencies]"),
+                added_line("Cargo.toml", 5, "cc = \"1\""),
+            ]
+        );
+    }
 }

@@ -182,7 +182,8 @@ pub struct RoundFacts {
     pub files: Vec<FileChange>,
     /// The commits from the merge base to the head, oldest first: a commit comes after its parents.
     pub commits: Vec<CommitFacts>,
-    /// The lines the round added to the files whose extension has markers ([`markers::scans`]).
+    /// The lines the round added to the files that have markers: by extension, or a Cargo manifest
+    /// ([`markers::scans_file`]).
     pub added: Vec<AddedLine>,
     /// The description of the pull request; empty when there is none yet.
     pub description: String,

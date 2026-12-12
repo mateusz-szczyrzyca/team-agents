@@ -112,7 +112,7 @@ const RULES: &[Rule] = &[
         extensions: TOML,
         marker: Marker::BuildScript,
         place: Place::Table,
-        texts: &["build-dependencies]"],
+        texts: &["build-dependencies", "build_dependencies"],
     },
     Rule {
         extensions: TOML,
@@ -123,6 +123,10 @@ const RULES: &[Rule] = &[
             "proc-macro=true",
             "proc_macro = true",
             "proc_macro=true",
+            "build = \"",
+            "build=\"",
+            "build = '",
+            "build='",
         ],
     },
     Rule {
@@ -443,8 +447,11 @@ fn hiding_tests(extension: &str, lines: &[Line<'_>]) -> Vec<(u32, Marker)> {
             continue;
         };
         let same_line = is_tests_module(rest);
+        // The attribute applies to the next line only when nothing else is on its own line: `#[cfg(unix)] const X: u8 = 1;`
+        // is an item that the `cfg` applies to, and the next line is not hidden by it.
         let next_line = lines
             .get(index + 1)
+            .filter(|_| rest.is_empty())
             .filter(|next| next.number == line.number.saturating_add(1))
             .filter(|next| is_tests_module(next.text.trim()))
             .filter(|next| line.added || next.added);
@@ -459,6 +466,22 @@ fn hiding_tests(extension: &str, lines: &[Line<'_>]) -> Vec<(u32, Marker)> {
 fn hiding_cfg(text: &str) -> Option<&str> {
     let (condition, after) = text.strip_prefix("#[cfg(")?.split_once(")]")?;
     (condition != "test").then_some(after.trim())
+}
+
+/// The keys of the table header that `line` of a TOML manifest is: `[target.'cfg(unix)'.build-dependencies]` has the keys
+/// `target`, `cfg(unix)` and `build-dependencies`. A comment after the header is not part of it, and a line that is not
+/// a header has none.
+fn table_keys(line: &str) -> Vec<&str> {
+    let header = line.split_once('#').map_or(line, |(before, _)| before).trim();
+    if !header.starts_with('[') {
+        return Vec::new();
+    }
+    header
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split('.')
+        .map(|key| key.trim().trim_matches(['\'', '"']))
+        .collect()
 }
 
 /// Whether `text` starts a test module: `mod tests`, with or without a visibility, as a word of its own.
@@ -484,7 +507,7 @@ impl Place {
                 .match_indices(text)
                 .any(|(at, _)| line.get(..at).is_some_and(|before| !before.contains(['"', '`', '/']))),
             Self::Anywhere => line.contains(text),
-            Self::Table => line.starts_with('[') && line.contains(text),
+            Self::Table => table_keys(line).contains(&text),
             Self::Applied => {
                 CFG_ATTR.iter().any(|start| line.starts_with(start))
                     && line.match_indices(text).any(|(at, _)| {
