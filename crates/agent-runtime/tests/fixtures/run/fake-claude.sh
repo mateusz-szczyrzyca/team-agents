@@ -133,6 +133,13 @@ finish_done() {
   result false 'Finished the item.\nSTATUS: DONE'
 }
 
+# Commits every file of the worktree as the input of a check: what an agent that ends its run with a commit leaves.
+commit_inputs() {
+  git init -q -b main
+  git add -A
+  git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false commit -q -m "Commit the check inputs"
+}
+
 # Commits a file and leaves another in the tree: what a run that did some work leaves.
 leave_work() {
   echo "the work" > work.txt
@@ -238,6 +245,60 @@ finish_calls() {
 
 case $scenario in
   done) finish_done ;;
+  done-with-committed-inputs)
+    git init -q -b main
+    git add -A
+    git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false commit -q -m "Commit the check inputs"
+    finish_done
+    ;;
+  done-after-ok-with-committed-inputs)
+    runs=1
+    if [[ -f .fake-runs ]]; then runs=$(( $(< .fake-runs) + 1 )); fi
+    whole .fake-runs "$runs"
+    if ((runs == 1)); then
+      commit_inputs
+      finish_done
+    else
+      init
+      for _ in $(seq 1 600); do
+        [[ -f ok.txt ]] && break
+        sleep 0.05
+      done
+      [[ -f ok.txt ]] || { echo "the test never created ok.txt for run $runs" >&2; exit 65; }
+      say "working"
+      commit_inputs
+      result false 'Finished the item.\nSTATUS: DONE'
+    fi
+    ;;
+  done-on-resume-after-with-committed-inputs\ *)
+    path=${scenario#done-on-resume-after-with-committed-inputs }
+    init
+    if [[ $resumed == yes ]]; then
+      while [[ ! -f $path ]]; do
+        say "working"
+        sleep 0.02
+      done
+    fi
+    say "working"
+    commit_inputs
+    result false 'Finished the item.\nSTATUS: DONE'
+    ;;
+  fail-with-committed-inputs)
+    commit_inputs
+    init; result false 'I could not do it.\nSTATUS: FAILED'
+    ;;
+  sleep-with-committed-inputs)
+    commit_inputs
+    init; result false 'Going to sleep.\nSTATUS: SLEEPING'
+    ;;
+  questions-with-committed-inputs\ *)
+    init
+    path=${scenario#questions-with-committed-inputs }
+    mkdir -p "$(dirname "$path")"
+    printf '# Questions — fake\n\n## 1. Which store?\na) memory\nb) disk\n\n**Recommended:** a) — simpler (fake)\n\n**Verdict:**\n' > "$path"
+    commit_inputs
+    result false 'I need answers.\nSTATUS: QUESTIONS'
+    ;;
   calls) finish_calls ;;
   done-exit-3) finish_done; exit 3 ;;
   serena-reads)

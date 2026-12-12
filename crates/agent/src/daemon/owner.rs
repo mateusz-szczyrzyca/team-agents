@@ -18,6 +18,7 @@ mod bound;
 mod briefing;
 mod bus_records;
 mod census;
+mod check_checkout;
 mod checkpoint;
 mod commit_reminder;
 mod context_reminder;
@@ -2471,13 +2472,20 @@ impl Owner {
                             .and_then(|found| found.member.current_run().map(|current| current.id().clone()))
                     });
                     if let Some(run_id) = run_id {
-                        let ended_at = self
+                        let ended_at = match self
                             .parts
                             .state
                             .find_task(task)
                             .and_then(|found| found.member.plan_running_check())
                             .and_then(|check| check.ended_at)
-                            .map_or_else(|| Timestamp::now(&self.parts.clock), Ok)?;
+                            .map_or_else(|| Timestamp::now(&self.parts.clock), Ok)
+                        {
+                            Ok(ended_at) => ended_at,
+                            Err(error) => {
+                                job.close().await;
+                                return Err(error.into());
+                            }
+                        };
                         if let Some((_, mut member)) = self.parts.state.find_task_mut(task) {
                             member.set_plan_running_check(Some(agent_core::state::RunningPlanCheck {
                                 run: run_id,
@@ -2487,7 +2495,10 @@ impl Owner {
                                 final_message: run.final_message.clone(),
                                 ended_at: Some(ended_at),
                             }));
-                            self.save().await?;
+                            if let Err(error) = self.save().await {
+                                job.close().await;
+                                return Err(error);
+                            }
                         }
                     }
                     let abort = self.start_command_checks(task, *job);

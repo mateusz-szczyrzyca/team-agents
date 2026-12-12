@@ -556,6 +556,9 @@ Do several.
 ";
     committing_plan_script(&rig, "first", plan, "one.txt");
     committing_plan_script_waiting(&rig, "second", plan, "missing.txt", "continue.signal");
+    let exclude = rig.repo.join(".git/info/exclude");
+    let ignored = std::fs::read_to_string(&exclude).unwrap();
+    std::fs::write(exclude, format!("{ignored}\n.fake-*\ncontinue.signal\n")).unwrap();
     rig.start().await;
 
     let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;

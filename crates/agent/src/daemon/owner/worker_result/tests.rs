@@ -1046,3 +1046,203 @@ async fn a_damaged_file_returned_to_the_requester_is_one_record_of_the_history()
     assert_eq!(rows[0].fields()["step"], "2.1");
     assert_eq!(rows[0].fields()["request"], "H1");
 }
+
+#[tokio::test]
+async fn a_worker_check_judges_the_captured_commit_and_removes_its_checkout() {
+    use crate::fixtures::{repo, task};
+
+    let (daemon, mut owner) = pair_daemon().await;
+    let worktree = daemon.home.worktree_dir(&repo(), &task(2));
+    std::fs::create_dir_all(&worktree).unwrap();
+    git(&worktree, &["init", "-q", "-b", "main"]);
+    std::fs::write(worktree.join("marker.txt"), "judged\n").unwrap();
+    git(&worktree, &["add", "-A"]);
+    git(&worktree, &["commit", "-q", "-m", "Judged"]);
+    let head = git(&worktree, &["rev-parse", "HEAD"]).trim().to_owned();
+    std::fs::write(worktree.join("marker.txt"), "later\n").unwrap();
+    git(&worktree, &["commit", "-q", "-am", "Later"]);
+    std::fs::write(worktree.join("live-only.txt"), "uncommitted\n").unwrap();
+    let task_dir = daemon.home.task_dir(&task(2));
+    std::fs::create_dir_all(&task_dir).unwrap();
+    let mut captured = checked(&["marker.txt"], &[], None);
+    captured.head = Some(head.clone());
+
+    owner.start_request_check(
+        &task_dir,
+        a_matching_pending(),
+        captured,
+        "1.1".parse().unwrap(),
+        "/bin/sh -c 'test \"$(cat marker.txt)\" = judged && test ! -e live-only.txt && git rev-parse HEAD && pwd && printf \"%s\\n\" \"$TMPDIR\"'".to_owned(),
+        None,
+    );
+    let (_, found) = owner.request_checks.join_next_with_id().await.unwrap().unwrap();
+
+    assert_eq!(found.outcome, CheckOutcome::Passed, "{found:?}");
+    let lines: Vec<_> = found.tail.lines().collect();
+    assert_eq!(lines.len(), 3, "{found:?}");
+    assert_eq!(lines[0], head);
+    let checkout = Path::new(lines[1]);
+    let temporary = Path::new(lines[2]);
+    assert!(checkout.starts_with(daemon.home.root().join("verify")));
+    assert!(!checkout.exists(), "verification checkout must be removed");
+    assert!(!temporary.exists(), "verification TMPDIR must be removed");
+    assert_eq!(std::fs::read_to_string(worktree.join("marker.txt")).unwrap(), "later\n");
+}
+
+#[tokio::test]
+async fn a_request_without_files_captures_its_commit_before_starting_its_check() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::super::fixture::{Daemon, pair_state};
+    use crate::fixtures::{repo, task};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let program = scratch.path().join("bus");
+    let command =
+        "/bin/sh -c 'test \"$(cat marker.txt)\" = judged && test ! -e live-only.txt && git rev-parse HEAD && pwd'";
+    let work = serde_json::json!({"step": "1.1", "check": command, "files": []});
+    std::fs::write(&program, format!("#!/bin/sh\ncat <<'WORK'\n{work}\nWORK\n")).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let daemon = Daemon::new(&pair_state(), Some(&program));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let worktree = daemon.home.worktree_dir(&repo(), &task(2));
+    std::fs::create_dir_all(&worktree).unwrap();
+    git(&worktree, &["init", "-q", "-b", "main"]);
+    std::fs::write(worktree.join("marker.txt"), "judged\n").unwrap();
+    git(&worktree, &["add", "-A"]);
+    git(&worktree, &["commit", "-q", "-m", "Judged"]);
+    let head = git(&worktree, &["rev-parse", "HEAD"]).trim().to_owned();
+    let pending = a_matching_pending();
+
+    let super::Gathered::Check(captured, step, text) = owner.gather_request(&pending, None).await else {
+        panic!("a request with a step and command must be checked");
+    };
+    assert_eq!(captured.head.as_deref(), Some(head.as_str()));
+    assert_eq!(captured.files, Vec::<String>::new());
+    assert!(!captured.committed, "facts need no new commit");
+    std::fs::write(worktree.join("marker.txt"), "later\n").unwrap();
+    git(&worktree, &["commit", "-q", "-am", "Later"]);
+    std::fs::write(worktree.join("live-only.txt"), "uncommitted\n").unwrap();
+    let task_dir = daemon.home.task_dir(&task(2));
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    owner.start_request_check(&task_dir, pending, captured, step, text, None);
+    let (_, found) = owner.request_checks.join_next_with_id().await.unwrap().unwrap();
+
+    assert_eq!(found.outcome, CheckOutcome::Passed, "{found:?}");
+    let lines: Vec<_> = found.tail.lines().collect();
+    assert_eq!(lines.len(), 2, "{found:?}");
+    assert_eq!(lines[0], head);
+    let checkout = Path::new(lines[1]);
+    assert!(checkout.starts_with(daemon.home.root().join("verify")));
+    assert!(!checkout.exists(), "verification checkout must be removed");
+    assert_eq!(std::fs::read_to_string(worktree.join("marker.txt")).unwrap(), "later\n");
+}
+
+#[tokio::test]
+async fn nonexecuting_request_checks_do_not_require_a_repository_or_verification() {
+    for (text, seconds, expected, reason) in [
+        ("reviewer", 60, CheckOutcome::Absent, None),
+        ("test -f result", 0, CheckOutcome::Absent, None),
+        ("agent gate", 60, CheckOutcome::Failed, Some("refused gate command")),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let found = run_request_check(RequestCheck::new(
+            Err("no repository".to_owned()),
+            scratch.path().join("task"),
+            "1.1".parse().unwrap(),
+            text.to_owned(),
+            seconds,
+            vec!["agent gate".to_owned()],
+        ))
+        .await;
+        assert_eq!(found.outcome, expected, "{text}: {found:?}");
+        if let Some(reason) = reason {
+            assert!(found.reason.as_deref().unwrap().contains(reason), "{found:?}");
+        } else {
+            assert_eq!(found.reason, None, "{found:?}");
+        }
+        assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn gathering_facts_for_nonexecuting_checks_skips_git_but_files_still_require_it() {
+    use super::super::fixture::{Daemon, pair_state};
+    use std::os::unix::fs::PermissionsExt;
+    for (check, files, seconds) in [
+        ("reviewer", vec![], 60),
+        ("agent gate", vec![], 60),
+        ("test -f result", vec![], 0),
+        ("reviewer", vec!["result.txt"], 60),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let program = scratch.path().join("bus");
+        let work = serde_json::json!({"step": "1.1", "check": check, "files": files});
+        std::fs::write(&program, format!("#!/bin/sh\ncat <<'WORK'\n{work}\nWORK\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let daemon = Daemon::new(&pair_state(), Some(&program));
+        let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+        std::fs::write(
+            daemon.home.config_file(),
+            config.replace("[plan]", &format!("[plan]\ncheck_seconds = {seconds}")),
+        )
+        .unwrap();
+        let (owner, _sinks) = daemon.bare_owner().await;
+        let gathered = owner.gather_request(&a_matching_pending(), None).await;
+        if files.is_empty() {
+            let super::Gathered::Check(checked, _, _) = gathered else {
+                panic!("facts need no Git")
+            };
+            assert_eq!(checked.head, None);
+        } else {
+            assert!(
+                matches!(gathered, super::Gathered::Wrong(_, _)),
+                "file results must still validate Git"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn worker_checks_report_the_injected_unavailable_sandbox_before_using_git() {
+    use agent_core::config::AbsolutePath;
+    use agent_runtime::sandbox::KernelSupport;
+    let scratch = tempfile::tempdir().unwrap();
+    let home: AbsolutePath = scratch.path().to_str().unwrap().parse().unwrap();
+    let config =
+        agent_core::config::Config::from_toml_str("[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n").unwrap();
+    for (support, reason) in [
+        (KernelSupport::UnsupportedOs, "sandbox is not supported on this system"),
+        (KernelSupport::NoLandlock, "Landlock is not available on this kernel"),
+    ] {
+        for text in ["test -f result.txt", "exists result.txt"] {
+            let mut job = RequestCheck::new(
+                Ok(scratch.path().join("not-a-repository")),
+                scratch.path().join("task"),
+                "1.1".parse().unwrap(),
+                text.to_owned(),
+                60,
+                vec![],
+            );
+            job.verification = Ok(super::RequestVerification {
+                settings: super::CheckoutSettings::with_support(
+                    *config.verify(),
+                    &scratch.path().join("lock"),
+                    &home,
+                    support,
+                )
+                .unwrap(),
+                agent_binary_dir: home.clone(),
+                task: "task-20261211-002641-dh30".parse().unwrap(),
+                head: "1111111111111111111111111111111111111111".parse().unwrap(),
+            });
+            let found = run_request_check(job).await;
+            assert_eq!(found.outcome, CheckOutcome::Failed, "{found:?}");
+            let actual = found.reason.as_deref().unwrap();
+            assert!(actual.contains("sandbox_unavailable"), "{found:?}");
+            assert!(actual.contains(reason), "{found:?}");
+            assert!(!scratch.path().join("verify").exists());
+        }
+    }
+}
