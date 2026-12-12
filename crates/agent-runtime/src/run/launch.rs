@@ -29,7 +29,7 @@ mod sandbox;
 pub(super) const STDOUT_FILE: &str = "out.jsonl";
 
 /// The file of a run's standard error, in its directory.
-const STDERR_FILE: &str = "err.log";
+pub(super) const STDERR_FILE: &str = "err.log";
 
 /// The file a prompt too long for a command line is written to, in the run's directory.
 const PROMPT_FILE: &str = "prompt.md";

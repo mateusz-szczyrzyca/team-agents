@@ -18,12 +18,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_core::config::{AbsolutePath, OpenQuestions};
+use agent_core::decide::control::TokenRequirement;
 use agent_core::local_time::Zone;
 use agent_core::log::LogEvent;
+use agent_core::protocol::ControlToken;
 use agent_runtime::agentbus::AgentBus;
 use agent_runtime::autopilot_prompts::{AutopilotPrompts, AutopilotPromptsError};
 use agent_runtime::checks_prompts::{ChecksPrompts, ChecksPromptsError};
 use agent_runtime::clock::SharedClock;
+use agent_runtime::control_tokens::{RunTokens, RuntimeSecrets, TokenError, remove_owner, write_owner};
 use agent_runtime::editor::{SocketDirs, VscodeOpener};
 use agent_runtime::harness_prompts::{HarnessPrompts, HarnessPromptsError};
 use agent_runtime::history::{HistoryLayer, Scoped};
@@ -47,6 +50,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use self::owner::{EVENT_BACKLOG, INBOX, MAX_RUNS, Owner, OwnerError, OwnerParts, Pulls, PullsError};
 use self::server::ServerError;
 
+mod access;
 mod bus_host;
 mod bus_security;
 mod checks;
@@ -148,6 +152,12 @@ pub(crate) enum DaemonError {
     /// The socket cannot be removed.
     #[error("cannot remove the socket of the daemon")]
     RemoveSocket(#[source] std::io::Error),
+    /// The owner's token cannot be generated, written or removed; the daemon does not serve without it.
+    #[error("cannot maintain the owner's control token")]
+    OwnerToken(#[source] TokenError),
+    /// A task that writes or removes the owner's token ends without a result.
+    #[error("the task of the owner's control token did not finish")]
+    OwnerTokenTask(#[source] JoinError),
     /// The owner of the state stopped with an error.
     #[error("the owner of the state stopped")]
     Owner(#[from] OwnerError),
@@ -339,6 +349,42 @@ async fn load_daemon_texts(setup: &DaemonSetup, settings: &Settings) -> Result<D
     })
 }
 
+/// Opens the state store of the home. A home already held by another daemon is reported as such, not as an I/O error.
+async fn open_store(home: &Home) -> Result<Arc<StateStore>, DaemonError> {
+    match StateStore::open(home.clone()).await {
+        Ok(store) => Ok(Arc::new(store)),
+        Err(StoreError::HomeLocked { path }) => Err(DaemonError::AlreadyRunning { path }),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The directory of the agent binary the daemon runs: the one the setup gives (tests), or the one next to this executable.
+fn binary_dir_of_setup(configured: Option<AbsolutePath>) -> Result<AbsolutePath, DaemonError> {
+    match configured {
+        Some(dir) => Ok(dir),
+        None => Ok(resolve_agent_binary_dir()?),
+    }
+}
+
+/// The timings of a daemon: the ones the setup gives (tests), or the defaults with the watchdog of the configuration.
+fn configured_timings(configured: Option<Timings>, settings: &Settings) -> Timings {
+    configured.unwrap_or_else(|| Timings {
+        tick: TICK,
+        run: RunTimings::from_config(settings.config.watchdog()),
+    })
+}
+
+/// Builds the gate that every request passes before its dispatch: the owner's token is always accepted, and a missing
+/// token is refused only when `[control] require_token` is set.
+fn access_gate(settings: &Settings, owner_token: ControlToken, run_tokens: RunTokens) -> Arc<access::AccessGate> {
+    let requirement = if settings.config.control().require_token() {
+        TokenRequirement::Required
+    } else {
+        TokenRequirement::Optional
+    };
+    Arc::new(access::AccessGate::new(owner_token, requirement, run_tokens))
+}
+
 /// Runs the daemon with either the process-wide logging layer supplied by the command or a scoped test layer.
 #[expect(
     clippy::too_many_lines,
@@ -351,38 +397,35 @@ async fn run_with_rng_and_log_layer(
     shutdown: CancellationToken,
     installed_log_layer: Option<HistoryLayer>,
 ) -> Result<(), DaemonError> {
-    let store = match StateStore::open(setup.home.clone()).await {
-        Ok(store) => Arc::new(store),
-        Err(StoreError::HomeLocked { path }) => return Err(DaemonError::AlreadyRunning { path }),
-        Err(error) => return Err(error.into()),
-    };
+    let store = open_store(&setup.home).await?;
     let settings = Arc::new(Settings::load(&setup.home).await?);
     let log_layer = daemon_log_layer(&settings, &setup, installed_log_layer);
     let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(log_layer.clone()).into();
     let daemon_texts = load_daemon_texts(&setup, &settings).await?;
     let bus = make_bus(&setup.home, &settings);
     let state = store.load().await?;
-    let timings = setup.timings.unwrap_or_else(|| Timings {
-        tick: TICK,
-        run: RunTimings::from_config(settings.config.watchdog()),
-    });
+    let timings = configured_timings(setup.timings, &settings);
     let opened = history::open(&settings, &setup.home)
         .with_subscriber(dispatch.clone())
         .await;
     log_layer.attach_history(opened.history.clone());
-    let agent_binary_dir = setup
-        .agent_binary_dir
-        .clone()
-        .map_or_else(resolve_agent_binary_dir, Ok)?;
+    let agent_binary_dir = binary_dir_of_setup(setup.agent_binary_dir.clone())?;
+    let (owner_token, run_tokens) = control_credentials(&log_layer)?;
+    let access = access_gate(&settings, owner_token.clone(), run_tokens.clone());
     let task_git = agent_runtime::git::task::TaskGit::new(store.home().clone());
     let engine = build_run_engine(
         (&store, &daemon_texts, &settings, &setup),
         timings.run,
         agent_binary_dir.clone(),
         opened.history.clone(),
+        run_tokens.clone(),
         task_git.clone(),
     );
     let notifier = Notifier::from_config(settings.config.notifications(), store.home(), &settings.secrets);
+    // The token is written before the socket is bound: a client that finds the socket must find the token too. A daemon
+    // that fails to bind leaves the file behind; no daemon listens then, and the next start replaces it.
+    write_owner_token(setup.home.root().to_path_buf(), owner_token.clone()).await?;
+    recover_run_tokens(setup.home.root().to_path_buf()).await;
     let listener = server::bind(&setup.home).await?;
 
     let (inbox, requests) = mpsc::channel(INBOX);
@@ -393,7 +436,10 @@ async fn run_with_rng_and_log_layer(
     let serving = shutdown.clone();
     // The side tasks are scoped, not only polled with the subscriber: one that is still going when the daemon ends is
     // dropped with it, and its spans close in the registry that made them.
-    sides.spawn(Scoped::new(server::serve(listener, inbox, serving), dispatch.clone()));
+    sides.spawn(Scoped::new(
+        server::serve_gated(listener, inbox, Arc::clone(&access), serving),
+        dispatch.clone(),
+    ));
     let emergency_notifier = notifier.clone();
     sides.spawn(Scoped::new(
         notifier::run(deliveries, notifier, opened.history.clone()),
@@ -457,16 +503,19 @@ async fn run_with_rng_and_log_layer(
     log_layer.detach_history();
     history::close(opened.writer).await;
     server::remove(&setup.home).await.map_err(DaemonError::RemoveSocket)?;
+    let owner_removed = remove_owner_token(setup.home.root().to_path_buf()).await;
     owned_end?;
-    failure.map_or(Ok(()), Err)
+    failure.map_or(Ok(()), Err)?;
+    owner_removed
 }
 
-/// Builds the daemon's run engine sharing `task_git` and `history`.
+/// Builds the daemon's run engine sharing `task_git`, `run_tokens`, and `history`.
 fn build_run_engine(
     (store, daemon_texts, settings, setup): (&Arc<StateStore>, &DaemonTexts, &Settings, &DaemonSetup),
     timings: agent_runtime::run::RunTimings,
     agent_binary_dir: AbsolutePath,
     history: agent_runtime::history::History,
+    run_tokens: RunTokens,
     task_git: agent_runtime::git::task::TaskGit,
 ) -> RunEngine {
     RunEngine::new(EngineParts {
@@ -481,6 +530,7 @@ fn build_run_engine(
         agent_binary_dir,
     })
     .with_history(history)
+    .with_control_tokens(run_tokens)
     .with_prompts_dir(setup.prompts_dir.clone())
     .with_task_git(task_git)
 }
@@ -622,4 +672,52 @@ fn vscode_opener(settings: &Settings, surroundings: &Surroundings) -> VscodeOpen
             fallback: surroundings.fallback_dir.clone(),
         },
     )
+}
+
+/// Writes the owner's token into `home` on a blocking thread, before the socket serves a request.
+async fn write_owner_token(home: PathBuf, token: ControlToken) -> Result<(), DaemonError> {
+    tokio::task::spawn_blocking(move || write_owner(&home, &token))
+        .await
+        .map_err(DaemonError::OwnerTokenTask)?
+        .map_err(DaemonError::OwnerToken)
+}
+
+/// Cleans the runs that a dead daemon left: the token of each is replaced in its files and its token file is removed.
+/// Best-effort: a failure is logged where it happens, and the daemon starts anyway; a token file that stayed is tried
+/// again at the next start.
+async fn recover_run_tokens(home: PathBuf) {
+    let recovered = tokio::task::spawn_blocking(move || agent_runtime::control_tokens::recover_run_tokens(&home)).await;
+    match recovered {
+        // Each run that could not be cleaned was logged with its cause where the cleaning failed.
+        Ok(Ok(_runs)) => {}
+        Ok(Err(error)) => tracing::warn!(
+            event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
+            error = %error,
+            "the run tokens of an earlier daemon could not be listed: they are left for the next start"
+        ),
+        Err(error) => tracing::warn!(
+            event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
+            error = %error,
+            "the run tokens of an earlier daemon could not be cleaned: the cleaning task failed"
+        ),
+    }
+}
+
+/// Removes the owner's token from `home` on a blocking thread, once the socket has stopped serving.
+async fn remove_owner_token(home: PathBuf) -> Result<(), DaemonError> {
+    tokio::task::spawn_blocking(move || remove_owner(&home))
+        .await
+        .map_err(DaemonError::OwnerTokenTask)?
+        .map_err(DaemonError::OwnerToken)
+}
+
+/// Makes the owner's token and the registry of the runs' tokens, and gives the secrets they make to the log layer, so
+/// that the history and the log redact them; the layer is already attached to the history and takes the same set.
+fn control_credentials(log_layer: &HistoryLayer) -> Result<(ControlToken, RunTokens), DaemonError> {
+    let owner = crate::control_tokens::generate().map_err(DaemonError::OwnerToken)?;
+    let secrets = RuntimeSecrets::default();
+    secrets.register(&owner);
+    log_layer.use_runtime_secrets(secrets.clone());
+    let runs = RunTokens::new(crate::control_tokens::generate, secrets);
+    Ok((owner, runs))
 }

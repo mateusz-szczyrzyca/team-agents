@@ -1,0 +1,617 @@
+//! The `agent` binary as a daemon with control authentication: the owner's token file, its rotation at a restart, and
+//! the refusal of what a run may not ask.
+
+#[cfg(test)]
+mod control_daemon_process {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Output, Stdio};
+    use std::str::FromStr;
+    use std::time::{Duration, Instant};
+
+    use agent_core::config::AbsolutePath;
+    use agent_runtime::store::Home;
+    use rustix::process::{Pid, Signal};
+
+    /// The longest any wait of these tests lasts.
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    /// A daemon process that is killed and waited for when the guard is dropped.
+    struct Daemon(Option<Child>);
+
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            if let Some(child) = self.0.as_mut() {
+                // The process may have ended already; the test checks what matters, the file and the socket.
+                let _ignored_when_already_gone = child.kill();
+                let _ignored_when_already_waited = child.wait();
+            }
+        }
+    }
+
+    fn agent() -> Command {
+        Command::new(env!("CARGO_BIN_EXE_agent"))
+    }
+
+    fn abs(path: &Path) -> AbsolutePath {
+        AbsolutePath::from_str(path.to_str().unwrap()).unwrap()
+    }
+
+    fn prompts() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts")
+    }
+
+    /// A home with a configuration whose `claude` is the stand-in, and no state.
+    fn home() -> (tempfile::TempDir, Home) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::new(&abs(dir.path()));
+        let fake = format!(
+            "{}/../agent-runtime/tests/fixtures/run/fake-claude.sh",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::write(
+            home.config_file(),
+            format!(
+                "[agents.claude-1]\ncli = \"claude\"\n[plan]\nbounces = 0\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{fake}\"\n\
+                 [repos.team-agents]\nbase_branch = \"main\"\ngate = [\"true\"]\n[disk]\nlow_free_gb = 0\nmin_free_gb = 0\n"
+            ),
+        )
+        .unwrap();
+        (dir, home)
+    }
+
+    fn start_daemon(home: &Home) -> Daemon {
+        Daemon(Some(
+            agent()
+                .arg("daemon")
+                .arg("--prompts-dir")
+                .arg(prompts())
+                .env("AGENTS_HOME", home.root())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        ))
+    }
+
+    /// Calls `check` until it returns true, for at most [`PATIENCE`].
+    fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+        let deadline = Instant::now() + PATIENCE;
+        while !check() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Stops the daemon with SIGTERM and waits for it to end.
+    fn stop(mut daemon: Daemon) -> Output {
+        let child = daemon.0.take().unwrap();
+        let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
+        rustix::process::kill_process(pid, Signal::TERM).unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    /// The owner's token as the file holds it.
+    fn owner_token(home: &Home) -> String {
+        std::fs::read_to_string(home.root().join("control.token")).unwrap()
+    }
+
+    #[test]
+    fn owner_token_file_is_private_at_start_and_removed_at_shutdown_and_renewed_at_restart() {
+        let (_dir, home) = home();
+        let token_file = home.root().join("control.token");
+
+        let first = start_daemon(&home);
+        eventually("the socket", || home.socket_file().exists());
+        assert!(token_file.exists(), "the daemon writes the owner's token at start");
+        let mode = std::fs::metadata(&token_file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let token = owner_token(&home);
+        assert_eq!(token.len(), 64);
+        assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let ended = stop(first);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        assert!(!token_file.exists(), "a clean shutdown removes the owner's token");
+
+        let second = start_daemon(&home);
+        eventually("the socket of the second daemon", || home.socket_file().exists());
+        let renewed = owner_token(&home);
+        drop(stop(second));
+        assert_ne!(renewed, token, "a restart writes a new owner's token");
+    }
+
+    const TEAM: &str = "team-20261111-153000-t5m8";
+    const TASK: &str = "task-20261111-153001-k3x9";
+    const OTHER_TASK: &str = "task-20261111-153002-m4n5";
+    const LIST: &str = "Build it.\n\n1. Feature\n[ ] 1.1 Item\n    Do it.\n";
+
+    /// A state with one solo team, and its worktree running the commands in `commands`, one agent command a line.
+    fn seed_run(home: &Home, commands: &str) -> std::path::PathBuf {
+        use std::str::FromStr as _;
+
+        use agent_core::config::RepoName;
+        use agent_core::ids::{TaskId, TeamId};
+        use agent_core::state::{Crew, Member, MergeMode, Participant, State, TaskListText, Team, Timestamp};
+
+        let task = TaskId::from_str(TASK).unwrap();
+        let repo = RepoName::from_str("team-agents").unwrap();
+        let member = Member::new(task.clone(), Participant::Normal("claude-1".parse().unwrap()));
+        let team = Team::new(
+            TeamId::from_str(TEAM).unwrap(),
+            repo.clone(),
+            Timestamp::from_str("2026-11-11T19:15:00Z").unwrap(),
+            MergeMode::Autopilot,
+            TaskListText::new(LIST.to_owned()).unwrap(),
+            Crew::solo(member).unwrap(),
+        );
+        let mut state = State::new();
+        state.insert_team(team).unwrap();
+        std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
+        let worktree = home.worktree_dir(&repo, &task);
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(worktree.join(".fake-scenario"), "agent-script").unwrap();
+        std::fs::write(worktree.join(".fake-agent-commands"), commands).unwrap();
+        worktree.join(".fake-agent-results")
+    }
+
+    /// The lines the run's commands left in `results`: the exit status, the command and its output.
+    fn results(results: &Path) -> Vec<Vec<String>> {
+        std::fs::read_to_string(results)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.split('\t').map(str::to_owned).collect())
+            .collect()
+    }
+
+    #[test]
+    fn a_run_is_refused_every_request_but_the_gate_of_its_own_task() {
+        let (_dir, home) = home();
+        // `stop` goes last: a stop that is served waits for the run, which waits for this command.
+        let commands = format!("say {TEAM} hello\ngate {OTHER_TASK}\ngate\nstop {TEAM}\n");
+        let results_file = seed_run(&home, &commands);
+        let daemon = start_daemon(&home);
+
+        eventually("the answers to the first three commands", || {
+            results(&results_file).len() >= 3
+        });
+        let refused_line = format!("a run may ask the daemon only for the gate of its own task ({TASK})");
+        let answers = results(&results_file);
+        assert_ne!(answers[0][0], "0", "say must be refused: {:?}", answers[0]);
+        assert!(answers[0][2].contains(&refused_line), "{:?}", answers[0]);
+        assert_ne!(
+            answers[1][0], "0",
+            "another task's gate must be refused: {:?}",
+            answers[1]
+        );
+        assert!(answers[1][2].contains(&refused_line), "{:?}", answers[1]);
+        assert!(
+            !answers[2][2].contains(&refused_line),
+            "the own gate is served: {:?}",
+            answers[2]
+        );
+
+        eventually("the answer to stop", || results(&results_file).len() == 4);
+        let answers = results(&results_file);
+        drop(stop(daemon));
+        assert_ne!(answers[3][0], "0", "stop must be refused: {:?}", answers[3]);
+        assert!(answers[3][2].contains(&refused_line), "{:?}", answers[3]);
+    }
+
+    /// Writes `[control] require_token` into the home's configuration.
+    fn set_require_token(home: &Home, value: bool) {
+        let mut config = std::fs::read_to_string(home.config_file()).unwrap();
+        config = format!("{config}[control]\nrequire_token = {value}\n");
+        std::fs::write(home.config_file(), config).unwrap();
+    }
+
+    /// `agent status --json` run as the owner: no run's variables, so the command sends the owner's token it reads.
+    fn owner_status(home: &Home) -> Output {
+        agent()
+            .arg("status")
+            .arg("--json")
+            .env("AGENTS_HOME", home.root())
+            .env_remove("AGENT_RUN_HOME")
+            .env_remove("AGENT_RUN_TASK")
+            .env_remove("AGENT_RUN_TOKEN")
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn owner_request_with_require_token_true_needs_the_owner_token_file() {
+        let (_dir, home) = home();
+        set_require_token(&home, true);
+        let token_file = home.root().join("control.token");
+        let daemon = start_daemon(&home);
+        eventually("the socket", || home.socket_file().exists());
+
+        let with_token = owner_status(&home);
+        assert!(
+            with_token.status.success(),
+            "{}",
+            String::from_utf8_lossy(&with_token.stderr)
+        );
+
+        std::fs::write(&token_file, "0".repeat(64)).unwrap();
+        let wrong = owner_status(&home);
+        assert!(!wrong.status.success(), "a wrong owner's token is refused");
+        assert!(String::from_utf8_lossy(&wrong.stderr).contains("no valid owner's token"));
+
+        std::fs::remove_file(&token_file).unwrap();
+        let missing = owner_status(&home);
+        assert!(
+            !missing.status.success(),
+            "a request without the owner's token is refused"
+        );
+        assert!(String::from_utf8_lossy(&missing.stderr).contains("no valid owner's token"));
+
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+        let log = String::from_utf8_lossy(&ended.stderr);
+        assert!(
+            log.contains("control_refused"),
+            "a refused owner request is logged: {log}"
+        );
+    }
+
+    #[test]
+    fn owner_request_with_require_token_false_is_served_without_a_token_but_not_with_a_wrong_or_old_one() {
+        let (_dir, home) = home();
+        let token_file = home.root().join("control.token");
+        let first = start_daemon(&home);
+        eventually("the socket", || home.socket_file().exists());
+        let old_token = owner_token(&home);
+        drop(stop(first));
+
+        let second = start_daemon(&home);
+        eventually("the socket of the second daemon", || home.socket_file().exists());
+        std::fs::remove_file(&token_file).unwrap();
+        let without = owner_status(&home);
+        assert!(without.status.success(), "{}", String::from_utf8_lossy(&without.stderr));
+
+        std::fs::write(&token_file, &old_token).unwrap();
+        let old = owner_status(&home);
+        assert!(!old.status.success(), "a token of an earlier start is refused");
+        assert!(String::from_utf8_lossy(&old.stderr).contains("no valid owner's token"));
+        drop(stop(second));
+    }
+
+    #[test]
+    fn each_refused_run_request_is_logged_as_control_refused_and_changes_nothing() {
+        let (_dir, home) = home();
+        let commands = format!("say {TEAM} hello\ngate {OTHER_TASK}\ngate\nstop {TEAM}\n");
+        let results_file = seed_run(&home, &commands);
+        let daemon = start_daemon(&home);
+        eventually("the answer to stop", || results(&results_file).len() == 4);
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+
+        let log = String::from_utf8_lossy(&ended.stderr).into_owned();
+        let refused: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("event=control_refused"))
+            .collect();
+        assert_eq!(refused.len(), 3, "say, another task's gate and stop are refused: {log}");
+        for command in ["say", "gate", "stop"] {
+            let quoted = format!("\"command\":\"{command}\"");
+            assert!(
+                refused.iter().any(|line| line.contains(&quoted)),
+                "{command} is logged: {refused:?}"
+            );
+        }
+        let run_task = format!("task={TASK} ");
+        assert!(
+            refused.iter().all(|line| line.contains(&run_task)),
+            "each record names the run's task: {refused:?}"
+        );
+        assert!(!log.contains("hello"), "the refused say is not delivered: {log}");
+        let state = std::fs::read_to_string(home.state_file()).unwrap();
+        assert!(state.contains(TEAM), "the refused stop leaves the team in the state");
+    }
+
+    /// Every file under `dir`, read as bytes, with the sidecar files of the history database among them.
+    fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut found = Vec::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(current) = pending.pop() {
+            for entry in std::fs::read_dir(&current).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    let bytes = std::fs::read(&path).unwrap();
+                    found.push((path, bytes));
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_run_token_is_in_no_history_row_and_no_debug_bundle() {
+        let (dir, home) = home();
+        let results_file = seed_run(&home, "");
+        let worktree = results_file.parent().unwrap().to_path_buf();
+        // The fake CLI writes the names and values of the variables it was given to `.fake-env-names`.
+        std::fs::write(worktree.join(".fake-scenario"), "env-names AGENT_RUN_TOKEN").unwrap();
+        let daemon = start_daemon(&home);
+        eventually("the run's environment", || worktree.join(".fake-env-names").exists());
+        let names = std::fs::read_to_string(worktree.join(".fake-env-names")).unwrap();
+        let token = names
+            .lines()
+            .find_map(|line| line.strip_prefix("AGENT_RUN_TOKEN="))
+            .unwrap()
+            .to_owned();
+        assert_eq!(token.len(), 64, "the run got its own token: {names}");
+        // `agent debug` reads the secrets file of the home; an empty one holds no secret.
+        let secrets = home.root().join("secrets.toml");
+        std::fs::write(&secrets, "").unwrap();
+        std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let bundle = dir.path().join("bundle");
+        let debug = agent()
+            .arg("debug")
+            .arg("--team")
+            .arg(TEAM)
+            .arg("--out")
+            .arg(&bundle)
+            .env("AGENTS_HOME", home.root())
+            .env_remove("AGENT_RUN_HOME")
+            .env_remove("AGENT_RUN_TASK")
+            .env_remove("AGENT_RUN_TOKEN")
+            .output()
+            .unwrap();
+        assert!(debug.status.success(), "{}", String::from_utf8_lossy(&debug.stderr));
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+
+        let needle = token.as_bytes();
+        let contains = |haystack: &[u8]| haystack.windows(needle.len()).any(|window| window == needle);
+        let history: Vec<Vec<u8>> = ["history.db", "history.db-wal"]
+            .iter()
+            .filter_map(|name| std::fs::read(home.root().join(name)).ok())
+            .collect();
+        assert!(!history.is_empty(), "the history database was written");
+        assert!(
+            history.iter().all(|bytes| !contains(bytes)),
+            "the run token is in no history row"
+        );
+        let leaked: Vec<PathBuf> = files_under(&bundle)
+            .into_iter()
+            .filter(|(_, bytes)| contains(bytes))
+            .map(|(path, _)| path)
+            .collect();
+        assert!(leaked.is_empty(), "no debug bundle holds the run token: {leaked:?}");
+    }
+
+    /// The run directory of the one run of the task that the daemon has started, once it has one.
+    fn run_dir(home: &Home) -> Option<PathBuf> {
+        use std::str::FromStr as _;
+
+        use agent_core::ids::TaskId;
+        let task = TaskId::from_str(TASK).unwrap();
+        std::fs::read_dir(home.runs_dir(&task))
+            .ok()?
+            .next()
+            .map(|entry| entry.unwrap().path())
+    }
+
+    /// The run token files of `home`: each file name and the token it holds.
+    fn token_files(home: &Home) -> Vec<(String, String)> {
+        let Ok(entries) = std::fs::read_dir(home.root().join("run-tokens")) else {
+            return Vec::new();
+        };
+        entries
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "token"))
+            .map(|path| {
+                let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+                (name, std::fs::read_to_string(&path).unwrap())
+            })
+            .collect()
+    }
+
+    /// Waits until the run of the task holds `token` in its raw output, then returns the run directory.
+    fn run_holding_token(home: &Home, token: &str) -> PathBuf {
+        let mut found = None;
+        eventually("the live run to print its token", || {
+            found = run_dir(home)
+                .filter(|dir| std::fs::read_to_string(dir.join("out.jsonl")).is_ok_and(|text| text.contains(token)));
+            found.is_some()
+        });
+        found.unwrap()
+    }
+
+    /// A run that prints its own token and waits: the token file exists exactly while the run goes.
+    #[test]
+    fn a_run_token_file_lives_while_the_run_goes_and_is_gone_after_its_end() {
+        let (_dir, home) = home();
+        let results_file = seed_run(&home, "");
+        let worktree = results_file.parent().unwrap().to_path_buf();
+        std::fs::write(worktree.join(".fake-scenario"), "token-hold").unwrap();
+        let daemon = start_daemon(&home);
+        eventually("the run token file", || !token_files(&home).is_empty());
+        let files = token_files(&home);
+        assert_eq!(files.len(), 1, "one live run, one token file: {files:?}");
+        let (name, token) = files[0].clone();
+        assert_eq!(token.len(), 64, "the file holds the bare token");
+        let dir = home.root().join("run-tokens");
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            std::fs::metadata(dir.join(&name)).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let run = run_holding_token(&home, &token);
+        std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+        eventually("the run to end and its token file to go", || {
+            token_files(&home).is_empty()
+        });
+        let out = std::fs::read_to_string(run.join("out.jsonl")).unwrap();
+        assert!(!out.contains(&token), "the run output keeps no token: {out}");
+        assert!(out.contains("[REDACTED]"), "the marker takes the token's place: {out}");
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    /// A daemon killed while its run goes leaves the run's token in its output; the next start scrubs it and removes
+    /// the token file.
+    #[test]
+    fn a_daemon_killed_during_a_run_has_the_run_token_scrubbed_at_its_next_start() {
+        let (_dir, home) = home();
+        let results_file = seed_run(&home, "");
+        let worktree = results_file.parent().unwrap().to_path_buf();
+        std::fs::write(worktree.join(".fake-scenario"), "token-hold").unwrap();
+        let mut daemon = start_daemon(&home);
+        eventually("the run token file", || !token_files(&home).is_empty());
+        let (name, token) = token_files(&home).remove(0);
+        let run = run_holding_token(&home, &token);
+        let mut child = daemon.0.take().unwrap();
+        let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
+        rustix::process::kill_process(pid, Signal::KILL).unwrap();
+        child.wait().unwrap();
+        assert!(
+            home.root().join("run-tokens").join(&name).exists(),
+            "the killed daemon left its token file"
+        );
+        assert!(std::fs::read_to_string(run.join("out.jsonl")).unwrap().contains(&token));
+
+        let restarted = start_daemon(&home);
+        eventually("the next start to remove the killed run's token file", || {
+            !home.root().join("run-tokens").join(&name).exists()
+        });
+        let out = std::fs::read_to_string(run.join("out.jsonl")).unwrap();
+        assert!(!out.contains(&token), "the next start scrubs the token: {out}");
+        assert!(out.contains("[REDACTED]"), "{out}");
+        std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+        let ended = stop(restarted);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    /// `agent debug` taken while a run goes holds neither the run's token in its copy of the run's files nor a token
+    /// file.
+    #[test]
+    fn agent_debug_during_a_live_run_holds_no_run_token() {
+        let (dir, home) = home();
+        let results_file = seed_run(&home, "");
+        let worktree = results_file.parent().unwrap().to_path_buf();
+        std::fs::write(worktree.join(".fake-scenario"), "token-hold").unwrap();
+        let daemon = start_daemon(&home);
+        eventually("the run token file", || !token_files(&home).is_empty());
+        let (_name, token) = token_files(&home).remove(0);
+        let _run = run_holding_token(&home, &token);
+        let secrets = home.root().join("secrets.toml");
+        std::fs::write(&secrets, "").unwrap();
+        std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let bundle = dir.path().join("bundle");
+        let debug = agent()
+            .arg("debug")
+            .arg("--team")
+            .arg(TEAM)
+            .arg("--out")
+            .arg(&bundle)
+            .env("AGENTS_HOME", home.root())
+            .env_remove("AGENT_RUN_HOME")
+            .env_remove("AGENT_RUN_TASK")
+            .env_remove("AGENT_RUN_TOKEN")
+            .output()
+            .unwrap();
+        assert!(debug.status.success(), "{}", String::from_utf8_lossy(&debug.stderr));
+        std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+
+        let copies = files_under(&bundle);
+        assert!(
+            copies
+                .iter()
+                .any(|(path, _)| path.file_name().is_some_and(|name| name == "out.jsonl")),
+            "the bundle copies the live run's output, so the test means something: {copies:?}"
+        );
+        let needle = token.as_bytes();
+        let leaked: Vec<PathBuf> = copies
+            .iter()
+            .filter(|(path, bytes)| {
+                bytes.windows(needle.len()).any(|window| window == needle)
+                    || path.to_string_lossy().contains("run-tokens")
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        assert!(
+            leaked.is_empty(),
+            "no debug bundle holds the run token or its file: {leaked:?}"
+        );
+    }
+
+    /// A run that prints its own token on stderr and then holds: once the run has ended, its `err.log` keeps no token.
+    #[test]
+    fn a_run_token_printed_on_stderr_is_removed_from_err_log_at_its_end() {
+        let (_dir, home) = home();
+        let results_file = seed_run(&home, "");
+        let worktree = results_file.parent().unwrap().to_path_buf();
+        std::fs::write(worktree.join(".fake-scenario"), "token-hold-stderr").unwrap();
+        let daemon = start_daemon(&home);
+        eventually("the run token file", || !token_files(&home).is_empty());
+        let (_, token) = token_files(&home).remove(0);
+        let run = run_dir(&home).unwrap();
+        eventually("the run to print its token on stderr", || {
+            std::fs::read_to_string(run.join("err.log")).is_ok_and(|text| text.contains(&token))
+        });
+        std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+        eventually("the run to end and its token file to go", || {
+            token_files(&home).is_empty()
+        });
+
+        let err = std::fs::read_to_string(run.join("err.log")).unwrap();
+        assert!(!err.contains(&token), "the run's err.log keeps no token: {err}");
+        assert!(err.contains("[REDACTED]"), "the marker takes the token's place: {err}");
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    /// The summary of `agent debug` states whether `[control] require_token` is on and how many run tokens are live,
+    /// and never a token's value.
+    #[test]
+    fn agent_debug_summary_states_the_control_requirement_and_the_live_run_tokens() {
+        let (dir, home) = home();
+        set_require_token(&home, true);
+        let results_file = seed_run(&home, "");
+        let worktree = results_file.parent().unwrap().to_path_buf();
+        std::fs::write(worktree.join(".fake-scenario"), "token-hold").unwrap();
+        let daemon = start_daemon(&home);
+        eventually("the run token file", || !token_files(&home).is_empty());
+        let (_name, token) = token_files(&home).remove(0);
+        let _run = run_holding_token(&home, &token);
+        let secrets = home.root().join("secrets.toml");
+        std::fs::write(&secrets, "").unwrap();
+        std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let bundle = dir.path().join("bundle");
+        let debug = agent()
+            .arg("debug")
+            .arg("--team")
+            .arg(TEAM)
+            .arg("--out")
+            .arg(&bundle)
+            .env("AGENTS_HOME", home.root())
+            .env_remove("AGENT_RUN_HOME")
+            .env_remove("AGENT_RUN_TASK")
+            .env_remove("AGENT_RUN_TOKEN")
+            .output()
+            .unwrap();
+        assert!(debug.status.success(), "{}", String::from_utf8_lossy(&debug.stderr));
+        std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+
+        let summary = files_under(&bundle)
+            .into_iter()
+            .find(|(path, _)| path.file_name().is_some_and(|name| name == "SUMMARY.md"))
+            .map(|(_, bytes)| String::from_utf8_lossy(&bytes).into_owned())
+            .expect("the bundle has a summary");
+        assert!(
+            summary.contains("`[control] require_token` is true; live run tokens: 1"),
+            "the summary states the control line: {summary}"
+        );
+        assert!(!summary.contains(&token), "the summary holds no run token");
+    }
+}

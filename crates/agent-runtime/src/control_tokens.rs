@@ -6,8 +6,18 @@ use std::path::{Path, PathBuf};
 
 use agent_core::protocol::ControlToken;
 
+mod lock;
 mod runs;
+mod scrub;
+mod stored;
+pub use lock::{RunTokenLock, acquire_run_token_lock};
 pub use runs::{RunCredential, RunLease, RunTokens, RuntimeSecrets};
+pub use scrub::{ScrubError, scrub_file};
+pub(crate) use stored::scrub_files;
+pub use stored::{
+    RUN_TOKENS_DIR, RecoveredRunToken, RunTokenRecovery, StoredRunToken, recover_run_tokens, remove_run_token,
+    run_token_dir, stored_run_tokens, write_run_token,
+};
 
 /// Owner credentials may be read and written only by their owner.
 const OWNER_MODE: u32 = 0o600;
@@ -40,6 +50,30 @@ pub enum TokenError {
     #[error("cannot remove owner credential {path:?}")]
     Remove {
         /// Owner credential destination.
+        path: PathBuf,
+        /// Filesystem failure.
+        source: io::Error,
+    },
+    /// Listing the directory of the run tokens failed.
+    #[error("cannot list run tokens in {path:?}")]
+    List {
+        /// Directory that was being listed.
+        path: PathBuf,
+        /// Filesystem failure.
+        source: io::Error,
+    },
+    /// The lock that keeps run tokens apart from the debug collection cannot be opened or taken.
+    #[error("cannot lock the run tokens at {path:?}")]
+    Lock {
+        /// Lock file that was being opened or locked.
+        path: PathBuf,
+        /// Filesystem failure.
+        source: io::Error,
+    },
+    /// Reading a run token file failed.
+    #[error("cannot read run token {path:?}")]
+    Read {
+        /// Token file that was being read.
         path: PathBuf,
         /// Filesystem failure.
         source: io::Error,
