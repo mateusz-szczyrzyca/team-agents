@@ -563,7 +563,7 @@ impl Git {
         let commits = self.range_commits(base, head).await?;
         let mut added = Vec::new();
         for file in &files {
-            let scanned = file.path.extension().is_some_and(markers::scans) && file.puts_lines_in();
+            let scanned = markers::scans_file(&file.path) && file.puts_lines_in();
             if scanned && file.change != Change::Deleted {
                 let from = match &file.change {
                     Change::Renamed { from } => Some(from),

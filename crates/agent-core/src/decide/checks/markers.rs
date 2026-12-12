@@ -1,6 +1,8 @@
 //! The markers of the checks: the lines that skip a test, suppress a lint or ask whether the code runs under test, as a
 //! built-in table per file extension.
 
+use crate::repo_path::RepoPath;
+
 /// The kind of a marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, strum::Display)]
 #[strum(serialize_all = "snake_case")]
@@ -93,6 +95,35 @@ const RULES: &[Rule] = &[
         marker: Marker::SkipsTest,
         place: Place::Applied,
         texts: &["ignore"],
+    },
+    Rule {
+        extensions: RUST,
+        marker: Marker::ExitsTheProcess,
+        place: Place::Call,
+        texts: &["process::exit(", "libc::exit(", "libc::_exit("],
+    },
+    Rule {
+        extensions: GO,
+        marker: Marker::ExitsTheProcess,
+        place: Place::Call,
+        texts: &["os.Exit("],
+    },
+    Rule {
+        extensions: TOML,
+        marker: Marker::BuildScript,
+        place: Place::Table,
+        texts: &["build-dependencies]"],
+    },
+    Rule {
+        extensions: TOML,
+        marker: Marker::BuildScript,
+        place: Place::Start,
+        texts: &[
+            "proc-macro = true",
+            "proc-macro=true",
+            "proc_macro = true",
+            "proc_macro=true",
+        ],
     },
     Rule {
         extensions: SHELL,
@@ -204,10 +235,22 @@ const RULES: &[Rule] = &[
     },
 ];
 
+/// The name of the Cargo manifest: its added lines are read for the build scripts and proc macros they add. Other TOML
+/// files have no markers, so [`scans`] does not take their extension.
+const CARGO_MANIFEST: &str = "Cargo.toml";
+
+/// Whether the added lines of the file at `path` are read for markers: a file with an extension that has markers, and
+/// the Cargo manifest.
+#[must_use]
+pub fn scans_file(path: &RepoPath) -> bool {
+    path.extension().is_some_and(scans) || path.file_name() == CARGO_MANIFEST
+}
+
 /// Whether files with this extension have markers: the added lines of the others are not looked at.
 #[must_use]
 pub fn scans(extension: &str) -> bool {
-    RULES.iter().any(|rule| rule.extensions.contains(&extension))
+    // A TOML manifest is read by its name (see `scans_file`); the other TOML files have no markers.
+    !TOML.contains(&extension) && RULES.iter().any(|rule| rule.extensions.contains(&extension))
 }
 
 /// Whether the attributes of files with this extension wrap over lines, so that an added line is read with the unchanged
@@ -388,11 +431,45 @@ fn starts_raw_string(last: (Option<char>, Option<char>)) -> bool {
 }
 
 /// The markers that a `cfg` other than `test` on a test module puts on the Rust `lines` of one file, each with the number
-    /// of the line that has it: the attribute on the line before a `mod tests` line, or on the same line. Only a line the
-    /// round added is reported; the two lines are read together, so the pair is checked against the file at the head.
+/// of the line that has it: the attribute on the line before a `mod tests` line, or on the same line. A pair is read
+/// only when one of its lines was added, and only lines that follow each other make a pair.
 fn hiding_tests(extension: &str, lines: &[Line<'_>]) -> Vec<(u32, Marker)> {
-    let _ = (extension, lines);
-    Vec::new()
+    if !RUST.contains(&extension) {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let Some(rest) = hiding_cfg(line.text.trim()) else {
+            continue;
+        };
+        let same_line = is_tests_module(rest);
+        let next_line = lines
+            .get(index + 1)
+            .filter(|next| next.number == line.number.saturating_add(1))
+            .filter(|next| is_tests_module(next.text.trim()))
+            .filter(|next| line.added || next.added);
+        if (same_line && line.added) || (!same_line && next_line.is_some_and(|next| line.added || next.added)) {
+            found.push((line.number, Marker::HidesTests));
+        }
+    }
+    found
+}
+
+/// The text after `#[cfg(…)]` when `text` starts with a `cfg` attribute whose condition is not `test`; `None` otherwise.
+fn hiding_cfg(text: &str) -> Option<&str> {
+    let (condition, after) = text.strip_prefix("#[cfg(")?.split_once(")]")?;
+    (condition != "test").then_some(after.trim())
+}
+
+/// Whether `text` starts a test module: `mod tests`, with or without a visibility, as a word of its own.
+fn is_tests_module(text: &str) -> bool {
+    let module = ["pub(crate) ", "pub(super) ", "pub "]
+        .iter()
+        .find_map(|visibility| text.strip_prefix(visibility))
+        .unwrap_or(text);
+    module
+        .strip_prefix("mod tests")
+        .is_some_and(|after| !after.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
 }
 
 impl Place {
