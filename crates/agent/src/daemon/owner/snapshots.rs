@@ -2,6 +2,9 @@
 //! worked for is still open. What the run left in the worktree is kept before anything else touches it; a snapshot that
 //! fails is logged and the daemon goes on.
 
+#[cfg(test)]
+mod tests;
+
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
