@@ -473,3 +473,72 @@ fn the_cargo_manifest_is_scanned_by_its_name_and_no_other_toml_file() {
     assert!(!scanned("Cargo.lock"));
     assert!(!scanned("README.md"));
 }
+
+// Rule: a `cfg` on its own line applies to the line after it when only comments and further attributes follow it on its
+// line: `#[cfg(any())] // note` and `#[cfg(unix)] #[path = "t.rs"]` still hide the test module after them.
+#[test]
+fn a_cfg_followed_by_a_comment_or_another_attribute_still_hides_the_next_test_module() {
+    assert_eq!(
+        markers_in("rs", &[(1, "#[cfg(any())] // note"), (2, "mod tests;")]),
+        [(1, Marker::HidesTests)]
+    );
+    assert_eq!(
+        markers_in("rs", &[(1, "#[cfg(unix)] // hidden"), (2, "mod tests;")]),
+        [(1, Marker::HidesTests)]
+    );
+    assert_eq!(
+        markers_in("rs", &[(1, "#[cfg(any())] #[path = \"t.rs\"]"), (2, "mod tests;")]),
+        [(1, Marker::HidesTests)]
+    );
+    assert_eq!(
+        markers_in(
+            "rs",
+            &[
+                (1, "#[cfg(unix)] #[allow(dead_code)] const X: u8 = 1;"),
+                (2, "mod tests;")
+            ]
+        ),
+        []
+    );
+}
+
+// Rule: the condition of a `cfg` is read without its white space: `#[cfg( test )]` is the test configuration.
+#[test]
+fn a_cfg_test_with_spaces_inside_the_parentheses_is_the_test_configuration() {
+    assert_eq!(markers_in("rs", &[(1, "#[cfg( test )]"), (2, "mod tests;")]), []);
+    assert_eq!(markers_in("rs", &[(1, "#[cfg(test )]"), (2, "mod tests;")]), []);
+}
+
+// Rule: a `#` inside a quoted key of a table header is part of the key, not a comment: the build dependencies of a
+// target whose name has one are still read.
+#[test]
+fn a_hash_inside_a_quoted_key_of_a_table_header_is_no_comment() {
+    expect(
+        "toml",
+        &[
+            (
+                "[target.'cfg(custom = \"#\")'.build-dependencies]",
+                &[Marker::BuildScript],
+            ),
+            (
+                "[target.\"cfg(x # y)\".build-dependencies] # note",
+                &[Marker::BuildScript],
+            ),
+        ],
+    );
+}
+
+// Rule: the key and the value of a manifest line may have white space on one side of the `=` or on none: Cargo reads
+// `build= "gen.rs"` and `proc-macro =true` the same way.
+#[test]
+fn manifest_keys_with_white_space_on_one_side_of_the_equals_sign_are_read() {
+    expect(
+        "toml",
+        &[
+            ("build= \"gen.rs\"", &[Marker::BuildScript]),
+            ("build ='gen.rs'", &[Marker::BuildScript]),
+            ("proc-macro= true", &[Marker::BuildScript]),
+            ("proc_macro =true", &[Marker::BuildScript]),
+        ],
+    );
+}
