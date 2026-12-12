@@ -1098,4 +1098,117 @@ mod git_range {
             ]
         );
     }
+
+    /// Both branches change distant lines of one test; the branch also changes a binary file.
+    fn merge_own_branches() -> (tempfile::TempDir, PathBuf, CommitId) {
+        let (tmp, repo) = repository();
+        write(
+            &repo,
+            "tests/t.rs",
+            b"1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n",
+        );
+        write(&repo, "image.bin", b"base\0");
+        let base = commit_all(&repo, "before the range");
+        raw(&repo, &["switch", "-q", "-c", "branch"]);
+        write(
+            &repo,
+            "tests/t.rs",
+            b"1\ntwo\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n",
+        );
+        write(&repo, "image.bin", b"branch\0");
+        commit_all(&repo, "RED: branch changes");
+        raw(&repo, &["switch", "-q", "main"]);
+        write(
+            &repo,
+            "tests/t.rs",
+            b"1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\ntwelve\n13\n14\n15\n",
+        );
+        commit_all(&repo, "main changes");
+        raw(&repo, &["switch", "-q", "branch"]);
+        (tmp, repo, base)
+    }
+
+    #[tokio::test]
+    async fn merge_own_is_empty_for_a_clean_merge_of_different_lines_in_the_same_test() {
+        let (_tmp, repo, base) = merge_own_branches();
+        raw(&repo, &["merge", "-q", "--no-ff", "-m", "Merge main", "main"]);
+        let merge = head_of(&repo);
+
+        let commits = handle(&repo).range_commits(&base, &merge).await.unwrap();
+        let facts = commits.iter().find(|commit| commit.id == merge).unwrap();
+
+        assert!(
+            facts
+                .merge_files
+                .iter()
+                .all(|files| files.iter().any(|file| file.path == path("tests/t.rs")))
+        );
+        assert_eq!(facts.merge_own, Some(vec![]));
+    }
+
+    #[tokio::test]
+    async fn merge_own_counts_only_lines_written_by_the_resolution() {
+        let (_tmp, repo, base) = merge_own_branches();
+        raw(&repo, &["merge", "-q", "--no-ff", "--no-commit", "main"]);
+        write(
+            &repo,
+            "tests/t.rs",
+            b"1\ntwo\n3\n4\n5\n6\nseven\n8\n9\n10\n11\ntwelve\n13\n14\n15\n",
+        );
+        let merge = commit_all(&repo, "Resolve main");
+
+        let commits = handle(&repo).range_commits(&base, &merge).await.unwrap();
+        let facts = commits.iter().find(|commit| commit.id == merge).unwrap();
+
+        assert_eq!(
+            facts.merge_own,
+            Some(vec![change(
+                "tests/t.rs",
+                Change::Modified,
+                Lines::Text { added: 1, removed: 1 }
+            )])
+        );
+    }
+
+    #[tokio::test]
+    async fn merge_own_is_empty_for_an_ours_merge() {
+        let (_tmp, repo, base) = merge_own_branches();
+        raw(&repo, &["merge", "-q", "-s", "ours", "-m", "Keep branch", "main"]);
+        let merge = head_of(&repo);
+
+        let commits = handle(&repo).range_commits(&base, &merge).await.unwrap();
+
+        assert_eq!(
+            commits.iter().find(|commit| commit.id == merge).unwrap().merge_own,
+            Some(vec![])
+        );
+    }
+
+    #[tokio::test]
+    async fn merge_own_is_unread_for_commits_without_multiple_parents() {
+        let (_tmp, repo, base) = merge_own_branches();
+        let head = head_of(&repo);
+
+        let commits = handle(&repo).range_commits(&base, &head).await.unwrap();
+
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].parents.len(), 1);
+        assert_eq!(commits[0].merge_own, None);
+    }
+
+    #[tokio::test]
+    async fn merge_own_marks_binary_content_written_by_the_resolution() {
+        let (_tmp, repo, base) = merge_own_branches();
+        raw(&repo, &["merge", "-q", "--no-ff", "--no-commit", "main"]);
+        write(&repo, "image.bin", b"resolution\0");
+        let merge = commit_all(&repo, "Resolve binary");
+
+        let commits = handle(&repo).range_commits(&base, &merge).await.unwrap();
+        let facts = commits.iter().find(|commit| commit.id == merge).unwrap();
+
+        assert_eq!(
+            facts.merge_own,
+            Some(vec![change("image.bin", Change::Modified, Lines::Binary)])
+        );
+    }
 }
