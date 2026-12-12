@@ -66,16 +66,17 @@ impl CensusQueue {
             .try_send(CensusJob {
                 source,
                 head,
-                cancel,
+                cancel: cancel.clone(),
                 reply,
             })
             .map_err(|refused| match refused {
                 mpsc::error::TrySendError::Full(_) => GateError::CensusQueueFull,
                 mpsc::error::TrySendError::Closed(_) => GateError::CensusStopped,
             })?;
-        answer
-            .await
-            .map_err(|_stopped: oneshot::error::RecvError| GateError::CensusStopped)?
+        tokio::select! {
+            result = answer => result.map_err(|_stopped: oneshot::error::RecvError| GateError::CensusStopped)?,
+            () = cancel.cancelled() => Err(GateError::Cancelled),
+        }
     }
 }
 
@@ -207,9 +208,19 @@ impl Service {
             )
             .await;
         let cleanup = checkout.close().await;
-        let listed = listed?;
-        cleanup?;
-        Ok(listed)
+        match listed {
+            Ok(listed) => {
+                cleanup?;
+                Ok(listed)
+            }
+            Err(error) => {
+                if let Err(cleanup) = cleanup {
+                    // Preserve the listing failure while reporting a second failure during teardown.
+                    tracing::warn!(head = %head, error = %cleanup, "cannot remove census verification checkout");
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Where the listing of `head` is cached: one file per commit under the daemon's home.

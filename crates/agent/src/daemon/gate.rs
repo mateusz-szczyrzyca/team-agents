@@ -1390,7 +1390,18 @@ pub(super) async fn run_configured_with_census(
                 None => break,
             },
             request = census.recv(), if census_open => match request {
-                Some(request) => service.serve_census(request).await,
+                Some(request) => {
+                    let cancel = request.cancel.clone();
+                    let serving = service.serve_census(request);
+                    tokio::pin!(serving);
+                    tokio::select! {
+                        () = &mut serving => {},
+                        () = shutdown.cancelled() => {
+                            cancel.cancel();
+                            serving.await;
+                        },
+                    }
+                },
                 None => census_open = false,
             },
         }
