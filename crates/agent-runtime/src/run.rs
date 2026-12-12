@@ -814,7 +814,7 @@ impl RunEngine {
         cancel: &CancellationToken,
         hold: &WatchdogHold,
     ) -> Result<RunVerdict, RunError> {
-        let (launch, _credential) = self.prepare_run_launch(&job, account, sandbox).await?;
+        let (launch, credential) = self.prepare_run_launch(&job, account, sandbox).await?;
         let stdout = launch.process.stdout_file.clone();
         let stderr = launch.process.stderr_file.clone();
         let head_before = self.head_of_worktree(&job).await;
@@ -879,6 +879,10 @@ impl RunEngine {
         let usage = follow.parser.usage();
         let output = follow.parser.finish(&stderr, self.parts.config.limits().tail_lines);
         self.record_outcome(&job, usage, output.final_message.clone()).await;
+        // The process has ended, so the files it wrote are complete; the lease is still live until this function returns.
+        if let Some(lease) = &credential {
+            self.scrub_run_files(&job, lease.token()).await;
+        }
         let (stopped_by, exit) = match stopped_by {
             Ended::Cancelled => {
                 return Ok(RunVerdict::Interrupted {
@@ -1138,6 +1142,50 @@ impl RunEngine {
                 error = %error_chain(&error),
                 "the outcome of a run was not written: the size of its session comes from the history"
             );
+        }
+    }
+
+    /// Removes the run's token from the files the run left behind, its raw output and its outcome, while its lease is still
+    /// live. Best-effort: a file that cannot be cleaned is logged with its cause, and the run's end goes on.
+    async fn scrub_run_files(&self, job: &RunJob, token: &agent_core::protocol::ControlToken) {
+        let dir = self.parts.store.home().run_dir(&job.task, &job.run);
+        let files = [dir.join(launch::STDOUT_FILE), dir.join(outcome::OUTCOME_FILE)];
+        let token = token.clone();
+        // Files can be large: the copy runs on a blocking thread, not on the runtime's.
+        let scrubbed = tokio::task::spawn_blocking(move || {
+            files
+                .into_iter()
+                .map(|path| {
+                    let result = crate::control_tokens::scrub_file(&path, &token);
+                    (path, result)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await;
+        let results = match scrubbed {
+            Ok(results) => results,
+            Err(error) => {
+                tracing::warn!(
+                    event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
+                    task = %job.task,
+                    run = %job.run,
+                    error = %error,
+                    "the files of a run could not be checked for its token: the cleaning task failed"
+                );
+                return;
+            }
+        };
+        for (path, result) in results {
+            if let Err(error) = result {
+                tracing::warn!(
+                    event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
+                    task = %job.task,
+                    run = %job.run,
+                    file = ?path,
+                    error = %error_chain(&error),
+                    "a file of a run could not be cleaned of its token"
+                );
+            }
         }
     }
 
