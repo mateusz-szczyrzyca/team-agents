@@ -162,6 +162,21 @@ fn done_waits(mut runs: &[agent_core::state::Run]) -> Vec<HumanWait> {
 }
 
 impl Owner {
+    /// Drops the spans of the gates of `task` that are over: no round is timed for it now, so they count for nothing.
+    /// The span of a gate still in flight stays, since the round the gate waits in is the one that counts it.
+    fn forget_closed_gate_spans(&mut self, task: &TaskId) {
+        let emptied = match self.shift_tracking.gate_spans.get_mut(task) {
+            Some(spans) => {
+                spans.retain(|span| span.answered_at.is_none());
+                spans.is_empty()
+            }
+            None => false,
+        };
+        if emptied {
+            self.shift_tracking.gate_spans.remove(task);
+        }
+    }
+
     /// Cuts the run going of `task` when the round it works on is over `[limits] round_minutes`: as a stop of the human
     /// does but without a halt, so that the end of the run hands the task over (see [`Owner::hand_over_overdue`]). A run
     /// the human halts, or the daemon cut already, is left alone.
@@ -177,6 +192,7 @@ impl Owner {
             return;
         }
         let Some(mut timed) = timed_round(&self.parts.state, task) else {
+            self.forget_closed_gate_spans(task);
             return;
         };
         // A span of a gate of the task is the human's time as the questions are: the span of the gate in flight
