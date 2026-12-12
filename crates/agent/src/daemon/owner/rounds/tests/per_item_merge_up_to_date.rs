@@ -336,6 +336,7 @@ async fn record_base_update(file: &str, expected: &[LogEvent], observed: &mut BT
         agent_binary_dir: agent_core::config::AbsolutePath::from_str("/opt/bin").unwrap(),
         agent_path: owner.parts.settings.config.binaries().agent_path.clone(),
         stop_grace: Duration::from_secs(5),
+        lock_wait_limit: crate::daemon::gate::LOCK_WAIT_LIMIT,
     };
     let build = crate::daemon::gate::GateConfiguration::from(&owner.parts.settings.config);
     let service = tokio::spawn(crate::daemon::gate::run_configured(
@@ -437,6 +438,7 @@ async fn per_item_base_gate_failure_sends_the_item_back_to_its_holder() {
         agent_binary_dir: agent_core::config::AbsolutePath::from_str("/opt/bin").unwrap(),
         agent_path: owner.parts.settings.config.binaries().agent_path.clone(),
         stop_grace: Duration::from_secs(5),
+        lock_wait_limit: crate::daemon::gate::LOCK_WAIT_LIMIT,
     };
     let build = crate::daemon::gate::GateConfiguration::from(&owner.parts.settings.config);
     let service = tokio::spawn(crate::daemon::gate::run_configured(
@@ -532,6 +534,7 @@ async fn per_item_base_gate_failure_asks_the_human_after_the_send_backs_are_used
         agent_binary_dir: agent_core::config::AbsolutePath::from_str("/opt/bin").unwrap(),
         agent_path: owner.parts.settings.config.binaries().agent_path.clone(),
         stop_grace: Duration::from_secs(5),
+        lock_wait_limit: crate::daemon::gate::LOCK_WAIT_LIMIT,
     };
     let build = crate::daemon::gate::GateConfiguration::from(&owner.parts.settings.config);
     let service = tokio::spawn(crate::daemon::gate::run_configured(
@@ -748,6 +751,7 @@ async fn per_item_base_merge_alone_is_merged_once_its_gate_passed() {
         agent_binary_dir: agent_core::config::AbsolutePath::from_str("/opt/bin").unwrap(),
         agent_path: owner.parts.settings.config.binaries().agent_path.clone(),
         stop_grace: Duration::from_secs(5),
+        lock_wait_limit: crate::daemon::gate::LOCK_WAIT_LIMIT,
     };
     let build = crate::daemon::gate::GateConfiguration::from(&owner.parts.settings.config);
     let service = tokio::spawn(crate::daemon::gate::run_configured(
@@ -854,6 +858,7 @@ async fn per_item_base_gate_on_a_not_clean_tree_does_not_fail_the_look() {
         agent_binary_dir: agent_core::config::AbsolutePath::from_str("/opt/bin").unwrap(),
         agent_path: owner.parts.settings.config.binaries().agent_path.clone(),
         stop_grace: Duration::from_secs(5),
+        lock_wait_limit: crate::daemon::gate::LOCK_WAIT_LIMIT,
     };
     let build = crate::daemon::gate::GateConfiguration::from(&owner.parts.settings.config);
     let service = tokio::spawn(crate::daemon::gate::run_configured(
@@ -997,6 +1002,7 @@ impl GateService {
             agent_binary_dir: agent_core::config::AbsolutePath::from_str("/opt/bin").unwrap(),
             agent_path: owner.parts.settings.config.binaries().agent_path.clone(),
             stop_grace: Duration::from_secs(5),
+            lock_wait_limit: crate::daemon::gate::LOCK_WAIT_LIMIT,
         };
         let build = crate::daemon::gate::GateConfiguration::from(&owner.parts.settings.config);
         let service = tokio::spawn(crate::daemon::gate::run_configured(

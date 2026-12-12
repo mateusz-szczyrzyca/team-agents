@@ -54,6 +54,13 @@ const FAILED_RUNS_PER_COMMIT: u32 = 2;
 /// before you try again": it ran no check, so it tells nothing about the commit and does not count as a failure.
 const LOCK_BUSY_EXIT: i32 = 75;
 
+/// How long a gate may wait for the machine test lock in one stretch before it is stopped and recorded as if the lock
+/// had refused it: a wait longer than this is not the gate's own work and is told as a busy lock.
+pub(super) const LOCK_WAIT_LIMIT: Duration = Duration::from_mins(90);
+
+/// How often the timeout of a running command is checked: a wait for the machine test lock is seen at the next tick.
+const TIMEOUT_TICK: Duration = Duration::from_secs(2);
+
 /// What the service is made of.
 pub(super) struct GateParts {
     /// The store, for the layout of the home, the activity logs and the records.
@@ -68,6 +75,8 @@ pub(super) struct GateParts {
     pub(super) agent_path: Vec<AbsolutePath>,
     /// How long a stopped gate has to end after `SIGTERM` before `SIGKILL`.
     pub(super) stop_grace: Duration,
+    /// How long a gate may wait for the machine test lock in one stretch before it is stopped as a busy lock.
+    pub(super) lock_wait_limit: Duration,
 }
 
 /// Policies fixed when the gate service starts.
@@ -1190,6 +1199,24 @@ impl Service {
         })
     }
 
+    /// The wait for the command of `run` to end, checked every [`TIMEOUT_TICK`].
+    ///
+    /// Stub: the wait mark is not read yet, so a command that waits for the machine test lock still times out after
+    /// `run.timeout` and the lock wait limit never applies.
+    async fn timeout_watch(&self, run: RunControl<'_>, started: std::time::Instant) {
+        let mut paused = Duration::ZERO;
+        loop {
+            tokio::time::sleep(TIMEOUT_TICK).await;
+            // Stub: no wait mark is read yet, so nothing is ever paused for a wait for the lock.
+            if self.parts.lock_wait_limit.is_zero() {
+                paused += TIMEOUT_TICK;
+            }
+            if started.elapsed().saturating_sub(paused) >= run.timeout {
+                break;
+            }
+        }
+    }
+
     /// Runs the command of `job` to its end, its timeout or its cancellation.
     async fn run_command(
         &self,
@@ -1210,7 +1237,7 @@ impl Service {
         .map_err(|source| GateError::Start { source })?;
         let ended = tokio::select! {
             exit = process.wait() => Ended::Exited(exit),
-            () = tokio::time::sleep(run.timeout) => Ended::TimedOut,
+            () = self.timeout_watch(run, started) => Ended::TimedOut,
             () = run.cancel.cancelled() => Ended::Cancelled,
             () = halt.cancelled() => Ended::Cancelled,
         };

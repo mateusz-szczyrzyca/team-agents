@@ -393,6 +393,7 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `gate_cannot_start` | `warn` | A gate command cannot start or be recorded. |
 | `gate_plan_unreadable` | `warn` | The worktree plan cannot parse, so the gate is refused before running or recording anything (`task`, `error`); a file-read failure warns and allows the gate to proceed. |
 | `gate_timed_out` | `warn` | A gate command exceeds its timeout and is killed. |
+| `gate_lock_wait_expired` | `warn` | A gate waited for the machine test lock in one stretch longer than the limit (`task`, `waited_ms`); it is stopped and recorded as a busy lock (exit 75), which is not a failure of the commit. |
 | `gate_dirty_tree` | `warn` | A gate runs on or leaves a dirty worktree or moves `HEAD`. |
 | `state_save_failed` | `error` | The daemon's state file cannot be saved. |
 | `questions_file_invalid` | `warn` | A questions file is missing or not valid, or cannot be prepared, watched or opened. |

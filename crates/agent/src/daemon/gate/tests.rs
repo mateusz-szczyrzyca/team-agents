@@ -142,6 +142,7 @@ impl Rig {
             agent_binary_dir: self.agent_binary_dir.clone(),
             agent_path: self.agent_path.clone(),
             stop_grace: Duration::from_secs(5),
+            lock_wait_limit: LOCK_WAIT_LIMIT,
         }
     }
 
@@ -1788,6 +1789,144 @@ async fn a_process_the_test_run_of_a_gate_leaves_behind_in_a_group_of_its_own_do
 
     assert_eq!(record.result.outcome, GateOutcome::Passed, "{}", told(&record));
     assert!(free.success(), "the lock must be free once the gate is over");
+}
+
+// ---- a gate that waits in line for the machine test lock -----------------------------------------------------------
+
+/// A gate script that marks its wait for the machine test lock in `$TEST_LOCK_MARK` (when the daemon gave one), sleeps
+/// `wait` seconds, marks the lock held and then runs `then`.
+fn waits_then(wait: u64, then: &str) -> String {
+    format!(
+        "if [ -n \"${{TEST_LOCK_MARK-}}\" ]; then printf 'waiting %s\\n' \"$(date +%s)\" > \"$TEST_LOCK_MARK\"; fi; sleep {wait}; if [ -n \"${{TEST_LOCK_MARK-}}\" ]; then printf 'held %s\\n' \"$(date +%s)\" > \"$TEST_LOCK_MARK\"; fi; {then}"
+    )
+}
+
+#[tokio::test]
+async fn a_gate_that_waits_in_line_for_the_machine_test_lock_is_not_stopped_by_its_own_timeout() {
+    let mut rig = Rig::new().await;
+    rig.worktree(1);
+    rig.start();
+    // The gate waits three seconds for the lock — longer than its timeout — and then passes.
+    let script = waits_then(3, "exit 0");
+
+    let record = recorded(rig.ask(1, &script, Duration::from_secs(1))).await;
+
+    assert_eq!(record.result.outcome, GateOutcome::Passed, "{}", told(&record));
+}
+
+#[tokio::test]
+async fn a_gate_that_holds_the_machine_test_lock_is_stopped_at_its_timeout() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its held mark outside the verification checkout.
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.start();
+    let held = rig.home.root().join("held");
+    // The gate waits past its timeout for the lock, then holds it and keeps working: only the wait is not counted.
+    let script = format!("{}; cp \"$TEST_LOCK_MARK\" {held:?}; sleep 30", waits_then(3, "true"));
+
+    let record = recorded(rig.ask(1, &script, Duration::from_secs(1))).await;
+
+    assert_eq!(record.result.outcome, GateOutcome::TimedOut);
+    assert!(
+        held.exists(),
+        "the gate was stopped during its wait, before it held the lock"
+    );
+}
+
+#[tokio::test]
+async fn a_gate_that_waits_for_the_machine_test_lock_too_long_is_stopped_as_a_busy_lock() {
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup, TracingReporter};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    rig.worktree(1);
+    let db = HistoryDb::open(&rig.home.history_file(), MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(rig.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+    let mut parts = rig.parts();
+    parts.lock_wait_limit = Duration::from_secs(1);
+    let mut service = Service::new(parts)
+        .with_history(started.history.clone())
+        .with_verification(rig.verify, probe_kernel());
+    let count = rig.home.root().join("count");
+    // Waits past the wait limit on its first run and passes on its second: the wait is not the commit's failure.
+    let script = counted(
+        &count,
+        &format!(
+            "if [ \"$(grep -c run {count:?})\" -le 1 ]; then printf 'waiting %s\\n' \"$(date +%s)\" > \"$TEST_LOCK_MARK\"; sleep 10; fi; exit 0"
+        ),
+    );
+
+    let (first_job, first_answer) = rig.job(1, &script, LONG);
+    tracing::instrument::WithSubscriber::with_subscriber(service.serve(first_job), dispatch).await;
+    let first = recorded(first_answer).await;
+    let (second_job, second_answer) = rig.job(1, &script, LONG);
+    service.serve(second_job).await;
+    let second = recorded(second_answer).await;
+    started.writer.close().unwrap();
+
+    assert_eq!(
+        first.result.outcome,
+        GateOutcome::Failed {
+            exit_code: NonZeroI32::new(LOCK_BUSY_EXIT).unwrap()
+        },
+        "{}",
+        told(&first)
+    );
+    assert_eq!(runs(&count), 2, "the gate must run again after a wait that ended it");
+    assert_eq!(second.result.outcome, GateOutcome::Passed, "{}", told(&second));
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let rows: Vec<_> = logs
+        .iter()
+        .filter(|row| row.event() == LogEvent::GateLockWaitExpired)
+        .collect();
+    assert_eq!(rows.len(), 1, "{logs:?}");
+    let row = rows[0];
+    assert_eq!(row.level(), LogLevel::Warn);
+    assert_eq!(row.team(), Some(&team_id(1)));
+    assert_eq!(row.task(), Some(&task(1)));
+    assert!(
+        row.fields()
+            .get("waited_ms")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|ms| ms >= 1000),
+        "{row:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_gate_that_writes_no_wait_mark_is_stopped_at_its_timeout() {
+    let mut rig = Rig::new().await;
+    rig.worktree(1);
+    rig.start();
+    let started = Instant::now();
+
+    let record = recorded(rig.ask(1, "sleep 30", Duration::from_millis(300))).await;
+
+    assert_eq!(record.result.outcome, GateOutcome::TimedOut);
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "the gate was not stopped at its timeout"
+    );
 }
 
 #[test]

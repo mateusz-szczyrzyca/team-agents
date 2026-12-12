@@ -1326,6 +1326,7 @@ async fn record_gate_failure_events(dir: &Path, history: History) {
         agent_binary_dir: abs(Path::new("/opt/bin")),
         agent_path: vec![abs(Path::new("/usr/bin")), abs(Path::new("/bin"))],
         stop_grace: Duration::from_secs(1),
+        lock_wait_limit: crate::daemon::gate::LOCK_WAIT_LIMIT,
     };
     let worktree = gate_daemon.home.worktree_dir(&crate::fixtures::repo(), &task(1));
     std::fs::create_dir_all(&worktree).unwrap();
@@ -1425,6 +1426,7 @@ echo '{"rust-suites":{"fixture":{"testcases":{"a":{"ignored":false}}}}}'
         agent_binary_dir: abs(Path::new("/opt/bin")),
         agent_path: vec![abs(&bin), abs(Path::new("/usr/bin")), abs(Path::new("/bin"))],
         stop_grace: Duration::from_secs(1),
+        lock_wait_limit: crate::daemon::gate::LOCK_WAIT_LIMIT,
     };
     let worktree = gate_daemon.home.worktree_dir(&crate::fixtures::repo(), &task(1));
     std::fs::create_dir_all(&worktree).unwrap();
@@ -2027,6 +2029,7 @@ async fn record_gate_plan_unreadable(observed: &mut BTreeSet<LogEvent>) {
         agent_binary_dir: abs(Path::new("/opt/bin")),
         agent_path: vec![abs(Path::new("/usr/bin")), abs(Path::new("/bin"))],
         stop_grace: Duration::from_secs(1),
+        lock_wait_limit: crate::daemon::gate::LOCK_WAIT_LIMIT,
     };
     let (reply, answer) = tokio::sync::oneshot::channel();
     queue
