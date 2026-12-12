@@ -1,5 +1,6 @@
 //! Diagnostic collection contracts at the runtime boundary.
 use super::*;
+use crate::control_tokens::{acquire_run_token_lock, write_run_token};
 use agent_core::config::AbsolutePath;
 use agent_core::state::{Crew, Member, MergeMode, Participant, State, TaskListText, Team, Timestamp};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -1141,4 +1142,33 @@ async fn debug_reports_the_census_policy_on_its_own_line() {
         summary.lines().any(|line| line.trim() == "- verify census: nextest"),
         "{summary}"
     );
+}
+
+#[test]
+fn a_run_that_starts_during_the_collection_leaves_no_token_in_the_bundle() {
+    let (_dir, home, args) = fixture();
+    let task: TaskId = "task-20261117-120000-a1b2".parse().unwrap();
+    let run: agent_core::ids::RunId = "run-20261117-120001-a1b2".parse().unwrap();
+    let token = agent_core::protocol::ControlToken::new("ab".repeat(32));
+    let run_dir = home.run_dir(&task, &run);
+    let writer_home = home.root().to_path_buf();
+    let writer_token = token.clone();
+    // The run's own steps: its token file, then its output, which prints the token.
+    let held = acquire_run_token_lock(home.root()).unwrap();
+    let writer = std::thread::spawn(move || -> Result<(), String> {
+        write_run_token(&writer_home, &run, &writer_token).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(&run_dir).map_err(|error| error.to_string())?;
+        std::fs::write(run_dir.join("stdout"), format!("token {}", writer_token.expose()))
+            .map_err(|error| error.to_string())
+    });
+    // The collection and the run's steps contend for the lock: whichever order they take it in, the bundle is clean.
+    drop(held);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let result = runtime.block_on(execute_debug(&home, args, None, &mut Vec::new()));
+    writer.join().unwrap().unwrap();
+    let result = result.unwrap();
+    assert_no_secret_in_directory(&result.bundle_dir, token.expose());
 }
