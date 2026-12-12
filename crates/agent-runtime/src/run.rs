@@ -1578,7 +1578,12 @@ impl Follow<'_> {
     }
 }
 
-/// The files of a run's directory that can hold the run's token: its raw output and its outcome.
-pub(crate) fn token_bearing_files(run_dir: &Path) -> [PathBuf; 2] {
-    [run_dir.join(launch::STDOUT_FILE), run_dir.join(outcome::OUTCOME_FILE)]
+/// The files of a run's directory that can hold the run's token: its raw output, its error output and its outcome. A token
+/// printed on either stream reaches the file the run's output is copied from, so all three are cleaned.
+pub(crate) fn token_bearing_files(run_dir: &Path) -> [PathBuf; 3] {
+    [
+        run_dir.join(launch::STDOUT_FILE),
+        run_dir.join(launch::STDERR_FILE),
+        run_dir.join(outcome::OUTCOME_FILE),
+    ]
 }
