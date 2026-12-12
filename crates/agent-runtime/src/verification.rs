@@ -124,6 +124,8 @@ pub struct VerificationCheckout {
     retained: Option<PathBuf>,
     /// Daemon-written sandbox rules, absent only on an explicit human opt-out.
     sandbox: Option<(AbsolutePath, SandboxPlan)>,
+    /// Whether this checkout was prepared with a bound source handle and recorded identity.
+    recorded_identity: bool,
 }
 
 impl VerificationCheckout {
@@ -222,6 +224,7 @@ impl VerificationCheckout {
             temporary,
             retained,
             sandbox,
+            recorded_identity: home.is_some(),
         };
         let initialized = async {
             if let Some(home) = home {
@@ -371,7 +374,7 @@ impl VerificationCheckout {
             }
         }
         if let Err(source) = self.git.worktree_remove(&self.checkout, RemoveMode::Force).await {
-            if matches!(source, GitError::Failed { .. }) {
+            if self.recorded_identity && matches!(source, GitError::Failed { .. }) {
                 // A tampered verification checkout's `.git` fails `git worktree remove` validation; delete the
                 // checkout directory and prune its dangling registration through the bound source handle instead.
                 if let Err(error) = remove_directory(self.checkout.as_path()).await {
