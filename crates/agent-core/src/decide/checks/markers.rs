@@ -522,8 +522,10 @@ fn literal_end(chars: &[(usize, char)], start: usize) -> Option<usize> {
     if char_at(start) == Some('\'') {
         return char_literal_end(chars, start);
     }
-    // A raw string is `r`, its `#`s and a quote; the `r` must begin a word, as in `ends_in_string`.
-    let raw = char_at(start) == Some('r') && !start.checked_sub(1).and_then(char_at).is_some_and(is_name_char);
+    // A raw string is `r`, its `#`s and a quote; the `r` must begin a word or follow the `b` or `c` of one, as in
+    // `ends_in_string`.
+    let before = |n: usize| start.checked_sub(n).and_then(char_at);
+    let raw = char_at(start) == Some('r') && starts_raw_string((before(1), before(2)));
     let mut open = start;
     let mut hashes = 0_usize;
     if raw {
