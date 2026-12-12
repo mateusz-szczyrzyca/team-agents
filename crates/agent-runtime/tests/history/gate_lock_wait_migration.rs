@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use agent_core::history::Cut;
 use agent_core::log::{LogEvent, LogRecord};
 use agent_runtime::history::schema::MIGRATIONS;
-use agent_runtime::history::{HistoryDb, Reader};
+use agent_runtime::history::{HistoryDb, Reader, Store};
 
 use super::support::{at, roomy};
 
