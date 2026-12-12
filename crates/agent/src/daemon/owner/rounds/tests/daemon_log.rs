@@ -2366,8 +2366,8 @@ async fn record_gate_log_copy_failure(history: History) {
     std::fs::write(&taken, "taken\n").unwrap();
 
     let script = "mkdir -p build/gate && printf 'hello\\n' > build/gate/rust-tests.log; exit 1";
-    let command = agent_core::config::CommandLine::try_from(vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()])
-        .unwrap();
+    let command =
+        agent_core::config::CommandLine::try_from(vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()]).unwrap();
     let (reply, answer) = tokio::sync::oneshot::channel();
     gate_queue
         .enqueue(crate::daemon::gate::GateJob {
