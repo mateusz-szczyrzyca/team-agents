@@ -1173,6 +1173,16 @@ fn a_run_that_starts_during_the_collection_leaves_no_token_in_the_bundle() {
     assert_no_secret_in_directory(&result.bundle_dir, token.expose());
 }
 
+/// Tries to lock `home` without waiting, from a descriptor of its own, and reports whether another holder has the lock.
+fn run_token_lock_is_held(home: &std::path::Path) -> bool {
+    let probe = std::fs::File::open(home).expect("the home directory is readable");
+    match rustix::fs::flock(&probe, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => false,
+        Err(errno) if errno == rustix::io::Errno::WOULDBLOCK => true,
+        Err(errno) => panic!("unexpected flock failure: {errno}"),
+    }
+}
+
 #[test]
 fn a_run_that_starts_while_the_collection_is_paused_leaves_no_token_in_the_bundle() {
     let (_dir, home, args) = fixture();
@@ -1181,10 +1191,12 @@ fn a_run_that_starts_while_the_collection_is_paused_leaves_no_token_in_the_bundl
     let token = agent_core::protocol::ControlToken::new("cd".repeat(32));
     let run_dir = home.run_dir(&task, &run);
     let writer_home = home.root().to_path_buf();
+    let probe_home = home.root().to_path_buf();
     let writer_token = token.clone();
     let (snapshot_sent, snapshot_seen) = std::sync::mpsc::channel::<()>();
     let (resume_sent, resume_seen) = std::sync::mpsc::channel::<()>();
-    // The collection pauses after its token snapshot, while it holds the lock, until the test lets it go.
+    // The collection pauses after its token snapshot, while it holds the lock, until the test lets it go. While it is
+    // paused, the lock must be refused to another holder: that is what keeps the run's token out of the bundle.
     let collection = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1192,6 +1204,10 @@ fn a_run_that_starts_while_the_collection_is_paused_leaves_no_token_in_the_bundl
             .unwrap();
         runtime.block_on(execute_debug_paused_after_snapshot(&home, args, &|| {
             snapshot_sent.send(()).expect("the test waits for the snapshot");
+            assert!(
+                run_token_lock_is_held(&probe_home),
+                "the collection must hold the run-token lock while it is paused"
+            );
             resume_seen.recv().expect("the test lets the collection go");
         }))
     });
