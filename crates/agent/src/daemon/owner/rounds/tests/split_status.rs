@@ -180,9 +180,8 @@ async fn a_three_part_split_shows_the_same_state_in_every_view_across_merges_and
     part_script(&rig, "part-a");
     let release_b = rig.home.root().join("release-part-b");
     held_part_script(&rig, "part-b", &release_b);
-    // The restart ends the held run of part b, and the run that takes it up again is the next of the member's
-    // scripts: it must be one that is not held, or part b would wait for the release of part c.
-    part_script(&rig, "part-b-again");
+    // Both runs of part b wait for its release so the restart cannot finish it before the status check.
+    held_part_script(&rig, "part-b-again", &release_b);
     let release_c = rig.home.root().join("release-part-c");
     held_part_script(&rig, "part-c", &release_c);
     lead_script(&rig);
@@ -216,6 +215,7 @@ async fn a_three_part_split_shows_the_same_state_in_every_view_across_merges_and
     assert_eq!(full_parts(&after_first), expected, "after the first merge");
     assert_eq!(running_parts(&after_first), expected, "after the first merge, running");
 
+    rig.wait_for_init(&tasks[1], 2).await;
     rig.stop().await.unwrap();
     rig.start_with_log_layer(HistoryLayer::deferred(
         LogLevel::Info,

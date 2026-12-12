@@ -31,7 +31,7 @@ impl Owner {
                 continue;
             }
             let agent = AgentName::from_str(member.agent().name()).map_err(|e| internal("invalid Git identity", &e))?;
-            let git = self.task_git_for(member.task(), &absolute(&path)?, &agent);
+            let git = self.housekeeping_git(member.task(), &absolute(&path)?, &agent).await?;
             let head = git
                 .rev_parse(&Revision::Head)
                 .await
