@@ -181,7 +181,18 @@ impl Owner {
 
     /// The commit the worktree of the worker task `task` is at, as text.
     pub(super) async fn worker_head(&self, team: &TeamId, task: &TaskId, agent: &AgentName) -> Option<String> {
-        let git = self.git_of(team, task, agent)?;
+        let worktree = self.worktree_of_task(team, task)?;
+        match tokio::fs::metadata(worktree.as_path()).await {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return None,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => {
+                // The worktree could not be inspected; `start::plan` checks the directory and reports the start failure.
+                tracing::debug!(%task, path = %worktree.as_path().display(), %error, "cannot inspect worker worktree before reading HEAD");
+                return None;
+            }
+        }
+        let git = self.task_git_for(task, &worktree, agent);
         git.rev_parse(&Revision::Head).await.ok().map(|head| head.to_string())
     }
 
