@@ -11,7 +11,8 @@ use agent_core::config::Secrets;
 use agent_core::history::MaxTextBytes;
 use agent_core::ids::{RoundId, RunId, TaskId, TeamId};
 use agent_core::log::{LogEvent, LogLevel};
-use agent_core::protocol::{Client, Command, Reply, Request, RequestId, StatusRequest, Target};
+use agent_core::protocol::{Client, Command, Reply, StatusRequest, Target};
+use agent_core::protocol::{Request, RequestId};
 use agent_core::state::{Completion, ItemPhase, MergeMode};
 use agent_runtime::clock::SharedClock;
 use agent_runtime::history::{
