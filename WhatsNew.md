@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.310.0 — 12.12.2026 — PR #818
+
+### Enhancements
+- [agent] Add regression coverage for the snapshot checkout lookup fix shipped in 0.307.0 (#812), checking worktrees with and without identity records.
+
 ## agent 0.309.0 — 12.12.2026 — PR #819
 
 ### Bug fixes
