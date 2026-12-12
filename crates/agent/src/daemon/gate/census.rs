@@ -101,7 +101,7 @@ impl Service {
         head: &CommitId,
         cancel: &CancellationToken,
     ) -> Result<CensusList, GateError> {
-        let path = self.census_path(head)?;
+        let path = self.census_path(head).await?;
         if let Some(cached) =
             read_text_file(&path, CENSUS_CACHE_BYTES)
                 .await
@@ -213,12 +213,14 @@ impl Service {
     }
 
     /// Where the listing of `head` is cached: one file per commit under the daemon's home.
-    fn census_path(&self, head: &CommitId) -> Result<PathBuf, GateError> {
+    async fn census_path(&self, head: &CommitId) -> Result<PathBuf, GateError> {
         let directory = self.parts.store.home().root().join("verify").join("census");
-        std::fs::create_dir_all(&directory).map_err(|source| GateError::CensusDirectory {
-            path: directory.clone(),
-            source,
-        })?;
+        tokio::fs::create_dir_all(&directory)
+            .await
+            .map_err(|source| GateError::CensusDirectory {
+                path: directory.clone(),
+                source,
+            })?;
         Ok(directory.join(format!("{}.json", head.as_str())))
     }
 }
