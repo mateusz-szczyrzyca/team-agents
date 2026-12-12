@@ -614,3 +614,19 @@ fn a_bracket_inside_a_character_literal_of_a_cfg_attribute_does_not_end_the_attr
         [(1, Marker::HidesTests)]
     );
 }
+
+// Rule: a basic string of a table header takes the TOML 1.1 escapes `\xHH` and `\e` as Cargo does, so a key they spell
+// is the key they name.
+#[test]
+fn a_hex_or_escape_e_in_a_quoted_key_names_its_character() {
+    expect(
+        "toml",
+        &[
+            (r#"["build\x2Ddependencies"]"#, &[Marker::BuildScript]),
+            (r#"["\x62uild-dependencies"]"#, &[Marker::BuildScript]),
+            (r#"[target."x\e".build-dependencies]"#, &[Marker::BuildScript]),
+            (r#"[target."x\e"]"#, &[]),
+            (r#"["x\x41"]"#, &[]),
+        ],
+    );
+}
