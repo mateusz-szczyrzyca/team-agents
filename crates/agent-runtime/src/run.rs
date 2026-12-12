@@ -815,103 +815,111 @@ impl RunEngine {
         hold: &WatchdogHold,
     ) -> Result<RunVerdict, RunError> {
         let (launch, credential) = self.prepare_run_launch(&job, account, sandbox).await?;
-        let stdout = launch.process.stdout_file.clone();
-        let stderr = launch.process.stderr_file.clone();
-        let head_before = self.head_of_worktree(&job).await;
-        let judged_from = second_look::start_of(&self.parts, &job).await;
-        let process = self
-            .parts
-            .supervisor
-            .spawn(&launch.process)
-            .await
-            .map_err(|source| RunError::Spawn {
-                task: job.task.clone(),
+        // Every return of the body, error or not, reaches the cleanup below: the run's files lose its token
+        // before its credential is dropped.
+        let result: Result<RunVerdict, RunError> = async {
+            let stdout = launch.process.stdout_file.clone();
+            let stderr = launch.process.stderr_file.clone();
+            let head_before = self.head_of_worktree(&job).await;
+            let judged_from = second_look::start_of(&self.parts, &job).await;
+            let process = self
+                .parts
+                .supervisor
+                .spawn(&launch.process)
+                .await
+                .map_err(|source| RunError::Spawn {
+                    task: job.task.clone(),
+                    cli: job.cli,
+                    source,
+                })?;
+            self.record_launch(&job, &launch, head_before.clone());
+            let mut follow = Follow {
+                engine: self,
+                task: &job.task,
+                run: &job.run,
+                tail: OutputTail::new(stdout),
+                parser: launch.parser,
+                known_session: match &job.mode {
+                    RunMode::Resume { session_id } => Some(session_id.clone()),
+                    RunMode::New { session_id } if job.cli == CliKind::Claude => Some(session_id.clone()),
+                    RunMode::New { .. } => None,
+                },
+                watch: self.serena_watch(&job).await,
+                session_key: session_key(&job.mode),
+                after: remind_after(&job, &self.parts.config),
                 cli: job.cli,
+                steps: 0,
+                calls: call_steps::CallSteps::default(),
+                progress: Progress::Nothing,
+                used_tool: false,
+                unreadable: Unreadable::default(),
+                written_context: None,
+            };
+            let stopped_by = self.supervise(&job, process, &mut follow, cancel, hold).await?;
+            follow.drain().await?;
+            follow.report_unfinished()?;
+            let readings = match self.rollout_lookup(&job, &launch.process.env, &*follow.parser)? {
+                Some(lookup) => read_rollout(&job, lookup).await,
+                None => follow.parser.readings(),
+            };
+            self.keep_shown_readings(&job, &readings)?;
+            let ended = match &stopped_by {
+                Ended::By(_, exit) => Some(exit),
+                Ended::Cancelled => None,
+            };
+            self.record_process_end(
+                &job,
+                StartHeads {
+                    recorded: head_before,
+                    judged_from,
+                },
+                follow.parser.usage(),
+                ended,
+            )
+            .await;
+            let stderr = read_end(&stderr).await?;
+            follow.unreadable.report(&job);
+            let usage = follow.parser.usage();
+            let output = follow.parser.finish(&stderr, self.parts.config.limits().tail_lines);
+            self.record_outcome(&job, usage, output.final_message.clone()).await;
+            let (stopped_by, exit) = match stopped_by {
+                Ended::Cancelled => {
+                    return Ok(RunVerdict::Interrupted {
+                        session: output.session_id,
+                    });
+                }
+                Ended::By(stopped_by, exit) => (stopped_by, exit),
+            };
+            let finish = RunFinish {
+                exit: match exit {
+                    ExitReport::Exited { code } => ExitStatus::Code(code),
+                    ExitReport::Signaled { .. } => ExitStatus::Signal,
+                },
+                stopped_by,
+            };
+            let context = LimitContext {
+                limits: self.parts.config.limits(),
+                now: Timestamp::now(&self.parts.clock)?,
+                local_offset: self.parts.local_offset,
+            };
+            let classified = classify_and_log(&output, finish, &context).map_err(|source| RunError::Classify {
+                task: job.task.clone(),
                 source,
             })?;
-        self.record_launch(&job, &launch, head_before.clone());
-        let mut follow = Follow {
-            engine: self,
-            task: &job.task,
-            run: &job.run,
-            tail: OutputTail::new(stdout),
-            parser: launch.parser,
-            known_session: match &job.mode {
-                RunMode::Resume { session_id } => Some(session_id.clone()),
-                RunMode::New { session_id } if job.cli == CliKind::Claude => Some(session_id.clone()),
-                RunMode::New { .. } => None,
-            },
-            watch: self.serena_watch(&job).await,
-            session_key: session_key(&job.mode),
-            after: remind_after(&job, &self.parts.config),
-            cli: job.cli,
-            steps: 0,
-            calls: call_steps::CallSteps::default(),
-            progress: Progress::Nothing,
-            used_tool: false,
-            unreadable: Unreadable::default(),
-            written_context: None,
-        };
-        let stopped_by = self.supervise(&job, process, &mut follow, cancel, hold).await?;
-        follow.drain().await?;
-        follow.report_unfinished()?;
-        let readings = match self.rollout_lookup(&job, &launch.process.env, &*follow.parser)? {
-            Some(lookup) => read_rollout(&job, lookup).await,
-            None => follow.parser.readings(),
-        };
-        self.keep_shown_readings(&job, &readings)?;
-        let ended = match &stopped_by {
-            Ended::By(_, exit) => Some(exit),
-            Ended::Cancelled => None,
-        };
-        self.record_process_end(
-            &job,
-            StartHeads {
-                recorded: head_before,
-                judged_from,
-            },
-            follow.parser.usage(),
-            ended,
-        )
+            Ok(RunVerdict::Finished(Box::new(FinishedRun {
+                classified,
+                finish,
+                session: output.session_id,
+                final_message: output.final_message,
+                progress: follow.progress,
+                used_tool: follow.used_tool,
+            })))
+        }
         .await;
-        let stderr = read_end(&stderr).await?;
-        follow.unreadable.report(&job);
-        let usage = follow.parser.usage();
-        let output = follow.parser.finish(&stderr, self.parts.config.limits().tail_lines);
-        self.record_outcome(&job, usage, output.final_message.clone(), credential.as_ref())
-            .await;
-        let (stopped_by, exit) = match stopped_by {
-            Ended::Cancelled => {
-                return Ok(RunVerdict::Interrupted {
-                    session: output.session_id,
-                });
-            }
-            Ended::By(stopped_by, exit) => (stopped_by, exit),
-        };
-        let finish = RunFinish {
-            exit: match exit {
-                ExitReport::Exited { code } => ExitStatus::Code(code),
-                ExitReport::Signaled { .. } => ExitStatus::Signal,
-            },
-            stopped_by,
-        };
-        let context = LimitContext {
-            limits: self.parts.config.limits(),
-            now: Timestamp::now(&self.parts.clock)?,
-            local_offset: self.parts.local_offset,
-        };
-        let classified = classify_and_log(&output, finish, &context).map_err(|source| RunError::Classify {
-            task: job.task.clone(),
-            source,
-        })?;
-        Ok(RunVerdict::Finished(Box::new(FinishedRun {
-            classified,
-            finish,
-            session: output.session_id,
-            final_message: output.final_message,
-            progress: follow.progress,
-            used_tool: follow.used_tool,
-        })))
+        if let Some(credential) = &credential {
+            self.scrub_run_files(&job, credential.token()).await;
+        }
+        result
     }
 
     /// The place of the readings a Codex run leaves, when its stream shows none: the session file in the Codex home of
@@ -1126,13 +1134,7 @@ impl RunEngine {
     /// Writes the run's outcome to its own directory, then removes the run's token from the run's files while its lease
     /// is live. Best-effort: a refused write is logged with its cause, and the owner then reads the size of the session
     /// from the history, as it did before the file existed.
-    async fn record_outcome(
-        &self,
-        job: &RunJob,
-        usage: RunUsage,
-        final_message: Option<String>,
-        lease: Option<&crate::control_tokens::RunLease>,
-    ) {
+    async fn record_outcome(&self, job: &RunJob, usage: RunUsage, final_message: Option<String>) {
         let dir = self.parts.store.home().run_dir(&job.task, &job.run);
         let outcome = outcome::RunOutcome {
             last_context: usage.last_context,
@@ -1146,10 +1148,6 @@ impl RunEngine {
                 error = %error_chain(&error),
                 "the outcome of a run was not written: the size of its session comes from the history"
             );
-        }
-        // The process has ended, so the files it wrote are complete; the lease is still live until the run returns.
-        if let Some(lease) = lease {
-            self.scrub_run_files(job, lease.token()).await;
         }
     }
 
