@@ -1056,8 +1056,7 @@ async fn a_worker_check_judges_the_captured_commit_and_removes_its_checkout() {
 
     let (daemon, mut owner) = pair_daemon().await;
     let worktree = daemon.home.worktree_dir(&repo(), &task(2));
-    std::fs::create_dir_all(&worktree).unwrap();
-    git(&worktree, &["init", "-q", "-b", "main"]);
+    crate::recorded_worktree::create(&daemon.home, &worktree, "fixture\n");
     std::fs::write(worktree.join("marker.txt"), "judged\n").unwrap();
     git(&worktree, &["add", "-A"]);
     git(&worktree, &["commit", "-q", "-m", "Judged"]);
