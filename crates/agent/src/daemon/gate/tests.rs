@@ -1698,7 +1698,7 @@ async fn a_refusal_by_the_busy_lock_between_two_failures_does_not_reset_or_add_t
     assert_eq!(
         third.result.outcome,
         GateOutcome::Failed {
-            exit_code: std::num::NonZeroI32::new(1).unwrap()
+            exit_code: NonZeroI32::new(1).unwrap()
         }
     );
     assert!(!told(&third).contains("not run again"), "{}", told(&third));
@@ -2244,7 +2244,7 @@ async fn verification_gate_keeps_command_output_and_exit_one_without_wrapper_dia
     assert_eq!(
         record.result.outcome,
         GateOutcome::Failed {
-            exit_code: std::num::NonZeroI32::new(1).unwrap()
+            exit_code: NonZeroI32::new(1).unwrap()
         }
     );
     assert_eq!(
