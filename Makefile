@@ -50,7 +50,12 @@ unit-bats:
 # only through the feature unification of the workspace is caught. The tests run in one pool of cargo-nextest (.config/nextest.toml;
 # `make tools` installs it) with the agentbus built once, here, and handed over in AGENTBUS_UNDER_TEST; nextest does not
 # run doctests, so `cargo test --doc` does.
-rust:
+# Two parts, so that a mistake fails fast: rust-static (fmt, clippy, the compile of every crate's tests, the docs) needs
+# no test lock and takes minutes; rust-tests (the tests and the doctests) holds the machine's test lock. `make rust` runs
+# both, the static part first.
+rust: rust-static rust-tests
+
+rust-static:
 	@command -v cargo >/dev/null || { echo "cargo is missing: install rustup (https://rustup.rs)"; exit 1; }
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -58,26 +63,32 @@ rust:
 		echo "cargo check -p $$crate --tests"; \
 		cargo check -p $$crate --tests --all-features --locked || exit 1; \
 	done
+	RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
+
+rust-tests:
+	@command -v cargo >/dev/null || { echo "cargo is missing: install rustup (https://rustup.rs)"; exit 1; }
 	@command -v cargo-nextest >/dev/null || { echo "cargo-nextest is missing: run make tools"; exit 1; }
 	@$(TEST_LOCK) bash -c 'set -e; \
 		mkdir -p target/tmp; \
 		(cd agentbus && go build -o "$(CURDIR)/target/tmp/agentbus-for-tests" .); \
 		AGENTBUS_UNDER_TEST="$(CURDIR)/target/tmp/agentbus-for-tests" cargo nextest run --workspace --all-features --locked; \
 		cargo test --doc --workspace --all-features --locked'
-	RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
 
 tools:
 	tools/install-linters.sh
 
 # The same checks with short output — one line per step, the failures condensed, full logs in build/gate/
 # (tools/gate.sh). Agents use this: long tool output stays in their context and is read again at every later step.
-# The gate — what a change must pass, and what `agent gate` runs: the steps of GATE_STEPS, the Rust step alone. The
+# The gate — what a change must pass, and what `agent gate` runs: the steps of GATE_STEPS, the Rust steps alone. The
 # other steps check agentbus (Go), which the rounds of the Rust workspace do not change.
 # `make gate-full` runs every step: for a change of agentbus or the tools.
-GATE_STEPS ?= rust
+# Fail fast: `make gate` takes no test lock itself. rust-static runs without it, and when it fails the gate stops there
+# (tools/gate.sh), so a formatting, clippy or compile mistake fails in minutes and never waits for the lock;
+# rust-tests takes the lock for the tests alone.
+GATE_STEPS ?= rust-static rust-tests
 
 gate:
-	@$(TEST_LOCK) tools/gate.sh $(GATE_STEPS)
+	@tools/gate.sh $(GATE_STEPS)
 
 gate-full:
 	@$(TEST_LOCK) tools/gate.sh
