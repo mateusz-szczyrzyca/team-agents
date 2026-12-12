@@ -210,7 +210,7 @@ mod legacy_idle {
         let mut world = LegacyHome::new();
         fs::write(world.worktree.join("untracked.txt"), "not tracked\n").unwrap();
         world.start();
-        world.wait_state(|state| state.teams().is_empty());
+        world.wait_state(|state| state.teams().is_empty() && !world.worktree.exists());
         assert!(!world.worktree.exists());
         world.assert_never_failed();
         assert_eq!(
@@ -228,7 +228,7 @@ mod legacy_idle {
         git(&world.worktree, &["commit", "-qam", "Unmerged work"]);
         let head = git(&world.worktree, &["rev-parse", "HEAD"]);
         world.start();
-        world.wait_state(|state| state.teams().is_empty());
+        world.wait_state(|state| state.teams().is_empty() && !world.worktree.exists());
         assert!(!world.worktree.exists());
         let bundle = world.home.removed_bundle(&TEAM.parse::<TeamId>().unwrap());
         let heads = git(&world.checkout, &["bundle", "list-heads", bundle.to_str().unwrap()]);
