@@ -1,7 +1,7 @@
 //! The lock that keeps a run's token file from changing while `agent debug` reads the run files.
 //!
 //! `agent debug` runs in the `agent` command's own process, not in the daemon, so the lock is a `flock` shared across
-//! processes. It is taken on the AGENTS_HOME directory itself: the lock creates no file in the home, which a debug
+//! processes. It is taken on the `AGENTS_HOME` directory itself: the lock creates no file in the home, which a debug
 //! bundle must leave as it found it. The daemon holds it around each token file's creation and removal; `agent debug`
 //! holds it from its first read of the tokens until its bundle is written. A run that starts during a collection
 //! therefore waits for it and gets no token, and no output, until the bundle is written.
@@ -14,7 +14,7 @@ use super::TokenError;
 #[cfg(test)]
 mod tests;
 
-/// An exclusive lock on the run tokens of one AGENTS_HOME; it is released when the value is dropped.
+/// An exclusive lock on the run tokens of one `AGENTS_HOME`; it is released when the value is dropped.
 #[derive(Debug)]
 #[must_use = "the lock is held only while this value lives"]
 pub struct RunTokenLock {
