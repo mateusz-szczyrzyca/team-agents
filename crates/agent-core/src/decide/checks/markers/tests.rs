@@ -582,3 +582,35 @@ fn a_bracket_inside_a_string_of_a_cfg_attribute_does_not_end_the_attribute() {
         [(1, Marker::HidesTests)]
     );
 }
+
+// Rule: a basic string key holds the characters its `\u` and `\U` escapes name: Cargo reads `"build-dependencies"`
+// as the build dependencies of the table.
+#[test]
+fn a_unicode_escape_in_a_quoted_key_names_its_character() {
+    expect(
+        "toml",
+        &[
+            (r#"["build\u002Ddependencies"]"#, &[Marker::BuildScript]),
+            (r#"["build\U0000002Ddependencies"]"#, &[Marker::BuildScript]),
+            (r#"["\u0062uild-dependencies"]"#, &[Marker::BuildScript]),
+            (r#"["x\u0041"]"#, &[]),
+        ],
+    );
+}
+
+// Rule: a bracket inside a character literal of an attribute does not end the attribute, and a lifetime is no literal.
+#[test]
+fn a_bracket_inside_a_character_literal_of_a_cfg_attribute_does_not_end_the_attribute() {
+    assert_eq!(
+        markers_in("rs", &[(1, "#[cfg(any())] #[foo(']')]"), (2, "mod tests;")]),
+        [(1, Marker::HidesTests)]
+    );
+    assert_eq!(
+        markers_in("rs", &[(1, "#[cfg(any())] #[foo('[')]"), (2, "mod tests;")]),
+        [(1, Marker::HidesTests)]
+    );
+    assert_eq!(
+        markers_in("rs", &[(1, "#[cfg(any())] #[foo(bar::<'a>)]"), (2, "mod tests;")]),
+        [(1, Marker::HidesTests)]
+    );
+}
