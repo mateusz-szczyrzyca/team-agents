@@ -835,6 +835,12 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
         daemon.clock.advance(time::Duration::seconds(1));
         assert!(std::panic::catch_unwind(|| panic!("synthetic panic for daemon_panicked")).is_err());
 
+        // Emitted where a request is refused before the dispatch (crates/agent/src/daemon/access.rs).
+        tracing::warn!(
+            event = LogEvent::ControlRefused.as_str(),
+            command = "stop",
+            "a request was refused by the control authorization"
+        );
         // warn (16)
         for variant in [
             LogEvent::WorkerStepsUnread,
