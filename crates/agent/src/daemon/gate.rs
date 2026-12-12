@@ -39,6 +39,7 @@ use tracing::Instrument;
 
 mod census;
 mod output;
+mod step_logs;
 pub(in crate::daemon) use census::CensusQueue;
 
 use super::owner::{GatePlanFileError as PlanFileError, try_read_plan};
@@ -1117,6 +1118,10 @@ impl Service {
                 source,
             })
             .inspect_err(|error| self.record_capture_loss(job, finished_at, error))?;
+        // The step logs are read from the checkout, which the caller removes once this returns.
+        if !matches!(outcome, GateOutcome::Passed) {
+            step_logs::keep(checkout.checkout().as_path(), log, &job.task).await;
+        }
         Ok((outcome, finished_at, after))
     }
 

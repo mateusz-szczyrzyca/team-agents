@@ -396,6 +396,7 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `gate_timed_out` | `warn` | A gate command exceeds its timeout and is killed. |
 | `gate_lock_wait_expired` | `warn` | A gate waited for the machine test lock in one stretch longer than the limit (`task`, `waited_ms`); it is stopped and recorded as a busy lock (exit 75), which is not a failure of the commit. |
 | `gate_dirty_tree` | `warn` | A gate runs on or leaves a dirty worktree or moves `HEAD`. |
+| `gate_log_copy_failed` | `warn` | A full log of a failed gate step cannot be copied to `tasks/<task>/gate-N.<step>.log` (`task`, `path`, `error`); the gate's outcome is not changed. |
 | `state_save_failed` | `error` | The daemon's state file cannot be saved. |
 | `questions_file_invalid` | `warn` | A questions file is missing or not valid, or cannot be prepared, watched or opened. |
 | `configuration_name_missing` | `error` | An agent, investigator, or repository named in the state or a request is no longer in `agents.toml`. |

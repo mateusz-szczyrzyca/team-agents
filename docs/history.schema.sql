@@ -1,4 +1,4 @@
-PRAGMA user_version = 73;
+PRAGMA user_version = 74;
 
 CREATE TABLE teams (
     team TEXT NOT NULL PRIMARY KEY,
@@ -397,7 +397,7 @@ CREATE TABLE daemon_logs (
     module TEXT NOT NULL CHECK (module <> ''),
     event TEXT NOT NULL CHECK (event IN (
         'cli_output_unreadable', 'run_ended_without_status', 'run_no_tool_failed', 'run_hung', 'run_quota_exhausted', 'run_rate_limited',
-        'bus_down', 'git_call_failed', 'git_boundary_refused', 'github_call_failed', 'gate_cannot_start', 'gate_timed_out', 'gate_lock_wait_expired', 'gate_dirty_tree',
+        'bus_down', 'git_call_failed', 'git_boundary_refused', 'github_call_failed', 'gate_cannot_start', 'gate_log_copy_failed', 'gate_timed_out', 'gate_lock_wait_expired', 'gate_dirty_tree',
         'state_save_failed', 'questions_file_invalid', 'configuration_name_missing', 'restart_corrected',
         'request_refused', 'daemon_panicked', 'daemon_task_failed', 'team_not_started', 'notification_failed',
         'history_record_incomplete', 'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed',
@@ -428,7 +428,7 @@ CREATE TABLE daemon_logs (
         ))
         OR (level = 'warn' AND event IN (
             'cli_output_unreadable', 'run_ended_without_status', 'run_no_tool_failed', 'run_hung', 'run_quota_exhausted', 'run_rate_limited',
-            'bus_down', 'git_call_failed', 'git_boundary_refused', 'github_call_failed', 'gate_cannot_start', 'gate_timed_out', 'gate_lock_wait_expired',
+            'bus_down', 'git_call_failed', 'git_boundary_refused', 'github_call_failed', 'gate_cannot_start', 'gate_log_copy_failed', 'gate_timed_out', 'gate_lock_wait_expired',
             'gate_dirty_tree', 'questions_file_invalid', 'restart_corrected', 'request_refused',
             'history_record_incomplete', 'github_step_waiting', 'snapshot_failed', 'snapshot_large', 'delivery_closed',
             'worker_request_damaged', 'worktree_switch_refused', 'publish_off_branch', 'checkpoint_failed', 'investigation_kind_unknown', 'findings_unavailable', 'investigation_undelivered', 'itemless_work_unpublished', 'plan_unreadable_told', 'split_refused_solo', 'gate_plan_unreadable', 'share_returned',
