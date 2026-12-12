@@ -51,7 +51,10 @@ impl AccessGate {
         Self::new(
             ControlToken::new("unguarded-test-owner".to_owned()),
             TokenRequirement::Optional,
-            RunTokens::new(crate::control_tokens::generate, agent_runtime::control_tokens::RuntimeSecrets::default()),
+            RunTokens::new(
+                crate::control_tokens::generate,
+                agent_runtime::control_tokens::RuntimeSecrets::default(),
+            ),
         )
     }
 }
