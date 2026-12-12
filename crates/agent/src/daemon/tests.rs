@@ -87,7 +87,13 @@ impl Fixture {
     /// The worktree of task `n`, which makes the fake CLI do `scenario`.
     fn worktree(&self, n: u32, scenario: &str) -> PathBuf {
         let dir = self.home.worktree_dir(&repo(), &task(n));
-        std::fs::create_dir_all(&dir).unwrap();
+        crate::recorded_worktree::create_on_branch(
+            &self.home,
+            &dir,
+            crate::recorded_worktree::FIXTURE_WORK_BRANCH,
+            crate::recorded_worktree::FIXTURE_COMMIT_DATE,
+            "fixture\n",
+        );
         std::fs::write(dir.join(".fake-scenario"), scenario).unwrap();
         dir
     }
@@ -1218,10 +1224,8 @@ async fn a_clock_set_back_during_a_run_records_its_clamped_end_without_losing_re
 
     let mut f = Fixture::new(&solo_state(), 1, "hang");
     let worktree = f.home.worktree_dir(&repo(), &task(1));
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["commit", "-q", "--allow-empty", "-m", "init"],
-    ] {
+    {
+        let args = &["commit", "-q", "--allow-empty", "-m", "init"][..];
         let status = std::process::Command::new("git")
             .args([
                 "-c",

@@ -365,6 +365,7 @@ async fn removing_the_requesters_team_fails_its_open_requests_without_messaging(
             path.to_str().unwrap(),
             "main",
         ]);
+        agent_runtime::git::identity::capture(&daemon.home, &path).unwrap();
     }
     let (mut owner, _sinks) = daemon.bare_owner().await;
     owner
@@ -535,10 +536,9 @@ esac
     let daemon = Daemon::new(&attempt.state, Some(&attempt.bus));
     let found = attempt.state.find_task(&task(1)).unwrap();
     let checkout = daemon.home.worktree_dir(found.team.repo(), &task(1));
-    std::fs::create_dir_all(&checkout).unwrap();
-    for args in [
-        vec!["init", "-q", "-b", "main"],
-        vec![
+    crate::recorded_worktree::create(&daemon.home, &checkout, "fixture\n");
+    {
+        let args = vec![
             "-c",
             "user.name=t",
             "-c",
@@ -547,8 +547,7 @@ esac
             "--allow-empty",
             "-qm",
             "initial",
-        ],
-    ] {
+        ];
         let output = std::process::Command::new("git")
             .current_dir(&checkout)
             .args(args)
@@ -556,9 +555,15 @@ esac
             .unwrap();
         assert!(output.status.success(), "{output:?}");
     }
+    let common_dir = std::process::Command::new("git")
+        .current_dir(&checkout)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .unwrap();
+    let common_dir = std::path::PathBuf::from(String::from_utf8(common_dir.stdout).unwrap().trim());
     let (mut owner, _sinks) = daemon.bare_owner().await;
     owner.parts.clock = agent_runtime::clock::SharedClock::new(WorkspaceClock {
-        worktrees: checkout.join(".git/worktrees"),
+        worktrees: common_dir.join("worktrees"),
     });
     owner.serve_investigations(&team_id(0)).await.unwrap();
     let records = owner.parts.state.team(&team_id(0)).unwrap().investigations();

@@ -306,9 +306,8 @@ async fn one_hundred_idle_team_looks_write_zero_rows_at_info() {
     );
     let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
     let worktree = daemon.home.worktree_dir(&crate::fixtures::repo(), &task(1));
-    std::fs::create_dir_all(&worktree).unwrap();
+    crate::recorded_worktree::create(&daemon.home, &worktree, "fixture\n");
     for args in [
-        &["init", "-q", "-b", "main"][..],
         &["config", "user.name", "Test"][..],
         &["config", "user.email", "test@example.com"][..],
         &["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "init"][..],
@@ -1323,9 +1322,8 @@ async fn record_gate_failure_events(dir: &Path, history: History) {
         stop_grace: Duration::from_secs(1),
     };
     let worktree = gate_daemon.home.worktree_dir(&crate::fixtures::repo(), &task(1));
-    std::fs::create_dir_all(&worktree).unwrap();
+    crate::recorded_worktree::create(&gate_daemon.home, &worktree, "fixture\n");
     for args in [
-        &["init", "-q", "-b", "main"][..],
         &["config", "user.name", "Test"][..],
         &["config", "user.email", "test@example.com"][..],
         &["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "init"][..],
@@ -1422,9 +1420,8 @@ echo '{"rust-suites":{"fixture":{"testcases":{"a":{"ignored":false}}}}}'
         stop_grace: Duration::from_secs(1),
     };
     let worktree = gate_daemon.home.worktree_dir(&crate::fixtures::repo(), &task(1));
-    std::fs::create_dir_all(&worktree).unwrap();
+    crate::recorded_worktree::create(&gate_daemon.home, &worktree, "fixture\n");
     for args in [
-        &["init", "-q", "-b", "main"][..],
         &["config", "user.name", "Test"][..],
         &["config", "user.email", "test@example.com"][..],
         &["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "init"][..],

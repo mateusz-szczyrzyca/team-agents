@@ -159,6 +159,7 @@ async fn git_dates_survive_startup_and_changed_tips_reset_activity() {
         7000,
         &["worktree", "add", "-qb", &initial, path.to_str().unwrap()],
     );
+    agent_runtime::git::identity::capture(&daemon.home, &path).unwrap();
     let (mut owner, sinks) = daemon.bare_owner().await;
     daemon.clock.advance(time::Duration::seconds(7200));
     owner.check_idle_teams().await.unwrap();
@@ -387,8 +388,13 @@ async fn reviewer_worktree_commits_keep_the_team_alive() {
     let daemon = Daemon::new(&sleeping(super::super::fixture::reviewed_pair_state()), None);
     files(&daemon);
     let path = daemon.home.worktree_dir(&repo(), &task(3));
-    std::fs::create_dir_all(&path).unwrap();
-    git(&path, 7100, &["init", "-q", "-b", "main"]);
+    crate::recorded_worktree::create_on_branch(
+        &daemon.home,
+        &path,
+        "main",
+        crate::recorded_worktree::FIXTURE_COMMIT_DATE,
+        "fixture\n",
+    );
     git(&path, 7100, &["commit", "--allow-empty", "-qm", "Review work"]);
     let (mut owner, _sinks) = daemon.bare_owner().await;
     daemon.clock.advance(time::Duration::seconds(7200));
