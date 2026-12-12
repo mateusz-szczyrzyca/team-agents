@@ -355,6 +355,28 @@ pub(super) fn set_prompts_dir(launch: &mut Launch, prompts_dir: &Path) -> Result
     Ok(())
 }
 
+/// Supplies only the run process with credentials, after adapter and sandbox environment construction.
+pub(super) fn set_run_credentials(
+    launch: &mut Launch,
+    job: &RunJob,
+    home: &Path,
+    token: &agent_core::protocol::ControlToken,
+) -> Result<(), RunError> {
+    launch
+        .process
+        .env
+        .insert(env_name("AGENT_RUN_TASK")?, job.task.to_string());
+    launch
+        .process
+        .env
+        .insert(env_name("AGENT_RUN_TOKEN")?, token.expose().to_owned());
+    launch
+        .process
+        .env
+        .insert(env_name("AGENT_RUN_HOME")?, utf8(home)?.to_owned());
+    Ok(())
+}
+
 /// Builds the unsandboxed [`Launch`] for `job` before sandbox rules and wrapping are applied.
 async fn prepare_unsandboxed(
     parts: &EngineParts,
