@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use agent_core::protocol::ControlToken;
 
 mod runs;
+mod scrub;
 pub use runs::{RunCredential, RunLease, RunTokens, RuntimeSecrets};
+pub use scrub::{ScrubError, scrub_file};
 
 /// Owner credentials may be read and written only by their owner.
 const OWNER_MODE: u32 = 0o600;
