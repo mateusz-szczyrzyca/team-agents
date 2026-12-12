@@ -648,4 +648,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 72,
         sql: include_str!("072-git-boundary-event.sql"),
     },
+    Migration {
+        version: 73,
+        sql: include_str!("073-gate-log-copy-event.sql"),
+    },
 ];
