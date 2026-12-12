@@ -10,6 +10,9 @@
 
 use super::{Audience, PromptSpec};
 
+/// The variables of the texts that give the team the lines of a marker: where they are, and how many.
+const MARKER_VARIABLES: &[&str] = &["path", "line", "count"];
+
 /// Every text of the checks before a review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ChecksPrompt {
@@ -53,6 +56,12 @@ pub enum ChecksPrompt {
     IssueSuppressesLint,
     /// The reason: added lines ask whether the code runs under test.
     IssueChecksUnderTest,
+    /// The reason: added lines end the process that runs a test or a build script.
+    IssueExitsTheProcess,
+    /// The reason: added lines hide a test module behind a `cfg` other than `test`.
+    IssueHidesTests,
+    /// The reason: a build script is new or changed, or a manifest adds one.
+    IssueBuildScript,
     /// What the lead is told when the round goes back to the team.
     TeamPass,
     /// The part of that message about what the human refused to allow.
@@ -128,6 +137,9 @@ impl ChecksPrompt {
         Self::IssueSkipsTest,
         Self::IssueSuppressesLint,
         Self::IssueChecksUnderTest,
+        Self::IssueExitsTheProcess,
+        Self::IssueHidesTests,
+        Self::IssueBuildScript,
         Self::TeamPass,
         Self::Refused,
         Self::AskRelay,
@@ -195,20 +207,27 @@ impl ChecksPrompt {
             | Self::IssueReleaseFragmentTags
             | Self::IssueReleaseFragmentWithoutCode
             | Self::IssueReleaseFileTouched => return self.release_spec(),
-            Self::IssueSkipsTest => (
-                "harness/checks/issue-skips-test.md",
-                Audience::Model,
-                &["path", "line", "count"],
-            ),
+            Self::IssueSkipsTest => ("harness/checks/issue-skips-test.md", Audience::Model, MARKER_VARIABLES),
             Self::IssueSuppressesLint => (
                 "harness/checks/issue-suppresses-lint.md",
                 Audience::Model,
-                &["path", "line", "count"],
+                MARKER_VARIABLES,
             ),
             Self::IssueChecksUnderTest => (
                 "harness/checks/issue-checks-under-test.md",
                 Audience::Model,
-                &["path", "line", "count"],
+                MARKER_VARIABLES,
+            ),
+            Self::IssueExitsTheProcess => (
+                "harness/checks/issue-exits-the-process.md",
+                Audience::Model,
+                MARKER_VARIABLES,
+            ),
+            Self::IssueHidesTests => ("harness/checks/issue-hides-tests.md", Audience::Model, MARKER_VARIABLES),
+            Self::IssueBuildScript => (
+                "harness/checks/issue-build-script.md",
+                Audience::Model,
+                MARKER_VARIABLES,
             ),
             Self::TeamPass => (
                 "harness/checks/team-pass.md",
@@ -289,6 +308,9 @@ impl ChecksPrompt {
             | Self::IssueSkipsTest
             | Self::IssueSuppressesLint
             | Self::IssueChecksUnderTest
+            | Self::IssueExitsTheProcess
+            | Self::IssueHidesTests
+            | Self::IssueBuildScript
             | Self::TeamPass
             | Self::Refused
             | Self::AskRelay
@@ -409,6 +431,9 @@ impl ChecksPrompt {
             | Self::IssueSkipsTest
             | Self::IssueSuppressesLint
             | Self::IssueChecksUnderTest
+            | Self::IssueExitsTheProcess
+            | Self::IssueHidesTests
+            | Self::IssueBuildScript
             | Self::TeamPass
             | Self::Refused
             | Self::AskRelay

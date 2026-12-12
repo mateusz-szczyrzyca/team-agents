@@ -144,6 +144,9 @@ pub(super) fn reason(texts: &ChecksPrompts, issue: &Issue) -> Result<String, Che
                 Marker::SkipsTest => ChecksPrompt::IssueSkipsTest,
                 Marker::SuppressesLint => ChecksPrompt::IssueSuppressesLint,
                 Marker::ChecksUnderTest => ChecksPrompt::IssueChecksUnderTest,
+                Marker::ExitsTheProcess => ChecksPrompt::IssueExitsTheProcess,
+                Marker::HidesTests => ChecksPrompt::IssueHidesTests,
+                Marker::BuildScript => ChecksPrompt::IssueBuildScript,
             },
             Variables::new()
                 .with("path", path.as_str())?

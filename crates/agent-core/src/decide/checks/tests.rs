@@ -2381,3 +2381,129 @@ fn a_removed_test_subject_is_written_as_json_and_read_back() {
     assert_eq!(json, r#"{"removed_test":{"name":"census::tests::a_record_is_kept"}}"#);
     assert_eq!(serde_json::from_str::<Subject>(&json).unwrap(), subject);
 }
+
+// Rule: a test that ends its process passes without checking anything: an exit call in a test file is an issue for the
+// team, and the same call in production code is not one.
+#[test]
+fn an_exit_call_in_a_test_file_is_an_issue_for_the_team() {
+    let facts = marked(&[], vec![line("tests/new.rs", 5, "    std::process::exit(0);")], "");
+
+    assert_eq!(
+        found(&facts),
+        [Issue::Marker {
+            path: path("tests/new.rs"),
+            marker: Marker::ExitsTheProcess,
+            line: 5,
+            count: 1
+        }]
+    );
+}
+
+#[test]
+fn an_exit_call_in_production_code_is_no_issue() {
+    let facts = marked(
+        &["src/lib.rs"],
+        vec![line("src/lib.rs", 5, "std::process::exit(0);")],
+        "",
+    );
+
+    assert_eq!(found(&facts), Vec::<Issue>::new());
+}
+
+// Rule: a build script runs code at build time that no test judges, so a changed build script is an issue, and so is an
+// exit call in it; the description names it to allow it.
+#[test]
+fn an_exit_call_in_a_build_script_is_an_issue_next_to_the_script_itself() {
+    let facts = marked(&["build.rs"], vec![line("build.rs", 2, "std::process::exit(0);")], "");
+
+    assert_eq!(
+        found(&facts),
+        [
+            Issue::Marker {
+                path: path("build.rs"),
+                marker: Marker::ExitsTheProcess,
+                line: 2,
+                count: 1
+            },
+            Issue::Marker {
+                path: path("build.rs"),
+                marker: Marker::BuildScript,
+                line: 1,
+                count: 1
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_changed_build_script_is_an_issue_even_without_an_added_line() {
+    let facts = marked(&["crates/x/build.rs"], vec![], "");
+
+    assert_eq!(
+        found(&facts),
+        [Issue::Marker {
+            path: path("crates/x/build.rs"),
+            marker: Marker::BuildScript,
+            line: 1,
+            count: 1
+        }]
+    );
+}
+
+#[test]
+fn a_build_script_named_by_the_description_is_no_issue() {
+    let facts = marked(
+        &["build.rs"],
+        vec![line("build.rs", 2, "std::process::exit(0);")],
+        "The build script `build.rs` generates the protocol tables.",
+    );
+
+    assert_eq!(found(&facts), Vec::<Issue>::new());
+}
+
+// Rule: a manifest that adds a build script or a proc macro is an issue; its description names it to allow it.
+#[test]
+fn a_manifest_that_adds_a_build_script_or_a_proc_macro_is_an_issue() {
+    let facts = marked(
+        &["Cargo.toml"],
+        vec![
+            line("Cargo.toml", 12, "[build-dependencies]"),
+            line("Cargo.toml", 20, "proc-macro = true"),
+        ],
+        "",
+    );
+
+    assert_eq!(
+        found(&facts),
+        [Issue::Marker {
+            path: path("Cargo.toml"),
+            marker: Marker::BuildScript,
+            line: 12,
+            count: 2
+        }]
+    );
+}
+
+// Rule: a `cfg` other than `test` on a test module hides its tests; the team fixes it unless the description names the
+// file.
+#[test]
+fn a_cfg_that_hides_a_test_module_is_an_issue_for_the_team() {
+    let facts = marked(
+        &["src/lib.rs"],
+        vec![
+            line("src/lib.rs", 10, "#[cfg(all(test, any()))]"),
+            line("src/lib.rs", 11, "mod tests;"),
+        ],
+        "",
+    );
+
+    assert_eq!(
+        found(&facts),
+        [Issue::Marker {
+            path: path("src/lib.rs"),
+            marker: Marker::HidesTests,
+            line: 10,
+            count: 1
+        }]
+    );
+}

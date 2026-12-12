@@ -43,7 +43,8 @@ pub struct RoundGitFacts {
     pub files: Vec<FileChange>,
     /// The commits from the merge base to the head, oldest first: a commit comes after its parents.
     pub commits: Vec<CommitFacts>,
-    /// The lines the round added to the files whose extension has markers ([`markers::scans`]).
+    /// The lines the round added to the files that have markers: by extension, or a Cargo manifest
+    /// ([`markers::scans_file`]).
     pub added: Vec<AddedLine>,
     /// The files whose mode (an executable bit) differs between the merge base and the head, by their path at the head.
     pub mode_changed: Vec<RepoPath>,
@@ -553,8 +554,8 @@ impl Git {
         Ok(unchanged)
     }
 
-    /// What git says about the round from `base` to `head`: its files, its commits, the added lines of the files whose
-    /// extension has markers and the files whose mode changed.
+    /// What git says about the round from `base` to `head`: its files, its commits, the added lines of the files that
+    /// have markers ([`markers::scans_file`]) and the files whose mode changed.
     ///
     /// # Errors
     /// The errors of [`Git::range_commits`] and [`Git::range_added_lines`].
@@ -563,7 +564,7 @@ impl Git {
         let commits = self.range_commits(base, head).await?;
         let mut added = Vec::new();
         for file in &files {
-            let scanned = file.path.extension().is_some_and(markers::scans) && file.puts_lines_in();
+            let scanned = markers::scans_file(&file.path) && file.puts_lines_in();
             if scanned && file.change != Change::Deleted {
                 let from = match &file.change {
                     Change::Renamed { from } => Some(from),
@@ -633,8 +634,8 @@ impl Git {
         utf8(operation, whole(operation, &captured.stdout, showing.limits)?)
     }
 
-    /// The facts the checks before a review decide from: the files, the commits, the added lines of the files whose
-    /// extension has markers, the files whose mode changed, and `description`, the pull request's.
+    /// The facts the checks before a review decide from: the files, the commits, the added lines of the files that have
+    /// markers ([`markers::scans_file`]), the files whose mode changed, and `description`, the pull request's.
     ///
     /// # Errors
     /// The errors of [`Git::range_commits`] and [`Git::range_added_lines`].
