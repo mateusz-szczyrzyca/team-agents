@@ -174,8 +174,21 @@ async fn keep_one(entry: &DirEntry, log: &Path, task: &TaskId) -> Result<(), Kee
 /// Copies `source` to a new file `destination`. A file over [`KEPT_BYTES`] keeps its last part, after one line that
 /// says how many bytes were cut.
 async fn copy_capped(source: &Path, destination: &Path) -> io::Result<()> {
-    let mut input = tokio::fs::File::open(source).await?;
+    let (mut input, length) = open_regular(source).await?;
+    copy_open_capped(&mut input, length, destination).await
+}
+
+/// Opens a step log for copying and returns it with its length at open. RED stub: a plain open, which accepts a
+/// symbolic link, a directory or a FIFO.
+async fn open_regular(source: &Path) -> io::Result<(tokio::fs::File, u64)> {
+    let input = tokio::fs::File::open(source).await?;
     let length = input.metadata().await?.len();
+    Ok((input, length))
+}
+
+/// Copies the step log `input`, whose length at open was `length`, to a new file `destination`. RED: the copy still
+/// reads to the end of the file, so bytes appended after the open are copied too.
+async fn copy_open_capped(input: &mut tokio::fs::File, length: u64, destination: &Path) -> io::Result<()> {
     let cut = length.saturating_sub(KEPT_BYTES);
     let mut output = tokio::fs::OpenOptions::new()
         .write(true)
@@ -188,7 +201,7 @@ async fn copy_capped(source: &Path, destination: &Path) -> io::Result<()> {
             .await?;
         input.seek(SeekFrom::Start(cut)).await?;
     }
-    tokio::io::copy(&mut input, &mut output).await?;
+    tokio::io::copy(input, &mut output).await?;
     output.flush().await
 }
 
@@ -198,3 +211,6 @@ async fn append(path: &Path, line: &str) -> io::Result<()> {
     file.write_all(line.as_bytes()).await?;
     file.flush().await
 }
+
+#[cfg(test)]
+mod tests;

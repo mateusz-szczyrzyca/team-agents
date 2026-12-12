@@ -3198,6 +3198,28 @@ async fn a_step_log_that_is_a_symlink_is_not_copied_and_the_gate_is_recorded_fai
 }
 
 #[tokio::test]
+async fn a_step_named_list_is_kept_under_a_name_the_census_listing_does_not_take() {
+    let mut rig = Rig::new().await;
+    rig.worktree(1);
+    rig.start();
+
+    let record = recorded(rig.ask(
+        1,
+        "mkdir -p build/gate && printf 'listed\\n' > build/gate/list.log; exit 1",
+        LONG,
+    ))
+    .await;
+
+    let kept = rig.home.task_dir(&task(1)).join("gate-1.step-list.log");
+    assert_eq!(std::fs::read_to_string(&kept).expect("kept step log"), "listed\n");
+    let gate_log = std::fs::read_to_string(record.result.log.as_path()).expect("gate log");
+    assert!(
+        gate_log.ends_with(&format!("full log: tasks/{}/gate-1.step-list.log\n", task(1).as_str())),
+        "the gate log names the kept file last: {gate_log:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_step_log_over_twenty_mebibytes_keeps_its_last_twenty_mebibytes_after_a_line_saying_what_was_cut() {
     const MIB: usize = 1024 * 1024;
     let mut rig = Rig::new().await;
