@@ -517,4 +517,83 @@ mod daemon_process {
         assert!(read_summary(&east).contains("| 2026-11-11 20:15:00 |"), "{east}");
         assert!(read_summary(&west).contains("| 2026-11-11 14:15:00 |"), "{west}");
     }
+
+    #[test]
+    fn a_plan_check_is_confined_to_its_committed_checkout_and_cleans_up() {
+        use agent_core::plan::judge::JudgementState;
+        use agent_runtime::history::Reader;
+        use agent_runtime::sandbox::{KernelSupport, probe_kernel};
+
+        let (_dir, home) = home();
+        seed(&home, "done-with-committed-inputs");
+        let task: TaskId = TASK.parse().unwrap();
+        let worktree = home.worktree_dir(&"team-agents".parse().unwrap(), &task);
+        let task_dir = home.task_dir(&task);
+        std::fs::create_dir_all(worktree.join(".agent")).unwrap();
+        std::fs::write(worktree.join("committed.txt"), "judged\n").unwrap();
+        let command = format!(
+            "/bin/sh -c 'test \"$(cat committed.txt)\" = judged || exit 30; if echo bad > \"{}/forbidden\"; then exit 31; fi; if echo bad > \"{}/forbidden\"; then exit 32; fi; printf \"checkout=%s\\n\" \"$PWD\"; printf \"temporary=%s\\n\" \"$TMPDIR\"; git rev-parse HEAD'",
+            worktree.display(),
+            task_dir.display(),
+        );
+        std::fs::write(
+            worktree.join(".agent/plan.md"),
+            format!("Judge the commit.\n\n1. Check\n[x] 1.1 Confined command\n    For: R1\n    Check: {command}\n"),
+        )
+        .unwrap();
+        let daemon = start_daemon(&home);
+        eventually("the plan check judgement", || {
+            match Reader::open(&home.history_file()) {
+                Ok(reader) => reader
+                    .latest_judgements(&task)
+                    .unwrap()
+                    .contains_key(&"1.1".parse().unwrap()),
+                Err(_) => false,
+            }
+        });
+        eventually("the verification checkout cleanup", || {
+            let directory = home.root().join("verify").join(TASK);
+            !directory.exists() || std::fs::read_dir(directory).unwrap().next().is_none()
+        });
+        terminate(&daemon);
+        let ended = finish(daemon);
+        assert!(ended.status.success(), "{ended:?}");
+        let judgements = Reader::open(&home.history_file())
+            .unwrap()
+            .latest_judgements(&task)
+            .unwrap();
+        let judged = &judgements[&"1.1".parse().unwrap()];
+        assert!(!worktree.join("forbidden").exists());
+        assert!(!task_dir.join("forbidden").exists());
+        match probe_kernel() {
+            KernelSupport::Landlock(_) => {
+                assert_eq!(judged.state, JudgementState::Confirmed, "{judged:?}");
+                let output = std::fs::read_to_string(task_dir.join(judged.output_path.as_ref().unwrap())).unwrap();
+                for prefix in ["checkout=", "temporary="] {
+                    let path = Path::new(output.lines().find_map(|line| line.strip_prefix(prefix)).unwrap());
+                    if prefix == "checkout=" {
+                        assert!(path.starts_with(home.root().join("verify")));
+                    }
+                    assert!(!path.exists(), "{path:?} must be removed");
+                }
+                let head = Command::new("git")
+                    .args(["rev-parse", "HEAD"])
+                    .current_dir(&worktree)
+                    .output()
+                    .unwrap();
+                assert!(head.status.success());
+                assert_eq!(
+                    output.lines().last().unwrap(),
+                    String::from_utf8(head.stdout).unwrap().trim()
+                );
+            }
+            KernelSupport::UnsupportedOs | KernelSupport::NoLandlock => {
+                assert_eq!(judged.state, JudgementState::Mismatch);
+                assert!(judged.reason.as_deref().unwrap().contains("sandbox_unavailable"));
+                assert_eq!(judged.output_path, None);
+            }
+        }
+        let directory = home.root().join("verify").join(TASK);
+        assert!(!directory.exists() || std::fs::read_dir(directory).unwrap().next().is_none());
+    }
 }

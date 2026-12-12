@@ -122,6 +122,13 @@ enum CommandPreparationError {
         #[source]
         source: agent_core::config::InvalidValue,
     },
+    /// The verification checkout refused to confine the command.
+    #[error("cannot confine the check to its verification checkout")]
+    Verification {
+        /// Why the checkout refused the command.
+        #[source]
+        source: crate::verification::VerificationError,
+    },
     /// An environment variable name is invalid.
     #[error("invalid environment variable name {name:?}")]
     InvalidEnvName {
@@ -268,6 +275,28 @@ const RUNNING_RECORD: &str = "running";
 /// The record of the running command check of a task whose directory is `task_dir`.
 fn running_record_path(task_dir: &Path) -> PathBuf {
     task_dir.join("checks").join(RUNNING_RECORD)
+}
+
+/// Where a command check runs: in the task's live worktree, or in the verification checkout of the commit it judges.
+#[derive(Clone, Copy)]
+enum Placement<'a> {
+    /// The task's live worktree.
+    Worktree,
+    /// The checkout of the judged commit, confined by its sandbox.
+    Verified(&'a crate::verification::VerificationCheckout, &'a AbsolutePath),
+}
+
+impl Placement<'_> {
+    /// Confines `spec` to this placement: its directory and environment, and the sandbox wrapper of the checkout.
+    /// The wrapper is the `agent` binary beside the running daemon, as for the runs.
+    fn place(self, spec: ProcessSpec) -> Result<ProcessSpec, CommandPreparationError> {
+        match self {
+            Self::Worktree => Ok(spec),
+            Self::Verified(checkout, agent_binary_dir) => checkout
+                .process_spec(spec, agent_binary_dir)
+                .map_err(|source| CommandPreparationError::Verification { source }),
+        }
+    }
 }
 
 /// Maximum number of bytes read from the end of a command's log file for tail extraction.
@@ -649,6 +678,38 @@ fn prepare_process_spec_for_daemon(
     daemon_pid: u32,
     daemon_ticks: u64,
 ) -> Result<ProcessSpec, CommandPreparationError> {
+    let gate_script = concat!(
+        "rec=\"$1\"; cmd=\"$2\"; dpid=\"$3\"; dticks=\"$4\"; ",
+        "[ -f \"$rec\" ] && ",
+        "read -r s < \"/proc/$$/stat\" && set -- ${s#*)} && cticks=\"${20}\" && ",
+        "read -r ds < \"/proc/$dpid/stat\" && set -- ${ds#*)} && [ \"$1\" != \"Z\" ] && [ \"${20}\" = \"$dticks\" ] && ",
+        "printf '%s %s\\n' \"$$\" \"$cticks\" > \"$rec.child\" && mv -f \"$rec.child\" \"$rec\" && ",
+        "if read -r ds < \"/proc/$dpid/stat\" && set -- ${ds#*)} && [ \"$1\" != \"Z\" ] && [ \"${20}\" = \"$dticks\" ]; then ",
+        "exec /bin/sh -c \"$cmd\"; ",
+        "else rm -f \"$rec\"; exit 125; fi"
+    )
+    .to_owned();
+    prepare_process_spec_with_script(
+        context,
+        command_str,
+        record,
+        log_path,
+        daemon_pid,
+        daemon_ticks,
+        gate_script,
+    )
+}
+
+/// Builds the process specification with the wrapper's chosen recovery handshake.
+fn prepare_process_spec_with_script(
+    context: &CheckContext<'_>,
+    command_str: &str,
+    record: &Path,
+    log_path: PathBuf,
+    daemon_pid: u32,
+    daemon_ticks: u64,
+    gate_script: String,
+) -> Result<ProcessSpec, CommandPreparationError> {
     let program = Program::posix_shell();
     let worktree_str = context
         .worktree
@@ -674,17 +735,6 @@ fn prepare_process_spec_for_daemon(
         })?;
         env_map.insert(name, val.clone());
     }
-    let gate_script = concat!(
-        "rec=\"$1\"; cmd=\"$2\"; dpid=\"$3\"; dticks=\"$4\"; ",
-        "[ -f \"$rec\" ] && ",
-        "read -r s < \"/proc/$$/stat\" && set -- ${s#*)} && cticks=\"${20}\" && ",
-        "read -r ds < \"/proc/$dpid/stat\" && set -- ${ds#*)} && [ \"$1\" != \"Z\" ] && [ \"${20}\" = \"$dticks\" ] && ",
-        "printf '%s %s\\n' \"$$\" \"$cticks\" > \"$rec.child\" && mv -f \"$rec.child\" \"$rec\" && ",
-        "if read -r ds < \"/proc/$dpid/stat\" && set -- ${ds#*)} && [ \"$1\" != \"Z\" ] && [ \"${20}\" = \"$dticks\" ]; then ",
-        "exec /bin/sh -c \"$cmd\"; ",
-        "else rm -f \"$rec\"; exit 125; fi"
-    )
-    .to_owned();
     Ok(ProcessSpec {
         program,
         args: vec![
@@ -759,6 +809,38 @@ fn prepare_process_spec(
     )
 }
 
+/// Prepares a verified child that waits for the daemon's recoverable record before executing.
+fn prepare_verified_process_spec(
+    context: &CheckContext<'_>,
+    command: &str,
+    record: &Path,
+    log: PathBuf,
+) -> Result<ProcessSpec, CommandPreparationError> {
+    let script = concat!(
+        "rec=\"$1\"; cmd=\"$2\"; dpid=\"$3\"; dticks=\"$4\"; ",
+        "read -r s < \"/proc/$$/stat\" || exit 125; set -- ${s#*)}; cticks=\"${20}\"; ",
+        "daemon_alive() { read -r ds < \"/proc/$dpid/stat\" && set -- ${ds#*)} && ",
+        "[ \"$1\" != \"Z\" ] && [ \"${20}\" = \"$dticks\" ]; }; ",
+        "while :; do daemon_alive || exit 125; ",
+        "if read -r pid ticks < \"$rec\" && [ \"$pid\" = \"$$\" ] && [ \"$ticks\" = \"$cticks\" ]; then break; fi; ",
+        "sleep 0.01 || exit 125; done; ",
+        "daemon_alive || exit 125; exec /bin/sh -c \"$cmd\""
+    );
+    // The child cannot write the task directory. Only the daemon releases it by atomically recording its identity;
+    // recovery can therefore trust an empty record to mean that no verified command has executed yet.
+    let daemon_pid = std::process::id();
+    let daemon_ticks = read_daemon_start_ticks_in(Path::new("/proc"), daemon_pid)?;
+    prepare_process_spec_with_script(
+        context,
+        command,
+        record,
+        log,
+        daemon_pid,
+        daemon_ticks,
+        script.to_owned(),
+    )
+}
+
 /// Executes a command check for `step` within `context`.
 ///
 /// Prepared command execution engine for plan step command checks.
@@ -770,12 +852,13 @@ pub async fn execute_command_check(
     step: &Step,
     command_str: &str,
 ) -> Result<JudgementResult, CheckError> {
-    run_command_check(context, step.id(), command_str).await
+    run_command_check(context, Placement::Worktree, step.id(), command_str).await
 }
 
 /// Runs `command_str` as the check of the step `id`, with the limits of `context`.
 async fn run_command_check(
     context: &CheckContext<'_>,
+    placement: Placement<'_>,
     id: ItemId,
     command_str: &str,
 ) -> Result<JudgementResult, CheckError> {
@@ -824,7 +907,11 @@ async fn run_command_check(
         }
     };
 
-    let spec = match prepare_process_spec(context, command_str, &record, log_path.clone()) {
+    let prepared = match placement {
+        Placement::Worktree => prepare_process_spec(context, command_str, &record, log_path.clone()),
+        Placement::Verified(_, _) => prepare_verified_process_spec(context, command_str, &record, log_path.clone()),
+    };
+    let spec = match prepared.and_then(|spec| placement.place(spec)) {
         Ok(spec) => spec,
         Err(error) => {
             let reason = remove_running_record(&record, format!("cannot prepare check command: {error}")).await;
@@ -895,7 +982,7 @@ pub async fn execute_request_check(
 ) -> Result<JudgementResult, CheckError> {
     match check {
         Check::Exists(path) => check_exists(context.worktree, path, check.to_string()).await,
-        Check::Command(command) => run_command_check(context, *id, command).await,
+        Check::Command(command) => run_command_check(context, Placement::Worktree, *id, command).await,
         Check::Reviewer => Ok(JudgementResult {
             state: JudgementState::Declared,
             check_line: Some(check.to_string()),
@@ -977,6 +1064,76 @@ pub async fn execute_step_check(context: &CheckContext<'_>, step: &Step) -> Resu
             })
         }
         Check::Exists(repo_path) => check_exists(context.worktree, repo_path, check.to_string()).await,
+    }
+}
+
+/// Runs the check `check` of the step or request `id` in `checkout`, the verification checkout of the commit it judges:
+/// a command confined by the checkout's sandbox, a path read from the checkout's files, or a reviewer's check that is
+/// only declared.
+///
+/// # Errors
+/// [`CheckError`] when the command cannot be started, recorded or confined, or when its duration overflows.
+pub async fn execute_verified_request_check(
+    context: &CheckContext<'_>,
+    checkout: &crate::verification::VerificationCheckout,
+    agent_binary_dir: &AbsolutePath,
+    id: &ItemId,
+    check: &Check,
+) -> Result<JudgementResult, CheckError> {
+    match check {
+        Check::Exists(path) => check_exists(checkout.checkout().as_path(), path, check.to_string()).await,
+        Check::Command(command) => {
+            run_command_check(context, Placement::Verified(checkout, agent_binary_dir), *id, command).await
+        }
+        Check::Reviewer => Ok(JudgementResult {
+            state: JudgementState::Declared,
+            check_line: Some(check.to_string()),
+            reason: None,
+            duration_ms: 0,
+            output_path: None,
+            tail: String::new(),
+            gate_refused: false,
+        }),
+    }
+}
+
+/// Runs the command check of `step`, `command_str`, in `checkout`, confined by its sandbox, as
+/// [`execute_command_check`] runs it in the live worktree.
+///
+/// # Errors
+/// [`CheckError`] when the command cannot be started, recorded or confined, or when its duration overflows.
+pub async fn execute_verified_command_check(
+    context: &CheckContext<'_>,
+    checkout: &crate::verification::VerificationCheckout,
+    agent_binary_dir: &AbsolutePath,
+    step: &Step,
+    command_str: &str,
+) -> Result<JudgementResult, CheckError> {
+    run_command_check(
+        context,
+        Placement::Verified(checkout, agent_binary_dir),
+        step.id(),
+        command_str,
+    )
+    .await
+}
+
+/// Runs the check of `step` in `checkout`, the verification checkout of the commit it judges.
+///
+/// A command runs in the checkout, confined by its sandbox; an `exists` check reads the checkout's files. Checks that
+/// the daemon does not run are judged as [`execute_step_check`] judges them.
+///
+/// # Errors
+/// [`CheckError`] when the command cannot be started, recorded or confined, or when its duration overflows.
+pub async fn execute_verified_step_check(
+    context: &CheckContext<'_>,
+    checkout: &crate::verification::VerificationCheckout,
+    agent_binary_dir: &AbsolutePath,
+    step: &Step,
+) -> Result<JudgementResult, CheckError> {
+    match step.check() {
+        Some(check) => execute_verified_request_check(context, checkout, agent_binary_dir, &step.id(), check).await,
+        None => execute_step_check(context, step).await,
     }
 }
 

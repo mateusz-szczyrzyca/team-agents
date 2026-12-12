@@ -255,6 +255,17 @@ async fn running_with_plan(state: &State, bounces: u32, plan: Option<&str>) -> D
     daemon
 }
 
+/// Like [`running_with_plan`] with a plan, but the fake run commits the worktree before it reports DONE: a command
+/// check judges a commit, as it does for a real agent.
+async fn running_with_committed_plan(state: &State, bounces: u32, plan: &str) -> Daemon {
+    let mut daemon = with_bounces(state, bounces);
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(dir.join(".agent/plan.md"), plan).unwrap();
+    daemon.start().await;
+    daemon
+}
+
 #[tokio::test]
 async fn a_plan_that_does_not_parse_sends_the_run_back_and_after_the_limit_the_human_is_asked_once() {
     let mut daemon = running_with_plan(&solo_state(), 1, Some("1. Work\nnot a step — zażółć\n")).await;
@@ -385,7 +396,7 @@ async fn a_done_step_whose_check_fails_is_judged_mismatch_and_recorded_in_histor
 #[tokio::test]
 async fn a_done_step_with_a_passing_check_is_judged_confirmed() {
     let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
@@ -432,7 +443,7 @@ async fn a_refused_gate_check_is_judged_declared_and_recorded_in_history() {
 #[tokio::test]
 async fn unjudged_intervening_plan_causes_changed_step_to_be_rejudged() {
     let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
@@ -500,7 +511,7 @@ async fn unjudged_intervening_plan_causes_changed_step_to_be_rejudged() {
 #[tokio::test]
 async fn startup_cached_confirmations_do_not_show_stale_confirmed_for_edited_steps() {
     let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
@@ -548,7 +559,7 @@ async fn startup_cached_confirmations_do_not_show_stale_confirmed_for_edited_ste
 #[tokio::test]
 async fn startup_cached_confirmations_preserved_for_deduplicated_plan_runs() {
     let mut daemon = with_bounces(&solo_state(), 2);
-    let dir = daemon.scenario(1, "done-after-ok");
+    let dir = daemon.scenario(1, "done-after-ok-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     let plan = "Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: exists ok.txt\n[ ] 1.2 Later\n";
     std::fs::write(dir.join(".agent/plan.md"), plan).unwrap();
@@ -631,7 +642,7 @@ async fn startup_cached_confirmations_preserved_for_deduplicated_plan_runs() {
 #[tokio::test]
 async fn plan_steps_are_judged_when_run_fails() {
     let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "fail");
+    let dir = daemon.scenario(1, "fail-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
@@ -655,7 +666,7 @@ async fn plan_steps_are_judged_when_run_fails() {
 #[tokio::test]
 async fn plan_steps_are_judged_when_run_sleeps() {
     let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "sleep");
+    let dir = daemon.scenario(1, "sleep-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
@@ -682,7 +693,10 @@ async fn plan_steps_are_judged_when_run_asks_questions() {
 
     let mut daemon = with_bounces(&solo_state(), 1);
     let questions_file = daemon.home.questions_file(&task(1), NonZeroU32::new(1).unwrap());
-    let dir = daemon.scenario(1, &format!("questions {}", questions_file.display()));
+    let dir = daemon.scenario(
+        1,
+        &format!("questions-with-committed-inputs {}", questions_file.display()),
+    );
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
@@ -794,7 +808,7 @@ async fn stopped_run_keeps_its_cached_plan_steps() {
 #[tokio::test]
 async fn reopened_step_is_checked_again_when_marked_done() {
     let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
@@ -908,10 +922,10 @@ fn judgement_of(daemon: &Daemon, id: &str) -> agent_runtime::history::JudgementR
 
 #[tokio::test]
 async fn a_done_step_with_a_passing_command_is_judged_confirmed_by_the_daemon() {
-    let mut daemon = running_with_plan(
+    let mut daemon = running_with_committed_plan(
         &solo_state(),
         0,
-        Some("Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'exit 0'\n"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'exit 0'\n",
     )
     .await;
 
@@ -926,10 +940,10 @@ async fn a_done_step_with_a_passing_command_is_judged_confirmed_by_the_daemon() 
 
 #[tokio::test]
 async fn a_done_step_with_a_failing_command_is_judged_mismatch_and_keeps_its_output() {
-    let mut daemon = running_with_plan(
+    let mut daemon = running_with_committed_plan(
         &solo_state(),
         0,
-        Some("Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'echo failing-output; exit 3'\n"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'echo failing-output; exit 3'\n",
     )
     .await;
 
@@ -950,10 +964,10 @@ async fn a_done_step_with_a_failing_command_is_judged_mismatch_and_keeps_its_out
 
 #[tokio::test]
 async fn a_command_check_runs_with_the_environment_of_the_agents_runs() {
-    let mut daemon = running_with_plan(
+    let mut daemon = running_with_committed_plan(
         &solo_state(),
         0,
-        Some("Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'test -n \"$AGENTS_HOME\"'\n"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'test -n \"$AGENTS_HOME\"'\n",
     )
     .await;
 
@@ -995,6 +1009,34 @@ async fn a_command_check_is_declared_when_check_seconds_is_zero() {
     );
 }
 
+#[tokio::test]
+async fn a_command_check_in_a_worktree_that_is_no_repository_is_a_mismatch_and_never_runs() {
+    let mut daemon = with_bounces(&solo_state(), 0);
+    let dir = daemon.scenario(1, "done");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(
+        dir.join(".agent/plan.md"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'touch ran.txt'\n",
+    )
+    .unwrap();
+    daemon.start().await;
+
+    let _state = daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+
+    assert!(
+        !dir.join("ran.txt").exists(),
+        "the command never runs in the live worktree"
+    );
+    let judgement = judgement_of(&daemon, "1.1");
+    assert_eq!(judgement.state, agent_core::plan::judge::JudgementState::Mismatch);
+    let reason = judgement.reason.unwrap_or_default();
+    assert!(
+        reason.contains("cannot prepare the verification checkout of the commit"),
+        "{reason}"
+    );
+}
+
 /// The process group ID a command check of task 1 wrote to its record while it runs, once it is written.
 async fn running_check_group(daemon: &Daemon) -> u32 {
     let record = daemon.home.task_dir(&task(1)).join("checks").join("running");
@@ -1029,10 +1071,10 @@ fn process_runs(pid: u32) -> bool {
 
 #[tokio::test]
 async fn the_daemon_answers_while_a_command_check_runs() {
-    let mut daemon = running_with_plan(
+    let mut daemon = running_with_committed_plan(
         &solo_state(),
         0,
-        Some("Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'sleep 5'\n"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'sleep 5'\n",
     )
     .await;
 
@@ -1056,10 +1098,10 @@ async fn the_daemon_answers_while_a_command_check_runs() {
 
 #[tokio::test]
 async fn stopping_the_daemon_ends_the_process_of_a_running_command_check() {
-    let mut daemon = running_with_plan(
+    let mut daemon = running_with_committed_plan(
         &solo_state(),
         0,
-        Some("Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'sleep 300'\n"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'sleep 300'\n",
     )
     .await;
 
@@ -1108,14 +1150,14 @@ async fn a_daemon_that_starts_ends_the_check_a_dead_daemon_left_running() {
 #[tokio::test]
 async fn two_done_steps_with_commands_run_one_after_the_other_and_show_in_status() {
     let mut daemon = with_bounces(&solo_state(), 0);
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     let plan = concat!(
         "Finish it.\n\n1. Work\n",
         "[x] 1.1 First\n",
         "    Check: /bin/sh -c 'echo first > order.txt'\n",
         "[x] 1.2 Second\n",
-        "    Check: /bin/sh -c 'test \"$(cat order.txt)\" = first && echo second >> order.txt && seq 1 60 && exit 7'\n",
+        "    Check: /bin/sh -c 'test \"$(cat order.txt)\" = first && echo second >> order.txt && printf \"first\\nsecond\\n\" | cmp - order.txt && seq 1 60 && exit 7'\n",
     );
     std::fs::write(dir.join(".agent/plan.md"), plan).unwrap();
     daemon.start().await;
@@ -1129,10 +1171,6 @@ async fn two_done_steps_with_commands_run_one_after_the_other_and_show_in_status
         .unwrap();
     daemon.stop().await.unwrap();
 
-    assert_eq!(
-        std::fs::read_to_string(dir.join("order.txt")).unwrap(),
-        "first\nsecond\n"
-    );
     let (agent_core::protocol::Reply::Teams { teams } | agent_core::protocol::Reply::Overview { teams, .. }) = reply
     else {
         panic!("expected Teams or Overview reply, got {reply:?}");
@@ -1172,11 +1210,13 @@ async fn a_command_check_past_its_limit_is_ended_with_its_children() {
         config.replace("[plan]\nbounces = 0\n", "[plan]\nbounces = 0\ncheck_seconds = 1\n"),
     )
     .unwrap();
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
+    let markers = dir.parent().unwrap();
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
-        "Finish it.\n\n1. Work\n[x] 1.1 Slow\n    Check: /bin/sh -c 'sleep 300 & echo $! > child.pid; sleep 300'\n",
+        "Finish it.\n\n1. Work\n[x] 1.1 Slow\n    Check: /bin/sh -c 'sleep 300 & echo $! > child.pid; sleep 300'\n"
+            .replace("child.pid", &markers.join("child.pid").display().to_string()),
     )
     .unwrap();
     let mut daemon = daemon;
@@ -1185,7 +1225,7 @@ async fn a_command_check_past_its_limit_is_ended_with_its_children() {
     let _state = daemon.status_is(1, TaskStatus::Done).await;
     daemon.stop().await.unwrap();
 
-    let child_pid: u32 = std::fs::read_to_string(dir.join("child.pid"))
+    let child_pid: u32 = std::fs::read_to_string(markers.join("child.pid"))
         .unwrap()
         .trim()
         .parse()
@@ -1216,7 +1256,7 @@ async fn a_command_check_sees_the_agents_secret_and_not_the_daemons_secrets() {
     )
     .unwrap();
     std::fs::set_permissions(daemon.home.secrets_file(), std::fs::Permissions::from_mode(0o600)).unwrap();
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
@@ -1237,11 +1277,15 @@ async fn a_command_check_sees_the_agents_secret_and_not_the_daemons_secrets() {
 #[tokio::test]
 async fn a_daemon_restarted_while_a_command_check_runs_reruns_the_check_and_settles_the_run_once() {
     let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
+    let markers = dir.parent().unwrap();
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
-        "Finish it.\n\n1. Work\n[x] 1.1 Recoverable\n    Check: /bin/sh -c 'if [ ! -f restarted.txt ]; then sleep 300; fi; touch attempt-2.txt'\n",
+        format!(
+            "Finish it.\n\n1. Work\n[x] 1.1 Recoverable\n    Check: /bin/sh -c 'if [ ! -f {}/restarted.txt ]; then sleep 300; fi; touch {}/attempt-2.txt'\n",
+            dir.display(), markers.display(),
+        ),
     )
     .unwrap();
     daemon.start().await;
@@ -1264,7 +1308,7 @@ async fn a_daemon_restarted_while_a_command_check_runs_reruns_the_check_and_sett
     let state = daemon.status_is(1, TaskStatus::Done).await;
     daemon.stop().await.unwrap();
 
-    assert!(dir.join("attempt-2.txt").exists(), "the check ran again on restart");
+    assert!(markers.join("attempt-2.txt").exists(), "the check ran again on restart");
     let member = state.find_task(&task(1)).unwrap().member;
     assert_eq!(
         member.runs().len(),
@@ -1283,7 +1327,7 @@ async fn a_restart_after_the_judgement_is_recorded_settles_the_run_without_rerun
     use agent_runtime::history::Store;
 
     let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
@@ -1409,16 +1453,18 @@ async fn stopping_or_pausing_a_task_while_its_command_check_runs_ends_the_check_
         ),
     ] {
         let mut daemon = with_bounces(&solo_state(), 0);
-        let dir = daemon.scenario(1, "done");
+        let dir = daemon.scenario(1, "done-with-committed-inputs");
+        let markers = dir.parent().unwrap();
         std::fs::create_dir_all(dir.join(".agent")).unwrap();
         std::fs::write(
             dir.join(".agent/plan.md"),
-            "Finish it.\n\n1. Work\n[x] 1.1 Long\n    Check: /bin/sh -c 'echo $$ > check.pid; sleep 300'\n",
+            "Finish it.\n\n1. Work\n[x] 1.1 Long\n    Check: /bin/sh -c 'echo $$ > check.pid; sleep 300'\n"
+                .replace("check.pid", &markers.join("check.pid").display().to_string()),
         )
         .unwrap();
         daemon.start().await;
 
-        let group = wait_for_pid_file(&dir.join("check.pid")).await;
+        let group = wait_for_pid_file(&markers.join("check.pid")).await;
         let reply = daemon.ask(control).await.unwrap();
         assert_eq!(reply, agent_core::protocol::Reply::Applied { tasks: vec![task(1)] });
 
@@ -1457,16 +1503,20 @@ async fn a_legacy_task_restarted_while_its_command_check_runs_settles_once_witho
         ))
         .unwrap();
     let mut daemon = with_bounces(&state, 1);
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
+    let markers = dir.parent().unwrap();
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),
-        "Finish it.\n\n1. Work\n[x] 1.1 Legacy\n    Check: /bin/sh -c 'echo $$ > check.pid; if [ ! -f restarted.txt ]; then sleep 300; fi; touch legacy-checked.txt'\n",
+        "Finish it.\n\n1. Work\n[x] 1.1 Legacy\n    Check: /bin/sh -c 'echo $$ > check.pid; if [ ! -f restarted.txt ]; then sleep 300; fi; touch legacy-checked.txt'\n"
+            .replace("check.pid", &markers.join("check.pid").display().to_string())
+            .replace("legacy-checked.txt", &markers.join("legacy-checked.txt").display().to_string())
+            .replace("restarted.txt", &dir.join("restarted.txt").display().to_string()),
     )
     .unwrap();
     daemon.start().await;
 
-    let group = wait_for_pid_file(&dir.join("check.pid")).await;
+    let group = wait_for_pid_file(&markers.join("check.pid")).await;
     cleanup_group_if_alive(group);
     daemon.stop().await.unwrap();
 
@@ -1483,7 +1533,7 @@ async fn a_legacy_task_restarted_while_its_command_check_runs_settles_once_witho
         "legacy member's finished run must settle once without rerunning the CLI"
     );
     assert_eq!(member.plan_running_check(), None);
-    assert!(dir.join("legacy-checked.txt").exists());
+    assert!(markers.join("legacy-checked.txt").exists());
     assert_eq!(
         judgement_of(&daemon, "1.1").state,
         agent_core::plan::judge::JudgementState::Confirmed
@@ -1493,7 +1543,8 @@ async fn a_legacy_task_restarted_while_its_command_check_runs_settles_once_witho
 #[tokio::test]
 async fn a_restart_during_a_second_command_check_keeps_the_first_judgement_and_does_not_rerun_it() {
     let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done");
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
+    let markers = dir.parent().unwrap();
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     let plan = concat!(
         "Finish it.\n\n1. Work\n",
@@ -1501,11 +1552,15 @@ async fn a_restart_during_a_second_command_check_keeps_the_first_judgement_and_d
         "    Check: /bin/sh -c 'echo ran >> first.txt'\n",
         "[x] 1.2 Second\n",
         "    Check: /bin/sh -c 'echo $$ > second.pid; if [ ! -f restarted.txt ]; then sleep 300; fi; echo ran >> second.txt'\n",
-    );
+    )
+    .replace("first.txt", &markers.join("first.txt").display().to_string())
+    .replace("second.pid", &markers.join("second.pid").display().to_string())
+    .replace("second.txt", &markers.join("second.txt").display().to_string())
+    .replace("restarted.txt", &dir.join("restarted.txt").display().to_string());
     std::fs::write(dir.join(".agent/plan.md"), plan).unwrap();
     daemon.start().await;
 
-    let group = wait_for_pid_file(&dir.join("second.pid")).await;
+    let group = wait_for_pid_file(&markers.join("second.pid")).await;
     cleanup_group_if_alive(group);
     daemon.stop().await.unwrap();
 
@@ -1514,7 +1569,7 @@ async fn a_restart_during_a_second_command_check_keeps_the_first_judgement_and_d
     let _state = daemon.status_is(1, TaskStatus::Done).await;
     daemon.stop().await.unwrap();
 
-    let first_runs = std::fs::read_to_string(dir.join("first.txt")).unwrap();
+    let first_runs = std::fs::read_to_string(markers.join("first.txt")).unwrap();
     assert_eq!(
         first_runs.lines().count(),
         1,
@@ -1566,6 +1621,29 @@ async fn mixed_inline_and_command_checks_keep_inline_states_in_status_when_histo
         "Finish it.\n\n1. Work\n[x] 1.1 Exists\n    Check: exists ok.txt\n[x] 1.2 Command\n    Check: /bin/sh -c 'exit 0'\n",
     )
     .unwrap();
+
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "Commit the check inputs"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
 
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let run_id: agent_core::ids::RunId = "run-20261122-060000-abcd".parse().unwrap();
@@ -1757,6 +1835,24 @@ async fn deferred_and_reviewer_target_cleanup_waits_until_parked_command_checks_
     )
     .unwrap();
 
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "Commit the check inputs"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args(["-c", "user.name=Fixture"])
+            .args(["-c", "user.email=fixture@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let round_id = agent_core::ids::RoundId::derive(&team_id(0), 1);
     owner
@@ -1895,9 +1991,33 @@ async fn check_environment_failure_and_leftover_check_errors_are_reported() {
     use agent_core::plan::parse_plan;
 
     let daemon = with_bounces(&solo_state(), 0);
+    let dir = daemon.scenario(1, "done");
     let checks_dir = daemon.home.task_dir(&task(1)).join("checks");
     std::fs::create_dir_all(&checks_dir).unwrap();
     std::fs::write(checks_dir.join("running"), "not-a-pid\n").unwrap();
+
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "Commit the check inputs"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
 
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let leftover = owner.end_leftover_checks();
@@ -1961,6 +2081,29 @@ async fn completed_check_batch_after_halt_parked_check_is_ignored_without_unknow
         "Finish it.\n\n1. Work\n[x] 1.1 Quick\n    Check: /bin/sh -c 'exit 0'\n",
     )
     .unwrap();
+
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "Commit the check inputs"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
 
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let run_id: agent_core::ids::RunId = "run-20261122-060000-abcd".parse().unwrap();
@@ -2132,6 +2275,29 @@ async fn command_check_batch_propagates_clock_error_and_preserves_typed_judgemen
         "Finish it.\n\n1. Work\n[x] 1.1 Check\n    Check: /bin/sh -c 'exit 0'\n",
     )
     .unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "Commit the check inputs"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let run_id: agent_core::ids::RunId = "run-20261122-060500-clk1".parse().unwrap();
     owner
@@ -2309,8 +2475,20 @@ async fn sent_back_count(daemon: &Daemon, count: u32) {
 
 #[tokio::test]
 async fn a_mismatch_of_a_done_run_sends_it_back_and_the_repaired_step_settles() {
-    let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done-on-resume-after absent.txt");
+    let mut state = State::new();
+    let crew = Crew::solo(Member::new(task(1), normal("claude-1"))).unwrap();
+    state
+        .insert_team(Team::new(
+            team_id(0),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new("Finish it.".to_owned()).unwrap(),
+            crew,
+        ))
+        .unwrap();
+    let mut daemon = with_bounces(&state, 1);
+    let dir = daemon.scenario(1, "done-on-resume-after-with-committed-inputs absent.txt");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(dir.join(".agent/plan.md"), MISSING_FILE_PLAN).unwrap();
     daemon.start().await;
@@ -2455,8 +2633,20 @@ fn refused_gates_lists_only_the_refused_commands_in_order() {
 
 #[tokio::test]
 async fn mismatch_and_fault_bounce_once_with_40_line_tail_and_human_answers_work() {
-    let mut daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done-on-resume-after run2-go.txt");
+    let mut state = State::new();
+    let crew = Crew::solo(Member::new(task(1), normal("claude-1"))).unwrap();
+    state
+        .insert_team(Team::new(
+            team_id(0),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new("Finish it.".to_owned()).unwrap(),
+            crew,
+        ))
+        .unwrap();
+    let mut daemon = with_bounces(&state, 1);
+    let dir = daemon.scenario(1, "done-on-resume-after-with-committed-inputs run2-go.txt");
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     let plan_with_unfinished_and_failing_cmd = concat!(
         "Finish it.\n\n1. Work\n",
@@ -2667,7 +2857,7 @@ async fn legacy_member_and_roles_deliver_refused_gate_and_plain_mismatch_end_to_
         .transition(TaskStatus::Queued)
         .unwrap();
     std::fs::write(daemon.home.state_file(), waiting.to_json().unwrap()).unwrap();
-    daemon.scenario(1, "done");
+    daemon.scenario(1, "done-with-committed-inputs");
     daemon.start().await;
     let settled = daemon.status_is(1, TaskStatus::Done).await;
     daemon.stop().await.unwrap();
@@ -2690,9 +2880,13 @@ async fn legacy_member_and_roles_deliver_refused_gate_and_plain_mismatch_end_to_
             other.transition(TaskStatus::Stopped).unwrap();
         }
         let mut role_daemon = with_bounces(&team_done, 1);
-        let role_dir = role_daemon.scenario(active_task, "done-on-resume-after absent.txt");
+        let role_dir = role_daemon.scenario(active_task, "done-on-resume-after-with-committed-inputs absent.txt");
         std::fs::create_dir_all(role_dir.join(".agent")).unwrap();
-        std::fs::write(role_dir.join(".agent/plan.md"), MISSING_FILE_PLAN).unwrap();
+        std::fs::write(
+            role_dir.join(".agent/plan.md"),
+            MISSING_FILE_PLAN.replace("    Check:", "    For: R1\n    Check:"),
+        )
+        .unwrap();
         role_daemon.start().await;
         role_daemon
             .state_where("1 send-back of the active role", |s| {
@@ -3708,12 +3902,10 @@ pub(in crate::daemon::owner) async fn record_plan_check_lock_busy(
             })
             .unwrap_or_default()
     };
-    let mut daemon = running_with_plan(
+    let mut daemon = running_with_committed_plan(
         &solo_state(),
         0,
-        Some(
             "Finish it.\n\n1. Work\n[x] 1.1 Do it\n    Check: /bin/sh -c 'echo \"another tests are running now\" >&2; exit 2'\n",
-        ),
     )
     .await;
     let deadline = std::time::Instant::now() + PATIENCE;
@@ -4605,4 +4797,341 @@ async fn correction_prompt_quotes_the_refused_path_and_its_rule() {
     ] {
         assert!(prompt.contains(detail), "missing {detail:?} in {prompt}");
     }
+}
+
+#[tokio::test]
+async fn exists_checks_judge_the_commit_and_name_uncommitted_paths_without_failing_a_pass() {
+    use crate::daemon::settle::Settled;
+    use agent_core::plan::judge::JudgementState;
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+
+    let daemon = with_bounces(&solo_state(), 0);
+    let worktree = daemon.scenario(1, "done");
+    std::fs::create_dir_all(worktree.join(".agent")).unwrap();
+    std::fs::write(
+        worktree.join(".agent/plan.md"),
+        concat!(
+            "Finish it.\n\n1. Work\n",
+            "[x] 1.1 Committed file\n    Check: exists committed.txt\n",
+            "[x] 1.2 Uncommitted file\n    Check: exists live-only.txt\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(worktree.join("committed.txt"), "committed\n").unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "Judged"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&worktree)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    std::fs::remove_file(worktree.join("committed.txt")).unwrap();
+    std::fs::write(worktree.join("live-only.txt"), "not committed\n").unwrap();
+    let started = history_for_test(&daemon.home.history_file());
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let mut owner = owner.with_history(started.history.clone());
+    let located = owner.locate(&task(1)).unwrap();
+
+    owner
+        .plan_at_end(
+            &task(1),
+            &located,
+            &RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+            Settled::Status(TaskStatus::Done),
+        )
+        .await
+        .unwrap();
+
+    started.writer.close().unwrap();
+    let committed = judgement_of(&daemon, "1.1");
+    let uncommitted = judgement_of(&daemon, "1.2");
+    assert_eq!(committed.state, JudgementState::Confirmed);
+    assert_eq!(uncommitted.state, JudgementState::Mismatch);
+    for result in [&committed, &uncommitted] {
+        let reason = result.reason.as_deref().expect("uncommitted paths must be named");
+        for text in [
+            "uncommitted, not judged:",
+            "committed.txt",
+            "live-only.txt",
+            "commit them",
+        ] {
+            assert!(reason.contains(text), "{reason}");
+        }
+    }
+    let verify = daemon.home.root().join("verify").join(task(1).as_str());
+    assert_eq!(std::fs::read_dir(verify).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn dirty_command_checks_keep_the_note_for_both_passing_and_failing_committed_checks() {
+    let daemon = with_bounces(&solo_state(), 0);
+    let worktree = daemon.scenario(1, "done");
+    std::fs::write(worktree.join("committed.txt"), "judged").unwrap();
+    for args in [vec!["init", "-q"], vec!["add", "-A"], vec!["commit", "-qm", "Initial"]] {
+        let output = std::process::Command::new("git")
+            .current_dir(&worktree)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    std::fs::remove_file(worktree.join("committed.txt")).unwrap();
+    std::fs::write(worktree.join("live-only.txt"), "not judged").unwrap();
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let directory = AbsolutePath::from_str(worktree.to_str().unwrap()).unwrap();
+    let checkout = owner.prepare_judged_checkout(&task(1), &directory).await.unwrap();
+    let text = concat!(
+        "1. Checks\n",
+        "[x] 1.1 Pass committed tree\n    Check: test -f committed.txt && test ! -f live-only.txt\n",
+        "[x] 1.2 Fail committed tree\n    Check: test -f live-only.txt\n"
+    );
+    let job = multi_check_job_with_history(
+        &worktree,
+        &daemon.home.task_dir(&task(1)),
+        text,
+        Duration::ZERO,
+        History::disabled(),
+    );
+    let records = super::run_command_checks_in_checkout(super::PlanJob { job, checkout })
+        .await
+        .records
+        .unwrap();
+    assert_eq!(records.len(), 2);
+    for (record, expected) in records
+        .iter()
+        .zip([JudgementState::Confirmed, JudgementState::Mismatch])
+    {
+        assert_eq!(record.state, expected, "{record:?}");
+        assert!(
+            record
+                .reason
+                .as_deref()
+                .unwrap()
+                .contains("uncommitted, not judged: committed.txt, live-only.txt; commit them"),
+            "{record:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_clock_failure_before_starting_plan_checks_removes_the_prepared_checkout() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use agent_core::decide::outcome::{Classified, ExitStatus, RunFinish, StoppedBy};
+    use agent_core::ids::Clock;
+    use agent_core::state::{NewRun, RunEnd};
+    use agent_core::status::RunOutcome;
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::run::{FinishedRun, Progress};
+
+    struct FailOnSecondRead(AtomicUsize);
+    impl Clock for FailOnSecondRead {
+        fn now(&self) -> time::UtcDateTime {
+            let call = self.0.fetch_add(1, Ordering::SeqCst);
+            if call < 1 {
+                at(210).as_utc()
+            } else {
+                time::UtcDateTime::MIN
+            }
+        }
+    }
+
+    let daemon = with_bounces(&solo_state(), 0);
+    let dir = daemon.scenario(1, "done");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(
+        dir.join(".agent/plan.md"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Check\n    Check: /bin/sh -c 'exit 0'\n",
+    )
+    .unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "Commit the check inputs"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let run_id: agent_core::ids::RunId = "run-20261122-060500-clk1".parse().unwrap();
+    owner
+        .parts
+        .state
+        .begin_run(
+            &task(1),
+            NewRun {
+                id: run_id,
+                at: at(200),
+                session: None,
+                rounds: Vec::new(),
+            },
+        )
+        .unwrap();
+    {
+        let (_, mut member) = owner.parts.state.find_task_mut(&task(1)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+    }
+    owner.parts.clock = SharedClock::new(FailOnSecondRead(AtomicUsize::new(0)));
+    let result = owner
+        .finished(
+            &task(1),
+            FinishedRun {
+                classified: Classified {
+                    end: RunEnd::Reported {
+                        outcome: RunOutcome::Done,
+                    },
+                    pause: None,
+                },
+                finish: RunFinish {
+                    exit: ExitStatus::Code(0),
+                    stopped_by: StoppedBy::Nobody,
+                },
+                progress: Progress::Made,
+                used_tool: true,
+                session: None,
+                final_message: Some("STATUS: DONE".to_owned()),
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(super::super::OwnerError::Clock(_))));
+    let verify = daemon.home.root().join("verify").join(task(1).as_str());
+    assert!(verify.is_dir(), "the test must have prepared a verification checkout");
+    assert_eq!(
+        std::fs::read_dir(verify).unwrap().count(),
+        0,
+        "clock failure must close the checkout"
+    );
+    assert!(owner.checks.is_empty());
+}
+
+#[tokio::test]
+async fn a_save_failure_before_starting_plan_checks_removes_the_prepared_checkout() {
+    use agent_core::decide::outcome::{Classified, ExitStatus, RunFinish, StoppedBy};
+    use agent_core::state::{NewRun, RunEnd};
+    use agent_core::status::RunOutcome;
+    use agent_runtime::run::{FinishedRun, Progress};
+
+    let daemon = with_bounces(&solo_state(), 0);
+    let dir = daemon.scenario(1, "done");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(
+        dir.join(".agent/plan.md"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Check\n    Check: /bin/sh -c 'exit 0'\n",
+    )
+    .unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "Commit the check inputs"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let run_id: agent_core::ids::RunId = "run-20261122-060500-clk1".parse().unwrap();
+    owner
+        .parts
+        .state
+        .begin_run(
+            &task(1),
+            NewRun {
+                id: run_id,
+                at: at(200),
+                session: None,
+                rounds: Vec::new(),
+            },
+        )
+        .unwrap();
+    {
+        let (_, mut member) = owner.parts.state.find_task_mut(&task(1)).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+    }
+    std::fs::remove_file(daemon.home.state_file()).unwrap();
+    std::fs::create_dir(daemon.home.state_file()).unwrap();
+    let result = owner
+        .finished(
+            &task(1),
+            FinishedRun {
+                classified: Classified {
+                    end: RunEnd::Reported {
+                        outcome: RunOutcome::Done,
+                    },
+                    pause: None,
+                },
+                finish: RunFinish {
+                    exit: ExitStatus::Code(0),
+                    stopped_by: StoppedBy::Nobody,
+                },
+                progress: Progress::Made,
+                used_tool: true,
+                session: None,
+                final_message: Some("STATUS: DONE".to_owned()),
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(super::super::OwnerError::Store(_))));
+    let verify = daemon.home.root().join("verify").join(task(1).as_str());
+    assert!(verify.is_dir(), "the test must have prepared a verification checkout");
+    assert_eq!(
+        std::fs::read_dir(verify).unwrap().count(),
+        0,
+        "save failure must close the checkout"
+    );
+    assert!(owner.checks.is_empty());
 }
