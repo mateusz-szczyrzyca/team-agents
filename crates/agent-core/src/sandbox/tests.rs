@@ -670,3 +670,40 @@ fn sandbox_rules_include_packed_refs_dir_as_writable() {
         );
     }
 }
+
+/// Whether some entry of `list` is `target` itself or one of its ancestors, so that it grants access to `target`.
+fn grants_access_to(list: &[AbsolutePath], target: &Path) -> bool {
+    list.iter().any(|entry| target.starts_with(entry.as_path()))
+}
+
+#[test]
+fn full_mode_grants_no_access_to_the_run_token_files_of_agents_home() {
+    // The daemon keeps the tokens of live runs in `AGENTS_HOME/run-tokens`: no run may read or write them.
+    let run_tokens = Path::new("/home/dev/agents-home/run-tokens");
+    let mate = TeammatePlaces {
+        task_dir: abs("/home/dev/agents-home/tasks/task-b"),
+        worktree: Some(abs("/home/dev/agents-home/worktrees/team-agents/task-b")),
+    };
+    let solo = base_task();
+    let mut reviewer = base_task();
+    reviewer.worktree = None;
+    reviewer.git_common_dir = None;
+    reviewer.git_worktree_dir = None;
+    reviewer.teammate_places = vec![mate];
+    for task in [solo, reviewer] {
+        for cli in [CliKind::Claude, CliKind::Gemini] {
+            let rules = sandbox_rules(&task, &base_agent(cli, SandboxMode::Full), &base_env())
+                .expect("full mode yields rules");
+            let readable = rules.readable().expect("full mode has readable list");
+            assert!(
+                !grants_access_to(readable, run_tokens),
+                "a full-mode run must not read the run-token files: {readable:?}"
+            );
+            assert!(
+                !grants_access_to(rules.writable(), run_tokens),
+                "a full-mode run must not write the run-token files: {:?}",
+                rules.writable()
+            );
+        }
+    }
+}
