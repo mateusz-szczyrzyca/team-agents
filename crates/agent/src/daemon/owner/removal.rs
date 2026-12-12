@@ -902,6 +902,7 @@ impl Owner {
         self.halts.retain(|task, _| !gone(task));
         self.stop_causes.retain(|task, _| !gone(task));
         self.holds.retain(|task, _| !gone(task));
+        self.shift_tracking.gate_spans.retain(|task, _| !gone(task));
         self.incomplete.retain(|task, _| !gone(task));
         self.watched.retain(|task| !gone(task));
         self.cancels.retain(|task, _| !gone(task));

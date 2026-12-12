@@ -9,6 +9,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use agent_core::config::{AbsolutePath, CommandLine};
+use agent_core::decide::round_limit::HumanWait;
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::protocol::{Failure, FailureKind, GateRequest, Reply};
 use agent_core::state::{QuestionState, Timestamp};
@@ -52,6 +53,18 @@ impl Owner {
                 },
             );
         };
+        let started = match Timestamp::now(&self.parts.clock) {
+            Ok(started) => started,
+            Err(error) => {
+                return answer(
+                    reply,
+                    Failure {
+                        kind: FailureKind::Internal,
+                        message: format!("the clock gives no time for the gate: {}", error_chain(&error)),
+                    },
+                );
+            }
+        };
         let (service_reply, completed) = oneshot::channel();
         let gate_task = task.clone();
         let job = GateJob {
@@ -87,7 +100,7 @@ impl Owner {
             drop(job);
             answer(reply, failure);
         } else {
-            self.track_gate_answer(gate_task, completed, reply);
+            self.track_gate_answer(gate_task, started, completed, reply);
         }
     }
 
@@ -98,6 +111,10 @@ impl Owner {
     /// The refusal, when the gate cannot be queued: no gate service, a full queue, a task or a repository that is gone.
     pub(super) fn own_gate(&mut self, task: &TaskId) -> Result<oneshot::Receiver<Result<Reply, Failure>>, Failure> {
         let planned = self.plan_gate(task)?;
+        let started = Timestamp::now(&self.parts.clock).map_err(|error| Failure {
+            kind: FailureKind::Internal,
+            message: format!("the clock gives no time for the gate: {}", error_chain(&error)),
+        })?;
         let queue = self.gate.clone().ok_or_else(|| Failure {
             kind: FailureKind::Internal,
             message: "this daemon runs without a gate service: it cannot run a gate".to_owned(),
@@ -126,7 +143,7 @@ impl Owner {
                 message: "the daemon is shutting down".to_owned(),
             },
         })?;
-        self.track_gate_answer(task.clone(), completed, reply);
+        self.track_gate_answer(task.clone(), started, completed, reply);
         Ok(answer)
     }
 
@@ -134,6 +151,7 @@ impl Owner {
     fn track_gate_answer(
         &mut self,
         task: TaskId,
+        started: Timestamp,
         completed: oneshot::Receiver<Result<Reply, Failure>>,
         reply: oneshot::Sender<Result<Reply, Failure>>,
     ) {
@@ -153,6 +171,14 @@ impl Owner {
                 );
             }
         });
+        self.shift_tracking
+            .gate_spans
+            .entry(task.clone())
+            .or_default()
+            .push(HumanWait {
+                asked_at: started,
+                answered_at: None,
+            });
         self.shift_tracking.gate_answer_tasks.insert(handle.id(), task);
     }
 
@@ -162,7 +188,19 @@ impl Owner {
         joined: Result<(tokio::task::Id, ()), tokio::task::JoinError>,
     ) -> Result<(), OwnerError> {
         let (id, ()) = joined.map_err(OwnerError::GateAnswer)?;
-        self.shift_tracking.gate_answer_tasks.remove(&id);
+        // An answer the owner does not track has no task whose span could end: it is not an error.
+        let Some(task) = self.shift_tracking.gate_answer_tasks.remove(&id) else {
+            return Ok(());
+        };
+        let now = Timestamp::now(&self.parts.clock)?;
+        if let Some(open) = self
+            .shift_tracking
+            .gate_spans
+            .get_mut(&task)
+            .and_then(|spans| spans.iter_mut().rev().find(|span| span.answered_at.is_none()))
+        {
+            open.answered_at = Some(now);
+        }
         Ok(())
     }
 
