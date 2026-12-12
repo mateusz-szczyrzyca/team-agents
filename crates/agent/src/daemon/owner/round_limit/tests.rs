@@ -1025,10 +1025,7 @@ async fn a_solo_task_with_a_gate_in_flight_is_not_cut() {
     {
         let mut team = state.team_mut(&team_id(0)).unwrap();
         team.open_round(round(), Some(item()), at(5)).unwrap();
-        team.item_mut(item())
-            .unwrap()
-            .advance(in_progress("claude-1"))
-            .unwrap();
+        team.item_mut(item()).unwrap().advance(in_progress("claude-1")).unwrap();
     }
     state
         .begin_run(
