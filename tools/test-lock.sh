@@ -210,18 +210,20 @@ take_over() {
 }
 
 # mark — writes `<state> <unix seconds>` whole into the wait mark $MARK: `waiting` before the wait in line, `held` once
-# the lock is taken. A write that fails is told on stderr and never stops the run. Argument: the state.
+# the lock is taken. A write that fails is told on one stderr line and never stops the run. Argument: the state.
 mark() {
-  local state="$1" tmp
+  local state="$1" tmp err
   [[ -n $MARK ]] || return 0
   tmp="$MARK.$$"
-  if ! printf '%s %s\n' "$state" "$(date +%s)" > "$tmp"; then
-    echo "test-lock: cannot write the wait mark $tmp" >&2
+  if ! err=$({ printf '%s %s\n' "$state" "$(date +%s)" > "$tmp"; } 2>&1); then
+    echo "test-lock: cannot write the wait mark $tmp: $err" >&2
     return 0
   fi
-  if ! mv -f "$tmp" "$MARK"; then
-    echo "test-lock: cannot replace the wait mark $MARK" >&2
-    rm -f "$tmp" || echo "test-lock: cannot remove the failed mark $tmp" >&2
+  if ! err=$(mv -f "$tmp" "$MARK" 2>&1); then
+    echo "test-lock: cannot replace the wait mark $MARK: $err" >&2
+    if ! err=$(rm -f "$tmp" 2>&1); then
+      echo "test-lock: cannot remove the failed mark $tmp: $err" >&2
+    fi
   fi
 }
 
