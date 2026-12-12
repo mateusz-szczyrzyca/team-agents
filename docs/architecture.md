@@ -409,14 +409,14 @@ connection; a subscriber that falls 1024 events behind is let go (it subscribes 
 configured with, `prompt.md` for a prompt too long for a command line) and `tasks/<task>/questions-<number>.md`;
 `tasks/<task>/gate-<n>.log` and `tasks/<task>/gate.json` (below); `tasks/<reviewer task>/review-pr<N>-pass<K>.md` (the reports of the reviews, below); `worktrees/<repo>/<task>/`; `notifications/`.
 
-A request may carry the owner's token (the contents of `AGENTS_HOME/control.token`) or a run's token with its task; both are optional on the wire, sent only when there is one; the daemon does not check them yet.
+A request may carry the owner's token (the contents of `AGENTS_HOME/control.token`) or a run's token with its task; both are optional on the wire, sent only when there is one. At start the daemon writes the owner's token to `AGENTS_HOME/control.token` (mode `0600`, new at every start) and gives each run its own token, held in `AGENTS_HOME/run-tokens/` while the run goes. Every request is checked before dispatch, `Subscribe` included: a run's request is served only when it asks for the gate of its own task.
 
 `agent_runtime::control_tokens` provides atomic mode-`0600` owner-file replacement, removal, and an in-memory
 registry of live run credentials. Its leases revoke authority on completion, error or cancellation, while the
 shared runtime-secret set keeps values available to history and log redaction after expiry. `RunEngine` can
 optionally attach this registry and supply `AGENT_RUN_TASK`, `AGENT_RUN_TOKEN` and `AGENT_RUN_HOME` only to runs,
 leaving check environments unchanged. The `agent` binary supplies the existing `rand` system generator; the
-daemon does not activate the lifecycle facilities yet. Debug collection reads an existing owner-token file
+daemon activates these facilities at start and shutdown, and removes the owner's token at a clean shutdown. Debug collection reads an existing owner-token file
 for redaction before collecting artifacts and fails if that file cannot be read safely.
 
 ### Automatic idle removal
