@@ -1204,7 +1204,13 @@ fn a_run_that_starts_while_the_collection_is_paused_leaves_no_token_in_the_bundl
             .map_err(|error| error.to_string())
     });
     resume_sent.send(()).expect("the collection waits for the resume");
-    let result = collection.join().expect("the collection thread ends").expect("the bundle is written");
-    writer.join().expect("the run thread ends").expect("the run writes its files");
+    let result = collection
+        .join()
+        .expect("the collection thread ends")
+        .expect("the bundle is written");
+    writer
+        .join()
+        .expect("the run thread ends")
+        .expect("the run writes its files");
     assert_no_secret_in_directory(&result.bundle_dir, token.expose());
 }
