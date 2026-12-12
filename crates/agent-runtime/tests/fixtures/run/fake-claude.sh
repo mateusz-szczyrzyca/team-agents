@@ -4,6 +4,7 @@
 # by a test, so that no test races an `exec` of a file that is still open for writing.
 #
 #   done                  a short run that ends with STATUS: DONE
+#   agent-script          runs each line of .fake-agent-commands as an agent command, recording its status and output in .fake-agent-results
 #   done-exit-3           ends like `done`, then exits with status 3
 #   done-child            ends like `done` after starting a child whose PID is recorded in .fake-child
 #   done-after-ok          run 1 ends like `done`; a later invocation waits for ok.txt to appear before it ends (count in .fake-runs)
@@ -70,6 +71,9 @@
 #   serena-writes         writes and edits files of code forty-two times, ends like `done`
 #   serena-three          reads three code files, then ends like `done`
 #   work                  prints a message every 0.2 s until it is stopped: a run that does work
+#   token-hold            prints the value of AGENT_RUN_TOKEN as the text of a message (the run's own token, bare), then waits
+#                         for .fake-continue to appear before it ends like `done`
+#   token-hold-stderr     prints the value of AGENT_RUN_TOKEN on stderr (the run's err.log), then holds as `token-hold` does
 #   hold                  prints its first line and then waits for .fake-continue to appear before it ends like `done`
 #   dirty-hold            writes dirty.txt of 400 lines and leaves it uncommitted, says something every 0.2 s until
 #                         .fake-continue exists, then ends like `done`
@@ -464,6 +468,17 @@ case $scenario in
     agent > .fake-agent
     finish_done
     ;;
+  agent-script)
+    # Runs each line of .fake-agent-commands as an agent command and records its exit status, its line and its output.
+    : > .fake-agent-results
+    while IFS= read -r line; do
+      read -ra args <<< "$line"
+      code=0
+      out=$(timeout 120 agent "${args[@]}" 2>&1) || code=$?
+      printf '%s\t%s\t%s\n' "$code" "$line" "${out//$'\n'/ }" >> .fake-agent-results
+    done < .fake-agent-commands
+    finish_done
+    ;;
   env-git)
     {
       printf 'author=%s <%s>\n' "$(git var GIT_AUTHOR_IDENT | sed 's/ <.*//')" "${GIT_AUTHOR_EMAIL:-}"
@@ -735,6 +750,18 @@ case $scenario in
       say "working"
       sleep 0.2
     done
+    ;;
+  token-hold)
+    init
+    say "${AGENT_RUN_TOKEN-<unset>}"
+    hold_until .fake-continue
+    result false 'Finished the item.\nSTATUS: DONE'
+    ;;
+  token-hold-stderr)
+    init
+    echo "${AGENT_RUN_TOKEN-<unset>}" >&2
+    hold_until .fake-continue
+    result false 'Finished the item.\nSTATUS: DONE'
     ;;
   hold)
     init

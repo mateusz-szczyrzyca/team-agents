@@ -236,15 +236,48 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
 
 ### Control-socket authorization policy
 
-The shared authorization policy distinguishes the owner's credential, tokenless human clients and live run
-credentials. It grants a run credential only the gate of that run's own task. This policy is preparatory: the
-daemon does not enforce it yet, so access to `agent.sock` still grants control of the daemon. The runtime now
-provides private, atomically replaced owner-token files and in-memory run credentials
-whose authority ends with their run. Optional engine wiring supplies `AGENT_RUN_TASK`, `AGENT_RUN_TOKEN` and
-`AGENT_RUN_HOME`; command-check environments stay unchanged. These facilities are not activated by the daemon
-yet. Registered runtime credentials are redacted from history and logs, including late output after a run ends;
-`agent debug` also cuts the contents of an existing `control.token` from collected data. Daemon activation and
-enforcement follow in the remaining part of the control-socket change.
+The authorization policy distinguishes the owner's credential, tokenless human clients and live run credentials.
+The daemon checks every request against it before dispatch, `Subscribe` included. The owner's token is written to
+`AGENTS_HOME/control.token` at each start; a run's token is valid only while its run goes, and a run is served only
+the gate of its own task. The details, the key `[control] require_token` and the log event of a refusal are in
+[What an agent's run may ask the daemon](#what-an-agents-run-may-ask-the-daemon). Registered runtime credentials are
+redacted from history and logs, including late output after a run ends; `agent debug` also cuts the contents of an
+existing `control.token` and of every live run token from collected data.
+
+### What an agent's run may ask the daemon
+
+The daemon writes the owner's token to `AGENTS_HOME/control.token` at each start, with mode `0600`, and removes it at
+a clean shutdown. A new token is written at every restart, so a token copied before a restart stops working. The
+`agent` command line and the dashboard read that file at each request and send the token with it.
+
+Every run of an agent receives its own token in `AGENT_RUN_TOKEN`, with its task in `AGENT_RUN_TASK`. The token is
+valid only while that run goes: after the run ends, or after a restart of the daemon, it is refused. A run is served
+only the `gate` of its own task. Every other request from a run — `stop`, `say`, `answer`, `remove`, `swap`, `run`,
+`status`, the gate of another task — is refused with a message that names the run's task, and the daemon logs it as
+`control_refused` with the command, the task and the run. A refused request changes nothing.
+
+The key `[control] require_token` (default `false`) decides what happens to a request of the command line or the
+dashboard without a valid owner's token. With `false` such a request is served as before, so older scripts keep
+working. With `true` it is refused, which protects the daemon from a process of the same user that does not read the
+token file. The protection of a run is complete only when the run cannot read `control.token`: the sandbox in `full`
+mode makes it unreadable to a run; without the sandbox a run that reads the file can use the owner's token.
+
+The tokens are never written to the log, the history, the debug bundle or the screen: the daemon redacts them like the
+other secrets.
+
+While a run goes, its token is also kept in `AGENTS_HOME/run-tokens/<run>.token`: the directory has mode `0700`, the
+file mode `0600`, and the file holds the token alone. The daemon writes it before the run's CLI starts and removes it
+once the run's output is clean of the token. A daemon that died during a run leaves that file behind; the next start
+replaces the token in the run's `out.jsonl` and `outcome.json` with `[REDACTED]`, even when the CLI printed it bare,
+and removes the file. A file that cannot be cleaned stays for the next start, and a warning says why. `agent debug`
+cuts every live token from its bundle and does not copy this directory. A run that starts while `agent debug`
+collects waits for the collection, as described in [Diagnostics](#diagnostics-agent-debug). In `full` sandbox mode a run cannot read or
+write it. Nothing read these files before this version: no older tool depends on them.
+
+When a run ends, the daemon removes its token from the run's raw output (`out.jsonl`) and its outcome (`outcome.json`):
+each occurrence is replaced by `[REDACTED]`, and the file is rewritten only when the token occurs in it. A run that
+prints its own environment therefore leaves no token in its debug bundle. If a file cannot be cleaned, the daemon logs
+it as `history_record_incomplete` and the run still ends.
 
 ### Security testing
 
@@ -1553,6 +1586,12 @@ It works offline, reports unreadable parts, and changes no task or git ref. Befo
 exact values from `secrets.toml` and environment variables ending in `TOKEN`, `SECRET`, `PASSWORD` or `KEY` with
 `<cut>`, including JSON-escaped values in daemon logs. An unreadable secrets file stops collection before any
 bundle is written.
+
+While the collection goes, it holds the run-token lock of the home (a `flock` on `AGENTS_HOME` itself; no file is
+created): a run that starts during a collection waits for the lock before its token file is written, so its output
+cannot reach the bundle's read of the runs. A collection can therefore delay a run's start by its own length. The bundle
+cuts the tokens of every run that was live when the collection began; the summary's `[control]` line gives
+`require_token` and the number of live run tokens, never a token.
 
 The summary has a section `## Accounts` before the machine's: each account of `agents.toml` with its owner, the agents
 and investigators that run with it, the names of the variables of its `env` and the names of the variables of its

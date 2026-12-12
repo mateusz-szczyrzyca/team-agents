@@ -473,3 +473,8 @@ protected_paths = [".github/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "Makefile"
 # "off" leaves tests uncounted; "nextest" compares the tip inventory with the gate summary
 # and asks about tests removed since the merge base (use for this repository)
 # census = "off"
+
+# [control]
+# true: a request of the command line or the dashboard without the owner's token from AGENTS_HOME/control.token is
+# refused; false serves it as before. A run of an agent may always ask only for the gate of its own task.
+# require_token = false

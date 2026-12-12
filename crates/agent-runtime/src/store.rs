@@ -32,10 +32,10 @@ const HISTORY_FILE: &str = "history.db";
 const LOCK_FILE: &str = "daemon.lock";
 
 /// The directory of the tasks in the home; one directory per task.
-const TASKS_DIR: &str = "tasks";
+pub(crate) const TASKS_DIR: &str = "tasks";
 
 /// The directory of the runs inside a task's directory; one directory per run.
-const RUNS_DIR: &str = "runs";
+pub(crate) const RUNS_DIR: &str = "runs";
 
 /// The default directory of the notification files in the home.
 const NOTIFICATIONS_DIR: &str = "notifications";

@@ -30,6 +30,7 @@ use agent_core::state::{InvalidTimestamp, State, StateError, Timestamp};
 pub use history::HistoryCollectionError;
 
 use crate::clock::SystemClock;
+use crate::control_tokens::acquire_run_token_lock;
 use crate::debug_redaction::SecretsCut;
 use crate::store::Home;
 use crate::text_file::{TextFileError, read_text_file};
@@ -91,6 +92,13 @@ pub enum DebugRuntimeError {
     /// Secrets cannot safely be used for redaction.
     #[error("cannot use secrets file")]
     Secrets(#[source] SecretsError),
+    /// The run token files of the home cannot be read, so the bundle could not be kept free of a live run's token.
+    #[error("cannot read the run tokens of the home")]
+    RunTokens(#[source] crate::control_tokens::TokenError),
+
+    /// The blocking task that takes the run-token lock failed, so the bundle is not collected.
+    #[error("cannot wait for the run-token lock")]
+    LockTask(#[source] tokio::task::JoinError),
     /// The saved state violates its schema or invariants.
     #[error("cannot parse diagnostic state")]
     State(#[source] StateError),
@@ -264,6 +272,7 @@ pub async fn execute_debug_at(
         location,
         std::path::Path::new("/proc"),
         &std::env::temp_dir(),
+        &|| {},
     )
     .await
 }
@@ -279,7 +288,30 @@ pub(super) async fn execute_debug_with_procfs(
         zone: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
         checkout: None,
     };
-    execute_debug_internal(home, args, None, location, procfs, temp_dir).await
+    execute_debug_internal(home, args, None, location, procfs, temp_dir, &|| {}).await
+}
+
+/// Runs the collection as [`execute_debug`] does, but calls `paused` once the token snapshot is taken, while the lock is held.
+#[cfg(test)]
+pub(super) async fn execute_debug_paused_after_snapshot(
+    home: &Home,
+    args: DebugArgs,
+    paused: &dyn Fn(),
+) -> Result<DebugResult, DebugRuntimeError> {
+    let location = DebugLocation {
+        zone: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
+        checkout: None,
+    };
+    execute_debug_internal(
+        home,
+        args,
+        None,
+        location,
+        std::path::Path::new("/proc"),
+        &std::env::temp_dir(),
+        paused,
+    )
+    .await
 }
 
 /// Maximum owner credential input, matching the socket clients' bounded read.
@@ -292,6 +324,7 @@ async fn execute_debug_internal(
     location: DebugLocation,
     procfs: &std::path::Path,
     temp_dir: &std::path::Path,
+    after_token_snapshot: &dyn Fn(),
 ) -> Result<DebugResult, DebugRuntimeError> {
     let secrets = load_debug_secrets(home).await?;
     let token_path = home.root().join("control.token");
@@ -307,7 +340,22 @@ async fn execute_debug_internal(
             std::ffi::OsString::from(file.text),
         )
     });
-    let cut = SecretsCut::new(&secrets, std::env::vars_os().chain(owner));
+    // The collection holds the run-token lock from its first read of the run tokens until the bundle is written. A run
+    // that starts meanwhile waits for the lock, so no token can appear after this read: the tokens cut here are all
+    // the tokens the bundle can meet. The lock is taken on a blocking thread, as it may wait for a token file.
+    let lock_home = home.root().to_path_buf();
+    let _run_token_lock = tokio::task::spawn_blocking(move || acquire_run_token_lock(&lock_home))
+        .await
+        .map_err(DebugRuntimeError::LockTask)?
+        .map_err(DebugRuntimeError::RunTokens)?;
+    // Every live run's token is cut too: a run's output may print it, and the bundle copies that output while the run goes.
+    // The names end in TOKEN, the suffix the cut keeps.
+    let base_environment: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().chain(owner).collect();
+    let live_tokens = live_run_tokens(home.root())?;
+    let live_run_count = live_tokens.len();
+    let cut = SecretsCut::new(&secrets, base_environment.into_iter().chain(live_tokens));
+    // Called while the lock is held, after the snapshot: a test pauses the collection here to start a run mid-way.
+    after_token_snapshot();
     let state = load_debug_state(home).await?;
     let id = resolve_debug_target_with_history(home, &state, &args.target).await?;
     let team = state
@@ -339,16 +387,7 @@ async fn execute_debug_internal(
             command: finding.suggested_command(),
         })
         .collect();
-    collection.summary.unreadable_parts = collection
-        .assessment
-        .unreadable
-        .iter()
-        .map(|part| agent_core::debug_summary::UnreadablePartSummary {
-            section: part.section,
-            name: part.part.clone(),
-            reason: part.reason.clone(),
-        })
-        .collect();
+    collection.summary.unreadable_parts = unreadable_parts(&collection);
     let calls_fact = collection.outside_calls.map_or_else(String::new, |count| {
         format!(
             "Outside calls of the task: {count} (calls.jsonl, the newest {})\n",
@@ -372,13 +411,12 @@ async fn execute_debug_internal(
     )
     .map_err(DebugRuntimeError::Summary)?;
     // The count is a number the daemon computed, so it needs no redaction.
-    let summary = match collection.outside_calls {
-        Some(count) => format!(
-            "{summary}\n- Outside calls of the task: {count} (calls.jsonl, the newest {})\n",
-            collect::CALLS_KEPT
-        ),
-        None => summary,
-    };
+    let summary = with_bundle_facts(
+        summary,
+        collection.outside_calls,
+        collection.require_token,
+        live_run_count,
+    );
     let parent = args.out.unwrap_or_else(|| home.root().join("debug"));
     collect::persist(
         collection,
@@ -556,6 +594,51 @@ async fn observe_notifications(collection: &mut collect::Collection, home: &Home
     }
 }
 
+/// The parts of the bundle that could not be read, as the summary lists them.
+fn unreadable_parts(collection: &collect::Collection) -> Vec<agent_core::debug_summary::UnreadablePartSummary> {
+    collection
+        .assessment
+        .unreadable
+        .iter()
+        .map(|part| agent_core::debug_summary::UnreadablePartSummary {
+            section: part.section,
+            name: part.part.clone(),
+            reason: part.reason.clone(),
+        })
+        .collect()
+}
+
+/// Appends the facts the daemon computed to the summary: the outside calls of a task and the control line. Both are
+/// counts or flags, so they need no redaction and are added after the summary was budgeted.
+fn with_bundle_facts(
+    summary: String,
+    outside_calls: Option<usize>,
+    require_token: Option<bool>,
+    live_run_count: usize,
+) -> String {
+    let summary = match outside_calls {
+        Some(count) => format!(
+            "{summary}\n- Outside calls of the task: {count} (calls.jsonl, the newest {})\n",
+            collect::CALLS_KEPT
+        ),
+        None => summary,
+    };
+    format!("{summary}\n{}\n", control_line(require_token, live_run_count))
+}
+
+/// The summary line about the daemon's control: whether `[control] require_token` is on, and how many run tokens are live.
+/// It states a flag and a count only, so no token can be in it.
+fn control_line(require_token: Option<bool>, live_run_count: usize) -> String {
+    let requirement = match require_token {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "unknown (the configuration could not be read)",
+    };
+    format!(
+        "- Control: `[control] require_token` is {requirement}; live run tokens: {live_run_count} (their values are never shown)"
+    )
+}
+
 /// Records readable configuration and redacted secrets, or records an unreadable failure.
 async fn observe_config(collection: &mut collect::Collection, home: &Home, secrets: &agent_core::config::Secrets) {
     let secret_names = config::format_secret_names(secrets);
@@ -607,6 +690,7 @@ async fn observe_config(collection: &mut collect::Collection, home: &Home, secre
 fn observe_accounts(collection: &mut collect::Collection, text: &str, secrets: &agent_core::config::Secrets) {
     match agent_core::config::Config::from_toml_str(text) {
         Ok(config) => {
+            collection.require_token = Some(config.control().require_token());
             collection.accounts = agent_core::account_view::account_views(&config, secrets);
             let verify = config.verify();
             // The census is its own line: the `verify:` line keeps its shape for the tools that read it.
@@ -668,4 +752,23 @@ pub struct DebugLocation {
     pub zone: agent_core::local_time::Zone,
     /// Clone from which diagnostics were requested, when known.
     pub checkout: Option<PathBuf>,
+}
+
+/// The token of each run whose token file `home` holds, as environment-like pairs whose names end in TOKEN, the suffix
+/// the cut keeps. A run's output may print its token while the run goes, so the bundle cuts every live one.
+///
+/// # Errors
+/// [`DebugRuntimeError::RunTokens`] when the token files cannot be read.
+fn live_run_tokens(home: &std::path::Path) -> Result<Vec<(std::ffi::OsString, std::ffi::OsString)>, DebugRuntimeError> {
+    let stored = crate::control_tokens::stored_run_tokens(home).map_err(DebugRuntimeError::RunTokens)?;
+    Ok(stored
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            (
+                std::ffi::OsString::from(format!("RUN_{index}_TOKEN")),
+                std::ffi::OsString::from(entry.token().expose()),
+            )
+        })
+        .collect())
 }

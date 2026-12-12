@@ -24,6 +24,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
+use super::access::{AccessGate, refused};
 use super::owner::Message;
 use crate::lines::{LineError, read_line_into, write_line};
 
@@ -135,8 +136,20 @@ pub(super) async fn remove(home: &Home) -> io::Result<()> {
     }
 }
 
-/// Accepts connections until `shutdown` is cancelled, then waits for the ones that are open to end.
+/// [`serve_gated`] with a gate that asks for no token: the tests of the accept loop do not send control requests.
+#[cfg(test)]
 pub(super) async fn serve(listener: UnixListener, inbox: mpsc::Sender<Message>, shutdown: CancellationToken) {
+    serve_gated(listener, inbox, Arc::new(AccessGate::unguarded()), shutdown).await;
+}
+
+/// Accepts connections until `shutdown` is cancelled, then waits for the ones that are open to end; every request is
+/// checked by `access` before it reaches the owner.
+pub(super) async fn serve_gated(
+    listener: UnixListener,
+    inbox: mpsc::Sender<Message>,
+    access: Arc<AccessGate>,
+    shutdown: CancellationToken,
+) {
     let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut connections = JoinSet::new();
     loop {
@@ -164,7 +177,7 @@ pub(super) async fn serve(listener: UnixListener, inbox: mpsc::Sender<Message>, 
                 let dispatch = tracing::dispatcher::get_default(Clone::clone);
                 // Scoped: a connection still open when the daemon ends is dropped with its subscriber.
                 connections.spawn(agent_runtime::history::Scoped::new(
-                    connection(stream, inbox.clone(), shutdown.clone(), permit),
+                    connection(stream, inbox.clone(), Arc::clone(&access), shutdown.clone(), permit),
                     dispatch,
                 ));
             }
@@ -246,18 +259,19 @@ const fn team_of(kind: &EventKind) -> &TeamId {
 async fn connection(
     stream: UnixStream,
     inbox: mpsc::Sender<Message>,
+    access: Arc<AccessGate>,
     shutdown: CancellationToken,
     _permit: OwnedSemaphorePermit,
 ) {
     tokio::select! {
         () = shutdown.cancelled() => {}
-        () = exchange(stream, &inbox) => {}
+        () = exchange(stream, &inbox, &access) => {}
     }
 }
 
 /// Reads requests and answers them, and forwards the events of a subscription, until the connection ends or the owner
 /// is gone.
-async fn exchange(stream: UnixStream, inbox: &mpsc::Sender<Message>) {
+async fn exchange(stream: UnixStream, inbox: &mpsc::Sender<Message>, access: &AccessGate) {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
     let mut subscription: Option<Subscription> = None;
@@ -269,7 +283,7 @@ async fn exchange(stream: UnixStream, inbox: &mpsc::Sender<Message>) {
             event = next_event(&mut subscription) => Step::Event(event),
         };
         let sent = match step {
-            Step::Line(Ok(Some(line))) => answer(&line, inbox, &mut subscription, &mut write).await,
+            Step::Line(Ok(Some(line))) => answer_gated(&line, inbox, access, &mut subscription, &mut write).await,
             Step::Line(Ok(None)) => return,
             Step::Line(Err(LineError::TooLong { max })) => {
                 let failure = Failure {
@@ -374,10 +388,22 @@ fn server_request_span() -> tracing::Span {
     tracing::Span::new(&SERVER_REQUEST_METADATA, &fields.value_set(&entries))
 }
 
-/// Reads `line` as a request, has the owner answer it and writes the answer.
+/// [`answer_gated`] with a gate that asks for no token: the framing tests exercise the reply, not the control gate.
+#[cfg(test)]
 async fn answer(
     line: &str,
     inbox: &mpsc::Sender<Message>,
+    subscription: &mut Option<Subscription>,
+    write: &mut tokio::net::unix::OwnedWriteHalf,
+) -> Result<(), LineError> {
+    answer_gated(line, inbox, &AccessGate::unguarded(), subscription, write).await
+}
+
+/// Reads `line` as a request, has the owner answer it and writes the answer.
+async fn answer_gated(
+    line: &str,
+    inbox: &mpsc::Sender<Message>,
+    access: &AccessGate,
     subscription: &mut Option<Subscription>,
     write: &mut tokio::net::unix::OwnedWriteHalf,
 ) -> Result<(), LineError> {
@@ -400,6 +426,14 @@ async fn answer(
         };
         let id = request.id;
         tracing::Span::current().record("request_id", id.0);
+        if let Err(refusal) = access.check(&request) {
+            return send_for(
+                write,
+                &Frame::Response(Response::error(id, refused(&request, &refusal))),
+                format,
+            )
+            .await;
+        }
         let client = request.client;
         // The answer to a status request tells the daemon's versions: the command shows them before the teams.
         let tells_versions = matches!(request.command, Command::Status(_));

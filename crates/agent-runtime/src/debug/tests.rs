@@ -1,5 +1,6 @@
 //! Diagnostic collection contracts at the runtime boundary.
 use super::*;
+use crate::control_tokens::{acquire_run_token_lock, write_run_token};
 use agent_core::config::AbsolutePath;
 use agent_core::state::{Crew, Member, MergeMode, Participant, State, TaskListText, Team, Timestamp};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -1141,4 +1142,91 @@ async fn debug_reports_the_census_policy_on_its_own_line() {
         summary.lines().any(|line| line.trim() == "- verify census: nextest"),
         "{summary}"
     );
+}
+
+#[test]
+fn a_run_that_starts_during_the_collection_leaves_no_token_in_the_bundle() {
+    let (_dir, home, args) = fixture();
+    let task: TaskId = "task-20261117-120000-a1b2".parse().unwrap();
+    let run: agent_core::ids::RunId = "run-20261117-120001-a1b2".parse().unwrap();
+    let token = agent_core::protocol::ControlToken::new("ab".repeat(32));
+    let run_dir = home.run_dir(&task, &run);
+    let writer_home = home.root().to_path_buf();
+    let writer_token = token.clone();
+    // The run's own steps: its token file, then its output, which prints the token.
+    let held = acquire_run_token_lock(home.root()).unwrap();
+    let writer = std::thread::spawn(move || -> Result<(), String> {
+        write_run_token(&writer_home, &run, &writer_token).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(&run_dir).map_err(|error| error.to_string())?;
+        std::fs::write(run_dir.join("stdout"), format!("token {}", writer_token.expose()))
+            .map_err(|error| error.to_string())
+    });
+    // The collection and the run's steps contend for the lock: whichever order they take it in, the bundle is clean.
+    drop(held);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let result = runtime.block_on(execute_debug(&home, args, None, &mut Vec::new()));
+    writer.join().unwrap().unwrap();
+    let result = result.unwrap();
+    assert_no_secret_in_directory(&result.bundle_dir, token.expose());
+}
+
+/// Tries to lock `home` without waiting, from a descriptor of its own, and reports whether another holder has the lock.
+fn run_token_lock_is_held(home: &std::path::Path) -> bool {
+    let probe = std::fs::File::open(home).expect("the home directory is readable");
+    match rustix::fs::flock(&probe, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => false,
+        Err(errno) if errno == rustix::io::Errno::WOULDBLOCK => true,
+        Err(errno) => panic!("unexpected flock failure: {errno}"),
+    }
+}
+
+#[test]
+fn a_run_that_starts_while_the_collection_is_paused_leaves_no_token_in_the_bundle() {
+    let (_dir, home, args) = fixture();
+    let task: TaskId = "task-20261117-120000-a1b2".parse().unwrap();
+    let run: agent_core::ids::RunId = "run-20261117-120001-a1b2".parse().unwrap();
+    let token = agent_core::protocol::ControlToken::new("cd".repeat(32));
+    let run_dir = home.run_dir(&task, &run);
+    let writer_home = home.root().to_path_buf();
+    let probe_home = home.root().to_path_buf();
+    let writer_token = token.clone();
+    let (snapshot_sent, snapshot_seen) = std::sync::mpsc::channel::<()>();
+    let (resume_sent, resume_seen) = std::sync::mpsc::channel::<()>();
+    // The collection pauses after its token snapshot, while it holds the lock, until the test lets it go. While it is
+    // paused, the lock must be refused to another holder: that is what keeps the run's token out of the bundle.
+    let collection = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(execute_debug_paused_after_snapshot(&home, args, &|| {
+            snapshot_sent.send(()).expect("the test waits for the snapshot");
+            assert!(
+                run_token_lock_is_held(&probe_home),
+                "the collection must hold the run-token lock while it is paused"
+            );
+            resume_seen.recv().expect("the test lets the collection go");
+        }))
+    });
+    snapshot_seen.recv().expect("the collection takes its snapshot");
+    // The run starts while the collection is paused. It writes its token file and then prints its token.
+    let writer = std::thread::spawn(move || -> Result<(), String> {
+        write_run_token(&writer_home, &run, &writer_token).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(&run_dir).map_err(|error| error.to_string())?;
+        std::fs::write(run_dir.join("stdout"), format!("token {}", writer_token.expose()))
+            .map_err(|error| error.to_string())
+    });
+    resume_sent.send(()).expect("the collection waits for the resume");
+    let result = collection
+        .join()
+        .expect("the collection thread ends")
+        .expect("the bundle is written");
+    writer
+        .join()
+        .expect("the run thread ends")
+        .expect("the run writes its files");
+    assert_no_secret_in_directory(&result.bundle_dir, token.expose());
 }
