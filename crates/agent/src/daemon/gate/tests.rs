@@ -1801,13 +1801,15 @@ fn waits_then(wait: u64, then: &str) -> String {
 
 #[tokio::test]
 async fn a_gate_that_waits_in_line_for_the_machine_test_lock_is_not_stopped_by_its_own_timeout() {
-    let mut rig = Rig::new().await;
+    let rig = Rig::new().await;
     rig.worktree(1);
-    rig.start();
+    let mut service = private_lock_service(&rig);
     // The gate waits three seconds for the lock — longer than its timeout — and then passes.
     let script = waits_then(3, "exit 0");
+    let (job, answer) = rig.job(1, &script, Duration::from_secs(1));
 
-    let record = recorded(rig.ask(1, &script, Duration::from_secs(1))).await;
+    service.serve(job).await;
+    let record = recorded(answer).await;
 
     assert_eq!(record.result.outcome, GateOutcome::Passed, "{}", told(&record));
 }
@@ -1913,12 +1915,14 @@ async fn a_gate_that_waits_for_the_machine_test_lock_too_long_is_stopped_as_a_bu
 
 #[tokio::test]
 async fn a_gate_that_writes_no_wait_mark_is_stopped_at_its_timeout() {
-    let mut rig = Rig::new().await;
+    let rig = Rig::new().await;
     rig.worktree(1);
-    rig.start();
+    let mut service = private_lock_service(&rig);
     let started = Instant::now();
+    let (job, answer) = rig.job(1, "sleep 30", Duration::from_millis(300));
 
-    let record = recorded(rig.ask(1, "sleep 30", Duration::from_millis(300))).await;
+    service.serve(job).await;
+    let record = recorded(answer).await;
 
     assert_eq!(record.result.outcome, GateOutcome::TimedOut);
     assert!(
