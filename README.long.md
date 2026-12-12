@@ -3417,8 +3417,12 @@ fake GitHub (`crates/*/tests/`), and build `agentbus` from its source. The gate 
 the whole workspace in one pool with [cargo-nextest](https://nexte.st) (one process per test; `make tools` installs
 it, `.config/nextest.toml` configures it) and runs the doctests with `cargo test --doc`; the tests that need a bus use
 the one named in `AGENTBUS_UNDER_TEST` and build their own when it is not set. A single crate's tests (`make test-one`)
-still use `cargo test`. One test run at a time on the machine
-(`tools/test-lock.sh`); `GATE_WAIT=1 make gate` waits in line. In the worktree of a task, run the gate as
+still use `cargo test`. The gate fails fast: its first step, `rust-static` (fmt, clippy, the compile of every crate's
+tests, the docs), takes no test lock, and when it fails the gate stops there with `skip  rust-tests`, so a formatting,
+clippy or compile mistake is reported in minutes instead of after the tests. Only the second step, `rust-tests` (the
+tests and the doctests), holds the lock. One test run at a time on the machine
+(`tools/test-lock.sh`); `GATE_WAIT=1 make gate` waits in line; a gate the busy lock refused exits with 75 and checked
+nothing. In the worktree of a task, run the gate as
 `agent gate`, which records its result.
 
 ## License
