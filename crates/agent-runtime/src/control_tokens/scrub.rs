@@ -1,6 +1,9 @@
 //! Replacement of a run's token in the files a run leaves behind, once the run has ended.
 
-use std::path::Path;
+use std::fs::File;
+use std::io::{self, BufReader, Read, Write};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 use agent_core::protocol::ControlToken;
 
@@ -11,7 +14,8 @@ mod tests;
 /// kind of redaction everywhere.
 pub(crate) const MARKER: &str = "[REDACTED]";
 
-/// Bytes read per step of the scrub (stub: the constant the tests use, not yet used by the code).
+/// Bytes read from a file per step of the scrub. The memory a scrub holds is this, the bytes kept back for a token that
+/// may straddle two steps, and the replaced text of one step: none of it grows with the size of the file.
 const CHUNK_BYTES: usize = 64 * 1024;
 
 /// Why a file that may hold a run's token could not be cleaned.
@@ -22,89 +26,191 @@ pub enum ScrubError {
     #[error("cannot read {path:?} to remove a run's token")]
     Read {
         /// File that was being read.
-        path: std::path::PathBuf,
+        path: PathBuf,
         /// Filesystem failure.
-        source: std::io::Error,
+        source: io::Error,
     },
     /// The cleaned copy could not be written or put in place of the file.
     #[error("cannot rewrite {path:?} without a run's token")]
     Write {
         /// File that was being rewritten.
-        path: std::path::PathBuf,
+        path: PathBuf,
         /// Filesystem failure.
-        source: std::io::Error,
+        source: io::Error,
     },
-    /// The path is not a regular file (stub: not yet returned).
-    #[error("{path:?} is not a regular file")]
+    /// The path is a symbolic link, a directory or another non-regular file: it is never read through or replaced, since
+    /// a run that can write its own directory could otherwise point the cleanup at a file of the user's.
+    #[error("{path:?} is not a regular file, so a run's token is not removed from it")]
     NotRegular {
         /// Path that was refused.
-        path: std::path::PathBuf,
+        path: PathBuf,
     },
 }
 
 /// Replaces every occurrence of `token` in the file at `path` with the marker `[REDACTED]`. The file is rewritten, through a
 /// temporary file renamed over it, only when the token occurs in it; any other file is left untouched.
 ///
+/// The file is read in steps of [`CHUNK_BYTES`], twice when it holds the token (first to find out, then to rewrite), so the
+/// memory used does not grow with the file. The cleaned copy is created under a random name in the same directory with
+/// mode `0600`, and it is removed when the rewrite fails. A symbolic link at `path` is replaced, not followed.
+///
 /// Returns whether the file was rewritten. An empty token matches nothing and changes nothing.
 ///
 /// # Errors
-/// [`ScrubError::Read`] when the file cannot be read, [`ScrubError::Write`] when the cleaned copy cannot be written or
-/// renamed over it.
+/// [`ScrubError::NotRegular`] when `path` is not a regular file, [`ScrubError::Read`] when the file cannot be read,
+/// [`ScrubError::Write`] when the cleaned copy cannot be written or renamed over it.
 pub fn scrub_file(path: &Path, token: &ControlToken) -> Result<bool, ScrubError> {
     let needle = token.expose().as_bytes();
     // An empty needle would match everywhere; no token is empty, so there is nothing to remove.
     if needle.is_empty() {
         return Ok(false);
     }
-    let bytes = std::fs::read(path).map_err(|source| ScrubError::Read {
-        path: path.to_owned(),
-        source,
-    })?;
-    if find(&bytes, needle).is_none() {
+    ensure_regular(path)?;
+    let found = replace_stream(open(path)?, io::sink(), needle).map_err(|err| err.at(path))?;
+    if found == 0 {
         return Ok(false);
     }
-    let cleaned = replace_all(&bytes, needle);
-    write_replacing(path, &cleaned).map_err(|source| ScrubError::Write {
-        path: path.to_owned(),
-        source,
-    })?;
+    rewrite(path, needle)?;
     Ok(true)
 }
 
-/// The position of the first occurrence of `needle` in `haystack`; `needle` must not be empty.
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|window| window == needle)
+/// Refuses every path that is not a regular file. `symlink_metadata` looks at the link itself, not at its target.
+fn ensure_regular(path: &Path) -> Result<(), ScrubError> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|source| ScrubError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
+    if metadata.file_type().is_file() {
+        return Ok(());
+    }
+    Err(ScrubError::NotRegular {
+        path: path.to_owned(),
+    })
 }
 
-/// A copy of `bytes` in which every occurrence of `needle` is [`MARKER`]; `needle` must not be empty.
-fn replace_all(bytes: &[u8], needle: &[u8]) -> Vec<u8> {
-    let mut cleaned = Vec::with_capacity(bytes.len());
-    let mut rest = bytes;
-    while let Some(at) = find(rest, needle) {
-        // `find` returns a position inside `rest`, and the occurrence ends inside it too.
-        let (Some(before), Some(after)) = (rest.get(..at), rest.get(at + needle.len()..)) else {
-            break;
+/// Opens `path` for reading through a buffer; the caller has already checked it is a regular file.
+fn open(path: &Path) -> Result<BufReader<File>, ScrubError> {
+    let file = File::open(path).map_err(|source| ScrubError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
+    Ok(BufReader::new(file))
+}
+
+/// Writes the cleaned copy of `path` to a random temporary file beside it and renames that over `path`, so a reader sees
+/// either the old file or the new one. The temporary file is removed when any step fails.
+fn rewrite(path: &Path, needle: &[u8]) -> Result<(), ScrubError> {
+    let write_error = |source: io::Error| ScrubError::Write {
+        path: path.to_owned(),
+        source,
+    };
+    let Some(parent) = path.parent() else {
+        return Err(write_error(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the file has no directory to hold the cleaned copy",
+        )));
+    };
+    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(write_error)?;
+    let input = open(path)?;
+    replace_stream(input, temporary.as_file_mut(), needle).map_err(|err| err.at(path))?;
+    temporary.as_file().sync_all().map_err(write_error)?;
+    temporary
+        .persist(path)
+        .map_err(|persist| write_error(persist.error))?;
+    Ok(())
+}
+
+/// Why a step of the scrub failed: the input or the output side, with the filesystem failure.
+#[derive(Debug)]
+enum StreamError {
+    /// Reading the input failed.
+    Read(io::Error),
+    /// Writing the output failed.
+    Write(io::Error),
+}
+
+impl StreamError {
+    /// The scrub error for a failure while handling `path`.
+    fn at(self, path: &Path) -> ScrubError {
+        match self {
+            Self::Read(source) => ScrubError::Read {
+                path: path.to_owned(),
+                source,
+            },
+            Self::Write(source) => ScrubError::Write {
+                path: path.to_owned(),
+                source,
+            },
+        }
+    }
+}
+
+/// Copies `reader` to `writer` with every occurrence of `needle` replaced by [`MARKER`], and returns how many were
+/// replaced. A step reads at most [`CHUNK_BYTES`]; the last `needle.len() - 1` bytes are kept back, since they may be
+/// the start of an occurrence that the next step completes. `needle` must not be empty.
+fn replace_stream<R: Read, W: Write>(mut reader: R, mut writer: W, needle: &[u8]) -> Result<usize, StreamError> {
+    let keep = needle.len().saturating_sub(1);
+    let mut chunk = vec![0_u8; CHUNK_BYTES];
+    let mut pending: Vec<u8> = Vec::with_capacity(CHUNK_BYTES + needle.len());
+    let mut replaced = 0;
+    loop {
+        let read = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(StreamError::Read(err)),
         };
-        cleaned.extend_from_slice(before);
-        cleaned.extend_from_slice(MARKER.as_bytes());
-        rest = after;
+        pending.extend(chunk.iter().take(read));
+        replaced += write_matches(&mut pending, needle, keep, false, &mut writer)?;
     }
-    cleaned.extend_from_slice(rest);
-    cleaned
+    replaced += write_matches(&mut pending, needle, keep, true, &mut writer)?;
+    Ok(replaced)
 }
 
-/// Writes `bytes` to a temporary file beside `path`, syncs it, and renames it over `path`, so a reader sees either the
-/// old file or the new one.
-fn write_replacing(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let name = path.file_name().unwrap_or_default();
-    let mut temporary_name = std::ffi::OsString::from(".");
-    temporary_name.push(name);
-    temporary_name.push(".scrub");
-    let temporary = path.with_file_name(temporary_name);
-    {
-        let mut file = std::fs::File::create(&temporary)?;
-        std::io::Write::write_all(&mut file, bytes)?;
-        file.sync_all()?;
+/// Writes the part of `pending` that is settled and removes it from `pending`: every occurrence in it is replaced, and the
+/// last `keep` bytes stay, unless `last` is set, when everything is settled. Returns the number of replacements.
+fn write_matches<W: Write>(
+    pending: &mut Vec<u8>,
+    needle: &[u8],
+    keep: usize,
+    last: bool,
+    writer: &mut W,
+) -> Result<usize, StreamError> {
+    let mut emitted = Vec::with_capacity(pending.len());
+    let mut from = 0;
+    let mut replaced = 0;
+    while let Some(start) = find_from(pending, from, needle) {
+        emitted.extend_from_slice(part(pending, from..start)?);
+        emitted.extend_from_slice(MARKER.as_bytes());
+        from = start + needle.len();
+        replaced += 1;
     }
-    std::fs::rename(&temporary, path)
+    let settled = if last {
+        pending.len()
+    } else {
+        pending.len().saturating_sub(keep).max(from)
+    };
+    emitted.extend_from_slice(part(pending, from..settled)?);
+    writer.write_all(&emitted).map_err(StreamError::Write)?;
+    pending.drain(..settled);
+    Ok(replaced)
+}
+
+/// The position of the first occurrence of `needle` in `bytes` at or after `from`.
+fn find_from(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    let tail = bytes.get(from..)?;
+    tail.windows(needle.len())
+        .position(|window| window == needle)
+        .map(|at| at + from)
+}
+
+/// The bytes at `range` of `bytes`. A range that does not fit is a bug in the scrub, reported as an input error rather than
+/// a panic.
+fn part(bytes: &[u8], range: Range<usize>) -> Result<&[u8], StreamError> {
+    bytes.get(range).ok_or_else(|| {
+        StreamError::Read(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the scrub stepped outside the bytes it read",
+        ))
+    })
 }
