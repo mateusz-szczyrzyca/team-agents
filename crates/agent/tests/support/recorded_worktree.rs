@@ -9,6 +9,9 @@ use agent_runtime::store::Home;
 
 /// Creates a linked checkout on `main`, with one README commit and its protected identity.
 pub(crate) fn create(home: &Home, worktree: &Path, readme: &str) {
+    if worktree.join(".git").exists() {
+        return;
+    }
     let source = home
         .root()
         .join("fixture-repositories")
