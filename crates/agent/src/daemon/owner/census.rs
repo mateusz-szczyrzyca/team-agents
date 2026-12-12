@@ -19,7 +19,7 @@ type Key = (TaskId, CommitId, CommitId);
 type Answer = (Key, Result<Vec<String>, PublishError>);
 
 /// Jobs owned and joined by the owner, with successful answers reusable for the same round.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct Comparisons {
     /// Jobs still awaiting the gate service.
     jobs: JoinSet<Answer>,
@@ -33,6 +33,9 @@ pub(super) struct Comparisons {
 
 impl Comparisons {
     /// Returns a completed answer, or starts one comparison and leaves publication waiting.
+    ///
+    /// # Errors
+    /// Returns the listing failure retained from the background comparison.
     pub(super) fn get_or_start(
         &mut self,
         queue: CensusQueue,
@@ -80,6 +83,9 @@ impl Comparisons {
     }
 
     /// Retains a result and makes its key eligible for consumption or retry after failure.
+    ///
+    /// # Errors
+    /// Returns [`OwnerError::CensusJoin`] if the comparison task panicked.
     pub(super) fn complete(&mut self, answer: Result<Answer, JoinError>) -> Result<(), OwnerError> {
         let (key, result) = answer.map_err(OwnerError::CensusJoin)?;
         self.pending.remove(&key);
@@ -87,7 +93,10 @@ impl Comparisons {
         Ok(())
     }
 
-    /// Stops and joins all comparisons before the owner can release its resources.
+    /// Stops and joins comparisons before the owner can release its resources.
+    ///
+    /// # Errors
+    /// Returns [`OwnerError::CensusJoin`] if a comparison task panicked.
     pub(super) async fn stop(&mut self) -> Result<(), OwnerError> {
         self.stopped.cancel();
         while let Some(answer) = self.next().await {
