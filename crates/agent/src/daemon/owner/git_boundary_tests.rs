@@ -91,8 +91,8 @@ async fn investigation_prompt_preparation_fails_requester_when_identity_record_r
     let dir = tempfile::tempdir().expect("tempdir");
     let bus = dir.path().join("bus");
     let finding = serde_json::json!([{
-        "id": 1,
-        "ts": "2026-11-01 00:00:00",
+        "id": "F-1",
+        "ts": "2026-11-01T00:00:00Z",
         "author": "claude-1",
         "task": task(1),
         "kind": "trap",
@@ -237,7 +237,7 @@ async fn delegated_worker_boundary_refusal_before_start_fails_worker_and_settles
     owner.serving.insert(
         worker_task.clone(),
         Served {
-            request: req_id.clone(),
+            request: req_id,
             requester: AgentName::from_str("claude-1").expect("requester"),
             requester_task: task(1),
             worker: worker_name,
@@ -259,7 +259,7 @@ async fn delegated_worker_boundary_refusal_before_start_fails_worker_and_settles
         TaskStatus::Failed
     );
     assert!(
-        owner.serving.get(&worker_task).is_none(),
+        !owner.serving.contains_key(&worker_task),
         "serving entry must be cleared when worker fails before start"
     );
     assert!(
