@@ -54,6 +54,9 @@ const FAILED_RUNS_PER_COMMIT: u32 = 2;
 /// before you try again": it ran no check, so it tells nothing about the commit and does not count as a failure.
 const LOCK_BUSY_EXIT: i32 = 75;
 
+/// [`LOCK_BUSY_EXIT`] as a non-zero exit code for [`GateOutcome::Failed`], proven non-zero at compile time.
+const LOCK_BUSY_CODE: NonZeroI32 = NonZeroI32::new(LOCK_BUSY_EXIT).unwrap();
+
 /// How long a gate may wait for the machine test lock in one stretch before it is stopped and recorded as if the lock
 /// had refused it: a wait longer than this is not the gate's own work and is told as a busy lock.
 pub(super) const LOCK_WAIT_LIMIT: Duration = Duration::from_mins(90);
@@ -1374,15 +1377,18 @@ impl Service {
                 process.stop(grace).await.map_err(supervise)?;
                 log_outside_call("gate", &command_args, duration, None, "timed_out");
                 let task = run.task.map_or("unknown", TaskId::as_str);
+                // Milliseconds only overflow u64 after ~584 million years; saturating to u64::MAX is intentional for
+                // the diagnostic log field.
+                let waited_ms = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX);
                 tracing::warn!(
                     event = LogEvent::GateLockWaitExpired.as_str(),
                     task,
-                    waited_ms = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+                    waited_ms,
                     "a gate waited too long for the machine test lock"
                 );
                 // The lock refused the gate as surely as if the command had exited with the busy code: it ran no check.
                 Ok(GateOutcome::Failed {
-                    exit_code: NonZeroI32::new(LOCK_BUSY_EXIT).unwrap_or(NonZeroI32::MIN),
+                    exit_code: LOCK_BUSY_CODE,
                 })
             }
             Ended::Cancelled => {
