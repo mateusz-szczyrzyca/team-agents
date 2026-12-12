@@ -22,3 +22,27 @@ async fn census_nextest_without_a_queue_returns_a_publication_error() {
     assert!(matches!(result, Err(PublishError::Census { commit, source })
         if commit == head && matches!(*source, crate::daemon::gate::GateError::CensusStopped)));
 }
+
+#[test]
+fn census_shutdown_is_distinguished_from_a_failed_listing() {
+    use crate::daemon::gate::GateError;
+    for (source, stopped) in [
+        (GateError::Cancelled, true),
+        (GateError::CensusStopped, true),
+        (GateError::CensusQueueFull, false),
+        (
+            GateError::CensusCommand {
+                outcome: agent_core::state::GateOutcome::Failed {
+                    exit_code: std::num::NonZeroI32::new(1).unwrap(),
+                },
+            },
+            false,
+        ),
+    ] {
+        let error = PublishError::Census {
+            commit: CommitId::from_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap(),
+            source: Box::new(source),
+        };
+        assert_eq!(error.is_census_shutdown(), stopped);
+    }
+}

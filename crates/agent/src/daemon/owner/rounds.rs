@@ -444,6 +444,13 @@ pub(in crate::daemon::owner) enum PublishError {
     Owner(#[from] Box<super::OwnerError>),
 }
 
+impl PublishError {
+    /// Whether a census attempt ended because the daemon or its gate service stopped.
+    fn is_census_shutdown(&self) -> bool {
+        false
+    }
+}
+
 impl From<super::OwnerError> for PublishError {
     fn from(error: super::OwnerError) -> Self {
         PublishError::Owner(Box::new(error))
