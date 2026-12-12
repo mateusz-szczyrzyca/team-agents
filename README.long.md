@@ -2653,6 +2653,15 @@ The version raise this rule asks for is not a change of a protected file: when `
 differs between the base and the tip, you are not asked about it, and a raise made after you allowed the file does not take
 your allowance back. A manifest diff that changes any other line as well (a dependency, a feature) is asked as before.
 
+The same checks read three more things in the round's added lines. A line of a test file (a file of `test_paths`) or of
+`build.rs` that ends the process running it — `process::exit(`, `libc::exit(`, `libc::_exit(`, or `os.Exit(` in Go — lets the
+test pass without checking anything, so it goes back to the team. A `cfg` attribute other than `#[cfg(test)]` on the line before a
+`mod tests` line, or on the same line, hides the tests of that module, and goes back to the team as well. A round that
+changes `build.rs`, or adds a `[build-dependencies]` table or a `proc-macro = true` key to a `Cargo.toml`, adds a build script
+that runs at build time with the rights of the daemon and that no test judges; it goes back to the team too. The pull request's
+description names a file to allow these, with the reason, as it does for skipped tests and lint suppressions. A `Cargo.toml` is
+read by its name only; other TOML files have no markers.
+
 A round that changes code without adding tests, or adds a skipped test, a lint suppression or code that asks whether it
 runs under test, or commits production code before the `RED:` commit with its failing test (a test counts when it is in a file
 of `test_paths` or in the `#[cfg(test)] mod` block that ends a Rust file, as for the size of a PR) (TDD-1: the test and its stub
