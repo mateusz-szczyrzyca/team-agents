@@ -33,7 +33,7 @@ pub enum ScrubError {
     },
 }
 
-/// Replaces every occurrence of `token` in the file at `path` with [`MARKER`]. The file is rewritten, through a
+/// Replaces every occurrence of `token` in the file at `path` with the marker `[REDACTED]`. The file is rewritten, through a
 /// temporary file renamed over it, only when the token occurs in it; any other file is left untouched.
 ///
 /// Returns whether the file was rewritten. An empty token matches nothing and changes nothing.
