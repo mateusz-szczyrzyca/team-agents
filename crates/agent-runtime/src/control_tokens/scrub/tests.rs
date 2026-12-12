@@ -74,6 +74,18 @@ fn a_missing_file_is_a_read_error_with_its_path() {
 }
 
 #[test]
+fn a_directory_at_the_path_is_refused_as_not_regular_and_left_alone() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let path = dir.path().join("out.jsonl");
+    std::fs::create_dir(&path).expect("create the directory");
+
+    let err = scrub_file(&path, &token()).expect_err("a directory is not a regular file");
+
+    assert!(matches!(&err, ScrubError::NotRegular { path: refused } if *refused == path));
+    assert!(path.is_dir());
+}
+
+#[test]
 fn a_symbolic_link_at_the_path_is_refused_and_its_target_is_untouched() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let target = dir.path().join("target.txt");
