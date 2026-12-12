@@ -2665,3 +2665,32 @@ async fn a_census_listing_holds_publication_but_keeps_the_owner_socket_responsiv
         "a pending census must answer status: {response:?}"
     );
 }
+
+#[tokio::test]
+async fn a_failed_base_census_keeps_the_round_draft_and_records_a_publication_failure() {
+    let mut rig = removed_test_rig("script:remove-name,done", "nextest").await;
+    let cargo = rig.home.root().join("census-bin/cargo");
+    let original = std::fs::read_to_string(&cargo).unwrap();
+    std::fs::write(
+        &cargo,
+        format!("#!/bin/sh\nset -eu\nif grep -qx b names.txt; then exit 1; fi\n{original}"),
+    )
+    .unwrap();
+    rig.start().await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let state = rig
+        .state_where("the failed base listing to be recorded", |state| {
+            state
+                .team(&team)
+                .unwrap()
+                .items()
+                .iter()
+                .any(|item| item.publish_tries() > 0)
+        })
+        .await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(state.team(&team).unwrap().reviewers(), []);
+    assert!(rig.github.pulls()[0].draft);
+    assert_eq!(state.team(&team).unwrap().items()[0].publish_tries(), 1);
+}
