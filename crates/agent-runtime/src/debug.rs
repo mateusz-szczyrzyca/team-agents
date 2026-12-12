@@ -30,6 +30,7 @@ use agent_core::state::{InvalidTimestamp, State, StateError, Timestamp};
 pub use history::HistoryCollectionError;
 
 use crate::clock::SystemClock;
+use crate::control_tokens::acquire_run_token_lock;
 use crate::debug_redaction::SecretsCut;
 use crate::store::Home;
 use crate::text_file::{TextFileError, read_text_file};
@@ -94,6 +95,10 @@ pub enum DebugRuntimeError {
     /// The run token files of the home cannot be read, so the bundle could not be kept free of a live run's token.
     #[error("cannot read the run tokens of the home")]
     RunTokens(#[source] crate::control_tokens::TokenError),
+
+    /// The blocking task that takes the run-token lock failed, so the bundle is not collected.
+    #[error("cannot wait for the run-token lock")]
+    LockTask(#[source] tokio::task::JoinError),
     /// The saved state violates its schema or invariants.
     #[error("cannot parse diagnostic state")]
     State(#[source] StateError),
@@ -310,15 +315,20 @@ async fn execute_debug_internal(
             std::ffi::OsString::from(file.text),
         )
     });
+    // The collection holds the run-token lock from its first read of the run tokens until the bundle is written. A run
+    // that starts meanwhile waits for the lock, so no token can appear after this read: the tokens cut here are all
+    // the tokens the bundle can meet. The lock is taken on a blocking thread, as it may wait for a token file.
+    let lock_home = home.root().to_path_buf();
+    let _run_token_lock = tokio::task::spawn_blocking(move || acquire_run_token_lock(&lock_home))
+        .await
+        .map_err(DebugRuntimeError::LockTask)?
+        .map_err(DebugRuntimeError::RunTokens)?;
     // Every live run's token is cut too: a run's output may print it, and the bundle copies that output while the run goes.
     // The names end in TOKEN, the suffix the cut keeps.
-    // The cut is taken again before the bundle is written: a run that starts while the collection goes is cut too.
     let base_environment: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().chain(owner).collect();
-    let started_tokens = live_run_tokens(home.root())?;
-    let cut = SecretsCut::new(
-        &secrets,
-        base_environment.iter().cloned().chain(started_tokens.iter().cloned()),
-    );
+    let live_tokens = live_run_tokens(home.root())?;
+    let live_run_count = live_tokens.len();
+    let cut = SecretsCut::new(&secrets, base_environment.into_iter().chain(live_tokens));
     let state = load_debug_state(home).await?;
     let id = resolve_debug_target_with_history(home, &state, &args.target).await?;
     let team = state
@@ -342,15 +352,6 @@ async fn execute_debug_internal(
         collection.calls(home, task).await;
     }
     observe_machine(&mut collection, home, procfs, temp_dir).await;
-    // The run tokens are read once more: a token of a run that started during the collection is cut from every artifact
-    // and from the summary, as the tokens read at the start are. A run that started and ended inside the collection is
-    // not in this read, and its output copied before its end keeps the token: the bundle is then not clean.
-    let ended_tokens = live_run_tokens(home.root())?;
-    let live_run_count = ended_tokens.len();
-    let cut = SecretsCut::new(
-        &secrets,
-        base_environment.into_iter().chain(started_tokens).chain(ended_tokens),
-    );
     let findings = assess(&collection.assessment);
     collection.summary.anomalies = findings
         .iter()
