@@ -1,4 +1,4 @@
-//! Migration 73 admits `gate_lock_wait_expired` and keeps the logs of a version 71 history.
+//! Migration 73 admits `gate_lock_wait_expired` and keeps the logs of a version 72 history.
 
 use std::collections::BTreeMap;
 
@@ -27,9 +27,12 @@ fn record(event: LogEvent, message: &str) -> LogRecord {
 fn a_version_71_history_keeps_its_logs_and_accepts_gate_lock_wait_expired_after_upgrade() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.db");
-    let mut old = HistoryDb::open_with(&path, &MIGRATIONS[..71], roomy()).unwrap();
-    old.write_logs(&[record(LogEvent::ControlRefused, "kept from version 71")])
-        .unwrap();
+    let mut old = HistoryDb::open_with(&path, &MIGRATIONS[..72], roomy()).unwrap();
+    old.write_logs(&[
+        record(LogEvent::ControlRefused, "kept from version 71"),
+        record(LogEvent::GitBoundaryRefused, "kept from version 72"),
+    ])
+    .unwrap();
     drop(old);
 
     let mut upgraded = HistoryDb::open(&path, roomy()).unwrap();
@@ -40,5 +43,12 @@ fn a_version_71_history_keeps_its_logs_and_accepts_gate_lock_wait_expired_after_
 
     let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
     let messages: Vec<_> = logs.iter().map(|entry| entry.message().to_owned()).collect();
-    assert_eq!(messages, ["kept from version 71", "waited too long for the lock"]);
+    assert_eq!(
+        messages,
+        [
+            "kept from version 71",
+            "kept from version 72",
+            "waited too long for the lock",
+        ]
+    );
 }
