@@ -346,7 +346,15 @@ mod control_daemon_process {
         // The fake CLI writes the names and values of the variables it was given to `.fake-env-names`.
         std::fs::write(worktree.join(".fake-scenario"), "env-names AGENT_RUN_TOKEN").unwrap();
         let daemon = start_daemon(&home);
-        eventually("the run's environment", || worktree.join(".fake-env-names").exists());
+        eventually("the run's environment", || {
+            match std::fs::read_to_string(worktree.join(".fake-env-names")) {
+                Ok(names) => names
+                    .split_inclusive('\n')
+                    .any(|line| line.starts_with("AGENT_RUN_TOKEN=") && line.ends_with('\n')),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => panic!("cannot read the run's environment: {error}"),
+            }
+        });
         let names = std::fs::read_to_string(worktree.join(".fake-env-names")).unwrap();
         let token = names
             .lines()
