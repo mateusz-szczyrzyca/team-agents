@@ -554,8 +554,8 @@ impl Git {
         Ok(unchanged)
     }
 
-    /// What git says about the round from `base` to `head`: its files, its commits, the added lines of the files whose
-    /// extension has markers and the files whose mode changed.
+    /// What git says about the round from `base` to `head`: its files, its commits, the added lines of the files that
+    /// have markers ([`markers::scans_file`]) and the files whose mode changed.
     ///
     /// # Errors
     /// The errors of [`Git::range_commits`] and [`Git::range_added_lines`].
@@ -634,8 +634,8 @@ impl Git {
         utf8(operation, whole(operation, &captured.stdout, showing.limits)?)
     }
 
-    /// The facts the checks before a review decide from: the files, the commits, the added lines of the files whose
-    /// extension has markers, the files whose mode changed, and `description`, the pull request's.
+    /// The facts the checks before a review decide from: the files, the commits, the added lines of the files that have
+    /// markers ([`markers::scans_file`]), the files whose mode changed, and `description`, the pull request's.
     ///
     /// # Errors
     /// The errors of [`Git::range_commits`] and [`Git::range_added_lines`].
