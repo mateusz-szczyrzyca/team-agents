@@ -542,4 +542,28 @@ mod control_daemon_process {
             "no debug bundle holds the run token or its file: {leaked:?}"
         );
     }
+
+/// A run that prints its own token on stderr and then holds: once the run has ended, its `err.log` keeps no token.
+#[test]
+fn a_run_token_printed_on_stderr_is_removed_from_err_log_at_its_end() {
+    let (_dir, home) = home();
+    let results_file = seed_run(&home, "");
+    let worktree = results_file.parent().unwrap().to_path_buf();
+    std::fs::write(worktree.join(".fake-scenario"), "token-hold-stderr").unwrap();
+    let daemon = start_daemon(&home);
+    eventually("the run token file", || !token_files(&home).is_empty());
+    let (_, token) = token_files(&home).remove(0);
+    let run = run_dir(&home).unwrap();
+    eventually("the run to print its token on stderr", || {
+        std::fs::read_to_string(run.join("err.log")).is_ok_and(|text| text.contains(&token))
+    });
+    std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+    eventually("the run to end and its token file to go", || token_files(&home).is_empty());
+
+    let err = std::fs::read_to_string(run.join("err.log")).unwrap();
+    assert!(!err.contains(&token), "the run's err.log keeps no token: {err}");
+    assert!(err.contains("[REDACTED]"), "the marker takes the token's place: {err}");
+    let ended = stop(daemon);
+    assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+}
 }

@@ -73,6 +73,7 @@
 #   work                  prints a message every 0.2 s until it is stopped: a run that does work
 #   token-hold            prints the value of AGENT_RUN_TOKEN as the text of a message (the run's own token, bare), then waits
 #                         for .fake-continue to appear before it ends like `done`
+#   token-hold-stderr     prints the value of AGENT_RUN_TOKEN on stderr (the run's err.log), then holds as `token-hold` does
 #   hold                  prints its first line and then waits for .fake-continue to appear before it ends like `done`
 #   dirty-hold            writes dirty.txt of 400 lines and leaves it uncommitted, says something every 0.2 s until
 #                         .fake-continue exists, then ends like `done`
@@ -753,6 +754,12 @@ case $scenario in
   token-hold)
     init
     say "${AGENT_RUN_TOKEN-<unset>}"
+    hold_until .fake-continue
+    result false 'Finished the item.\nSTATUS: DONE'
+    ;;
+  token-hold-stderr)
+    init
+    echo "${AGENT_RUN_TOKEN-<unset>}" >&2
     hold_until .fake-continue
     result false 'Finished the item.\nSTATUS: DONE'
     ;;
