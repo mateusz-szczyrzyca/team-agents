@@ -8,6 +8,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use agent_core::ids::RunId;
 use agent_core::protocol::ControlToken;
@@ -33,7 +34,7 @@ pub(crate) const TOKEN_EXTENSION: &str = "token";
 /// A token file read back from the directory, with the run it belongs to.
 #[derive(Clone)]
 pub struct StoredRunToken {
-    /// Name of the run, as in its run directory.
+    /// Name of the run, as in its run directory. Listing parses it as a [`RunId`] first, so only a valid run name is held.
     run: String,
     /// The token the file holds.
     token: ControlToken,
@@ -153,6 +154,15 @@ pub fn stored_run_tokens(home: &Path) -> Result<Vec<StoredRunToken>, TokenError>
                 source: io::Error::new(io::ErrorKind::InvalidData, "a token file name is not UTF-8"),
             })?
             .to_owned();
+        if RunId::from_str(&run).is_err() {
+            // A file named like a token but not after a run is left alone: it is not one of this daemon's files.
+            tracing::warn!(
+                event = agent_core::log::LogEvent::ControlTokenCleanupFailed.as_str(),
+                file = ?path,
+                "a file of the run tokens does not name a run: it is left alone"
+            );
+            continue;
+        }
         let text = std::fs::read_to_string(&path).map_err(|source| TokenError::Read {
             path: path.clone(),
             source,

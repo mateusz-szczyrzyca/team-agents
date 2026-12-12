@@ -188,3 +188,18 @@ fn recovery_keeps_the_token_file_when_a_file_of_the_run_cannot_be_read() {
     assert_eq!(outcomes[0].outcome(), RunTokenRecovery::Kept);
     assert_eq!(stored_run_tokens(home.path()).expect("listed").len(), 1);
 }
+
+#[test]
+fn stored_skips_a_token_file_whose_name_is_not_a_run_id() {
+    let home = tempfile::tempdir().expect("temp home");
+    write_run_token(home.path(), &run("run-20261211-100000-runa"), &token("ab")).expect("written");
+    let dir = run_token_dir(home.path());
+    std::fs::write(dir.join("not-a-run.token"), "cd".repeat(32)).expect("odd token file written");
+
+    let names: Vec<String> = stored_run_tokens(home.path())
+        .expect("listed")
+        .into_iter()
+        .map(|entry| entry.run().to_owned())
+        .collect();
+    assert_eq!(names, vec!["run-20261211-100000-runa".to_owned()]);
+}
