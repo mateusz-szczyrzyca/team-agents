@@ -374,7 +374,10 @@ impl VerificationCheckout {
             }
         }
         if let Err(source) = self.git.worktree_remove(&self.checkout, RemoveMode::Force).await {
-            if self.recorded_identity && matches!(source, GitError::Failed { .. }) {
+            let dotgit_present = tokio::fs::symlink_metadata(self.checkout.as_path().join(".git"))
+                .await
+                .is_ok();
+            if self.recorded_identity && matches!(source, GitError::Failed { .. }) && dotgit_present {
                 // A tampered verification checkout's `.git` fails `git worktree remove` validation; delete the
                 // checkout directory and prune its dangling registration through the bound source handle instead.
                 if let Err(error) = remove_directory(self.checkout.as_path()).await {

@@ -51,22 +51,76 @@ pub fn record_path(home: &Home, worktree: &Path) -> Result<PathBuf, IdentityErro
         .strip_prefix(home.root().join("verify"))
         .map_err(|source| io::Error::new(io::ErrorKind::InvalidInput, source))?;
     let parts: Vec<_> = relative.components().collect();
-    let [
-        Component::Normal(task),
-        Component::Normal(number),
-        Component::Normal(checkout),
-    ] = parts.as_slice()
-    else {
-        return Err(invalid().into());
-    };
-    let number = number.to_str().ok_or_else(invalid)?;
-    let parsed = number
-        .parse::<std::num::NonZeroU32>()
-        .map_err(|source| io::Error::new(io::ErrorKind::InvalidInput, source))?;
-    if task != checkout || parsed.to_string() != number {
-        return Err(invalid().into());
+    match parts.as_slice() {
+        [
+            Component::Normal(task),
+            Component::Normal(slot),
+            Component::Normal(checkout),
+        ] => {
+            let slot = slot.to_str().ok_or_else(invalid)?;
+            if task != checkout || !is_valid_task_verify_slot(slot) {
+                return Err(invalid().into());
+            }
+            let checkout = checkout.to_str().ok_or_else(invalid)?;
+            Ok(base
+                .join("verify")
+                .join(task)
+                .join(slot)
+                .join(format!("{checkout}.json")))
+        }
+        [
+            Component::Normal(census),
+            Component::Normal(attempt),
+            Component::Normal(work),
+            Component::Normal(checkout),
+        ] if *census == "census" && *work == "work" => {
+            let attempt = attempt.to_str().ok_or_else(invalid)?;
+            if *checkout != attempt || !is_valid_census_attempt(attempt) {
+                return Err(invalid().into());
+            }
+            Ok(base
+                .join("verify")
+                .join("census")
+                .join(attempt)
+                .join("work")
+                .join(format!("{attempt}.json")))
+        }
+        _ => Err(invalid().into()),
     }
-    Ok(base.join("verify").join(relative).with_extension("json"))
+}
+
+/// Whether `slot` names a canonical gate number (`1`, `2`, …) or disposable check directory (`check-<pid>-<number>`).
+fn is_valid_task_verify_slot(slot: &str) -> bool {
+    if let Ok(parsed) = slot.parse::<std::num::NonZeroU32>() {
+        return parsed.to_string() == slot;
+    }
+    let Some(rest) = slot.strip_prefix("check-") else {
+        return false;
+    };
+    let Some((pid, number)) = rest.split_once('-') else {
+        return false;
+    };
+    let Ok(parsed_pid) = pid.parse::<u32>() else {
+        return false;
+    };
+    let Ok(parsed_number) = number.parse::<u64>() else {
+        return false;
+    };
+    parsed_pid.to_string() == pid && parsed_number.to_string() == number
+}
+
+/// Whether `attempt` names a canonical census attempt directory (`<commit>.attempt-<number>`).
+fn is_valid_census_attempt(attempt: &str) -> bool {
+    let Some((prefix, number)) = attempt.rsplit_once(".attempt-") else {
+        return false;
+    };
+    if prefix.is_empty() {
+        return false;
+    }
+    let Ok(parsed) = number.parse::<u64>() else {
+        return false;
+    };
+    parsed.to_string() == number
 }
 
 /// Converts a filesystem path without discarding its validation error.
