@@ -312,8 +312,13 @@ async fn execute_debug_internal(
     });
     // Every live run's token is cut too: a run's output may print it, and the bundle copies that output while the run goes.
     // The names end in TOKEN, the suffix the cut keeps.
-    let run_tokens = live_run_tokens(home.root())?;
-    let cut = SecretsCut::new(&secrets, std::env::vars_os().chain(owner).chain(run_tokens));
+    // The cut is taken again before the bundle is written: a run that starts while the collection goes is cut too.
+    let base_environment: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().chain(owner).collect();
+    let started_tokens = live_run_tokens(home.root())?;
+    let cut = SecretsCut::new(
+        &secrets,
+        base_environment.iter().cloned().chain(started_tokens.iter().cloned()),
+    );
     let state = load_debug_state(home).await?;
     let id = resolve_debug_target_with_history(home, &state, &args.target).await?;
     let team = state
@@ -337,6 +342,18 @@ async fn execute_debug_internal(
         collection.calls(home, task).await;
     }
     observe_machine(&mut collection, home, procfs, temp_dir).await;
+    // The run tokens are read once more: a token of a run that started during the collection is cut from every artifact
+    // and from the summary, as the tokens read at the start are. A run that started and ended inside the collection is
+    // not in this read, and its output copied before its end keeps the token: the bundle is then not clean.
+    let ended_tokens = live_run_tokens(home.root())?;
+    let live_run_count = ended_tokens.len();
+    let cut = SecretsCut::new(
+        &secrets,
+        base_environment
+            .into_iter()
+            .chain(started_tokens)
+            .chain(ended_tokens),
+    );
     let findings = assess(&collection.assessment);
     collection.summary.anomalies = findings
         .iter()
@@ -385,6 +402,10 @@ async fn execute_debug_internal(
         ),
         None => summary,
     };
+    let summary = format!(
+        "{summary}\n{}\n",
+        control_line(collection.require_token, live_run_count)
+    );
     let parent = args.out.unwrap_or_else(|| home.root().join("debug"));
     collect::persist(
         collection,
@@ -562,6 +583,19 @@ async fn observe_notifications(collection: &mut collect::Collection, home: &Home
     }
 }
 
+/// The summary line about the daemon's control: whether `[control] require_token` is on, and how many run tokens are live.
+/// It states a flag and a count only, so no token can be in it.
+fn control_line(require_token: Option<bool>, live_run_count: usize) -> String {
+    let requirement = match require_token {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "unknown (the configuration could not be read)",
+    };
+    format!(
+        "- Control: `[control] require_token` is {requirement}; live run tokens: {live_run_count} (their values are never shown)"
+    )
+}
+
 /// Records readable configuration and redacted secrets, or records an unreadable failure.
 async fn observe_config(collection: &mut collect::Collection, home: &Home, secrets: &agent_core::config::Secrets) {
     let secret_names = config::format_secret_names(secrets);
@@ -613,6 +647,7 @@ async fn observe_config(collection: &mut collect::Collection, home: &Home, secre
 fn observe_accounts(collection: &mut collect::Collection, text: &str, secrets: &agent_core::config::Secrets) {
     match agent_core::config::Config::from_toml_str(text) {
         Ok(config) => {
+            collection.require_token = Some(config.control().require_token());
             collection.accounts = agent_core::account_view::account_views(&config, secrets);
             let verify = config.verify();
             // The census is its own line: the `verify:` line keeps its shape for the tools that read it.

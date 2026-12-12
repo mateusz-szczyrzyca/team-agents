@@ -197,6 +197,9 @@ pub(super) struct Collection {
     /// How many outside calls of the task `calls.jsonl` holds; `None` when the bundle is not for a task, or when the
     /// calls could not be read.
     pub(super) outside_calls: Option<usize>,
+    /// Whether `[control] require_token` is on in the configuration; `None` when the configuration cannot be read, so the
+    /// summary says so rather than guessing the default.
+    pub(super) require_token: Option<bool>,
     /// Relative artifact paths and their unredacted bytes; never logged.
     artifacts: Vec<(PathBuf, Vec<u8>)>,
     /// Secret patterns applied before truncating or encoding structured observations.
@@ -321,6 +324,7 @@ impl Collection {
             git_notice: None,
             accounts: Vec::new(),
             outside_calls: None,
+            require_token: None,
             zone: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
             artifacts: vec![],
             copied_bytes: 0,
