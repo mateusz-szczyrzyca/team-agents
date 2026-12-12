@@ -210,6 +210,7 @@ impl Service {
                 RunControl {
                     timeout: CENSUS_TIMEOUT,
                     cancel,
+                    lock_watch: None,
                 },
                 &checkout,
                 &log,
