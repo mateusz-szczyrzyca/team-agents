@@ -2680,9 +2680,9 @@ all markers still follow the checks above. Human answers continue to be recorded
 `checks.json`. The harness lists changed covered paths with their covering directives under `## Allowed beforehand`
 in each pull request; it omits the heading when none changed. See [the task-list format](docs/task-list.md).
 
-A merge is checked against its first parent, on paths the round itself changes against the base. Merging the base branch
-brings no edit of a frozen test of its own; `git merge -s ours` changes nothing. An edit made inside a merge, including a
-conflict resolution that removes a frozen test line, still counts.
+A merge counts only lines its resolution wrote, as shown by the combined diff, on paths the round itself changes against
+the base. A clean merge of the base branch brings no edit of a frozen test of its own, even when the round changed the
+same test file; `git merge -s ours` changes nothing. A resolution that removes a frozen test line still counts.
 
 With `versioned_dirs = ["crates/*"]` under `[repos.NAME.checks]` the checks also hold the round to the version rule: a round that
 changes the code of a versioned crate (any file of its directory that is no test and not its `Cargo.toml`) has to raise its
