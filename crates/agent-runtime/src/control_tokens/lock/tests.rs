@@ -1,14 +1,10 @@
 //! Tests of the run-token lock: while one holder has it, a second holder is refused without waiting.
 
-use super::{LOCK_FILE, acquire_run_token_lock, lock_path};
+use super::acquire_run_token_lock;
 
-/// Tries to lock the lock file of `home` without waiting, from a file of its own, and reports whether it got the lock.
+/// Tries to lock `home` without waiting, from a descriptor of its own, and reports whether it got the lock.
 fn lock_is_free(home: &std::path::Path) -> bool {
-    let probe = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(lock_path(home))
-        .expect("the lock file exists once it is taken");
+    let probe = std::fs::File::open(home).expect("the home directory is readable");
     match rustix::fs::flock(&probe, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
         Ok(()) => true,
         Err(errno) if errno == rustix::io::Errno::WOULDBLOCK => false,
@@ -17,12 +13,15 @@ fn lock_is_free(home: &std::path::Path) -> bool {
 }
 
 #[test]
-fn the_lock_file_is_named_beside_the_token_directory() {
+fn the_lock_creates_no_file_in_the_home() {
     let home = tempfile::tempdir().expect("temp dir");
     let _lock = acquire_run_token_lock(home.path()).expect("the lock is taken");
 
-    assert_eq!(lock_path(home.path()), home.path().join(LOCK_FILE));
-    assert!(lock_path(home.path()).is_file());
+    let names: Vec<_> = std::fs::read_dir(home.path())
+        .expect("home listed")
+        .map(|entry| entry.expect("entry read").file_name())
+        .collect();
+    assert!(names.is_empty());
 }
 
 #[test]
