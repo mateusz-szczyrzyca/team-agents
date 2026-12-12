@@ -2,6 +2,9 @@
 //! the daemon for the rounds merged before this version removed them. A round closed otherwise keeps all of its snapshots:
 //! they may be the only copy of uncommitted work.
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -13,6 +16,7 @@ use agent_core::log::LogEvent;
 use agent_core::snapshot_prune::PruneReason;
 use agent_core::state::{Completion, ItemPhase, RoundEnd, Timestamp};
 use agent_runtime::snapshot::PruneRule;
+use agent_runtime::store::Home;
 
 use super::Owner;
 use super::snapshots::validate_worktree_path;
@@ -219,7 +223,7 @@ impl Owner {
     pub(super) async fn remember_checkouts(&self) {
         let root = self.parts.store.home().worktrees_dir();
         for repo in directory_entries(&root).await {
-            if let Some(worktree) = worktree_in(&repo).await {
+            if let Some(worktree) = worktree_in(self.parts.store.home(), &repo).await {
                 self.remember_checkout(&worktree).await;
             }
         }
@@ -228,13 +232,15 @@ impl Owner {
     /// A worktree of `repo` that is on disk: git runs there, and the references it works on are the repository's. None when
     /// no worktree of the repository is left, or when the directory cannot be read.
     async fn worktree_of_repo(&self, repo: &RepoName) -> Option<AbsolutePath> {
-        worktree_in(&self.parts.store.home().worktrees_dir().join(repo.as_str())).await
+        let home = self.parts.store.home();
+        worktree_in(home, &home.worktrees_dir().join(repo.as_str())).await
     }
 }
 
-/// The first worktree in `directory` that is on disk, as an absolute path: an entry without a `.git` is no worktree and is
-/// skipped, so git never runs in a directory that is not one. None when there is none, or when the directory cannot be read.
-async fn worktree_in(directory: &Path) -> Option<AbsolutePath> {
+/// The first worktree in `directory` that is on disk and has an identity record, as an absolute path: an entry without a
+/// `.git` is no worktree, and one without a record was made before records existed and git is refused there (#809); both
+/// are skipped, so git never runs where it would fail. None when there is none, or when the directory cannot be read.
+async fn worktree_in(home: &Home, directory: &Path) -> Option<AbsolutePath> {
     let mut entries = match tokio::fs::read_dir(directory).await {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
@@ -277,6 +283,20 @@ async fn worktree_in(directory: &Path) -> Option<AbsolutePath> {
                     error = %error,
                     directory = %path.display(),
                     "a worktree of a repository cannot be looked at: another is tried for its merged snapshots"
+                );
+                continue;
+            }
+        }
+        match super::removal::has_record(home, &path).await {
+            Ok(true) => {}
+            // A legacy worktree: the recorded checkout or a recorded worktree serves instead.
+            Ok(false) => continue,
+            Err(failure) => {
+                tracing::warn!(
+                    event = LogEvent::SnapshotFailed.as_str(),
+                    error = %failure.message,
+                    directory = %path.display(),
+                    "the identity record of a worktree cannot be looked at: another is tried for its merged snapshots"
                 );
                 continue;
             }
