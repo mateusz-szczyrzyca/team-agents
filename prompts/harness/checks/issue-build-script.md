@@ -1,0 +1,1 @@
+`{{path}}` is a build script that the round adds or changes, or a manifest that adds one (`{{line}}` is the first line that does, `{{count}}` the number of such lines). A build script runs code at build time with the rights of the daemon, and no test judges it. Remove it, or name `{{path}}` in the description of the pull request with the reason it is needed and what it does.

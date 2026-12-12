@@ -1,0 +1,1 @@
+`{{path}}` has {{count}} added line(s) that put a `cfg` other than `test` on a test module, the first at line {{line}}. The tests in that module are never compiled, so nothing they check is run. Put `#[cfg(test)]` on the module, or name `{{path}}` in the description of the pull request with the reason.
