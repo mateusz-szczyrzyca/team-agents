@@ -2397,17 +2397,38 @@ async fn record_gate_log_copy_failure(history: History) {
         )
         .with_subscriber(tracing::dispatcher::get_default(Clone::clone)),
     );
-    answer.await.unwrap().unwrap();
+    let Reply::GateRecorded { record } = answer.await.unwrap().unwrap() else {
+        panic!("the gate of the task answers with its record");
+    };
+    // The failed step log is not kept, but the gate's own outcome is still the failure of its script.
+    assert_eq!(
+        record.result.outcome,
+        agent_core::state::GateOutcome::Failed {
+            exit_code: std::num::NonZeroI32::new(1).expect("exit code"),
+        }
+    );
     gate_shutdown.cancel();
     gate_task.await.unwrap();
 }
 
-/// Checks that the copy failure was recorded as a warning of the task, and counts the event as produced.
+/// Checks that the copy failure was recorded as a warning of the task, with the step log it is about and the reason,
+/// and counts the event as produced.
 fn assert_gate_log_copy_failure(logs: &[agent_core::log::LogEntry], observed: &mut BTreeSet<LogEvent>) {
     let row = logs
         .iter()
         .find(|entry| entry.event() == LogEvent::GateLogCopyFailed)
         .expect("a step log that cannot be kept must be recorded as gate_log_copy_failed");
     assert_eq!(row.level(), LogLevel::Warn);
+    assert_eq!(row.task(), Some(&task(1)));
+    let path = row.fields().get("path").and_then(serde_json::Value::as_str);
+    assert!(
+        path.is_some_and(|path| path.ends_with("build/gate/rust-tests.log")),
+        "the field path names the step log that was not kept: {path:?}"
+    );
+    let error = row.fields().get("error").and_then(serde_json::Value::as_str);
+    assert!(
+        error.is_some_and(|error| !error.is_empty()),
+        "the field error gives the reason: {error:?}"
+    );
     observed.insert(LogEvent::GateLogCopyFailed);
 }
