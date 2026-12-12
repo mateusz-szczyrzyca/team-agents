@@ -3102,7 +3102,13 @@ fn checkout_of(record: &GateRecord) -> PathBuf {
 fn kept_step_logs(rig: &Rig, n: u32) -> Vec<String> {
     std::fs::read_dir(rig.home.task_dir(&task(n)))
         .expect("task directory")
-        .map(|entry| entry.expect("directory entry").file_name().to_string_lossy().into_owned())
+        .map(|entry| {
+            entry
+                .expect("directory entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
         .filter(|name| name.starts_with("gate-1.") && name.ends_with(".log") && name != "gate-1.log")
         .collect()
 }
@@ -3125,10 +3131,7 @@ async fn a_failed_gate_keeps_the_full_log_of_each_step_next_to_its_gate_log() {
     assert_eq!(std::fs::read_to_string(&kept).expect("kept step log"), "hello\n");
     let gate_log = std::fs::read_to_string(record.result.log.as_path()).expect("gate log");
     assert!(
-        gate_log.ends_with(&format!(
-            "full log: tasks/{}/gate-1.rust-tests.log\n",
-            task(1).as_str()
-        )),
+        gate_log.ends_with(&format!("full log: tasks/{}/gate-1.rust-tests.log\n", task(1).as_str())),
         "the gate log names the kept file last: {gate_log:?}"
     );
 }
@@ -3139,7 +3142,12 @@ async fn a_passed_gate_keeps_no_step_log() {
     rig.worktree(1);
     rig.start();
 
-    let record = recorded(rig.ask(1, "mkdir -p build/gate && printf 'hello\\n' > build/gate/rust-tests.log", LONG)).await;
+    let record = recorded(rig.ask(
+        1,
+        "mkdir -p build/gate && printf 'hello\\n' > build/gate/rust-tests.log",
+        LONG,
+    ))
+    .await;
 
     assert_eq!(record.result.outcome, GateOutcome::Passed);
     assert_eq!(kept_step_logs(&rig, 1), Vec::<String>::new());
@@ -3188,12 +3196,19 @@ async fn a_step_log_over_twenty_mebibytes_keeps_its_last_twenty_mebibytes_after_
     ))
     .await;
 
-    assert_eq!(record.result.outcome, GateOutcome::Failed {
-        exit_code: std::num::NonZeroI32::new(1).expect("exit code")
-    });
+    assert_eq!(
+        record.result.outcome,
+        GateOutcome::Failed {
+            exit_code: std::num::NonZeroI32::new(1).expect("exit code")
+        }
+    );
     let kept = std::fs::read(rig.home.task_dir(&task(1)).join("gate-1.rust-tests.log")).expect("kept step log");
     let prefix = b"[first 1048576 bytes cut]\n";
-    assert_eq!(kept.len(), prefix.len() + 20 * MIB, "the first line and the last 20 MiB");
+    assert_eq!(
+        kept.len(),
+        prefix.len() + 20 * MIB,
+        "the first line and the last 20 MiB"
+    );
     assert_eq!(&kept[..prefix.len()], prefix);
     let body = &kept[prefix.len()..];
     assert!(body[..body.len() - 1].iter().all(|&byte| byte == b'a'));
