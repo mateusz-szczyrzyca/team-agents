@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.311.0 — 13.12.2026 — PR #822
+
+### Bug fixes
+- [agent] At its start, the daemon no longer logs `snapshot_failed` "missing record" for an old worktree made before identity records existed. The merged snapshots are pruned through a recorded worktree or the saved checkout of the repository instead.
+
 ## agent 0.310.0 — 12.12.2026 — PR #818
 
 ### Enhancements
