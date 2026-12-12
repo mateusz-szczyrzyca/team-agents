@@ -2,7 +2,12 @@
 //! refused, and a SIGTERM that ends the daemon and its runs with no process of theirs left.
 
 #[cfg(test)]
+#[path = "support/daemon_output.rs"]
+mod daemon_output;
+
+#[cfg(test)]
 mod daemon_process {
+    use crate::daemon_output::{self, DaemonOutputFiles};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Output, Stdio};
     use std::str::FromStr;
@@ -133,8 +138,7 @@ mod daemon_process {
                 .arg(prompts())
                 .env("AGENTS_HOME", home.root())
                 .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
+                .daemon_output_in(home.root())
                 .spawn()
                 .unwrap(),
         )
@@ -155,13 +159,13 @@ mod daemon_process {
     }
 
     /// Waits for the daemon to end and returns what it printed.
-    fn finish(mut child: Reaped) -> Output {
+    fn finish(home: &Home, mut child: Reaped) -> Output {
         let deadline = Instant::now() + PATIENCE;
         while child.try_wait().unwrap().is_none() {
             assert!(Instant::now() < deadline, "the daemon did not end after SIGTERM");
             std::thread::sleep(Duration::from_millis(10));
         }
-        child.into_child().wait_with_output().unwrap()
+        daemon_output::wait(child.into_child(), home.root())
     }
 
     fn is_gone(pid: i32) -> bool {
@@ -189,7 +193,7 @@ mod daemon_process {
             .output()
             .unwrap();
         terminate(&daemon);
-        let ended = finish(daemon);
+        let ended = finish(&home, daemon);
 
         assert!(status.status.success(), "{status:?}");
         // The versions of the command come first, the daemon being the same build.
@@ -253,7 +257,7 @@ mod daemon_process {
         let child: i32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
 
         terminate(&daemon);
-        let ended = finish(daemon);
+        let ended = finish(&home, daemon);
 
         assert!(ended.status.success(), "{ended:?}");
         eventually("the child of the run to be gone", || is_gone(child));
@@ -377,8 +381,7 @@ mod daemon_process {
                 .env("AGENTS_HOME", home.root())
                 .env("TZ", CENTRAL_EUROPE)
                 .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
+                .daemon_output_in(home.root())
                 .spawn()
                 .unwrap(),
         );
@@ -401,7 +404,7 @@ mod daemon_process {
         let notice = std::fs::read_to_string(notice_path).unwrap();
 
         terminate(&daemon);
-        let ended = finish(daemon);
+        let ended = finish(&home, daemon);
         assert!(ended.status.success(), "{ended:?}");
 
         assert!(status_east.contains("started 2026-11-11 20:15"), "{status_east}");
@@ -460,7 +463,7 @@ mod daemon_process {
         );
 
         terminate(&daemon);
-        let ended = finish(daemon);
+        let ended = finish(&home, daemon);
         assert!(ended.status.success(), "{ended:?}");
 
         assert_eq!(
@@ -556,7 +559,7 @@ mod daemon_process {
             !directory.exists() || std::fs::read_dir(directory).unwrap().next().is_none()
         });
         terminate(&daemon);
-        let ended = finish(daemon);
+        let ended = finish(&home, daemon);
         assert!(ended.status.success(), "{ended:?}");
         let judgements = Reader::open(&home.history_file())
             .unwrap()

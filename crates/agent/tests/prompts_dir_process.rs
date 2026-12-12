@@ -1,7 +1,12 @@
 //! Process tests for `AGENTS_PROMPTS_DIR` across `agent daemon`, in-run `agent guard-commit`, and `agent checkpoints`.
 
 #[cfg(test)]
+#[path = "support/daemon_output.rs"]
+mod daemon_output;
+
+#[cfg(test)]
 mod prompts_dir_process {
+    use crate::daemon_output::{self, DaemonOutputFiles};
     use std::fmt::Write as _;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Output, Stdio};
@@ -186,13 +191,13 @@ mod prompts_dir_process {
                     cmd.env_remove("AGENTS_PROMPTS_DIR");
                 }
             }
-            cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+            cmd.stdin(Stdio::null()).daemon_output_in(&self.home);
             let mut daemon = cmd.spawn().unwrap();
             let socket = self.home.join("agent.sock");
             let deadline = Instant::now() + PATIENCE;
             while !socket.exists() {
                 if let Some(status) = daemon.try_wait().unwrap() {
-                    let output = daemon.wait_with_output().unwrap();
+                    let output = daemon_output::wait(daemon, &self.home);
                     panic!(
                         "daemon exited with {status} before socket appeared: {}",
                         String::from_utf8_lossy(&output.stderr)
@@ -220,13 +225,13 @@ mod prompts_dir_process {
                     cmd.env_remove("AGENTS_PROMPTS_DIR");
                 }
             }
-            cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+            cmd.stdin(Stdio::null()).daemon_output_in(&self.home);
             let mut daemon = cmd.spawn().unwrap();
             let socket = self.home.join("agent.sock");
             let deadline = Instant::now() + PATIENCE;
             while !socket.exists() {
                 if let Some(status) = daemon.try_wait().unwrap() {
-                    let output = daemon.wait_with_output().unwrap();
+                    let output = daemon_output::wait(daemon, &self.home);
                     panic!(
                         "daemon exited with {status} before socket appeared: {}",
                         String::from_utf8_lossy(&output.stderr)
