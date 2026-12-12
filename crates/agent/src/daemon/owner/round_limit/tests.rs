@@ -1137,6 +1137,22 @@ async fn an_overdue_member_of_an_integration_team_with_a_sandbox_gets_one_new_se
     assert_eq!(member.overdue_round(), Some(&round()));
 }
 
+#[tokio::test]
+async fn the_new_session_of_an_overdue_member_is_briefed_with_its_round_item_and_limit() {
+    use agent_core::decide::ladder::Trouble;
+
+    let (_daemon, owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+
+    let note = owner
+        .overdue_note(&task(2), Trouble::RoundOverdue)
+        .unwrap()
+        .expect("the new session of an overdue round has its reason");
+    let limit = owner.parts.settings.config.limits().round_minutes;
+    assert!(note.contains(&format!("round {}", round())), "{note}");
+    assert!(note.contains("(item 1.1)"), "{note}");
+    assert!(note.contains(&format!("`[limits] round_minutes = {limit}`")), "{note}");
+}
+
 /// The team of [`team_on`], its item in progress with `claude-1`, with the publication mode `publication`: the team is
 /// given it before it is inserted, as a team gets it when it is created.
 fn team_in(publication: PublicationMode) -> State {
