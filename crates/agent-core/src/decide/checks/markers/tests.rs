@@ -559,3 +559,29 @@ fn a_hash_after_an_escaped_quote_in_a_quoted_key_is_no_comment() {
         ],
     );
 }
+
+// Rule: a quoted table key is one key, whatever it holds: a dot inside it does not end it, and a backslash escapes the
+// quote of a basic string. `"x.build-dependencies"` is one key, not the build dependencies of a table `x`.
+#[test]
+fn a_dot_or_an_escaped_quote_inside_a_quoted_key_does_not_split_it() {
+    expect(
+        "toml",
+        &[
+            ("[target.\"x.build-dependencies\"]", &[]),
+            ("[target.\"a\\\".build-dependencies\"]", &[]),
+            ("[target.\"a.b\".build-dependencies]", &[Marker::BuildScript]),
+        ],
+    );
+}
+
+// Rule: a `]` inside a string of an attribute does not end the attribute: the `cfg` before `mod tests;` still hides it.
+#[test]
+fn a_bracket_inside_a_string_of_a_cfg_attribute_does_not_end_the_attribute() {
+    assert_eq!(
+        markers_in(
+            "rs",
+            &[(1, "#[cfg(any())] #[doc = \"]\"]"), (2, "mod tests;")]
+        ),
+        [(1, Marker::HidesTests)]
+    );
+}
