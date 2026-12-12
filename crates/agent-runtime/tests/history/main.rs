@@ -9,6 +9,8 @@ mod docs;
 #[cfg(test)]
 mod gate_rounds;
 #[cfg(test)]
+mod gate_lock_wait_migration;
+#[cfg(test)]
 mod invariants;
 #[cfg(test)]
 mod kill;
