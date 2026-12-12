@@ -33,6 +33,11 @@ pub struct RunTokenLock {
 pub fn acquire_run_token_lock(home: &Path) -> Result<RunTokenLock, TokenError> {
     let path = lock_path(home);
     let file = open_lock_file(&path)?;
+    // The flock belongs to this open file: the kernel releases it when the file closes, even if the holder dies.
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive).map_err(|errno| TokenError::Lock {
+        path,
+        source: errno.into(),
+    })?;
     Ok(RunTokenLock { _file: file })
 }
 
