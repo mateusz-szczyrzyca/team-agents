@@ -49,3 +49,51 @@ fn task_git_existing_record_keys_keep_their_protected_location() {
         home.root().join("bus-host/identity/repo/task.json")
     );
 }
+
+#[test]
+fn check_and_census_verification_records_have_isolated_keys() {
+    let root = tempfile::tempdir().unwrap();
+    let home = Home::new(&root.path().to_str().unwrap().parse().unwrap());
+    let task = "task-20261211-000000-test";
+    for dir in ["check-1234-0", "check-1234-1"] {
+        let worktree = home.root().join("verify").join(task).join(dir).join(task);
+        let expected = home
+            .root()
+            .join("bus-host/identity/verify")
+            .join(task)
+            .join(dir)
+            .join(format!("{task}.json"));
+        let actual = record_path(&home, &worktree);
+        assert!(matches!(&actual, Ok(path) if *path == expected), "{actual:?}");
+    }
+    for attempt in ["0123456789abcdef.attempt-0", "0123456789abcdef.attempt-1"] {
+        let worktree = home
+            .root()
+            .join("verify/census")
+            .join(attempt)
+            .join("work")
+            .join(attempt);
+        let expected = home
+            .root()
+            .join("bus-host/identity/verify/census")
+            .join(attempt)
+            .join("work")
+            .join(format!("{attempt}.json"));
+        let actual = record_path(&home, &worktree);
+        assert!(matches!(&actual, Ok(path) if *path == expected), "{actual:?}");
+    }
+    for invalid in [
+        "task/check-01-0/task",
+        "task/check-1234-01/task",
+        "task/check-1234-0/other",
+        "census/commit.attempt-0/work/other",
+        "census/commit.attempt-01/work/commit.attempt-01",
+        "census/commit/work/commit",
+    ] {
+        let error = record_path(&home, &home.root().join("verify").join(invalid)).unwrap_err();
+        assert!(
+            matches!(error, IdentityError::File(source) if source.kind() == io::ErrorKind::InvalidInput),
+            "expected InvalidInput for {invalid}"
+        );
+    }
+}
