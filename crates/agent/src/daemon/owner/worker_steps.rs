@@ -409,10 +409,8 @@ impl Owner {
         let worktree = self.parts.store.home().worktree_dir(&holder.repo, &holder.task);
         let plan_path = worktree.join(".agent/plan.md");
         let text = worker_steps::request_for(plan, step, &holder.title, &worktree);
-        let git = agent_runtime::git::Git::new(
-            path_text(&worktree)?.parse()?,
-            agent_runtime::git::CommitIdentity::for_agent(self.parts.settings.config.git(), &holder.agent),
-        );
+        let worktree_abs: agent_core::config::AbsolutePath = path_text(&worktree)?.parse()?;
+        let git = self.task_git_for(&holder.task, &worktree_abs, &holder.agent);
         let Some(branch) = git.current_branch().await.map_err(WorkerStepsError::from)? else {
             return Ok(None);
         };

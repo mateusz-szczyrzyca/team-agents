@@ -135,7 +135,8 @@ pub(in crate::daemon::owner) async fn sections_for(
     working: &std::path::Path,
     why: Option<&Why>,
 ) -> Result<Option<Addition>, SectionError> {
-    sections_for_in(ctx, texts, found, working, why, Zone::Utc).await
+    let task_git = crate::daemon::owner::test_task_git(ctx.home.clone());
+    sections_for_in(ctx, &task_git, texts, found, working, why, Zone::Utc).await
 }
 
 /// What the autopilot adds to the prompt of the run of `found` in `zone`.
@@ -144,13 +145,14 @@ pub(in crate::daemon::owner) async fn sections_for(
 /// [`SectionError`].
 pub(in crate::daemon::owner) async fn sections_for_in(
     ctx: &Context<'_>,
+    task_git: &agent_runtime::git::task::TaskGit,
     texts: &AutopilotPrompts,
     found: &TaskRef<'_>,
     working: &std::path::Path,
     why: Option<&Why>,
     zone: Zone,
 ) -> Result<Option<Addition>, SectionError> {
-    let addition = round_sections_for(ctx, texts, found, working, why, zone).await?;
+    let addition = round_sections_for(ctx, task_git, texts, found, working, why, zone).await?;
     if !matches!(found.role, Role::Solo | Role::Coordinator) {
         return Ok(addition);
     }
@@ -183,6 +185,7 @@ pub(in crate::daemon::owner) async fn sections_for_in(
 /// Renders the pending operation before the shared lead instructions.
 async fn round_sections_for(
     ctx: &Context<'_>,
+    task_git: &agent_runtime::git::task::TaskGit,
     texts: &AutopilotPrompts,
     found: &TaskRef<'_>,
     working: &std::path::Path,
@@ -237,7 +240,7 @@ async fn round_sections_for(
             let text = texts.render(AutopilotPrompt::ReviewVerdictMissing, &Variables::new())?;
             Ok(Some(Addition::Replace(text.trim_end().to_owned())))
         }
-        (Role::Reviewer, _) => Ok(review_request(ctx, texts, found, working, zone)
+        (Role::Reviewer, _) => Ok(review_request(ctx, task_git, texts, found, working, zone)
             .await?
             .map(Addition::Append)),
         // The gate comes before everything else of the round: a branch whose gate has not passed is not looked at further.
@@ -257,7 +260,7 @@ async fn round_sections_for(
             // What the checks before a review tell the lead comes first: it is the last thing that happened to its round.
             let text = match checks_notice(ctx, found).await? {
                 Some(text) => Some(text),
-                None => match fix_pass(ctx, texts, found, working, matches!(why, Some(Why::Woken))).await? {
+                None => match fix_pass(ctx, task_git, texts, found, working, matches!(why, Some(Why::Woken))).await? {
                     Some(text) => Some(text),
                     None => ask_human(ctx, texts, found).await?,
                 },
@@ -277,9 +280,11 @@ async fn round_sections_for(
             if let Some(text) = checks_notice(ctx, found).await? {
                 return Ok(Some(Addition::Append(text)));
             }
-            Ok(fix_pass(ctx, texts, found, working, matches!(why, Some(Why::Woken)))
-                .await?
-                .map(Addition::Append))
+            Ok(
+                fix_pass(ctx, task_git, texts, found, working, matches!(why, Some(Why::Woken)))
+                    .await?
+                    .map(Addition::Append),
+            )
         }
         (Role::Investigator, _) => investigator_section(ctx, found).await,
     }
@@ -577,6 +582,7 @@ fn fixing_item<'a>(found: &TaskRef<'a>) -> Option<(&'a ItemProgress, &'a BranchN
 /// [`SectionError`].
 pub(super) async fn fix_pass(
     ctx: &Context<'_>,
+    task_git: &agent_runtime::git::task::TaskGit,
     texts: &AutopilotPrompts,
     found: &TaskRef<'_>,
     working: &std::path::Path,
@@ -588,7 +594,7 @@ pub(super) async fn fix_pass(
     let Some((_, branch, _)) = fixing_item(found) else {
         return Ok(Some(text));
     };
-    let git = git_of(ctx, found, working)?;
+    let git = git_of(ctx, task_git, found, working)?;
     Ok(Some(match other_branch_text(texts, &git, branch).await? {
         Some(other) => format!("{}\n\n{text}", other.trim_end()),
         None => text,
@@ -986,6 +992,7 @@ async fn review_job_sections(
 /// The request for a review that the reviewer `found` has pending, with the items of the pull request.
 pub(super) async fn review_request(
     ctx: &Context<'_>,
+    task_git: &agent_runtime::git::task::TaskGit,
     texts: &AutopilotPrompts,
     found: &TaskRef<'_>,
     working: &std::path::Path,
@@ -1022,7 +1029,7 @@ pub(super) async fn review_request(
         .ok_or_else(|| SectionError::RepoGone {
             repo: team.repo().clone(),
         })?;
-    let head = head_of(ctx, found, working).await?;
+    let head = head_of(ctx, task_git, found, working).await?;
     let record = if let Some((_, lead)) = team.crew().roster().first() {
         agent_runtime::store::read_gate_record(&ctx.home.gate_record_file(lead.task())).await?
     } else {
@@ -1042,7 +1049,7 @@ pub(super) async fn review_request(
         .filter(|_| verification.pass > 1);
     let mut sections = if let Some(context) = context {
         let changes = verification_changes(
-            &git_of(ctx, found, working)?,
+            &git_of(ctx, task_git, found, working)?,
             texts,
             context.reviewed_head.as_ref(),
             base.as_str(),
@@ -1080,12 +1087,24 @@ pub(super) async fn review_request(
 }
 
 /// The commit the worktree of the task `found` has out, which is the one a reviewer reviews.
-async fn head_of(ctx: &Context<'_>, found: &TaskRef<'_>, working: &std::path::Path) -> Result<CommitId, SectionError> {
-    Ok(git_of(ctx, found, working)?.rev_parse(&Revision::Head).await?)
+async fn head_of(
+    ctx: &Context<'_>,
+    task_git: &agent_runtime::git::task::TaskGit,
+    found: &TaskRef<'_>,
+    working: &std::path::Path,
+) -> Result<CommitId, SectionError> {
+    Ok(git_of(ctx, task_git, found, working)?
+        .rev_parse(&Revision::Head)
+        .await?)
 }
 
 /// Opens git in the reviewer's worktree with its configured identity.
-fn git_of(ctx: &Context<'_>, found: &TaskRef<'_>, working: &std::path::Path) -> Result<Git, SectionError> {
+fn git_of(
+    ctx: &Context<'_>,
+    task_git: &agent_runtime::git::task::TaskGit,
+    found: &TaskRef<'_>,
+    working: &std::path::Path,
+) -> Result<Git, SectionError> {
     let text = working.to_str().ok_or_else(|| SectionError::Path {
         path: working.to_path_buf(),
         source: None,
@@ -1094,10 +1113,8 @@ fn git_of(ctx: &Context<'_>, found: &TaskRef<'_>, working: &std::path::Path) -> 
         path: working.to_path_buf(),
         source: Some(source),
     })?;
-    Ok(Git::new(
-        worktree,
-        CommitIdentity::for_agent(ctx.settings.config.git(), &found.member.agent().name().parse()?),
-    ))
+    let identity = CommitIdentity::for_agent(ctx.settings.config.git(), &found.member.agent().name().parse()?);
+    Ok(task_git.git(found.member.task(), &worktree, identity))
 }
 
 /// Uses the reviewed commit when it remains an ancestor, otherwise explains the base diff.

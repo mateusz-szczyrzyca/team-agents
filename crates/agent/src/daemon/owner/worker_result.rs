@@ -24,7 +24,7 @@ use agent_core::state::{CommitId, InvalidCommitId, Timestamp};
 use agent_runtime::agentbus::{
     DelegationRequest, DelegationStatus, DelegationUpdate, FailureClass, OwnedOutcome, RequestId,
 };
-use agent_runtime::git::{BringOver, CommitIdentity, Git, Revision};
+use agent_runtime::git::{BringOver, Git, Revision};
 use agent_runtime::plan::check::{
     CheckContext, execute_request_check, execute_verified_request_check, read_check_tail, request_check_outcome,
 };
@@ -36,7 +36,9 @@ use agent_runtime::worker_request::{
     request_of_file, set_aside, write_pending,
 };
 
-use super::check_checkout::{CheckoutSettings, JudgedCheckoutError, checkout_of_commit, close_checkout};
+use super::check_checkout::{
+    CheckoutSettings, JudgedCheckoutError, checkout_of_commit_with_git, close_checkout, verification_identity,
+};
 use super::request_end::{EndOutcome, EndedRequest};
 use super::teams::{Outbound, Served, is_transient};
 use super::{Owner, OwnerError};
@@ -173,10 +175,7 @@ impl Owner {
     /// there.
     pub(super) fn git_of(&self, team: &TeamId, task: &TaskId, agent: &AgentName) -> Option<Git> {
         let worktree = self.worktree_of_task(team, task)?;
-        Some(Git::new(
-            worktree,
-            CommitIdentity::for_agent(self.parts.settings.config.git(), agent),
-        ))
+        Some(self.task_git_for(task, &worktree, agent))
     }
 
     /// The worktree of `task`, a task of `team`.
@@ -187,7 +186,18 @@ impl Owner {
 
     /// The commit the worktree of the worker task `task` is at, as text.
     pub(super) async fn worker_head(&self, team: &TeamId, task: &TaskId, agent: &AgentName) -> Option<String> {
-        let git = self.git_of(team, task, agent)?;
+        let worktree = self.worktree_of_task(team, task)?;
+        match tokio::fs::metadata(worktree.as_path()).await {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return None,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => {
+                // The worktree could not be inspected; `start::plan` checks the directory and reports the start failure.
+                tracing::debug!(%task, path = %worktree.as_path().display(), %error, "cannot inspect worker worktree before reading HEAD");
+                return None;
+            }
+        }
+        let git = self.task_git_for(task, &worktree, agent);
         git.rev_parse(&Revision::Head).await.ok().map(|head| head.to_string())
     }
 
@@ -968,10 +978,7 @@ impl Owner {
                     error_chain(&error)
                 ))
             })?;
-            Git::new(
-                worktree,
-                CommitIdentity::for_agent(self.parts.settings.config.git(), &pending.worker),
-            )
+            self.task_git_for(&record.record().worker_task, &worktree, &pending.worker)
         } else {
             let Some(git) = self.git_of(&pending.team, &pending.worker_task, &pending.worker) else {
                 return Err(fail("the worker's worktree cannot be reached".to_owned()));
@@ -1088,6 +1095,7 @@ impl Owner {
             config.plan().check_refuse().to_vec(),
         );
         job.verification = verification;
+        job.task_git = Some(self.task_git.clone());
         let abort = self.request_checks.spawn(run_request_check(job));
         self.request_checking.insert(
             abort.id(),
@@ -1581,6 +1589,8 @@ fn request_check_needs_checkout(check: &Check, seconds: u64, refuse: &[String]) 
 struct RequestCheck {
     /// The verification inputs, or the cause retained in the failed result.
     verification: Result<RequestVerification, RequestVerificationError>,
+    /// Shared daemon Git boundary factory; falls back to one rooted at the settings home when omitted in unit tests.
+    task_git: Option<agent_runtime::git::task::TaskGit>,
     /// The worker's worktree, or the cause retained in the failed check result.
     worktree: Result<PathBuf, String>,
     /// The worker's task directory, where the output is kept.
@@ -1607,6 +1617,7 @@ impl RequestCheck {
     ) -> Self {
         Self {
             verification: Err(RequestVerificationError::MissingHead),
+            task_git: None,
             worktree,
             task_dir,
             step,
@@ -1639,7 +1650,27 @@ async fn run_request_check(job: RequestCheck) -> Found {
             Ok(verification) => verification,
             Err(error) => return failed(error_chain(error)),
         };
-        match checkout_of_commit(&verification.settings, &verification.task, worktree, &verification.head).await {
+        let abs_worktree = match worktree.to_str().map(AbsolutePath::from_str) {
+            Some(Ok(path)) => path,
+            Some(Err(error)) => return failed(error_chain(&error)),
+            None => return failed(format!("path is not UTF-8: {}", worktree.display())),
+        };
+        let home = verification.settings.home();
+        let task_git = job
+            .task_git
+            .clone()
+            .unwrap_or_else(|| agent_runtime::git::task::TaskGit::new(home.clone()));
+        let source_git = task_git.git(&verification.task, &abs_worktree, verification_identity());
+        match checkout_of_commit_with_git(
+            &verification.settings,
+            &verification.task,
+            worktree,
+            source_git,
+            &home,
+            &verification.head,
+        )
+        .await
+        {
             Ok(checkout) => Some((checkout, &verification.agent_binary_dir)),
             Err(error) => return failed(error_chain(&error)),
         }

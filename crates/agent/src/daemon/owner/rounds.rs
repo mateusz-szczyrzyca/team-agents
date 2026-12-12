@@ -44,7 +44,7 @@ use agent_core::prompt::{AutopilotPrompt, Variables, VariablesError};
 use agent_core::state::{CommitId, ItemPhase, PrNumber, State, Timestamp};
 use agent_runtime::autopilot_prompts::{AutopilotPrompts, RenderAutopilotTextError};
 use agent_runtime::checks_prompts::ChecksPrompts;
-use agent_runtime::git::{CommitIdentity, Git, GitError};
+use agent_runtime::git::{Git, GitError};
 use agent_runtime::github::{ApiBase, GitHub, GitHubError, GitHubSettings, InvalidApiBase, InvalidRepoSlug, RepoSlug};
 use agent_runtime::notify::{InvalidNotification, Notification};
 use agent_runtime::process::error_chain;
@@ -693,10 +693,7 @@ impl Owner {
             path: path.clone(),
             source: Some(source),
         })?;
-        Ok(Git::new(
-            worktree,
-            CommitIdentity::for_agent(self.parts.settings.config.git(), agent),
-        ))
+        Ok(self.task_git_for(task, &worktree, agent))
     }
 
     /// The client of GitHub for `repo`, whose slug is read from the origin of the checkout `git` works in.

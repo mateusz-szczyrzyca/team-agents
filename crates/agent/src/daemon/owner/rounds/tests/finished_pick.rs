@@ -158,8 +158,7 @@ impl Reporter for SilentReporter {
 /// Makes the worktree of task 1 of `daemon` a repository on a branch `main` and runs `script` in it, which leaves its state.
 fn leave_in_worktree(daemon: &Daemon, script: &str) -> PathBuf {
     let worktree = daemon.home.worktree_dir(&repo(), &task(1));
-    std::fs::create_dir_all(&worktree).unwrap();
-    git(&worktree, &["init", "-q", "-b", "main"]);
+    crate::recorded_worktree::create(&daemon.home, &worktree, "fixture\n");
     run_script(&worktree, script);
     worktree
 }

@@ -18,12 +18,12 @@ use agent_core::kinds::Tier;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{HarnessPrompt, Variables};
 use agent_core::state::{CommitId, ItemPhase, PhaseKind, PrNumber, ReviewOutcome, Timestamp};
-use agent_runtime::git::{CommitIdentity, Git, GitError, Revision};
+use agent_runtime::git::{CommitIdentity, GitError, Revision};
 use agent_runtime::harness_prompts::HarnessPrompts;
 use agent_runtime::history::{LastCheckpoint, Reader};
 use agent_runtime::process::error_chain;
 use agent_runtime::run::compose::{CheckpointFacts, checkpoint_state_variables};
-use agent_runtime::snapshot::{WorkSpan, take_checkpoint_snapshot, work_since};
+use agent_runtime::snapshot::{WorkSpan, take_checkpoint_snapshot_with_git, work_since_with_git};
 use agent_runtime::store::Home;
 
 use super::Owner;
@@ -190,7 +190,7 @@ impl Owner {
             return;
         };
         let worktree = self.parts.store.home().worktree_dir(team.repo(), task);
-        let head = match worktree_head(&worktree).await {
+        let head = match worktree_head(&self.task_git, task, &worktree).await {
             Ok(head) => head,
             Err(error) => {
                 tracing::warn!(
@@ -257,9 +257,16 @@ impl Owner {
         let key = (facts.round.clone(), task.clone());
         let previous = self.checkpoints.last.get(&key).and_then(|last| last.snapshot.clone());
         let taken = match validate_worktree_path(&facts.worktree) {
-            Ok(worktree) => take_checkpoint_snapshot(&worktree, &facts.round, task, previous.as_deref())
-                .await
-                .map_err(|error| error_chain(&error)),
+            Ok(worktree) => {
+                let git = self.task_git_with_identity(
+                    task,
+                    &worktree,
+                    CommitIdentity::new(LOOK_NAME.to_owned(), LOOK_EMAIL.to_owned(), None),
+                );
+                take_checkpoint_snapshot_with_git(&git, &facts.round, task, previous.as_deref())
+                    .await
+                    .map_err(|error| error_chain(&error))
+            }
             Err(error) => Err(error),
         };
         if cause == CheckpointCause::DaemonStarted
@@ -476,7 +483,12 @@ impl Owner {
             head,
             tree,
         };
-        let work = match work_since(&worktree, &facts.task, &span).await {
+        let git = self.task_git_with_identity(
+            &facts.task,
+            &worktree,
+            CommitIdentity::new(LOOK_NAME.to_owned(), LOOK_EMAIL.to_owned(), None),
+        );
+        let work = match work_since_with_git(&git, &facts.task, &span).await {
             Ok(work) => work,
             Err(error) => {
                 Self::job_failed(facts, cause, &error_chain(&error), "a checkpoint has no content");
@@ -605,7 +617,7 @@ impl Owner {
                 ),
             }
         }
-        match worktree_head(&facts.worktree).await {
+        match worktree_head(&self.task_git, task, &facts.worktree).await {
             Ok(head) => {
                 let kept = self.checkpoints.last.get(&(facts.round.clone(), task.clone()));
                 if kept.is_some_and(|kept| kept.head.as_ref() != Some(&head)) {
@@ -641,15 +653,21 @@ enum WorktreeHeadError {
 ///
 /// # Errors
 /// [`WorktreeHeadError::Path`] when the path is no worktree path, [`WorktreeHeadError::Git`] when git cannot read its head.
-async fn worktree_head(path: &Path) -> Result<CommitId, WorktreeHeadError> {
+async fn worktree_head(
+    task_git: &agent_runtime::git::task::TaskGit,
+    task: &TaskId,
+    path: &Path,
+) -> Result<CommitId, WorktreeHeadError> {
     let worktree = validate_worktree_path(path).map_err(|reason| WorktreeHeadError::Path { reason })?;
-    Git::new(
-        worktree,
-        CommitIdentity::new(LOOK_NAME.to_owned(), LOOK_EMAIL.to_owned(), None),
-    )
-    .rev_parse(&Revision::Head)
-    .await
-    .map_err(WorktreeHeadError::Git)
+    task_git
+        .git(
+            task,
+            &worktree,
+            CommitIdentity::new(LOOK_NAME.to_owned(), LOOK_EMAIL.to_owned(), None),
+        )
+        .rev_parse(&Revision::Head)
+        .await
+        .map_err(WorktreeHeadError::Git)
 }
 
 /// The name git is given for the look at a worktree's head, which commits nothing.

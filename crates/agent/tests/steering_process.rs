@@ -6,6 +6,10 @@
 mod daemon_output;
 
 #[cfg(test)]
+#[path = "support/recorded_worktree.rs"]
+mod recorded_worktree;
+
+#[cfg(test)]
 mod steering_process {
     use crate::daemon_output::{self, DaemonOutputFiles};
     use std::num::NonZeroU32;
@@ -121,7 +125,13 @@ mod steering_process {
         state.insert_team(team).unwrap();
         std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
         let worktree = home.worktree_dir(&repo(), &task());
-        std::fs::create_dir_all(&worktree).unwrap();
+        crate::recorded_worktree::create_on_branch(
+            &home,
+            &worktree,
+            crate::recorded_worktree::FIXTURE_WORK_BRANCH,
+            None,
+            "fixture\n",
+        );
         std::fs::write(worktree.join(".fake-scenario"), scenario).unwrap();
         (dir, home)
     }
@@ -180,7 +190,7 @@ mod steering_process {
     fn task_line(home: &Home) -> String {
         status(home)
             .lines()
-            .find(|line| line.contains(TASK))
+            .find(|line| line.trim_start().starts_with(TASK))
             .unwrap_or_default()
             .to_owned()
     }
@@ -421,11 +431,11 @@ mod steering_process {
         std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
 
         let coord_worktree = home.worktree_dir(&repo(), &coord_id);
-        std::fs::create_dir_all(&coord_worktree).unwrap();
+        crate::recorded_worktree::create(&home, &coord_worktree, "fixture\n");
         std::fs::write(coord_worktree.join(".fake-scenario"), "busy").unwrap();
 
         let member_worktree = home.worktree_dir(&repo(), &member_id);
-        std::fs::create_dir_all(&member_worktree).unwrap();
+        crate::recorded_worktree::create(&home, &member_worktree, "fixture\n");
         std::fs::write(member_worktree.join(".fake-scenario"), "busy").unwrap();
 
         create_swap_bus_team(&home, &bus_binary, TEAM_ID, &coord_id, &member_id);

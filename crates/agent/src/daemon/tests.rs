@@ -87,7 +87,13 @@ impl Fixture {
     /// The worktree of task `n`, which makes the fake CLI do `scenario`.
     fn worktree(&self, n: u32, scenario: &str) -> PathBuf {
         let dir = self.home.worktree_dir(&repo(), &task(n));
-        std::fs::create_dir_all(&dir).unwrap();
+        crate::recorded_worktree::create_on_branch(
+            &self.home,
+            &dir,
+            crate::recorded_worktree::FIXTURE_WORK_BRANCH,
+            Some(crate::recorded_worktree::FIXTURE_COMMIT_DATE),
+            "fixture\n",
+        );
         std::fs::write(dir.join(".fake-scenario"), scenario).unwrap();
         dir
     }
@@ -1184,8 +1190,18 @@ async fn status_of_a_run_outside_a_git_repository_reports_one_lost_capture() {
     use agent_core::history::{HistoryHealth, HistoryState};
 
     let mut f = Fixture::new(&solo_state(), 3, "hang");
-    f.start().await;
     let worktree = f.home.worktree_dir(&repo(), &task(1));
+    // Since #730 a non-git task worktree is refused before launch, so an unborn branch stands for "outside a git repository".
+    for args in [&["checkout", "--orphan", "unborn"][..], &["rm", "-rf", "."][..]] {
+        let status = std::process::Command::new("/usr/bin/git")
+            .arg("-C")
+            .arg(&worktree)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed: {status:?}");
+    }
+    f.start().await;
     // The CLI starts after the head lookup, so status cannot race that capture.
     eventually("the fake CLI to start", || worktree.join(".fake-args").exists()).await;
     let reply = f
@@ -1218,10 +1234,8 @@ async fn a_clock_set_back_during_a_run_records_its_clamped_end_without_losing_re
 
     let mut f = Fixture::new(&solo_state(), 1, "hang");
     let worktree = f.home.worktree_dir(&repo(), &task(1));
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["commit", "-q", "--allow-empty", "-m", "init"],
-    ] {
+    {
+        let args = &["commit", "-q", "--allow-empty", "-m", "init"][..];
         let status = std::process::Command::new("git")
             .args([
                 "-c",

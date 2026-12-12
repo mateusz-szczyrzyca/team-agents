@@ -14,7 +14,7 @@ fn daemon_with_reading() -> Daemon {
     let daemon = Daemon::new(&solo_state(), None);
     let worktree = daemon.scenario(1, "reading");
     for args in [
-        &["init", "-q", "-b", "main"][..],
+        &["checkout", "-B", "main"][..],
         &["commit", "-q", "--allow-empty", "-m", "Start"],
     ] {
         let done = std::process::Command::new("git")

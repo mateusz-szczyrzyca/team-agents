@@ -93,7 +93,7 @@ async fn inspect_worktrees(
         if !exists(&dir.as_path().join(".git")).await? {
             continue;
         }
-        let handle = owner.git_at(dir, agent);
+        let handle = owner.task_git_for(task, dir, agent);
         match handle
             .tree_state()
             .await
@@ -546,7 +546,7 @@ impl Owner {
         let mut checkout = None;
         let mut notes = Vec::new();
         for (task, dir, _) in worktrees {
-            match checkout_of(&self.git_at(dir, agent)).await {
+            match checkout_of(&self.task_git_for(task, dir, agent)).await {
                 Ok(found) => {
                     checkout = Some(found);
                     break;
@@ -586,7 +586,11 @@ impl Owner {
             if !exists(&dir.join(".git")).await? {
                 continue;
             }
-            if let Ok(found) = checkout_of(&self.git_at(&absolute(&dir)?, agent)).await {
+            let Some((_, task)) = self.parts.store.home().worktree_of(&dir) else {
+                continue;
+            };
+            let git = self.task_git_for(&task, &absolute(&dir)?, agent);
+            if let Ok(found) = checkout_of(&git).await {
                 return Ok(Some(found));
             }
         }

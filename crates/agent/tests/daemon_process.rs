@@ -6,6 +6,10 @@
 mod daemon_output;
 
 #[cfg(test)]
+#[path = "support/recorded_worktree.rs"]
+mod recorded_worktree;
+
+#[cfg(test)]
 mod daemon_process {
     use crate::daemon_output::{self, DaemonOutputFiles};
     use std::path::{Path, PathBuf};
@@ -126,7 +130,7 @@ mod daemon_process {
         state.insert_team(team).unwrap();
         std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
         let worktree = home.worktree_dir(&repo, &task);
-        std::fs::create_dir_all(&worktree).unwrap();
+        crate::recorded_worktree::create(home, &worktree, "fixture\n");
         std::fs::write(worktree.join(".fake-scenario"), scenario).unwrap();
     }
 
@@ -356,7 +360,7 @@ mod daemon_process {
         state.insert_team(team).unwrap();
         std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
         let worktree = home.worktree_dir(&repo, &task);
-        std::fs::create_dir_all(&worktree).unwrap();
+        crate::recorded_worktree::create(home, &worktree, "fixture\n");
         let questions = home.questions_file(&task, NonZeroU32::MIN);
         std::fs::write(
             worktree.join(".fake-scenario"),
@@ -528,6 +532,12 @@ mod daemon_process {
         use agent_runtime::sandbox::{KernelSupport, probe_kernel};
 
         let (_dir, home) = home();
+        let config = std::fs::read_to_string(home.config_file()).unwrap();
+        std::fs::write(
+            home.config_file(),
+            format!("{config}[repos.team-agents.checks]\ncommit_guard = false\n"),
+        )
+        .unwrap();
         seed(&home, "done-with-committed-inputs");
         let task: TaskId = TASK.parse().unwrap();
         let worktree = home.worktree_dir(&"team-agents".parse().unwrap(), &task);

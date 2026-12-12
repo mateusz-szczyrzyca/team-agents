@@ -308,9 +308,8 @@ async fn one_hundred_idle_team_looks_write_zero_rows_at_info() {
     );
     let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
     let worktree = daemon.home.worktree_dir(&crate::fixtures::repo(), &task(1));
-    std::fs::create_dir_all(&worktree).unwrap();
+    crate::recorded_worktree::create(&daemon.home, &worktree, "fixture\n");
     for args in [
-        &["init", "-q", "-b", "main"][..],
         &["config", "user.name", "Test"][..],
         &["config", "user.email", "test@example.com"][..],
         &["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "init"][..],
@@ -856,6 +855,9 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::RunRateLimited,
             LogEvent::BusDown,
             LogEvent::GitCallFailed,
+            "git_boundary_refused"
+                .parse::<LogEvent>()
+                .expect("required boundary event"),
             LogEvent::GithubCallFailed,
             LogEvent::GateCannotStart,
             LogEvent::GatePlanUnreadable,
@@ -1328,9 +1330,8 @@ async fn record_gate_failure_events(dir: &Path, history: History) {
         stop_grace: Duration::from_secs(1),
     };
     let worktree = gate_daemon.home.worktree_dir(&crate::fixtures::repo(), &task(1));
-    std::fs::create_dir_all(&worktree).unwrap();
+    crate::recorded_worktree::create(&gate_daemon.home, &worktree, "fixture\n");
     for args in [
-        &["init", "-q", "-b", "main"][..],
         &["config", "user.name", "Test"][..],
         &["config", "user.email", "test@example.com"][..],
         &["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "init"][..],
@@ -1427,9 +1428,8 @@ echo '{"rust-suites":{"fixture":{"testcases":{"a":{"ignored":false}}}}}'
         stop_grace: Duration::from_secs(1),
     };
     let worktree = gate_daemon.home.worktree_dir(&crate::fixtures::repo(), &task(1));
-    std::fs::create_dir_all(&worktree).unwrap();
+    crate::recorded_worktree::create(&gate_daemon.home, &worktree, "fixture\n");
     for args in [
-        &["init", "-q", "-b", "main"][..],
         &["config", "user.name", "Test"][..],
         &["config", "user.email", "test@example.com"][..],
         &["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "init"][..],
@@ -1754,6 +1754,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     record_sandbox_events(&mut observed).await;
     bus_host_events::record_bus_host_failed(&mut observed).await;
     packed_refs_events::record_packed_refs_not_relocated(&mut observed).await;
+    git_boundary_events::record_git_boundary_refused(&mut observed).await;
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
     assert_eq!(
@@ -2227,6 +2228,7 @@ impl SandboxEventFixture {
 }
 
 mod bus_host_events;
+mod git_boundary_events;
 mod packed_refs_events;
 
 /// Provokes `SandboxApplied` and `SandboxUnavailable` through `RunEngine` with injected kernel probes.

@@ -123,6 +123,13 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::BusDown, "bus_down", LogLevel::Warn),
         (LogEvent::BusHostFailed, "bus_host_failed", LogLevel::Error),
         (LogEvent::GitCallFailed, "git_call_failed", LogLevel::Warn),
+        (
+            "git_boundary_refused"
+                .parse::<LogEvent>()
+                .expect("required boundary event"),
+            "git_boundary_refused",
+            LogLevel::Warn,
+        ),
         (LogEvent::GithubCallFailed, "github_call_failed", LogLevel::Warn),
         (LogEvent::GateCannotStart, "gate_cannot_start", LogLevel::Warn),
         (LogEvent::GatePlanUnreadable, "gate_plan_unreadable", LogLevel::Warn),
@@ -586,6 +593,15 @@ fn census_mismatch_event_has_its_stable_warning_level() {
     let event = "test_census_mismatch".parse::<LogEvent>();
     assert!(
         matches!(&event, Ok(event) if event.as_str() == "test_census_mismatch" && event.level() == LogLevel::Warn),
+        "{event:?}"
+    );
+}
+
+#[test]
+fn task_git_boundary_refusal_has_its_stable_warning_event() {
+    let event = "git_boundary_refused".parse::<LogEvent>();
+    assert!(
+        matches!(&event, Ok(event) if event.as_str() == "git_boundary_refused" && event.level() == LogLevel::Warn),
         "{event:?}"
     );
 }

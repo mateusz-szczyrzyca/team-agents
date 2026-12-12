@@ -5,6 +5,10 @@
 mod daemon_output;
 
 #[cfg(test)]
+#[path = "support/recorded_worktree.rs"]
+mod recorded_worktree;
+
+#[cfg(test)]
 mod renew_process {
     use crate::daemon_output::{self, DaemonOutputFiles};
     use std::path::Path;
@@ -121,7 +125,13 @@ mod renew_process {
         state.insert_team(team).unwrap();
         std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
         let worktree = home.worktree_dir(&repo(), &task());
-        std::fs::create_dir_all(&worktree).unwrap();
+        crate::recorded_worktree::create_on_branch(
+            &home,
+            &worktree,
+            crate::recorded_worktree::FIXTURE_WORK_BRANCH,
+            None,
+            "fixture\n",
+        );
         std::fs::write(worktree.join(".fake-scenario"), scenario).unwrap();
         (dir, home)
     }

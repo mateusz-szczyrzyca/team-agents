@@ -23,9 +23,28 @@ const REMINDER: &str = "You have 400 changed lines uncommitted and no commit for
 /// A repository in `worktree` whose only commit is older than any time of the tests, with the files the stand-in writes
 /// for itself left out of what is uncommitted.
 fn repository(worktree: &Path) {
-    git(worktree, &["init", "-q", "-b", "main"]);
-    std::fs::write(worktree.join(".git/info/exclude"), ".fake-*\n").unwrap();
-    git(worktree, &["commit", "-q", "--allow-empty", "-m", "Start"]);
+    git(worktree, &["checkout", "-B", "main"]);
+    std::fs::write(
+        std::path::PathBuf::from(git(
+            worktree,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        ))
+        .join("info/exclude"),
+        ".fake-*\n",
+    )
+    .unwrap();
+    git(
+        worktree,
+        &[
+            "commit",
+            "-q",
+            "--amend",
+            "--allow-empty",
+            "--reset-author",
+            "-m",
+            "Start",
+        ],
+    );
 }
 
 /// Runs `git` in `dir` as a fixture author, with every commit dated long before the clock of the tests.

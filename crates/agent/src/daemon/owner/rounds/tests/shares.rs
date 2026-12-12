@@ -449,8 +449,7 @@ Depends on: none
     // The assignment switches the free member's worktree to the item's branch, so the worktree is a git repository
     // with the base branch `main`.
     let worktree = daemon.home.worktree_dir(&repo(), &task(3));
-    std::fs::create_dir_all(&worktree).unwrap();
-    git(&worktree, &["init", "-q", "-b", "main"]);
+    crate::recorded_worktree::create(&daemon.home, &worktree, "fixture\n");
     git(&worktree, &["commit", "-q", "--allow-empty", "-m", "Base"]);
     let (mut owner, _sinks) = daemon.bare_owner().await;
     create_bus(&owner).await;

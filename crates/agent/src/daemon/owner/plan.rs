@@ -30,7 +30,7 @@ use agent_core::status::{RunOutcome, TaskStatus};
 use agent_core::task_list::MAX_TASK_LIST_BYTES;
 use agent_core::task_list::requirements::RequirementId;
 use agent_runtime::clock::SharedClock;
-use agent_runtime::git::{CommitIdentity, Git, GitError, Revision, Untracked};
+use agent_runtime::git::{CommitIdentity, GitError, Revision, Untracked};
 use agent_runtime::harness_prompts::{HarnessPrompts, RenderTextError};
 use agent_runtime::history::{
     History, JudgementRecord, PlanRead as HistoryPlanRead, PlanRecord, ReadError, Reader, log_decision,
@@ -167,10 +167,7 @@ impl Owner {
             name: located.agent.clone(),
             source,
         })?;
-        let git = Git::new(
-            worktree,
-            CommitIdentity::for_agent(self.parts.settings.config.git(), &agent),
-        );
+        let git = self.task_git_for(task, &worktree, &agent);
         let base = self.base_of(located)?;
         if git
             .tracks(&Revision::Branch(base), &plan)
@@ -1643,7 +1640,16 @@ impl Owner {
             &self.test_lock_file,
             self.parts.store.home().absolute_root(),
         )?;
-        check_checkout::judge_worktree(&settings, task, worktree, self.parts.engine.agent_binary_dir()).await
+        let git = self.task_git_with_identity(task, worktree, check_checkout::verification_identity());
+        check_checkout::judge_worktree_with_git(
+            &settings,
+            task,
+            worktree,
+            &git,
+            self.parts.store.home(),
+            self.parts.engine.agent_binary_dir(),
+        )
+        .await
     }
 
     /// The environment command checks of the task of `located` run with: what a run of its agent gets from the daemon.
