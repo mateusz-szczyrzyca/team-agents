@@ -1395,7 +1395,7 @@ async fn record_gate_failure_events(dir: &Path, history: History) {
     gate_task.await.unwrap();
 }
 
-/// Exercises `GateLockWaitExpired` via `gate::run_recorded`: a gate command that marks a wait for the machine test
+/// Exercises `GateLockWaitExpired` via `gate::run_configured`: a gate command that marks a wait for the machine test
 /// lock longer than the wait limit is stopped as a busy lock and records the wait.
 async fn record_gate_lock_wait_event(history: History) {
     let gate_daemon = Daemon::new(&solo_state(), None);
