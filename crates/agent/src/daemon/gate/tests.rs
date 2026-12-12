@@ -2731,3 +2731,66 @@ async fn a_census_listing_of_a_commit_is_cached_and_listed_once() {
         .join(format!("{}.json", head.as_str()));
     assert!(cache.exists(), "{}", cache.display());
 }
+
+/// A fake nextest executable whose output stays inside the daemon's captured pipes.
+fn census_script(rig: &mut Rig, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = rig.home.root().join("census-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    std::fs::write(&cargo, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o700)).unwrap();
+    rig.agent_path.insert(0, abs(&bin));
+    cargo
+}
+
+#[tokio::test]
+async fn census_sandboxed_failure_can_be_retried_without_leftover_attempt_files() {
+    let mut rig = Rig::new().await;
+    let cargo = census_script(&mut rig, "exit 1");
+    let worktree = rig.worktree(1);
+    let head = CommitId::from_str(&git(&worktree, &["rev-parse", "HEAD"])).unwrap();
+    let (_gates, waiting) = GateQueue::new();
+    let (census, requests) = CensusQueue::new();
+    let shutdown = CancellationToken::new();
+    let service = tokio::spawn(run_configured_with_census(
+        waiting,
+        requests,
+        rig.parts(),
+        History::disabled(),
+        Build::default(),
+        shutdown.clone(),
+    ));
+    let first = census
+        .list(abs(&worktree), head.clone(), CancellationToken::new())
+        .await;
+    std::fs::write(&cargo, "#!/bin/sh\nprintf '%s' '{\"rust-suites\":{}}'\n").unwrap();
+    let second = census.list(abs(&worktree), head, CancellationToken::new()).await;
+    shutdown.cancel();
+    service.await.unwrap();
+    if !matches!(probe_kernel(), KernelSupport::Landlock(capabilities) if capabilities.fs_write) {
+        for result in [first, second] {
+            assert!(matches!(
+                result,
+                Err(GateError::Verification {
+                    source: VerificationError::SandboxUnavailable { .. }
+                })
+            ));
+        }
+        return;
+    }
+    assert!(matches!(
+        first,
+        Err(GateError::CensusCommand {
+            outcome: GateOutcome::Failed { .. }
+        })
+    ));
+    assert_eq!(second.unwrap().runnable_count(), 0);
+    let directory = rig.home.root().join("verify/census");
+    let entries: Vec<_> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(entries.len(), 1, "only the successful cached JSON remains: {entries:?}");
+    assert_eq!(entries.first().unwrap().extension().unwrap(), "json");
+}
