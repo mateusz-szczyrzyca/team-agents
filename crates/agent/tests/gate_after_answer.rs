@@ -2,7 +2,12 @@
 //! once the human answered the questions of the task, because the answer may have fixed what the gate reported.
 
 #[cfg(test)]
+#[path = "support/daemon_output.rs"]
+mod daemon_output;
+
+#[cfg(test)]
 mod gate_after_answer {
+    use crate::daemon_output::{self, DaemonOutputFiles};
     use std::num::NonZeroU32;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Output, Stdio};
@@ -161,8 +166,7 @@ mod gate_after_answer {
                 .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"))
                 .env("AGENTS_HOME", home.root())
                 .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
+                .daemon_output_in(home.root())
                 .spawn()
                 .unwrap(),
         );
@@ -222,10 +226,10 @@ mod gate_after_answer {
         std::fs::read_to_string(log).unwrap()
     }
 
-    fn stop_daemon(daemon: Reaped) {
+    fn stop_daemon(home: &Home, daemon: Reaped) {
         let pid = Pid::from_raw(i32::try_from(daemon.id()).unwrap()).unwrap();
         rustix::process::kill_process(pid, Signal::TERM).unwrap();
-        let output = daemon.into_child().wait_with_output().unwrap();
+        let output = daemon_output::wait(daemon.into_child(), home.root());
         assert!(output.status.success(), "{output:?}");
     }
 
@@ -267,6 +271,6 @@ mod gate_after_answer {
         let head = git(&worktree, &["rev-parse", "HEAD"]);
         assert_eq!(record(&home)["result"]["head"], serde_json::json!(head));
         assert_eq!(record(&home)["result"]["outcome"]["kind"], serde_json::json!("failed"));
-        stop_daemon(daemon);
+        stop_daemon(&home, daemon);
     }
 }

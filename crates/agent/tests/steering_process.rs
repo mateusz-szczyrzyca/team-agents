@@ -2,7 +2,12 @@
 //! --file`, and a running task that is paused, unpaused and stopped with `agent pause`, `unpause` and `stop`.
 
 #[cfg(test)]
+#[path = "support/daemon_output.rs"]
+mod daemon_output;
+
+#[cfg(test)]
 mod steering_process {
+    use crate::daemon_output::{self, DaemonOutputFiles};
     use std::num::NonZeroU32;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Output, Stdio};
@@ -133,8 +138,7 @@ mod steering_process {
                 .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"))
                 .env("AGENTS_HOME", home.root())
                 .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
+                .daemon_output_in(home.root())
                 .spawn()
                 .unwrap(),
         );
@@ -181,10 +185,10 @@ mod steering_process {
             .to_owned()
     }
 
-    fn stop_daemon(daemon: Reaped) {
+    fn stop_daemon(home: &Home, daemon: Reaped) {
         let pid = Pid::from_raw(i32::try_from(daemon.id()).unwrap()).unwrap();
         rustix::process::kill_process(pid, Signal::TERM).unwrap();
-        let output = daemon.into_child().wait_with_output().unwrap();
+        let output = daemon_output::wait(daemon.into_child(), home.root());
         assert!(output.status.success(), "{output:?}");
     }
 
@@ -230,7 +234,7 @@ mod steering_process {
             args.contains("the human accepts the recommendation: a) — simpler (fake)"),
             "{args}"
         );
-        stop_daemon(daemon);
+        stop_daemon(&home, daemon);
     }
 
     #[test]
@@ -259,7 +263,7 @@ mod steering_process {
         let again = run(&home, &["stop", TASK]);
         assert_eq!(again.status.code(), Some(1));
         assert!(text(again.stderr).contains("already stopped"));
-        stop_daemon(daemon);
+        stop_daemon(&home, daemon);
         let state = agent_core::state::State::from_json(&std::fs::read_to_string(home.state_file()).unwrap()).unwrap();
         let found = state.find_task(&task()).unwrap();
         let controls: Vec<serde_json::Value> = agent_runtime::history::Reader::open(&home.history_file())
@@ -456,7 +460,7 @@ mod steering_process {
         };
         let last_status = text(run(&home, &["status"]).stdout);
         let activity = std::fs::read_to_string(home.activity_log(&coord_id));
-        stop_daemon(daemon);
+        stop_daemon(&home, daemon);
         assert!(opencode_started, "OpenCode did not start: {last_status}\n{activity:?}");
 
         let final_state = State::from_json(&std::fs::read_to_string(home.state_file()).unwrap()).unwrap();
