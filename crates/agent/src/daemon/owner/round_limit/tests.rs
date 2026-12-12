@@ -1121,7 +1121,7 @@ async fn an_overdue_member_of_a_per_item_team_gets_one_new_session_of_its_own() 
 
     let member = owner.parts.state.find_task(&task(2)).unwrap().member;
     assert_eq!(member.status(), TaskStatus::Queued);
-    assert_eq!(member.agent().to_string(), "claude-1");
+    assert_eq!(member.agent().name(), "claude-1");
     assert_eq!(member.overdue_round(), Some(&round()));
 }
 
@@ -1133,7 +1133,7 @@ async fn an_overdue_member_of_an_integration_team_with_a_sandbox_gets_one_new_se
 
     let member = owner.parts.state.find_task(&task(2)).unwrap().member;
     assert_eq!(member.status(), TaskStatus::Queued);
-    assert_eq!(member.agent().to_string(), "claude-1");
+    assert_eq!(member.agent().name(), "claude-1");
     assert_eq!(member.overdue_round(), Some(&round()));
 }
 
