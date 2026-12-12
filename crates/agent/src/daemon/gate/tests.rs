@@ -1,6 +1,8 @@
 //! The gate service against real `sh` gate commands and real git worktrees in a temporary home: the order of the
 //! queue, the timeout, the records and what is told when a gate ends.
 
+use crate::recorded_worktree;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::str::FromStr;
@@ -169,11 +171,7 @@ impl Rig {
     /// The worktree of task `n`: a git repository on `main` with one commit.
     fn worktree(&self, n: u32) -> PathBuf {
         let dir = self.home.worktree_dir(&repo(), &task(n));
-        std::fs::create_dir_all(&dir).unwrap();
-        git(&dir, &["init", "-q", "-b", "main"]);
-        std::fs::write(dir.join("README.md"), format!("task {n}\n")).unwrap();
-        git(&dir, &["add", "README.md"]);
-        git(&dir, &["commit", "-q", "-m", "First"]);
+        recorded_worktree::create(&self.home, &dir, &format!("task {n}\n"));
         dir
     }
 
@@ -1304,7 +1302,7 @@ async fn a_gate_whose_worktree_git_cannot_read_before_it_ran_counts_a_capture_lo
         branch: "main".parse::<BranchName>().unwrap(),
         session: None,
     })));
-    std::fs::remove_dir_all(tree.join(".git")).unwrap();
+    std::fs::remove_file(tree.join(".git")).unwrap();
     let (job, _answer) = rig.job(1, "true", LONG);
     let mut service = Service::new(rig.parts()).with_history(started.history.clone());
 
@@ -1902,7 +1900,11 @@ async fn an_unreadable_plan_refuses_the_gate_without_running_recording_or_forget
     let rig = Rig::new().await;
     let tree = rig.worktree(1);
     // Plans are working notes, outside the commit whose gate may be reused.
-    std::fs::write(tree.join(".git/info/exclude"), ".agent/\n").unwrap();
+    std::fs::write(
+        PathBuf::from(git(&tree, &["rev-parse", "--path-format=absolute", "--git-common-dir"])).join("info/exclude"),
+        ".agent/\n",
+    )
+    .unwrap();
     let mut service = Service::new(rig.parts());
     let (passed_job, _answer) = rig.job(1, "true", LONG);
     let passed = service.execute(&passed_job).await.unwrap();
@@ -1972,7 +1974,12 @@ async fn removing_or_repairing_an_unreadable_plan_allows_the_gate_to_run_and_be_
         // The execution marker must survive outside the removed verification checkout.
         rig.without_sandbox();
         let tree = rig.worktree(1);
-        std::fs::write(tree.join(".git/info/exclude"), ".agent/\n").unwrap();
+        std::fs::write(
+            PathBuf::from(git(&tree, &["rev-parse", "--path-format=absolute", "--git-common-dir"]))
+                .join("info/exclude"),
+            ".agent/\n",
+        )
+        .unwrap();
         std::fs::create_dir(tree.join(".agent")).unwrap();
         let plan = tree.join(".agent/plan.md");
         std::fs::write(&plan, "1. Work\n[>] 1.1 Fix\n    Files: /abs/path\n").unwrap();
@@ -2008,7 +2015,11 @@ async fn an_unreadable_plan_file_warns_but_the_gate_still_runs_and_is_recorded()
     // The execution marker must survive outside the removed verification checkout.
     rig.without_sandbox();
     let tree = rig.worktree(1);
-    std::fs::write(tree.join(".git/info/exclude"), ".agent/\n").unwrap();
+    std::fs::write(
+        PathBuf::from(git(&tree, &["rev-parse", "--path-format=absolute", "--git-common-dir"])).join("info/exclude"),
+        ".agent/\n",
+    )
+    .unwrap();
     // A directory at the plan's path makes reading fail independently of permissions.
     std::fs::create_dir_all(tree.join(".agent/plan.md")).unwrap();
     let marker = rig.home.root().join("ran");
@@ -2076,6 +2087,9 @@ async fn verification_gate_ignores_live_artifacts_confines_writes_and_removes_it
     );
     let (job, _answer) = rig.job(1, &script, LONG);
     let mut service = Service::new(rig.parts());
+    let worktrees_before = git(&live, &["worktree", "list", "--porcelain"])
+        .matches("worktree ")
+        .count();
     let result = service.execute(&job).await;
     let supported = match agent_runtime::sandbox::probe_kernel() {
         agent_runtime::sandbox::KernelSupport::UnsupportedOs | agent_runtime::sandbox::KernelSupport::NoLandlock => {
@@ -2114,7 +2128,7 @@ async fn verification_gate_ignores_live_artifacts_confines_writes_and_removes_it
         git(&live, &["worktree", "list", "--porcelain"])
             .matches("worktree ")
             .count(),
-        1
+        worktrees_before
     );
 }
 

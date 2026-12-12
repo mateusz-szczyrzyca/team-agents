@@ -59,7 +59,7 @@ use crate::run::serena::{SessionWatch, Watched as WatchStep};
 
 use crate::store::{StateStore, StoreError};
 pub use hold::{HoldGuard, WatchdogHold};
-pub use launch::{agent_path_directories, keep_out_of_git};
+pub use launch::{agent_path_directories, keep_out_of_git, keep_out_of_git_with_git};
 pub use readings::RunReadings;
 
 /// One best-effort history boundary may spend fifteen seconds collecting Git data, plus bounded child cleanup.
@@ -243,6 +243,9 @@ pub enum RunVerdict {
 /// Why a run could not be carried out.
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    /// A daemon Git boundary refusal occurred for the task's worktree.
+    #[error("{}", .0.failure_reason())]
+    GitBoundary(crate::git::task::TaskGitRefusal),
     /// A run credential could not be issued.
     #[error("cannot issue control credentials for {task}")]
     Credential {
@@ -531,6 +534,8 @@ pub struct RunEngine {
     /// Directory of the prompt files passed to every run in `AGENTS_PROMPTS_DIR`; `None` leaves the variable unset in
     /// the launch environment (so any value in the process environment is inherited).
     prompts_dir: Option<PathBuf>,
+    /// Shared daemon factory binding task worktree Git commands to recorded creation identities.
+    task_git: Option<crate::git::task::TaskGit>,
 }
 
 impl RunEngine {
@@ -546,6 +551,7 @@ impl RunEngine {
             shown_readings: Arc::new(Mutex::new(Vec::new())),
             kernel_support: None,
             prompts_dir: None,
+            task_git: None,
         }
     }
 
@@ -611,6 +617,36 @@ impl RunEngine {
         }
         self.history = history;
         self
+    }
+
+    /// The same engine, binding every worktree Git command to `task_git`.
+    #[must_use]
+    pub fn with_task_git(mut self, task_git: crate::git::task::TaskGit) -> Self {
+        self.task_git = Some(task_git);
+        self
+    }
+
+    /// Binds every worktree Git command to `task_git` if no factory was attached yet.
+    pub fn attach_task_git_if_unset(&mut self, task_git: crate::git::task::TaskGit) {
+        if self.task_git.is_none() {
+            self.task_git = Some(task_git);
+        }
+    }
+
+    /// Returns a bound Git handle for `job` when `task_git` is configured, else a standalone lookup handle.
+    fn git_for(&self, job: &RunJob) -> crate::git::Git {
+        match &self.task_git {
+            Some(factory) => factory.git(&job.task, &job.working_dir, launch::lookup_identity()),
+            None => launch::lookup_git(&job.working_dir),
+        }
+    }
+
+    /// Fails the run when a sticky Git boundary refusal was recorded for `task`.
+    fn check_task_git(&self, task: &TaskId) -> Result<(), RunError> {
+        if let Some(factory) = &self.task_git {
+            factory.check(task).map_err(RunError::GitBoundary)?;
+        }
+        Ok(())
     }
 
     /// The watch of the session `job` is of: fresh for a new session, and for a resumed one the tally its earlier runs
@@ -771,23 +807,30 @@ impl RunEngine {
     async fn prepare_launch(
         &self,
         job: &RunJob,
+        git: &crate::git::Git,
         account: Option<&agent_core::config::AccountName>,
         sandbox: Option<&SandboxRunContext>,
-    ) -> Result<launch::Launch, RunError> {
-        let mut launch = launch::prepare(&self.parts, job, account, sandbox, self.kernel_support).await?;
+    ) -> Result<(launch::Launch, StartHeads), RunError> {
+        let mut launch = launch::prepare_with_git(&self.parts, job, git, account, sandbox, self.kernel_support).await?;
         if let Some(prompts_dir) = self.prompts_dir.as_deref() {
             launch::set_prompts_dir(&mut launch, prompts_dir)?;
         }
-        Ok(launch)
+        let heads = StartHeads {
+            recorded: self.head_of_worktree(job, git).await,
+            judged_from: second_look::start_of(&self.parts, job, git).await,
+        };
+        self.check_task_git(&job.task)?;
+        Ok((launch, heads))
     }
 
     /// Keeps the optional credential lease alive alongside the prepared launch.
     async fn prepare_run_launch(
         &self,
         job: &RunJob,
+        git: &crate::git::Git,
         account: Option<&agent_core::config::AccountName>,
         sandbox: Option<&SandboxRunContext>,
-    ) -> Result<(launch::Launch, Option<crate::control_tokens::RunLease>), RunError> {
+    ) -> Result<(launch::Launch, StartHeads, Option<crate::control_tokens::RunLease>), RunError> {
         // The lease spans preparation, execution and cleanup; every early return revokes authority.
         let credential = self
             .control_tokens
@@ -798,12 +841,12 @@ impl RunEngine {
                 task: job.task.clone(),
                 source,
             })?;
-        let mut launch = self.prepare_launch(job, account, sandbox).await?;
+        let (mut launch, start_heads) = self.prepare_launch(job, git, account, sandbox).await?;
         if let Some(credential) = &credential {
             launch::set_run_credentials(&mut launch, job, self.parts.store.home().root(), credential.token())?;
             self.store_run_token(job, credential.token()).await?;
         }
-        Ok((launch, credential))
+        Ok((launch, start_heads, credential))
     }
 
     /// Writes the token of the run to its token file before its CLI starts, so that a daemon that dies during the run
@@ -839,10 +882,11 @@ impl RunEngine {
         cancel: &CancellationToken,
         hold: &WatchdogHold,
     ) -> Result<RunVerdict, RunError> {
-        let (launch, credential) = self.prepare_run_launch(&job, account, sandbox).await?;
+        let git = self.git_for(&job);
+        let (launch, start_heads, credential) = self.prepare_run_launch(&job, &git, account, sandbox).await?;
         // Every return of the run, error or not, reaches the cleanup below: the run's files lose its token before its
         // token file is removed.
-        let result = self.run_launched(&job, launch, cancel, hold).await;
+        let result = self.run_launched(&job, &git, launch, start_heads, cancel, hold).await;
         if let Some(credential) = &credential {
             self.end_run_token(&job, credential.token()).await;
         }
@@ -853,14 +897,14 @@ impl RunEngine {
     async fn run_launched(
         &self,
         job: &RunJob,
+        git: &crate::git::Git,
         launch: launch::Launch,
+        start_heads: StartHeads,
         cancel: &CancellationToken,
         hold: &WatchdogHold,
     ) -> Result<RunVerdict, RunError> {
         let stdout = launch.process.stdout_file.clone();
         let stderr = launch.process.stderr_file.clone();
-        let head_before = self.head_of_worktree(job).await;
-        let judged_from = second_look::start_of(&self.parts, job).await;
         let process = self
             .parts
             .supervisor
@@ -871,7 +915,7 @@ impl RunEngine {
                 cli: job.cli,
                 source,
             })?;
-        self.record_launch(job, &launch, head_before.clone());
+        self.record_launch(job, &launch, start_heads.recorded.clone());
         let mut follow = Follow {
             engine: self,
             task: &job.task,
@@ -906,16 +950,9 @@ impl RunEngine {
             Ended::By(_, exit) => Some(exit),
             Ended::Cancelled => None,
         };
-        self.record_process_end(
-            job,
-            StartHeads {
-                recorded: head_before,
-                judged_from,
-            },
-            follow.parser.usage(),
-            ended,
-        )
-        .await;
+        self.record_process_end(job, git, start_heads, follow.parser.usage(), ended)
+            .await;
+        self.check_task_git(&job.task)?;
         let stderr = read_end(&stderr).await?;
         follow.unreadable.report(job);
         let usage = follow.parser.usage();
@@ -1066,11 +1103,12 @@ impl RunEngine {
     }
 
     /// The commit the worktree of `job` is at, for the history; `None` when it is off or git cannot say.
-    async fn head_of_worktree(&self, job: &RunJob) -> Option<CommitId> {
+    async fn head_of_worktree(&self, job: &RunJob, git: &crate::git::Git) -> Option<CommitId> {
         if !self.history.is_writing() {
             return None;
         }
-        match launch::lookup_git(&job.working_dir)
+        match git
+            .clone()
             .with_deadline(tokio::time::Instant::now() + HISTORY_CAPTURE_BUDGET)
             .rev_parse(&Revision::Head)
             .await
@@ -1130,10 +1168,17 @@ impl RunEngine {
     /// What a run leaves in the history once its process is gone, also for a run that was cancelled: what it changed,
     /// and what its stream told of its usage. `exit` is how the process ended, `None` for a run that was cancelled: the
     /// engine stopped its process, so there is no exit of its own to tell.
-    async fn record_process_end(&self, job: &RunJob, heads: StartHeads, usage: RunUsage, exit: Option<&ExitReport>) {
-        self.record_changes(job, heads.recorded).await;
+    async fn record_process_end(
+        &self,
+        job: &RunJob,
+        git: &crate::git::Git,
+        heads: StartHeads,
+        usage: RunUsage,
+        exit: Option<&ExitReport>,
+    ) {
+        self.record_changes(job, git, heads.recorded).await;
         if let Some(from) = heads.judged_from {
-            second_look::record_bypassed(&self.parts, job, &from).await;
+            second_look::record_bypassed(&self.parts, job, git, &from).await;
         }
         refusals::record_refused_merges(self.parts.store.home(), &job.task, &job.run).await;
         refusals::record_refused_worker_steps(self.parts.store.home(), &job.task, &job.run).await;
@@ -1242,10 +1287,11 @@ impl RunEngine {
 
     /// Records what the run changed in its worktree, now that its process is gone: the commits and files between the commit
     /// it started at and the one it ended at, and what it left uncommitted. A worktree git cannot read has none.
-    async fn record_changes(&self, job: &RunJob, head_before: Option<CommitId>) {
+    async fn record_changes(&self, job: &RunJob, git: &crate::git::Git, head_before: Option<CommitId>) {
         self.history
             .record_captured(&job.run, CaptureKind::Changes, &self.parts.clock, async {
-                let changes = launch::lookup_git(&job.working_dir)
+                let changes = git
+                    .clone()
                     .with_deadline(tokio::time::Instant::now() + HISTORY_CAPTURE_BUDGET)
                     .work_changes(head_before.as_ref())
                     .await?;

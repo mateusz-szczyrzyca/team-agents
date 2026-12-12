@@ -249,6 +249,11 @@ impl CheckedMut<'_, Member> {
         self.value.transition(next)
     }
 
+    /// See [`Member::fail_git_boundary`].
+    pub fn fail_git_boundary(&mut self) -> bool {
+        self.value.fail_git_boundary()
+    }
+
     /// See [`Member::begin_run`].
     ///
     /// # Errors
@@ -938,6 +943,18 @@ impl Member {
             }
         }
         Ok(())
+    }
+
+    /// Moves a task to [`TaskStatus::Failed`] after a daemon Git boundary refusal, without requiring a current run or
+    /// loosening ordinary status transitions. Returns `true` when the status changed and `false` if already failed.
+    pub fn fail_git_boundary(&mut self) -> bool {
+        if self.status == TaskStatus::Failed {
+            return false;
+        }
+        self.status = TaskStatus::Failed;
+        self.waiting_since = None;
+        self.idle = None;
+        true
     }
 
     /// Records that the task is started anew, in a new session, after `trouble` made the runs of the session it had go
@@ -2172,3 +2189,7 @@ mod released_to_lead_tests;
 #[cfg(test)]
 #[path = "member/idle_tests.rs"]
 mod idle_tests;
+
+#[cfg(test)]
+#[path = "member/git_boundary_tests.rs"]
+mod git_boundary_tests;

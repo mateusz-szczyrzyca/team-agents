@@ -451,6 +451,7 @@ async fn a_leftover_workspace_that_cannot_be_released_is_told_once_and_kept_for_
                 "main",
             ],
         );
+        agent_runtime::git::identity::capture(&daemon.home, &path).unwrap();
     }
 
     owner.settle_workspace_results(&team_id(0)).await.unwrap();
@@ -725,12 +726,13 @@ async fn dispatch_pool_request_preserves_cleanup_obligation_on_release_failure_a
     let repo_dir = daemon
         .home
         .worktree_dir(&record.record().requester_repo, &record.record().requester_task);
-    std::fs::create_dir_all(&repo_dir).unwrap();
-    git(&repo_dir, &["init", "-b", "main"]);
+    crate::recorded_worktree::create(&daemon.home, &repo_dir, "fixture\n");
     git(&repo_dir, &["commit", "--allow-empty", "-m", "Initial"]);
     // Git runs this hook in the newly created worktree. Locking it makes rollback
     // fail after allocation, without changing the requester's working files.
-    let hook = repo_dir.join(".git/hooks/post-checkout");
+    let hook =
+        std::path::PathBuf::from(git(&repo_dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).trim())
+            .join("hooks/post-checkout");
     std::fs::write(&hook, "#!/bin/sh\ngit worktree lock \"$PWD\"\n").unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -818,6 +820,7 @@ async fn answered_request_keeps_worker_reserved_until_workspace_release() {
                 "main",
             ],
         );
+        agent_runtime::git::identity::capture(&daemon.home, &path).unwrap();
     }
 
     owner.settle_workspace_results(&team_id(0)).await.unwrap();
@@ -1053,8 +1056,7 @@ async fn a_worker_check_judges_the_captured_commit_and_removes_its_checkout() {
 
     let (daemon, mut owner) = pair_daemon().await;
     let worktree = daemon.home.worktree_dir(&repo(), &task(2));
-    std::fs::create_dir_all(&worktree).unwrap();
-    git(&worktree, &["init", "-q", "-b", "main"]);
+    crate::recorded_worktree::create(&daemon.home, &worktree, "fixture\n");
     std::fs::write(worktree.join("marker.txt"), "judged\n").unwrap();
     git(&worktree, &["add", "-A"]);
     git(&worktree, &["commit", "-q", "-m", "Judged"]);
@@ -1106,8 +1108,7 @@ async fn a_request_without_files_captures_its_commit_before_starting_its_check()
     let daemon = Daemon::new(&pair_state(), Some(&program));
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let worktree = daemon.home.worktree_dir(&repo(), &task(2));
-    std::fs::create_dir_all(&worktree).unwrap();
-    git(&worktree, &["init", "-q", "-b", "main"]);
+    crate::recorded_worktree::create(&daemon.home, &worktree, "fixture\n");
     std::fs::write(worktree.join("marker.txt"), "judged\n").unwrap();
     git(&worktree, &["add", "-A"]);
     git(&worktree, &["commit", "-q", "-m", "Judged"]);

@@ -6,6 +6,10 @@
 mod daemon_output;
 
 #[cfg(test)]
+#[path = "support/recorded_worktree.rs"]
+mod recorded_worktree;
+
+#[cfg(test)]
 mod gate_after_answer {
     use crate::daemon_output::{self, DaemonOutputFiles};
     use std::num::NonZeroU32;
@@ -143,13 +147,13 @@ mod gate_after_answer {
         state.insert_team(team).unwrap();
         std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
         let worktree = home.worktree_dir(&repo(), &task());
-        std::fs::create_dir_all(&worktree).unwrap();
-        git(&worktree, &["init", "-q", "-b", "main"]);
+        crate::recorded_worktree::create(&home, &worktree, "Hello\n");
+        let common = PathBuf::from(git(
+            &worktree,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        ));
         // The stand-in's own files stay out of the tree, which must be clean for the gate to be recorded as clean.
-        std::fs::write(worktree.join(".git/info/exclude"), ".fake-*\n").unwrap();
-        std::fs::write(worktree.join("README.md"), "Hello\n").unwrap();
-        git(&worktree, &["add", "README.md"]);
-        git(&worktree, &["commit", "-q", "-m", "First"]);
+        std::fs::write(common.join("info/exclude"), ".fake-*\n").unwrap();
         std::fs::write(worktree.join(".fake-scenario"), scenario).unwrap();
         (dir, home, worktree)
     }

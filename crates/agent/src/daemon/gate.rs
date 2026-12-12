@@ -574,11 +574,14 @@ struct Service {
     next_log: HashMap<TaskId, NonZeroU32>,
     /// The last gate of each task that gated its commit: one entry a task, kept while the service runs.
     last: HashMap<TaskId, LastGate>,
+    /// Shared daemon factory binding task and verification Git commands to recorded creation identities.
+    task_git: agent_runtime::git::task::TaskGit,
 }
 
 impl Service {
     /// A service made of `parts`.
     fn new(parts: GateParts) -> Self {
+        let task_git = agent_runtime::git::task::TaskGit::new(parts.store.home().clone());
         Self {
             parts,
             build: Build::default(),
@@ -592,7 +595,14 @@ impl Service {
             supervisor: Supervisor::new(NonZeroUsize::MIN),
             next_log: HashMap::new(),
             last: HashMap::new(),
+            task_git,
         }
+    }
+
+    /// Uses the daemon's shared [`agent_runtime::git::task::TaskGit`] factory so refusals fail the owning task as well as the gate.
+    fn with_task_git(mut self, task_git: agent_runtime::git::task::TaskGit) -> Self {
+        self.task_git = task_git;
+        self
     }
 
     /// The verification policy and kernel capabilities fixed when the daemon starts.
@@ -693,7 +703,8 @@ impl Service {
             }
         }
         let started_at = Timestamp::now(&self.parts.clock);
-        let before = inspect(&job.worktree)
+        let before_git = self.task_git.git(&job.task, &job.worktree, lookup_identity());
+        let before = inspect(&before_git)
             .await
             .map_err(|source| GateError::Git {
                 worktree: job.worktree.as_path().to_path_buf(),
@@ -706,25 +717,15 @@ impl Service {
             return self.reuse(job, record, failures).await;
         }
         let (log, log_text) = self.open_log(&job.task).await?;
-        let checkout = self.prepare_verification(job, &before.head).await?;
-        let mode = checkout.sandbox_plan().map(agent_runtime::sandbox::SandboxPlan::mode);
-        let executed = self
-            .execute_checkout(job, &log, &checkout, started_at.as_ref().ok().copied())
-            .await;
-        let cleanup = checkout.close().await;
-        let (outcome, finished_at, after) = match executed {
-            Ok(result) => {
-                cleanup?;
-                result
-            }
-            Err(error) => {
-                if let Err(cleanup) = cleanup {
-                    // Execution already failed; preserve that cause and report teardown separately.
-                    tracing::warn!(task = %job.task, error = %error_chain(&cleanup), "cannot remove failed gate verification");
-                }
-                return Err(error);
-            }
-        };
+        let (mode, mut outcome, finished_at, after) = self
+            .run_verification_checkout(job, &before.head, &log, started_at.as_ref().ok().copied())
+            .await?;
+        if outcome == GateOutcome::Passed && self.task_git.check(&job.task).is_err() {
+            const BOUNDARY_EXIT: std::num::NonZeroI32 = std::num::NonZeroI32::new(1).unwrap();
+            outcome = GateOutcome::Failed {
+                exit_code: BOUNDARY_EXIT,
+            };
+        }
         if matches!(outcome, GateOutcome::TimedOut) {
             tracing::warn!(
                 event = LogEvent::GateTimedOut.as_str(),
@@ -776,6 +777,41 @@ impl Service {
         Ok(record)
     }
 
+    /// Prepares, executes and tears down a verification checkout for `head`, preserving primary execution errors.
+    async fn run_verification_checkout(
+        &self,
+        job: &GateJob,
+        head: &CommitId,
+        log: &Path,
+        started_at: Option<Timestamp>,
+    ) -> Result<
+        (
+            Option<agent_runtime::sandbox::SandboxMode>,
+            GateOutcome,
+            Timestamp,
+            Inspected,
+        ),
+        GateError,
+    > {
+        let checkout = self.prepare_verification(job, head).await?;
+        let mode = checkout.sandbox_plan().map(agent_runtime::sandbox::SandboxPlan::mode);
+        let executed = self.execute_checkout(job, log, &checkout, started_at).await;
+        let cleanup = checkout.close().await;
+        match executed {
+            Ok((outcome, finished_at, after)) => {
+                cleanup?;
+                Ok((mode, outcome, finished_at, after))
+            }
+            Err(error) => {
+                if let Err(cleanup) = cleanup {
+                    // Execution already failed; preserve that cause and report teardown separately.
+                    tracing::warn!(task = %job.task, error = %error_chain(&cleanup), "cannot remove failed gate verification");
+                }
+                Err(error)
+            }
+        }
+    }
+
     /// Prepares precisely the commit inspected before the gate log was claimed.
     async fn prepare_verification(&self, job: &GateJob, head: &CommitId) -> Result<VerificationCheckout, GateError> {
         let number = self
@@ -791,15 +827,24 @@ impl Service {
             .join("verify")
             .join(job.task.as_str())
             .join(number.to_string());
-        VerificationCheckout::prepare(VerificationRequest {
-            directory: absolute(&directory)?,
-            source: job.worktree.clone(),
-            head: head.clone(),
-            policy: self.verify,
-            test_lock: absolute(&self.test_lock)?,
-            temporary_root: absolute(&std::env::temp_dir())?,
-            support: self.support,
-        })
+        let source_git = self.task_git.git(
+            &job.task,
+            &job.worktree,
+            CommitIdentity::new("Verification".into(), "verification@example.com".into(), None),
+        );
+        VerificationCheckout::prepare_with_git(
+            VerificationRequest {
+                directory: absolute(&directory)?,
+                source: job.worktree.clone(),
+                head: head.clone(),
+                policy: self.verify,
+                test_lock: absolute(&self.test_lock)?,
+                temporary_root: absolute(&std::env::temp_dir())?,
+                support: self.support,
+            },
+            source_git,
+            self.parts.store.home(),
+        )
         .await
         .map_err(|source| GateError::Verification { source })
     }
@@ -916,7 +961,8 @@ impl Service {
         }
         let finished_at = Timestamp::now(&self.parts.clock)
             .inspect_err(|error| self.record_capture_loss_or_clock(job, started_at, error))?;
-        let after = inspect(checkout.checkout())
+        let after_git = self.task_git.git(&job.task, checkout.checkout(), lookup_identity());
+        let after = inspect(&after_git)
             .await
             .map_err(|source| GateError::GitAfter {
                 worktree: checkout.checkout().as_path().to_owned(),
@@ -1324,15 +1370,16 @@ impl Inspected {
     }
 }
 
+/// Commit identity for read-only gate worktree inspections.
+fn lookup_identity() -> CommitIdentity {
+    CommitIdentity::new(LOOKUP_NAME.to_owned(), LOOKUP_EMAIL.to_owned(), None)
+}
+
 /// What git says about the worktree: the commit it has out, and whether the tree is clean.
 ///
 /// A merge that waits to be committed makes the tree not clean even when it changed nothing: what the gate sees is not
 /// what the commit holds.
-async fn inspect(worktree: &AbsolutePath) -> Result<Inspected, GitError> {
-    let git = Git::new(
-        worktree.clone(),
-        CommitIdentity::new(LOOKUP_NAME.to_owned(), LOOKUP_EMAIL.to_owned(), None),
-    );
+async fn inspect(git: &Git) -> Result<Inspected, GitError> {
     let head = git.rev_parse(&Revision::Head).await?;
     let changes = git.tree_state().await?;
     let merge = git.merge_state().await?;
@@ -1355,37 +1402,26 @@ fn absolute(path: &Path) -> Result<AbsolutePath, GateError> {
     })
 }
 
-/// Runs the gate service without census requests for callers testing gate jobs alone.
-#[cfg(test)]
-pub(super) async fn run_configured(
-    jobs: mpsc::Receiver<GateJob>,
-    parts: GateParts,
-    history: History,
-    configuration: impl Into<GateConfiguration>,
-    shutdown: CancellationToken,
-) {
-    // No census requests: the sender is dropped at once, so that branch of the loop is closed from the start.
-    let (_, census) = mpsc::channel(QUEUE);
-    run_configured_with_census(jobs, census, parts, history, configuration, shutdown).await;
-}
-
-/// Runs gates and census requests one at a time until shutdown or the gate queue closes.
+/// Runs gates and census requests one at a time until shutdown or the gate queue closes,
+/// using an explicit shared [`agent_runtime::git::task::TaskGit`] factory.
 ///
 /// Stopped gate jobs keep their queue position and return `conflict` without running.
 /// Active census requests are cancelled and cleaned up before shutdown returns.
-pub(super) async fn run_configured_with_census(
+pub(super) async fn run_bound(
     mut jobs: mpsc::Receiver<GateJob>,
     mut census: mpsc::Receiver<census::CensusJob>,
     parts: GateParts,
     history: History,
     configuration: impl Into<GateConfiguration>,
+    task_git: agent_runtime::git::task::TaskGit,
     shutdown: CancellationToken,
 ) {
     let configuration = configuration.into();
     let mut service = Service::new(parts)
         .with_history(history)
         .with_build(configuration.build)
-        .with_verification(configuration.verify, probe_kernel());
+        .with_verification(configuration.verify, probe_kernel())
+        .with_task_git(task_git);
     let mut census_open = true;
     loop {
         tokio::select! {
@@ -1411,6 +1447,34 @@ pub(super) async fn run_configured_with_census(
             },
         }
     }
+}
+
+/// Runs gates and census requests one at a time until shutdown or the gate queue closes.
+#[cfg(test)]
+pub(super) async fn run_configured_with_census(
+    jobs: mpsc::Receiver<GateJob>,
+    census: mpsc::Receiver<census::CensusJob>,
+    parts: GateParts,
+    history: History,
+    configuration: impl Into<GateConfiguration>,
+    shutdown: CancellationToken,
+) {
+    let task_git = agent_runtime::git::task::TaskGit::new(parts.store.home().clone());
+    run_bound(jobs, census, parts, history, configuration, task_git, shutdown).await;
+}
+
+/// Runs the gate service without census requests for callers testing gate jobs alone.
+#[cfg(test)]
+pub(super) async fn run_configured(
+    jobs: mpsc::Receiver<GateJob>,
+    parts: GateParts,
+    history: History,
+    configuration: impl Into<GateConfiguration>,
+    shutdown: CancellationToken,
+) {
+    // No census requests: the sender is dropped at once, so that branch of the loop is closed from the start.
+    let (_, census) = mpsc::channel(QUEUE);
+    run_configured_with_census(jobs, census, parts, history, configuration, shutdown).await;
 }
 
 /// Runs a service with the default build policy for callers that do not supply configuration.

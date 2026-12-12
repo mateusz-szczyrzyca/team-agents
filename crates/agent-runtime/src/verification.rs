@@ -77,6 +77,12 @@ pub enum VerificationError {
         /// Invalid verification root.
         path: PathBuf,
     },
+    /// The freshly created verification checkout's protected identity could not be recorded.
+    #[error("cannot record verification checkout identity")]
+    Identity {
+        /// Identity capture failure.
+        source: crate::git::identity::IdentityError,
+    },
     /// Git could not create or remove the detached checkout.
     #[error("cannot {operation} verification checkout")]
     Git {
@@ -118,14 +124,42 @@ pub struct VerificationCheckout {
     retained: Option<PathBuf>,
     /// Daemon-written sandbox rules, absent only on an explicit human opt-out.
     sandbox: Option<(AbsolutePath, SandboxPlan)>,
+    /// Whether this checkout was prepared with a bound source handle and recorded identity.
+    recorded_identity: bool,
 }
 
 impl VerificationCheckout {
+    /// Creates a fresh workspace for precisely the requested commit, using `source_git` for worktree registration and
+    /// recording the new checkout's protected identity under `home`.
+    ///
+    /// # Errors
+    /// Returns [`VerificationError`] if its workspace cannot be prepared or its identity cannot be recorded.
+    pub async fn prepare_with_git(
+        request: VerificationRequest,
+        source_git: Git,
+        home: &crate::store::Home,
+    ) -> Result<Self, VerificationError> {
+        Self::prepare_inner(request, source_git, Some(home)).await
+    }
+
     /// Creates a fresh workspace for precisely the requested commit.
     ///
     /// # Errors
     /// Returns [`VerificationError`] if its workspace cannot be prepared.
     pub async fn prepare(request: VerificationRequest) -> Result<Self, VerificationError> {
+        let source_git = Git::new(
+            request.source.clone(),
+            CommitIdentity::new("Verification".into(), "verification@example.com".into(), None),
+        );
+        Self::prepare_inner(request, source_git, None).await
+    }
+
+    /// Shared workspace creation for standalone and bound-Git daemon verification.
+    async fn prepare_inner(
+        request: VerificationRequest,
+        git: Git,
+        home: Option<&crate::store::Home>,
+    ) -> Result<Self, VerificationError> {
         let plan = if request.policy.sandbox() {
             let json = rules_json(&request.directory, &request.temporary_root, &request.test_lock)?;
             let rules = SandboxRules::parse(&json).map_err(|source| VerificationError::Rules { source })?;
@@ -172,10 +206,6 @@ impl VerificationCheckout {
                 return Err(error);
             }
         };
-        let git = Git::new(
-            request.source,
-            CommitIdentity::new("Verification".into(), "verification@example.com".into(), None),
-        );
         if let Err(source) = git.worktree_add_detached(&checkout, &request.head).await {
             cleanup_directories(&request.directory, &temporary).await;
             return Err(VerificationError::Git {
@@ -194,8 +224,17 @@ impl VerificationCheckout {
             temporary,
             retained,
             sandbox,
+            recorded_identity: home.is_some(),
         };
         let initialized = async {
+            if let Some(home) = home {
+                let home = home.clone();
+                let checkout_path = workspace.checkout.as_path().to_owned();
+                tokio::task::spawn_blocking(move || crate::git::identity::capture(&home, &checkout_path))
+                    .await
+                    .map_err(|source| VerificationError::Worker { source })?
+                    .map_err(|source| VerificationError::Identity { source })?;
+            }
             workspace.prepare_caches().await?;
             workspace.prepare_sandbox(&request.test_lock).await
         }
@@ -335,13 +374,32 @@ impl VerificationCheckout {
             }
         }
         if let Err(source) = self.git.worktree_remove(&self.checkout, RemoveMode::Force).await {
-            record_cleanup(
-                &mut failure,
-                VerificationError::Git {
-                    operation: "remove",
-                    source,
-                },
-            );
+            let dotgit_present = tokio::fs::symlink_metadata(self.checkout.as_path().join(".git"))
+                .await
+                .is_ok();
+            if self.recorded_identity && matches!(source, GitError::Failed { .. }) && dotgit_present {
+                // A tampered verification checkout's `.git` fails `git worktree remove` validation; delete the
+                // checkout directory and prune its dangling registration through the bound source handle instead.
+                if let Err(error) = remove_directory(self.checkout.as_path()).await {
+                    record_cleanup(&mut failure, error);
+                } else if let Err(prune) = self.git.worktree_prune().await {
+                    record_cleanup(
+                        &mut failure,
+                        VerificationError::Git {
+                            operation: "prune",
+                            source: prune,
+                        },
+                    );
+                }
+            } else {
+                record_cleanup(
+                    &mut failure,
+                    VerificationError::Git {
+                        operation: "remove",
+                        source,
+                    },
+                );
+            }
         }
         for path in [self.directory.as_path(), self.temporary.as_path()] {
             if let Err(error) = remove_directory(path).await {

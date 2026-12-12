@@ -26,8 +26,8 @@ fn setup(pool: bool, limit: u32) -> (Daemon, Program) {
     config = format!("{config}\n[workers]\nsteps_per_task = {limit}\n");
     std::fs::write(daemon.home.config_file(), config).unwrap();
     let worktree = daemon.home.worktree_dir(&repo(), &task(2));
+    crate::recorded_worktree::create(&daemon.home, &worktree, "fixture\n");
     std::fs::create_dir_all(worktree.join(".agent")).unwrap();
-    super::super::rig::git(&worktree, &["init", "-q", "-b", "main"]);
     super::super::rig::git(&worktree, &["commit", "-q", "--allow-empty", "-m", "Base"]);
     std::fs::write(worktree.join(".agent/plan.md"), PLAN).unwrap();
     std::fs::create_dir_all(daemon.home.task_dir(&task(2))).unwrap();

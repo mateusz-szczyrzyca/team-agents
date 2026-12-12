@@ -2,6 +2,10 @@
 //! the refusal of what a run may not ask.
 
 #[cfg(test)]
+#[path = "support/recorded_worktree.rs"]
+mod recorded_worktree;
+
+#[cfg(test)]
 mod control_daemon_process {
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
@@ -149,7 +153,13 @@ mod control_daemon_process {
         state.insert_team(team).unwrap();
         std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
         let worktree = home.worktree_dir(&repo, &task);
-        std::fs::create_dir_all(&worktree).unwrap();
+        crate::recorded_worktree::create_on_branch(
+            home,
+            &worktree,
+            crate::recorded_worktree::FIXTURE_WORK_BRANCH,
+            None,
+            "fixture\n",
+        );
         std::fs::write(worktree.join(".fake-scenario"), "agent-script").unwrap();
         std::fs::write(worktree.join(".fake-agent-commands"), commands).unwrap();
         worktree.join(".fake-agent-results")

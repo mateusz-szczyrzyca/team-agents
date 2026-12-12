@@ -18,7 +18,7 @@ use agent_core::protocol::EventKind;
 use agent_core::state::{CommitId, InvalidTimestamp, Round, RunEnd, State, StopCause, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::Outgoing;
-use agent_runtime::git::{CommitIdentity, CommitTimeError, Git, GitError, Revision};
+use agent_runtime::git::{CommitTimeError, Git, GitError, Revision};
 use agent_runtime::process::error_chain;
 use agent_runtime::team_prompts::RenderTeamTextError;
 
@@ -487,10 +487,7 @@ impl Owner {
             path: path.clone(),
             source: Some(source),
         })?;
-        Ok(Git::new(
-            worktree,
-            CommitIdentity::for_agent(self.parts.settings.config.git(), &target.agent),
-        ))
+        Ok(self.task_git_for(&target.task, &worktree, &target.agent))
     }
 
     /// Puts the reminder for `lines` uncommitted lines and `minutes` minutes without a commit on the bus for the run.

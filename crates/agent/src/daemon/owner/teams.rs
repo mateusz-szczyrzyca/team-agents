@@ -40,7 +40,7 @@ use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
 use agent_runtime::request_workspace::{self, RequestWorkspace, WorkspaceRecord};
 use agent_runtime::run::compose::{PromptInput, PromptKind, PromptTexts, Serena, compose};
-use agent_runtime::run::keep_out_of_git;
+use agent_runtime::run::keep_out_of_git_with_git;
 use agent_runtime::run::{RunJob, RunVerdict};
 use agent_runtime::team_prompts::TeamPrompts;
 use serde_json::json;
@@ -416,7 +416,7 @@ impl Owner {
         }
         // The file is shared by every worktree of the repository: once is enough, before any run could commit a plan.
         let plan = [format!("/{PLAN_FILE}")];
-        if let Err(error) = keep_out_of_git(&lead.path, &plan).await {
+        if let Err(error) = keep_out_of_git_with_git(&git, &plan).await {
             self.remove_workspaces(request, &made).await;
             return Err(internal(&format!(
                 "cannot keep the plan of the tasks out of git: {}",
@@ -1334,6 +1334,18 @@ impl Owner {
         base: agent_core::ids::BranchName,
     ) -> Result<SwitchStep, SwitchError> {
         let path = self.parts.store.home().worktree_dir(repo, &assigned.task);
+        match tokio::fs::metadata(&path).await {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => {
+                return Err(SwitchError::MissingWorktree { path, source: None });
+            }
+            Err(source) => {
+                return Err(SwitchError::MissingWorktree {
+                    path,
+                    source: Some(source),
+                });
+            }
+        }
         let text = path.to_str().ok_or_else(|| SwitchError::Path {
             path: path.clone(),
             source: None,
@@ -1342,8 +1354,7 @@ impl Owner {
             path: path.clone(),
             source: Some(source),
         })?;
-        let identity = CommitIdentity::for_agent(self.parts.settings.config.git(), &assigned.agent);
-        let git = Git::new(worktree, identity);
+        let git = self.task_git_for(&assigned.task, &worktree, &assigned.agent);
         match git.quit_finished_pick().await.map_err(SwitchError::Git)? {
             PickCleared::Nothing => {}
             PickCleared::Quit(kind) => tracing::info!(
@@ -1840,10 +1851,7 @@ impl Owner {
             .to_str()
             .ok_or_else(|| PoolDispatchError::NonUtf8Path(requester_worktree.clone()))?;
         let requester_abs = AbsolutePath::from_str(requester_path_str)?;
-        let requester_git = Git::new(
-            requester_abs,
-            CommitIdentity::for_agent(self.parts.settings.config.git(), &request.from),
-        );
+        let requester_git = self.task_git_for(&requester_task, &requester_abs, &request.from);
 
         let base_commit = match &retained {
             Some(workspace) => workspace.record().base.clone(),
@@ -2635,6 +2643,14 @@ enum SwitchError {
         path: std::path::PathBuf,
         /// What is wrong with it, if the text was refused.
         source: Option<agent_core::config::InvalidValue>,
+    },
+    /// The worktree directory is missing or not a directory.
+    #[error("the worktree {path:?} is missing")]
+    MissingWorktree {
+        /// The path.
+        path: std::path::PathBuf,
+        /// OS failure if inspecting the directory failed.
+        source: Option<std::io::Error>,
     },
     /// Git refused.
     #[error("git cannot start the branch")]

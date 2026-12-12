@@ -9,7 +9,9 @@ use agent_core::protocol::{AddRefusal, AddRequest, Failure, FailureKind, Reply};
 use agent_core::state::{Member, Participant, Team, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{BusTier, MemberState, NewMember};
-use agent_runtime::git::{CommitIdentity, DeleteMode, Git, RemoveMode, Revision, WorktreeBranch};
+#[cfg(test)]
+use agent_runtime::git::CommitIdentity;
+use agent_runtime::git::{DeleteMode, Git, RemoveMode, Revision, WorktreeBranch};
 use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
 
@@ -344,10 +346,7 @@ impl Owner {
         let home = self.parts.store.home();
         let worktree = absolute(&home.worktree_dir(repo, &task))?;
         let lead_checkout = absolute(&home.worktree_dir(repo, lead_task))?;
-        let git = Git::new(
-            lead_checkout,
-            CommitIdentity::for_agent(self.parts.settings.config.git(), agent),
-        );
+        let git = self.task_git_for(lead_task, &lead_checkout, agent);
         create_worktree(&git, &worktree, &branch, base).await.map_err(|error| {
             failed(format!(
                 "cannot make the worktree of {agent} in {team_id}: {}",

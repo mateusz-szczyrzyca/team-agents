@@ -61,7 +61,7 @@ fn branch_of(state: &State, task_number: u32) -> BranchName {
 }
 
 /// A worktree of `checkout` at `path` on a new branch `branch` made from `main`.
-fn worktree(checkout: &Path, path: &Path, branch: &BranchName) {
+fn worktree(home: &agent_runtime::store::Home, checkout: &Path, path: &Path, branch: &BranchName) {
     git(
         checkout,
         &[
@@ -74,6 +74,7 @@ fn worktree(checkout: &Path, path: &Path, branch: &BranchName) {
             "main",
         ],
     );
+    agent_runtime::git::identity::capture(home, path).unwrap();
 }
 
 /// The state of [`pair_state`] with a second team, team 1 of tasks 3 and 4, which shares the agent `claude-1` with
@@ -106,8 +107,8 @@ fn make_team_files(daemon: &Daemon, checkout: &Path, state: &State, first: u32) 
     let first_dir = daemon.home.worktree_dir(&repo(), &task(first));
     let second_dir = daemon.home.worktree_dir(&repo(), &task(first + 1));
     std::fs::create_dir_all(first_dir.parent().unwrap()).unwrap();
-    worktree(checkout, &first_dir, &first_branch);
-    worktree(checkout, &second_dir, &second_branch);
+    worktree(&daemon.home, checkout, &first_dir, &first_branch);
+    worktree(&daemon.home, checkout, &second_dir, &second_branch);
     std::fs::write(first_dir.join("work.txt"), "unmerged\n").unwrap();
     git(&first_dir, &["add", "work.txt"]);
     git(&first_dir, &["commit", "-q", "-m", "unmerged work"]);
@@ -292,8 +293,8 @@ async fn a_branch_of_the_team_that_the_state_no_longer_names_is_bundled_and_dele
 /// A daemon whose two tasks, a coordinator and a member of team 0, run CLIs that never end by themselves.
 async fn running_pair() -> Daemon {
     let mut daemon = Daemon::new(&pair_state(), None);
-    daemon.scenario(1, "busy");
-    daemon.scenario(2, "busy");
+    git(&daemon.scenario(1, "busy"), &["branch", "main", "HEAD"]);
+    git(&daemon.scenario(2, "busy"), &["branch", "main", "HEAD"]);
     daemon.start().await;
     daemon.status_is(1, TaskStatus::Running).await;
     daemon.status_is(2, TaskStatus::Running).await;
@@ -374,6 +375,7 @@ async fn a_commit_only_a_detached_worktree_holds_is_fetched_back_from_the_bundle
         dir.path(),
         &["worktree", "add", "-q", "--detach", detached.to_str().unwrap(), "main"],
     );
+    agent_runtime::git::identity::capture(&daemon.home, &detached).unwrap();
     std::fs::write(detached.join("review.txt"), "a local-only commit\n").unwrap();
     git(&detached, &["add", "review.txt"]);
     git(&detached, &["commit", "-q", "-m", "local only"]);
@@ -951,7 +953,7 @@ async fn mixed_git_and_plain_worktrees_are_removed() {
     let git_tree = daemon.home.worktree_dir(&repo(), &task(1));
     let plain_tree = daemon.home.worktree_dir(&repo(), &task(2));
     std::fs::create_dir_all(git_tree.parent().unwrap()).unwrap();
-    worktree(dir.path(), &git_tree, &branch);
+    worktree(&daemon.home, dir.path(), &git_tree, &branch);
     std::fs::create_dir_all(&plain_tree).unwrap();
     std::fs::write(plain_tree.join("drawing.svg"), "<svg/>\n").unwrap();
     for number in [1, 2] {

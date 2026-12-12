@@ -1013,6 +1013,19 @@ async fn a_command_check_is_declared_when_check_seconds_is_zero() {
 async fn a_command_check_in_a_worktree_that_is_no_repository_is_a_mismatch_and_never_runs() {
     let mut daemon = with_bounces(&solo_state(), 0);
     let dir = daemon.scenario(1, "done");
+    // A directory that is no repository can no longer reach the judge since #730, so the unborn branch is the nearest reachable case.
+    for args in [
+        &["symbolic-ref", "HEAD", "refs/heads/unborn"][..],
+        &["rm", "-f", "--cached", "README.md"][..],
+    ] {
+        let status = std::process::Command::new("/usr/bin/git")
+            .arg("-C")
+            .arg(&dir)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed: {status:?}");
+    }
     std::fs::create_dir_all(dir.join(".agent")).unwrap();
     std::fs::write(
         dir.join(".agent/plan.md"),

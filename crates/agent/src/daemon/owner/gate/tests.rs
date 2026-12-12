@@ -240,8 +240,18 @@ fn gated(scenario: &str, script: &str) -> Daemon {
     assert!(!script.contains('\''), "the script is a TOML literal string");
     let daemon = Daemon::new(&solo_state(), None);
     let tree = daemon.scenario(1, scenario);
-    git(&tree, &["init", "-q", "-b", "main"]);
-    std::fs::write(tree.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    git(&tree, &["checkout", "-B", "main"]);
+    let common = std::process::Command::new("git")
+        .current_dir(&tree)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .unwrap();
+    assert!(common.status.success(), "{}", String::from_utf8_lossy(&common.stderr));
+    std::fs::write(
+        std::path::PathBuf::from(String::from_utf8(common.stdout).unwrap().trim()).join("info/exclude"),
+        ".fake-*\n",
+    )
+    .unwrap();
     std::fs::write(tree.join("README.md"), "Hello\n").unwrap();
     git(&tree, &["add", "README.md"]);
     git(&tree, &["commit", "-q", "-m", "First"]);
