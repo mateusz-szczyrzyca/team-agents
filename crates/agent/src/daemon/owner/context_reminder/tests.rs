@@ -24,7 +24,17 @@ const REMINDER: &str = "Your session holds 130000 tokens of context, 80% of its 
 /// uncommitted.
 fn repository(worktree: &std::path::Path) {
     git(worktree, &["init", "-q", "-b", "main"]);
-    std::fs::write(worktree.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    let common = std::process::Command::new("git")
+        .current_dir(worktree)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .unwrap();
+    assert!(common.status.success(), "{}", String::from_utf8_lossy(&common.stderr));
+    std::fs::write(
+        std::path::PathBuf::from(String::from_utf8(common.stdout).unwrap().trim()).join("info/exclude"),
+        ".fake-*\n",
+    )
+    .unwrap();
     git(worktree, &["commit", "-q", "--allow-empty", "-m", "Start"]);
 }
 

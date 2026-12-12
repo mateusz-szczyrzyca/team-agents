@@ -24,7 +24,15 @@ const REMINDER: &str = "You have 400 changed lines uncommitted and no commit for
 /// for itself left out of what is uncommitted.
 fn repository(worktree: &Path) {
     git(worktree, &["init", "-q", "-b", "main"]);
-    std::fs::write(worktree.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    std::fs::write(
+        std::path::PathBuf::from(git(
+            worktree,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        ))
+        .join("info/exclude"),
+        ".fake-*\n",
+    )
+    .unwrap();
     git(worktree, &["commit", "-q", "--allow-empty", "-m", "Start"]);
 }
 
