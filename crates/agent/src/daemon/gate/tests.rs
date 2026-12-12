@@ -3098,12 +3098,12 @@ fn checkout_of(record: &GateRecord) -> PathBuf {
     )
 }
 
-/// The names of the files of task `n`'s directory that start with `prefix`.
-fn task_files_starting_with(rig: &Rig, n: u32, prefix: &str) -> Vec<String> {
+/// The names of the kept step logs of the first gate of task `n`: `gate-1.<step>.log` files, not its own `gate-1.log`.
+fn kept_step_logs(rig: &Rig, n: u32) -> Vec<String> {
     std::fs::read_dir(rig.home.task_dir(&task(n)))
         .expect("task directory")
         .map(|entry| entry.expect("directory entry").file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with(prefix))
+        .filter(|name| name.starts_with("gate-1.") && name.ends_with(".log") && name != "gate-1.log")
         .collect()
 }
 
@@ -3142,7 +3142,7 @@ async fn a_passed_gate_keeps_no_step_log() {
     let record = recorded(rig.ask(1, "mkdir -p build/gate && printf 'hello\\n' > build/gate/rust-tests.log", LONG)).await;
 
     assert_eq!(record.result.outcome, GateOutcome::Passed);
-    assert_eq!(task_files_starting_with(&rig, 1, "gate-1."), Vec::<String>::new());
+    assert_eq!(kept_step_logs(&rig, 1), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -3166,7 +3166,7 @@ async fn a_step_log_that_is_a_symlink_is_not_copied_and_the_gate_is_recorded_fai
             exit_code: std::num::NonZeroI32::new(1).expect("exit code")
         }
     );
-    assert_eq!(task_files_starting_with(&rig, 1, "gate-1."), vec!["gate-1.log".to_owned()]);
+    assert_eq!(kept_step_logs(&rig, 1), Vec::<String>::new());
     let gate_log = std::fs::read_to_string(record.result.log.as_path()).expect("gate log");
     assert!(!gate_log.contains("full log:"), "no step log is named: {gate_log:?}");
 }
