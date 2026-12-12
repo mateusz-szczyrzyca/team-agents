@@ -394,6 +394,7 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `gate_plan_unreadable` | `warn` | The worktree plan cannot parse, so the gate is refused before running or recording anything (`task`, `error`); a file-read failure warns and allows the gate to proceed. |
 | `gate_timed_out` | `warn` | A gate command exceeds its timeout and is killed. |
 | `gate_dirty_tree` | `warn` | A gate runs on or leaves a dirty worktree or moves `HEAD`. |
+| `gate_log_copy_failed` | `warn` | A full log of a failed gate step cannot be copied to `tasks/<task>/gate-N.<step>.log` (`task`, `path`, `error`); the gate's outcome is not changed. |
 | `state_save_failed` | `error` | The daemon's state file cannot be saved. |
 | `questions_file_invalid` | `warn` | A questions file is missing or not valid, or cannot be prepared, watched or opened. |
 | `configuration_name_missing` | `error` | An agent, investigator, or repository named in the state or a request is no longer in `agents.toml`. |
