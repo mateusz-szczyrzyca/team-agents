@@ -1155,3 +1155,7 @@ async fn pushed_head(git: &Git, branch: &BranchName) -> Result<Option<CommitId>,
 }
 
 mod release;
+
+#[cfg(test)]
+#[path = "tests/census.rs"]
+mod census_tests;
