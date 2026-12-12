@@ -54,6 +54,16 @@ const FAILED_RUNS_PER_COMMIT: u32 = 2;
 /// before you try again": it ran no check, so it tells nothing about the commit and does not count as a failure.
 const LOCK_BUSY_EXIT: i32 = 75;
 
+/// [`LOCK_BUSY_EXIT`] as a non-zero exit code for [`GateOutcome::Failed`], proven non-zero at compile time.
+const LOCK_BUSY_CODE: NonZeroI32 = NonZeroI32::new(LOCK_BUSY_EXIT).unwrap();
+
+/// How long a gate may wait for the machine test lock in one stretch before it is stopped and recorded as if the lock
+/// had refused it: a wait longer than this is not the gate's own work and is told as a busy lock.
+pub(super) const LOCK_WAIT_LIMIT: Duration = Duration::from_mins(90);
+
+/// How often the timeout of a running command is checked: a wait for the machine test lock is seen at the next tick.
+const TIMEOUT_TICK: Duration = Duration::from_secs(2);
+
 /// What the service is made of.
 pub(super) struct GateParts {
     /// The store, for the layout of the home, the activity logs and the records.
@@ -68,6 +78,8 @@ pub(super) struct GateParts {
     pub(super) agent_path: Vec<AbsolutePath>,
     /// How long a stopped gate has to end after `SIGTERM` before `SIGKILL`.
     pub(super) stop_grace: Duration,
+    /// How long a gate may wait for the machine test lock in one stretch before it is stopped as a busy lock.
+    pub(super) lock_wait_limit: Duration,
 }
 
 /// Policies fixed when the gate service starts.
@@ -185,6 +197,16 @@ const PATH_VARIABLE: &str = "PATH";
 /// The variable that makes `tools/test-lock.sh` wait in line for the machine's test lock instead of refusing at once:
 /// a gate the daemon runs waits for another test run to end rather than fail for it.
 const TEST_LOCK_WAIT_VARIABLE: &str = "TEST_LOCK_WAIT";
+
+/// The variable that names the file `tools/test-lock.sh` marks its wait in, so the daemon can pause the gate's timeout
+/// while it waits for the machine test lock.
+const TEST_LOCK_MARK_VARIABLE: &str = "TEST_LOCK_MARK";
+
+/// The name of the wait mark inside a checkout's temporary directory.
+const TEST_LOCK_MARK_FILE: &str = "test-lock.mark";
+
+/// Maximum bytes read from a gate command's wait mark (`waiting <unix>` or `held <unix>`).
+const TEST_LOCK_MARK_MAX_BYTES: usize = 64;
 
 /// Maximum bytes accepted for the wrapper transcript or its small verification record.
 const VERIFICATION_METADATA_BYTES: usize = 4096;
@@ -524,6 +546,15 @@ struct LastGate {
     failures: u32,
 }
 
+/// The task and wait-mark path watched for a gate command that may wait in line for the machine test lock.
+#[derive(Debug, Clone, Copy)]
+struct LockWatch<'a> {
+    /// The task the command judges, logged when a wait for the test lock runs past the limit.
+    task: &'a TaskId,
+    /// The file `tools/test-lock.sh` marks its wait in.
+    mark: &'a Path,
+}
+
 /// How long a command may run and what stops it early: the gate job's, or a census listing's own.
 #[derive(Debug, Clone, Copy)]
 struct RunControl<'a> {
@@ -531,26 +562,142 @@ struct RunControl<'a> {
     timeout: Duration,
     /// Cancelled when the work the command belongs to is cancelled: the command is stopped.
     cancel: &'a CancellationToken,
+    /// The task and wait mark watched for a wait in line for the machine test lock; `None` for commands that never
+    /// watch a mark (the census listings).
+    lock_watch: Option<LockWatch<'a>>,
 }
 
 impl<'a> RunControl<'a> {
-    /// The control the gate `job` runs its commands with.
+    /// The control the gate `job` runs its non-gate helper commands with (no wait mark watched).
     fn of(job: &'a GateJob) -> Self {
         Self {
             timeout: job.timeout,
             cancel: &job.cancel,
+            lock_watch: None,
+        }
+    }
+
+    /// The control the gate `job` runs its gate command with, watching `mark` for a wait in line for the machine test
+    /// lock.
+    fn for_gate(job: &'a GateJob, mark: &'a Path) -> Self {
+        Self {
+            timeout: job.timeout,
+            cancel: &job.cancel,
+            lock_watch: Some(LockWatch { task: &job.task, mark }),
         }
     }
 }
 
 /// What a wait for the gate command saw.
-enum Ended {
+enum Ended<'a> {
     /// The command ended.
     Exited(Result<ExitReport, ProcessError>),
     /// It ran over its timeout.
     TimedOut,
+    /// It waited for the machine test lock in one stretch longer than the limit.
+    LockWaitExpired {
+        /// The task whose gate waited past the limit.
+        task: &'a TaskId,
+        /// How long it waited in that one stretch, for the log.
+        waited: Duration,
+    },
     /// The job was cancelled.
     Cancelled,
+}
+
+/// What ended the wait for a command before it finished.
+#[derive(Debug, PartialEq, Eq)]
+enum Expired {
+    /// The command ran over its timeout, the time it spent waiting for the machine test lock not counted.
+    Timeout,
+    /// The command waited for the machine test lock in one stretch longer than the limit.
+    LockWait {
+        /// How long it waited in that one stretch, for the log.
+        waited: Duration,
+    },
+}
+
+/// State observed in a gate command's machine test-lock wait mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitMark {
+    /// The command is waiting in line for the lock.
+    Waiting,
+    /// The command holds the lock; `changed_at` is when the mark switched to `held`, if known.
+    Held {
+        /// Modification time or timestamp of the `held` mark, if available.
+        changed_at: Option<std::time::SystemTime>,
+    },
+    /// No readable, within-bound wait mark, or content that is neither `waiting` nor `held`.
+    Inactive,
+}
+
+/// Tracks active vs. lock-wait time across ticks of a gate command's timeout watch.
+struct TimeoutTracker {
+    /// When the command started.
+    started: std::time::Instant,
+    /// Timestamp of the previous tick (or `started` before the first tick).
+    last_tick: std::time::Instant,
+    /// Total time spent waiting for the machine test lock (excluded from `timeout`).
+    paused: Duration,
+    /// Duration of the current uninterrupted stretch spent waiting for the lock.
+    wait_streak: Duration,
+    /// Whether the previous tick observed [`WaitMark::Waiting`].
+    was_waiting: bool,
+    /// Active-time limit for the command.
+    timeout: Duration,
+    /// Maximum duration allowed for one uninterrupted wait stretch.
+    lock_wait_limit: Duration,
+}
+
+impl TimeoutTracker {
+    /// Starts tracking a command launched at `started` with `timeout` and `lock_wait_limit`.
+    const fn new(started: std::time::Instant, timeout: Duration, lock_wait_limit: Duration) -> Self {
+        Self {
+            started,
+            last_tick: started,
+            paused: Duration::ZERO,
+            wait_streak: Duration::ZERO,
+            was_waiting: false,
+            timeout,
+            lock_wait_limit,
+        }
+    }
+
+    /// Advances the tracker to `now` (wall clock `now_wall`) after observing `mark`.
+    fn advance(&mut self, now: std::time::Instant, now_wall: std::time::SystemTime, mark: WaitMark) -> Option<Expired> {
+        let tick = now.saturating_duration_since(self.last_tick);
+        self.last_tick = now;
+        match mark {
+            WaitMark::Waiting => {
+                self.paused = self.paused.saturating_add(tick);
+                self.wait_streak = self.wait_streak.saturating_add(tick);
+                self.was_waiting = true;
+                if self.wait_streak > self.lock_wait_limit {
+                    return Some(Expired::LockWait {
+                        waited: self.wait_streak,
+                    });
+                }
+            }
+            WaitMark::Held { changed_at } => {
+                if self.was_waiting {
+                    // Credit the portion of this tick spent waiting before the mark switched to `held`.
+                    let waiting_part = changed_at.map_or(Duration::ZERO, |at| {
+                        let held_for = now_wall.duration_since(at).unwrap_or(Duration::ZERO);
+                        tick.saturating_sub(held_for)
+                    });
+                    self.paused = self.paused.saturating_add(waiting_part);
+                    self.was_waiting = false;
+                }
+                self.wait_streak = Duration::ZERO;
+            }
+            WaitMark::Inactive => {
+                self.was_waiting = false;
+                self.wait_streak = Duration::ZERO;
+            }
+        }
+        let active = now.saturating_duration_since(self.started).saturating_sub(self.paused);
+        (active >= self.timeout).then_some(Expired::Timeout)
+    }
 }
 
 /// The service: the state of the loop that runs the jobs.
@@ -922,8 +1069,9 @@ impl Service {
         } else {
             None
         };
+        let mark = checkout.temporary().as_path().join(TEST_LOCK_MARK_FILE);
         let captured = self
-            .checkout_command(RunControl::of(job), log, checkout, self.spec(job, log)?)
+            .checkout_command(RunControl::for_gate(job, &mark), log, checkout, self.spec(job, log)?)
             .await?;
         let mut outcome = captured.outcome;
         let listed = match listed {
@@ -984,6 +1132,14 @@ impl Service {
             self.check_wrapper().await?;
         }
         let mut spec = checkout.process_spec(spec, &self.parts.agent_binary_dir)?;
+        // The wait mark lives in the checkout's temporary directory, which the sandbox leaves writable.
+        if let Some(watch) = run.lock_watch {
+            let mark_name = EnvName::from_str(TEST_LOCK_MARK_VARIABLE).map_err(|source| GateError::EnvName {
+                name: TEST_LOCK_MARK_VARIABLE,
+                source,
+            })?;
+            spec.env.insert(mark_name, watch.mark.display().to_string());
+        }
         let diagnostics = log.with_extension("sandbox");
         if checkout.sandbox_plan().is_some() {
             tokio::fs::OpenOptions::new()
@@ -1236,6 +1392,34 @@ impl Service {
         })
     }
 
+    /// The wait for the command of `run` to end, checked every [`TIMEOUT_TICK`]: the time the command spends waiting
+    /// for the machine test lock does not count towards `run.timeout`, and a wait in one stretch longer than the lock
+    /// wait limit ends it as [`Ended::LockWaitExpired`].
+    async fn timeout_watch<'a>(&self, run: RunControl<'a>, started: std::time::Instant) -> Ended<'a> {
+        let mut tracker = TimeoutTracker::new(started, run.timeout, self.parts.lock_wait_limit);
+        loop {
+            tokio::time::sleep(TIMEOUT_TICK).await;
+            let mark = match run.lock_watch {
+                Some(watch) => read_wait_mark(watch.mark).await,
+                None => WaitMark::Inactive,
+            };
+            let now = std::time::Instant::now();
+            let now_wall = std::time::SystemTime::now();
+            if let Some(expired) = tracker.advance(now, now_wall, mark) {
+                return match expired {
+                    Expired::Timeout => Ended::TimedOut,
+                    Expired::LockWait { waited } => match run.lock_watch {
+                        Some(watch) => Ended::LockWaitExpired {
+                            task: watch.task,
+                            waited,
+                        },
+                        None => Ended::TimedOut,
+                    },
+                };
+            }
+        }
+    }
+
     /// Runs the command of `job` to its end, its timeout or its cancellation.
     async fn run_command(
         &self,
@@ -1256,7 +1440,7 @@ impl Service {
         .map_err(|source| GateError::Start { source })?;
         let ended = tokio::select! {
             exit = process.wait() => Ended::Exited(exit),
-            () = tokio::time::sleep(run.timeout) => Ended::TimedOut,
+            expired = self.timeout_watch(run, started) => expired,
             () = run.cancel.cancelled() => Ended::Cancelled,
             () = halt.cancelled() => Ended::Cancelled,
         };
@@ -1279,6 +1463,23 @@ impl Service {
                 process.stop(grace).await.map_err(supervise)?;
                 log_outside_call("gate", &command_args, duration, None, "timed_out");
                 Ok(GateOutcome::TimedOut)
+            }
+            Ended::LockWaitExpired { task, waited } => {
+                process.stop(grace).await.map_err(supervise)?;
+                log_outside_call("gate", &command_args, duration, None, "timed_out");
+                // Milliseconds only overflow u64 after ~584 million years; saturating to u64::MAX is intentional for
+                // the diagnostic log field.
+                let waited_ms = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX);
+                tracing::warn!(
+                    event = LogEvent::GateLockWaitExpired.as_str(),
+                    task = task.as_str(),
+                    waited_ms,
+                    "a gate waited too long for the machine test lock"
+                );
+                // The lock refused the gate as surely as if the command had exited with the busy code: it ran no check.
+                Ok(GateOutcome::Failed {
+                    exit_code: LOCK_BUSY_CODE,
+                })
             }
             Ended::Cancelled => {
                 process.stop(grace).await.map_err(supervise)?;
@@ -1363,6 +1564,33 @@ impl Inspected {
             GateTree::NotClean
         }
     }
+}
+
+/// Reads the wait mark at `mark` with a strict byte bound ([`TEST_LOCK_MARK_MAX_BYTES`]): a missing, unreadable, or
+/// oversized mark counts as [`WaitMark::Inactive`] (old commits without the marker keep existing timeout behaviour,
+/// and an untrusted gate cannot grow daemon memory).
+async fn read_wait_mark(mark: &Path) -> WaitMark {
+    let Ok(Some(file)) = read_text_file(mark, TEST_LOCK_MARK_MAX_BYTES).await else {
+        return WaitMark::Inactive;
+    };
+    if file.text.starts_with("waiting") {
+        WaitMark::Waiting
+    } else if let Some(rest) = file.text.strip_prefix("held") {
+        let changed_at = tokio::fs::metadata(mark)
+            .await
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .or_else(|| parse_mark_timestamp(rest));
+        WaitMark::Held { changed_at }
+    } else {
+        WaitMark::Inactive
+    }
+}
+
+/// Parses the optional Unix-seconds timestamp after `held` in a wait mark.
+fn parse_mark_timestamp(rest: &str) -> Option<std::time::SystemTime> {
+    let seconds: u64 = rest.trim().parse().ok()?;
+    std::time::SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
 }
 
 /// Commit identity for read-only gate worktree inspections.

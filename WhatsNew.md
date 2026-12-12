@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.306.0 · agent-core 0.270.0 · agent-runtime 0.222.0 — 12.12.2026 — PR #813
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] A gate that waits in line for the test lock no longer times out for it: the timeout counts only the gate's own work, and a gate that waited too long is ended as "test lock busy", not as a failure that blocks the next gate.
+
 ## agent 0.305.0 · agent-core 0.269.0 · agent-runtime 0.221.0 — 12.12.2026 — PR #801
 
 ### Enhancements

@@ -862,6 +862,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::GateCannotStart,
             LogEvent::GatePlanUnreadable,
             LogEvent::GateTimedOut,
+            LogEvent::GateLockWaitExpired,
             LogEvent::GateDirtyTree,
             LogEvent::TestCensusMismatch,
             LogEvent::QuestionsFileInvalid,
@@ -1328,6 +1329,7 @@ async fn record_gate_failure_events(dir: &Path, history: History) {
         agent_binary_dir: abs(Path::new("/opt/bin")),
         agent_path: vec![abs(Path::new("/usr/bin")), abs(Path::new("/bin"))],
         stop_grace: Duration::from_secs(1),
+        lock_wait_limit: crate::daemon::gate::LOCK_WAIT_LIMIT,
     };
     let worktree = gate_daemon.home.worktree_dir(&crate::fixtures::repo(), &task(1));
     crate::recorded_worktree::create(&gate_daemon.home, &worktree, "fixture\n");
@@ -1393,6 +1395,87 @@ async fn record_gate_failure_events(dir: &Path, history: History) {
     gate_task.await.unwrap();
 }
 
+/// Exercises `GateLockWaitExpired` via `gate::run_configured`: a gate command that marks a wait for the machine test
+/// lock longer than the wait limit is stopped as a busy lock and records the wait.
+async fn record_gate_lock_wait_event(history: History) {
+    let gate_daemon = Daemon::new(&solo_state(), None);
+    let gate_store = Arc::new(
+        agent_runtime::store::StateStore::open(gate_daemon.home.clone())
+            .await
+            .unwrap(),
+    );
+    let (events_tx, _events_rx) = tokio::sync::broadcast::channel(16);
+    let (gate_queue, gate_rx) = crate::daemon::gate::GateQueue::new();
+    let gate_shutdown = tokio_util::sync::CancellationToken::new();
+    let abs = |p: &Path| p.to_str().unwrap().parse::<agent_core::config::AbsolutePath>().unwrap();
+    let gate_parts = crate::daemon::gate::GateParts {
+        store: Arc::clone(&gate_store),
+        clock: SharedClock::new(gate_daemon.clock.clone()),
+        events: events_tx,
+        agent_binary_dir: abs(Path::new("/opt/bin")),
+        agent_path: vec![abs(Path::new("/usr/bin")), abs(Path::new("/bin"))],
+        stop_grace: Duration::from_secs(1),
+        // A wait past this limit ends the gate, so the test needs only a short one.
+        lock_wait_limit: Duration::from_secs(1),
+    };
+    let worktree = gate_daemon.home.worktree_dir(&crate::fixtures::repo(), &task(1));
+    crate::recorded_worktree::create(&gate_daemon.home, &worktree, "fixture\n");
+    for args in [
+        &["config", "user.name", "Test"][..],
+        &["config", "user.email", "test@example.com"][..],
+        &["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "init"][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&worktree)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    // The command marks a wait for the machine test lock in the checkout's temporary directory and keeps working.
+    let script = "printf 'waiting %s\\n' \"$(date +%s)\" > \"$TEST_LOCK_MARK\"; sleep 30";
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    gate_queue
+        .enqueue(crate::daemon::gate::GateJob {
+            task: task(1),
+            team: team_id(0),
+            worktree: abs(&worktree),
+            command: agent_core::config::CommandLine::try_from(vec![
+                "sh".to_owned(),
+                "-c".to_owned(),
+                script.to_owned(),
+            ])
+            .unwrap(),
+            timeout: Duration::from_secs(30),
+            answered_at: None,
+            cancel: tokio_util::sync::CancellationToken::new(),
+            hold: None,
+            reply,
+        })
+        .unwrap();
+    // The gate of this test judges its record, not the sandbox: the daemon directory here has no `agent` wrapper.
+    let policy = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\n",
+    )
+    .unwrap();
+    let gate_task = tokio::spawn(
+        crate::daemon::gate::run_configured(
+            gate_rx,
+            gate_parts,
+            history,
+            crate::daemon::gate::GateConfiguration::from(&policy),
+            gate_shutdown.clone(),
+        )
+        .with_subscriber(tracing::dispatcher::get_default(Clone::clone)),
+    );
+    answer.await.unwrap().unwrap();
+    gate_shutdown.cancel();
+    gate_task.await.unwrap();
+}
+
 /// Records a census mismatch through the configured gate service.
 async fn record_census_failure_event(history: History) {
     use std::os::unix::fs::PermissionsExt;
@@ -1426,6 +1509,7 @@ echo '{"rust-suites":{"fixture":{"testcases":{"a":{"ignored":false}}}}}'
         agent_binary_dir: abs(Path::new("/opt/bin")),
         agent_path: vec![abs(&bin), abs(Path::new("/usr/bin")), abs(Path::new("/bin"))],
         stop_grace: Duration::from_secs(1),
+        lock_wait_limit: crate::daemon::gate::LOCK_WAIT_LIMIT,
     };
     let worktree = gate_daemon.home.worktree_dir(&crate::fixtures::repo(), &task(1));
     crate::recorded_worktree::create(&gate_daemon.home, &worktree, "fixture\n");
@@ -1555,6 +1639,7 @@ fn assert_owner_and_gate_failure_logs(logs: &[agent_core::log::LogEntry], observ
         (LogEvent::GitCallFailed, Some(team_id(0)), Some(task(1))),
         (LogEvent::GateCannotStart, Some(team_id(0)), Some(task(1))),
         (LogEvent::GateTimedOut, Some(team_id(0)), Some(task(1))),
+        (LogEvent::GateLockWaitExpired, Some(team_id(0)), Some(task(1))),
         (LogEvent::GateDirtyTree, Some(team_id(0)), Some(task(1))),
         (LogEvent::TestCensusMismatch, Some(team_id(0)), Some(task(1))),
     ] {
@@ -1605,6 +1690,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     Box::pin(async {
         Box::pin(record_owner_and_runtime_failure_events(dir.path(), &base_daemon)).await;
         record_gate_failure_events(dir.path(), started.history.clone()).await;
+        record_gate_lock_wait_event(started.history.clone()).await;
         record_census_failure_event(started.history.clone()).await;
         // A run's request without a live credential is refused by the daemon's gate, the production path that
         // logs control_refused (crates/agent/src/daemon/access.rs).
@@ -2028,6 +2114,7 @@ async fn record_gate_plan_unreadable(observed: &mut BTreeSet<LogEvent>) {
         agent_binary_dir: abs(Path::new("/opt/bin")),
         agent_path: vec![abs(Path::new("/usr/bin")), abs(Path::new("/bin"))],
         stop_grace: Duration::from_secs(1),
+        lock_wait_limit: crate::daemon::gate::LOCK_WAIT_LIMIT,
     };
     let (reply, answer) = tokio::sync::oneshot::channel();
     queue

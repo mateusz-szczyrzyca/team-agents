@@ -8,6 +8,9 @@
 #   would let two runs hold "the" lock at once.
 # - Busy: refuses at once with the message every agent knows, and who holds it; exit 75. TEST_LOCK_WAIT=1 (or
 #   GATE_WAIT=1) waits instead.
+# - TEST_LOCK_MARK, when set, is where the wait in line is marked: `waiting <unix seconds>` before the wait and `held
+#   <unix seconds>` once the lock is taken, each written whole. The daemon's gate reads it to pause its timeout while
+#   the gate waits; a mark that cannot be written is told and never stops the run.
 # - A holder that died frees the lock at once: the kernel releases a flock with the last process holding it, and only
 #   this script holds it (the command does not inherit its descriptor).
 # - A holder is taken for hung, its test run (process group) stopped and the lock taken over, when it is alive past
@@ -33,6 +36,7 @@ STALE_MIN=${TEST_LOCK_STALE_MIN:-10}                  # a holder older than this
 IDLE_SEC=${TEST_LOCK_IDLE_SEC:-60}                    # a holder past STALE_MIN is idle after this many seconds without CPU
 MAX_MIN=${TEST_LOCK_MAX_MIN:-30}                      # a holder older than this many minutes is taken for hung, busy or not
 WAIT=${TEST_LOCK_WAIT:-${GATE_WAIT:-}}                # non-empty: wait for the lock instead of refusing
+MARK=${TEST_LOCK_MARK:-}                              # when set: the file the wait in line is marked in, `waiting`/`held`
 EXIT_BUSY=75                                          # EX_TEMPFAIL: try again later
 QUEUE=$LOCK_FILE.queue                                # the waiters' line: a file each, <start in ns>-<pidns inode>-<pid>
 PROGRESS=$LOCK_FILE.progress                          # the last sample of the holder's CPU: pgid=, cpu=, at= (epoch seconds)
@@ -205,6 +209,24 @@ take_over() {
   exit 1
 }
 
+# mark — writes `<state> <unix seconds>` whole into the wait mark $MARK: `waiting` before the wait in line, `held` once
+# the lock is taken. A write that fails is told on one stderr line and never stops the run. Argument: the state.
+mark() {
+  local state="$1" tmp err
+  [[ -n $MARK ]] || return 0
+  tmp="$MARK.$$"
+  if ! err=$({ printf '%s %s\n' "$state" "$(date +%s)" > "$tmp"; } 2>&1); then
+    echo "test-lock: cannot write the wait mark $tmp: $err" >&2
+    return 0
+  fi
+  if ! err=$(mv -f "$tmp" "$MARK" 2>&1); then
+    echo "test-lock: cannot replace the wait mark $MARK: $err" >&2
+    if ! err=$(rm -f "$tmp" 2>&1); then
+      echo "test-lock: cannot remove the failed mark $tmp: $err" >&2
+    fi
+  fi
+}
+
 # acquire — takes the lock in turn: at once when free and nobody waits; busy or someone waiting: refuses (exit 75), or
 # with TEST_LOCK_WAIT takes a place in line and waits for its turn; the first in line stops a stale holder of its own
 # PID namespace, and only reports a holder of another one
@@ -220,6 +242,7 @@ acquire() {
     exec 8>> "$tmp_place" || { echo "test-lock: cannot take a place in $QUEUE" >&2; exit 1; }
     flock -n 8 || { echo "test-lock: cannot hold the place $tmp_place" >&2; exit 1; }
     mv -f "$tmp_place" "$QUEUE/$mine" || { echo "test-lock: cannot name the place $QUEUE/$mine" >&2; exit 1; }
+    mark waiting
   fi
   while :; do
     first=$(waiters | head -n 1)
@@ -268,6 +291,7 @@ acquire() {
 }
 
 acquire
+mark held
 export TEST_LOCK_HELD=$$
 
 # the command in its own process group: a hung run is stopped as a whole, the agent's shell around it is not. Job

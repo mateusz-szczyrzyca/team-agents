@@ -139,6 +139,8 @@ pub enum LogEvent {
     GatePlanUnreadable,
     /// A gate command exceeds its timeout and is killed.
     GateTimedOut,
+    /// A gate waited for the machine test lock in one stretch longer than the limit and is stopped as a busy lock.
+    GateLockWaitExpired,
     /// A gate runs on or leaves a dirty worktree or moves `HEAD`.
     GateDirtyTree,
     /// The daemon's state file or the activity log of a task cannot be saved.
@@ -416,6 +418,7 @@ impl LogEvent {
             | Self::GatePlanUnreadable
             | Self::TestCensusMismatch
             | Self::GateTimedOut
+            | Self::GateLockWaitExpired
             | Self::GateDirtyTree
             | Self::QuestionsFileInvalid
             | Self::RestartCorrected

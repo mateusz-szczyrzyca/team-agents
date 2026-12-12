@@ -315,6 +315,12 @@ impl VerificationCheckout {
         &self.directory
     }
 
+    /// Independent temporary directory of this checkout, writable by the verified command.
+    #[must_use]
+    pub const fn temporary(&self) -> &AbsolutePath {
+        &self.temporary
+    }
+
     /// Kernel protections the wrapper must report before executing the command.
     #[must_use]
     pub fn sandbox_plan(&self) -> Option<&SandboxPlan> {

@@ -453,6 +453,7 @@ async fn run_with_rng_and_log_layer(
         agent_binary_dir,
         agent_path: settings.config.binaries().agent_path.clone(),
         stop_grace: timings.run.stop_grace,
+        lock_wait_limit: gate::LOCK_WAIT_LIMIT,
     };
     let (census, census_jobs) = gate::CensusQueue::new();
     let gate_service = gate::run_bound(
