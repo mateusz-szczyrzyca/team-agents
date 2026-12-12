@@ -416,8 +416,7 @@ impl Owner {
         }
         // The file is shared by every worktree of the repository: once is enough, before any run could commit a plan.
         let plan = [format!("/{PLAN_FILE}")];
-        let lead_git = self.task_git_for(&lead.task, &lead.path, &lead.agent);
-        if let Err(error) = keep_out_of_git_with_git(&lead_git, &plan).await {
+        if let Err(error) = keep_out_of_git_with_git(&git, &plan).await {
             self.remove_workspaces(request, &made).await;
             return Err(internal(&format!(
                 "cannot keep the plan of the tasks out of git: {}",
@@ -1335,6 +1334,18 @@ impl Owner {
         base: agent_core::ids::BranchName,
     ) -> Result<SwitchStep, SwitchError> {
         let path = self.parts.store.home().worktree_dir(repo, &assigned.task);
+        match tokio::fs::metadata(&path).await {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => {
+                return Err(SwitchError::MissingWorktree { path, source: None });
+            }
+            Err(source) => {
+                return Err(SwitchError::MissingWorktree {
+                    path,
+                    source: Some(source),
+                });
+            }
+        }
         let text = path.to_str().ok_or_else(|| SwitchError::Path {
             path: path.clone(),
             source: None,
@@ -2632,6 +2643,14 @@ enum SwitchError {
         path: std::path::PathBuf,
         /// What is wrong with it, if the text was refused.
         source: Option<agent_core::config::InvalidValue>,
+    },
+    /// The worktree directory is missing or not a directory.
+    #[error("the worktree {path:?} is missing")]
+    MissingWorktree {
+        /// The path.
+        path: std::path::PathBuf,
+        /// OS failure if inspecting the directory failed.
+        source: Option<std::io::Error>,
     },
     /// Git refused.
     #[error("git cannot start the branch")]
