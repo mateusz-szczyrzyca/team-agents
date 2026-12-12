@@ -349,11 +349,43 @@ async fn load_daemon_texts(setup: &DaemonSetup, settings: &Settings) -> Result<D
     })
 }
 
+/// Opens the state store of the home. A home already held by another daemon is reported as such, not as an I/O error.
+async fn open_store(home: &Home) -> Result<Arc<StateStore>, DaemonError> {
+    match StateStore::open(home.clone()).await {
+        Ok(store) => Ok(Arc::new(store)),
+        Err(StoreError::HomeLocked { path }) => Err(DaemonError::AlreadyRunning { path }),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The directory of the agent binary the daemon runs: the one the setup gives (tests), or the one next to this executable.
+fn binary_dir_of_setup(configured: Option<AbsolutePath>) -> Result<AbsolutePath, DaemonError> {
+    match configured {
+        Some(dir) => Ok(dir),
+        None => Ok(resolve_agent_binary_dir()?),
+    }
+}
+
+/// The timings of a daemon: the ones the setup gives (tests), or the defaults with the watchdog of the configuration.
+fn configured_timings(configured: Option<Timings>, settings: &Settings) -> Timings {
+    configured.unwrap_or_else(|| Timings {
+        tick: TICK,
+        run: RunTimings::from_config(settings.config.watchdog()),
+    })
+}
+
+/// Builds the gate that every request passes before its dispatch: the owner's token is always accepted, and a missing
+/// token is refused only when `[control] require_token` is set.
+fn access_gate(settings: &Settings, owner_token: ControlToken, run_tokens: RunTokens) -> Arc<access::AccessGate> {
+    let requirement = if settings.config.control().require_token() {
+        TokenRequirement::Required
+    } else {
+        TokenRequirement::Optional
+    };
+    Arc::new(access::AccessGate::new(owner_token, requirement, run_tokens))
+}
+
 /// Runs the daemon with either the process-wide logging layer supplied by the command or a scoped test layer.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the start and the stop of the daemon are one sequence; the owner's token adds one step to each"
-)]
 async fn run_with_rng_and_log_layer(
     setup: DaemonSetup,
     surroundings: Surroundings,
@@ -361,40 +393,21 @@ async fn run_with_rng_and_log_layer(
     shutdown: CancellationToken,
     installed_log_layer: Option<HistoryLayer>,
 ) -> Result<(), DaemonError> {
-    let store = match StateStore::open(setup.home.clone()).await {
-        Ok(store) => Arc::new(store),
-        Err(StoreError::HomeLocked { path }) => return Err(DaemonError::AlreadyRunning { path }),
-        Err(error) => return Err(error.into()),
-    };
+    let store = open_store(&setup.home).await?;
     let settings = Arc::new(Settings::load(&setup.home).await?);
     let log_layer = daemon_log_layer(&settings, &setup, installed_log_layer);
     let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(log_layer.clone()).into();
     let daemon_texts = load_daemon_texts(&setup, &settings).await?;
     let bus = make_bus(&setup.home, &settings);
     let state = store.load().await?;
-    let timings = setup.timings.unwrap_or_else(|| Timings {
-        tick: TICK,
-        run: RunTimings::from_config(settings.config.watchdog()),
-    });
+    let timings = configured_timings(setup.timings, &settings);
     let opened = history::open(&settings, &setup.home)
         .with_subscriber(dispatch.clone())
         .await;
     log_layer.attach_history(opened.history.clone());
-    let agent_binary_dir = match setup.agent_binary_dir {
-        Some(dir) => dir,
-        None => resolve_agent_binary_dir()?,
-    };
+    let agent_binary_dir = binary_dir_of_setup(setup.agent_binary_dir)?;
     let (owner_token, run_tokens) = control_credentials(&log_layer)?;
-    let requirement = if settings.config.control().require_token() {
-        TokenRequirement::Required
-    } else {
-        TokenRequirement::Optional
-    };
-    let access = Arc::new(access::AccessGate::new(
-        owner_token.clone(),
-        requirement,
-        run_tokens.clone(),
-    ));
+    let access = access_gate(&settings, owner_token.clone(), run_tokens.clone());
     let engine = RunEngine::new(EngineParts {
         store: Arc::clone(&store),
         texts: Arc::clone(&daemon_texts.texts),
