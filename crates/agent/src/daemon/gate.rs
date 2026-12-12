@@ -593,6 +593,7 @@ enum Ended {
 }
 
 /// What ended the wait for a command before it finished.
+#[derive(Debug, PartialEq, Eq)]
 enum Expired {
     /// The command ran over its timeout, the time it spent waiting for the machine test lock not counted.
     Timeout,
@@ -601,6 +602,45 @@ enum Expired {
         /// How long it waited in that one stretch, for the log.
         waited: Duration,
     },
+}
+
+/// State observed in a gate command's machine test-lock wait mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitMark {
+    /// The command is waiting in line for the lock.
+    Waiting,
+    /// The command holds the lock; `changed_at` is when the mark switched to `held`, if known.
+    Held {
+        /// Modification time or timestamp of the `held` mark, if available.
+        changed_at: Option<std::time::SystemTime>,
+    },
+    /// No readable, within-bound wait mark, or content that is neither `waiting` nor `held`.
+    Inactive,
+}
+
+/// Tracks active vs. lock-wait time across ticks of a gate command's timeout watch.
+struct TimeoutTracker {
+    /// When the command started.
+    started: std::time::Instant,
+    /// Active-time limit for the command.
+    timeout: Duration,
+}
+
+impl TimeoutTracker {
+    /// Starts tracking a command launched at `started` with `timeout` and `lock_wait_limit`.
+    const fn new(started: std::time::Instant, timeout: Duration, _lock_wait_limit: Duration) -> Self {
+        Self { started, timeout }
+    }
+
+    /// Advances the tracker to `now` (wall clock `now_wall`) after observing `mark`.
+    fn advance(
+        &mut self,
+        now: std::time::Instant,
+        _now_wall: std::time::SystemTime,
+        _mark: WaitMark,
+    ) -> Option<Expired> {
+        (now.saturating_duration_since(self.started) >= self.timeout).then_some(Expired::Timeout)
+    }
 }
 
 /// The service: the state of the loop that runs the jobs.

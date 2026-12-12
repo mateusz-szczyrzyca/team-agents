@@ -1927,6 +1927,102 @@ async fn a_gate_that_writes_no_wait_mark_is_stopped_at_its_timeout() {
     );
 }
 
+/// Builds a sandboxed [`Service`] bound to a private lock file inside `rig`'s temporary home.
+fn private_lock_service(rig: &Rig) -> Service {
+    let mut service = Service::new(rig.parts()).with_verification(rig.verify, probe_kernel());
+    service.test_lock = rig.home.root().join("test.lck");
+    service
+}
+
+#[tokio::test]
+async fn a_gate_that_waits_five_seconds_then_works_one_second_passes_under_a_two_second_timeout() {
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let mut service = private_lock_service(&rig);
+    let script = waits_then(5, "sleep 1; exit 0");
+    let (job, answer) = rig.job(1, &script, Duration::from_secs(2));
+
+    service.serve(job).await;
+    let record = recorded(answer).await;
+
+    assert_eq!(record.result.outcome, GateOutcome::Passed, "{}", told(&record));
+}
+
+#[tokio::test]
+async fn a_gate_with_an_oversized_wait_mark_is_not_paused_and_times_out() {
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let mut service = private_lock_service(&rig);
+    // An untrusted gate writing a large marker starting with `waiting ` must not pause the timeout or grow daemon memory.
+    let script = "printf 'waiting 1\\n' > \"$TEST_LOCK_MARK\"; dd if=/dev/zero bs=1024 count=128 2>/dev/null | tr '\\0' 'x' >> \"$TEST_LOCK_MARK\"; sleep 3; exit 0";
+    let (job, answer) = rig.job(1, script, Duration::from_secs(1));
+
+    service.serve(job).await;
+    let record = recorded(answer).await;
+
+    assert_eq!(record.result.outcome, GateOutcome::TimedOut, "{}", told(&record));
+}
+
+#[tokio::test]
+async fn a_gate_with_two_short_waits_separated_by_held_passes_above_the_single_stretch_limit() {
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let mut parts = rig.parts();
+    parts.lock_wait_limit = Duration::from_secs(3);
+    let mut service = Service::new(parts).with_verification(rig.verify, probe_kernel());
+    service.test_lock = rig.home.root().join("test.lck");
+    // Two 2.5 s waits separated by 2.5 s of `held`: combined wait (5 s) exceeds the 3 s single-stretch limit.
+    let script = "printf 'waiting %s\\n' \"$(date +%s)\" > \"$TEST_LOCK_MARK\"; sleep 2.5; printf 'held %s\\n' \"$(date +%s)\" > \"$TEST_LOCK_MARK\"; sleep 2.5; printf 'waiting %s\\n' \"$(date +%s)\" > \"$TEST_LOCK_MARK\"; sleep 2.5; printf 'held %s\\n' \"$(date +%s)\" > \"$TEST_LOCK_MARK\"; exit 0";
+    let (job, answer) = rig.job(1, script, Duration::from_secs(15));
+
+    service.serve(job).await;
+    let record = recorded(answer).await;
+
+    assert_eq!(record.result.outcome, GateOutcome::Passed, "{}", told(&record));
+}
+
+#[test]
+fn timeout_tracker_credits_actual_elapsed_tick_and_transition_interval() {
+    let started = Instant::now();
+    let wall_start = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let mut tracker = TimeoutTracker::new(started, Duration::from_secs(2), Duration::from_secs(60));
+
+    // A delayed 5 s tick while continuously waiting must credit all 5 s to paused and not time out.
+    assert_eq!(
+        tracker.advance(
+            started + Duration::from_secs(5),
+            wall_start + Duration::from_secs(5),
+            WaitMark::Waiting
+        ),
+        None
+    );
+
+    // Transition to `held` 1 s before the next 2 s tick: 1 s of the tick was waiting, leaving 1 s active (< 2 s).
+    let held_at = wall_start + Duration::from_secs(6);
+    assert_eq!(
+        tracker.advance(
+            started + Duration::from_secs(7),
+            wall_start + Duration::from_secs(7),
+            WaitMark::Held {
+                changed_at: Some(held_at),
+            },
+        ),
+        None
+    );
+
+    // One more second of active work reaches the 2 s timeout.
+    assert_eq!(
+        tracker.advance(
+            started + Duration::from_secs(8),
+            wall_start + Duration::from_secs(8),
+            WaitMark::Held {
+                changed_at: Some(held_at),
+            },
+        ),
+        Some(Expired::Timeout)
+    );
+}
+
 #[test]
 fn a_failure_is_not_reused_after_an_answer() {
     let failed = GateOutcome::Failed {
