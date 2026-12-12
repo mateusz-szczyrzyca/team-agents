@@ -157,7 +157,7 @@ pub fn stored_run_tokens(home: &Path) -> Result<Vec<StoredRunToken>, TokenError>
         if RunId::from_str(&run).is_err() {
             // A file named like a token but not after a run is left alone: it is not one of this daemon's files.
             tracing::warn!(
-                event = agent_core::log::LogEvent::ControlTokenCleanupFailed.as_str(),
+                event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
                 file = ?path,
                 "a file of the run tokens does not name a run: it is left alone"
             );
@@ -255,7 +255,7 @@ fn recover_one(home: &Path, stored: &StoredRunToken) -> Result<RunTokenRecovery,
         Ok(()) => Ok(RunTokenRecovery::Scrubbed),
         Err(source) => {
             tracing::warn!(
-                event = agent_core::log::LogEvent::ControlTokenCleanupFailed.as_str(),
+                event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
                 run = stored.run(),
                 error = %source,
                 "the token file of a run could not be removed after its files were cleaned"
@@ -287,7 +287,7 @@ pub(crate) fn scrub_files(files: &[PathBuf], token: &ControlToken) -> bool {
         if let Err(error) = result {
             clean = false;
             tracing::warn!(
-                event = agent_core::log::LogEvent::ControlTokenCleanupFailed.as_str(),
+                event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
                 file = ?path,
                 error = %error,
                 "a file of a run could not be cleaned of its token"

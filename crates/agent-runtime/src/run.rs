@@ -1203,14 +1203,14 @@ impl RunEngine {
         match ended {
             Ok(Ok(())) => {}
             Ok(Err(error)) => tracing::warn!(
-                event = agent_core::log::LogEvent::ControlTokenCleanupFailed.as_str(),
+                event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
                 task = %job.task,
                 run = %job.run,
                 error = %error_chain(&error),
                 "the token file of a run could not be removed at its end"
             ),
             Err(error) => tracing::warn!(
-                event = agent_core::log::LogEvent::ControlTokenCleanupFailed.as_str(),
+                event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
                 task = %job.task,
                 run = %job.run,
                 error = %error,
