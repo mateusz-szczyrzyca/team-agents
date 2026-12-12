@@ -176,11 +176,28 @@ mod git_boundary_process {
             .expect("run agent")
     }
 
-    fn history_boundary_events(home: &Home) -> Vec<agent_core::log::LogEntry> {
+    // State transitions can become visible before the asynchronous history writer commits their logs.
+    fn wait_history_event(home: &Home, event: LogEvent) -> Vec<agent_core::log::LogEntry> {
         let reader = Reader::open(&home.history_file()).expect("open history");
-        reader
-            .daemon_logs()
-            .expect("read daemon logs")
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let logs = reader.daemon_logs().expect("read daemon logs");
+            if logs
+                .iter()
+                .any(|entry| entry.event() == event && entry.task().map(TaskId::as_str) == Some(TASK))
+            {
+                return logs;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {event:?} in history, got {logs:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn history_boundary_events(home: &Home) -> Vec<agent_core::log::LogEntry> {
+        wait_history_event(home, LogEvent::GitBoundaryRefused)
             .into_iter()
             .filter(|entry| entry.event() == LogEvent::GitBoundaryRefused)
             .collect()
@@ -195,8 +212,7 @@ mod git_boundary_process {
     }
 
     fn assert_failure_reason_names_worktree(home: &Home, worktree: &Path) {
-        let reader = Reader::open(&home.history_file()).expect("open history");
-        let logs = reader.daemon_logs().expect("read daemon logs");
+        let logs = wait_history_event(home, LogEvent::RunEndedWithoutStatus);
         let worktree_str = worktree.to_str().expect("utf8");
         assert!(
             logs.iter().any(|entry| {

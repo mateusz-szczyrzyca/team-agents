@@ -280,7 +280,10 @@ async fn in_base(done: bool, extra: bool) -> (Rig, TeamId, Vec<TaskId>) {
     // A separate clone avoids racing the daemon's fetch on shared remote-tracking refs.
     let merged = tempfile::tempdir().unwrap();
     let origin = git(&rig.repo, &["remote", "get-url", "origin"]);
-    git(merged.path(), &["clone", "-q", rig.repo.to_str().unwrap(), "."]);
+    git(
+        merged.path(),
+        &["clone", "--no-local", "-q", rig.repo.to_str().unwrap(), "."],
+    );
     git(merged.path(), &["config", "user.name", "Test Agent"]);
     git(merged.path(), &["config", "user.email", "agent@example.com"]);
     git(merged.path(), &["remote", "set-url", "origin", &origin]);
@@ -488,7 +491,10 @@ async fn an_item_whose_round_a_team_stop_abandoned_is_not_closed_and_the_daemon_
     // A separate clone avoids racing the daemon's fetch on shared remote-tracking refs.
     let merged = tempfile::tempdir().unwrap();
     let origin = git(&rig.repo, &["remote", "get-url", "origin"]);
-    git(merged.path(), &["clone", "-q", rig.repo.to_str().unwrap(), "."]);
+    git(
+        merged.path(),
+        &["clone", "--no-local", "-q", rig.repo.to_str().unwrap(), "."],
+    );
     git(merged.path(), &["config", "user.name", "Test Agent"]);
     git(merged.path(), &["config", "user.email", "agent@example.com"]);
     git(merged.path(), &["remote", "set-url", "origin", &origin]);

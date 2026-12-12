@@ -2877,6 +2877,8 @@ it as `Error 75` and exits with 2 itself.
 
 ### Compatibility and upgrades
 
+**Upgrading from before 0.304.0:** Idle housekeeping and team removal read worktrees without identity records through the trusted repository checkout saved in `snapshot-checkouts/<repo>`, using its worktree admin directory. No identity record is reconstructed from the old worktree. Missing, unreadable or invalid saved checkout metadata refuses removal and names the metadata file; finished tasks keep their status.
+
 Socket requests may include an optional `token` beside `client`: the owner's token for `cli` or
 `dashboard`, or a run's token for `run` with its `task`. The token is omitted when absent, so existing
 CLI and dashboard requests retain their wire format and all supported protocol versions still read them.
