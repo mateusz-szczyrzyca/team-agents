@@ -10,7 +10,7 @@ mod lock;
 mod runs;
 mod scrub;
 mod stored;
-pub use lock::{LOCK_FILE, RunTokenLock, acquire_run_token_lock, lock_path};
+pub use lock::{RunTokenLock, acquire_run_token_lock};
 pub use runs::{RunCredential, RunLease, RunTokens, RuntimeSecrets};
 pub use scrub::{ScrubError, scrub_file};
 pub(crate) use stored::scrub_files;
