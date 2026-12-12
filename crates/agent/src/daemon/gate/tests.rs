@@ -3210,11 +3210,11 @@ async fn a_step_named_list_is_kept_under_a_name_the_census_listing_does_not_take
     ))
     .await;
 
-    let kept = rig.home.task_dir(&task(1)).join("gate-1.step-list.log");
+    let kept = rig.home.task_dir(&task(1)).join("gate-1._list.log");
     assert_eq!(std::fs::read_to_string(&kept).expect("kept step log"), "listed\n");
     let gate_log = std::fs::read_to_string(record.result.log.as_path()).expect("gate log");
     assert!(
-        gate_log.ends_with(&format!("full log: tasks/{}/gate-1.step-list.log\n", task(1).as_str())),
+        gate_log.ends_with(&format!("full log: tasks/{}/gate-1._list.log\n", task(1).as_str())),
         "the gate log names the kept file last: {gate_log:?}"
     );
 }
