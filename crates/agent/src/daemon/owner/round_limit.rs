@@ -11,9 +11,12 @@ use agent_core::decide::ladder::Trouble;
 use agent_core::decide::round_limit::{HumanWait, Overdue, RoundClock, RunMark, round_overdue_with_waits};
 use agent_core::history::CheckpointCause;
 use agent_core::ids::{ItemId, RoundId, TaskId};
+use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::protocol::EventKind;
-use agent_core::state::{ItemPhase, QuestionState, Round, RunEnd, RunState, State, StopCause, Timestamp};
+use agent_core::state::{
+    ItemPhase, Question, QuestionState, Round, RunEnd, RunState, State, StopCause, TaskRef, Timestamp,
+};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::process::error_chain;
 
@@ -48,9 +51,9 @@ pub(super) struct Timed {
     pub(super) held_since: Option<Timestamp>,
     /// The task's runs, oldest first.
     pub(super) runs: Vec<RunMark>,
-    /// Every question wait, including check questions, and wait for the lead's publication.
-    /// `HumanWait` also carries recorded daemon outages and each DONE-to-next-run gap;
-    /// `None` leaves that wait open.
+    /// Every question wait, including check questions, the questions of the team's lead when the task is a member, and
+    /// wait for the lead's publication. `HumanWait` also carries recorded daemon outages and each DONE-to-next-run gap;
+    /// `None` leaves that wait open. The gate spans of the task are added by the owner, which holds them.
     pub(super) waits: Vec<HumanWait>,
 }
 
@@ -106,17 +109,8 @@ pub(super) fn timed_round(state: &State, task: &TaskId) -> Option<Timed> {
         opened_at: round.opened_at(),
         held_since: found.member.past_holders().last().map(|holding| holding.until),
         runs,
-        waits: found
-            .member
-            .questions()
-            .iter()
-            .map(|question| HumanWait {
-                asked_at: question.asked_at(),
-                answered_at: match question.state() {
-                    QuestionState::Open => None,
-                    QuestionState::Answered { at, .. } => Some(*at),
-                },
-            })
+        waits: question_waits(found.member.questions())
+            .chain(lead_waits(&found))
             .chain(done_waits(found.member.runs()))
             .chain(state.outages().iter().map(|outage| HumanWait {
                 asked_at: outage.from,
@@ -124,6 +118,26 @@ pub(super) fn timed_round(state: &State, task: &TaskId) -> Option<Timed> {
             }))
             .collect(),
     })
+}
+
+/// The intervals a list of questions puts the human's time out of the round: from each question to its answer, or open.
+fn question_waits(questions: &[Question]) -> impl Iterator<Item = HumanWait> + '_ {
+    questions.iter().map(|question| HumanWait {
+        asked_at: question.asked_at(),
+        answered_at: match question.state() {
+            QuestionState::Open => None,
+            QuestionState::Answered { at, .. } => Some(*at),
+        },
+    })
+}
+
+/// The waits of the questions the lead of the team put to the human: its member's round waits for them, as it waits for
+/// the member's own questions (#309). Nothing for the lead itself, a solo task or a worker.
+fn lead_waits(found: &TaskRef<'_>) -> Vec<HumanWait> {
+    match (found.role, found.team.crew().coordinator()) {
+        (Role::Member, Some(lead)) => question_waits(lead.questions()).collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The intervals after reporting DONE while the task waits for the lead's publication or its next run.
@@ -158,12 +172,23 @@ impl Owner {
             || self.halts.contains_key(task)
             || self.commit_cuts.contains_key(task)
             || self.done_exempt.contains(task)
+            || self.shift_tracking.gate_answer_tasks.values().any(|gate| gate == task)
         {
             return;
         }
-        let Some(timed) = timed_round(&self.parts.state, task) else {
+        let Some(mut timed) = timed_round(&self.parts.state, task) else {
             return;
         };
+        // A span of a gate of the task is the human's time as the questions are: the span of the gate in flight
+        // stops the clock, and the spans of finished gates left out of the round. Spans that ended before the round
+        // opened cannot count again, so they are dropped.
+        if let Some(spans) = self.shift_tracking.gate_spans.get_mut(task) {
+            spans.retain(|span| {
+                span.answered_at
+                    .is_none_or(|end| end.as_utc() >= timed.opened_at.as_utc())
+            });
+            timed.waits.extend(spans.iter().copied());
+        }
         let now = match Timestamp::now(&self.parts.clock) {
             Ok(now) => now,
             Err(error) => {
