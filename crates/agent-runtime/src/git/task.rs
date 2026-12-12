@@ -35,6 +35,15 @@ impl TaskGitIssue {
             BoundaryError::Inspect { .. } => Self::Inspect,
         }
     }
+
+    /// Stable label recorded in `git_boundary_refused` log events.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Refused(issue) => issue.label(),
+            Self::Inspect => "inspect",
+        }
+    }
 }
 
 /// One sticky boundary refusal attributed to its owning task.
@@ -178,18 +187,21 @@ impl TaskGit {
 
     /// Records the first boundary refusal for `task`, emits `git_boundary_refused`, and wakes the owner.
     pub(crate) fn record_refusal(&self, task: &TaskId, worktree: &AbsolutePath, error: &BoundaryError) {
+        let issue = TaskGitIssue::from_error(error);
+        let detail = error_chain(error);
         tracing::warn!(
             event = LogEvent::GitBoundaryRefused.as_str(),
             task = %task,
             worktree = %worktree.as_path().display(),
-            issue = %error,
+            issue = issue.label(),
+            detail = %detail,
             "task git boundary refused: its .git or its git admin directory was changed"
         );
         let refusal = TaskGitRefusal {
             task: task.clone(),
             worktree: worktree.clone(),
-            issue: TaskGitIssue::from_error(error),
-            detail: error_chain(error),
+            issue,
+            detail,
         };
         let inserted = {
             // Retain the first observed refusal so later repair or secondary errors cannot overwrite the root cause.

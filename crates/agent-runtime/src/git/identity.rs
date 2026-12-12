@@ -162,6 +162,16 @@ pub fn load(home: &Home, worktree: &Path) -> Result<WorktreeGitIdentity, Identit
 /// [`BoundaryIssue::WrongTarget`] when the record names another worktree, or another [`BoundaryError`] for invalid
 /// paths, malformed records, or changed metadata.
 pub fn load_for_git(home: &Home, worktree: &Path) -> Result<WorktreeGitIdentity, BoundaryError> {
+    let identity = load_record_for_git(home, worktree)?;
+    identity.validate()?;
+    Ok(identity)
+}
+
+/// Loads and verifies the protected identity record for `worktree` without validating live Git metadata yet.
+///
+/// Deferred bound-Git commands call this alongside [`WorktreeGitIdentity::command_metadata`] inside a single blocking
+/// task so metadata is not inspected twice.
+pub(crate) fn load_record_for_git(home: &Home, worktree: &Path) -> Result<WorktreeGitIdentity, BoundaryError> {
     let key = record_path(home, worktree).map_err(|error| match error {
         IdentityError::File(source) if source.kind() == io::ErrorKind::InvalidInput => BoundaryError::Refused {
             path: worktree.to_owned(),
@@ -222,11 +232,9 @@ pub fn load_for_git(home: &Home, worktree: &Path) -> Result<WorktreeGitIdentity,
             issue: BoundaryIssue::WrongTarget,
         });
     }
-    let identity = WorktreeGitIdentity::from_paths(WorktreeGitPaths {
+    Ok(WorktreeGitIdentity::from_paths(WorktreeGitPaths {
         worktree: record.worktree,
         admin: record.admin,
         common: record.common,
-    });
-    identity.validate()?;
-    Ok(identity)
+    }))
 }

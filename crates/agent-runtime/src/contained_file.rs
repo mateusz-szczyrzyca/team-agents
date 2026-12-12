@@ -19,7 +19,7 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "the plan path must have ordinary directory components",
+            "the path must have ordinary directory components",
         )
     };
     let parent = path.parent().ok_or_else(invalid)?;
@@ -37,7 +37,7 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "the plan must be a regular file",
+            "the path must be a regular file",
         ));
     }
     let mut bytes = Vec::new();
@@ -45,7 +45,7 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     if bytes.len() > LIMIT {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "the plan exceeds one mebibyte",
+            "the file exceeds one mebibyte",
         ));
     }
     Ok(bytes)

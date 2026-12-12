@@ -2138,31 +2138,34 @@ impl Git {
     ) -> Result<Captured, GitError> {
         let span = git_span(operation);
         let future = async move {
-            let (bound_identity, deferred) = match &self.binding {
-                WorktreeBinding::Unbound => (None, None),
-                WorktreeBinding::Bound(identity) => (Some(identity.clone()), None),
+            let (bound_identity, metadata, deferred) = match &self.binding {
+                WorktreeBinding::Unbound => (None, None, None),
+                WorktreeBinding::Bound(identity) => {
+                    let metadata = self.boundary_metadata(identity, None, None).await?;
+                    (Some(identity.clone()), Some(metadata), None)
+                }
                 WorktreeBinding::Deferred(deferred) => {
                     let home = deferred.factory.home().clone();
                     let worktree = deferred.worktree.as_path().to_owned();
-                    let loaded = tokio::task::spawn_blocking(move || identity::load_for_git(&home, &worktree))
-                        .await
-                        .map_err(|source| trusted::BoundaryError::Inspect {
-                            path: self.dir.as_path().to_owned(),
-                            source: std::io::Error::other(source),
-                        })
-                        .and_then(std::convert::identity);
+                    let loaded = tokio::task::spawn_blocking(move || {
+                        let identity = identity::load_record_for_git(&home, &worktree)?;
+                        let metadata = identity.command_metadata()?;
+                        Ok((identity, metadata))
+                    })
+                    .await
+                    .map_err(|source| trusted::BoundaryError::Inspect {
+                        path: self.dir.as_path().to_owned(),
+                        source: std::io::Error::other(source),
+                    })
+                    .and_then(std::convert::identity);
                     match loaded {
-                        Ok(identity) => (Some(identity), Some(deferred)),
+                        Ok((identity, metadata)) => (Some(identity), Some(metadata), Some(deferred)),
                         Err(issue) => {
                             deferred.record(&issue);
                             return Err(GitError::Boundary(issue));
                         }
                     }
                 }
-            };
-            let metadata = match &bound_identity {
-                Some(identity) => Some(self.boundary_metadata(identity, None, deferred).await?),
-                None => None,
             };
             let timeout = match reach {
                 Reach::Local => self.limits.local_timeout,
