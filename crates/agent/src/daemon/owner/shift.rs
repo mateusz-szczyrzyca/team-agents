@@ -23,6 +23,9 @@ const SHIFT_GATE_GRACE: time::Duration = time::Duration::minutes(15);
 pub(super) struct Tracking {
     /// The task that owns each outstanding gate answer.
     pub(super) gate_answer_tasks: std::collections::HashMap<tokio::task::Id, TaskId>,
+    /// The spans of each task's gate answers: from the request until the gate service released the task's files. An
+    /// open span has no `answered_at`; the round clock reads the spans as waits of the human.
+    pub(super) gate_spans: std::collections::HashMap<TaskId, Vec<agent_core::decide::round_limit::HumanWait>>,
     /// When waiting for a task's running gate began.
     pub(super) gate_wait_since: std::collections::HashMap<TaskId, Timestamp>,
     /// Tasks whose lack of a free agent has already been logged this shift.
