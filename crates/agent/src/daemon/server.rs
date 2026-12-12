@@ -427,7 +427,12 @@ async fn answer_gated(
         let id = request.id;
         tracing::Span::current().record("request_id", id.0);
         if let Err(refusal) = access.check(&request) {
-            return send_for(write, &Frame::Response(Response::error(id, refused(&request, &refusal))), format).await;
+            return send_for(
+                write,
+                &Frame::Response(Response::error(id, refused(&request, &refusal))),
+                format,
+            )
+            .await;
         }
         let client = request.client;
         // The answer to a status request tells the daemon's versions: the command shows them before the teams.

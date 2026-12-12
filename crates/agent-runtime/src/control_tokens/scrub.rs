@@ -83,9 +83,7 @@ fn ensure_regular(path: &Path) -> Result<(), ScrubError> {
     if metadata.file_type().is_file() {
         return Ok(());
     }
-    Err(ScrubError::NotRegular {
-        path: path.to_owned(),
-    })
+    Err(ScrubError::NotRegular { path: path.to_owned() })
 }
 
 /// Opens `path` for reading through a buffer; the caller has already checked it is a regular file.
@@ -114,9 +112,7 @@ fn rewrite(path: &Path, needle: &[u8]) -> Result<(), ScrubError> {
     let input = open(path)?;
     replace_stream(input, temporary.as_file_mut(), needle).map_err(|err| err.at(path))?;
     temporary.as_file().sync_all().map_err(write_error)?;
-    temporary
-        .persist(path)
-        .map_err(|persist| write_error(persist.error))?;
+    temporary.persist(path).map_err(|persist| write_error(persist.error))?;
     Ok(())
 }
 

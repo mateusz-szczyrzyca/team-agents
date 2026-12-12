@@ -349,10 +349,7 @@ async fn execute_debug_internal(
     let live_run_count = ended_tokens.len();
     let cut = SecretsCut::new(
         &secrets,
-        base_environment
-            .into_iter()
-            .chain(started_tokens)
-            .chain(ended_tokens),
+        base_environment.into_iter().chain(started_tokens).chain(ended_tokens),
     );
     let findings = assess(&collection.assessment);
     collection.summary.anomalies = findings
