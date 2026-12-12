@@ -2622,3 +2622,46 @@ async fn with_the_census_off_a_removed_test_is_not_judged_and_the_round_goes_to_
     assert!(!rig.home.questions_file(&tasks[0], NonZeroU32::MIN).exists());
     assert!(!rig.github.pulls()[0].draft);
 }
+
+#[tokio::test]
+async fn a_census_listing_holds_publication_but_keeps_the_owner_socket_responsive() {
+    let mut rig = removed_test_rig("script:remove-name,done", "nextest").await;
+    let marker = rig.home.root().join("listing-started");
+    let release = rig.home.root().join("listing-release");
+    let made = std::process::Command::new("mkfifo").arg(&release).status().unwrap();
+    assert!(made.success());
+    let cargo = rig.home.root().join("census-bin/cargo");
+    let original = std::fs::read_to_string(&cargo).unwrap();
+    std::fs::write(
+        &cargo,
+        format!(
+            "#!/bin/sh\nset -eu\nif grep -qx b names.txt; then\n: > '{}'\nread release < '{}'\nfi\n{}",
+            marker.display(),
+            release.display(),
+            original
+        ),
+    )
+    .unwrap();
+    rig.start().await;
+    let (_, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.wait_for("the blocked base listing", || marker.exists()).await;
+    let response = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        crate::client::Connection::connect(&rig.home.socket_file())
+            .await
+            .unwrap()
+            .request(
+                Client::Cli,
+                Command::Status(agent_core::protocol::StatusRequest { target: None }),
+            )
+            .await
+    })
+    .await;
+    assert!(rig.github.pulls()[0].draft);
+    // Release the boundary fake even when the owner could not answer, so failure leaves no blocked child.
+    std::fs::write(&release, "continue\n").unwrap();
+    rig.stop().await.unwrap();
+    assert!(
+        matches!(response, Ok(Ok(Reply::Teams { .. }))),
+        "a pending census must answer status: {response:?}"
+    );
+}
