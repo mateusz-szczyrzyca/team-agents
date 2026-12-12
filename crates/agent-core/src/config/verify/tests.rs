@@ -50,3 +50,18 @@ fn census_defaults_to_off_and_accepts_only_known_modes() {
         assert!(matches!(error, ConfigError::Parse(_)));
     }
 }
+
+#[test]
+fn fresh_target_disables_retention_and_preserves_sandbox_and_census() {
+    for sandbox in [false, true] {
+        let config = Config::from_toml_str(&format!(
+            "{AGENTS}[verify]\nsandbox = {sandbox}\nkeep_target = true\ncensus = \"nextest\"\n"
+        ))
+        .unwrap();
+        let fresh = config.verify().fresh_target();
+        assert_eq!(
+            (fresh.sandbox(), fresh.keep_target(), fresh.census()),
+            (sandbox, false, Census::Nextest)
+        );
+    }
+}
