@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use agent_core::ids::RunId;
 use agent_core::protocol::ControlToken;
 
-use super::TokenError;
+use super::scrub::ScrubError;
+use super::{TokenError, scrub_file};
 
 #[cfg(test)]
 mod tests;
@@ -216,6 +217,104 @@ impl RecoveredRunToken {
 /// [`TokenError::List`] or [`TokenError::Read`] when the token files cannot be listed or read: no token file was
 /// changed then.
 pub fn recover_run_tokens(home: &Path) -> Result<Vec<RecoveredRunToken>, TokenError> {
-    let _ = home;
-    Ok(Vec::new())
+    let mut recovered = Vec::new();
+    for stored in stored_run_tokens(home)? {
+        let outcome = recover_one(home, &stored)?;
+        recovered.push(RecoveredRunToken {
+            run: stored.run().to_owned(),
+            outcome,
+        });
+    }
+    Ok(recovered)
+}
+
+/// Cleans the files of the run of `stored` and removes its token file, or removes the token file when the run has no
+/// directory. The outcome says what happened; a failure to clean is logged, the token file then stays.
+fn recover_one(home: &Path, stored: &StoredRunToken) -> Result<RunTokenRecovery, TokenError> {
+    let Some(run_dir) = find_run_dir(home, stored.run())? else {
+        remove_token_file(stored.path()).map_err(|source| TokenError::Remove {
+            path: stored.path().to_owned(),
+            source,
+        })?;
+        return Ok(RunTokenRecovery::NoRun);
+    };
+    if !scrub_files(&crate::run::token_bearing_files(&run_dir), stored.token()) {
+        return Ok(RunTokenRecovery::Kept);
+    }
+    match remove_token_file(stored.path()) {
+        Ok(()) => Ok(RunTokenRecovery::Scrubbed),
+        Err(source) => {
+            tracing::warn!(
+                event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
+                run = stored.run(),
+                error = %source,
+                "the token file of a run could not be removed after its files were cleaned"
+            );
+            Ok(RunTokenRecovery::Kept)
+        }
+    }
+}
+
+/// Removes a token file; a file that is already absent is not an error.
+fn remove_token_file(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(source),
+    }
+}
+
+/// Replaces the token in each of `files` with the marker. A file that does not exist has nothing to clean. Returns
+/// whether every file is known to be clean; a failure is logged with the file and its cause.
+pub(crate) fn scrub_files(files: &[PathBuf], token: &ControlToken) -> bool {
+    let mut clean = true;
+    for path in files {
+        let result = match scrub_file(path, token) {
+            Ok(_) => Ok(()),
+            Err(ScrubError::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            clean = false;
+            tracing::warn!(
+                event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),
+                file = ?path,
+                error = %error,
+                "a file of a run could not be cleaned of its token"
+            );
+        }
+    }
+    clean
+}
+
+/// The directory of the run named `run` under any task of `home`, or `None` when no task has one. The tasks are
+/// listed, not parsed: a run directory is found by its name alone.
+fn find_run_dir(home: &Path, run: &str) -> Result<Option<PathBuf>, TokenError> {
+    let tasks = home.join(crate::store::TASKS_DIR);
+    let entries = match std::fs::read_dir(&tasks) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(TokenError::List { path: tasks, source }),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|source| TokenError::List {
+            path: tasks.clone(),
+            source,
+        })?;
+        let candidate = entry.path().join(crate::store::RUNS_DIR).join(run);
+        let is_dir = match std::fs::metadata(&candidate) {
+            Ok(metadata) => metadata.is_dir(),
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => false,
+            Err(source) => {
+                return Err(TokenError::List {
+                    path: candidate,
+                    source,
+                });
+            }
+        };
+        if is_dir {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
 }

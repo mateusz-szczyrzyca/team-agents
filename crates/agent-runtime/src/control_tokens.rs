@@ -11,7 +11,10 @@ mod scrub;
 mod stored;
 pub use runs::{RunCredential, RunLease, RunTokens, RuntimeSecrets};
 pub use scrub::{ScrubError, scrub_file};
-pub use stored::{RUN_TOKENS_DIR, StoredRunToken, remove_run_token, run_token_dir, stored_run_tokens, write_run_token};
+pub use stored::{
+    RUN_TOKENS_DIR, RecoveredRunToken, RunTokenRecovery, StoredRunToken, recover_run_tokens, remove_run_token,
+    run_token_dir, stored_run_tokens, write_run_token,
+};
 
 /// Owner credentials may be read and written only by their owner.
 const OWNER_MODE: u32 = 0o600;

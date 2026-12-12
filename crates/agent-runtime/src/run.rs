@@ -1553,3 +1553,8 @@ impl Follow<'_> {
         }
     }
 }
+
+/// The files of a run's directory that can hold the run's token: its raw output and its outcome.
+pub(crate) fn token_bearing_files(run_dir: &Path) -> [PathBuf; 2] {
+    [run_dir.join(launch::STDOUT_FILE), run_dir.join(outcome::OUTCOME_FILE)]
+}
