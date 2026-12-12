@@ -542,3 +542,20 @@ fn manifest_keys_with_white_space_on_one_side_of_the_equals_sign_are_read() {
         ],
     );
 }
+
+// Rule: a basic string key ends at its closing quote, and a backslash escapes the quote inside it: a `#` after the
+// escaped quote is still inside the key, so the build dependencies of that target are read.
+#[test]
+fn a_hash_after_an_escaped_quote_in_a_quoted_key_is_no_comment() {
+    expect(
+        "toml",
+        &[
+            (
+                "[target.\"cfg(x \\\"#\\\")\".build-dependencies]",
+                &[Marker::BuildScript],
+            ),
+            ("build =\"gen.rs\"", &[Marker::BuildScript]),
+            ("proc-macro =true", &[Marker::BuildScript]),
+        ],
+    );
+}
