@@ -566,4 +566,50 @@ fn a_run_token_printed_on_stderr_is_removed_from_err_log_at_its_end() {
     let ended = stop(daemon);
     assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
 }
+
+    /// The summary of `agent debug` states whether `[control] require_token` is on and how many run tokens are live,
+    /// and never a token's value.
+    #[test]
+    fn agent_debug_summary_states_the_control_requirement_and_the_live_run_tokens() {
+        let (dir, home) = home();
+        set_require_token(&home, true);
+        let results_file = seed_run(&home, "");
+        let worktree = results_file.parent().unwrap().to_path_buf();
+        std::fs::write(worktree.join(".fake-scenario"), "token-hold").unwrap();
+        let daemon = start_daemon(&home);
+        eventually("the run token file", || !token_files(&home).is_empty());
+        let (_name, token) = token_files(&home).remove(0);
+        let _run = run_holding_token(&home, &token);
+        let secrets = home.root().join("secrets.toml");
+        std::fs::write(&secrets, "").unwrap();
+        std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let bundle = dir.path().join("bundle");
+        let debug = agent()
+            .arg("debug")
+            .arg("--team")
+            .arg(TEAM)
+            .arg("--out")
+            .arg(&bundle)
+            .env("AGENTS_HOME", home.root())
+            .env_remove("AGENT_RUN_HOME")
+            .env_remove("AGENT_RUN_TASK")
+            .env_remove("AGENT_RUN_TOKEN")
+            .output()
+            .unwrap();
+        assert!(debug.status.success(), "{}", String::from_utf8_lossy(&debug.stderr));
+        std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+
+        let summary = files_under(&bundle)
+            .into_iter()
+            .find(|(path, _)| path.file_name().is_some_and(|name| name == "SUMMARY.md"))
+            .map(|(_, bytes)| String::from_utf8_lossy(&bytes).into_owned())
+            .expect("the bundle has a summary");
+        assert!(
+            summary.contains("`[control] require_token` is true; live run tokens: 1"),
+            "the summary states the control line: {summary}"
+        );
+        assert!(!summary.contains(&token), "the summary holds no run token");
+    }
 }
