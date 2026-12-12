@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 
 use agent_core::protocol::ControlToken;
 
+mod lock;
 mod runs;
 mod scrub;
 mod stored;
+pub use lock::{LOCK_FILE, RunTokenLock, acquire_run_token_lock, lock_path};
 pub use runs::{RunCredential, RunLease, RunTokens, RuntimeSecrets};
 pub use scrub::{ScrubError, scrub_file};
 pub(crate) use stored::scrub_files;
@@ -56,6 +58,14 @@ pub enum TokenError {
     #[error("cannot list run tokens in {path:?}")]
     List {
         /// Directory that was being listed.
+        path: PathBuf,
+        /// Filesystem failure.
+        source: io::Error,
+    },
+    /// The lock that keeps run tokens apart from the debug collection cannot be opened or taken.
+    #[error("cannot lock the run tokens at {path:?}")]
+    Lock {
+        /// Lock file that was being opened or locked.
         path: PathBuf,
         /// Filesystem failure.
         source: io::Error,
