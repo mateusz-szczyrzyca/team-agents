@@ -109,7 +109,10 @@ async fn a_linked_build_directory_is_not_followed_and_nothing_is_copied() {
     keep(&checkout, &log, &task(1)).await;
 
     assert_eq!(std::fs::read_to_string(&log).expect("gate log"), "gate failed\n");
-    assert!(!root.path().join("gate-1.rust-tests.log").exists(), "no step log is copied through a link");
+    assert!(
+        !root.path().join("gate-1.rust-tests.log").exists(),
+        "no step log is copied through a link"
+    );
 }
 
 #[tokio::test]
@@ -119,5 +122,8 @@ async fn a_linked_step_log_directory_is_not_followed_and_nothing_is_copied() {
     keep(&checkout, &log, &task(1)).await;
 
     assert_eq!(std::fs::read_to_string(&log).expect("gate log"), "gate failed\n");
-    assert!(!root.path().join("gate-1.rust-tests.log").exists(), "no step log is copied through a link");
+    assert!(
+        !root.path().join("gate-1.rust-tests.log").exists(),
+        "no step log is copied through a link"
+    );
 }
