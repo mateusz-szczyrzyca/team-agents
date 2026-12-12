@@ -383,4 +383,163 @@ mod control_daemon_process {
             .collect();
         assert!(leaked.is_empty(), "no debug bundle holds the run token: {leaked:?}");
     }
+
+    /// The run directory of the one run of the task that the daemon has started, once it has one.
+    fn run_dir(home: &Home) -> Option<PathBuf> {
+        use std::str::FromStr as _;
+
+        use agent_core::ids::TaskId;
+        let task = TaskId::from_str(TASK).unwrap();
+        std::fs::read_dir(home.runs_dir(&task))
+            .ok()?
+            .next()
+            .map(|entry| entry.unwrap().path())
+    }
+
+    /// The run token files of `home`: each file name and the token it holds.
+    fn token_files(home: &Home) -> Vec<(String, String)> {
+        let Ok(entries) = std::fs::read_dir(home.root().join("run-tokens")) else {
+            return Vec::new();
+        };
+        entries
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "token"))
+            .map(|path| {
+                let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+                (name, std::fs::read_to_string(&path).unwrap())
+            })
+            .collect()
+    }
+
+    /// Waits until the run of the task holds `token` in its raw output, then returns the run directory.
+    fn run_holding_token(home: &Home, token: &str) -> PathBuf {
+        let mut found = None;
+        eventually("the live run to print its token", || {
+            found = run_dir(home)
+                .filter(|dir| std::fs::read_to_string(dir.join("out.jsonl")).is_ok_and(|text| text.contains(token)));
+            found.is_some()
+        });
+        found.unwrap()
+    }
+
+    /// A run that prints its own token and waits: the token file exists exactly while the run goes.
+    #[test]
+    fn a_run_token_file_lives_while_the_run_goes_and_is_gone_after_its_end() {
+        let (_dir, home) = home();
+        let results_file = seed_run(&home, "");
+        let worktree = results_file.parent().unwrap().to_path_buf();
+        std::fs::write(worktree.join(".fake-scenario"), "token-hold").unwrap();
+        let daemon = start_daemon(&home);
+        eventually("the run token file", || !token_files(&home).is_empty());
+        let files = token_files(&home);
+        assert_eq!(files.len(), 1, "one live run, one token file: {files:?}");
+        let (name, token) = files[0].clone();
+        assert_eq!(token.len(), 64, "the file holds the bare token");
+        let dir = home.root().join("run-tokens");
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            std::fs::metadata(dir.join(&name)).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let run = run_holding_token(&home, &token);
+        std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+        eventually("the run to end and its token file to go", || {
+            token_files(&home).is_empty()
+        });
+        let out = std::fs::read_to_string(run.join("out.jsonl")).unwrap();
+        assert!(!out.contains(&token), "the run output keeps no token: {out}");
+        assert!(out.contains("[REDACTED]"), "the marker takes the token's place: {out}");
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    /// A daemon killed while its run goes leaves the run's token in its output; the next start scrubs it and removes
+    /// the token file.
+    #[test]
+    fn a_daemon_killed_during_a_run_has_the_run_token_scrubbed_at_its_next_start() {
+        let (_dir, home) = home();
+        let results_file = seed_run(&home, "");
+        let worktree = results_file.parent().unwrap().to_path_buf();
+        std::fs::write(worktree.join(".fake-scenario"), "token-hold").unwrap();
+        let mut daemon = start_daemon(&home);
+        eventually("the run token file", || !token_files(&home).is_empty());
+        let (name, token) = token_files(&home).remove(0);
+        let run = run_holding_token(&home, &token);
+        let mut child = daemon.0.take().unwrap();
+        let pid = Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
+        rustix::process::kill_process(pid, Signal::KILL).unwrap();
+        child.wait().unwrap();
+        assert!(
+            home.root().join("run-tokens").join(&name).exists(),
+            "the killed daemon left its token file"
+        );
+        assert!(std::fs::read_to_string(run.join("out.jsonl")).unwrap().contains(&token));
+
+        let restarted = start_daemon(&home);
+        eventually("the next start to remove the killed run's token file", || {
+            !home.root().join("run-tokens").join(&name).exists()
+        });
+        let out = std::fs::read_to_string(run.join("out.jsonl")).unwrap();
+        assert!(!out.contains(&token), "the next start scrubs the token: {out}");
+        assert!(out.contains("[REDACTED]"), "{out}");
+        std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+        let ended = stop(restarted);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    }
+
+    /// `agent debug` taken while a run goes holds neither the run's token in its copy of the run's files nor a token
+    /// file.
+    #[test]
+    fn agent_debug_during_a_live_run_holds_no_run_token() {
+        let (dir, home) = home();
+        let results_file = seed_run(&home, "");
+        let worktree = results_file.parent().unwrap().to_path_buf();
+        std::fs::write(worktree.join(".fake-scenario"), "token-hold").unwrap();
+        let daemon = start_daemon(&home);
+        eventually("the run token file", || !token_files(&home).is_empty());
+        let (_name, token) = token_files(&home).remove(0);
+        let _run = run_holding_token(&home, &token);
+        let secrets = home.root().join("secrets.toml");
+        std::fs::write(&secrets, "").unwrap();
+        std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let bundle = dir.path().join("bundle");
+        let debug = agent()
+            .arg("debug")
+            .arg("--team")
+            .arg(TEAM)
+            .arg("--out")
+            .arg(&bundle)
+            .env("AGENTS_HOME", home.root())
+            .env_remove("AGENT_RUN_HOME")
+            .env_remove("AGENT_RUN_TASK")
+            .env_remove("AGENT_RUN_TOKEN")
+            .output()
+            .unwrap();
+        assert!(debug.status.success(), "{}", String::from_utf8_lossy(&debug.stderr));
+        std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+
+        let copies = files_under(&bundle);
+        assert!(
+            copies
+                .iter()
+                .any(|(path, _)| path.file_name().is_some_and(|name| name == "out.jsonl")),
+            "the bundle copies the live run's output, so the test means something: {copies:?}"
+        );
+        let needle = token.as_bytes();
+        let leaked: Vec<PathBuf> = copies
+            .iter()
+            .filter(|(path, bytes)| {
+                bytes.windows(needle.len()).any(|window| window == needle)
+                    || path.to_string_lossy().contains("run-tokens")
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        assert!(
+            leaked.is_empty(),
+            "no debug bundle holds the run token or its file: {leaked:?}"
+        );
+    }
 }

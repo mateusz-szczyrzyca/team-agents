@@ -71,6 +71,8 @@
 #   serena-writes         writes and edits files of code forty-two times, ends like `done`
 #   serena-three          reads three code files, then ends like `done`
 #   work                  prints a message every 0.2 s until it is stopped: a run that does work
+#   token-hold            prints the value of AGENT_RUN_TOKEN as the text of a message (the run's own token, bare), then waits
+#                         for .fake-continue to appear before it ends like `done`
 #   hold                  prints its first line and then waits for .fake-continue to appear before it ends like `done`
 #   dirty-hold            writes dirty.txt of 400 lines and leaves it uncommitted, says something every 0.2 s until
 #                         .fake-continue exists, then ends like `done`
@@ -747,6 +749,12 @@ case $scenario in
       say "working"
       sleep 0.2
     done
+    ;;
+  token-hold)
+    init
+    say "${AGENT_RUN_TOKEN-<unset>}"
+    hold_until .fake-continue
+    result false 'Finished the item.\nSTATUS: DONE'
     ;;
   hold)
     init
