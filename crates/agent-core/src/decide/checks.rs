@@ -899,6 +899,22 @@ fn is_delimiter(c: char) -> bool {
     c.is_whitespace() || (!c.is_alphanumeric() && !c.is_ascii_punctuation()) || DELIMITERS.contains(c)
 }
 
+/// The name of a build script: Cargo runs it at build time, so the round's code in it is judged with the rights of the daemon.
+const BUILD_SCRIPT: &str = "build.rs";
+
+/// Whether a marker of the file `path` is an issue: a test may not ask whether it runs under test, which only production
+/// code may do; a test or a build script may not end its process; a build script and the other markers hold anywhere.
+fn marker_applies(rules: &Checks, path: &RepoPath, marker: markers::Marker) -> bool {
+    match marker {
+        markers::Marker::ChecksUnderTest => is_production(rules, path),
+        markers::Marker::ExitsTheProcess => rules.test_paths.matches(path) || path.file_name() == BUILD_SCRIPT,
+        markers::Marker::SkipsTest
+        | markers::Marker::SuppressesLint
+        | markers::Marker::HidesTests
+        | markers::Marker::BuildScript => true,
+    }
+}
+
 /// The added lines that have a marker — and the attributes wrapped over lines that have one and an added line, as far as
 /// `unchanged` shows them —, one issue for each file and kind, in a file the description does not name.
 fn markers_added(rules: &Checks, facts: &RoundFacts, unchanged: &[UnchangedLine]) -> Vec<Issue> {
@@ -934,14 +950,26 @@ fn markers_added(rules: &Checks, facts: &RoundFacts, unchanged: &[UnchangedLine]
             .collect();
         numbered.sort_by_key(|line| line.number);
         for (number, marker) in markers::markers_touching(extension, &numbered) {
-            // A test may ask whether it runs under test; production code may not.
-            if marker == markers::Marker::ChecksUnderTest && !is_production(rules, path) {
+            if !marker_applies(rules, path, marker) {
                 continue;
             }
             let (first, count) = found.entry((path, marker)).or_insert((number, 0));
             *first = (*first).min(number);
             *count = count.saturating_add(1);
         }
+    }
+    // A build script is judged as a file: a round that changes it has an issue even when none of its lines was added.
+    for file in &facts.files {
+        if file.path.file_name() != BUILD_SCRIPT
+            || file.change == Change::Deleted
+            || names_path(&facts.description, &file.path)
+        {
+            continue;
+        }
+        let (_, count) = found
+            .entry((&file.path, markers::Marker::BuildScript))
+            .or_insert((1, 0));
+        *count = count.saturating_add(1);
     }
     found
         .into_iter()
