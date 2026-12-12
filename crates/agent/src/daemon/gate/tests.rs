@@ -3109,7 +3109,11 @@ fn kept_step_logs(rig: &Rig, n: u32) -> Vec<String> {
                 .to_string_lossy()
                 .into_owned()
         })
-        .filter(|name| name.starts_with("gate-1.") && name.ends_with(".log") && name != "gate-1.log")
+        .filter(|name| {
+            name.starts_with("gate-1.")
+                && std::path::Path::new(name).extension() == Some(std::ffi::OsStr::new("log"))
+                && name != "gate-1.log"
+        })
         .collect()
 }
 
