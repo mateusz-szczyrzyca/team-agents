@@ -3340,3 +3340,156 @@ printf '%s' '{"rust-suites":{}}'"#,
         vec![std::ffi::OsString::from(format!("{}.json", head.as_str()))]
     );
 }
+
+/// The checkout a gate ran in, read from the `checkout=` line its script printed.
+fn checkout_of(record: &GateRecord) -> PathBuf {
+    let log = std::fs::read_to_string(record.result.log.as_path()).expect("daemon-captured output");
+    PathBuf::from(
+        log.lines()
+            .find_map(|line| line.strip_prefix("checkout="))
+            .expect("checkout location"),
+    )
+}
+
+/// The names of the kept step logs of the first gate of task `n`: `gate-1.<step>.log` files, not its own `gate-1.log`.
+fn kept_step_logs(rig: &Rig, n: u32) -> Vec<String> {
+    std::fs::read_dir(rig.home.task_dir(&task(n)))
+        .expect("task directory")
+        .map(|entry| {
+            entry
+                .expect("directory entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| {
+            name.starts_with("gate-1.")
+                && std::path::Path::new(name).extension() == Some(std::ffi::OsStr::new("log"))
+                && name != "gate-1.log"
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_failed_gate_keeps_the_full_log_of_each_step_next_to_its_gate_log() {
+    let mut rig = Rig::new().await;
+    rig.worktree(1);
+    rig.start();
+
+    let record = recorded(rig.ask(
+        1,
+        "mkdir -p build/gate && printf 'hello\\n' > build/gate/rust-tests.log; printf 'checkout=%s\\n' \"$PWD\"; exit 1",
+        LONG,
+    ))
+    .await;
+
+    assert!(!checkout_of(&record).exists(), "the checkout is removed after the gate");
+    let kept = rig.home.task_dir(&task(1)).join("gate-1.rust-tests.log");
+    assert_eq!(std::fs::read_to_string(&kept).expect("kept step log"), "hello\n");
+    let gate_log = std::fs::read_to_string(record.result.log.as_path()).expect("gate log");
+    assert!(
+        gate_log.ends_with(&format!("full log: tasks/{}/gate-1.rust-tests.log\n", task(1).as_str())),
+        "the gate log names the kept file last: {gate_log:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_passed_gate_keeps_no_step_log() {
+    let mut rig = Rig::new().await;
+    rig.worktree(1);
+    rig.start();
+
+    let record = recorded(rig.ask(
+        1,
+        "mkdir -p build/gate && printf 'hello\\n' > build/gate/rust-tests.log",
+        LONG,
+    ))
+    .await;
+
+    assert_eq!(record.result.outcome, GateOutcome::Passed);
+    assert_eq!(kept_step_logs(&rig, 1), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_step_log_that_is_a_symlink_is_not_copied_and_the_gate_is_recorded_failed() {
+    let mut rig = Rig::new().await;
+    rig.worktree(1);
+    rig.start();
+    let outside = rig.home.root().join("outside.log");
+    std::fs::write(&outside, "outside the checkout\n").expect("outside file");
+
+    let record = recorded(rig.ask(
+        1,
+        &format!("mkdir -p build/gate && ln -s {outside:?} build/gate/rust-tests.log; exit 1"),
+        LONG,
+    ))
+    .await;
+
+    assert_eq!(
+        record.result.outcome,
+        GateOutcome::Failed {
+            exit_code: std::num::NonZeroI32::new(1).expect("exit code")
+        }
+    );
+    assert_eq!(kept_step_logs(&rig, 1), Vec::<String>::new());
+    let gate_log = std::fs::read_to_string(record.result.log.as_path()).expect("gate log");
+    assert!(!gate_log.contains("full log:"), "no step log is named: {gate_log:?}");
+}
+
+#[tokio::test]
+async fn a_step_named_list_is_kept_under_a_name_the_census_listing_does_not_take() {
+    let mut rig = Rig::new().await;
+    rig.worktree(1);
+    rig.start();
+
+    let record = recorded(rig.ask(
+        1,
+        "mkdir -p build/gate && printf 'listed\\n' > build/gate/list.log; exit 1",
+        LONG,
+    ))
+    .await;
+
+    let kept = rig.home.task_dir(&task(1)).join("gate-1._list.log");
+    assert_eq!(std::fs::read_to_string(&kept).expect("kept step log"), "listed\n");
+    let gate_log = std::fs::read_to_string(record.result.log.as_path()).expect("gate log");
+    assert!(
+        gate_log.ends_with(&format!("full log: tasks/{}/gate-1._list.log\n", task(1).as_str())),
+        "the gate log names the kept file last: {gate_log:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_step_log_over_twenty_mebibytes_keeps_its_last_twenty_mebibytes_after_a_line_saying_what_was_cut() {
+    const MIB: usize = 1024 * 1024;
+    let mut rig = Rig::new().await;
+    rig.worktree(1);
+    rig.start();
+
+    let record = recorded(rig.ask(
+        1,
+        &format!(
+            "mkdir -p build/gate && {{ head -c {} /dev/zero | tr '\\0' 'a'; printf 'z'; }} > build/gate/rust-tests.log; exit 1",
+            21 * MIB - 1
+        ),
+        LONG,
+    ))
+    .await;
+
+    assert_eq!(
+        record.result.outcome,
+        GateOutcome::Failed {
+            exit_code: std::num::NonZeroI32::new(1).expect("exit code")
+        }
+    );
+    let kept = std::fs::read(rig.home.task_dir(&task(1)).join("gate-1.rust-tests.log")).expect("kept step log");
+    let prefix = b"[first 1048576 bytes cut]\n";
+    assert_eq!(
+        kept.len(),
+        prefix.len() + 20 * MIB,
+        "the first line and the last 20 MiB"
+    );
+    assert_eq!(&kept[..prefix.len()], prefix);
+    let body = &kept[prefix.len()..];
+    assert!(body[..body.len() - 1].iter().all(|&byte| byte == b'a'));
+    assert_eq!(body.last(), Some(&b'z'), "the original's last byte ends the copy");
+}
