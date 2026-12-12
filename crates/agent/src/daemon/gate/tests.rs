@@ -2864,6 +2864,80 @@ async fn census_refuses_a_kernel_without_landlock_and_creates_no_checkout() {
     );
 }
 
+/// Records warning messages emitted by census cleanup, without installing a global subscriber.
+#[derive(Clone, Default)]
+struct CensusWarnings(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CensusWarnings {
+    fn on_event(&self, event: &tracing::Event<'_>, _context: tracing_subscriber::layer::Context<'_, S>) {
+        if *event.metadata().level() == tracing::Level::WARN {
+            event.record(&mut self.clone());
+        }
+    }
+}
+
+impl tracing::field::Visit for CensusWarnings {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0.lock().unwrap().push(format!("{value:?}"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn census_reports_cleanup_failure_without_losing_the_listing_error() {
+    use tracing_subscriber::layer::SubscriberExt;
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    let worktree = rig.worktree(1);
+    let head = CommitId::from_str(&git(&worktree, &["rev-parse", "HEAD"])).unwrap();
+    census_script(&mut rig, "rm .git\nexit 1");
+    let warnings = CensusWarnings::default();
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(warnings.clone()));
+
+    let result = tracing::instrument::WithSubscriber::with_subscriber(
+        census_answer(&rig, &head, KernelSupport::NoLandlock),
+        dispatch,
+    )
+    .await;
+
+    assert!(matches!(result, Err(GateError::CensusCommand { .. })));
+    assert!(
+        warnings
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|message| message.contains("cannot remove census verification checkout"))
+    );
+}
+
+#[tokio::test]
+async fn census_reports_a_cache_write_failure_after_a_successful_listing() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.verify = *agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\nsandbox=false\ncensus='nextest'\n",
+    )
+    .unwrap()
+    .verify();
+    let worktree = rig.worktree(1);
+    let head = CommitId::from_str(&git(&worktree, &["rev-parse", "HEAD"])).unwrap();
+    let path = rig
+        .home
+        .root()
+        .join("verify/census")
+        .join(format!("{}.json", head.as_str()));
+    census_script(
+        &mut rig,
+        &format!("mkdir '{}'\nprintf '%s' '{{\"rust-suites\":{{}}}}'", path.display()),
+    );
+
+    let result = census_answer(&rig, &head, KernelSupport::NoLandlock).await;
+
+    assert!(matches!(result, Err(GateError::CensusCacheWrite { path: failed, .. }) if failed == path));
+}
+
 #[tokio::test]
 async fn census_distinguishes_unreadable_invalid_and_uncreatable_cache_paths() {
     for kind in ["unreadable", "invalid", "directory"] {
