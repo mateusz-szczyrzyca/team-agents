@@ -1640,7 +1640,16 @@ impl Owner {
             &self.test_lock_file,
             self.parts.store.home().absolute_root(),
         )?;
-        check_checkout::judge_worktree(&settings, task, worktree, self.parts.engine.agent_binary_dir()).await
+        let git = self.task_git_with_identity(task, worktree, check_checkout::verification_identity());
+        check_checkout::judge_worktree_with_git(
+            &settings,
+            task,
+            worktree,
+            &git,
+            self.parts.store.home(),
+            self.parts.engine.agent_binary_dir(),
+        )
+        .await
     }
 
     /// The environment command checks of the task of `located` run with: what a run of its agent gets from the daemon.

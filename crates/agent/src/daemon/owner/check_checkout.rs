@@ -10,6 +10,7 @@ use agent_core::state::CommitId;
 use agent_runtime::git::{CommitIdentity, Git, GitError, Revision, TreeState};
 use agent_runtime::process::error_chain;
 use agent_runtime::sandbox::{KernelSupport, probe_kernel};
+use agent_runtime::store::Home;
 use agent_runtime::verification::{VerificationCheckout, VerificationError, VerificationRequest};
 
 /// Why a check's verification checkout could not be made, or its commit read.
@@ -95,6 +96,11 @@ impl CheckoutSettings {
             support,
         })
     }
+
+    /// The daemon home derived from these checkout settings.
+    pub(super) fn home(&self) -> Home {
+        Home::new(&self.home)
+    }
 }
 
 /// A verification checkout of the commit a check judges, and the note of what the live worktree changed and the commit
@@ -141,17 +147,18 @@ pub(super) async fn close_checkout(checkout: VerificationCheckout) {
 }
 
 /// The checkout of the commit the worktree at `worktree` holds now, for a check of `task`, with the paths its changes
-/// name that the commit does not hold.
+/// name that the commit does not hold, read and prepared through the bound `git` handle.
 ///
 /// # Errors
 /// [`JudgedCheckoutError`] when the worktree cannot be read or its checkout cannot be prepared.
-pub(super) async fn judge_worktree(
+pub(super) async fn judge_worktree_with_git(
     settings: &CheckoutSettings,
     task: &TaskId,
     worktree: &AbsolutePath,
+    git: &Git,
+    home: &Home,
     agent_binary_dir: &AbsolutePath,
 ) -> Result<JudgedCheckout, JudgedCheckoutError> {
-    let git = git_at(worktree.clone());
     let head = git
         .rev_parse(&Revision::Head)
         .await
@@ -163,7 +170,7 @@ pub(super) async fn judge_worktree(
         worktree: worktree.as_path().to_path_buf(),
         source,
     })?;
-    let checkout = checkout_of_commit(settings, task, worktree.as_path(), &head).await?;
+    let checkout = checkout_of_commit_with_git(settings, task, worktree.as_path(), git.clone(), home, &head).await?;
     let not_judged = match tree {
         TreeState::Clean => None,
         TreeState::Dirty(entries) => {
@@ -179,14 +186,16 @@ pub(super) async fn judge_worktree(
 }
 
 /// The checkout of `head`, a commit of the repository of `source`, for a check of `task`: a detached worktree below the
-/// daemon's `verify/<task>` directory, with its own caches, temporary directory and sandbox.
+/// daemon's `verify/<task>` directory, prepared through `git` and with its protected identity recorded under `home`.
 ///
 /// # Errors
 /// [`JudgedCheckoutError`] when a path cannot be named or the checkout cannot be prepared.
-pub(super) async fn checkout_of_commit(
+pub(super) async fn checkout_of_commit_with_git(
     settings: &CheckoutSettings,
     task: &TaskId,
     source: &Path,
+    git: Git,
+    home: &Home,
     head: &CommitId,
 ) -> Result<VerificationCheckout, JudgedCheckoutError> {
     for number in 0_u64..u64::MAX {
@@ -205,7 +214,7 @@ pub(super) async fn checkout_of_commit(
             temporary_root: absolute(&std::env::temp_dir())?,
             support: settings.support,
         };
-        match VerificationCheckout::prepare(request).await {
+        match VerificationCheckout::prepare_with_git(request, git.clone(), home).await {
             Ok(checkout) => return Ok(checkout),
             Err(VerificationError::Io {
                 operation: "create",
@@ -221,12 +230,41 @@ pub(super) async fn checkout_of_commit(
     Err(JudgedCheckoutError::DirectoryNamesExhausted { task: task.clone() })
 }
 
-/// The git of the worktree at `worktree`, with the identity that reads need and never writes.
+/// The commit identity used for read-only verification checkout Git operations.
+pub(super) fn verification_identity() -> CommitIdentity {
+    CommitIdentity::new("Verification".into(), "verification@example.com".into(), None)
+}
+
+/// Test-only helper for standalone non-task repositories in `check_checkout::tests`.
+#[cfg(test)]
+async fn judge_worktree(
+    settings: &CheckoutSettings,
+    task: &TaskId,
+    worktree: &AbsolutePath,
+    agent_binary_dir: &AbsolutePath,
+) -> Result<JudgedCheckout, JudgedCheckoutError> {
+    let git = git_at(worktree.clone());
+    let home = Home::new(&settings.home);
+    judge_worktree_with_git(settings, task, worktree, &git, &home, agent_binary_dir).await
+}
+
+/// Test-only helper for standalone non-task repositories in `check_checkout::tests`.
+#[cfg(test)]
+async fn checkout_of_commit(
+    settings: &CheckoutSettings,
+    task: &TaskId,
+    source: &Path,
+    head: &CommitId,
+) -> Result<VerificationCheckout, JudgedCheckoutError> {
+    let git = git_at(absolute(source)?);
+    let home = Home::new(&settings.home);
+    checkout_of_commit_with_git(settings, task, source, git, &home, head).await
+}
+
+/// The git of a standalone non-task repository in `check_checkout::tests`.
+#[cfg(test)]
 fn git_at(worktree: AbsolutePath) -> Git {
-    Git::new(
-        worktree,
-        CommitIdentity::new("Verification".into(), "verification@example.com".into(), None),
-    )
+    Git::new(worktree, verification_identity())
 }
 
 /// Validates a daemon path for the verification environment: UTF-8 and absolute.

@@ -36,7 +36,9 @@ use agent_runtime::worker_request::{
     request_of_file, set_aside, write_pending,
 };
 
-use super::check_checkout::{CheckoutSettings, JudgedCheckoutError, checkout_of_commit, close_checkout};
+use super::check_checkout::{
+    CheckoutSettings, JudgedCheckoutError, checkout_of_commit_with_git, close_checkout, verification_identity,
+};
 use super::request_end::{EndOutcome, EndedRequest};
 use super::teams::{Outbound, Served, is_transient};
 use super::{Owner, OwnerError};
@@ -1093,6 +1095,7 @@ impl Owner {
             config.plan().check_refuse().to_vec(),
         );
         job.verification = verification;
+        job.task_git = Some(self.task_git.clone());
         let abort = self.request_checks.spawn(run_request_check(job));
         self.request_checking.insert(
             abort.id(),
@@ -1586,6 +1589,8 @@ fn request_check_needs_checkout(check: &Check, seconds: u64, refuse: &[String]) 
 struct RequestCheck {
     /// The verification inputs, or the cause retained in the failed result.
     verification: Result<RequestVerification, RequestVerificationError>,
+    /// Shared daemon Git boundary factory; falls back to one rooted at the settings home when omitted in unit tests.
+    task_git: Option<agent_runtime::git::task::TaskGit>,
     /// The worker's worktree, or the cause retained in the failed check result.
     worktree: Result<PathBuf, String>,
     /// The worker's task directory, where the output is kept.
@@ -1612,6 +1617,7 @@ impl RequestCheck {
     ) -> Self {
         Self {
             verification: Err(RequestVerificationError::MissingHead),
+            task_git: None,
             worktree,
             task_dir,
             step,
@@ -1644,7 +1650,27 @@ async fn run_request_check(job: RequestCheck) -> Found {
             Ok(verification) => verification,
             Err(error) => return failed(error_chain(error)),
         };
-        match checkout_of_commit(&verification.settings, &verification.task, worktree, &verification.head).await {
+        let abs_worktree = match worktree.to_str().map(AbsolutePath::from_str) {
+            Some(Ok(path)) => path,
+            Some(Err(error)) => return failed(error_chain(&error)),
+            None => return failed(format!("path is not UTF-8: {}", worktree.display())),
+        };
+        let home = verification.settings.home();
+        let task_git = job
+            .task_git
+            .clone()
+            .unwrap_or_else(|| agent_runtime::git::task::TaskGit::new(home.clone()));
+        let source_git = task_git.git(&verification.task, &abs_worktree, verification_identity());
+        match checkout_of_commit_with_git(
+            &verification.settings,
+            &verification.task,
+            worktree,
+            source_git,
+            &home,
+            &verification.head,
+        )
+        .await
+        {
             Ok(checkout) => Some((checkout, &verification.agent_binary_dir)),
             Err(error) => return failed(error_chain(&error)),
         }
