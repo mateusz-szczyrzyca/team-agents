@@ -1429,6 +1429,8 @@ is never stopped by this limit, nor a worker or a reviewer. The cut counts as no
 debug decision `round_overdue` in the history, and its hand-over the log event `task_handed_over` with
 `reason = "round_overdue"`. `round_minutes = 0`, the default, turns it off.
 
+**A member the lead cannot help.** In a `per-item` team, or in a team with `[sandbox] mode` other than `off`, the lead cannot write the member's worktree, so a hand-over to the lead would leave the item with no one who can finish it. When no `[replacement]` agent is free for an overdue team member in that case, the member gets one new session of its own instead: the same agent on its own worktree and branch, briefed that its round went over `[limits] round_minutes`. Its decision is the debug row `round_overdue` with the outcome `new_session`; no `task_handed_over` is logged and the lead owes nothing for it. An integration team with the sandbox `off` keeps the hand-over to the lead, and a solo task keeps its path.
+
 Lead rotation has a separate worked-time limit, `[limits] lead_shift_minutes` (`0` by default,
 `1`–`1440` minutes; the example gives `120`). On its minute tick, the daemon counts each holder's completed run
 seconds and the current run, resetting the total when the task changes hands. It applies to a
