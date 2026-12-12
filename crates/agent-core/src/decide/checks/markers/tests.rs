@@ -578,10 +578,7 @@ fn a_dot_or_an_escaped_quote_inside_a_quoted_key_does_not_split_it() {
 #[test]
 fn a_bracket_inside_a_string_of_a_cfg_attribute_does_not_end_the_attribute() {
     assert_eq!(
-        markers_in(
-            "rs",
-            &[(1, "#[cfg(any())] #[doc = \"]\"]"), (2, "mod tests;")]
-        ),
+        markers_in("rs", &[(1, "#[cfg(any())] #[doc = \"]\"]"), (2, "mod tests;")]),
         [(1, Marker::HidesTests)]
     );
 }
