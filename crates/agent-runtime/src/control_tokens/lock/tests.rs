@@ -21,7 +21,7 @@ fn the_lock_creates_no_file_in_the_home() {
         .expect("home listed")
         .map(|entry| entry.expect("entry read").file_name())
         .collect();
-    assert!(names.is_empty());
+    assert_eq!(names, Vec::<std::ffi::OsString>::new());
 }
 
 #[test]
