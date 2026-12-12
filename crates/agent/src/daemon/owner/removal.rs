@@ -18,6 +18,7 @@ use agent_runtime::disk::directory_size;
 use agent_runtime::git::{CommitIdentity, DeleteMode, Git, RemoveMode, Revision, StatusEntry, TreeState};
 use agent_runtime::github::{PullRequestUpdate, RepoSlug, StateChange};
 use agent_runtime::process::error_chain;
+use agent_runtime::store::Home;
 
 use super::start::work_branch;
 use super::{Owner, OwnerError};
@@ -157,6 +158,11 @@ pub(super) fn absolute(path: &Path) -> Result<AbsolutePath, Failure> {
         message: format!("the path {} is not UTF-8 and cannot be named", path.display()),
     })?;
     AbsolutePath::from_str(text).map_err(|error| internal(&format!("the path {text}"), &error))
+}
+
+/// Whether the protected identity key exists; a path without a valid key has no record.
+pub(super) fn has_record(home: &Home, worktree: &Path) -> bool {
+    agent_runtime::git::identity::record_path(home, worktree).is_ok_and(|record| record.exists())
 }
 
 /// The tasks of a team: its crew and its reviewers.

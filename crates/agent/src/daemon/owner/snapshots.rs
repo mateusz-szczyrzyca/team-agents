@@ -205,6 +205,10 @@ impl Owner {
     /// be pruned once every worktree of the repository is gone. Only a change of the record is written. A failure is logged
     /// and the prune goes on: the next prune records it again.
     pub(super) async fn remember_checkout(&self, worktree: &AbsolutePath) {
+        // Legacy worktrees have no independent identity: only the saved checkout is trusted.
+        if !super::removal::has_record(self.parts.store.home(), worktree.as_path()) {
+            return;
+        }
         let Some((repo, task)) = self.parts.store.home().worktree_of(worktree.as_path()) else {
             return;
         };
