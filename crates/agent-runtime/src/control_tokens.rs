@@ -8,8 +8,10 @@ use agent_core::protocol::ControlToken;
 
 mod runs;
 mod scrub;
+mod stored;
 pub use runs::{RunCredential, RunLease, RunTokens, RuntimeSecrets};
 pub use scrub::{ScrubError, scrub_file};
+pub use stored::{RUN_TOKENS_DIR, StoredRunToken, remove_run_token, run_token_dir, stored_run_tokens, write_run_token};
 
 /// Owner credentials may be read and written only by their owner.
 const OWNER_MODE: u32 = 0o600;
@@ -42,6 +44,22 @@ pub enum TokenError {
     #[error("cannot remove owner credential {path:?}")]
     Remove {
         /// Owner credential destination.
+        path: PathBuf,
+        /// Filesystem failure.
+        source: io::Error,
+    },
+    /// Listing the directory of the run tokens failed.
+    #[error("cannot list run tokens in {path:?}")]
+    List {
+        /// Directory that was being listed.
+        path: PathBuf,
+        /// Filesystem failure.
+        source: io::Error,
+    },
+    /// Reading a run token file failed.
+    #[error("cannot read run token {path:?}")]
+    Read {
+        /// Token file that was being read.
         path: PathBuf,
         /// Filesystem failure.
         source: io::Error,
