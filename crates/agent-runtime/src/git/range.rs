@@ -943,6 +943,7 @@ fn parse_log(operation: GitOperation, bytes: &[u8]) -> Result<Vec<CommitFacts>, 
             body: String::from_utf8_lossy(body).trim_end().to_owned(),
             files: Vec::new(),
             merge_files: Vec::new(),
+            merge_own: None,
         });
     }
     Ok(commits)

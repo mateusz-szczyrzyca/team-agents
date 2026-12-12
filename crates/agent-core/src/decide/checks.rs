@@ -141,6 +141,9 @@ pub struct CommitFacts {
     /// For a merge, the files it changed against each of its parents, in the order of `parents`: what reached that
     /// parent's side through the merge, and what its resolution changed. Empty for a commit with one parent or none.
     pub merge_files: Vec<Vec<FileChange>>,
+    /// For a merge, files with resolution lines marked in every parent column of the combined diff; only those
+    /// lines are counted. `None` means not read, including commits with fewer than two parents and legacy facts.
+    pub merge_own: Option<Vec<FileChange>>,
 }
 
 /// One line a round added to a file, for the markers.

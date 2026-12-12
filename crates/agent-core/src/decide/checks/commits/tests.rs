@@ -38,6 +38,7 @@ fn commit(digit: char, parents: &str) -> CommitFacts {
             lines: Lines::Text { added: 1, removed: 1 },
         }],
         merge_files: Vec::new(),
+        merge_own: None,
     }
 }
 
