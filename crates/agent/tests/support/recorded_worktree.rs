@@ -45,7 +45,8 @@ pub(crate) fn create_on_branch(home: &Home, worktree: &Path, branch: &str, commi
             .unwrap();
         assert!(output.status.success(), "{output:?}");
     };
-    git(&["init", "-q", "-b", "fixture-source"]);
+    let source_branch = if branch == "main" { "fixture-source" } else { "main" };
+    git(&["init", "-q", "-b", source_branch]);
     std::fs::write(source.join("README.md"), readme).unwrap();
     git(&["add", "README.md"]);
     git(&[

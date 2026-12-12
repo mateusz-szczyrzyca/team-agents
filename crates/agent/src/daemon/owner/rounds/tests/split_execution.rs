@@ -1052,6 +1052,7 @@ async fn authentic_pre_task_persisted_fixture_loads_and_daemon_resumes() {
             &lead_branch,
         ],
     );
+    agent_runtime::git::identity::capture(&rig.home, &rig.worktree(&lead_task)).unwrap();
     super::rig::git(
         &rig.repo,
         &[
@@ -1061,6 +1062,7 @@ async fn authentic_pre_task_persisted_fixture_loads_and_daemon_resumes() {
             &member_branch,
         ],
     );
+    agent_runtime::git::identity::capture(&rig.home, &rig.worktree(&member_task)).unwrap();
 
     rig.github
         .foreign_pull("agents/claude-1/task-20261121-120002-spl1-1.1a");
@@ -1876,6 +1878,7 @@ fn add_collision_test_worktree(rig: &Rig, task: &TaskId, branch: &str) {
         &rig.repo,
         &["worktree", "add", rig.worktree(task).to_str().unwrap(), branch],
     );
+    agent_runtime::git::identity::capture(&rig.home, &rig.worktree(task)).unwrap();
 }
 
 #[tokio::test]
@@ -2027,6 +2030,7 @@ async fn outside_replacement_reuses_a_stopped_coordinators_task_for_the_next_par
             &lead_branch,
         ],
     );
+    agent_runtime::git::identity::capture(&rig.home, &rig.worktree(&lead_task)).unwrap();
     super::rig::git(
         &rig.repo,
         &[
@@ -2036,6 +2040,7 @@ async fn outside_replacement_reuses_a_stopped_coordinators_task_for_the_next_par
             &member_branch,
         ],
     );
+    agent_runtime::git::identity::capture(&rig.home, &rig.worktree(&member_task)).unwrap();
 
     rig.github
         .foreign_pull("agents/claude-1/task-20261121-120002-spl1-1.1a");

@@ -1,7 +1,6 @@
 //! Unasked questions left behind by runs that end `DONE` or `SLEEPING`.
 
 use std::path::Path;
-use std::process::Command;
 
 use agent_core::log::LogEvent;
 use agent_core::status::TaskStatus;
@@ -37,13 +36,13 @@ fn solo_daemon(scenario: &str) -> Daemon {
     std::fs::write(daemon.home.config_file(), format!("{}\n", lines.join("\n"))).unwrap();
 
     let worktree = daemon.home.worktree_dir(&repo(), &task(1));
-    std::fs::create_dir_all(&worktree).unwrap();
-    let status = Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&worktree)
-        .status()
-        .unwrap();
-    assert!(status.success(), "git init failed: {status:?}");
+    crate::recorded_worktree::create_on_branch(
+        &daemon.home,
+        &worktree,
+        crate::recorded_worktree::FIXTURE_WORK_BRANCH,
+        crate::recorded_worktree::FIXTURE_COMMIT_DATE,
+        "fixture\n",
+    );
     daemon
 }
 
