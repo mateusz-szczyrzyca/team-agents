@@ -2,6 +2,9 @@
 //! the daemon for the rounds merged before this version removed them. A round closed otherwise keeps all of its snapshots:
 //! they may be the only copy of uncommitted work.
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
