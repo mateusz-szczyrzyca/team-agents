@@ -50,7 +50,7 @@ pub enum ScrubError {
 /// Replaces every occurrence of `token` in the file at `path` with the marker `[REDACTED]`. The file is rewritten, through a
 /// temporary file renamed over it, only when the token occurs in it; any other file is left untouched.
 ///
-/// The file is read in steps of [`CHUNK_BYTES`], twice when it holds the token (first to find out, then to rewrite), so the
+/// The file is read in steps of `CHUNK_BYTES`, twice when it holds the token (first to find out, then to rewrite), so the
 /// memory used does not grow with the file. The cleaned copy is created under a random name in the same directory with
 /// mode `0600`, and it is removed when the rewrite fails. A symbolic link at `path` is replaced, not followed.
 ///
@@ -142,7 +142,7 @@ impl StreamError {
 }
 
 /// Copies `reader` to `writer` with every occurrence of `needle` replaced by [`MARKER`], and returns how many were
-/// replaced. A step reads at most [`CHUNK_BYTES`]; the last `needle.len() - 1` bytes are kept back, since they may be
+/// replaced. A step reads at most `CHUNK_BYTES`; the last `needle.len() - 1` bytes are kept back, since they may be
 /// the start of an occurrence that the next step completes. `needle` must not be empty.
 fn replace_stream<R: Read, W: Write>(mut reader: R, mut writer: W, needle: &[u8]) -> Result<usize, StreamError> {
     let keep = needle.len().saturating_sub(1);
