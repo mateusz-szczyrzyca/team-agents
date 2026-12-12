@@ -420,3 +420,30 @@ fn a_refused_file_is_lifted_only_by_a_commit_made_after_its_head() {
         assert_eq!(lifted, case.lifted, "{}", case.name);
     }
 }
+
+#[test]
+fn merge_own_lines_describe_the_resolution_instead_of_the_first_parent_diff() {
+    let mut round = facts();
+    let mut merge = merging(
+        '4',
+        "39",
+        vec![
+            vec![FileChange {
+                path: path("tests/a.rs"),
+                change: Change::Modified,
+                lines: Lines::Text { added: 20, removed: 10 },
+            }],
+            vec![],
+        ],
+    );
+    merge.merge_own = Some(vec![FileChange {
+        path: path("tests/a.rs"),
+        change: Change::Modified,
+        lines: Lines::Text { added: 0, removed: 2 },
+    }]);
+    round.commits[4] = merge;
+
+    let note = describe(&finding('4', "tests/a.rs"), &round, &authors()).unwrap();
+
+    assert_eq!(note.lines, Lines::Text { added: 0, removed: 2 });
+}
