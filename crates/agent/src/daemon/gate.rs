@@ -195,6 +195,13 @@ const PATH_VARIABLE: &str = "PATH";
 /// a gate the daemon runs waits for another test run to end rather than fail for it.
 const TEST_LOCK_WAIT_VARIABLE: &str = "TEST_LOCK_WAIT";
 
+/// The variable that names the file `tools/test-lock.sh` marks its wait in, so the daemon can pause the gate's timeout
+/// while it waits for the machine test lock.
+const TEST_LOCK_MARK_VARIABLE: &str = "TEST_LOCK_MARK";
+
+/// The name of the wait mark inside a checkout's temporary directory.
+const TEST_LOCK_MARK_FILE: &str = "test-lock.mark";
+
 /// Maximum bytes accepted for the wrapper transcript or its small verification record.
 const VERIFICATION_METADATA_BYTES: usize = 4096;
 
@@ -540,14 +547,29 @@ struct RunControl<'a> {
     timeout: Duration,
     /// Cancelled when the work the command belongs to is cancelled: the command is stopped.
     cancel: &'a CancellationToken,
+    /// The task the command judges, for the log of a wait for the test lock that ran too long; `None` for a command
+    /// that never watches a wait mark (the census listings).
+    task: Option<&'a TaskId>,
+    /// The file `tools/test-lock.sh` marks its wait in, when the command's checkout has one.
+    lock_mark: Option<&'a Path>,
 }
 
 impl<'a> RunControl<'a> {
-    /// The control the gate `job` runs its commands with.
+    /// The control the gate `job` runs its commands with, before the checkout's wait mark is known.
     fn of(job: &'a GateJob) -> Self {
         Self {
             timeout: job.timeout,
             cancel: &job.cancel,
+            task: Some(&job.task),
+            lock_mark: None,
+        }
+    }
+
+    /// The same control, watching `mark` for a wait in line for the machine test lock.
+    fn with_lock_mark(self, mark: &'a Path) -> Self {
+        Self {
+            lock_mark: Some(mark),
+            ..self
         }
     }
 }
@@ -558,8 +580,24 @@ enum Ended {
     Exited(Result<ExitReport, ProcessError>),
     /// It ran over its timeout.
     TimedOut,
+    /// It waited for the machine test lock in one stretch longer than the limit.
+    LockWaitExpired {
+        /// How long it waited in that one stretch, for the log.
+        waited: Duration,
+    },
     /// The job was cancelled.
     Cancelled,
+}
+
+/// What ended the wait for a command before it finished.
+enum Expired {
+    /// The command ran over its timeout, the time it spent waiting for the machine test lock not counted.
+    Timeout,
+    /// The command waited for the machine test lock in one stretch longer than the limit.
+    LockWait {
+        /// How long it waited in that one stretch, for the log.
+        waited: Duration,
+    },
 }
 
 /// The service: the state of the loop that runs the jobs.
@@ -886,8 +924,14 @@ impl Service {
         } else {
             None
         };
+        let mark = checkout.temporary().as_path().join(TEST_LOCK_MARK_FILE);
         let captured = self
-            .checkout_command(RunControl::of(job), log, checkout, self.spec(job, log)?)
+            .checkout_command(
+                RunControl::of(job).with_lock_mark(&mark),
+                log,
+                checkout,
+                self.spec(job, log)?,
+            )
             .await?;
         let mut outcome = captured.outcome;
         let listed = match listed {
@@ -947,6 +991,14 @@ impl Service {
             self.check_wrapper().await?;
         }
         let mut spec = checkout.process_spec(spec, &self.parts.agent_binary_dir)?;
+        // The wait mark lives in the checkout's temporary directory, which the sandbox leaves writable.
+        if let Some(mark) = run.lock_mark {
+            let mark_name = EnvName::from_str(TEST_LOCK_MARK_VARIABLE).map_err(|source| GateError::EnvName {
+                name: TEST_LOCK_MARK_VARIABLE,
+                source,
+            })?;
+            spec.env.insert(mark_name, mark.display().to_string());
+        }
         let diagnostics = log.with_extension("sandbox");
         if checkout.sandbox_plan().is_some() {
             tokio::fs::OpenOptions::new()
@@ -1199,20 +1251,28 @@ impl Service {
         })
     }
 
-    /// The wait for the command of `run` to end, checked every [`TIMEOUT_TICK`].
-    ///
-    /// Stub: the wait mark is not read yet, so a command that waits for the machine test lock still times out after
-    /// `run.timeout` and the lock wait limit never applies.
-    async fn timeout_watch(&self, run: RunControl<'_>, started: std::time::Instant) {
+    /// The wait for the command of `run` to end, checked every [`TIMEOUT_TICK`]: the time the command spends waiting
+    /// for the machine test lock does not count towards `run.timeout`, and a wait in one stretch longer than the lock
+    /// wait limit ends it as [`Expired::LockWait`].
+    async fn timeout_watch(&self, run: RunControl<'_>, started: std::time::Instant) -> Expired {
         let mut paused = Duration::ZERO;
+        let mut waiting_since: Option<std::time::Instant> = None;
         loop {
             tokio::time::sleep(TIMEOUT_TICK).await;
-            // Stub: no wait mark is read yet, so nothing is ever paused for a wait for the lock.
-            if self.parts.lock_wait_limit.is_zero() {
+            let now = std::time::Instant::now();
+            if mark_waiting(run.lock_mark).await {
+                let since = *waiting_since.get_or_insert(now);
                 paused += TIMEOUT_TICK;
+                if now.duration_since(since) > self.parts.lock_wait_limit {
+                    return Expired::LockWait {
+                        waited: now.duration_since(since),
+                    };
+                }
+            } else {
+                waiting_since = None;
             }
             if started.elapsed().saturating_sub(paused) >= run.timeout {
-                break;
+                return Expired::Timeout;
             }
         }
     }
@@ -1237,7 +1297,10 @@ impl Service {
         .map_err(|source| GateError::Start { source })?;
         let ended = tokio::select! {
             exit = process.wait() => Ended::Exited(exit),
-            () = self.timeout_watch(run, started) => Ended::TimedOut,
+            expired = self.timeout_watch(run, started) => match expired {
+                Expired::Timeout => Ended::TimedOut,
+                Expired::LockWait { waited } => Ended::LockWaitExpired { waited },
+            },
             () = run.cancel.cancelled() => Ended::Cancelled,
             () = halt.cancelled() => Ended::Cancelled,
         };
@@ -1260,6 +1323,21 @@ impl Service {
                 process.stop(grace).await.map_err(supervise)?;
                 log_outside_call("gate", &command_args, duration, None, "timed_out");
                 Ok(GateOutcome::TimedOut)
+            }
+            Ended::LockWaitExpired { waited } => {
+                process.stop(grace).await.map_err(supervise)?;
+                log_outside_call("gate", &command_args, duration, None, "timed_out");
+                let task = run.task.map_or("unknown", TaskId::as_str);
+                tracing::warn!(
+                    event = LogEvent::GateLockWaitExpired.as_str(),
+                    task,
+                    waited_ms = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+                    "a gate waited too long for the machine test lock"
+                );
+                // The lock refused the gate as surely as if the command had exited with the busy code: it ran no check.
+                Ok(GateOutcome::Failed {
+                    exit_code: NonZeroI32::new(LOCK_BUSY_EXIT).unwrap_or(NonZeroI32::MIN),
+                })
             }
             Ended::Cancelled => {
                 process.stop(grace).await.map_err(supervise)?;
@@ -1344,6 +1422,17 @@ impl Inspected {
             GateTree::NotClean
         }
     }
+}
+
+/// Whether the wait mark at `mark` reads `waiting`: the command is waiting in line for the machine test lock. A mark
+/// that is absent or unreadable is not waiting.
+async fn mark_waiting(mark: Option<&Path>) -> bool {
+    let Some(mark) = mark else {
+        return false;
+    };
+    tokio::fs::read_to_string(mark)
+        .await
+        .is_ok_and(|text| text.starts_with("waiting"))
 }
 
 /// What git says about the worktree: the commit it has out, and whether the tree is clean.
