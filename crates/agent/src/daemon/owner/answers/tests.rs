@@ -46,16 +46,17 @@ fn answered_via(state: &State) -> AnsweredVia {
 #[tokio::test]
 async fn answers_from_a_run_client_are_recorded_as_command_line() {
     let mut daemon = waiting_for_answers().await;
-    let reply = daemon
+    let result = daemon
         .connect()
         .await
         .request(Client::Run { task: task(1) }, answer(1, 1, &[(1, "ok")]))
-        .await
-        .unwrap();
+        .await;
 
-    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
-    let state = daemon.status_is(1, TaskStatus::Done).await;
-    assert_eq!(answered_via(&state), AnsweredVia::Command);
+    let (kind, _message) = refusal(result);
+    assert_eq!(kind, FailureKind::Refused);
+    let state = daemon.status_is(1, TaskStatus::Questions).await;
+    let member = state.find_task(&task(1)).unwrap().member;
+    assert!(member.open_question().is_some());
     daemon.stop().await.unwrap();
 }
 
