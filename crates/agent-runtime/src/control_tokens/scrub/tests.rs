@@ -103,7 +103,10 @@ fn a_symbolic_link_where_the_cleaned_copy_would_go_is_not_followed() {
 
     assert!(rewritten, "the file holds the token");
     assert_eq!(std::fs::read(&target).expect("read the target"), b"the user's file");
-    assert_eq!(std::fs::read_to_string(&path).expect("read the file"), format!("a {MARKER}"));
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("read the file"),
+        format!("a {MARKER}")
+    );
 }
 
 #[test]

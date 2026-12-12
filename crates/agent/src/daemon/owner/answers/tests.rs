@@ -54,8 +54,14 @@ async fn answers_from_a_run_client_are_recorded_as_command_line() {
 
     let (kind, message) = refusal(result);
     assert_eq!(kind, FailureKind::Refused);
-    assert!(message.contains(&task(1).to_string()), "the refusal names the run's task: {message}");
-    assert!(message.contains("answer"), "the refusal names the refused command: {message}");
+    assert!(
+        message.contains(&task(1).to_string()),
+        "the refusal names the run's task: {message}"
+    );
+    assert!(
+        message.contains("answer"),
+        "the refusal names the refused command: {message}"
+    );
     let state = daemon.status_is(1, TaskStatus::Questions).await;
     let member = state.find_task(&task(1)).unwrap().member;
     assert!(member.open_question().is_some());
