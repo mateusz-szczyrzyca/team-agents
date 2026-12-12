@@ -1005,3 +1005,50 @@ async fn a_lead_question_answered_before_the_round_opened_is_not_counted() {
 
     assert!(owner.overdue_cuts.contains_key(&task(2)), "{:?}", owner.overdue_cuts);
 }
+
+#[tokio::test]
+async fn a_solo_task_with_a_gate_in_flight_is_not_cut() {
+    use agent_core::state::Crew;
+
+    let crew = Crew::solo(member(1, normal("claude-1"))).unwrap();
+    let mut state = State::new();
+    state
+        .insert_team(Team::new(
+            team_id(0),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new("One item.\n\n1. Work\n[ ] 1.1 Fix\n    Do it.\n".to_owned()).unwrap(),
+            crew,
+        ))
+        .unwrap();
+    {
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        team.open_round(round(), Some(item()), at(5)).unwrap();
+        team.item_mut(item())
+            .unwrap()
+            .advance(in_progress("claude-1"))
+            .unwrap();
+    }
+    state
+        .begin_run(
+            &task(1),
+            NewRun {
+                id: run(1),
+                at: at(10),
+                session: None,
+                rounds: vec![round()],
+            },
+        )
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    daemon.configure(LIMIT);
+    daemon.clock.advance(time::Duration::minutes(130));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    gate_in_flight(&mut owner, &task(1));
+
+    owner.cut_overdue_round(&task(1));
+
+    assert!(owner.overdue_cuts.is_empty(), "{:?}", owner.overdue_cuts);
+}
+
