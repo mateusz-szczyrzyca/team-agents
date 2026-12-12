@@ -283,3 +283,51 @@ async fn task_git_refuses_redirected_commondir_and_worktree_config() {
     );
     assert!(factory.check(&fixture.task).is_err());
 }
+
+#[tokio::test]
+async fn task_git_emits_exact_issue_label_detail_and_worktree_failure_reason() {
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let fixture = TaskFixture::new();
+    let factory = TaskGit::new(fixture.home.clone());
+    let git = factory.git(&fixture.task, &fixture.worktree, TaskFixture::identity());
+    let events = RecordedEvents::default();
+    let subscriber = tracing_subscriber::registry().with(events.clone());
+
+    let result = tracing::instrument::WithSubscriber::with_subscriber(git.rev_parse(&Revision::Head), subscriber).await;
+    assert!(matches!(
+        result,
+        Err(GitError::Boundary(BoundaryError::Refused {
+            issue: BoundaryIssue::MissingRecord,
+            ..
+        }))
+    ));
+
+    let refusal = factory
+        .check(&fixture.task)
+        .expect_err("missing record must be recorded");
+    let reason = refusal.failure_reason();
+    assert!(
+        reason.contains(fixture.worktree.as_path().to_str().expect("utf8")),
+        "failure reason must name worktree: {reason}"
+    );
+    assert!(
+        reason.contains("its .git or its git admin directory was changed"),
+        "failure reason must explain metadata change: {reason}"
+    );
+
+    let logged = events.0.lock().expect("lock");
+    let matching: Vec<_> = logged
+        .iter()
+        .filter(|e| e.get("event").map(String::as_str) == Some(LogEvent::GitBoundaryRefused.as_str()))
+        .collect();
+    assert_eq!(matching.len(), 1, "expected one git_boundary_refused event: {logged:?}");
+    assert_eq!(matching[0].get("issue").map(String::as_str), Some("missing record"));
+    assert!(
+        matching[0]
+            .get("detail")
+            .is_some_and(|detail| detail.contains("missing record")),
+        "expected full error detail field: {:?}",
+        matching[0]
+    );
+}
