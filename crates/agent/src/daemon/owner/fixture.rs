@@ -1,6 +1,8 @@
 //! A daemon in a temporary home with a stand-in for the `claude` CLI, for the tests of what the human does to it:
 //! answering questions and the controls.
 
+use crate::recorded_worktree;
+
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
@@ -323,7 +325,13 @@ impl Daemon {
     /// The worktree of task `n`, which makes the fake CLI do `scenario`.
     pub(super) fn scenario(&self, n: u32, scenario: &str) -> PathBuf {
         let dir = self.home.worktree_dir(&repo(), &task(n));
-        std::fs::create_dir_all(&dir).unwrap();
+        recorded_worktree::create_on_branch(
+            &self.home,
+            &dir,
+            recorded_worktree::FIXTURE_WORK_BRANCH,
+            Some(recorded_worktree::FIXTURE_COMMIT_DATE),
+            "fixture\n",
+        );
         std::fs::write(dir.join(".fake-scenario"), scenario).unwrap();
         dir
     }

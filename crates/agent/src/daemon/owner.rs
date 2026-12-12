@@ -722,6 +722,8 @@ pub(super) struct Owner {
     bus_inputs: std::sync::Arc<Result<super::bus_host::Prepared, super::bus_host::HostError>>,
     /// Tasks whose hosted bus failed to start in their current run, shared with the runs that record it.
     bus_host_failures: std::sync::Arc<super::bus_host::HostFailures>,
+    /// Shared daemon factory binding task worktree Git commands to recorded creation identities.
+    pub(super) task_git: agent_runtime::git::task::TaskGit,
     /// Last removal attempt per team, limiting retries to the idle scan interval.
     idle_attempts: HashMap<TeamId, Timestamp>,
     /// The runs that are going.
@@ -972,10 +974,13 @@ impl Owner {
     pub(super) fn new(mut parts: OwnerParts, shutdown: CancellationToken) -> Self {
         queue_legacy_team_replaces(&mut parts.state);
         let (watcher, saved) = question_watcher();
+        let task_git = agent_runtime::git::task::TaskGit::new(parts.store.home().clone());
+        parts.engine.attach_task_git_if_unset(task_git.clone());
         Self {
             started_at: agent_core::ids::Clock::now(&parts.clock),
             bus_inputs: std::sync::Arc::new(super::bus_host::prepare(parts.store.home(), &parts.settings.config)),
             bus_host_failures: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            task_git,
             idle_attempts: HashMap::new(),
             parts: Box::new(parts),
             runs: JoinSet::new(),
@@ -1075,6 +1080,50 @@ impl Owner {
         self
     }
 
+    /// The same, sharing `task_git` across the owner, run engine and gate service.
+    pub(super) fn with_task_git(mut self, task_git: agent_runtime::git::task::TaskGit) -> Self {
+        self.parts.engine = self.parts.engine.clone().with_task_git(task_git.clone());
+        self.task_git = task_git;
+        self
+    }
+
+    /// Returns a bound Git handle for `worktree` attributed to `task` with `agent`'s commit identity.
+    pub(super) fn task_git_for(
+        &self,
+        task: &TaskId,
+        worktree: &AbsolutePath,
+        agent: &AgentName,
+    ) -> agent_runtime::git::Git {
+        self.task_git.git(
+            task,
+            worktree,
+            agent_runtime::git::CommitIdentity::for_agent(self.parts.settings.config.git(), agent),
+        )
+    }
+
+    /// Returns a bound Git handle for `worktree` attributed to `task` with an explicit commit `identity`.
+    pub(super) fn task_git_with_identity(
+        &self,
+        task: &TaskId,
+        worktree: &AbsolutePath,
+        identity: agent_runtime::git::CommitIdentity,
+    ) -> agent_runtime::git::Git {
+        self.task_git.git(task, worktree, identity)
+    }
+
+    /// Returns a bound Git handle when `dir` is a task worktree under this home, or an unbound handle for a repository
+    /// checkout outside the worktrees tree.
+    pub(super) fn git_for_checkout(
+        &self,
+        dir: &AbsolutePath,
+        identity: agent_runtime::git::CommitIdentity,
+    ) -> agent_runtime::git::Git {
+        match self.parts.store.home().worktree_of(dir.as_path()) {
+            Some((_repo, task)) => self.task_git.git(&task, dir, identity),
+            None => agent_runtime::git::Git::new(dir.clone(), identity),
+        }
+    }
+
     /// The same, with the pull requests it is asked for opened and reviewed as `pulls` says.
     pub(super) fn with_pulls(mut self, pulls: Pulls) -> Self {
         self.pulls = Some(pulls);
@@ -1134,9 +1183,11 @@ impl Owner {
             self.flush_checkpoints().await;
             self.prune_merged_rounds().await;
             self.team_life().await?;
+            self.drain_git_refusals().await?;
             self.start_queued().await?;
             tokio::select! {
                 () = self.shutdown.cancelled() => break,
+                () = self.task_git.notified() => self.drain_git_refusals().await?,
                 message = inbox.recv() => match message {
                     Some(message) => self.handle(message).await?,
                     None => break,
@@ -2126,6 +2177,13 @@ impl Owner {
         };
         let task = self.running.remove(&id).ok_or(OwnerError::UnknownRun { id })?;
         self.keep_run_readings().await?;
+        let outcome = match self.task_git.check(&task) {
+            Err(refusal) => {
+                self.task_git.acknowledge(&task);
+                Outcome::Failed(refusal.failure_reason())
+            }
+            Ok(()) => outcome,
+        };
         let mut owned = false;
         if let Some(run_id) = self.request_runs.remove(&task) {
             if self.parts.state.find_task(&task).is_none() {
@@ -2211,6 +2269,87 @@ impl Owner {
                 );
             }
         }
+    }
+
+    /// Drains pending Git boundary refusals: cancels any running task so `settle_joined` fails it, and fails idle or
+    /// terminal tasks directly without manufacturing a run.
+    async fn drain_git_refusals(&mut self) -> Result<(), OwnerError> {
+        for refusal in self.task_git.pending() {
+            if let Some(cancel) = self.cancels.get(&refusal.task) {
+                cancel.cancel();
+                self.task_git.acknowledge(&refusal.task);
+                continue;
+            }
+            self.fail_task_git_boundary(&refusal).await?;
+            self.task_git.acknowledge(&refusal.task);
+        }
+        Ok(())
+    }
+
+    /// Fails a task after a daemon Git boundary refusal when it has no active run, preserving completed run history and
+    /// avoiding duplicate notices if it already failed.
+    async fn fail_task_git_boundary(
+        &mut self,
+        refusal: &agent_runtime::git::task::TaskGitRefusal,
+    ) -> Result<(), OwnerError> {
+        let task = &refusal.task;
+        let Ok(located) = self.locate(task) else {
+            return Ok(());
+        };
+        if self
+            .parts
+            .state
+            .find_task(task)
+            .is_some_and(|found| found.member.current_run().is_some())
+        {
+            return self.failed(task, refusal.failure_reason()).await;
+        }
+        let rounds = self
+            .rounds_of_tasks(std::slice::from_ref(task))
+            .iter()
+            .map(RoundId::as_str)
+            .collect::<Vec<_>>()
+            .join(",");
+        let (from, changed) = {
+            let (_, mut member) = self.member_mut(task)?;
+            let from = member.status();
+            let changed = member.fail_git_boundary();
+            (from, changed)
+        };
+        if !changed {
+            return Ok(());
+        }
+        self.halts.remove(task);
+        self.hangs.remove(task);
+        self.parts.state.sync_queued();
+        self.parts.state.release_task_from_account(task);
+        {
+            let span = tracing::error_span!("task", team = %located.team, rounds = %rounds, task = %task);
+            let _entered = span.enter();
+            tracing::info!(
+                event = LogEvent::TaskStatusChanged.as_str(),
+                from = %from.as_str(),
+                to = %TaskStatus::Failed.as_str(),
+                "task status changed"
+            );
+        }
+        let now = Timestamp::now(&self.parts.clock)?;
+        let events = vec![EventKind::TaskStatus {
+            team: located.team.clone(),
+            task: task.clone(),
+            status: TaskStatus::Failed,
+        }];
+        self.commit(
+            task,
+            &located,
+            now,
+            events,
+            Some(Notice::RunFailed {
+                reason: refusal.failure_reason(),
+            }),
+        )
+        .await?;
+        self.after_run(task, &located, &RunEnd::NoStatus { exit_code: None }, None)
     }
 
     /// A run that could not be carried out: its task fails.
@@ -2430,6 +2569,10 @@ impl Owner {
     async fn finished(&mut self, task: &TaskId, mut run: FinishedRun) -> Result<(), OwnerError> {
         let located = self.locate(task)?;
         self.keep_plan_out_of_delivery(task, &located).await;
+        if let Err(refusal) = self.task_git.check(task) {
+            self.task_git.acknowledge(task);
+            return self.failed(task, refusal.failure_reason()).await;
+        }
         self.attach_session(task, run.session.clone())?;
         self.remember_fix_message(task, &located, run.final_message.as_deref())?;
         let reported_end = run.classified.end.clone();
@@ -4381,9 +4524,13 @@ impl Owner {
                 autopilot: self.pulls.as_ref().map(Pulls::texts),
                 checks: self.pulls.as_ref().map(Pulls::checks),
             };
+            let env = start::PlanEnv {
+                ctx: &context,
+                task_git: &self.task_git,
+            };
             // Boxed: the planning future is large, and the owner's run futures must stay under the size clippy allows.
             Box::pin(plan(
-                &context,
+                &env,
                 self.parts.zone,
                 &mut self.parts.rng,
                 task,
@@ -5032,6 +5179,14 @@ fn idle_cause_for_finish(
     }
 }
 
+/// Builds an isolated [`TaskGit`] for unit tests that call `rounds::prompts::sections_for` directly without an [`Owner`].
+#[cfg(test)]
+pub(in crate::daemon::owner) fn test_task_git(home: agent_runtime::store::Home) -> agent_runtime::git::task::TaskGit {
+    agent_runtime::git::task::TaskGit::new(home)
+}
+
+#[cfg(test)]
+mod git_boundary_tests;
 #[cfg(test)]
 mod idle_tests;
 #[cfg(test)]

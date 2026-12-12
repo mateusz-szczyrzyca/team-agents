@@ -38,8 +38,7 @@ async fn a_gate_completed_during_the_git_read_uses_its_new_record() {
         done: true,
     };
     let worktree = daemon.home.worktree_dir(&lead.repo, &lead.task);
-    std::fs::create_dir_all(&worktree).unwrap();
-    git(&worktree, &["init", "-q", "-b", "main"]);
+    crate::recorded_worktree::create(&daemon.home, &worktree, "fixture\n");
     git(&worktree, &["commit", "--allow-empty", "-q", "-m", "Approved tip"]);
     let approved = git(&worktree, &["rev-parse", "HEAD"]).parse().unwrap();
     git(&worktree, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
@@ -64,7 +63,8 @@ async fn a_gate_completed_during_the_git_read_uses_its_new_record() {
         },
     );
     let store = Arc::clone(&owner.parts.store);
-    let head_path = worktree.join(".git/HEAD");
+    let git_dir = std::path::PathBuf::from(git(&worktree, &["rev-parse", "--path-format=absolute", "--git-dir"]));
+    let head_path = git_dir.join("HEAD");
     let head = std::fs::read(&head_path).unwrap();
     std::fs::remove_file(&head_path).unwrap();
     rustix::fs::mkfifoat(CWD, &head_path, Mode::RUSR | Mode::WUSR).unwrap();
@@ -76,7 +76,7 @@ async fn a_gate_completed_during_the_git_read_uses_its_new_record() {
         completed
             .send(Ok(Reply::GateRecorded { record: record.clone() }))
             .unwrap();
-        let replacement = worktree.join(".git/HEAD.ready");
+        let replacement = git_dir.join("HEAD.ready");
         tokio::fs::write(&replacement, &head).await.unwrap();
         tokio::fs::rename(&replacement, &head_path).await.unwrap();
         reader.write_all(&head).await.unwrap();

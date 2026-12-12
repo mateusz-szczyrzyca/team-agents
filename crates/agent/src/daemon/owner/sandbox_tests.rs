@@ -13,9 +13,10 @@ use crate::fixtures::{repo, task};
 async fn daemon_fails_sandboxed_task_with_run_failed_notice_when_kernel_lacks_landlock() {
     let daemon = Daemon::new(&pair_state(), None);
     let wt = daemon.home.worktree_dir(&repo(), &task(1));
+    crate::recorded_worktree::create(&daemon.home, &wt, "fixture\n");
     std::fs::create_dir_all(&wt).expect("create worktree");
     let git_init = std::process::Command::new("git")
-        .args(["init", "-q"])
+        .args(["status", "--short"])
         .current_dir(&wt)
         .status()
         .expect("git init");

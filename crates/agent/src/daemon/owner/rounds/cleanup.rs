@@ -197,7 +197,25 @@ impl Owner {
             path,
             source: Some(source),
         })?;
-        git.worktree_remove(&absolute, RemoveMode::Clean).await?;
+        let common = git.common_dir().await?;
+        let checkout = match common.parent() {
+            Some(parent) if common.file_name() == Some(std::ffi::OsStr::new(".git")) => parent.to_path_buf(),
+            _ => common,
+        };
+        let checkout_text = checkout.to_str().ok_or_else(|| PublishError::Path {
+            path: checkout.clone(),
+            source: None,
+        })?;
+        let checkout_abs = AbsolutePath::from_str(checkout_text).map_err(|source| PublishError::Path {
+            path: checkout,
+            source: Some(source),
+        })?;
+        // Remove the worktree from the repository's own checkout, not from a handle bound to the directory being
+        // deleted: post-command metadata validation on the deleted worktree would otherwise report ENOENT as a
+        // boundary refusal and fail the already-merged task.
+        self.git_at(&checkout_abs, agent)
+            .worktree_remove(&absolute, RemoveMode::Clean)
+            .await?;
         Ok(Cleanup::Removed)
     }
 }

@@ -129,6 +129,8 @@ pub enum LogEvent {
     BusHostFailed,
     /// A `git` call, worktree operation or branch operation fails or is retried.
     GitCallFailed,
+    /// A daemon `git` operation refuses missing creation records or changed task/verification metadata.
+    GitBoundaryRefused,
     /// A GitHub API call, a publication or a merge fails or is retried, or the home has no GitHub token.
     GithubCallFailed,
     /// A gate command cannot start or be recorded.
@@ -409,6 +411,7 @@ impl LogEvent {
             | Self::RunRateLimited
             | Self::BusDown
             | Self::GitCallFailed
+            | Self::GitBoundaryRefused
             | Self::GithubCallFailed
             | Self::GithubStepWaiting
             | Self::GateCannotStart

@@ -6,9 +6,9 @@ use agent_core::log::LogEvent;
 use agent_core::repo_path::RepoPath;
 use agent_core::state::CommitId;
 
-use super::{EngineParts, RunJob, launch};
+use super::{EngineParts, RunJob};
 use crate::commit_guard::{Bypassed, judge_run};
-use crate::git::{GitError, Revision};
+use crate::git::{Git, GitError, Revision};
 use crate::process::error_chain;
 
 /// How many characters of a commit's hash the note of the run keeps.
@@ -28,9 +28,10 @@ fn applies<'a>(parts: &'a EngineParts, job: &RunJob) -> Option<(&'a RepoConfig, 
 
 /// The commit the worktree of `job` is at before the run starts, when the second look applies to it; `None` otherwise,
 /// so that a run it does not apply to costs no git call. A commit that cannot be read is logged: that run is not judged.
-pub(super) async fn start_of(parts: &EngineParts, job: &RunJob) -> Option<CommitId> {
+pub(super) async fn start_of(parts: &EngineParts, job: &RunJob, git: &Git) -> Option<CommitId> {
     applies(parts, job)?;
-    match launch::lookup_git(&job.working_dir)
+    match git
+        .clone()
         .with_deadline(tokio::time::Instant::now() + std::time::Duration::from_secs(LOOKUP_SECONDS))
         .rev_parse(&Revision::Head)
         .await
@@ -51,12 +52,13 @@ pub(super) async fn start_of(parts: &EngineParts, job: &RunJob) -> Option<Commit
 
 /// Judges the commits of `job` after `from` (what [`start_of`] gave) again. Each commit the guard would have refused is
 /// logged as `commit_guard_bypassed` and listed in the run's note. A failure of git is logged and the run goes on.
-pub(super) async fn record_bypassed(parts: &EngineParts, job: &RunJob, from: &CommitId) {
+pub(super) async fn record_bypassed(parts: &EngineParts, job: &RunJob, git: &Git, from: &CommitId) {
     let Some((repo, checks)) = applies(parts, job) else {
         return;
     };
     let home = parts.store.home();
-    let git = launch::lookup_git(&job.working_dir)
+    let git = git
+        .clone()
         .with_deadline(tokio::time::Instant::now() + std::time::Duration::from_secs(LOOKUP_SECONDS));
     let found = match run_commits(&git, checks, repo, from).await {
         Ok(found) => found,

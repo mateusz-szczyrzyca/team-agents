@@ -57,6 +57,14 @@ async fn startup_keeps_the_stalled_split_until_the_daemon_idle_window_passes() {
     let mut daemon = Daemon::new(&state, None);
     daemon.configure("[limits]\nidle_team_restarts = 0\n");
     let path = daemon.scenario(1, "done");
+    assert!(
+        std::process::Command::new("git")
+            .args(["branch", "main", "HEAD"])
+            .current_dir(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
     daemon.clock.advance(time::Duration::seconds(7200));
     daemon.start().await;
     let observed = daemon
@@ -119,6 +127,14 @@ async fn periodic_rule_removes_a_team_waiting_for_human_questions() {
     let path = daemon.scenario(1, &format!("questions {}", question.display()));
     daemon.start().await;
     let waiting = daemon.status_is(1, TaskStatus::Questions).await;
+    assert!(
+        std::process::Command::new("git")
+            .args(["branch", "main", "HEAD"])
+            .current_dir(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
     assert_eq!(waiting.find_task(&task(1)).unwrap().member.runs().len(), 1);
     daemon.clock.advance(time::Duration::seconds(7200));
     let observed = tokio::time::timeout(

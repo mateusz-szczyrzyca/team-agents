@@ -1,4 +1,4 @@
-//! Migration 72 admits `gate_lock_wait_expired` and keeps the logs of a version 71 history.
+//! Migration 73 admits `gate_lock_wait_expired` and keeps the logs of a version 71 history.
 
 use std::collections::BTreeMap;
 

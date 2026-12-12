@@ -187,9 +187,9 @@ async fn publication_env(store: &StateStore, task: &TaskId) -> Result<Vec<(&'sta
 /// Makes the hooks directory of a run in its `run_dir`, which `core.hooksPath` is to name. A checkout that cannot be
 /// given hooks (it is no repository, or git fails) is run without them and the reason is logged: the checks before the
 /// review look at the commits again. The error is returned too, for the note that tells the run has no guard.
-async fn guard_hooks(parts: &EngineParts, job: &RunJob, run_dir: &Path) -> Result<PathBuf, HooksError> {
+async fn guard_hooks(parts: &EngineParts, job: &RunJob, git: &Git, run_dir: &Path) -> Result<PathBuf, HooksError> {
     let agent = parts.agent_binary_dir.as_path().join(AGENT_PROGRAM);
-    let installed = install_hooks(&lookup_git(&job.working_dir), &run_dir.join(HOOKS_DIR), &agent).await;
+    let installed = install_hooks(git, &run_dir.join(HOOKS_DIR), &agent).await;
     if let Err(error) = &installed {
         tracing::warn!(
             event = LogEvent::GitCallFailed.as_str(),
@@ -331,6 +331,7 @@ async fn is_executable_file(path: &Path) -> bool {
 
 /// Makes `job` ready: the prompt, the adapter's run, its files, what it keeps out of git, its process, and
 /// any configured Landlock sandbox wrapper.
+#[cfg(test)]
 pub(super) async fn prepare(
     parts: &EngineParts,
     job: &RunJob,
@@ -338,8 +339,28 @@ pub(super) async fn prepare(
     sandbox_ctx: Option<&SandboxRunContext>,
     kernel_support: Option<crate::sandbox::KernelSupport>,
 ) -> Result<Launch, RunError> {
-    let mut launch = prepare_unsandboxed(parts, job, account).await?;
-    sandbox::apply_sandbox(parts, job, sandbox_ctx, kernel_support, &mut launch.process).await?;
+    prepare_with_git(
+        parts,
+        job,
+        &lookup_git(&job.working_dir),
+        account,
+        sandbox_ctx,
+        kernel_support,
+    )
+    .await
+}
+
+/// Makes `job` ready using `git` for worktree exclusions, guard hooks and sandbox metadata lookups.
+pub(super) async fn prepare_with_git(
+    parts: &EngineParts,
+    job: &RunJob,
+    git: &Git,
+    account: Option<&AccountName>,
+    sandbox_ctx: Option<&SandboxRunContext>,
+    kernel_support: Option<crate::sandbox::KernelSupport>,
+) -> Result<Launch, RunError> {
+    let mut launch = prepare_unsandboxed_with_git(parts, job, git, account).await?;
+    sandbox::apply_sandbox_with_git(parts, job, git, sandbox_ctx, kernel_support, &mut launch.process).await?;
     Ok(launch)
 }
 
@@ -378,9 +399,20 @@ pub(super) fn set_run_credentials(
 }
 
 /// Builds the unsandboxed [`Launch`] for `job` before sandbox rules and wrapping are applied.
+#[cfg(test)]
 async fn prepare_unsandboxed(
     parts: &EngineParts,
     job: &RunJob,
+    account: Option<&AccountName>,
+) -> Result<Launch, RunError> {
+    prepare_unsandboxed_with_git(parts, job, &lookup_git(&job.working_dir), account).await
+}
+
+/// Builds the unsandboxed [`Launch`] for `job` using `git` for worktree exclusions and guard hooks.
+async fn prepare_unsandboxed_with_git(
+    parts: &EngineParts,
+    job: &RunJob,
+    git: &Git,
     account: Option<&AccountName>,
 ) -> Result<Launch, RunError> {
     if matches!(job.mode, RunMode::New { .. }) {
@@ -410,13 +442,13 @@ async fn prepare_unsandboxed(
     for file in &spec.files {
         write_file(file.path.as_path(), &file.content).await?;
     }
-    keep_out_of_git(&spec.working_dir, &spec.worktree_excludes)
+    keep_out_of_git_with_git(git, &spec.worktree_excludes)
         .await
         .map_err(|source| RunError::Exclude {
             worktree: spec.working_dir.as_path().to_path_buf(),
             source,
         })?;
-    let hooks = guard_hooks(parts, job, &run_dir).await;
+    let hooks = guard_hooks(parts, job, git, &run_dir).await;
     record_guard_off(parts, job, &hooks).await;
     // A run without hooks is told by `record_guard_off` above; its error is logged and kept in the note.
     let hooks_path = match &hooks {
@@ -490,25 +522,25 @@ pub fn agent_path_directories<'a>(agent_binary_dir: &'a Path, agent_path: &'a [A
     directories
 }
 
-/// Git in `worktree`, to read from: no commit is made, but a handle has an identity.
-pub(super) fn lookup_git(worktree: &AbsolutePath) -> Git {
-    Git::new(
-        worktree.clone(),
-        CommitIdentity::new(LOOKUP_NAME.to_owned(), LOOKUP_EMAIL.to_owned(), None),
-    )
+/// Commit identity used for read-only worktree lookups during run launch and history capture.
+pub(super) fn lookup_identity() -> CommitIdentity {
+    CommitIdentity::new(LOOKUP_NAME.to_owned(), LOOKUP_EMAIL.to_owned(), None)
 }
 
-/// Adds the `patterns` to the file that keeps paths out of git for the worktree (`info/exclude`, shared by every
-/// worktree of its repository), those it does not have yet.
+/// Git in `worktree`, to read from: no commit is made, but a handle has an identity.
+pub(super) fn lookup_git(worktree: &AbsolutePath) -> Git {
+    Git::new(worktree.clone(), lookup_identity())
+}
+
+/// Adds the `patterns` to `info/exclude` through `git`, those it does not have yet.
 ///
 /// # Errors
 /// [`ExcludeCause::Git`] when git cannot say where the file is (the directory is no repository);
 /// [`ExcludeCause::Io`] when the file cannot be read or written.
-pub async fn keep_out_of_git(worktree: &AbsolutePath, patterns: &[String]) -> Result<(), ExcludeCause> {
+pub async fn keep_out_of_git_with_git(git: &Git, patterns: &[String]) -> Result<(), ExcludeCause> {
     if patterns.is_empty() {
         return Ok(());
     }
-    let git = lookup_git(worktree);
     let file = git.info_exclude_file().await?;
     let io_error = |source| ExcludeCause::Io {
         path: file.clone(),
@@ -547,6 +579,17 @@ pub async fn keep_out_of_git(worktree: &AbsolutePath, patterns: &[String]) -> Re
         .map_err(io_error)?;
     handle.write_all(added.as_bytes()).await.map_err(io_error)?;
     handle.flush().await.map_err(io_error)
+}
+
+/// Adds the `patterns` to the file that keeps paths out of git for the worktree (`info/exclude`, shared by every
+/// worktree of its repository), those it does not have yet.
+///
+/// # Errors
+/// [`ExcludeCause::Git`] when git cannot say where the file is (the directory is no repository);
+/// [`ExcludeCause::Io`] when the file cannot be read or written.
+pub async fn keep_out_of_git(worktree: &AbsolutePath, patterns: &[String]) -> Result<(), ExcludeCause> {
+    let git = lookup_git(worktree);
+    keep_out_of_git_with_git(&git, patterns).await
 }
 
 /// The variables of the account an agent runs with: its `env` of `agents.toml` and its secrets of `secrets.toml`.

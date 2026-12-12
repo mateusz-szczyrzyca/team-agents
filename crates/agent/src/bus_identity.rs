@@ -1,12 +1,12 @@
 //! Protected worktree identities captured only when the daemon creates a checkout.
 
 use agent_core::config::AbsolutePath;
+use agent_runtime::git::trusted::BoundaryError;
 use agent_runtime::git::trusted::reads::{TrustedGitPaths, TrustedGitRead};
-use agent_runtime::git::trusted::{BoundaryError, WorktreeGitIdentity, WorktreeGitPaths};
 use agent_runtime::store::Home;
 
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 /// Why a protected creation record could not be established or read.
 #[derive(Debug, thiserror::Error)]
@@ -25,75 +25,30 @@ pub(crate) enum IdentityError {
     Adapter(#[from] crate::commands::board_done_check::trusted::AdapterError),
 }
 
-/// Paths saved before the first run can change the new checkout.
-struct Record {
-    /// Freshly created checkout.
-    worktree: AbsolutePath,
-    /// Admin directory selected by worktree creation.
-    admin: AbsolutePath,
-    /// Independently recorded repository metadata.
-    common: AbsolutePath,
-}
+#[cfg(test)]
+use agent_runtime::git::identity::record_path;
 
-/// A record key is derived only from a checkout below the daemon's worktrees directory.
-fn record_path(home: &Home, worktree: &Path) -> Result<PathBuf, IdentityError> {
-    let relative = worktree.strip_prefix(home.worktrees_dir()).map_err(io::Error::other)?;
-    if relative.components().count() != 2 || relative.components().any(|c| !matches!(c, Component::Normal(_))) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid protected worktree key").into());
+/// Converts the shared store errors without changing the bus adapter's contract.
+fn identity_error(error: agent_runtime::git::identity::IdentityError) -> IdentityError {
+    use agent_runtime::git::identity::IdentityError as Shared;
+    match error {
+        Shared::File(source) => IdentityError::File(source),
+        Shared::Record(source) => IdentityError::Record(source),
+        Shared::Boundary(source) => IdentityError::Boundary(source),
     }
-    Ok(home
-        .root()
-        .join("bus-host/identity")
-        .join(relative)
-        .with_extension("json"))
 }
 
 /// Converts a filesystem path without discarding its validation error.
 fn absolute(path: &Path) -> Result<AbsolutePath, IdentityError> {
-    let text = path
-        .to_str()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 identity"))?;
-    text.parse()
+    path.to_str()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 identity"))?
+        .parse()
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error).into())
-}
-
-/// Spells a path under the daemon's home with the home itself resolved. The home may be reached through a link the
-/// operator chose; a link inside the checkout stays refused by the contained readers.
-fn resolved(home: &Home, path: &Path) -> Result<PathBuf, IdentityError> {
-    let relative = path.strip_prefix(home.root()).map_err(io::Error::other)?;
-    Ok(home.root().canonicalize()?.join(relative))
 }
 
 /// Records a newly created worktree before any agent can change its pointer.
 pub(crate) fn capture(home: &Home, worktree: &Path) -> Result<(), IdentityError> {
-    let path = resolved(home, &record_path(home, worktree)?)?;
-    let checkout = resolved(home, worktree)?;
-    let read = crate::commands::delegation_check::read_contained_plan;
-    let pointer = String::from_utf8(read(&checkout.join(".git"))?)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    let target = pointer
-        .trim_end()
-        .strip_prefix("gitdir: ")
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid new worktree pointer"))?;
-    let admin = checkout.join(target).canonicalize()?;
-    let common = String::from_utf8(read(&admin.join("commondir"))?)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    let record = Record {
-        worktree: absolute(&checkout)?,
-        admin: absolute(&admin)?,
-        common: absolute(&admin.join(common.trim_end()).canonicalize()?)?,
-    };
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("identity has no parent"))?;
-    std::fs::create_dir_all(parent)?;
-    std::fs::write(
-        path,
-        serde_json::to_vec(&serde_json::json!({
-            "worktree": record.worktree, "admin": record.admin, "common": record.common,
-        }))?,
-    )?;
-    Ok(())
+    agent_runtime::git::identity::capture(home, worktree).map_err(identity_error)
 }
 
 /// Creation failure leaves no usable bus; launch reports the missing record and continues without it.
@@ -107,29 +62,7 @@ pub(crate) fn record_created(home: &Home, worktree: &Path) {
 
 /// Loads an independently recorded identity, never repairing one from mutable metadata.
 pub(crate) fn load(home: &Home, worktree: &Path) -> Result<TrustedGitRead, IdentityError> {
-    let record_file = resolved(home, &record_path(home, worktree)?)?;
-    let mut fields: std::collections::BTreeMap<String, AbsolutePath> =
-        serde_json::from_slice(&crate::commands::delegation_check::read_contained_plan(&record_file)?)?;
-    let mut field = |key| {
-        fields
-            .remove(key)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "incomplete protected identity"))
-    };
-    let record = Record {
-        worktree: field("worktree")?,
-        admin: field("admin")?,
-        common: field("common")?,
-    };
-    let checkout = resolved(home, worktree)?;
-    if record.worktree.as_path() != checkout {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "worktree record mismatch").into());
-    }
-    let identity = WorktreeGitIdentity::from_paths(WorktreeGitPaths {
-        worktree: record.worktree,
-        admin: record.admin,
-        common: record.common,
-    });
-    identity.validate()?;
+    let identity = agent_runtime::git::identity::load(home, worktree).map_err(identity_error)?;
     Ok(TrustedGitRead::from_paths(TrustedGitPaths {
         identity,
         program: absolute(Path::new("/usr/bin/git"))?,
