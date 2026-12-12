@@ -52,12 +52,26 @@ async fn answers_from_a_run_client_are_recorded_as_command_line() {
         .request(Client::Run { task: task(1) }, answer(1, 1, &[(1, "ok")]))
         .await;
 
-    let (kind, _message) = refusal(result);
+    let (kind, message) = refusal(result);
     assert_eq!(kind, FailureKind::Refused);
+    assert!(message.contains(&task(1).to_string()), "the refusal names the run's task: {message}");
+    assert!(message.contains("answer"), "the refusal names the refused command: {message}");
     let state = daemon.status_is(1, TaskStatus::Questions).await;
     let member = state.find_task(&task(1)).unwrap().member;
     assert!(member.open_question().is_some());
     daemon.stop().await.unwrap();
+    let refused: Vec<_> = Reader::open(&daemon.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.event() == agent_core::log::LogEvent::ControlRefused)
+        .collect();
+    assert!(
+        refused.iter().any(|row| row.task() == Some(&task(1))
+            && row.fields().get("command").and_then(serde_json::Value::as_str) == Some("answer")),
+        "control_refused names the task and the command: {refused:?}"
+    );
 }
 
 #[tokio::test]
