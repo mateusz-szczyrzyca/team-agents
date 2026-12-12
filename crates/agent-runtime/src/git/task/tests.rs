@@ -223,11 +223,7 @@ async fn task_git_deferred_handle_records_sticky_refusal_and_emits_git_boundary_
         matching[0].get("worktree").map(String::as_str),
         fixture.worktree.as_path().to_str()
     );
-    assert!(
-        matching[0].get("issue").expect("issue field").contains("wrong target"),
-        "issue field: {:?}",
-        matching[0].get("issue")
-    );
+    assert_eq!(matching[0].get("issue").map(String::as_str), Some("wrong target"));
 }
 
 #[tokio::test]
@@ -282,6 +278,37 @@ async fn task_git_refuses_redirected_commondir_and_worktree_config() {
         "expected WrongTarget for redirected commondir, got {result:?}"
     );
     assert!(factory.check(&fixture.task).is_err());
+
+    let wt_fixture = TaskFixture::new();
+    capture(&wt_fixture.home, wt_fixture.worktree.as_path()).expect("capture");
+    fs::write(
+        wt_fixture.admin.join("config.worktree"),
+        format!("[core]\n\tfsmonitor = {}\n", wt_fixture.planted.display()),
+    )
+    .expect("write config.worktree");
+
+    let wt_factory = TaskGit::new(wt_fixture.home.clone());
+    let wt_git = wt_factory.git(&wt_fixture.task, &wt_fixture.worktree, TaskFixture::identity());
+    let wt_result = wt_git.rev_parse(&Revision::Head).await;
+
+    assert!(!wt_fixture.marker.exists(), "planted fsmonitor must never run");
+    assert!(
+        matches!(
+            wt_result,
+            Err(GitError::Boundary(BoundaryError::Refused {
+                issue: BoundaryIssue::WorktreeConfig,
+                ..
+            }))
+        ),
+        "expected WorktreeConfig for config.worktree, got {wt_result:?}"
+    );
+    assert_eq!(
+        wt_factory
+            .check(&wt_fixture.task)
+            .expect_err("sticky worktree config")
+            .issue,
+        TaskGitIssue::Refused(BoundaryIssue::WorktreeConfig)
+    );
 }
 
 #[tokio::test]
