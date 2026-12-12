@@ -1,6 +1,9 @@
 //! The markers of the checks: the lines that skip a test, suppress a lint or ask whether the code runs under test, as a
 //! built-in table per file extension.
 
+use std::iter::Peekable;
+use std::str::Chars;
+
 use crate::repo_path::RepoPath;
 
 /// The kind of a marker.
@@ -483,13 +486,17 @@ fn after_attributes(text: &str) -> &str {
 }
 
 /// The byte length of the attribute that `text` starts with, through the bracket that closes its `[`; `None` when `text`
-/// does not start with an attribute or the attribute is not closed on this line.
+/// does not start with an attribute or the attribute is not closed on this line. A bracket inside a string of the
+/// attribute is part of the string, not a bracket of the attribute.
 fn attribute_end(text: &str) -> Option<usize> {
     if !text.starts_with("#[") {
         return None;
     }
     let mut depth = 0_usize;
     for (at, c) in text.char_indices() {
+        if !matches!(c, '[' | ']') || text.get(..at).is_some_and(ends_in_string) {
+            continue;
+        }
         match c {
             '[' => depth += 1,
             ']' => {
@@ -505,44 +512,74 @@ fn attribute_end(text: &str) -> Option<usize> {
 }
 
 /// The keys of the table header that `line` of a TOML manifest is: `[target.'cfg(unix)'.build-dependencies]` has the keys
-/// `target`, `cfg(unix)` and `build-dependencies`. A comment after the header is not part of it, and a line that is not
-/// a header has none.
-fn table_keys(line: &str) -> Vec<&str> {
-    let header = header_before_comment(line).trim();
-    if !header.starts_with('[') {
+/// `target`, `cfg(unix)` and `build-dependencies`. Each key is read as TOML reads it, so a dot, a `]` or a `#` inside a
+/// quoted key is part of that key. What follows the header's closing `]`, a comment most often, is not read, and a
+/// line that is not a complete header has no keys.
+fn table_keys(line: &str) -> Vec<String> {
+    let mut chars = line.trim_start().chars().peekable();
+    if chars.next() != Some('[') {
         return Vec::new();
     }
-    header
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .split('.')
-        .map(|key| key.trim().trim_matches(['\'', '"']))
-        .collect()
+    // `[[name]]` is an array of tables: its second `[` opens the same header.
+    if chars.peek() == Some(&'[') {
+        chars.next();
+    }
+    let mut keys = Vec::new();
+    loop {
+        skip_white_space(&mut chars);
+        let Some(key) = read_key(&mut chars) else {
+            return Vec::new();
+        };
+        keys.push(key);
+        skip_white_space(&mut chars);
+        match chars.next() {
+            Some('.') => {}
+            Some(']') => return keys,
+            _ => return Vec::new(),
+        }
+    }
 }
 
-/// The part of a TOML line before its comment: a `#` inside a quoted key or value is no comment. A quote is closed by
-/// the same quote character.
-fn header_before_comment(line: &str) -> &str {
-    let mut quote: Option<char> = None;
-    // Whether the previous character was the backslash of a basic string: the next character is then escaped and
-    // cannot close the quote.
-    let mut escaped = false;
-    for (at, c) in line.char_indices() {
-        match (quote, c) {
-            // `at` is the byte index of a char from `char_indices`, so it is a boundary and the slice exists.
-            (None, '#') => return line.get(..at).unwrap_or(line),
-            (None, '\'' | '"') => quote = Some(c),
-            // A backslash escapes the next character in a basic string only; a literal string has no escapes.
-            (Some('"'), '\\') if !escaped => {
-                escaped = true;
-                continue;
-            }
-            (Some(open), _) if open == c && !escaped => quote = None,
-            _ => {}
-        }
-        escaped = false;
+/// Moves `chars` past the white space at its start.
+fn skip_white_space(chars: &mut Peekable<Chars<'_>>) {
+    while chars.peek().is_some_and(|c| c.is_whitespace()) {
+        chars.next();
     }
-    line
+}
+
+/// The key that starts `chars`: a basic string (`"…"`, with backslash escapes), a literal string (`'…'`) or a bare key
+/// of letters, digits, `_` and `-`. `None` when a quoted key is not closed on this line or there is no key.
+fn read_key(chars: &mut Peekable<Chars<'_>>) -> Option<String> {
+    let mut key = String::new();
+    if let Some(quote @ ('"' | '\'')) = chars.peek().copied() {
+        chars.next();
+        loop {
+            let c = chars.next()?;
+            if c == quote {
+                return Some(key);
+            }
+            if c == '\\' && quote == '"' {
+                // A basic string escapes its quote and its backslash; another escape is kept as written.
+                match chars.next()? {
+                    e @ ('"' | '\\') => key.push(e),
+                    other => {
+                        key.push('\\');
+                        key.push(other);
+                    }
+                }
+            } else {
+                key.push(c);
+            }
+        }
+    }
+    while let Some(&c) = chars.peek() {
+        if !(c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            break;
+        }
+        key.push(c);
+        chars.next();
+    }
+    (!key.is_empty()).then_some(key)
 }
 
 /// Whether `text` starts a test module: `mod tests`, with or without a visibility, as a word of its own.
@@ -569,7 +606,7 @@ impl Place {
                 .any(|(at, _)| line.get(..at).is_some_and(|before| !before.contains(['"', '`', '/']))),
             Self::Anywhere => line.contains(text),
             Self::Assignment => line.replace(' ', "").starts_with(text),
-            Self::Table => table_keys(line).contains(&text),
+            Self::Table => table_keys(line).iter().any(|key| key.as_str() == text),
             Self::Applied => {
                 CFG_ATTR.iter().any(|start| line.starts_with(start))
                     && line.match_indices(text).any(|(at, _)| {
