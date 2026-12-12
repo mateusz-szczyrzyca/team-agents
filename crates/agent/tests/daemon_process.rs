@@ -532,6 +532,12 @@ mod daemon_process {
         use agent_runtime::sandbox::{KernelSupport, probe_kernel};
 
         let (_dir, home) = home();
+        let config = std::fs::read_to_string(home.config_file()).unwrap();
+        std::fs::write(
+            home.config_file(),
+            format!("{config}[repos.team-agents.checks]\ncommit_guard = false\n"),
+        )
+        .unwrap();
         seed(&home, "done-with-committed-inputs");
         let task: TaskId = TASK.parse().unwrap();
         let worktree = home.worktree_dir(&"team-agents".parse().unwrap(), &task);

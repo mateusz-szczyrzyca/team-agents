@@ -1109,8 +1109,7 @@ async fn a_request_without_files_captures_its_commit_before_starting_its_check()
     let daemon = Daemon::new(&pair_state(), Some(&program));
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let worktree = daemon.home.worktree_dir(&repo(), &task(2));
-    std::fs::create_dir_all(&worktree).unwrap();
-    git(&worktree, &["init", "-q", "-b", "main"]);
+    crate::recorded_worktree::create(&daemon.home, &worktree, "fixture\n");
     std::fs::write(worktree.join("marker.txt"), "judged\n").unwrap();
     git(&worktree, &["add", "-A"]);
     git(&worktree, &["commit", "-q", "-m", "Judged"]);
