@@ -5,6 +5,7 @@ use std::process::Command as Process;
 use std::str::FromStr;
 
 use agent_core::config::AbsolutePath;
+use agent_core::config::PublicationMode;
 use agent_core::decide::round_limit::RunMark;
 use agent_core::ids::{ItemId, RoundId, TaskId};
 use agent_core::state::{
@@ -1076,4 +1077,100 @@ async fn a_finished_gate_span_is_dropped_once_its_round_is_closed() {
         "a span of a closed round counts for nothing: {:?}",
         owner.shift_tracking.gate_spans
     );
+}
+
+/// Cuts the overdue round of task 2 of [`team_on`] in a team of `publication`, its member running, with the configuration
+/// `extra` appended; returns the daemon (which keeps the home) and the owner after the cut.
+async fn cut_member_overdue(publication: PublicationMode, extra: &str) -> (Daemon, Owner) {
+    use agent_core::status::TaskStatus;
+
+    let mut state = team_in(publication);
+    state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    daemon.append_config(extra);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(2)).unwrap();
+    owner
+        .hand_over_overdue(
+            &task(2),
+            &located,
+            at(20),
+            OverdueCut {
+                round: round(),
+                item: item(),
+                minutes: 130,
+                limit: 120,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    (daemon, owner)
+}
+
+#[tokio::test]
+async fn an_overdue_member_of_a_per_item_team_gets_one_new_session_of_its_own() {
+    use agent_core::status::TaskStatus;
+
+    let (_daemon, owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Queued);
+    assert_eq!(member.agent().to_string(), "claude-1");
+    assert_eq!(member.overdue_round(), Some(&round()));
+}
+
+#[tokio::test]
+async fn an_overdue_member_of_an_integration_team_with_a_sandbox_gets_one_new_session_of_its_own() {
+    use agent_core::status::TaskStatus;
+
+    let (_daemon, owner) = cut_member_overdue(PublicationMode::Integration, "\n[sandbox]\nmode = \"writes\"\n").await;
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Queued);
+    assert_eq!(member.agent().to_string(), "claude-1");
+    assert_eq!(member.overdue_round(), Some(&round()));
+}
+
+/// The team of [`team_on`], its item in progress with `claude-1`, with the publication mode `publication`: the team is
+/// given it before it is inserted, as a team gets it when it is created.
+fn team_in(publication: PublicationMode) -> State {
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, investigator("inv-opus")),
+        members: vec![member(2, normal("claude-1"))],
+        workers: vec![member(3, worker("glm-1"))],
+    })
+    .unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new("Brief.\n\n1. Feature\n[ ] 1.1 Item\n".into()).unwrap(),
+        crew,
+    );
+    team.record_publication(publication);
+    team.open_round(round(), Some(item()), at(5)).unwrap();
+    team.advance_item(item(), in_progress("claude-1")).unwrap();
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    for n in 1..=3 {
+        state
+            .begin_run(
+                &task(n),
+                NewRun {
+                    id: run(n),
+                    at: at(10),
+                    session: None,
+                    rounds: vec![round()],
+                },
+            )
+            .unwrap();
+    }
+    state
 }
