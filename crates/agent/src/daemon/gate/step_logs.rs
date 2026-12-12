@@ -3,21 +3,32 @@
 //! The verification checkout is removed when its gate ends, and with it `build/gate/`, where `tools/gate.sh` writes the
 //! full output of each step. The gate log names only what the gate printed, so the full logs are copied into the task
 //! directory before the checkout goes.
+//!
+//! The commit's own code runs in the checkout and can outlive the gate, so every step log is reached through the
+//! descriptor of its directory, with no link followed in any component, and is checked on the open handle.
 
-use std::io::{self, SeekFrom};
+use std::ffi::CStr;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 use agent_core::ids::TaskId;
 use agent_core::log::LogEvent;
 use agent_runtime::process::error_chain;
-use tokio::fs::DirEntry;
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use rustix::fs::{FileType, Mode, OFlags, RawDir, RawDirEntry, open, openat};
+use rustix::io::Errno;
 
-/// Directory of a verification checkout where `tools/gate.sh` writes the full log of each step.
-const STEP_LOG_DIR: &str = "build/gate";
+/// Directories of a verification checkout, from the checkout down to the one `tools/gate.sh` writes the full log of each
+/// step to. Each is opened from the descriptor of its parent, so a link in any of them is not followed.
+const STEP_LOG_DIRS: [&str; 2] = ["build", "gate"];
 
-/// The step whose kept copy would take the name of the gate's census listing (`gate-N.list.log`), so it is named apart.
+/// The step name the gate gives its census listing (`gate-N.list.log`): no kept step log may take that name.
 const CENSUS_LISTING_STEP: &str = "list";
+
+/// Bytes of directory entries read per call while the step logs are listed.
+const LISTING_BUFFER_BYTES: usize = 8192;
 
 /// The most of a step's log that is kept. The end of a long log holds the failure, so the start is what is cut.
 const KEPT_BYTES: u64 = 20 * 1024 * 1024;
@@ -25,7 +36,16 @@ const KEPT_BYTES: u64 = 20 * 1024 * 1024;
 /// Why one step log could not be kept. Each variant names the file the failure happened to.
 #[derive(Debug, thiserror::Error)]
 enum KeepError {
-    /// The directory of the step logs cannot be listed.
+    /// The step-log directory of the checkout cannot be opened.
+    #[error("cannot open the step-log directory {path:?}")]
+    Directory {
+        /// Directory that was opened.
+        path: PathBuf,
+        /// The operating system's reason.
+        #[source]
+        source: io::Error,
+    },
+    /// The entries of the step-log directory cannot be listed.
     #[error("cannot list the step logs in {path:?}")]
     List {
         /// Directory that was listed.
@@ -34,10 +54,10 @@ enum KeepError {
         #[source]
         source: io::Error,
     },
-    /// An entry of the directory cannot be inspected.
-    #[error("cannot inspect the step log {path:?}")]
-    Inspect {
-        /// Entry that was inspected.
+    /// A step log cannot be opened as a regular file.
+    #[error("cannot open the step log {path:?}")]
+    Open {
+        /// Step log that was opened.
         path: PathBuf,
         /// The operating system's reason.
         #[source]
@@ -67,17 +87,28 @@ enum KeepError {
         #[source]
         source: io::Error,
     },
+    /// The task that keeps the step logs ended without a result, a panic or a cancellation.
+    #[error("the keeping of the step logs for {path:?} did not finish")]
+    Worker {
+        /// The gate log the step logs were kept for.
+        path: PathBuf,
+        /// How the task ended.
+        #[source]
+        source: tokio::task::JoinError,
+    },
 }
 
 impl KeepError {
     /// The file the failure is about, for the log record.
     fn path(&self) -> &Path {
         match self {
-            Self::List { path, .. }
-            | Self::Inspect { path, .. }
+            Self::Directory { path, .. }
+            | Self::List { path, .. }
+            | Self::Open { path, .. }
             | Self::Name { path }
             | Self::Copy { path, .. }
-            | Self::AppendLine { path, .. } => path,
+            | Self::AppendLine { path, .. }
+            | Self::Worker { path, .. } => path,
         }
     }
 }
@@ -88,42 +119,84 @@ impl KeepError {
 /// A failure is logged and the rest is still kept: the gate's outcome does not depend on the copies, and the cause of
 /// a failed gate is already in its own log. A checkout with no `build/gate/` has no step logs to keep.
 pub(super) async fn keep(checkout: &Path, log: &Path, task: &TaskId) {
-    let directory = checkout.join(STEP_LOG_DIR);
-    let mut entries = match tokio::fs::read_dir(&directory).await {
-        Ok(entries) => entries,
+    let worker_checkout = checkout.to_path_buf();
+    let worker_log = log.to_path_buf();
+    let worker_task = task.clone();
+    // The files are read with blocking calls: they run on a blocking thread, not on the runtime.
+    let kept = tokio::task::spawn_blocking(move || keep_all(&worker_checkout, &worker_log, &worker_task)).await;
+    if let Err(source) = kept {
+        report(
+            task,
+            &KeepError::Worker {
+                path: log.to_path_buf(),
+                source,
+            },
+        );
+    }
+}
+
+/// Keeps every step log of the checkout. A failure of one is reported and the others are still kept.
+fn keep_all(checkout: &Path, log: &Path, task: &TaskId) {
+    let directory_path = STEP_LOG_DIRS.iter().fold(checkout.to_path_buf(), |path, part| path.join(part));
+    let directory = match open_step_directory(checkout) {
+        Ok(Some(directory)) => directory,
         // A script that wrote no step log has none to keep.
-        Err(source) if source.kind() == io::ErrorKind::NotFound => return,
+        Ok(None) => return,
         Err(source) => {
             report(
                 task,
-                &KeepError::List {
-                    path: directory,
+                &KeepError::Directory {
+                    path: directory_path,
                     source,
                 },
             );
             return;
         }
     };
-    loop {
-        match entries.next_entry().await {
-            Ok(Some(entry)) => {
-                if let Err(error) = keep_one(&entry, log, task).await {
+    let mut buffer = [MaybeUninit::<u8>::uninit(); LISTING_BUFFER_BYTES];
+    let mut entries = RawDir::new(&directory, &mut buffer[..]);
+    while let Some(entry) = entries.next() {
+        match entry {
+            Ok(entry) => {
+                if let Err(error) = keep_one(&directory, &directory_path, &entry, log, task) {
                     report(task, &error);
                 }
             }
-            Ok(None) => return,
             Err(source) => {
                 report(
                     task,
                     &KeepError::List {
-                        path: directory,
-                        source,
+                        path: directory_path,
+                        source: source.into(),
                     },
                 );
                 return;
             }
         }
     }
+}
+
+/// Opens `build/gate` of the checkout, each component from the descriptor of the one before, with no link followed.
+/// `None` when the checkout has no such directory.
+fn open_step_directory(checkout: &Path) -> io::Result<Option<OwnedFd>> {
+    let mut current = match open(checkout, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(errno) if errno == Errno::NOENT => return Ok(None),
+        Err(errno) => return Err(errno.into()),
+    };
+    for part in STEP_LOG_DIRS {
+        current = match openat(
+            &current,
+            part,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(errno) if errno == Errno::NOENT => return Ok(None),
+            Err(errno) => return Err(errno.into()),
+        };
+    }
+    Ok(Some(current))
 }
 
 /// Logs a step log that was not kept, with the file it is about and the reason.
@@ -137,20 +210,26 @@ fn report(task: &TaskId, error: &KeepError) {
     );
 }
 
-/// Copies one entry of the step-log directory when it is a regular file named `<step>.log`.
-async fn keep_one(entry: &DirEntry, log: &Path, task: &TaskId) -> Result<(), KeepError> {
-    let step_path = entry.path();
-    // `file_type` does not follow a symbolic link: a link is not a regular file and is not copied.
-    let file_type = entry.file_type().await.map_err(|source| KeepError::Inspect {
-        path: step_path.clone(),
-        source,
-    })?;
-    if !file_type.is_file() {
+/// Copies one entry of the step-log directory when it is a `<step>.log` regular file.
+fn keep_one(
+    directory: &OwnedFd,
+    directory_path: &Path,
+    entry: &RawDirEntry<'_>,
+    log: &Path,
+    task: &TaskId,
+) -> Result<(), KeepError> {
+    // A directory or a link is not a step log. An entry whose type the file system does not give is decided by the
+    // open handle below.
+    if !matches!(entry.file_type(), FileType::RegularFile | FileType::Unknown) {
         return Ok(());
     }
     let file_name = entry.file_name();
+    // A name that is not UTF-8 is not of the form `<step>.log`, so it is not a step log.
+    let Ok(name) = file_name.to_str() else {
+        return Ok(());
+    };
     // Only `<step>.log` files are step logs; anything else in the directory is not part of the gate's output.
-    let Some(step) = file_name.to_str().and_then(|name| name.strip_suffix(".log")) else {
+    let Some(step) = name.strip_suffix(".log").filter(|step| !step.is_empty()) else {
         return Ok(());
     };
     let log_stem = log
@@ -159,50 +238,44 @@ async fn keep_one(entry: &DirEntry, log: &Path, task: &TaskId) -> Result<(), Kee
         .ok_or_else(|| KeepError::Name {
             path: log.to_path_buf(),
         })?;
-    // The gate writes its census listing as `gate-N.list.log`: a copy of a step named `list` gets a name of its own.
-    let kept_name = if step == CENSUS_LISTING_STEP {
-        format!("{log_stem}.step-{step}.log")
-    } else {
-        format!("{log_stem}.{step}.log")
-    };
-    let destination = log.with_file_name(&kept_name);
-    copy_capped(&step_path, &destination)
-        .await
-        .map_err(|source| KeepError::Copy {
-            path: step_path,
-            source,
-        })?;
+    let kept_name = format!("{log_stem}.{}.log", kept_step_name(step));
+    let step_path = directory_path.join(name);
+    let (mut input, length) = open_step_log(directory.as_fd(), file_name).map_err(|source| KeepError::Open {
+        path: step_path.clone(),
+        source,
+    })?;
+    copy_open_capped(&mut input, length, &log.with_file_name(&kept_name)).map_err(|source| KeepError::Copy {
+        path: step_path,
+        source,
+    })?;
     let line = format!("full log: tasks/{}/{kept_name}\n", task.as_str());
-    append(log, &line).await.map_err(|source| KeepError::AppendLine {
+    append(log, &line).map_err(|source| KeepError::AppendLine {
         path: log.to_path_buf(),
         source,
     })
 }
 
-/// Copies `source` to a new file `destination`. A file over [`KEPT_BYTES`] keeps its last part, after one line that
-/// says how many bytes were cut.
-async fn copy_capped(source: &Path, destination: &Path) -> io::Result<()> {
-    let (mut input, length) = open_regular(source).await?;
-    copy_open_capped(&mut input, length, destination).await
+/// The part of a kept step-log name that stands for `step`, so that the names of the copies are distinct and none is
+/// a file the daemon writes itself. A step named `list` becomes `_list`; a name that starts with `_` gets one more `_`.
+/// Only `list` yields `_list`, so the two rules cannot meet.
+fn kept_step_name(step: &str) -> String {
+    if step == CENSUS_LISTING_STEP || step.starts_with('_') {
+        return format!("_{step}");
+    }
+    step.to_owned()
 }
 
-/// `O_NOFOLLOW` on Linux, the only platform the daemon runs on: the open fails on a symbolic link instead of following
-/// it, so a step log swapped for a link after the directory check is not read from elsewhere.
-const O_NOFOLLOW: i32 = 0o400_000;
-
-/// `O_NONBLOCK` on Linux: the open of a FIFO returns at once instead of waiting for a writer, which would hold the gate
-/// (the process group of the gate is killed only when the gate ends, and a child may keep a FIFO open).
-const O_NONBLOCK: i32 = 0o4_000;
-
-/// Opens a step log for copying and returns it with its length at open. Only a regular file is accepted: the open does
-/// not follow a link and does not wait for a FIFO, and the check is made on the open handle, not on the path.
-async fn open_regular(source: &Path) -> io::Result<(tokio::fs::File, u64)> {
-    let input = tokio::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(O_NOFOLLOW | O_NONBLOCK)
-        .open(source)
-        .await?;
-    let metadata = input.metadata().await?;
+/// Opens the step log `name` in `directory` for copying, and returns it with its length at open. The open does not
+/// follow a link and does not wait for a FIFO, and only a regular file is accepted: the check is made on the open handle.
+fn open_step_log(directory: BorrowedFd<'_>, name: &CStr) -> io::Result<(File, u64)> {
+    let fd = openat(
+        directory,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let input = File::from(fd);
+    let metadata = input.metadata()?;
     if !metadata.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -212,30 +285,25 @@ async fn open_regular(source: &Path) -> io::Result<(tokio::fs::File, u64)> {
     Ok((input, metadata.len()))
 }
 
-/// Copies the step log `input`, whose length at open was `length`, to a new file `destination`. The copy stops at that
-/// length, so bytes that a process appends to the file after the open are not copied and cannot make the copy endless.
-async fn copy_open_capped(input: &mut tokio::fs::File, length: u64, destination: &Path) -> io::Result<()> {
+/// Copies the step log `input`, whose length at open was `length`, to a new file `destination`. A log over [`KEPT_BYTES`]
+/// keeps its last part, after one line that says how many bytes were cut. The copy stops at that length, so bytes that a
+/// process appends to the file after the open are not copied and cannot make the copy endless.
+fn copy_open_capped(input: &mut File, length: u64, destination: &Path) -> io::Result<()> {
     let cut = length.saturating_sub(KEPT_BYTES);
-    let mut output = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)
-        .await?;
+    let mut output = OpenOptions::new().write(true).create_new(true).open(destination)?;
     if cut > 0 {
-        output
-            .write_all(format!("[first {cut} bytes cut]\n").as_bytes())
-            .await?;
-        input.seek(SeekFrom::Start(cut)).await?;
+        output.write_all(format!("[first {cut} bytes cut]\n").as_bytes())?;
+        input.seek(SeekFrom::Start(cut))?;
     }
-    tokio::io::copy(&mut input.take(length.saturating_sub(cut)), &mut output).await?;
-    output.flush().await
+    io::copy(&mut Read::take(&mut *input, length.saturating_sub(cut)), &mut output)?;
+    output.flush()
 }
 
 /// Appends `line` to the file at `path`.
-async fn append(path: &Path, line: &str) -> io::Result<()> {
-    let mut file = tokio::fs::OpenOptions::new().append(true).open(path).await?;
-    file.write_all(line.as_bytes()).await?;
-    file.flush().await
+fn append(path: &Path, line: &str) -> io::Result<()> {
+    let mut file = OpenOptions::new().append(true).open(path)?;
+    file.write_all(line.as_bytes())?;
+    file.flush()
 }
 
 #[cfg(test)]
