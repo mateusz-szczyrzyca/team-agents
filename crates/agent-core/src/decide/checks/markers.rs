@@ -632,7 +632,8 @@ fn read_key(chars: &mut Peekable<Chars<'_>>) -> Option<String> {
                 return Some(key);
             }
             if c == '\\' && quote == '"' {
-                // A basic string escapes its quote and its backslash; another escape is kept as written.
+                // The escapes of a TOML 1.1 basic string are decoded as Cargo decodes them. Any other escape is not valid
+                // in a key, so the header has no keys (`None`) and the line is no table header.
                 match chars.next()? {
                     e @ ('"' | '\\') => key.push(e),
                     'b' => key.push('\u{8}'),
@@ -640,6 +641,8 @@ fn read_key(chars: &mut Peekable<Chars<'_>>) -> Option<String> {
                     'n' => key.push('\n'),
                     'f' => key.push('\u{c}'),
                     'r' => key.push('\r'),
+                    'e' => key.push('\u{1b}'),
+                    'x' => key.push(read_hex_char(chars, 2)?),
                     'u' => key.push(read_hex_char(chars, 4)?),
                     'U' => key.push(read_hex_char(chars, 8)?),
                     _ => return None,
