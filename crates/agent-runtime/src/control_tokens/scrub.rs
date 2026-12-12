@@ -1,7 +1,7 @@
 //! Replacement of a run's token in the files a run leaves behind, once the run has ended.
 
 use std::fs::File;
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -66,11 +66,16 @@ pub fn scrub_file(path: &Path, token: &ControlToken) -> Result<bool, ScrubError>
         return Ok(false);
     }
     ensure_regular(path)?;
-    let found = replace_stream(open(path)?, io::sink(), needle).map_err(|err| err.at(path))?;
+    let mut file = open_regular(path)?;
+    let found = replace_stream(&file, io::sink(), needle).map_err(|err| err.at(path))?;
     if found == 0 {
         return Ok(false);
     }
-    rewrite(path, needle)?;
+    file.seek(SeekFrom::Start(0)).map_err(|source| ScrubError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
+    rewrite(path, &file, needle)?;
     Ok(true)
 }
 
@@ -86,18 +91,32 @@ fn ensure_regular(path: &Path) -> Result<(), ScrubError> {
     Err(ScrubError::NotRegular { path: path.to_owned() })
 }
 
-/// Opens `path` for reading through a buffer; the caller has already checked it is a regular file.
-fn open(path: &Path) -> Result<BufReader<File>, ScrubError> {
-    let file = File::open(path).map_err(|source| ScrubError::Read {
+/// Opens `path` for reading without following a link, and checks the open descriptor is a regular file. Both passes of
+/// the scrub read this one descriptor, so a file swapped for a link after the check is never read.
+fn open_regular(path: &Path) -> Result<File, ScrubError> {
+    let descriptor = rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|errno| ScrubError::Read {
+        path: path.to_owned(),
+        source: errno.into(),
+    })?;
+    let file = File::from(descriptor);
+    let metadata = file.metadata().map_err(|source| ScrubError::Read {
         path: path.to_owned(),
         source,
     })?;
-    Ok(BufReader::new(file))
+    if !metadata.file_type().is_file() {
+        return Err(ScrubError::NotRegular { path: path.to_owned() });
+    }
+    Ok(file)
 }
 
-/// Writes the cleaned copy of `path` to a random temporary file beside it and renames that over `path`, so a reader sees
-/// either the old file or the new one. The temporary file is removed when any step fails.
-fn rewrite(path: &Path, needle: &[u8]) -> Result<(), ScrubError> {
+/// Writes the cleaned copy of `path`, read from `input`, to a random temporary file beside it and renames that over
+/// `path`, so a reader sees either the old file or the new one. The temporary file is removed when any step fails.
+fn rewrite(path: &Path, input: &File, needle: &[u8]) -> Result<(), ScrubError> {
     let write_error = |source: io::Error| ScrubError::Write {
         path: path.to_owned(),
         source,
@@ -109,7 +128,6 @@ fn rewrite(path: &Path, needle: &[u8]) -> Result<(), ScrubError> {
         )));
     };
     let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(write_error)?;
-    let input = open(path)?;
     replace_stream(input, temporary.as_file_mut(), needle).map_err(|err| err.at(path))?;
     temporary.as_file().sync_all().map_err(write_error)?;
     temporary.persist(path).map_err(|persist| write_error(persist.error))?;
