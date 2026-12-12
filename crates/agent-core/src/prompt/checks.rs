@@ -10,6 +10,9 @@
 
 use super::{Audience, PromptSpec};
 
+/// The variables of the texts that give the team the lines of a marker: where they are, and how many.
+const MARKER_VARIABLES: &[&str] = &["path", "line", "count"];
+
 /// Every text of the checks before a review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ChecksPrompt {
@@ -204,35 +207,27 @@ impl ChecksPrompt {
             | Self::IssueReleaseFragmentTags
             | Self::IssueReleaseFragmentWithoutCode
             | Self::IssueReleaseFileTouched => return self.release_spec(),
-            Self::IssueSkipsTest => (
-                "harness/checks/issue-skips-test.md",
-                Audience::Model,
-                &["path", "line", "count"],
-            ),
+            Self::IssueSkipsTest => ("harness/checks/issue-skips-test.md", Audience::Model, MARKER_VARIABLES),
             Self::IssueSuppressesLint => (
                 "harness/checks/issue-suppresses-lint.md",
                 Audience::Model,
-                &["path", "line", "count"],
+                MARKER_VARIABLES,
             ),
             Self::IssueChecksUnderTest => (
                 "harness/checks/issue-checks-under-test.md",
                 Audience::Model,
-                &["path", "line", "count"],
+                MARKER_VARIABLES,
             ),
             Self::IssueExitsTheProcess => (
                 "harness/checks/issue-exits-the-process.md",
                 Audience::Model,
-                &["path", "line", "count"],
+                MARKER_VARIABLES,
             ),
-            Self::IssueHidesTests => (
-                "harness/checks/issue-hides-tests.md",
-                Audience::Model,
-                &["path", "line", "count"],
-            ),
+            Self::IssueHidesTests => ("harness/checks/issue-hides-tests.md", Audience::Model, MARKER_VARIABLES),
             Self::IssueBuildScript => (
                 "harness/checks/issue-build-script.md",
                 Audience::Model,
-                &["path", "line", "count"],
+                MARKER_VARIABLES,
             ),
             Self::TeamPass => (
                 "harness/checks/team-pass.md",
