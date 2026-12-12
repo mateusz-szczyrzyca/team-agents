@@ -5,7 +5,7 @@
 
 use agent_core::decide::control::{Authority, LiveRun, Refusal, TokenRequirement, authorize};
 use agent_core::log::LogEvent;
-use agent_core::protocol::{Command, ControlToken, Failure, FailureKind, Request};
+use agent_core::protocol::{Client, Command, ControlToken, Failure, FailureKind, Request};
 use agent_runtime::control_tokens::{RunCredential, RunTokens};
 
 /// The control gate of the daemon: it is made once at start and shared by every connection.
@@ -38,7 +38,7 @@ impl AccessGate {
         let live: Vec<LiveRun<'_>> = credentials.iter().map(RunCredential::as_live).collect();
         let decision = authorize(request, self.requirement, &self.owner, &live);
         if let Err(refusal) = &decision {
-            log_refusal(&request.command, refusal);
+            log_refusal(request, refusal);
         }
         decision
     }
@@ -59,17 +59,25 @@ impl AccessGate {
     }
 }
 
-/// The failure a refused request is answered with: a refusal, with the reason in words the human can act on.
-pub(super) fn refused(refusal: &Refusal) -> Failure {
+/// The failure a refused request is answered with: a refusal, with the reason in words the human can act on. A refused
+/// request of a run names the run's task and the command it asked for, so the run's reply says what was refused.
+pub(super) fn refused(request: &Request, refusal: &Refusal) -> Failure {
+    let message = match &request.client {
+        Client::Run { task } => format!(
+            "{refusal}; the refused request was `{}` of the run of task {task}",
+            command_name(&request.command)
+        ),
+        Client::Cli | Client::Dashboard { .. } => refusal.to_string(),
+    };
     Failure {
         kind: FailureKind::Refused,
-        message: refusal.to_string(),
+        message,
     }
 }
 
 /// Logs a refused request as `control_refused`; the credential itself is never written.
-fn log_refusal(command: &Command, refusal: &Refusal) {
-    let command = command_name(command);
+fn log_refusal(request: &Request, refusal: &Refusal) {
+    let command = command_name(&request.command);
     match refusal {
         Refusal::RunOnlyOwnGate { task, run } => tracing::warn!(
             event = LogEvent::ControlRefused.as_str(),
@@ -78,11 +86,20 @@ fn log_refusal(command: &Command, refusal: &Refusal) {
             %run,
             "a run asked for something other than the gate of its own task"
         ),
-        Refusal::InvalidOwnerToken => tracing::warn!(
-            event = LogEvent::ControlRefused.as_str(),
-            %command,
-            "a request without a valid owner's token was refused"
-        ),
+        // A run's claimed task is logged as the client's claim: it is not a credential, and no live run proves it.
+        Refusal::InvalidOwnerToken => match &request.client {
+            Client::Run { task } => tracing::warn!(
+                event = LogEvent::ControlRefused.as_str(),
+                %command,
+                %task,
+                "a run's request without its live token was refused"
+            ),
+            Client::Cli | Client::Dashboard { .. } => tracing::warn!(
+                event = LogEvent::ControlRefused.as_str(),
+                %command,
+                "a request without a valid owner's token was refused"
+            ),
+        },
         _ => tracing::warn!(
             event = LogEvent::ControlRefused.as_str(),
             %command,
