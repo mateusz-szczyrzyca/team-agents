@@ -144,3 +144,33 @@ async fn a_failed_launch_preparation_after_issuing_a_credential_revokes_it() {
     assert_eq!(registry.active().len(), 0);
     assert!(!env.worktree.path().join(".fake-child").try_exists().unwrap());
 }
+
+#[tokio::test]
+async fn a_run_token_is_scrubbed_when_reading_the_stderr_fails() {
+    let mut env = env().await;
+    let registry = RunTokens::new(|| Ok(token()), RuntimeSecrets::default());
+    env.engine = env.engine.with_control_tokens(registry.clone());
+    let cancel = CancellationToken::new();
+    let job = env.job("hang", Env::new_session());
+    let marker = env.worktree.path().join(".fake-child");
+    let dir = env.home.run_dir(&job.task, &job.run);
+    let engine = env.engine.clone();
+    let cancellation = cancel.clone();
+    let running = tokio::spawn(async move { engine.run(job, &cancellation).await });
+    eventually("the run's child", || marker.is_file()).await;
+    let leaked = format!("{{\"token\":\"{}\"}}\n", "cafe".repeat(16));
+    std::fs::write(dir.join("out.jsonl"), &leaked).unwrap();
+    std::fs::write(dir.join("outcome.json"), &leaked).unwrap();
+    // A directory where the stderr file is makes reading it fail after the run's process has ended.
+    std::fs::remove_file(dir.join("err.log")).unwrap();
+    std::fs::create_dir(dir.join("err.log")).unwrap();
+    cancel.cancel();
+
+    running.await.unwrap().expect_err("the stderr of the run cannot be read");
+
+    assert_eq!(registry.active().len(), 0);
+    let stdout = std::fs::read_to_string(dir.join("out.jsonl")).unwrap();
+    let outcome = std::fs::read_to_string(dir.join("outcome.json")).unwrap();
+    assert!(!stdout.contains(&"cafe".repeat(16)), "{stdout}");
+    assert!(!outcome.contains(&"cafe".repeat(16)), "{outcome}");
+}
