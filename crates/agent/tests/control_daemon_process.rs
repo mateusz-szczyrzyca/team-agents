@@ -201,7 +201,7 @@ mod control_daemon_process {
     /// Writes `[control] require_token` into the home's configuration.
     fn set_require_token(home: &Home, value: bool) {
         let mut config = std::fs::read_to_string(home.config_file()).unwrap();
-        config.push_str(&format!("[control]\nrequire_token = {value}\n"));
+        config = format!("{config}[control]\nrequire_token = {value}\n");
         std::fs::write(home.config_file(), config).unwrap();
     }
 
