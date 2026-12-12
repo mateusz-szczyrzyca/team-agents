@@ -863,6 +863,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::GatePlanUnreadable,
             LogEvent::GateTimedOut,
             LogEvent::GateDirtyTree,
+            LogEvent::GateLogCopyFailed,
             LogEvent::TestCensusMismatch,
             LogEvent::QuestionsFileInvalid,
             LogEvent::RestartCorrected,
@@ -1605,6 +1606,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     Box::pin(async {
         Box::pin(record_owner_and_runtime_failure_events(dir.path(), &base_daemon)).await;
         record_gate_failure_events(dir.path(), started.history.clone()).await;
+        record_gate_log_copy_failure(started.history.clone()).await;
         record_census_failure_event(started.history.clone()).await;
         // A run's request without a live credential is refused by the daemon's gate, the production path that
         // logs control_refused (crates/agent/src/daemon/access.rs).
@@ -1654,6 +1656,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     started.writer.close().unwrap();
     let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
     assert_owner_and_gate_failure_logs(&logs, &mut observed);
+    assert_gate_log_copy_failure(&logs, &mut observed);
     let control = logs
         .iter()
         .find(|entry| entry.event() == LogEvent::ControlRefused)
@@ -2319,4 +2322,92 @@ async fn record_sandbox_events(observed: &mut BTreeSet<LogEvent>) {
     assert_eq!(applied_row.task(), Some(&applied_task));
     assert_eq!(applied_row.run(), Some(&applied_run));
     observed.insert(LogEvent::SandboxApplied);
+}
+
+/// Provokes `GateLogCopyFailed` through a real gate: the first gate of the task has a kept-copy name already taken,
+/// so the daemon cannot create its copy of the step log, and the gate's outcome stays a failure.
+async fn record_gate_log_copy_failure(history: History) {
+    let gate_daemon = Daemon::new(&solo_state(), None);
+    let gate_store = Arc::new(
+        agent_runtime::store::StateStore::open(gate_daemon.home.clone())
+            .await
+            .unwrap(),
+    );
+    let (events_tx, _events_rx) = tokio::sync::broadcast::channel(16);
+    let (gate_queue, gate_rx) = crate::daemon::gate::GateQueue::new();
+    let gate_shutdown = tokio_util::sync::CancellationToken::new();
+    let abs = |p: &Path| p.to_str().unwrap().parse::<agent_core::config::AbsolutePath>().unwrap();
+    let gate_parts = crate::daemon::gate::GateParts {
+        store: Arc::clone(&gate_store),
+        clock: SharedClock::new(gate_daemon.clock.clone()),
+        events: events_tx,
+        agent_binary_dir: abs(Path::new("/opt/bin")),
+        agent_path: vec![abs(Path::new("/usr/bin")), abs(Path::new("/bin"))],
+        stop_grace: Duration::from_secs(1),
+    };
+    let worktree = gate_daemon.home.worktree_dir(&crate::fixtures::repo(), &task(1));
+    crate::recorded_worktree::create(&gate_daemon.home, &worktree, "fixture\n");
+    for args in [
+        &["config", "user.name", "Test"][..],
+        &["config", "user.email", "test@example.com"][..],
+        &["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "init"][..],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&worktree)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let taken = gate_daemon.home.task_dir(&task(1)).join("gate-1.rust-tests.log");
+    std::fs::create_dir_all(gate_daemon.home.task_dir(&task(1))).unwrap();
+    std::fs::write(&taken, "taken\n").unwrap();
+
+    let script = "mkdir -p build/gate && printf 'hello\\n' > build/gate/rust-tests.log; exit 1";
+    let command = agent_core::config::CommandLine::try_from(vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()])
+        .unwrap();
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    gate_queue
+        .enqueue(crate::daemon::gate::GateJob {
+            task: task(1),
+            team: team_id(0),
+            worktree: abs(&worktree),
+            command,
+            timeout: Duration::from_secs(30),
+            answered_at: None,
+            cancel: tokio_util::sync::CancellationToken::new(),
+            hold: None,
+            reply,
+        })
+        .unwrap();
+    // As in the other gate provocations: the daemon directory has no `agent` wrapper, so the gate judges its records only.
+    let policy = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\n",
+    )
+    .unwrap();
+    let gate_task = tokio::spawn(
+        crate::daemon::gate::run_configured(
+            gate_rx,
+            gate_parts,
+            history,
+            crate::daemon::gate::GateConfiguration::from(&policy),
+            gate_shutdown.clone(),
+        )
+        .with_subscriber(tracing::dispatcher::get_default(Clone::clone)),
+    );
+    answer.await.unwrap().unwrap();
+    gate_shutdown.cancel();
+    gate_task.await.unwrap();
+}
+
+/// Checks that the copy failure was recorded as a warning of the task, and counts the event as produced.
+fn assert_gate_log_copy_failure(logs: &[agent_core::log::LogEntry], observed: &mut BTreeSet<LogEvent>) {
+    let row = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::GateLogCopyFailed)
+        .expect("a step log that cannot be kept must be recorded as gate_log_copy_failed");
+    assert_eq!(row.level(), LogLevel::Warn);
+    observed.insert(LogEvent::GateLogCopyFailed);
 }
