@@ -486,15 +486,18 @@ fn after_attributes(text: &str) -> &str {
 }
 
 /// The byte length of the attribute that `text` starts with, through the bracket that closes its `[`; `None` when `text`
-/// does not start with an attribute or the attribute is not closed on this line. A bracket inside a string of the
-/// attribute is part of the string, not a bracket of the attribute.
+/// does not start with an attribute or the attribute is not closed on this line. A bracket inside a string or a
+/// character literal of the attribute is part of that literal, not a bracket of the attribute.
 fn attribute_end(text: &str) -> Option<usize> {
     if !text.starts_with("#[") {
         return None;
     }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
     let mut depth = 0_usize;
-    for (at, c) in text.char_indices() {
-        if !matches!(c, '[' | ']') || text.get(..at).is_some_and(ends_in_string) {
+    let mut i = 0;
+    while let Some(&(at, c)) = chars.get(i) {
+        if let Some(end) = literal_end(&chars, i) {
+            i = end;
             continue;
         }
         match c {
@@ -507,8 +510,67 @@ fn attribute_end(text: &str) -> Option<usize> {
             }
             _ => {}
         }
+        i += 1;
     }
     None
+}
+
+/// The index in `chars` just past the string or character literal that starts at `start`; `None` when `chars[start]`
+/// starts no literal. A literal the line does not close ends at the line's end, so the attribute is not closed either.
+fn literal_end(chars: &[(usize, char)], start: usize) -> Option<usize> {
+    let char_at = |k: usize| chars.get(k).map(|&(_, c)| c);
+    if char_at(start) == Some('\'') {
+        return char_literal_end(chars, start);
+    }
+    // A raw string is `r`, its `#`s and a quote; the `r` must begin a word, as in `ends_in_string`.
+    let raw = char_at(start) == Some('r') && !start.checked_sub(1).and_then(char_at).is_some_and(is_name_char);
+    let mut open = start;
+    let mut hashes = 0_usize;
+    if raw {
+        open += 1;
+        while char_at(open) == Some('#') {
+            hashes += 1;
+            open += 1;
+        }
+    }
+    if char_at(open) != Some('"') {
+        return None;
+    }
+    let mut k = open + 1;
+    while let Some(c) = char_at(k) {
+        if !raw && c == '\\' {
+            k += 2;
+            continue;
+        }
+        if c == '"' && (1..=hashes).all(|h| char_at(k + h) == Some('#')) {
+            return Some(k + 1 + hashes);
+        }
+        k += 1;
+    }
+    Some(chars.len())
+}
+
+/// The index in `chars` just past the character literal that starts at `start` (`'x'`, `'\''`, `'\u{5d}'`); `None` when
+/// the quote starts a lifetime (`'a`) or an unclosed literal.
+fn char_literal_end(chars: &[(usize, char)], start: usize) -> Option<usize> {
+    let char_at = |k: usize| chars.get(k).map(|&(_, c)| c);
+    let body = start + 1;
+    let close = if char_at(body)? == '\\' {
+        // The character after the backslash is taken whatever it is, a quote too; the literal closes at the next quote.
+        let mut k = body + 2;
+        loop {
+            match char_at(k)? {
+                '\'' => break k,
+                _ => k += 1,
+            }
+        }
+    } else {
+        if char_at(body + 1)? != '\'' {
+            return None;
+        }
+        body + 1
+    };
+    Some(close + 1)
 }
 
 /// The keys of the table header that `line` of a TOML manifest is: `[target.'cfg(unix)'.build-dependencies]` has the keys
@@ -547,6 +609,17 @@ fn skip_white_space(chars: &mut Peekable<Chars<'_>>) {
     }
 }
 
+/// The character that the `digits` hexadecimal digits at the start of `chars` name, as a `\u` or `\U` escape of a basic
+/// string does; `None` when a digit is missing or the code is not a character.
+fn read_hex_char(chars: &mut Peekable<Chars<'_>>, digits: u32) -> Option<char> {
+    let mut code: u32 = 0;
+    for _ in 0..digits {
+        let digit = chars.next()?.to_digit(16)?;
+        code = code.checked_mul(16)?.checked_add(digit)?;
+    }
+    char::from_u32(code)
+}
+
 /// The key that starts `chars`: a basic string (`"…"`, with backslash escapes), a literal string (`'…'`) or a bare key
 /// of letters, digits, `_` and `-`. `None` when a quoted key is not closed on this line or there is no key.
 fn read_key(chars: &mut Peekable<Chars<'_>>) -> Option<String> {
@@ -562,10 +635,14 @@ fn read_key(chars: &mut Peekable<Chars<'_>>) -> Option<String> {
                 // A basic string escapes its quote and its backslash; another escape is kept as written.
                 match chars.next()? {
                     e @ ('"' | '\\') => key.push(e),
-                    other => {
-                        key.push('\\');
-                        key.push(other);
-                    }
+                    'b' => key.push('\u{8}'),
+                    't' => key.push('\t'),
+                    'n' => key.push('\n'),
+                    'f' => key.push('\u{c}'),
+                    'r' => key.push('\r'),
+                    'u' => key.push(read_hex_char(chars, 4)?),
+                    'U' => key.push(read_hex_char(chars, 8)?),
+                    _ => return None,
                 }
             } else {
                 key.push(c);
