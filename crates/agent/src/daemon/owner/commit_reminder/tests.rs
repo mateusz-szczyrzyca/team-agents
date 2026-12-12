@@ -23,7 +23,7 @@ const REMINDER: &str = "You have 400 changed lines uncommitted and no commit for
 /// A repository in `worktree` whose only commit is older than any time of the tests, with the files the stand-in writes
 /// for itself left out of what is uncommitted.
 fn repository(worktree: &Path) {
-    git(worktree, &["init", "-q", "-b", "main"]);
+    git(worktree, &["checkout", "-B", "main"]);
     std::fs::write(
         std::path::PathBuf::from(git(
             worktree,

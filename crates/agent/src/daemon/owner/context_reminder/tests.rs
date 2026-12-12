@@ -23,7 +23,7 @@ const REMINDER: &str = "Your session holds 130000 tokens of context, 80% of its 
 /// A repository in `worktree` with one commit, with the files the stand-in writes for itself left out of what is
 /// uncommitted.
 fn repository(worktree: &std::path::Path) {
-    git(worktree, &["init", "-q", "-b", "main"]);
+    git(worktree, &["checkout", "-B", "main"]);
     let common = std::process::Command::new("git")
         .current_dir(worktree)
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])

@@ -7,13 +7,16 @@ use agent_core::config::AbsolutePath;
 use agent_runtime::git::{CommitIdentity, Git, Revision, WorktreeBranch, identity};
 use agent_runtime::store::Home;
 
+/// Branch name for the backing source repo of non-round fixtures; not `main` so scenarios without `main` open no round.
+const FIXTURE_SOURCE_BRANCH: &str = "fixture-source";
+
 /// Branch name for non-round daemon scenarios so `activate_assignment` does not open a round.
 pub(crate) const FIXTURE_WORK_BRANCH: &str = "fixture-work";
 
 /// Fixed commit timestamp older than the daemon test fake clock (`2026-11-11T19:15:00Z`).
 pub(crate) const FIXTURE_COMMIT_DATE: &str = "2026-11-01T00:00:00Z";
 
-const _: (&str, &str) = (FIXTURE_WORK_BRANCH, FIXTURE_COMMIT_DATE);
+const _: (&str, &str, &str) = (FIXTURE_SOURCE_BRANCH, FIXTURE_WORK_BRANCH, FIXTURE_COMMIT_DATE);
 
 /// Creates a linked checkout on `main`, with one README commit and its protected identity.
 pub(crate) fn create(home: &Home, worktree: &Path, readme: &str) {
@@ -45,8 +48,7 @@ pub(crate) fn create_on_branch(home: &Home, worktree: &Path, branch: &str, commi
             .unwrap();
         assert!(output.status.success(), "{output:?}");
     };
-    let source_branch = if branch == "main" { "fixture-source" } else { "main" };
-    git(&["init", "-q", "-b", source_branch]);
+    git(&["init", "-q", "-b", FIXTURE_SOURCE_BRANCH]);
     std::fs::write(source.join("README.md"), readme).unwrap();
     git(&["add", "README.md"]);
     git(&[

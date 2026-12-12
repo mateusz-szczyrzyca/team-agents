@@ -293,8 +293,8 @@ async fn a_branch_of_the_team_that_the_state_no_longer_names_is_bundled_and_dele
 /// A daemon whose two tasks, a coordinator and a member of team 0, run CLIs that never end by themselves.
 async fn running_pair() -> Daemon {
     let mut daemon = Daemon::new(&pair_state(), None);
-    daemon.scenario(1, "busy");
-    daemon.scenario(2, "busy");
+    git(&daemon.scenario(1, "busy"), &["branch", "main", "HEAD"]);
+    git(&daemon.scenario(2, "busy"), &["branch", "main", "HEAD"]);
     daemon.start().await;
     daemon.status_is(1, TaskStatus::Running).await;
     daemon.status_is(2, TaskStatus::Running).await;
