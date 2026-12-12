@@ -1052,3 +1052,31 @@ async fn a_solo_task_with_a_gate_in_flight_is_not_cut() {
     assert!(owner.overdue_cuts.is_empty(), "{:?}", owner.overdue_cuts);
 }
 
+#[tokio::test]
+async fn a_finished_gate_span_is_dropped_once_its_round_is_closed() {
+    use agent_core::decide::round_limit::HumanWait;
+
+    let mut state = team_on(Some(in_progress("claude-1")));
+    state
+        .close_round(&round(), at(20), agent_core::state::RoundEnd::Abandoned)
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    daemon.configure(LIMIT);
+    daemon.clock.advance(time::Duration::minutes(130));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.shift_tracking.gate_spans.insert(
+        task(2),
+        vec![HumanWait {
+            asked_at: at(10 * 60),
+            answered_at: Some(at(40 * 60)),
+        }],
+    );
+
+    owner.cut_overdue_round(&task(2));
+
+    assert!(
+        !owner.shift_tracking.gate_spans.contains_key(&task(2)),
+        "a span of a closed round counts for nothing: {:?}",
+        owner.shift_tracking.gate_spans
+    );
+}
