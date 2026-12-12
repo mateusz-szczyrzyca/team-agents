@@ -699,6 +699,8 @@ its requests are served only when they ask for the gate of the run's own task.
 
 A run's request for anything but the gate of its own task is refused in both settings and logged as `control_refused`.
 
+While a run goes, its token is also kept in `AGENTS_HOME/run-tokens/<run>.token` (mode `0600`, in a directory of mode `0700`) and removed when the run ends; the daemon cleans it out of the run's files at its next start if it died first.
+
 ## `secrets.toml`
 
 ```toml

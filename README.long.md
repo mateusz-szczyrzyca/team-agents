@@ -267,6 +267,14 @@ mode makes it unreadable to a run; without the sandbox a run that reads the file
 The tokens are never written to the log, the history, the debug bundle or the screen: the daemon redacts them like the
 other secrets.
 
+While a run goes, its token is also kept in `AGENTS_HOME/run-tokens/<run>.token`: the directory has mode `0700`, the
+file mode `0600`, and the file holds the token alone. The daemon writes it before the run's CLI starts and removes it
+once the run's output is clean of the token. A daemon that died during a run leaves that file behind; the next start
+replaces the token in the run's `out.jsonl` and `outcome.json` with `[REDACTED]`, even when the CLI printed it bare,
+and removes the file. A file that cannot be cleaned stays for the next start, and a warning says why. `agent debug`
+cuts every live token from its bundle and does not copy this directory. In `full` sandbox mode a run cannot read or
+write it. Nothing read these files before this version: no older tool depends on them.
+
 When a run ends, the daemon removes its token from the run's raw output (`out.jsonl`) and its outcome (`outcome.json`):
 each occurrence is replaced by `[REDACTED]`, and the file is rewritten only when the token occurs in it. A run that
 prints its own environment therefore leaves no token in its debug bundle. If a file cannot be cleaned, the daemon logs
