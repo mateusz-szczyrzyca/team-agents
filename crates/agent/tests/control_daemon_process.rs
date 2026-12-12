@@ -227,7 +227,11 @@ mod control_daemon_process {
         eventually("the socket", || home.socket_file().exists());
 
         let with_token = owner_status(&home);
-        assert!(with_token.status.success(), "{}", String::from_utf8_lossy(&with_token.stderr));
+        assert!(
+            with_token.status.success(),
+            "{}",
+            String::from_utf8_lossy(&with_token.stderr)
+        );
 
         std::fs::write(&token_file, "0".repeat(64)).unwrap();
         let wrong = owner_status(&home);
@@ -236,13 +240,19 @@ mod control_daemon_process {
 
         std::fs::remove_file(&token_file).unwrap();
         let missing = owner_status(&home);
-        assert!(!missing.status.success(), "a request without the owner's token is refused");
+        assert!(
+            !missing.status.success(),
+            "a request without the owner's token is refused"
+        );
         assert!(String::from_utf8_lossy(&missing.stderr).contains("no valid owner's token"));
 
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
         let log = String::from_utf8_lossy(&ended.stderr);
-        assert!(log.contains("control_refused"), "a refused owner request is logged: {log}");
+        assert!(
+            log.contains("control_refused"),
+            "a refused owner request is logged: {log}"
+        );
     }
 
     #[test]
@@ -278,14 +288,23 @@ mod control_daemon_process {
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
 
         let log = String::from_utf8_lossy(&ended.stderr).into_owned();
-        let refused: Vec<&str> = log.lines().filter(|line| line.contains("event=control_refused")).collect();
+        let refused: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("event=control_refused"))
+            .collect();
         assert_eq!(refused.len(), 3, "say, another task's gate and stop are refused: {log}");
         for command in ["say", "gate", "stop"] {
             let quoted = format!("\"command\":\"{command}\"");
-            assert!(refused.iter().any(|line| line.contains(&quoted)), "{command} is logged: {refused:?}");
+            assert!(
+                refused.iter().any(|line| line.contains(&quoted)),
+                "{command} is logged: {refused:?}"
+            );
         }
         let run_task = format!("task={TASK} ");
-        assert!(refused.iter().all(|line| line.contains(&run_task)), "each record names the run's task: {refused:?}");
+        assert!(
+            refused.iter().all(|line| line.contains(&run_task)),
+            "each record names the run's task: {refused:?}"
+        );
         assert!(!log.contains("hello"), "the refused say is not delivered: {log}");
         let state = std::fs::read_to_string(home.state_file()).unwrap();
         assert!(state.contains(TEAM), "the refused stop leaves the team in the state");
@@ -353,8 +372,15 @@ mod control_daemon_process {
             .filter_map(|name| std::fs::read(home.root().join(name)).ok())
             .collect();
         assert!(!history.is_empty(), "the history database was written");
-        assert!(history.iter().all(|bytes| !contains(bytes)), "the run token is in no history row");
-        let leaked: Vec<PathBuf> = files_under(&bundle).into_iter().filter(|(_, bytes)| contains(bytes)).map(|(path, _)| path).collect();
+        assert!(
+            history.iter().all(|bytes| !contains(bytes)),
+            "the run token is in no history row"
+        );
+        let leaked: Vec<PathBuf> = files_under(&bundle)
+            .into_iter()
+            .filter(|(_, bytes)| contains(bytes))
+            .map(|(path, _)| path)
+            .collect();
         assert!(leaked.is_empty(), "no debug bundle holds the run token: {leaked:?}");
     }
 }
