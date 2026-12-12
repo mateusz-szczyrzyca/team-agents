@@ -6,7 +6,7 @@ use std::str::FromStr;
 
 use agent_core::config::AbsolutePath;
 use agent_core::decide::round_limit::RunMark;
-use agent_core::ids::{ItemId, RoundId};
+use agent_core::ids::{ItemId, RoundId, TaskId};
 use agent_core::state::{
     CommitId, Crew, GateOutcome, GateRecord, GateResult, GateTree, ItemPhase, MergeMode, NewRun, RunEnd, State,
     TaskListText, Team, TeamMembers,
@@ -894,4 +894,186 @@ async fn hand_over_overdue_to_lead_sets_idle_round_overdue_and_logs_cause() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].get("to").map(String::as_str), Some("stopped"));
     assert_eq!(rows[0].get("cause").map(String::as_str), Some("round_overdue"));
+}
+
+/// Puts a gate of `task_id` in flight: a gate answer the owner tracks for the task, not yet done.
+fn gate_in_flight(owner: &mut Owner, task_id: &TaskId) {
+    let handle = owner.gate_answers.spawn(std::future::pending::<()>());
+    owner
+        .shift_tracking
+        .gate_answer_tasks
+        .insert(handle.id(), task_id.clone());
+}
+
+#[tokio::test]
+async fn a_gate_of_the_member_in_flight_stops_the_round_clock() {
+    let daemon = Daemon::new(&team_on(Some(in_progress("claude-1"))), None);
+    daemon.configure(LIMIT);
+    daemon.clock.advance(time::Duration::minutes(130));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    gate_in_flight(&mut owner, &task(2));
+
+    owner.cut_overdue_round(&task(2));
+
+    assert!(owner.overdue_cuts.is_empty(), "{:?}", owner.overdue_cuts);
+}
+
+#[tokio::test]
+async fn a_gate_span_of_the_member_is_not_counted_toward_the_round_limit() {
+    use agent_core::decide::round_limit::HumanWait;
+
+    let daemon = Daemon::new(&team_on(Some(in_progress("claude-1"))), None);
+    daemon.configure(LIMIT);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.shift_tracking.gate_spans.insert(
+        task(2),
+        vec![HumanWait {
+            asked_at: at(10 * 60),
+            answered_at: Some(at(40 * 60)),
+        }],
+    );
+    // 130 minutes since the opening, 30 of them in the gate: 100 counted.
+    daemon.clock.advance(time::Duration::minutes(130));
+    owner.cut_overdue_round(&task(2));
+    assert!(owner.overdue_cuts.is_empty(), "{:?}", owner.overdue_cuts);
+
+    // 151 minutes, 121 counted.
+    daemon.clock.advance(time::Duration::minutes(21));
+    owner.cut_overdue_round(&task(2));
+    assert!(owner.overdue_cuts.contains_key(&task(2)), "{:?}", owner.overdue_cuts);
+}
+
+#[tokio::test]
+async fn an_open_question_of_the_lead_is_not_counted_toward_the_round_limit_of_its_member() {
+    use agent_core::state::{AnsweredVia, Question};
+    use std::num::NonZeroU32;
+
+    let mut state = team_on(Some(in_progress("claude-1")));
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (_, mut lead) = state.find_task_mut(&task(1)).unwrap();
+        let number = NonZeroU32::new(1).unwrap();
+        lead.ask_question(Question::new(
+            number,
+            dir.path().join("questions-1.md").to_str().unwrap().parse().unwrap(),
+            at(90 * 60),
+        ))
+        .unwrap();
+        lead.answer_question(number, at(130 * 60), AnsweredVia::Command)
+            .unwrap();
+    }
+    let daemon = Daemon::new(&state, None);
+    daemon.configure(LIMIT);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    // 130 minutes since the opening, 40 of them waiting for the lead's answer: 90 counted.
+    daemon.clock.advance(time::Duration::minutes(130));
+    owner.cut_overdue_round(&task(2));
+    assert!(owner.overdue_cuts.is_empty(), "{:?}", owner.overdue_cuts);
+
+    // 161 minutes, 121 counted.
+    daemon.clock.advance(time::Duration::minutes(31));
+    owner.cut_overdue_round(&task(2));
+    assert!(owner.overdue_cuts.contains_key(&task(2)), "{:?}", owner.overdue_cuts);
+}
+
+#[tokio::test]
+async fn a_lead_question_answered_before_the_round_opened_is_not_counted() {
+    use agent_core::state::{AnsweredVia, Question};
+    use std::num::NonZeroU32;
+
+    let mut state = team_on(Some(in_progress("claude-1")));
+    let dir = tempfile::tempdir().unwrap();
+    {
+        // The round opened at 5 s: the question was asked and answered before it.
+        let (_, mut lead) = state.find_task_mut(&task(1)).unwrap();
+        let number = NonZeroU32::new(1).unwrap();
+        lead.ask_question(Question::new(
+            number,
+            dir.path().join("questions-1.md").to_str().unwrap().parse().unwrap(),
+            at(1),
+        ))
+        .unwrap();
+        lead.answer_question(number, at(4), AnsweredVia::Command).unwrap();
+    }
+    let daemon = Daemon::new(&state, None);
+    daemon.configure(LIMIT);
+    daemon.clock.advance(time::Duration::minutes(130));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    owner.cut_overdue_round(&task(2));
+
+    assert!(owner.overdue_cuts.contains_key(&task(2)), "{:?}", owner.overdue_cuts);
+}
+
+#[tokio::test]
+async fn a_solo_task_with_a_gate_in_flight_is_not_cut() {
+    use agent_core::state::Crew;
+
+    let crew = Crew::solo(member(1, normal("claude-1"))).unwrap();
+    let mut state = State::new();
+    state
+        .insert_team(Team::new(
+            team_id(0),
+            repo(),
+            at(0),
+            MergeMode::Autopilot,
+            TaskListText::new("One item.\n\n1. Work\n[ ] 1.1 Fix\n    Do it.\n".to_owned()).unwrap(),
+            crew,
+        ))
+        .unwrap();
+    {
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        team.open_round(round(), Some(item()), at(5)).unwrap();
+        team.item_mut(item()).unwrap().advance(in_progress("claude-1")).unwrap();
+    }
+    state
+        .begin_run(
+            &task(1),
+            NewRun {
+                id: run(1),
+                at: at(10),
+                session: None,
+                rounds: vec![round()],
+            },
+        )
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    daemon.configure(LIMIT);
+    daemon.clock.advance(time::Duration::minutes(130));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    gate_in_flight(&mut owner, &task(1));
+
+    owner.cut_overdue_round(&task(1));
+
+    assert!(owner.overdue_cuts.is_empty(), "{:?}", owner.overdue_cuts);
+}
+
+#[tokio::test]
+async fn a_finished_gate_span_is_dropped_once_its_round_is_closed() {
+    use agent_core::decide::round_limit::HumanWait;
+
+    let mut state = team_on(Some(in_progress("claude-1")));
+    state
+        .close_round(&round(), at(20), agent_core::state::RoundEnd::Abandoned)
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    daemon.configure(LIMIT);
+    daemon.clock.advance(time::Duration::minutes(130));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.shift_tracking.gate_spans.insert(
+        task(2),
+        vec![HumanWait {
+            asked_at: at(10 * 60),
+            answered_at: Some(at(40 * 60)),
+        }],
+    );
+
+    owner.cut_overdue_round(&task(2));
+
+    assert!(
+        !owner.shift_tracking.gate_spans.contains_key(&task(2)),
+        "a span of a closed round counts for nothing: {:?}",
+        owner.shift_tracking.gate_spans
+    );
 }

@@ -1291,3 +1291,40 @@ async fn forgetting_a_team_discards_its_stop_causes_only() {
         std::collections::HashMap::from([(task(5), StopCause::RoundOverdue)])
     );
 }
+
+#[tokio::test]
+async fn removal_drops_the_gate_spans_of_its_tasks_only() {
+    use agent_core::decide::round_limit::HumanWait;
+
+    let state = two_teams();
+    let daemon = Daemon::new(&state, None);
+    let checkout = checkout();
+    make_team_files(&daemon, checkout.path(), &state, 1);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    for number in 1..=4 {
+        owner.shift_tracking.gate_spans.insert(
+            task(number),
+            vec![HumanWait {
+                asked_at: at(60),
+                answered_at: Some(at(120)),
+            }],
+        );
+    }
+
+    owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        owner.shift_tracking.gate_spans.keys().cloned().collect::<BTreeSet<_>>(),
+        BTreeSet::from([task(3), task(4)])
+    );
+}

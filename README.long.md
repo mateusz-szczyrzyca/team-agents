@@ -1415,6 +1415,8 @@ starts its clock again. The daemon's cut of a run that did not commit (`[commit_
 session and does not start the clock again, so an agent that keeps its work uncommitted is still stopped at the limit.
 The time the task waits for your answer to its questions is left out of the clock, so a round you answer late is not
 stopped for it.
+The same holds for the questions the lead of a team has open while one of its members works on the round, and for a gate
+the task asked for while it is queued or running: no cut happens during the gate, and its time is left out of the clock.
 Time between a task reporting DONE and its next run is also left out, including its wait for the lead to publish.
 Overlapping question and DONE waits count only once.
 Time in which the daemon was not running is left out of the clock as well: from the last minute it was seen alive, which it
