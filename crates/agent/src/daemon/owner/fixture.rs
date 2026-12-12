@@ -325,7 +325,13 @@ impl Daemon {
     /// The worktree of task `n`, which makes the fake CLI do `scenario`.
     pub(super) fn scenario(&self, n: u32, scenario: &str) -> PathBuf {
         let dir = self.home.worktree_dir(&repo(), &task(n));
-        recorded_worktree::create(&self.home, &dir, "fixture\n");
+        recorded_worktree::create_on_branch(
+            &self.home,
+            &dir,
+            recorded_worktree::FIXTURE_WORK_BRANCH,
+            recorded_worktree::FIXTURE_COMMIT_DATE,
+            "fixture\n",
+        );
         std::fs::write(dir.join(".fake-scenario"), scenario).unwrap();
         dir
     }

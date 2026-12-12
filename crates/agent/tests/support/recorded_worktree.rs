@@ -7,8 +7,25 @@ use agent_core::config::AbsolutePath;
 use agent_runtime::git::{CommitIdentity, Git, Revision, WorktreeBranch, identity};
 use agent_runtime::store::Home;
 
+/// Branch name for non-round daemon scenarios so `activate_assignment` does not open a round.
+pub(crate) const FIXTURE_WORK_BRANCH: &str = "fixture-work";
+
+/// Fixed commit timestamp older than the daemon test fake clock (`2026-11-11T19:15:00Z`).
+pub(crate) const FIXTURE_COMMIT_DATE: &str = "2026-11-01T00:00:00Z";
+
+const _: (&str, &str) = (FIXTURE_WORK_BRANCH, FIXTURE_COMMIT_DATE);
+
 /// Creates a linked checkout on `main`, with one README commit and its protected identity.
 pub(crate) fn create(home: &Home, worktree: &Path, readme: &str) {
+    create_on_branch(home, worktree, "main", FIXTURE_COMMIT_DATE, readme);
+}
+
+/// Creates a linked checkout on `branch` dated `commit_date`, with one README commit and its protected identity.
+///
+/// Non-round daemon scenarios pass [`FIXTURE_WORK_BRANCH`] rather than `main` because these scenarios must not open a
+/// round (a test that wants a round asks for one), and pass [`FIXTURE_COMMIT_DATE`] so the initial commit predates the
+/// daemon test fake clock.
+pub(crate) fn create_on_branch(home: &Home, worktree: &Path, branch: &str, commit_date: &str, readme: &str) {
     if worktree.join(".git").exists() {
         return;
     }
@@ -21,6 +38,8 @@ pub(crate) fn create(home: &Home, worktree: &Path, readme: &str) {
         let output = Command::new("/usr/bin/git")
             .arg("-C")
             .arg(&source)
+            .env("GIT_AUTHOR_DATE", commit_date)
+            .env("GIT_COMMITTER_DATE", commit_date)
             .args(args)
             .output()
             .unwrap();
@@ -59,7 +78,7 @@ pub(crate) fn create(home: &Home, worktree: &Path, readme: &str) {
                         .worktree_add(
                             &checkout,
                             &WorktreeBranch::New {
-                                branch: "main".parse().unwrap(),
+                                branch: branch.parse().unwrap(),
                                 start: Revision::Head,
                             },
                         )

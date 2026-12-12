@@ -33,7 +33,18 @@ fn repository(worktree: &Path) {
         ".fake-*\n",
     )
     .unwrap();
-    git(worktree, &["commit", "-q", "--allow-empty", "-m", "Start"]);
+    git(
+        worktree,
+        &[
+            "commit",
+            "-q",
+            "--amend",
+            "--allow-empty",
+            "--reset-author",
+            "-m",
+            "Start",
+        ],
+    );
 }
 
 /// Runs `git` in `dir` as a fixture author, with every commit dated long before the clock of the tests.
