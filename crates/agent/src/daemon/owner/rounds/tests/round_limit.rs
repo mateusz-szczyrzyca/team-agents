@@ -285,3 +285,82 @@ async fn human_stop_records_its_stop_cause_in_run_ended() {
     rig.stop().await.unwrap();
     assert_eq!(logged_stop_causes(&rig), vec![Some(serde_json::json!("human"))]);
 }
+
+// Rule: a gate the task asked for stops the round clock while it is queued or running: a round that goes on past
+// `[limits] round_minutes` during its gate is not cut, and it goes on to review once the gate has passed and the task
+// reports DONE.
+#[tokio::test]
+async fn a_queued_gate_past_the_round_limit_is_not_cut() {
+    use agent_core::protocol::{Client, Command, GateRequest, Reply};
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "gated"),
+            investigator("inv-r1", APPROVE),
+            investigator("inv-r2", APPROVE),
+        ],
+        5,
+        false,
+    )
+    .await;
+    // The gate of the repository holds while `gate-hold` exists and leaves `gate-started` behind when it starts. Both
+    // files are in the temporary directory, named by absolute paths, because the gate runs in the task's worktree.
+    let root = rig.repo.parent().unwrap().to_owned();
+    let hold = root.join("gate-hold");
+    let started = root.join("gate-started");
+    std::fs::write(&hold, "hold\n").unwrap();
+    let gate = format!(
+        "touch '{}'; while [ -e '{}' ]; do sleep 0.1; done; test ! -e gate-fails",
+        started.display(),
+        hold.display()
+    );
+    let gate_line = "gate = [\"sh\", \"-c\", \"test ! -e gate-fails\"]";
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    assert_eq!(config.matches(gate_line).count(), 1, "the rig's gate line");
+    let config = config.replace(gate_line, &format!("gate = [\"sh\", \"-c\", \"{gate}\"]"));
+    std::fs::write(rig.home.config_file(), config).unwrap();
+    configure(&rig, "[limits]\nround_minutes = 120\n");
+
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let task = tasks[0].clone();
+    let worktree = rig.worktree(&task);
+    rig.wait_for("the stand-in to have committed", || {
+        worktree.join(".fake-committed-1").exists()
+    })
+    .await;
+
+    let socket = rig.home.socket_file();
+    let asked = task.clone();
+    let gate_request = tokio::spawn(async move {
+        crate::client::Connection::connect(&socket)
+            .await
+            .unwrap()
+            .request_until_answered(Client::Cli, Command::Gate(GateRequest { task: asked }))
+            .await
+            .unwrap()
+    });
+    rig.wait_for("the gate to be running", || started.exists()).await;
+
+    rig.advance_history_days(1);
+    std::fs::remove_file(&hold).unwrap();
+    let reply = gate_request.await.unwrap();
+    assert!(matches!(reply, Reply::GateRecorded { .. }), "{reply:?}");
+    std::fs::write(worktree.join(".fake-gate-done-1"), "done\n").unwrap();
+
+    let state = rig
+        .item_where("1.1", "merged after the gate", |phase| {
+            matches!(phase, ItemPhase::Done { .. })
+        })
+        .await;
+    rig.stop().await.unwrap();
+
+    let member = state.find_task(&task).unwrap().member;
+    assert_eq!(member.agent().name(), "claude-1", "no hand-over and no fail");
+    assert_eq!(member.past_holders().len(), 0);
+    assert!(
+        !ends(&state, &task).contains(&Some(RunEnd::Stopped)),
+        "{:?}",
+        ends(&state, &task)
+    );
+    assert_eq!(overdue_handovers(&rig), vec![]);
+}
