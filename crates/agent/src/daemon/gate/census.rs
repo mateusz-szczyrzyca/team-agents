@@ -12,7 +12,7 @@ use agent_core::census::CensusList;
 use agent_core::config::AbsolutePath;
 use agent_core::state::CommitId;
 use agent_runtime::text_file::{read_text_file, replace_text_file};
-use agent_runtime::verification::{VerificationCheckout, VerificationRequest};
+use agent_runtime::verification::{VerificationCheckout, VerificationError, VerificationRequest};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -115,8 +115,76 @@ impl Service {
                 source,
             });
         }
-        let log = path.with_extension("list.log");
-        let directory = path.with_extension("work");
+        let attempt = Self::census_attempt(&path).await?;
+        let listed = self.list_census_attempt(source, head, cancel, &attempt).await;
+        let cleanup = tokio::fs::remove_dir_all(&attempt)
+            .await
+            .map_err(|source| GateError::Verification {
+                source: VerificationError::Io {
+                    operation: "remove census attempt",
+                    path: attempt,
+                    source,
+                },
+            });
+        let listed = match listed {
+            Ok(listed) => {
+                cleanup?;
+                listed
+            }
+            Err(error) => {
+                if let Err(cleanup) = cleanup {
+                    // Preserve the listing failure and report a second failure during teardown.
+                    tracing::warn!(head = %head, error = %cleanup, "cannot remove failed census attempt");
+                }
+                return Err(error);
+            }
+        };
+        let text = serde_json::to_string(&listed).map_err(|source| GateError::CensusCacheParse {
+            path: path.clone(),
+            source,
+        })?;
+        replace_text_file(&path, &text, 0o600)
+            .await
+            .map_err(|source| GateError::CensusCacheWrite {
+                path: path.clone(),
+                source,
+            })?;
+        Ok(listed)
+    }
+
+    /// Allocates a directory owned by this attempt, without reusing leftovers from a crashed daemon.
+    async fn census_attempt(cache: &std::path::Path) -> Result<PathBuf, GateError> {
+        let mut number = 0_u64;
+        loop {
+            let directory = cache.with_extension(format!("attempt-{number}"));
+            match tokio::fs::create_dir(&directory).await {
+                Ok(()) => return Ok(directory),
+                Err(source) => {
+                    if source.kind() == std::io::ErrorKind::AlreadyExists
+                        && let Some(next) = number.checked_add(1)
+                    {
+                        number = next;
+                        continue;
+                    }
+                    return Err(GateError::CensusDirectory {
+                        path: directory,
+                        source,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Runs one isolated attempt and removes its verification checkout before returning.
+    async fn list_census_attempt(
+        &self,
+        source: &AbsolutePath,
+        head: &CommitId,
+        cancel: &CancellationToken,
+        attempt: &std::path::Path,
+    ) -> Result<CensusList, GateError> {
+        let log = attempt.join("list.log");
+        let directory = attempt.join("work");
         let checkout = VerificationCheckout::prepare(VerificationRequest {
             directory: absolute(&directory)?,
             source: source.clone(),
@@ -141,16 +209,6 @@ impl Service {
         let cleanup = checkout.close().await;
         let listed = listed?;
         cleanup?;
-        let text = serde_json::to_string(&listed).map_err(|source| GateError::CensusCacheParse {
-            path: path.clone(),
-            source,
-        })?;
-        replace_text_file(&path, &text, 0o600)
-            .await
-            .map_err(|source| GateError::CensusCacheWrite {
-                path: path.clone(),
-                source,
-            })?;
         Ok(listed)
     }
 
