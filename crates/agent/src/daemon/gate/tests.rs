@@ -2885,13 +2885,13 @@ async fn census_distinguishes_unreadable_invalid_and_uncreatable_cache_paths() {
         let result = census_answer(&rig, &head, KernelSupport::NoLandlock).await;
         match kind {
             "unreadable" => {
-                assert!(matches!(result, Err(GateError::CensusCache { path: failed, .. }) if failed == path))
+                assert!(matches!(result, Err(GateError::CensusCache { path: failed, .. }) if failed == path));
             }
             "invalid" => {
-                assert!(matches!(result, Err(GateError::CensusCacheParse { path: failed, .. }) if failed == path))
+                assert!(matches!(result, Err(GateError::CensusCacheParse { path: failed, .. }) if failed == path));
             }
             "directory" => {
-                assert!(matches!(result, Err(GateError::CensusDirectory { path: failed, .. }) if failed == directory))
+                assert!(matches!(result, Err(GateError::CensusDirectory { path: failed, .. }) if failed == directory));
             }
             _ => panic!("unknown fixture"),
         }
@@ -2939,13 +2939,12 @@ async fn census_service_shutdown_cancels_an_active_listing() {
     shutdown.cancel();
     let stopped = tokio::time::timeout(Duration::from_secs(5), &mut service).await;
     let ended_on_shutdown = stopped.is_ok();
-    match stopped {
-        Ok(result) => result.unwrap(),
-        Err(_) => {
-            // Cancel explicitly to clean up the failing implementation before asserting the shutdown behaviour.
-            cancel.cancel();
-            service.await.unwrap();
-        }
+    if let Ok(result) = stopped {
+        result.unwrap();
+    } else {
+        // Cancel explicitly to clean up the failing implementation before asserting the shutdown behaviour.
+        cancel.cancel();
+        service.await.unwrap();
     }
     let result = listing.await.unwrap();
     assert!(matches!(result, Err(GateError::Cancelled)));
