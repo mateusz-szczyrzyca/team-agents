@@ -180,7 +180,7 @@ mod steering_process {
     fn task_line(home: &Home) -> String {
         status(home)
             .lines()
-            .find(|line| line.contains(TASK))
+            .find(|line| line.trim_start().starts_with(TASK))
             .unwrap_or_default()
             .to_owned()
     }
