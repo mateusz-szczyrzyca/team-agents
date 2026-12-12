@@ -315,4 +315,117 @@ mod legacy_idle {
         assert!(!record_path(&world.home, &other).unwrap().exists());
         world.assert_never_failed();
     }
+
+    #[test]
+    fn legacy_idle_refuses_optional_worktree_configuration() {
+        let mut world = LegacyHome::new();
+        let config = world.checkout.join(".git/worktrees").join(TASK).join("config.worktree");
+        fs::write(&config, "[core]\nfsmonitor = false\n").unwrap();
+        world.start();
+        let state = world.wait_state(|state| state.teams().first().is_some_and(|team| team.idle_watch().is_some()));
+        let refusal = state.teams().first().unwrap().idle_watch().unwrap().refusal.as_ref();
+        assert!(
+            refusal.is_some_and(|text| text.contains(config.to_str().unwrap())),
+            "{refusal:?}"
+        );
+        assert!(world.worktree.exists());
+        world.assert_never_failed();
+    }
+
+    #[test]
+    fn legacy_idle_refuses_identity_record_inspection_errors() {
+        let mut world = LegacyHome::new();
+        let record = record_path(&world.home, &world.worktree).unwrap();
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&record, &record).unwrap();
+        world.start();
+        let state = world.wait_state(|state| state.teams().first().is_some_and(|team| team.idle_watch().is_some()));
+        let refusal = state.teams().first().unwrap().idle_watch().unwrap().refusal.as_ref();
+        assert!(
+            refusal.is_some_and(|text| text.contains(record.to_str().unwrap())),
+            "{refusal:?}"
+        );
+        assert!(world.worktree.exists());
+        world.assert_never_failed();
+    }
+
+    #[test]
+    fn legacy_idle_explicit_remove_refuses_missing_or_invalid_saved_checkout() {
+        for (contents, expected) in [
+            (None, "cannot read saved checkout"),
+            (Some("relative/path"), "invalid saved checkout"),
+        ] {
+            for keep_worktree in [true, false] {
+                let mut world = LegacyHome::new();
+                if !keep_worktree {
+                    let other = world.home.worktree_dir(
+                        &"example".parse().unwrap(),
+                        &"task-20261211-153002-p8v6".parse().unwrap(),
+                    );
+                    git(
+                        &world.checkout,
+                        &["worktree", "add", "-q", "--detach", other.to_str().unwrap(), "main"],
+                    );
+                    git(
+                        &world.checkout,
+                        &["worktree", "remove", world.worktree.to_str().unwrap()],
+                    );
+                }
+                let file = world.home.snapshot_checkout_file(&"example".parse().unwrap());
+                match contents {
+                    Some(text) => fs::write(&file, text).unwrap(),
+                    None => fs::remove_file(&file).unwrap(),
+                }
+                world.start();
+                world.wait_state(|state| state.teams().first().is_some_and(|team| team.idle_watch().is_some()));
+                let output = Command::new(env!("CARGO_BIN_EXE_agent"))
+                    .args(["remove", TEAM])
+                    .env("AGENTS_HOME", world.home.root())
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(1), "{output:?}");
+                let error = String::from_utf8(output.stderr).unwrap();
+                assert!(error.contains(expected), "{error}");
+                assert!(error.contains(file.to_str().unwrap()), "{error}");
+                let state = State::from_json(&fs::read_to_string(world.home.state_file()).unwrap()).unwrap();
+                assert_eq!(
+                    state.find_task(&TASK.parse().unwrap()).unwrap().member.status(),
+                    TaskStatus::Done
+                );
+                world.assert_never_failed();
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_idle_refuses_filesystem_monitor_execution() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut world = LegacyHome::new();
+        let marker = world.root.path().join("monitor-called");
+        let monitor = world.root.path().join("monitor");
+        fs::write(
+            &monitor,
+            format!("#!/bin/sh\nprintf called > '{}'\nexit 1\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&monitor, fs::Permissions::from_mode(0o700)).unwrap();
+        git(
+            &world.checkout,
+            &["config", "core.fsmonitor", monitor.to_str().unwrap()],
+        );
+        world.start();
+        world.wait_state(|state| state.teams().first().is_some_and(|team| team.idle_watch().is_some()));
+        let output = Command::new(env!("CARGO_BIN_EXE_agent"))
+            .args(["remove", TEAM])
+            .env("AGENTS_HOME", world.home.root())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            !marker.exists(),
+            "housekeeping invoked the configured filesystem monitor"
+        );
+        world.assert_never_failed();
+    }
 }
