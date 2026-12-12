@@ -10,7 +10,7 @@ use agent_core::state::{InvalidTimestamp, TaskRef, Timestamp};
 use agent_runtime::agentbus::{AgentBus, AgentBusError};
 use agent_runtime::clock::SharedClock;
 use agent_runtime::findings::{ShownFindings, ShownFindingsError};
-use agent_runtime::git::{ChangedFilesError, CommitIdentity, Git};
+use agent_runtime::git::{ChangedFilesError, CommitIdentity};
 use agent_runtime::harness_prompts::{HarnessPrompts, RenderTextError};
 use agent_runtime::store::Home;
 use std::path::PathBuf;
@@ -161,7 +161,12 @@ impl Delivery<'_> {
 }
 
 /// Loads the task's paths and applies the same delivery policy as pooled workers.
-pub(super) async fn for_owner(ctx: &super::start::Context<'_>, found: &TaskRef<'_>, zone: Zone) -> Option<String> {
+pub(super) async fn for_owner(
+    ctx: &super::start::Context<'_>,
+    task_git: &agent_runtime::git::task::TaskGit,
+    found: &TaskRef<'_>,
+    zone: Zone,
+) -> Option<String> {
     let config = &ctx.settings.config;
     let bus = AgentBus::new(config.binaries().agentbus.clone(), ctx.home.absolute_root().clone());
     let delivery = Delivery {
@@ -177,7 +182,7 @@ pub(super) async fn for_owner(ctx: &super::start::Context<'_>, found: &TaskRef<'
         if findings.is_empty() {
             return Ok(None);
         }
-        let paths = owner_paths(ctx, found, &bus).await?;
+        let paths = owner_paths(ctx, task_git, found, &bus).await?;
         delivery
             .section(found.team.id(), found.member.task(), &findings, &paths)
             .await
@@ -196,6 +201,7 @@ pub(super) async fn for_owner(ctx: &super::start::Context<'_>, found: &TaskRef<'
 /// The investigator uses its requester's branch; other owner runs use their own branch.
 async fn owner_paths(
     ctx: &super::start::Context<'_>,
+    task_git: &agent_runtime::git::task::TaskGit,
     found: &TaskRef<'_>,
     bus: &AgentBus,
 ) -> Result<Vec<RepoPath>, FindingsError> {
@@ -233,7 +239,8 @@ async fn owner_paths(
         .ok_or_else(|| FindingsError::NonUtf8 { path: worktree.clone() })?
         .parse::<AbsolutePath>()?;
     let identity = CommitIdentity::for_agent(ctx.settings.config.git(), &source.member.agent().name().parse()?);
-    let mut paths = Git::new(absolute, identity).changed_files(&"main".parse()?).await?;
+    let git = task_git.git(source.member.task(), &absolute, identity);
+    let mut paths = git.changed_files(&"main".parse()?).await?;
     if let Some(item) = super::start::assigned_item(source.team, source.member.agent()) {
         for text in [
             Some(item.title.as_str()),

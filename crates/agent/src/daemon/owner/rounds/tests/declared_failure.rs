@@ -722,6 +722,7 @@ async fn a_team_state_of_the_old_format_with_a_failed_member_stays_failed_until_
             &rig.repo,
             &["worktree", "add", rig.worktree(task).to_str().unwrap(), &branch],
         );
+        agent_runtime::git::identity::capture(&rig.home, &rig.worktree(task)).unwrap();
     }
 
     rig.start().await;

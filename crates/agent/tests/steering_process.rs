@@ -2,7 +2,16 @@
 //! --file`, and a running task that is paused, unpaused and stopped with `agent pause`, `unpause` and `stop`.
 
 #[cfg(test)]
+#[path = "support/daemon_output.rs"]
+mod daemon_output;
+
+#[cfg(test)]
+#[path = "support/recorded_worktree.rs"]
+mod recorded_worktree;
+
+#[cfg(test)]
 mod steering_process {
+    use crate::daemon_output::{self, DaemonOutputFiles};
     use std::num::NonZeroU32;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Output, Stdio};
@@ -116,7 +125,13 @@ mod steering_process {
         state.insert_team(team).unwrap();
         std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
         let worktree = home.worktree_dir(&repo(), &task());
-        std::fs::create_dir_all(&worktree).unwrap();
+        crate::recorded_worktree::create_on_branch(
+            &home,
+            &worktree,
+            crate::recorded_worktree::FIXTURE_WORK_BRANCH,
+            None,
+            "fixture\n",
+        );
         std::fs::write(worktree.join(".fake-scenario"), scenario).unwrap();
         (dir, home)
     }
@@ -133,8 +148,7 @@ mod steering_process {
                 .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"))
                 .env("AGENTS_HOME", home.root())
                 .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
+                .daemon_output_in(home.root())
                 .spawn()
                 .unwrap(),
         );
@@ -176,15 +190,15 @@ mod steering_process {
     fn task_line(home: &Home) -> String {
         status(home)
             .lines()
-            .find(|line| line.contains(TASK))
+            .find(|line| line.trim_start().starts_with(TASK))
             .unwrap_or_default()
             .to_owned()
     }
 
-    fn stop_daemon(daemon: Reaped) {
+    fn stop_daemon(home: &Home, daemon: Reaped) {
         let pid = Pid::from_raw(i32::try_from(daemon.id()).unwrap()).unwrap();
         rustix::process::kill_process(pid, Signal::TERM).unwrap();
-        let output = daemon.into_child().wait_with_output().unwrap();
+        let output = daemon_output::wait(daemon.into_child(), home.root());
         assert!(output.status.success(), "{output:?}");
     }
 
@@ -230,7 +244,7 @@ mod steering_process {
             args.contains("the human accepts the recommendation: a) — simpler (fake)"),
             "{args}"
         );
-        stop_daemon(daemon);
+        stop_daemon(&home, daemon);
     }
 
     #[test]
@@ -259,7 +273,7 @@ mod steering_process {
         let again = run(&home, &["stop", TASK]);
         assert_eq!(again.status.code(), Some(1));
         assert!(text(again.stderr).contains("already stopped"));
-        stop_daemon(daemon);
+        stop_daemon(&home, daemon);
         let state = agent_core::state::State::from_json(&std::fs::read_to_string(home.state_file()).unwrap()).unwrap();
         let found = state.find_task(&task()).unwrap();
         let controls: Vec<serde_json::Value> = agent_runtime::history::Reader::open(&home.history_file())
@@ -417,11 +431,11 @@ mod steering_process {
         std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
 
         let coord_worktree = home.worktree_dir(&repo(), &coord_id);
-        std::fs::create_dir_all(&coord_worktree).unwrap();
+        crate::recorded_worktree::create(&home, &coord_worktree, "fixture\n");
         std::fs::write(coord_worktree.join(".fake-scenario"), "busy").unwrap();
 
         let member_worktree = home.worktree_dir(&repo(), &member_id);
-        std::fs::create_dir_all(&member_worktree).unwrap();
+        crate::recorded_worktree::create(&home, &member_worktree, "fixture\n");
         std::fs::write(member_worktree.join(".fake-scenario"), "busy").unwrap();
 
         create_swap_bus_team(&home, &bus_binary, TEAM_ID, &coord_id, &member_id);
@@ -456,7 +470,7 @@ mod steering_process {
         };
         let last_status = text(run(&home, &["status"]).stdout);
         let activity = std::fs::read_to_string(home.activity_log(&coord_id));
-        stop_daemon(daemon);
+        stop_daemon(&home, daemon);
         assert!(opencode_started, "OpenCode did not start: {last_status}\n{activity:?}");
 
         let final_state = State::from_json(&std::fs::read_to_string(home.state_file()).unwrap()).unwrap();

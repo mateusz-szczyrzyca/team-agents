@@ -186,15 +186,23 @@ impl Service {
     ) -> Result<CensusList, GateError> {
         let log = attempt.join("list.log");
         let directory = attempt.join("work");
-        let checkout = VerificationCheckout::prepare(VerificationRequest {
-            directory: absolute(&directory)?,
-            source: source.clone(),
-            head: head.clone(),
-            policy: self.verify.fresh_target(),
-            test_lock: absolute(&self.test_lock)?,
-            temporary_root: absolute(&std::env::temp_dir())?,
-            support: self.support,
-        })
+        let source_git = match self.parts.store.home().worktree_of(source.as_path()) {
+            Some((_repo, task)) => self.task_git.git(&task, source, super::lookup_identity()),
+            None => agent_runtime::git::Git::new(source.clone(), super::lookup_identity()),
+        };
+        let checkout = VerificationCheckout::prepare_with_git(
+            VerificationRequest {
+                directory: absolute(&directory)?,
+                source: source.clone(),
+                head: head.clone(),
+                policy: self.verify.fresh_target(),
+                test_lock: absolute(&self.test_lock)?,
+                temporary_root: absolute(&std::env::temp_dir())?,
+                support: self.support,
+            },
+            source_git,
+            self.parts.store.home(),
+        )
         .await
         .map_err(|source| GateError::Verification { source })?;
         let listed = self

@@ -2,7 +2,16 @@
 //! once the human answered the questions of the task, because the answer may have fixed what the gate reported.
 
 #[cfg(test)]
+#[path = "support/daemon_output.rs"]
+mod daemon_output;
+
+#[cfg(test)]
+#[path = "support/recorded_worktree.rs"]
+mod recorded_worktree;
+
+#[cfg(test)]
 mod gate_after_answer {
+    use crate::daemon_output::{self, DaemonOutputFiles};
     use std::num::NonZeroU32;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Output, Stdio};
@@ -138,13 +147,13 @@ mod gate_after_answer {
         state.insert_team(team).unwrap();
         std::fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
         let worktree = home.worktree_dir(&repo(), &task());
-        std::fs::create_dir_all(&worktree).unwrap();
-        git(&worktree, &["init", "-q", "-b", "main"]);
+        crate::recorded_worktree::create(&home, &worktree, "Hello\n");
+        let common = PathBuf::from(git(
+            &worktree,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        ));
         // The stand-in's own files stay out of the tree, which must be clean for the gate to be recorded as clean.
-        std::fs::write(worktree.join(".git/info/exclude"), ".fake-*\n").unwrap();
-        std::fs::write(worktree.join("README.md"), "Hello\n").unwrap();
-        git(&worktree, &["add", "README.md"]);
-        git(&worktree, &["commit", "-q", "-m", "First"]);
+        std::fs::write(common.join("info/exclude"), ".fake-*\n").unwrap();
         std::fs::write(worktree.join(".fake-scenario"), scenario).unwrap();
         (dir, home, worktree)
     }
@@ -161,8 +170,7 @@ mod gate_after_answer {
                 .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"))
                 .env("AGENTS_HOME", home.root())
                 .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
+                .daemon_output_in(home.root())
                 .spawn()
                 .unwrap(),
         );
@@ -222,10 +230,10 @@ mod gate_after_answer {
         std::fs::read_to_string(log).unwrap()
     }
 
-    fn stop_daemon(daemon: Reaped) {
+    fn stop_daemon(home: &Home, daemon: Reaped) {
         let pid = Pid::from_raw(i32::try_from(daemon.id()).unwrap()).unwrap();
         rustix::process::kill_process(pid, Signal::TERM).unwrap();
-        let output = daemon.into_child().wait_with_output().unwrap();
+        let output = daemon_output::wait(daemon.into_child(), home.root());
         assert!(output.status.success(), "{output:?}");
     }
 
@@ -267,6 +275,6 @@ mod gate_after_answer {
         let head = git(&worktree, &["rev-parse", "HEAD"]);
         assert_eq!(record(&home)["result"]["head"], serde_json::json!(head));
         assert_eq!(record(&home)["result"]["outcome"]["kind"], serde_json::json!("failed"));
-        stop_daemon(daemon);
+        stop_daemon(&home, daemon);
     }
 }

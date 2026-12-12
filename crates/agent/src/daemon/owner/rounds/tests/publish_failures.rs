@@ -425,8 +425,7 @@ fn setup_gated_split_worktree(rig: &Rig, task_id: &agent_core::ids::TaskId, bran
 
     let repo_name: agent_core::config::RepoName = "team-agents".parse().unwrap();
     let task_worktree = rig.home.worktree_dir(&repo_name, task_id);
-    std::fs::create_dir_all(&task_worktree).unwrap();
-    git(&task_worktree, &["init", "-q"]);
+    crate::recorded_worktree::create(&rig.home, &task_worktree, "fixture\n");
     git(&task_worktree, &["remote", "add", "origin", &origin]);
     git(&task_worktree, &["fetch", "-q", "origin"]);
     git(
@@ -666,8 +665,7 @@ async fn split_part_legitimate_exhaustion_stays_held_without_bypassing() {
     let team_id: agent_core::ids::TeamId = "team-20261111-193000-a1b2".parse().unwrap();
     let repo_name: agent_core::config::RepoName = "team-agents".parse().unwrap();
     let task_worktree = rig.home.worktree_dir(&repo_name, &task_id);
-    std::fs::create_dir_all(&task_worktree).unwrap();
-    git(&task_worktree, &["init", "-q"]);
+    crate::recorded_worktree::create(&rig.home, &task_worktree, "fixture\n");
     git(&task_worktree, &["remote", "add", "origin", &origin]);
     git(&task_worktree, &["fetch", "-q", "origin"]);
     git(
@@ -782,8 +780,7 @@ async fn split_part_ungated_correction_stays_held_without_bypassing() {
     let team_id: agent_core::ids::TeamId = "team-20261111-193000-a1b2".parse().unwrap();
     let repo_name: agent_core::config::RepoName = "team-agents".parse().unwrap();
     let task_worktree = rig.home.worktree_dir(&repo_name, &task_id);
-    std::fs::create_dir_all(&task_worktree).unwrap();
-    git(&task_worktree, &["init", "-q"]);
+    crate::recorded_worktree::create(&rig.home, &task_worktree, "fixture\n");
     git(&task_worktree, &["remote", "add", "origin", &origin]);
     git(&task_worktree, &["fetch", "-q", "origin"]);
     git(
@@ -1573,9 +1570,8 @@ async fn owner_of(state: &agent_core::state::State) -> (Daemon, Owner, Sinks, Pu
 }
 
 /// Creates the base commit used to exercise gate completion without publication.
-fn initial_gate_commit(worktree: &std::path::Path) -> agent_core::state::CommitId {
-    std::fs::create_dir_all(worktree).unwrap();
-    git(worktree, &["init", "-q", "-b", "main"]);
+fn initial_gate_commit(home: &agent_runtime::store::Home, worktree: &std::path::Path) -> agent_core::state::CommitId {
+    crate::recorded_worktree::create(home, worktree, "fixture\n");
     std::fs::write(worktree.join("work.txt"), "hello\n").unwrap();
     git(worktree, &["add", "work.txt"]);
     git(
@@ -1642,7 +1638,7 @@ async fn try_publish_while_own_gate_running_does_not_load_stale_or_invalid_gate_
     let repo = crate::fixtures::repo();
     let task = crate::fixtures::task(1);
     let worktree = daemon.home.worktree_dir(&repo, &task);
-    let tip = initial_gate_commit(&worktree);
+    let tip = initial_gate_commit(&daemon.home, &worktree);
     let origin = tempfile::tempdir().unwrap();
     git(origin.path(), &["init", "-q", "--bare", "-b", "main"]);
     git(&worktree, &["remote", "add", "origin", origin.path().to_str().unwrap()]);
@@ -2556,7 +2552,7 @@ async fn split_part_idle_lead_with_current_run_waits_for_completion() {
     let (daemon, mut owner, _sinks, pulls) = owner_of(&state).await;
     let repo_name: agent_core::config::RepoName = "team-agents".parse().unwrap();
     let worktree = daemon.home.worktree_dir(&repo_name, &task_id);
-    let _tip = initial_gate_commit(&worktree);
+    let _tip = initial_gate_commit(&daemon.home, &worktree);
 
     let mut look = crate::daemon::owner::teams::Look::default();
     let now = agent_core::state::Timestamp::now(&owner.parts.clock).unwrap();
@@ -2953,7 +2949,7 @@ async fn a_failed_base_fetch_is_typed_and_retried_before_publication_or_send_bac
     let item = "1.1".parse().unwrap();
     let (daemon, mut owner, _sinks, pulls) = owner_of(&state).await;
     let worktree = daemon.home.worktree_dir(&crate::fixtures::repo(), &task);
-    let tip = initial_gate_commit(&worktree);
+    let tip = initial_gate_commit(&daemon.home, &worktree);
     let origin = tempfile::tempdir().unwrap();
     git(origin.path(), &["init", "-q", "--bare", "-b", "main"]);
     git(&worktree, &["remote", "add", "origin", origin.path().to_str().unwrap()]);

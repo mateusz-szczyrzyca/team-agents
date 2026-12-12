@@ -1,4 +1,4 @@
-PRAGMA user_version = 70;
+PRAGMA user_version = 72;
 
 CREATE TABLE teams (
     team TEXT NOT NULL PRIMARY KEY,
@@ -397,7 +397,7 @@ CREATE TABLE daemon_logs (
     module TEXT NOT NULL CHECK (module <> ''),
     event TEXT NOT NULL CHECK (event IN (
         'cli_output_unreadable', 'run_ended_without_status', 'run_no_tool_failed', 'run_hung', 'run_quota_exhausted', 'run_rate_limited',
-        'bus_down', 'git_call_failed', 'github_call_failed', 'gate_cannot_start', 'gate_timed_out', 'gate_dirty_tree',
+        'bus_down', 'git_call_failed', 'git_boundary_refused', 'github_call_failed', 'gate_cannot_start', 'gate_timed_out', 'gate_dirty_tree',
         'state_save_failed', 'questions_file_invalid', 'configuration_name_missing', 'restart_corrected',
         'request_refused', 'daemon_panicked', 'daemon_task_failed', 'team_not_started', 'notification_failed',
         'history_record_incomplete', 'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed',
@@ -410,7 +410,7 @@ CREATE TABLE daemon_logs (
         'commit_guard_off', 'commit_guard_bypassed', 'questions_self_answered', 'excluded_not_on_bus', 'plan_check_lock_busy', 'publish_foreign_commits', 'commit_refused_foreign_merge', 'commit_refused_worker_step', 'merge_queue_next',
         'merge_base_updated', 'merge_base_gate_failed', 'release_commit_made', 'release_conflict_resolved', 'worker_step_given', 'worker_step_waiting', 'worker_step_handed_back', 'plan_seeded',
         'coordinator_work_unpublished', 'worker_steps_unread', 'serena_reminder_refused',
-        'sandbox_applied', 'sandbox_unavailable', 'bus_host_failed', 'packed_refs_not_relocated', 'test_census_mismatch'
+        'sandbox_applied', 'sandbox_unavailable', 'bus_host_failed', 'packed_refs_not_relocated', 'test_census_mismatch', 'control_refused'
     )),
     team TEXT,
     task TEXT,
@@ -428,14 +428,14 @@ CREATE TABLE daemon_logs (
         ))
         OR (level = 'warn' AND event IN (
             'cli_output_unreadable', 'run_ended_without_status', 'run_no_tool_failed', 'run_hung', 'run_quota_exhausted', 'run_rate_limited',
-            'bus_down', 'git_call_failed', 'github_call_failed', 'gate_cannot_start', 'gate_timed_out',
+            'bus_down', 'git_call_failed', 'git_boundary_refused', 'github_call_failed', 'gate_cannot_start', 'gate_timed_out',
             'gate_dirty_tree', 'questions_file_invalid', 'restart_corrected', 'request_refused',
             'history_record_incomplete', 'github_step_waiting', 'snapshot_failed', 'snapshot_large', 'delivery_closed',
             'worker_request_damaged', 'worktree_switch_refused', 'publish_off_branch', 'checkpoint_failed', 'investigation_kind_unknown', 'findings_unavailable', 'investigation_undelivered', 'itemless_work_unpublished', 'plan_unreadable_told', 'split_refused_solo', 'gate_plan_unreadable', 'share_returned',
             'commit_guard_off', 'commit_guard_bypassed', 'questions_self_answered', 'excluded_not_on_bus', 'publish_foreign_commits', 'commit_refused_foreign_merge', 'commit_refused_worker_step',
             'merge_base_gate_failed',
             'coordinator_work_unpublished', 'worker_steps_unread', 'serena_reminder_refused',
-            'packed_refs_not_relocated', 'test_census_mismatch'
+            'packed_refs_not_relocated', 'test_census_mismatch', 'control_refused'
         ))
         OR (level = 'info' AND event IN (
             'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed', 'run_started', 'run_ended',

@@ -105,7 +105,7 @@ fn configure(daemon: &Daemon) {
 fn prepare(daemon: &Daemon, n: u32, scenario: &str) {
     let worktree = daemon.scenario(n, scenario);
     for args in [
-        &["init", "-q", "-b", "main"][..],
+        &["checkout", "-B", "main"][..],
         &["commit", "-q", "--allow-empty", "-m", "Start"],
     ] {
         let done = std::process::Command::new("git")

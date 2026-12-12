@@ -36,6 +36,7 @@ pub use session::{ContextKey, DEFAULT_MAX_CONTEXT, Session, context_bound};
 use session::{check_context, check_output};
 mod split;
 pub use split::Split;
+mod control;
 mod review_count;
 mod sandbox;
 mod secrets;
@@ -48,6 +49,7 @@ mod verify;
 #[path = "config/worker_steps/tests.rs"]
 mod worker_step_config_tests;
 
+pub use control::Control;
 pub use replacement::Replacement;
 pub use review_count::{ReviewCount, ReviewCountError};
 pub use sandbox::{InvalidSandboxMode, Sandbox, SandboxMode, SandboxPath, SandboxPathError, SandboxPathKey};
@@ -1271,6 +1273,8 @@ pub struct Config {
     sandbox: Sandbox,
     /// Isolation and cache policy for commit verification.
     verify: Verify,
+    /// The `[control]` section: whether the owner's token is required of the command line and the dashboard.
+    control: Control,
 }
 
 /// The fewest searches of code without Serena that bring a reminder, by default.
@@ -1429,6 +1433,9 @@ struct RawConfig {
     /// Isolation and cache policy for commit verification.
     #[serde(default)]
     verify: Verify,
+    /// See [`Config::control`].
+    #[serde(default)]
+    control: Control,
 }
 
 impl RawConfig {
@@ -1472,6 +1479,7 @@ impl RawConfig {
             findings,
             sandbox,
             verify,
+            control,
             web,
             repos,
         } = self;
@@ -1530,6 +1538,7 @@ impl RawConfig {
             findings: findings.validate()?,
             sandbox,
             verify,
+            control,
             web,
             repos,
         })
@@ -1803,6 +1812,12 @@ impl Config {
     #[must_use]
     pub const fn verify(&self) -> &Verify {
         &self.verify
+    }
+
+    /// The `[control]` section: whether the owner's token is required of the command line and the dashboard.
+    #[must_use]
+    pub const fn control(&self) -> Control {
+        self.control
     }
 
     /// The effective sandbox mode for `name` (an agent in `[agents]` or an investigator in `[investigators]`):

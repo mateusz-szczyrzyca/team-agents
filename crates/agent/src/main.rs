@@ -20,6 +20,10 @@ mod client;
 // Test code lives under `tests/`: the builders of states, the stand-in for the daemon's socket and the tests of the
 // command line. The modules keep their names, so `crate::fixtures` is still `crate::fixtures`.
 #[cfg(test)]
+#[path = "../tests/support/recorded_worktree.rs"]
+mod recorded_worktree;
+
+#[cfg(test)]
 #[path = "tests/commands.rs"]
 mod command_tests;
 mod commands;

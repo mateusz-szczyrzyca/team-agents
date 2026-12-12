@@ -129,6 +129,8 @@ pub enum LogEvent {
     BusHostFailed,
     /// A `git` call, worktree operation or branch operation fails or is retried.
     GitCallFailed,
+    /// A daemon `git` operation refuses missing creation records or changed task/verification metadata.
+    GitBoundaryRefused,
     /// A GitHub API call, a publication or a merge fails or is retried, or the home has no GitHub token.
     GithubCallFailed,
     /// A gate command cannot start or be recorded.
@@ -153,6 +155,9 @@ pub enum LogEvent {
     SnapshotLarge,
     /// A client connection, subscription or request cannot be accepted or is refused.
     RequestRefused,
+    /// A request of the command line or the dashboard, or of an agent's run, is refused before dispatch by the
+    /// control authorization. Fields: `command`, and `task` and `run` for a run's credential. Never the credential.
+    ControlRefused,
     /// A task or thread in the daemon panicked.
     DaemonPanicked,
     /// A task of the daemon (a side task or the task of a client connection) ends with an error it does not handle.
@@ -404,6 +409,7 @@ impl LogEvent {
             | Self::RunRateLimited
             | Self::BusDown
             | Self::GitCallFailed
+            | Self::GitBoundaryRefused
             | Self::GithubCallFailed
             | Self::GithubStepWaiting
             | Self::GateCannotStart
@@ -417,6 +423,7 @@ impl LogEvent {
             | Self::SnapshotFailed
             | Self::SnapshotLarge
             | Self::RequestRefused
+            | Self::ControlRefused
             | Self::DeliveryClosed
             | Self::WorktreeSwitchRefused
             | Self::PublishOffBranch

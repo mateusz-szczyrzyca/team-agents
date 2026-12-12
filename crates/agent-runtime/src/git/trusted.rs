@@ -58,7 +58,7 @@ pub enum BoundaryError {
         source: std::io::Error,
     },
     /// Metadata does not describe the recorded worktree.
-    #[error("invalid trusted git metadata {path:?}: {issue:?}")]
+    #[error("invalid trusted git metadata {path:?}: {}", .issue.label())]
     Refused {
         /// Refused metadata path.
         path: PathBuf,
@@ -89,6 +89,24 @@ pub enum BoundaryIssue {
     MissingRecord,
     /// Recorded paths must be absolute and contain no parent traversal.
     InvalidPath,
+}
+
+impl BoundaryIssue {
+    /// Human-readable label recorded in `git_boundary_refused` logs and task failures.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotRegular => "not regular",
+            Self::TooLarge => "too large",
+            Self::InvalidPointer => "invalid pointer",
+            Self::WrongTarget => "wrong target",
+            Self::MetadataChanged => "metadata changed",
+            Self::AttributesPresent => "attributes present",
+            Self::WorktreeConfig => "worktree config",
+            Self::MissingRecord => "missing record",
+            Self::InvalidPath => "invalid path",
+        }
+    }
 }
 
 impl WorktreeGitIdentity {

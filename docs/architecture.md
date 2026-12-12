@@ -409,14 +409,14 @@ connection; a subscriber that falls 1024 events behind is let go (it subscribes 
 configured with, `prompt.md` for a prompt too long for a command line) and `tasks/<task>/questions-<number>.md`;
 `tasks/<task>/gate-<n>.log` and `tasks/<task>/gate.json` (below); `tasks/<reviewer task>/review-pr<N>-pass<K>.md` (the reports of the reviews, below); `worktrees/<repo>/<task>/`; `notifications/`.
 
-A request may carry the owner's token (the contents of `AGENTS_HOME/control.token`) or a run's token with its task; both are optional on the wire, sent only when there is one; the daemon does not check them yet.
+A request may carry the owner's token (the contents of `AGENTS_HOME/control.token`) or a run's token with its task; both are optional on the wire, sent only when there is one. At start the daemon writes the owner's token to `AGENTS_HOME/control.token` (mode `0600`, new at every start) and gives each run its own token, held in `AGENTS_HOME/run-tokens/` while the run goes. Every request is checked before dispatch, `Subscribe` included: a run's request is served only when it asks for the gate of its own task.
 
 `agent_runtime::control_tokens` provides atomic mode-`0600` owner-file replacement, removal, and an in-memory
 registry of live run credentials. Its leases revoke authority on completion, error or cancellation, while the
 shared runtime-secret set keeps values available to history and log redaction after expiry. `RunEngine` can
 optionally attach this registry and supply `AGENT_RUN_TASK`, `AGENT_RUN_TOKEN` and `AGENT_RUN_HOME` only to runs,
 leaving check environments unchanged. The `agent` binary supplies the existing `rand` system generator; the
-daemon does not activate the lifecycle facilities yet. Debug collection reads an existing owner-token file
+daemon activates these facilities at start and shutdown, and removes the owner's token at a clean shutdown. Debug collection reads an existing owner-token file
 for redaction before collecting artifacts and fails if that file cannot be read safely.
 
 ### Automatic idle removal
@@ -1586,7 +1586,7 @@ Agent CLIs and gates receive `CARGO_INCREMENTAL=0` by default (`[build] incremen
 
 ```sh
 make rust     # the workspace's checks, with their full output
-make gate     # the gate: the same checks with short output (GATE_STEPS, by default the rust step alone)
+make gate     # the gate: the same checks with short output (GATE_STEPS, by default rust-static then rust-tests)
 ```
 
 `make rust` runs, all `--locked`:
@@ -1594,11 +1594,16 @@ make gate     # the gate: the same checks with short output (GATE_STEPS, by defa
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-features --locked          # doctests included, under the machine's test lock
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
+cargo test --workspace --all-features --locked          # doctests included, under the machine's test lock
 ```
 
-`make gate` runs it alone: the lints and the tests of `agentbus` (Go) are steps of `make gate-full`, for a change of
+`make rust` is two targets: `rust-static` (fmt, clippy, the `cargo check --tests` of every crate, the docs) runs
+without the machine's test lock, `rust-tests` (nextest and the doctests) holds it. `make gate` runs them as two steps
+and stops after a failed `rust-static`, so a change that does not build or is not formatted fails fast and never waits
+for the lock.
+
+`make gate` runs the Rust checks alone: the lints and the tests of `agentbus` (Go) are steps of `make gate-full`, for a change of
 `agentbus/` or the tools. It is also a step of `make test` and `make lint`. The existing CI workflow
 ([`.github/workflows/test.yml`](../.github/workflows/test.yml)) runs `make lint`, so it also runs the complete Rust
 gate. The Ubuntu runner supplies rustup; the first cargo command installs the pinned toolchain and its components.
