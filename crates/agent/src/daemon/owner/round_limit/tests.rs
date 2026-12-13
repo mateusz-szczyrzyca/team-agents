@@ -1138,6 +1138,15 @@ async fn an_overdue_member_of_an_integration_team_with_a_sandbox_gets_one_new_se
 }
 
 #[tokio::test]
+async fn a_per_item_member_with_a_free_replacement_agent_is_handed_over_to_it() {
+    let (_daemon, owner) =
+        cut_member_overdue(PublicationMode::PerItem, "\n[replacement]\nagents = [\"claude-2\"]\n").await;
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.agent().name(), "claude-2");
+    assert_eq!(member.overdue_round(), None);
+}
+#[tokio::test]
 async fn the_new_session_of_an_overdue_member_is_briefed_with_its_round_item_and_limit() {
     use agent_core::decide::ladder::Trouble;
 
