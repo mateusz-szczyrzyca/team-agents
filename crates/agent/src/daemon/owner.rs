@@ -538,6 +538,9 @@ pub(crate) enum OwnerError {
     /// A team prompt could not be rendered.
     #[error("cannot render a team prompt")]
     TeamText(#[from] agent_runtime::team_prompts::RenderTeamTextError),
+    /// The question to the human after a second overdue of a round cannot be written.
+    #[error("the question after a second overdue of a round cannot be written")]
+    OverdueQuestion(#[from] last_step::LastStepQuestionError),
     /// A variable of a template is not valid.
     #[error("a variable of a template is not valid")]
     Variable(#[from] VariablesError),

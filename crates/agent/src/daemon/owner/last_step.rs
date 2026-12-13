@@ -32,9 +32,9 @@ const QUESTIONS_MODE: u32 = 0o600;
 /// What the text of the question says of a task that no agent held before the one that holds it.
 const NOBODY_BEFORE: &str = "none";
 
-/// Why the question after the last step cannot be written.
+/// Why a question to the human cannot be written.
 #[derive(Debug, thiserror::Error)]
-enum LastStepQuestionError {
+pub(crate) enum LastStepQuestionError {
     /// A variable of the question is not valid.
     #[error("a variable of the question is not valid")]
     Variable(#[from] VariablesError),
@@ -169,7 +169,20 @@ impl Owner {
             .with("agent", agent.as_str())?
             .with("held", held.as_str())?
             .with("reason", reason_word(trouble))?;
-        let text = self.parts.texts.render(HarnessPrompt::NoticeLastStep, &values)?;
+        self.write_question_text(task, HarnessPrompt::NoticeLastStep, &values, number, now).await
+    }
+
+    /// Writes the question `prompt`, rendered with `values`, into the questions file `number` of `task`, and keeps it as
+    /// asked. The text is the harness's own, not the agent's: the human answers it in the file.
+    pub(super) async fn write_question_text(
+        &self,
+        task: &TaskId,
+        prompt: HarnessPrompt,
+        values: &Variables,
+        number: NonZeroU32,
+        now: Timestamp,
+    ) -> Result<(), LastStepQuestionError> {
+        let text = self.parts.texts.render(prompt, values)?;
         let path = self.parts.store.home().questions_file(task, number);
         if let Some(directory) = path.parent() {
             tokio::fs::create_dir_all(directory)
