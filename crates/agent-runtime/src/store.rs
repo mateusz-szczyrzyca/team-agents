@@ -34,6 +34,10 @@ const LOCK_FILE: &str = "daemon.lock";
 /// The directory of the tasks in the home; one directory per task.
 pub(crate) const TASKS_DIR: &str = "tasks";
 
+/// The directory of the records in the home, one directory per task: the questions the human answers and their
+/// markers. A run's sandbox gives it its task's directory only, so no run can write here.
+pub(crate) const RECORDS_DIR: &str = "records";
+
 /// The directory of the runs inside a task's directory; one directory per run.
 pub(crate) const RUNS_DIR: &str = "runs";
 
@@ -201,7 +205,7 @@ impl Home {
     /// The records of `task`: the questions the human answers and their markers, out of the reach of its runs.
     #[must_use]
     pub fn records_dir(&self, task: &TaskId) -> PathBuf {
-        self.task_dir(task)
+        self.root().join(RECORDS_DIR).join(task.as_str())
     }
 
     /// The activity log of `task`.
@@ -353,27 +357,27 @@ impl Home {
     /// The questions file number `number` of `task` that the human answers, in the task's records.
     #[must_use]
     pub fn questions_file(&self, task: &TaskId, number: NonZeroU32) -> PathBuf {
-        self.task_dir(task).join(format!("questions-{number}.md"))
+        self.records_dir(task).join(format!("questions-{number}.md"))
     }
 
     /// The questions file number `number` of `task` as its run wrote it, in the task's directory. The daemon takes the
     /// questions from it when the run ends; its answers are never read from it.
     #[must_use]
     pub fn run_questions_file(&self, task: &TaskId, number: NonZeroU32) -> PathBuf {
-        PathBuf::new()
+        self.task_dir(task).join(format!("questions-{number}.md"))
     }
 
     /// The copy of the questions number `number` of `task` as the checks asked them, in the task's directory: the text
     /// the questions file is restored to when a run of the team wrote the answers itself.
     #[must_use]
     pub fn questions_asked_file(&self, task: &TaskId, number: NonZeroU32) -> PathBuf {
-        self.task_dir(task).join(format!("questions-{number}.asked.md"))
+        self.records_dir(task).join(format!("questions-{number}.asked.md"))
     }
 
     /// The set-aside copy number `copy` of a stray questions file number `number` of `task`, in the task's directory.
     #[must_use]
     pub fn questions_set_aside_file(&self, task: &TaskId, number: NonZeroU32, copy: NonZeroU32) -> PathBuf {
-        self.task_dir(task)
+        self.records_dir(task)
             .join(format!("questions-{number}.set-aside-{copy}.md"))
     }
 
@@ -382,7 +386,7 @@ impl Home {
     /// answer saved in the questions file.
     #[must_use]
     pub fn questions_checked_since_file(&self, task: &TaskId, number: NonZeroU32) -> PathBuf {
-        self.task_dir(task).join(format!("questions-{number}.checked-since"))
+        self.records_dir(task).join(format!("questions-{number}.checked-since"))
     }
 
     /// The note of `task` for the questions number `number` that exists once the run that put the checks to the human
@@ -390,7 +394,7 @@ impl Home {
     /// asked, so that a crash between the end of that run and its judgement does not let the run's own answer through.
     #[must_use]
     pub fn questions_run_judged_file(&self, task: &TaskId, number: NonZeroU32) -> PathBuf {
-        self.task_dir(task).join(format!("questions-{number}.run-judged"))
+        self.records_dir(task).join(format!("questions-{number}.run-judged"))
     }
 
     /// The complete first prompt of the task's current session, overwritten when a new session starts.
