@@ -1479,3 +1479,24 @@ async fn the_new_session_of_an_overdue_member_of_a_sandboxed_integration_team_is
     );
     assert!(member.awaits_new_session(), "the new session waits for its run");
 }
+
+#[tokio::test]
+async fn overdue_note_is_not_given_for_another_reason() {
+    use agent_core::decide::ladder::Trouble;
+
+    let (_daemon, owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+
+    let note = owner.overdue_note(&task(2), Trouble::NoStatus, &round()).unwrap();
+    assert_eq!(note, None);
+}
+
+#[tokio::test]
+async fn overdue_note_is_not_given_to_a_replacement_taken_over_after_the_cut() {
+    use agent_core::decide::ladder::Trouble;
+
+    let (_daemon, owner) =
+        cut_member_overdue(PublicationMode::PerItem, "\n[replacement]\nagents = [\"claude-2\"]\n").await;
+
+    let note = owner.overdue_note(&task(2), Trouble::RoundOverdue, &round()).unwrap();
+    assert_eq!(note, None);
+}
