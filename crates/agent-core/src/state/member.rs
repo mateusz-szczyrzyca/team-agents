@@ -1060,7 +1060,8 @@ impl Member {
         let Some(renewals) = self.renewals.as_ref() else {
             return false;
         };
-        self.overdue_round = Some(renewal::OverdueRound::new(round, minutes, limit, renewals.at()));
+        let holders = self.past_holders.len();
+        self.overdue_round = Some(renewal::OverdueRound::new(round, minutes, limit, renewals.at(), holders));
         true
     }
 
@@ -1075,7 +1076,9 @@ impl Member {
     pub fn overdue_session(&self) -> Option<&renewal::OverdueRound> {
         let session = self.overdue_round.as_ref()?;
         let renewals = self.renewals.as_ref()?;
-        (renewals.at() == session.at()).then_some(session)
+        // A session begun at the same second as the cut is still another one when a holder changed after the cut.
+        let same_holders = self.past_holders.len() == session.holders();
+        (renewals.at() == session.at() && same_holders).then_some(session)
     }
 
     /// Records the start of a new session, by `start`, after `trouble`, at `at`; `false` for a task with no run.

@@ -311,17 +311,28 @@ pub struct OverdueRound {
     limit: u64,
     /// When the session began.
     at: Timestamp,
+    /// How many past holders the task had when the session began: a hand-over after it makes the session not pending,
+    /// also one in the same second as the session's start. Absent in a state written before it, and then `0`.
+    #[serde(default)]
+    holders: usize,
 }
 
 impl OverdueRound {
     /// The overdue session of `round`, cut after `minutes` against `limit`, which began at `at`.
-    pub(crate) const fn new(round: RoundId, minutes: u64, limit: u64, at: Timestamp) -> Self {
+    pub(crate) const fn new(round: RoundId, minutes: u64, limit: u64, at: Timestamp, holders: usize) -> Self {
         Self {
             round,
             minutes,
             limit,
             at,
+            holders,
         }
+    }
+
+    /// How many past holders the task had when the session began.
+    #[must_use]
+    pub const fn holders(&self) -> usize {
+        self.holders
     }
 
     /// The round that was overdue.
