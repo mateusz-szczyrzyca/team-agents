@@ -1,8 +1,9 @@
 //! The limit of a round, `[limits] round_minutes`: the run of a task whose item has gone on longer than the limit without
 //! its pull request in review is cut. An overdue member that its lead cannot use (a per-item team, or a sandboxed lead) gets
-//! one new session of its own first; any other task is handed over through `[replacement]` as a task whose runs went bad
-//! is — to another agent, briefed in a new session, or to the lead. With nobody to take it over the task fails and the
-//! human is told.
+//! one new session of its own first. A second overdue of the same round stops the task and asks the human in its
+//! questions file (one more session, or stay stopped). Any other task is handed over through `[replacement]` as a task whose
+//! runs went bad is — to another agent, briefed in a new session, or to the lead. With nobody to take it over the task fails
+//! and the human is told.
 //!
 //! What the daemon keeps between the cut and the end of the run is in memory only: a restart of the daemon resumes the cut
 //! run as any interrupted run, and the next look cuts it again when the round is still overdue.
@@ -328,7 +329,8 @@ impl Owner {
     /// Whether the overdue task `task` of `role` gets one new session of its own instead of a hand-over: it is a member
     /// whose lead cannot use its work (a per-item team, or a lead whose sandbox is not off, since the lead cannot write
     /// the member's worktree then), and no `[replacement]` agent takes it over. A member whose lead is not sandboxed keeps
-    /// the hand-over to its lead.
+    /// the hand-over to its lead. Whether the member was already given its overdue session this round is not decided here:
+    /// `hand_over_overdue` checks it, since a second overdue of the round is asked rather than given a new session.
     fn lead_cannot_use_work(&self, task: &TaskId, role: Role) -> Result<bool, OwnerError> {
         if role != Role::Member {
             return Ok(false);
@@ -472,9 +474,11 @@ impl Owner {
     }
 
     /// Ends the run `cut` was made for. An overdue member that its lead cannot use and that had no overdue session this round
-    /// begins its one new session of its own ([`Self::begin_overdue_session`]). Any other task is handed over under
-    /// `[replacement]`, as a task whose runs went bad with [`Trouble::RoundOverdue`]: to another agent, which is briefed in a
-    /// new session; to the lead, which is given the work; or to nobody, and the task fails with a notice to the human. The run
+    /// begins its one new session of its own ([`Self::begin_overdue_session`]). An overdue member that its lead cannot use and
+    /// that already had its overdue session this round is stopped and asked ([`Self::ask_second_overdue`]): nothing is handed
+    /// over and the lead is owed nothing. Any other task is handed over under `[replacement]`, as a task whose runs went bad
+    /// with [`Trouble::RoundOverdue`]: to another agent, which is briefed in a new session; to the lead, which is given the
+    /// work; or to nobody, and the task fails with a notice to the human. The run
     /// ended as a stop, which no retry, turn count or rejection counts; the briefing of the agent or the lead that takes it
     /// over shows what it left.
     ///
