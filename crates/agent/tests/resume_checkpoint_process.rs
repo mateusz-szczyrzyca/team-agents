@@ -78,7 +78,10 @@ mod resume_checkpoint_process {
     /// Ends the process `pid` by `signal`.
     fn kill(pid: u32, signal: Signal) {
         let pid = Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
-        rustix::process::kill_process(pid, signal).unwrap();
+        // A pid that is already gone (ESRCH) counts as killed: the process may have ended on its own before the kill.
+        if let Err(errno) = rustix::process::kill_process(pid, signal) {
+            assert_eq!(errno, rustix::io::Errno::SRCH, "kill of pid {pid:?} failed");
+        }
     }
 
     /// The part of `briefing` that is the checkpoint's part `heading`, up to the next heading or the end of the checkpoint.
