@@ -116,7 +116,7 @@ pub struct Member {
     /// The round in which the task got its one new session for an overdue round; `None` until then, and in a state
     /// written before it was kept. Kept here, not in [`renewal::Renewals`], which is `Copy`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    overdue_round: Option<RoundId>,
+    overdue_round: Option<renewal::OverdueRound>,
     /// The agents that held the task before the one that holds it now, oldest first; empty until it is handed over.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     past_holders: Vec<holding::Holding>,
@@ -194,7 +194,7 @@ struct MemberWire {
     renewals: Option<renewal::Renewals>,
     /// See [`Member`].
     #[serde(default)]
-    overdue_round: Option<RoundId>,
+    overdue_round: Option<renewal::OverdueRound>,
     /// See [`Member`]; a member written before waits existed has none.
     #[serde(default)]
     waiting_since: Option<Timestamp>,
@@ -1056,17 +1056,28 @@ impl Member {
 
     /// Records the round of the overdue session of the task; `false` for a task with no renewals, which records nothing.
     pub(crate) fn mark_overdue_round(&mut self, round: RoundId) -> bool {
-        if self.renewals.is_none() {
+        let Some(renewals) = self.renewals.as_ref() else {
             return false;
-        }
-        self.overdue_round = Some(round);
+        };
+        self.overdue_round = Some(renewal::OverdueRound::new(round, 0, 0, renewals.at()));
         true
+    }
+
+    /// Records the overdue session of the task, cut at `minutes` against `limit`; `false` for a task with no renewals.
+    pub(crate) fn record_overdue_round(&mut self, _round: RoundId, _minutes: u64, _limit: u64) -> bool {
+        false
     }
 
     /// The round of the overdue session of the task, when the session began for an overdue round.
     #[must_use]
     pub fn overdue_round(&self) -> Option<&RoundId> {
-        self.overdue_round.as_ref()
+        self.overdue_round.as_ref().map(renewal::OverdueRound::round)
+    }
+
+    /// The overdue session of the task while it is the session that began it: `None` once another session began.
+    #[must_use]
+    pub fn overdue_session(&self) -> Option<&renewal::OverdueRound> {
+        None
     }
 
     /// Records the start of a new session, by `start`, after `trouble`, at `at`; `false` for a task with no run.

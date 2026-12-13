@@ -1221,6 +1221,81 @@ async fn the_new_session_of_an_overdue_member_is_briefed_with_its_round_item_and
     assert!(note.contains(&format!("`[limits] round_minutes = {limit}`")), "{note}");
 }
 
+#[tokio::test]
+async fn the_new_session_is_briefed_with_the_minutes_and_the_limit_of_the_cut() {
+    use agent_core::decide::ladder::Trouble;
+
+    let (_daemon, owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+
+    let note = owner
+        .overdue_note(&task(2), Trouble::RoundOverdue)
+        .unwrap()
+        .expect("the new session of an overdue round has its reason");
+    assert!(
+        note.contains("went on 130 minutes, over `[limits] round_minutes = 120`"),
+        "{note}"
+    );
+}
+
+#[tokio::test]
+async fn a_task_begun_by_another_session_after_its_overdue_one_is_not_briefed_as_overdue() {
+    use agent_core::decide::ladder::Trouble;
+
+    let (_daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    owner
+        .parts
+        .state
+        .begin_holder_session(&task(2), Trouble::RoundOverdue, at(30))
+        .unwrap();
+
+    let note = owner.overdue_note(&task(2), Trouble::RoundOverdue).unwrap();
+    assert_eq!(
+        note, None,
+        "the session that began after the overdue one is not the overdue session"
+    );
+}
+
+#[tokio::test]
+async fn a_second_overdue_of_the_same_round_gets_no_second_new_session() {
+    use agent_core::status::TaskStatus;
+
+    let (_daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    // The new session starts a run of its own, which the second cut ends.
+    resume_member_round(&mut owner.parts.state, 7, 35);
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let located = owner.locate(&task(2)).unwrap();
+    owner
+        .hand_over_overdue(
+            &task(2),
+            &located,
+            at(40),
+            OverdueCut {
+                round: round(),
+                item: item(),
+                minutes: 150,
+                limit: 120,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_ne!(
+        member.status(),
+        TaskStatus::Queued,
+        "the round asks the human, it gets no second session"
+    );
+    assert_eq!(member.overdue_round(), Some(&round()));
+}
+
 /// The team of [`team_on`], its item in progress with `claude-1`, with the publication mode `publication`: the team is
 /// given it before it is inserted, as a team gets it when it is created.
 fn team_in(publication: PublicationMode) -> State {
