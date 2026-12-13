@@ -342,11 +342,6 @@ impl CheckedMut<'_, Member> {
         self.value.owe_busy_notice(owed);
     }
 
-    /// See [`Member::mark_overdue_round`].
-    pub(crate) fn mark_overdue_round(&mut self, round: RoundId) -> bool {
-        self.value.mark_overdue_round(round)
-    }
-
     /// See [`Member::record_overdue_round`].
     pub(crate) fn record_overdue_round(&mut self, round: RoundId, minutes: u64, limit: u64) -> bool {
         self.value.record_overdue_round(round, minutes, limit)
@@ -1057,15 +1052,6 @@ impl Member {
         if let Some(renewals) = self.renewals.as_mut() {
             renewals.owe_busy_notice(owed);
         }
-    }
-
-    /// Records the round of the overdue session of the task; `false` for a task with no renewals, which records nothing.
-    pub(crate) fn mark_overdue_round(&mut self, round: RoundId) -> bool {
-        let Some(renewals) = self.renewals.as_ref() else {
-            return false;
-        };
-        self.overdue_round = Some(renewal::OverdueRound::new(round, 0, 0, renewals.at()));
-        true
     }
 
     /// Records the overdue session of the task, cut at `minutes` against `limit`, begun at the time of its renewals;

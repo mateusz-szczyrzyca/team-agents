@@ -1244,7 +1244,7 @@ impl State {
     }
 
     /// Records the overdue session of `task`: the round `round` the round limit cut after `minutes` against `limit`, begun
-    /// with the task's renewals, so that the session can say what the cut said. Returns `true` once it is recorded.
+    /// with the task's renewals, so that the session can say what the cut said.
     ///
     /// # Errors
     /// [`RenewTaskError`] when the task is not in the state, is of a worker, a reviewer or an investigator, or has no
@@ -1255,7 +1255,7 @@ impl State {
         round: crate::ids::RoundId,
         minutes: u64,
         limit: u64,
-    ) -> Result<bool, RenewTaskError> {
+    ) -> Result<(), RenewTaskError> {
         let (role, mut member) = self
             .find_task_mut(task)
             .ok_or_else(|| RenewTaskError::NoTask { task: task.clone() })?;
@@ -1269,30 +1269,10 @@ impl State {
             }
         }
         if member.record_overdue_round(round, minutes, limit) {
-            Ok(true)
+            Ok(())
         } else {
             Err(RenewTaskError::NoRenewals { task: task.clone() })
         }
-    }
-
-    /// Records the round of the overdue session of `task`; `false` for a task that has no renewals to keep it in.
-    ///
-    /// # Errors
-    /// [`RenewTaskError`] when the task is not in the state or is not a holder.
-    pub fn mark_overdue_round(&mut self, task: &TaskId, round: crate::ids::RoundId) -> Result<bool, RenewTaskError> {
-        let (role, mut member) = self
-            .find_task_mut(task)
-            .ok_or_else(|| RenewTaskError::NoTask { task: task.clone() })?;
-        match role {
-            Role::Solo | Role::Coordinator | Role::Member => {}
-            Role::Worker | Role::Reviewer | Role::Investigator => {
-                return Err(RenewTaskError::Role {
-                    task: task.clone(),
-                    role,
-                });
-            }
-        }
-        Ok(member.mark_overdue_round(round))
     }
 
     /// Records that the human is asked, in questions `question`, what becomes of `task`, whose runs went bad with

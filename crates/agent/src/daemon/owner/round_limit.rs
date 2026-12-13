@@ -362,16 +362,12 @@ impl Owner {
             .parts
             .state
             .begin_holder_session(task, Trouble::RoundOverdue, now)?;
-        if !begun
-            || !self.parts.state.record_overdue_round(
-                task,
-                cut.round.clone(),
-                u64::from(cut.minutes),
-                u64::from(cut.limit),
-            )?
-        {
+        if !begun {
             return Err(OwnerError::OverdueRoundUnrecorded { task: task.clone() });
         }
+        self.parts
+            .state
+            .record_overdue_round(task, cut.round.clone(), u64::from(cut.minutes), u64::from(cut.limit))?;
         self.move_to(task, &located.team, TaskStatus::Queued, &mut events)?;
         agent_runtime::history::log_decision(
             "round_overdue",
