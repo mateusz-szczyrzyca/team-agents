@@ -370,7 +370,7 @@ impl Owner {
         }
         self.parts
             .state
-            .record_overdue_round(task, cut.round.clone(), u64::from(cut.minutes), u64::from(cut.limit))?;
+            .record_overdue_round(task, cut.round.clone(), cut.minutes, u64::from(cut.limit))?;
         self.move_to(task, &located.team, TaskStatus::Queued, &mut events)?;
         agent_runtime::history::log_decision(
             "round_overdue",
