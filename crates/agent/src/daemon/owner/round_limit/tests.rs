@@ -1291,6 +1291,73 @@ async fn a_second_overdue_of_the_same_round_gets_no_second_new_session() {
     assert_eq!(member.overdue_round(), Some(&round()));
 }
 
+#[tokio::test]
+async fn the_new_session_of_an_overdue_member_is_logged_as_new_session_and_hands_nothing_over() {
+    use crate::daemon::owner::fixture::LogEvents;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    let (_daemon, owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+
+    let decisions: Vec<_> = logs
+        .named("decision_taken")
+        .into_iter()
+        .filter(|row| row.get("decision").map(String::as_str) == Some("round_overdue"))
+        .collect();
+    assert_eq!(decisions.len(), 1, "{decisions:?}");
+    assert_eq!(decisions[0].get("result").map(String::as_str), Some("\"new_session\""));
+    assert!(logs.named("task_handed_over").is_empty(), "no hand-over is logged");
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert!(!member.given_to_lead(), "the lead is given nothing for the new session");
+    assert_eq!(
+        member.renewals().map(|renewals| renewals.used()),
+        Some(0),
+        "the new session is not counted"
+    );
+    assert!(member.awaits_new_session(), "the new session waits for its run");
+}
+
+#[tokio::test]
+async fn the_coordinator_of_a_per_item_team_gets_no_new_session_of_its_own() {
+    use agent_core::status::TaskStatus;
+
+    let mut state = team_in(PublicationMode::PerItem);
+    state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(1)).unwrap();
+    owner
+        .hand_over_overdue(
+            &task(1),
+            &located,
+            at(20),
+            OverdueCut {
+                round: round(),
+                item: item(),
+                minutes: 130,
+                limit: 120,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+
+    let coordinator = owner.parts.state.find_task(&task(1)).unwrap().member;
+    assert_eq!(
+        coordinator.overdue_round(),
+        None,
+        "only a member is given a new session"
+    );
+    assert_ne!(coordinator.status(), TaskStatus::Queued);
+}
+
 /// The team of [`team_on`], its item in progress with `claude-1`, with the publication mode `publication`: the team is
 /// given it before it is inserted, as a team gets it when it is created.
 fn team_in(publication: PublicationMode) -> State {
