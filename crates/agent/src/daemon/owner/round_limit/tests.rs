@@ -2180,6 +2180,63 @@ async fn an_answer_a_to_a_stopped_member_without_a_run_is_refused_as_unrecorded(
 }
 
 #[tokio::test]
+async fn an_answer_a_with_an_overdue_marker_but_no_run_is_refused_as_unrecorded() {
+    use crate::daemon::owner::OwnerError;
+    use agent_core::decide::ladder::Trouble;
+    use agent_core::questions::QuestionsFile;
+    use agent_core::state::{AnsweredVia, IdleCause, Question, RoundCut, StopCause};
+    use agent_core::status::TaskStatus;
+    use std::num::NonZeroU32;
+
+    // A busy hand-over before the first run keeps a renewal with no run, and the round's overdue marker is kept on it.
+    // The answer `a` then finds the marker renewable but no run to begin the session after: it must be refused, so
+    // the refusal is caused by the missing run alone.
+    let dir = tempfile::tempdir().unwrap();
+    let number = NonZeroU32::new(1).unwrap();
+    let mut state = team_on_without_the_run_of_member(Some(in_progress("claude-1")));
+    {
+        let (_, mut member) = state.find_task_mut(&task(2)).unwrap();
+        member.transition(TaskStatus::Stopped).unwrap();
+        member.set_idle(Some(IdleCause::Stopped(StopCause::RoundOverdue)));
+        let path = dir.path().join("questions-2.md");
+        member
+            .ask_question(Question::new(number, path.to_str().unwrap().parse().unwrap(), at(1)))
+            .unwrap();
+        member.answer_question(number, at(4), AnsweredVia::SavedFile).unwrap();
+    }
+    assert!(
+        state.begin_holder_session(&task(2), Trouble::Busy, at(2)).unwrap(),
+        "a busy hand-over is recorded"
+    );
+    state
+        .record_overdue_cut(
+            &task(2),
+            round(),
+            RoundCut {
+                minutes: 130,
+                limit: 120,
+            },
+        )
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    daemon.configure(LIMIT);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    assert_eq!(owner.parts.state.find_task(&task(2)).unwrap().member.runs().len(), 0);
+
+    let located = owner.locate(&task(2)).unwrap();
+    let file = QuestionsFile::parse("# Questions\n\n## 1. Give one more session?\n**Verdict:** a\n").unwrap();
+    let refused = owner.after_answer_with_cause(&task(2), &located, number, &file);
+
+    assert!(matches!(
+        refused,
+        Err(OwnerError::OverdueRoundUnrecorded { task: refused_task }) if refused_task == task(2)
+    ));
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Stopped, "no session is begun");
+    assert_eq!(member.runs().len(), 0, "no run is started");
+}
+
+#[tokio::test]
 async fn a_third_overdue_after_an_answer_a_through_the_answer_request_asks_again() {
     use crate::daemon::owner::fixture::{LogEvents, answer};
     use agent_core::protocol::{Client, Command};
