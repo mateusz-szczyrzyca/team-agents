@@ -1211,4 +1211,63 @@ mod git_range {
             Some(vec![change("image.bin", Change::Modified, Lines::Binary)])
         );
     }
+
+    #[tokio::test]
+    async fn merge_own_revised_counts_removals_when_the_other_parent_lacks_the_file_or_conflicts() {
+        for conflict in [false, true] {
+            let (_tmp, repo) = repository();
+            write(&repo, "README.md", b"base\n");
+            let base = commit_all(&repo, "Base");
+            raw(&repo, &["switch", "-q", "-c", "branch"]);
+            write(&repo, "tests/żółw.rs", b"a\nb\nc\n");
+            commit_all(&repo, "RED: Freeze test");
+            raw(&repo, &["switch", "-q", "-c", "side", base.as_str()]);
+            write(&repo, "side.txt", b"side\n");
+            if conflict {
+                write(&repo, "tests/żółw.rs", b"a\nc\n");
+            }
+            commit_all(&repo, "Side changes");
+            raw(&repo, &["switch", "-q", "branch"]);
+            let merged = Command::new("git")
+                .args(["-c", "commit.gpgsign=false", "merge", "--no-commit", "--no-ff", "side"])
+                .current_dir(&repo)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert_eq!(merged.status.code(), Some(i32::from(conflict)), "{merged:?}");
+            write(&repo, "tests/żółw.rs", b"a\nc\n");
+            let merge = commit_all(&repo, "Resolve merge");
+
+            let commits = handle(&repo).range_commits(&base, &merge).await.unwrap();
+            let facts = commits.iter().find(|commit| commit.id == merge).unwrap();
+
+            assert_eq!(
+                facts.merge_own,
+                Some(vec![change(
+                    "tests/żółw.rs",
+                    Change::Modified,
+                    Lines::Text { added: 0, removed: 1 }
+                )]),
+                "conflict: {conflict}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn merge_own_revised_is_unread_for_octopus_merges() {
+        let (_tmp, repo, base) = merge_own_branches();
+        raw(&repo, &["switch", "-q", "-c", "third", base.as_str()]);
+        write(&repo, "third.txt", b"third\n");
+        commit_all(&repo, "Third branch");
+        raw(&repo, &["switch", "-q", "branch"]);
+        raw(&repo, &["merge", "-q", "--no-ff", "-m", "Merge both", "main", "third"]);
+        let merge = head_of(&repo);
+
+        let commits = handle(&repo).range_commits(&base, &merge).await.unwrap();
+        let facts = commits.iter().find(|commit| commit.id == merge).unwrap();
+
+        assert_eq!(facts.parents.len(), 3);
+        assert_eq!(facts.merge_own, None);
+    }
 }
