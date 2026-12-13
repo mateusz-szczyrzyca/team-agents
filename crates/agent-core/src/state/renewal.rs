@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::run::{Run, RunEnd, RunState};
 use super::values::Timestamp;
 use crate::decide::ladder::Trouble;
-use crate::ids::TaskId;
+use crate::ids::{RoundId, TaskId};
 use crate::kinds::Role;
 
 /// Renewals of one task, recorded by [`State::renew_task`](super::State::renew_task): how many times it was started in a new
@@ -281,6 +281,12 @@ pub enum RenewTaskError {
         /// Its role.
         role: Role,
     },
+    /// The task has no renewals to keep its overdue session in: it was never started anew.
+    #[error("task {task} has no renewals to keep an overdue session in")]
+    NoRenewals {
+        /// The task.
+        task: TaskId,
+    },
     /// The renewal does not fit the task's runs.
     #[error("task {task} cannot be started anew")]
     Renewal {
@@ -289,6 +295,79 @@ pub enum RenewTaskError {
         /// What the renewal refused.
         source: RenewalError,
     },
+}
+
+/// What the round limit counted when it cut an overdue round: the minutes the round had gone on and the limit it went
+/// past. The fields are named so that the two numbers cannot be exchanged where a cut is recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoundCut {
+    /// The whole minutes the round had gone on at the cut, as the round clock counted them.
+    pub minutes: u64,
+    /// The `[limits] round_minutes` the round went past, in minutes.
+    pub limit: u64,
+}
+
+/// The overdue session of a task: the round the round limit cut, the minutes it went on and the limit it went past when
+/// it was cut, and when the session began (the `at` of the task's renewals then). It is kept on the member, beside its
+/// renewals, so that the briefing of the session says what the cut said, also after a restart of the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OverdueRound {
+    /// The round that was overdue.
+    round: RoundId,
+    /// The minutes the round went on when it was cut, as the round clock counted them.
+    minutes: u64,
+    /// The `[limits] round_minutes` the round went past, in minutes.
+    limit: u64,
+    /// When the session began.
+    at: Timestamp,
+    /// How many past holders the task had when the session began: a hand-over after it makes the session not pending,
+    /// also one in the same second as the session's start. Absent in a state written before it, and then `0`.
+    #[serde(default)]
+    holders: usize,
+}
+
+impl OverdueRound {
+    /// The overdue session of `round`, cut after `minutes` against `limit`, which began at `at`.
+    pub(crate) const fn new(round: RoundId, cut: RoundCut, at: Timestamp, holders: usize) -> Self {
+        Self {
+            round,
+            minutes: cut.minutes,
+            limit: cut.limit,
+            at,
+            holders,
+        }
+    }
+
+    /// How many past holders the task had when the session began.
+    #[must_use]
+    pub const fn holders(&self) -> usize {
+        self.holders
+    }
+
+    /// The round that was overdue.
+    #[must_use]
+    pub const fn round(&self) -> &RoundId {
+        &self.round
+    }
+
+    /// The minutes the round went on when it was cut.
+    #[must_use]
+    pub const fn minutes(&self) -> u64 {
+        self.minutes
+    }
+
+    /// The `[limits] round_minutes` the round went past, in minutes.
+    #[must_use]
+    pub const fn limit(&self) -> u64 {
+        self.limit
+    }
+
+    /// When the session began.
+    #[must_use]
+    pub const fn at(&self) -> Timestamp {
+        self.at
+    }
 }
 
 /// Checks that the renewal of `renewals` follows a run of `runs`: a task is started anew after a run of it went bad. A

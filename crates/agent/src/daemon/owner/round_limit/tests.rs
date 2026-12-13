@@ -5,6 +5,7 @@ use std::process::Command as Process;
 use std::str::FromStr;
 
 use agent_core::config::AbsolutePath;
+use agent_core::config::PublicationMode;
 use agent_core::decide::round_limit::RunMark;
 use agent_core::ids::{ItemId, RoundId, TaskId};
 use agent_core::state::{
@@ -851,6 +852,40 @@ async fn the_end_of_the_run_takes_a_done_task_out_of_the_exempt_set() {
 }
 
 #[tokio::test]
+async fn a_member_under_the_global_sandbox_gets_a_new_session_when_its_lead_writes_there() {
+    use agent_core::status::TaskStatus;
+
+    let (_daemon, owner) = cut_member_overdue_edited(
+        PublicationMode::Integration,
+        "\n[sandbox]\nmode = \"writes\"\n",
+        |daemon| {
+            set_agent_sandbox(daemon, "claude-1", "off");
+        },
+    )
+    .await;
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Queued);
+    assert_eq!(member.overdue_round(), Some(&round()));
+}
+
+#[tokio::test]
+async fn a_member_with_its_own_sandbox_is_handed_to_a_lead_that_is_not_sandboxed() {
+    use agent_core::state::{IdleCause, StopCause};
+    use agent_core::status::TaskStatus;
+
+    let (_daemon, owner) = cut_member_overdue_edited(PublicationMode::Integration, "", |daemon| {
+        set_agent_sandbox(daemon, "claude-1", "writes");
+    })
+    .await;
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Stopped);
+    assert_eq!(member.idle(), Some(IdleCause::Stopped(StopCause::RoundOverdue)));
+    assert_eq!(member.overdue_round(), None);
+}
+
+#[tokio::test]
 async fn hand_over_overdue_to_lead_sets_idle_round_overdue_and_logs_cause() {
     use agent_core::state::{IdleCause, StopCause};
     use agent_core::status::TaskStatus;
@@ -1075,5 +1110,488 @@ async fn a_finished_gate_span_is_dropped_once_its_round_is_closed() {
         !owner.shift_tracking.gate_spans.contains_key(&task(2)),
         "a span of a closed round counts for nothing: {:?}",
         owner.shift_tracking.gate_spans
+    );
+}
+
+/// Cuts the overdue round of task 2 of [`team_on`] in a team of `publication`, its member running, with the configuration
+/// `extra` appended; returns the daemon (which keeps the home) and the owner after the cut.
+async fn cut_member_overdue(publication: PublicationMode, extra: &str) -> (Daemon, Owner) {
+    cut_member_overdue_edited(publication, extra, |_| {}).await
+}
+
+/// Sets the sandbox of the agent `agent` of the configuration of `daemon` to `mode`, in its `[agents]` table.
+fn set_agent_sandbox(daemon: &Daemon, agent: &str, mode: &str) {
+    let path = daemon.config_file();
+    let config = std::fs::read_to_string(&path).unwrap();
+    let table = format!("[agents.{agent}]\ncli = \"claude\"\n");
+    assert!(config.contains(&table), "{config}");
+    let edited = config.replacen(&table, &format!("{table}sandbox = \"{mode}\"\n"), 1);
+    std::fs::write(path, edited).unwrap();
+}
+
+/// [`cut_member_overdue`] with the configuration edited by `edit` before the owner is made.
+async fn cut_member_overdue_edited(
+    publication: PublicationMode,
+    extra: &str,
+    edit: impl FnOnce(&Daemon),
+) -> (Daemon, Owner) {
+    use agent_core::status::TaskStatus;
+
+    let mut state = team_in(publication);
+    state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    daemon.append_config(extra);
+    edit(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(2)).unwrap();
+    owner
+        .hand_over_overdue(
+            &task(2),
+            &located,
+            at(20),
+            OverdueCut {
+                round: round(),
+                item: item(),
+                minutes: 130,
+                limit: 120,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    (daemon, owner)
+}
+
+#[tokio::test]
+async fn an_overdue_member_of_a_per_item_team_gets_one_new_session_of_its_own() {
+    use agent_core::status::TaskStatus;
+
+    let (_daemon, owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Queued);
+    assert_eq!(member.agent().name(), "claude-1");
+    assert_eq!(member.overdue_round(), Some(&round()));
+}
+
+#[tokio::test]
+async fn an_overdue_member_of_an_integration_team_with_a_sandbox_gets_one_new_session_of_its_own() {
+    use agent_core::status::TaskStatus;
+
+    let (_daemon, owner) = cut_member_overdue(PublicationMode::Integration, "\n[sandbox]\nmode = \"writes\"\n").await;
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Queued);
+    assert_eq!(member.agent().name(), "claude-1");
+    assert_eq!(member.overdue_round(), Some(&round()));
+}
+
+#[tokio::test]
+async fn a_per_item_member_with_a_free_replacement_agent_is_handed_over_to_it() {
+    let (_daemon, owner) =
+        cut_member_overdue(PublicationMode::PerItem, "\n[replacement]\nagents = [\"claude-2\"]\n").await;
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.agent().name(), "claude-2");
+    assert_eq!(member.overdue_round(), None);
+}
+#[tokio::test]
+async fn the_new_session_of_an_overdue_member_is_briefed_with_its_round_item_and_limit() {
+    use agent_core::decide::ladder::Trouble;
+
+    let (_daemon, owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+
+    let note = owner
+        .overdue_note(&task(2), Trouble::RoundOverdue, &round())
+        .unwrap()
+        .expect("the new session of an overdue round has its reason");
+    assert!(note.contains(&format!("round {}", round())), "{note}");
+    assert!(note.contains("(item 1.1)"), "{note}");
+    assert!(note.contains("went on 130 minutes"), "{note}");
+    assert!(note.contains("`[limits] round_minutes = 120`"), "{note}");
+}
+
+#[tokio::test]
+async fn the_new_session_is_briefed_with_the_minutes_and_the_limit_of_the_cut() {
+    use agent_core::decide::ladder::Trouble;
+
+    let (_daemon, owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+
+    let note = owner
+        .overdue_note(&task(2), Trouble::RoundOverdue, &round())
+        .unwrap()
+        .expect("the new session of an overdue round has its reason");
+    assert!(
+        note.contains("went on 130 minutes, over `[limits] round_minutes = 120`"),
+        "{note}"
+    );
+}
+
+#[tokio::test]
+async fn a_task_begun_by_another_session_after_its_overdue_one_is_not_briefed_as_overdue() {
+    use agent_core::decide::ladder::Trouble;
+
+    let (_daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    owner
+        .parts
+        .state
+        .begin_holder_session(&task(2), Trouble::RoundOverdue, at(30))
+        .unwrap();
+
+    let note = owner.overdue_note(&task(2), Trouble::RoundOverdue, &round()).unwrap();
+    assert_eq!(
+        note, None,
+        "the session that began after the overdue one is not the overdue session"
+    );
+}
+
+#[tokio::test]
+async fn a_second_overdue_of_the_same_round_gets_no_second_new_session() {
+    use agent_core::status::TaskStatus;
+
+    let (_daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    // The new session starts a run of its own, which the second cut ends.
+    resume_member_round(&mut owner.parts.state, 7, 35);
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let located = owner.locate(&task(2)).unwrap();
+    owner
+        .hand_over_overdue(
+            &task(2),
+            &located,
+            at(40),
+            OverdueCut {
+                round: round(),
+                item: item(),
+                minutes: 150,
+                limit: 120,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_ne!(
+        member.status(),
+        TaskStatus::Queued,
+        "the round asks the human, it gets no second session"
+    );
+    assert_eq!(member.overdue_round(), Some(&round()));
+}
+
+#[tokio::test]
+async fn the_new_session_of_an_overdue_member_is_logged_as_new_session_and_hands_nothing_over() {
+    use crate::daemon::owner::fixture::LogEvents;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    let (_daemon, owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+
+    let decisions: Vec<_> = logs
+        .named("decision_taken")
+        .into_iter()
+        .filter(|row| row.get("decision").map(String::as_str) == Some("round_overdue"))
+        .collect();
+    assert_eq!(decisions.len(), 1, "{decisions:?}");
+    assert_eq!(decisions[0].get("result").map(String::as_str), Some("\"new_session\""));
+    assert!(logs.named("task_handed_over").is_empty(), "no hand-over is logged");
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert!(!member.given_to_lead(), "the lead is given nothing for the new session");
+    assert_eq!(
+        member.renewals().map(agent_core::state::Renewals::used),
+        Some(0),
+        "the new session is not counted"
+    );
+    assert!(member.awaits_new_session(), "the new session waits for its run");
+}
+
+#[tokio::test]
+async fn the_coordinator_of_a_per_item_team_gets_no_new_session_of_its_own() {
+    use agent_core::status::TaskStatus;
+
+    let mut state = team_in(PublicationMode::PerItem);
+    state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(1)).unwrap();
+    owner
+        .hand_over_overdue(
+            &task(1),
+            &located,
+            at(20),
+            OverdueCut {
+                round: round(),
+                item: item(),
+                minutes: 130,
+                limit: 120,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+
+    let coordinator = owner.parts.state.find_task(&task(1)).unwrap().member;
+    assert_eq!(
+        coordinator.overdue_round(),
+        None,
+        "only a member is given a new session"
+    );
+    assert_ne!(coordinator.status(), TaskStatus::Queued);
+}
+
+/// The team of [`team_on`], its item in progress with `claude-1`, with the publication mode `publication`: the team is
+/// given it before it is inserted, as a team gets it when it is created.
+fn team_in(publication: PublicationMode) -> State {
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, investigator("inv-opus")),
+        members: vec![member(2, normal("claude-1"))],
+        workers: vec![member(3, worker("glm-1"))],
+    })
+    .unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new("Brief.\n\n1. Feature\n[ ] 1.1 Item\n".into()).unwrap(),
+        crew,
+    );
+    team.record_publication(publication);
+    team.open_round(round(), Some(item()), at(5)).unwrap();
+    team.advance_item(item(), in_progress("claude-1")).unwrap();
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    for n in 1..=3 {
+        state
+            .begin_run(
+                &task(n),
+                NewRun {
+                    id: run(n),
+                    at: at(10),
+                    session: None,
+                    rounds: vec![round()],
+                },
+            )
+            .unwrap();
+    }
+    state
+}
+
+#[tokio::test]
+async fn a_member_of_an_integration_team_whose_investigator_lead_writes_gets_a_new_session_under_the_global_off() {
+    use agent_core::status::TaskStatus;
+
+    let (_daemon, owner) = cut_member_overdue_edited(
+        PublicationMode::Integration,
+        "\n[investigators.inv-opus]\ncli = \"claude\"\nsandbox = \"writes\"\n",
+        |_| {},
+    )
+    .await;
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Queued);
+    assert_eq!(member.overdue_round(), Some(&round()));
+}
+
+#[tokio::test]
+async fn the_overdue_note_is_not_given_for_a_round_other_than_the_one_of_the_session() {
+    let (_daemon, owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let other: RoundId = "round-20261111-193001-zz9z".parse().unwrap();
+
+    let note = owner
+        .overdue_note(&task(2), agent_core::decide::ladder::Trouble::RoundOverdue, &other)
+        .unwrap();
+
+    assert_eq!(note, None);
+}
+
+#[tokio::test]
+async fn the_next_run_of_an_overdue_member_is_briefed_with_the_round_overdue_text() {
+    use crate::daemon::owner::briefing::ReviewFacts;
+    use std::sync::Arc;
+
+    let (_daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let worktree = owner.parts.store.home().worktree_dir(&repo(), &task(2));
+    crate::recorded_worktree::create(owner.parts.store.home(), &worktree, "fixture\n");
+
+    let gathered = owner
+        .briefing_facts(&task(2))
+        .await
+        .unwrap()
+        .expect("the new session of an overdue member is briefed");
+    let review = ReviewFacts::default();
+    let briefed = gathered.briefed(&review);
+    let texts = Arc::clone(&owner.parts.texts);
+    let text = briefed
+        .draft
+        .render_reviewed(&texts, &task(2), "PROMPT", briefed.review, briefed.told)
+        .unwrap();
+
+    assert!(
+        text.contains("went on 130 minutes, over `[limits] round_minutes = 120`"),
+        "{text}"
+    );
+    assert!(text.contains("This is your one new session for it."), "{text}");
+    assert!(text.contains("The round is not given to anyone else."), "{text}");
+}
+
+#[tokio::test]
+async fn the_new_session_of_an_overdue_member_of_a_sandboxed_integration_team_is_logged_as_new_session() {
+    use crate::daemon::owner::fixture::LogEvents;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    let (_daemon, owner) = cut_member_overdue(PublicationMode::Integration, "\n[sandbox]\nmode = \"writes\"\n").await;
+
+    let decisions: Vec<_> = logs
+        .named("decision_taken")
+        .into_iter()
+        .filter(|row| row.get("decision").map(String::as_str) == Some("round_overdue"))
+        .collect();
+    assert_eq!(decisions.len(), 1, "{decisions:?}");
+    assert_eq!(decisions[0].get("result").map(String::as_str), Some("\"new_session\""));
+    assert!(logs.named("task_handed_over").is_empty(), "no hand-over is logged");
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert!(!member.given_to_lead(), "the lead is given nothing for the new session");
+    assert_eq!(
+        member.renewals().map(agent_core::state::Renewals::used),
+        Some(0),
+        "the new session is not counted"
+    );
+    assert!(member.awaits_new_session(), "the new session waits for its run");
+}
+
+#[tokio::test]
+async fn overdue_note_is_not_given_for_another_reason() {
+    use agent_core::decide::ladder::Trouble;
+
+    let (_daemon, owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+
+    let note = owner.overdue_note(&task(2), Trouble::NoStatus, &round()).unwrap();
+    assert_eq!(note, None);
+}
+
+#[tokio::test]
+async fn overdue_note_is_not_given_to_a_replacement_taken_over_after_the_cut() {
+    use agent_core::decide::ladder::Trouble;
+
+    let (_daemon, owner) =
+        cut_member_overdue(PublicationMode::PerItem, "\n[replacement]\nagents = [\"claude-2\"]\n").await;
+
+    let note = owner.overdue_note(&task(2), Trouble::RoundOverdue, &round()).unwrap();
+    assert_eq!(note, None);
+}
+
+#[tokio::test]
+async fn a_solo_task_of_a_per_item_team_gets_no_new_session_of_its_own() {
+    use agent_core::state::Crew;
+    use agent_core::status::TaskStatus;
+
+    let crew = Crew::solo(member(1, normal("claude-1"))).unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new("One item.\n\n1. Work\n[ ] 1.1 Fix\n    Do it.\n".to_owned()).unwrap(),
+        crew,
+    );
+    team.record_publication(PublicationMode::PerItem);
+    team.open_round(round(), Some(item()), at(5)).unwrap();
+    team.advance_item(item(), in_progress("claude-1")).unwrap();
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    state
+        .begin_run(
+            &task(1),
+            NewRun {
+                id: run(1),
+                at: at(10),
+                session: None,
+                rounds: vec![round()],
+            },
+        )
+        .unwrap();
+    state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(1)).unwrap();
+    owner
+        .hand_over_overdue(
+            &task(1),
+            &located,
+            at(20),
+            OverdueCut {
+                round: round(),
+                item: item(),
+                minutes: 130,
+                limit: 120,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+
+    let solo = owner.parts.state.find_task(&task(1)).unwrap().member;
+    assert_eq!(
+        solo.overdue_round(),
+        None,
+        "only a member of a team is given a new session, a solo task keeps its path"
+    );
+    assert_ne!(solo.status(), TaskStatus::Queued);
+}
+
+#[tokio::test]
+async fn the_overdue_note_of_a_round_the_team_does_not_have_is_an_error() {
+    use crate::daemon::owner::briefing::BriefingProblem;
+    use agent_core::decide::ladder::Trouble;
+    use agent_core::state::RoundCut;
+
+    let (_daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let foreign: RoundId = "round-20261111-193001-zz9z".parse().unwrap();
+    owner
+        .parts
+        .state
+        .record_overdue_cut(
+            &task(2),
+            foreign.clone(),
+            RoundCut {
+                minutes: 130,
+                limit: 120,
+            },
+        )
+        .unwrap();
+
+    let result = owner.overdue_note(&task(2), Trouble::RoundOverdue, &foreign);
+
+    assert!(
+        matches!(result, Err(BriefingProblem::OverdueRound { ref task, ref round }) if *task == self::task(2) && *round == foreign),
+        "a round the team has no record of cannot be briefed: {result:?}"
     );
 }

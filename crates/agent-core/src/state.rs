@@ -101,7 +101,7 @@ pub use limit_readings::{KeptReading, LimitReadings, ReadingOwner, keep_reading}
 pub use member::{Member, MemberError, MemberMut, Participant, QuestionError};
 pub use plan::{PlanFault, PlanKeeping, PlanReason, PlanStage, RunningPlanCheck, SeededStep, StepMismatch};
 pub use question::{AnswerBeforeQuestion, AnsweredVia, Question, QuestionState};
-pub use renewal::{InvalidRenewalLimit, RenewTaskError, RenewalError, RenewalLimit, Renewals};
+pub use renewal::{InvalidRenewalLimit, OverdueRound, RenewTaskError, RenewalError, RenewalLimit, Renewals, RoundCut};
 pub use round::{ClosedBeforeOpened, Round, RoundEnd, RoundLife};
 pub use run::{Run, RunEnd, RunError, RunState};
 pub use stop_cause::StopCause;
@@ -1241,6 +1241,37 @@ impl State {
                 task: task.clone(),
                 source,
             })
+    }
+
+    /// Records the overdue session of `task`: the round `round` the round limit cut after `minutes` against `limit`, begun
+    /// with the task's renewals, so that the session can say what the cut said.
+    ///
+    /// # Errors
+    /// [`RenewTaskError`] when the task is not in the state, is of a worker, a reviewer or an investigator, or has no
+    /// renewals to keep the session in.
+    pub fn record_overdue_cut(
+        &mut self,
+        task: &TaskId,
+        round: crate::ids::RoundId,
+        cut: RoundCut,
+    ) -> Result<(), RenewTaskError> {
+        let (role, mut member) = self
+            .find_task_mut(task)
+            .ok_or_else(|| RenewTaskError::NoTask { task: task.clone() })?;
+        match role {
+            Role::Solo | Role::Coordinator | Role::Member => {}
+            Role::Worker | Role::Reviewer | Role::Investigator => {
+                return Err(RenewTaskError::Role {
+                    task: task.clone(),
+                    role,
+                });
+            }
+        }
+        if member.record_overdue_round(round, cut) {
+            Ok(())
+        } else {
+            Err(RenewTaskError::NoRenewals { task: task.clone() })
+        }
     }
 
     /// Records that the human is asked, in questions `question`, what becomes of `task`, whose runs went bad with

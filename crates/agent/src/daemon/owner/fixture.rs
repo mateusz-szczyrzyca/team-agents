@@ -213,6 +213,19 @@ impl Daemon {
         }
     }
 
+    /// The configuration file of the home, to be edited before the owner that reads it is made.
+    pub(super) fn config_file(&self) -> std::path::PathBuf {
+        self.home.config_file()
+    }
+
+    /// Appends `text` to the configuration file of the home, so that the owner made after it reads the extra keys.
+    pub(super) fn append_config(&self, text: &str) {
+        let path = self.home.config_file();
+        let mut config = std::fs::read_to_string(&path).unwrap();
+        config.push_str(text);
+        std::fs::write(&path, config).unwrap();
+    }
+
     /// An owner of the home that is not running: its methods are called one at a time, for what only its own state shows.
     /// The home must not be locked by a daemon that is running; one that has just ended may still hold the lock for a
     /// moment (see [`Daemon::open_store`]).

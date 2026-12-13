@@ -1,11 +1,13 @@
 //! The limit of a round, `[limits] round_minutes`: the run of a task whose item has gone on longer than the limit without
-//! its pull request in review is cut, and the task is handed over through `[replacement]` as a task whose runs went bad
+//! its pull request in review is cut. An overdue member that its lead cannot use (a per-item team, or a sandboxed lead) gets
+//! one new session of its own first; any other task is handed over through `[replacement]` as a task whose runs went bad
 //! is — to another agent, briefed in a new session, or to the lead. With nobody to take it over the task fails and the
 //! human is told.
 //!
 //! What the daemon keeps between the cut and the end of the run is in memory only: a restart of the daemon resumes the cut
 //! run as any interrupted run, and the next look cuts it again when the round is still overdue.
 
+use agent_core::config::{PublicationMode, SandboxMode};
 use agent_core::decide::commit_reminder::is_reminded;
 use agent_core::decide::ladder::Trouble;
 use agent_core::decide::round_limit::{HumanWait, Overdue, RoundClock, RunMark, round_overdue_with_waits};
@@ -15,7 +17,7 @@ use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::protocol::EventKind;
 use agent_core::state::{
-    ItemPhase, Question, QuestionState, Round, RunEnd, RunState, State, StopCause, TaskRef, Timestamp,
+    ItemPhase, Question, QuestionState, Round, RoundCut, RunEnd, RunState, State, StopCause, TaskRef, Timestamp,
 };
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::process::error_chain;
@@ -321,10 +323,78 @@ impl Owner {
         }
     }
 
-    /// Ends the run `cut` was made for and hands its task over under `[replacement]`, as a task whose runs went bad with
-    /// [`Trouble::RoundOverdue`]: to another agent, which is briefed in a new session; to the lead, which is given the
-    /// work; or to nobody, and the task fails with a notice to the human. The run ended as a stop, which no retry, turn
-    /// count or rejection counts; the briefing of the agent or the lead that takes it over shows what it left.
+    /// Whether the overdue task `task` of `role` gets one new session of its own instead of a hand-over: it is a member
+    /// whose lead cannot use its work (a per-item team, or a lead whose sandbox is not off, since the lead cannot write
+    /// the member's worktree then), and no `[replacement]` agent takes it over. A member whose lead is not sandboxed keeps
+    /// the hand-over to its lead.
+    fn lead_cannot_use_work(&self, task: &TaskId, role: Role, round: &RoundId) -> Result<bool, OwnerError> {
+        if role != Role::Member {
+            return Ok(false);
+        }
+        let found = self
+            .parts
+            .state
+            .find_task(task)
+            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+        let per_item = found.team.publication() == PublicationMode::PerItem;
+        // The sandbox that counts is the lead's: the member's own mode decides what the member may write, not what its lead
+        // may write in the member's worktree.
+        let lead_sandboxed = found.team.crew().coordinator().is_some_and(|lead| {
+            self.parts.settings.config.sandbox_mode_of(&lead.agent().agent_name()) != SandboxMode::Off
+        });
+        // A member whose overdue session was already this round's gets no second one: it falls through to the hand-over of
+        // `hand_over_overdue`, as a member of an integration team with the sandbox off does.
+        let not_yet_this_round = found.member.overdue_round() != Some(round);
+        Ok((per_item || lead_sandboxed) && not_yet_this_round && self.lead_or_nobody(task, role)?)
+    }
+
+    /// Begins the one new session of the overdue member `task` for `cut.round` on its own worktree: the same agent, queued,
+    /// briefed that its round is overdue. Nothing is handed over and the lead is owed nothing.
+    async fn begin_overdue_session(
+        &mut self,
+        task: &TaskId,
+        located: &Located,
+        now: Timestamp,
+        cut: OverdueCut,
+        mut events: Vec<EventKind>,
+    ) -> Result<(), OwnerError> {
+        // The session and its round are recorded together: a task with no run to begin a session after, or without renewals
+        // to store the round with (it is stored on the member), would get a new session again at every overdue cut, so it is
+        // refused rather than left as is.
+        let begun = self
+            .parts
+            .state
+            .begin_holder_session(task, Trouble::RoundOverdue, now)?;
+        if !begun {
+            return Err(OwnerError::OverdueRoundUnrecorded { task: task.clone() });
+        }
+        self.parts.state.record_overdue_cut(
+            task,
+            cut.round.clone(),
+            RoundCut {
+                minutes: cut.minutes,
+                limit: u64::from(cut.limit),
+            },
+        )?;
+        self.move_to(task, &located.team, TaskStatus::Queued, &mut events)?;
+        agent_runtime::history::log_decision(
+            "round_overdue",
+            &format!(
+                "task={task}, round={}, item={}, minutes={}, limit={}",
+                cut.round, cut.item, cut.minutes, cut.limit
+            ),
+            "new_session",
+        );
+        self.commit(task, located, now, events, None).await?;
+        Ok(())
+    }
+
+    /// Ends the run `cut` was made for. An overdue member that its lead cannot use and that had no overdue session this round
+    /// begins its one new session of its own ([`Self::begin_overdue_session`]). Any other task is handed over under
+    /// `[replacement]`, as a task whose runs went bad with [`Trouble::RoundOverdue`]: to another agent, which is briefed in a
+    /// new session; to the lead, which is given the work; or to nobody, and the task fails with a notice to the human. The run
+    /// ended as a stop, which no retry, turn count or rejection counts; the briefing of the agent or the lead that takes it
+    /// over shows what it left.
     ///
     /// # Errors
     /// [`OwnerError`] when the run cannot be ended, the task handed over or moved, or the state saved.
@@ -339,6 +409,9 @@ impl Owner {
         // The commits the cut round holds are kept before the take-over writes anything about the task.
         self.checkpoint_now(task, CheckpointCause::RoundOverdue).await;
         self.end_run(task, &located.team, now, RunEnd::Stopped, false, None, &mut events)?;
+        if self.lead_cannot_use_work(task, located.role, &cut.round)? {
+            return self.begin_overdue_session(task, located, now, cut, events).await;
+        }
         let takeover = self.take_over(task, located.role, Trouble::RoundOverdue)?;
         let (status, notice) = match takeover {
             Takeover::Agent => (TaskStatus::Queued, None),

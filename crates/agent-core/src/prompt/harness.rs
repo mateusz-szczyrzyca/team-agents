@@ -132,6 +132,9 @@ pub enum HarnessPrompt {
     BriefingPlanMismatch,
     /// The heading of the briefing's steps that are not done.
     BriefingPlanNotDone,
+    /// The reason of a briefing whose task was given a new session because its round went past its limit: the round, its
+    /// item, the minutes `{{minutes}}` the round went on and the limit `{{limit}}` of `[limits] round_minutes` it went past.
+    BriefingRoundOverdue,
     /// Tell the human that consecutive turn-limit resumes are exhausted.
     NoticeTurnLimitExhausted,
     /// Tell the human that a turn-limited run had no session to resume.
@@ -304,6 +307,7 @@ impl HarnessPrompt {
         Self::BriefingPlanDeclared,
         Self::BriefingPlanMismatch,
         Self::BriefingPlanNotDone,
+        Self::BriefingRoundOverdue,
         Self::NoticeTurnLimitExhausted,
         Self::NoticeTurnLimitNoSession,
         Self::PromptFile,
@@ -521,6 +525,11 @@ impl HarnessPrompt {
                 PromptSpec::new("harness/run/briefing-plan-mismatch.md", Audience::Model, &[])
             }
             Self::BriefingPlanNotDone => PromptSpec::new("harness/run/briefing-plan-not-done.md", Audience::Model, &[]),
+            Self::BriefingRoundOverdue => PromptSpec::new(
+                "harness/run/briefing-round-overdue.md",
+                Audience::Model,
+                &["round", "item", "minutes", "limit"],
+            ),
             Self::NoticeTurnLimitExhausted => PromptSpec::new(
                 "harness/run/notice-turn-limit-exhausted.md",
                 Audience::Human,

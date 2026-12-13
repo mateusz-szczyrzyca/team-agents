@@ -149,6 +149,15 @@ impl Owner {
         Ok(takeover)
     }
 
+    /// Whether no `[replacement]` agent takes `task` of `role` over, so that its work can only go to its lead or to nobody:
+    /// `choose_for` changes nothing, so the round limit asks before it decides between a hand-over and a new session.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTask`] when the task is not in the state.
+    pub(super) fn lead_or_nobody(&self, task: &TaskId, role: Role) -> Result<bool, OwnerError> {
+        Ok(matches!(self.choose_for(task, role)?, None | Some(Chosen::Lead)))
+    }
+
     /// The choice of `[replacement]` for `task` of `role`; `None` when the task fails as before: mode `off`, the task
     /// taken over as often as `replacements` allows, or nobody but the human fits. With no agents listed, `auto` gives a
     /// member's work to its lead, as `lead` does.

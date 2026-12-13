@@ -11,7 +11,7 @@ use super::holding;
 use super::idle_cause::IdleCause;
 use super::plan::{PlanKeeping, PlanReason, RunningPlanCheck};
 use super::question::{AnswerBeforeQuestion, AnsweredVia, Question};
-use super::renewal;
+use super::renewal::{self, RoundCut};
 use super::run::{Run, RunEnd, RunError, RunState};
 use super::values::{CommitId, SessionId, Timestamp};
 use crate::decide::ladder;
@@ -113,6 +113,10 @@ pub struct Member {
     /// written before renewals existed.
     #[serde(skip_serializing_if = "Option::is_none")]
     renewals: Option<renewal::Renewals>,
+    /// The round in which the task got its one new session for an overdue round; `None` until then, and in a state
+    /// written before it was kept. Kept here, not in [`renewal::Renewals`], which is `Copy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    overdue_round: Option<renewal::OverdueRound>,
     /// The agents that held the task before the one that holds it now, oldest first; empty until it is handed over.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     past_holders: Vec<holding::Holding>,
@@ -188,6 +192,9 @@ struct MemberWire {
     /// See [`Member`]; a member written before renewals existed has none.
     #[serde(default)]
     renewals: Option<renewal::Renewals>,
+    /// See [`Member`].
+    #[serde(default)]
+    overdue_round: Option<renewal::OverdueRound>,
     /// See [`Member`]; a member written before waits existed has none.
     #[serde(default)]
     waiting_since: Option<Timestamp>,
@@ -333,6 +340,11 @@ impl CheckedMut<'_, Member> {
     /// See [`Member::owe_busy_notice`].
     pub(crate) fn owe_busy_notice(&mut self, owed: bool) {
         self.value.owe_busy_notice(owed);
+    }
+
+    /// See [`Member::record_overdue_round`].
+    pub(crate) fn record_overdue_round(&mut self, round: RoundId, cut: RoundCut) -> bool {
+        self.value.record_overdue_round(round, cut)
     }
 
     /// See [`Member::lead_told`].
@@ -584,6 +596,7 @@ impl Member {
             refused_gate: Vec::new(),
             running_check: None,
             renewals: None,
+            overdue_round: None,
             past_holders: Vec::new(),
             human_handovers: 0,
             waiting_since: None,
@@ -618,6 +631,7 @@ impl Member {
             refused_gate: Vec::new(),
             running_check: None,
             renewals: None,
+            overdue_round: None,
             past_holders: Vec::new(),
             human_handovers: 0,
             waiting_since: None,
@@ -644,6 +658,7 @@ impl Member {
             refused_gate: Vec::new(),
             running_check: None,
             renewals: None,
+            overdue_round: None,
             past_holders: Vec::new(),
             human_handovers: 0,
             waiting_since: None,
@@ -1037,6 +1052,33 @@ impl Member {
         if let Some(renewals) = self.renewals.as_mut() {
             renewals.owe_busy_notice(owed);
         }
+    }
+
+    /// Records the overdue session of the task, cut at `minutes` against `limit`, begun at the time of its renewals;
+    /// `false` for a task with no renewals, which records nothing.
+    pub(crate) fn record_overdue_round(&mut self, round: RoundId, cut: RoundCut) -> bool {
+        let Some(renewals) = self.renewals.as_ref() else {
+            return false;
+        };
+        let holders = self.past_holders.len();
+        self.overdue_round = Some(renewal::OverdueRound::new(round, cut, renewals.at(), holders));
+        true
+    }
+
+    /// The round of the overdue session of the task, when the session began for an overdue round.
+    #[must_use]
+    pub fn overdue_round(&self) -> Option<&RoundId> {
+        self.overdue_round.as_ref().map(renewal::OverdueRound::round)
+    }
+
+    /// The overdue session of the task while it is the session that began it: `None` once another session began.
+    #[must_use]
+    pub fn overdue_session(&self) -> Option<&renewal::OverdueRound> {
+        let session = self.overdue_round.as_ref()?;
+        let renewals = self.renewals.as_ref()?;
+        // A session begun at the same second as the cut is still another one when a holder changed after the cut.
+        let same_holders = self.past_holders.len() == session.holders();
+        (renewals.at() == session.at() && same_holders).then_some(session)
     }
 
     /// Records the start of a new session, by `start`, after `trouble`, at `at`; `false` for a task with no run.
@@ -1445,6 +1487,7 @@ mod tests {
                 refused_gate: wire.refused_gate,
                 running_check: wire.running_check,
                 renewals: None,
+                overdue_round: None,
                 past_holders: Vec::new(),
                 human_handovers: wire.human_handovers,
                 waiting_since: None,

@@ -248,6 +248,20 @@ pub(super) enum BriefingProblem {
     /// The last checkpoint of the round cannot be told.
     #[error("cannot tell the last checkpoint of the round")]
     CheckpointText(#[source] ComposeError),
+    /// The overdue round of the task's new session is not a round with an item of the task's team.
+    #[error("the overdue round {round} of task {task} has no item in its team")]
+    OverdueRound {
+        /// The task.
+        task: TaskId,
+        /// The round that was overdue.
+        round: RoundId,
+    },
+    /// The values of the reason of an overdue round cannot be given.
+    #[error("cannot give the values of the reason of an overdue round")]
+    OverdueValues(#[source] agent_core::prompt::VariablesError),
+    /// The reason of an overdue round cannot be told.
+    #[error("cannot tell the reason of an overdue round")]
+    OverdueText(#[source] ComposeError),
     /// The folder of the task cannot be read for its question files.
     #[error("cannot read the question files of task {task} in {path}")]
     AnswersDir {
@@ -279,6 +293,8 @@ pub(super) struct Gathered {
     pub(super) draft: BriefingDraft,
     /// The last checkpoint of the task's round, rendered; `None` when the round has none.
     pub(super) checkpoint: Option<String>,
+    /// The reason of a new session given for an overdue round, rendered; `None` for any other reason.
+    pub(super) overdue: Option<String>,
 }
 
 impl Gathered {
@@ -287,7 +303,10 @@ impl Gathered {
         Briefed {
             draft: &self.draft,
             review,
-            checkpoint: self.checkpoint.as_deref(),
+            told: Told {
+                checkpoint: self.checkpoint.as_deref(),
+                overdue: self.overdue.as_deref(),
+            },
         }
     }
 }
@@ -425,7 +444,63 @@ impl Owner {
                 history,
             },
             checkpoint,
+            overdue: self.overdue_note(task, reason, &round)?,
         }))
+    }
+
+    /// The reason of the new session of `task` given for its overdue round `round`, rendered through the texts: the round,
+    /// its item, the minutes the round went on when it was cut and the limit it went past. `None` for any other reason, and
+    /// for a task whose pending session is not an overdue one of this round: a session another agent or a renewal began after
+    /// it has none, and a session that was overdue for an earlier round is not told of this one.
+    ///
+    /// # Errors
+    /// [`BriefingProblem::NoTask`] when the task is not in the state;
+    /// [`BriefingProblem::OverdueRound`] when the round is not a round with an item of the task's team;
+    /// [`BriefingProblem::OverdueValues`] or [`BriefingProblem::OverdueText`] when the text cannot be filled.
+    pub(super) fn overdue_note(
+        &self,
+        task: &TaskId,
+        reason: Trouble,
+        round: &RoundId,
+    ) -> Result<Option<String>, BriefingProblem> {
+        if reason != Trouble::RoundOverdue {
+            return Ok(None);
+        }
+        let found = self
+            .parts
+            .state
+            .find_task(task)
+            .ok_or_else(|| BriefingProblem::NoTask { task: task.clone() })?;
+        let Some(session) = found
+            .member
+            .overdue_session()
+            .filter(|session| session.round() == round)
+        else {
+            return Ok(None);
+        };
+        let opened = found.team.round(round).ok_or_else(|| BriefingProblem::OverdueRound {
+            task: task.clone(),
+            round: round.clone(),
+        })?;
+        let item = opened.item().ok_or_else(|| BriefingProblem::OverdueRound {
+            task: task.clone(),
+            round: round.clone(),
+        })?;
+        let values = Variables::new()
+            .with("round", round.to_string())
+            .map_err(BriefingProblem::OverdueValues)?
+            .with("item", item.to_string())
+            .map_err(BriefingProblem::OverdueValues)?
+            .with("minutes", session.minutes().to_string())
+            .map_err(BriefingProblem::OverdueValues)?
+            .with("limit", session.limit().to_string())
+            .map_err(BriefingProblem::OverdueValues)?;
+        let text = self
+            .parts
+            .texts
+            .render(HarnessPrompt::BriefingRoundOverdue, &values)
+            .map_err(|source| BriefingProblem::OverdueText(source.into()))?;
+        Ok(Some(text))
     }
 
     /// The newest checkpoints of `round` for `task` that its history has; none when no daemon has written it yet.
@@ -818,8 +893,17 @@ pub(super) struct Briefed<'a> {
     pub(super) draft: &'a BriefingDraft,
     /// The pull request of the task's item and its review.
     pub(super) review: &'a ReviewFacts,
+    /// The texts of the briefing that are told from the state and the history.
+    pub(super) told: Told<'a>,
+}
+
+/// The texts a briefing takes from the state and the history, told; each is `None` when it does not apply.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Told<'a> {
     /// The last checkpoint of the task's round, told; `None` when the round has none.
     pub(super) checkpoint: Option<&'a str>,
+    /// The reason of a new session given for an overdue round, told; `None` for any other reason.
+    pub(super) overdue: Option<&'a str>,
 }
 
 /// The facts of a briefing: what the task's own record gives (its facts) and what its history and question files give.
@@ -875,7 +959,7 @@ impl BriefingDraft {
     /// [`ComposeError`] when the text of the briefing cannot be filled.
     #[cfg(test)]
     pub(super) fn render(&self, texts: &HarnessPrompts, task: &TaskId, prompt: &str) -> Result<String, ComposeError> {
-        self.render_reviewed(texts, task, prompt, &ReviewFacts::default(), None)
+        self.render_reviewed(texts, task, prompt, &ReviewFacts::default(), Told::default())
     }
 
     /// The briefing of `task`, whose own prompt is `prompt`, with the pull request and review `review` of its item, rendered
@@ -889,10 +973,10 @@ impl BriefingDraft {
         task: &TaskId,
         prompt: &str,
         review: &ReviewFacts,
-        checkpoint: Option<&str>,
+        told: Told<'_>,
     ) -> Result<String, ComposeError> {
         self.facts
-            .render_with(texts, task, prompt, (&self.history, &review.as_review()), checkpoint)
+            .render_with(texts, task, prompt, (&self.history, &review.as_review()), told)
     }
 
     /// What a lead given the work of `task` is told the runs of the task left, rendered through `texts`.
@@ -935,7 +1019,7 @@ impl BriefingFacts {
             task,
             prompt,
             (&BriefingHistory::default(), &BriefingReview::default()),
-            None,
+            Told::default(),
         )
     }
 
@@ -949,9 +1033,9 @@ impl BriefingFacts {
         task: &TaskId,
         prompt: &str,
         (history, review): (&BriefingHistory, &BriefingReview<'_>),
-        checkpoint: Option<&str>,
+        told: Told<'_>,
     ) -> Result<String, ComposeError> {
-        let values = self.variables(texts, task, prompt, (history, review, checkpoint))?;
+        let values = self.variables(texts, task, prompt, (history, review, told))?;
         Ok(texts.render(HarnessPrompt::Briefing, &values)?)
     }
 
@@ -992,7 +1076,7 @@ impl BriefingFacts {
         history: &BriefingHistory,
         text: HarnessPrompt,
     ) -> Result<String, ComposeError> {
-        let all = self.variables(texts, task, "", (history, &BriefingReview::default(), None))?;
+        let all = self.variables(texts, task, "", (history, &BriefingReview::default(), Told::default()))?;
         let mut values = Variables::new();
         // The lead's briefing has neither the task's prompt nor the item's pull request.
         for name in all
@@ -1012,7 +1096,7 @@ impl BriefingFacts {
         texts: &HarnessPrompts,
         task: &TaskId,
         prompt: &str,
-        (history, review, checkpoint): (&BriefingHistory, &BriefingReview<'_>, Option<&str>),
+        (history, review, told): (&BriefingHistory, &BriefingReview<'_>, Told<'_>),
     ) -> Result<Variables, ComposeError> {
         let commits: Vec<String> = self.commits.iter().map(|commit| commit.id.to_string()).collect();
         let listed: Vec<BriefingCommit<'_>> = self
@@ -1090,7 +1174,10 @@ impl BriefingFacts {
             left_out: left_out.as_deref(),
             snapshot: &self.snapshot,
         };
-        let reason_note = reason_note(texts, self.reason)?;
+        let reason_note = match told.overdue {
+            Some(note) => Some(note.to_owned()),
+            None => reason_note(texts, self.reason)?,
+        };
         let notes = BriefingNotes {
             runs: &runs,
             runs_left_out: runs_left_out.as_deref(),
@@ -1104,7 +1191,7 @@ impl BriefingFacts {
                 not_done: &not_done,
             },
             review: *review,
-            checkpoint,
+            checkpoint: told.checkpoint,
             reason_note: reason_note.as_deref(),
         };
         Ok(briefing_variables_with(&facts, &notes)?)

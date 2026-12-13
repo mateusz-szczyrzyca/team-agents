@@ -1,0 +1,1 @@
+Your round {{round}} (item {{item}}) went on {{minutes}} minutes, over `[limits] round_minutes = {{limit}}`. This is your one new session for it. Commit what you have, run `agent gate`, and end with `STATUS: DONE`. If you cannot finish the item, end with `STATUS: QUESTIONS` and say what is missing. The round is not given to anyone else.

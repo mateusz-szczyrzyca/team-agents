@@ -281,7 +281,7 @@ async fn with_run_sections(
     let prompt = match briefing {
         Some(briefed) => briefed
             .draft
-            .render_reviewed(ctx.texts, task, &prompt, briefed.review, briefed.checkpoint)?,
+            .render_reviewed(ctx.texts, task, &prompt, briefed.review, briefed.told)?,
         None => prompt,
     };
     let prompt = match super::findings::for_owner(ctx, env.task_git, found, zone).await {
