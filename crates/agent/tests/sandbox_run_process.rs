@@ -446,23 +446,41 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         }
     }
 
-    /// The length of each file of `watch`, `None` while the file is missing. A missing file is a state of its own,
-    /// not an error of the wait; any other I/O error is a broken test and panics.
+    /// The look of each path of `watch`: `None` while it is missing. A file looks like `(1, its length)`; a directory
+    /// looks like the number of entries under it and their total length, so a task's directory shows progress when a
+    /// file in it appears or grows. A missing path is a state of its own, not an error of the wait; any other I/O
+    /// error is a broken test and panics.
     fn watched(watch: &[PathBuf]) -> Look {
-        watch
-            .iter()
-            .map(|path| match std::fs::metadata(path) {
-                Ok(meta) => Some(meta.len()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => panic!("cannot look at {}: {error}", path.display()),
-            })
-            .collect()
+        watch.iter().map(|path| look_at(path)).collect()
     }
 
-    /// What a wait saw of its watched files: the length of each one, `None` while it is missing. Modification times
-    /// are not used: the daemon rewrites its database files many times a second without making progress, which would
-    /// renew a wait forever.
-    type Look = Vec<Option<u64>>;
+    /// The look of one path, see [`watched`]. An entry that vanishes while it is walked is skipped, as if it had never
+    /// been there.
+    fn look_at(path: &Path) -> Option<(u64, u64)> {
+        let meta = match std::fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => panic!("cannot look at {}: {error}", path.display()),
+        };
+        if !meta.is_dir() {
+            return Some((1, meta.len()));
+        }
+        let mut count = 1;
+        let mut bytes = 0;
+        let entries = std::fs::read_dir(path).unwrap_or_else(|error| panic!("cannot list {}: {error}", path.display()));
+        for entry in entries {
+            let entry = entry.unwrap_or_else(|error| panic!("cannot list {}: {error}", path.display()));
+            if let Some((n, b)) = look_at(&entry.path()) {
+                count += n;
+                bytes += b;
+            }
+        }
+        Some((count, bytes))
+    }
+
+    /// What a wait saw of its watched paths, one [`watched`] look each. Modification times are not used: the daemon
+    /// rewrites its database files many times a second without making progress, which would renew a wait forever.
+    type Look = Vec<Option<(u64, u64)>>;
 
     /// Why a wait gives up.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -525,19 +543,31 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
     #[test]
     fn patience_expires_after_the_idle_time_without_progress() {
         let t0 = Instant::now();
-        let mut patience = test_patience(t0, vec![Some(10)]);
-        assert_eq!(patience.observe(t0 + Duration::from_secs(59), vec![Some(10)]), None);
-        assert_eq!(patience.observe(t0 + PATIENCE, vec![Some(10)]), Some(Expired::Idle));
+        let mut patience = test_patience(t0, vec![Some((1, 10))]);
+        assert_eq!(
+            patience.observe(t0 + Duration::from_secs(59), vec![Some((1, 10))]),
+            None
+        );
+        assert_eq!(
+            patience.observe(t0 + PATIENCE, vec![Some((1, 10))]),
+            Some(Expired::Idle)
+        );
     }
 
     #[test]
     fn patience_is_renewed_when_a_watched_file_grows() {
         let t0 = Instant::now();
-        let mut patience = test_patience(t0, vec![Some(10)]);
-        assert_eq!(patience.observe(t0 + Duration::from_secs(50), vec![Some(11)]), None);
-        assert_eq!(patience.observe(t0 + Duration::from_secs(100), vec![Some(11)]), None);
+        let mut patience = test_patience(t0, vec![Some((1, 10))]);
         assert_eq!(
-            patience.observe(t0 + Duration::from_secs(50) + PATIENCE, vec![Some(11)]),
+            patience.observe(t0 + Duration::from_secs(50), vec![Some((1, 11))]),
+            None
+        );
+        assert_eq!(
+            patience.observe(t0 + Duration::from_secs(100), vec![Some((1, 11))]),
+            None
+        );
+        assert_eq!(
+            patience.observe(t0 + Duration::from_secs(50) + PATIENCE, vec![Some((1, 11))]),
             Some(Expired::Idle)
         );
     }
@@ -546,9 +576,9 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
     fn patience_is_renewed_when_a_missing_file_appears() {
         let t0 = Instant::now();
         let mut patience = test_patience(t0, vec![None]);
-        assert_eq!(patience.observe(t0 + Duration::from_secs(55), vec![Some(0)]), None);
+        assert_eq!(patience.observe(t0 + Duration::from_secs(55), vec![Some((1, 0))]), None);
         assert_eq!(
-            patience.observe(t0 + Duration::from_secs(55) + PATIENCE, vec![Some(0)]),
+            patience.observe(t0 + Duration::from_secs(55) + PATIENCE, vec![Some((1, 0))]),
             Some(Expired::Idle)
         );
     }
@@ -556,9 +586,9 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
     #[test]
     fn patience_is_not_renewed_by_a_file_rewritten_at_the_same_length() {
         let t0 = Instant::now();
-        let mut patience = test_patience(t0, vec![Some(10)]);
+        let mut patience = test_patience(t0, vec![Some((1, 10))]);
         assert_eq!(
-            patience.observe(t0 + PATIENCE, vec![Some(10)]),
+            patience.observe(t0 + PATIENCE, vec![Some((1, 10))]),
             Some(Expired::Idle),
             "a rewrite without growth is not progress"
         );
@@ -567,13 +597,13 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
     #[test]
     fn patience_expires_at_the_ceiling_despite_progress() {
         let t0 = Instant::now();
-        let mut patience = test_patience(t0, vec![Some(0)]);
+        let mut patience = test_patience(t0, vec![Some((1, 0))]);
         let mut now = t0;
         let mut length = 0;
         while now.duration_since(t0) < CEILING {
             now += Duration::from_secs(30);
             length += 1;
-            let expired = patience.observe(now, vec![Some(length)]);
+            let expired = patience.observe(now, vec![Some((1, length))]);
             if now.duration_since(t0) >= CEILING {
                 assert_eq!(expired, Some(Expired::Ceiling));
             } else {

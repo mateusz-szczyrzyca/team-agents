@@ -64,7 +64,7 @@ fn exercise(mode: &str) {
         .join(".hosted-report.json");
     eventually(
         "hosted client report",
-        &world.watching(&[report_path.with_extension("tmp"), report_path.clone()]),
+        &world.watching(&[report_path.clone(), world.home.join("tasks").join(&task)]),
         || report_path.exists(),
     );
     let report: serde_json::Value = serde_json::from_slice(&std::fs::read(report_path).unwrap()).unwrap();
@@ -163,7 +163,7 @@ fn hosted_proof(mode: &str) {
         .join(".hosted-report.json");
     eventually(
         "hosted proof report",
-        &world.watching(&[report_path.with_extension("tmp"), report_path.clone()]),
+        &world.watching(&[report_path.clone(), world.home.join("tasks").join(&task)]),
         || report_path.exists(),
     );
     let report: serde_json::Value = serde_json::from_slice(&std::fs::read(report_path).unwrap()).unwrap();
@@ -337,7 +337,7 @@ fn delegate_refusal(mode: &str) {
         .join(".delegate-report.json");
     eventually(
         "delegate report",
-        &world.watching(&[report_path.with_extension("tmp"), report_path.clone()]),
+        &world.watching(&[report_path.clone(), world.home.join("tasks").join(&task)]),
         || report_path.exists(),
     );
     let report: serde_json::Value = serde_json::from_slice(&std::fs::read(report_path).unwrap()).unwrap();
