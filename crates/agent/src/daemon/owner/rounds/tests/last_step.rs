@@ -650,7 +650,8 @@ pub(super) async fn record_refusal_events(observed: &mut std::collections::BTree
         5,
         false,
     )
-    .await;
+    .await
+    .with_hang(std::time::Duration::from_secs(600));
     configure_refused_cli(&rig, "agents", "deep-1");
     configure(&rig, "[replacement]\nagents = [\"claude-2\"]\nlimit_retries = 0\n");
     start_logging(&mut rig).await;
