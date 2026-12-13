@@ -471,7 +471,11 @@ impl Owner {
             .state
             .find_task(task)
             .ok_or_else(|| BriefingProblem::NoTask { task: task.clone() })?;
-        let Some(session) = found.member.overdue_session().filter(|session| session.round() == round) else {
+        let Some(session) = found
+            .member
+            .overdue_session()
+            .filter(|session| session.round() == round)
+        else {
             return Ok(None);
         };
         let opened = found.team.round(round).ok_or_else(|| BriefingProblem::OverdueRound {
