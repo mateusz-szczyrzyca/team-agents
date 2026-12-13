@@ -2368,8 +2368,10 @@ mod github_calls {
 
     #[tokio::test]
     async fn github_attempt_without_an_answer_is_an_error_row_without_code() -> TestResult {
-        // A port that nothing listens on: the connection is refused, so no answer comes.
-        let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+        // A port that nothing answers on: the listener stays bound for the whole test (so no other test's
+        // server can take the port) and is never accepted from, so no answer comes.
+        let held = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port = held.local_addr()?.port();
         let rig = rig()?;
         let client = github_once(&format!("http://127.0.0.1:{port}"));
 

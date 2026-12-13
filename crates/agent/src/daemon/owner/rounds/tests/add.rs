@@ -1497,7 +1497,7 @@ async fn open_solo() -> (Rig, agent_core::ids::TeamId, TaskId) {
         .replace("hang_minutes = 1\n", "hang_minutes = 100000\n");
     std::fs::write(
         rig.home.config_file(),
-        format!("{config}\n[limits]\nlead_shift_minutes = 120\n[commit_reminder]\nlines = 0\ncut_after = 0\n"),
+        format!("{config}\n[limits]\nlead_shift_minutes = 120\nidle_team_minutes = 100000\n[commit_reminder]\nlines = 0\ncut_after = 0\n"),
     )
     .unwrap();
     install_bus_refusal_wrapper(&rig);

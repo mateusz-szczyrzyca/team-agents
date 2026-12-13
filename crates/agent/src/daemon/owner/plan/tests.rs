@@ -1121,6 +1121,11 @@ async fn stopping_the_daemon_ends_the_process_of_a_running_command_check() {
     let group = running_check_group(&daemon).await;
     daemon.stop().await.unwrap();
 
+    // The group is killed without being waited for: poll until it is gone, up to 30 s.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while process_runs(group) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     assert!(
         !process_runs(group),
         "the process group {group} of the check outlives the daemon"
