@@ -2071,3 +2071,31 @@ async fn after_an_answer_a_the_next_briefing_says_the_round_is_overdue() {
         "the one more session is briefed that its round is overdue"
     );
 }
+
+#[tokio::test]
+async fn a_saved_answer_a_to_the_round_overdue_question_starts_one_more_session() {
+    use agent_core::questions::{QuestionsFile, Verdict};
+    use agent_core::status::TaskStatus;
+
+    let (daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let number = ask_about_a_second_overdue(&mut owner, 7, 150, 40).await;
+    // The human saves the answer a in the file the daemon wrote for the question, and marks it done.
+    let path = daemon.home.questions_file(&task(2), number);
+    let mut file = QuestionsFile::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    file.set_verdict(number, Some(Verdict::from_text("a").unwrap().unwrap()))
+        .unwrap();
+    file.mark_answered();
+    std::fs::write(&path, file.render()).unwrap();
+    daemon.clock.advance(time::Duration::seconds(3600));
+    // The check of a save reads the history of the runs: an empty one, since no run has written the file.
+    agent_runtime::history::HistoryDb::open(
+        &daemon.home.history_file(),
+        agent_core::history::MaxTextBytes::default(),
+    )
+    .unwrap();
+
+    owner.adopt_open_questions().await.unwrap();
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Queued, "the saved answer a is taken");
+}
