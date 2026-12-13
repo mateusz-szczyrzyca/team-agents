@@ -1149,7 +1149,17 @@ async fn carry_publishes_the_regrafted_tip_of_a_reworded_pushed_commit_as_a_fast
     // The lead rewords the pushed commit (same tree) and adds one commit; the pass re-grafts it before the gate.
     raw_git(
         fixture.dir.path(),
-        &["commit", "--amend", "-q", "-m", "Add a, reworded"],
+        &[
+            "-c",
+            "user.name=Test Author",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--amend",
+            "-q",
+            "-m",
+            "Add a, reworded",
+        ],
     );
     let tip = fixture.commit("b.txt", "b\n", "Add b");
     let tree_of_tip = raw_git(fixture.dir.path(), &["rev-parse", "HEAD^{tree}"]);
@@ -1199,7 +1209,18 @@ async fn carry_refuses_a_rewrite_that_changes_the_tree_of_a_pushed_commit() {
     std::fs::write(fixture.dir.path().join("a.txt"), "a changed\n").unwrap();
     raw_git(
         fixture.dir.path(),
-        &["commit", "--amend", "-q", "-a", "-m", "Add a, changed"],
+        &[
+            "-c",
+            "user.name=Test Author",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--amend",
+            "-q",
+            "-a",
+            "-m",
+            "Add a, changed",
+        ],
     );
     let tip = fixture.commit("b.txt", "b\n", "Add b");
     let ready = Ready {
@@ -1240,7 +1261,17 @@ async fn regraft_rewritten_moves_the_branch_onto_the_pushed_head_and_pushes_noth
     // The lead rewords the pushed commit (same tree) and adds one commit.
     raw_git(
         fixture.dir.path(),
-        &["commit", "--amend", "-q", "-m", "Add a, reworded"],
+        &[
+            "-c",
+            "user.name=Test Author",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--amend",
+            "-q",
+            "-m",
+            "Add a, reworded",
+        ],
     );
     let tip = fixture.commit("b.txt", "b\n", "Add b");
 

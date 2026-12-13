@@ -123,12 +123,32 @@ async fn distinct_non_utf8_names_stay_distinct_in_artifact_and_failures() {
 /// Seconds in one day, to count whole days from the epoch.
 const SECONDS_PER_DAY: u64 = 86_400;
 
+/// Whether the filesystem of `dir` keeps `time` as a file's modification time. Some filesystems clamp the stored
+/// time (ext4 does so outside its range, e.g. past year 2446), so a test that needs such a time probes it first. The probe file is
+/// removed again, so `dir` is left as it was.
+fn keeps_modification_time(dir: &std::path::Path, time: SystemTime) -> std::io::Result<bool> {
+    let probe = dir.join("time-probe");
+    fs::write(&probe, b"x")?;
+    let file = fs::OpenOptions::new().write(true).open(&probe)?;
+    file.set_times(fs::FileTimes::new().set_modified(time))?;
+    let kept = fs::metadata(&probe)?.modified()? == time;
+    fs::remove_file(&probe)?;
+    Ok(kept)
+}
+
 #[tokio::test]
 async fn modification_time_beyond_year_9999_is_unreadable_and_sorts_last() {
     let dir = tempfile::tempdir().expect("tempdir");
     let worktree = dir.path();
     // 10000-01-02T00:00:00Z: the second day past the last instant the state timestamps can hold.
     let beyond = SystemTime::UNIX_EPOCH + Duration::from_secs(SECONDS_PER_DAY * 2_932_898);
+    if !keeps_modification_time(worktree, beyond).expect("probe the file times") {
+        // Skipped: this filesystem clamps the modification time, so the test cannot set the time it needs.
+        println!(
+            "skipped: the filesystem of the temporary directory does not keep the modification time this test sets (ext4 clamps times outside its range, e.g. past year 2446)"
+        );
+        return;
+    }
     let known = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
     for (name, time) in [("future.txt", beyond), ("known.txt", known)] {
         let path = worktree.join(name);
@@ -185,6 +205,13 @@ async fn modification_time_before_year_0000_is_unreadable_and_unknown() {
     let worktree = dir.path();
     // 0000-01-01T00:00:00Z is 62_167_219_200 seconds before the epoch; one day before it is year -1.
     let before = SystemTime::UNIX_EPOCH - Duration::from_secs(62_167_219_200 + SECONDS_PER_DAY);
+    if !keeps_modification_time(worktree, before).expect("probe the file times") {
+        // Skipped: this filesystem clamps the modification time, so the test cannot set the time it needs.
+        println!(
+            "skipped: the filesystem of the temporary directory does not keep the modification time this test sets (ext4 clamps times outside its range, e.g. past year 2446)"
+        );
+        return;
+    }
     fs::write(worktree.join("ancient.txt"), b"x").expect("write");
     let file = fs::OpenOptions::new()
         .write(true)
@@ -217,6 +244,13 @@ async fn two_unknown_modification_times_are_ordered_by_path() {
     let dir = tempfile::tempdir().expect("tempdir");
     let worktree = dir.path();
     let beyond = SystemTime::UNIX_EPOCH + Duration::from_secs(SECONDS_PER_DAY * 2_932_898);
+    if !keeps_modification_time(worktree, beyond).expect("probe the file times") {
+        // Skipped: this filesystem clamps the modification time, so the test cannot set the time it needs.
+        println!(
+            "skipped: the filesystem of the temporary directory does not keep the modification time this test sets (ext4 clamps times outside its range, e.g. past year 2446)"
+        );
+        return;
+    }
     for name in ["zeta.txt", "alpha.txt"] {
         let path = worktree.join(name);
         fs::write(&path, b"x").expect("write");
