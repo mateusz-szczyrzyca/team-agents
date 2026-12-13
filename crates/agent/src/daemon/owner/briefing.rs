@@ -444,19 +444,25 @@ impl Owner {
                 history,
             },
             checkpoint,
-            overdue: self.overdue_note(task, reason)?,
+            overdue: self.overdue_note(task, reason, &round)?,
         }))
     }
 
-    /// The reason of the new session of `task` given for its overdue round, rendered through the texts: the round, its item,
-    /// the minutes the round went on when it was cut and the limit it went past. `None` for any other reason, and for a
-    /// task whose pending session is not an overdue one: a session another agent or a renewal began after it has none.
+    /// The reason of the new session of `task` given for its overdue round `round`, rendered through the texts: the round,
+    /// its item, the minutes the round went on when it was cut and the limit it went past. `None` for any other reason, and
+    /// for a task whose pending session is not an overdue one of this round: a session another agent or a renewal began after
+    /// it has none, and a session that was overdue for an earlier round is not told of this one.
     ///
     /// # Errors
     /// [`BriefingProblem::NoTask`] when the task is not in the state;
     /// [`BriefingProblem::OverdueRound`] when the round is not a round with an item of the task's team;
     /// [`BriefingProblem::OverdueValues`] or [`BriefingProblem::OverdueText`] when the text cannot be filled.
-    pub(super) fn overdue_note(&self, task: &TaskId, reason: Trouble) -> Result<Option<String>, BriefingProblem> {
+    pub(super) fn overdue_note(
+        &self,
+        task: &TaskId,
+        reason: Trouble,
+        round: &RoundId,
+    ) -> Result<Option<String>, BriefingProblem> {
         if reason != Trouble::RoundOverdue {
             return Ok(None);
         }
@@ -465,10 +471,9 @@ impl Owner {
             .state
             .find_task(task)
             .ok_or_else(|| BriefingProblem::NoTask { task: task.clone() })?;
-        let Some(session) = found.member.overdue_session() else {
+        let Some(session) = found.member.overdue_session().filter(|session| session.round() == round) else {
             return Ok(None);
         };
-        let round = session.round();
         let opened = found.team.round(round).ok_or_else(|| BriefingProblem::OverdueRound {
             task: task.clone(),
             round: round.clone(),
