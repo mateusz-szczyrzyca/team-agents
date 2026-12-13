@@ -10,7 +10,7 @@ use agent_core::state::State;
 const BEFORE: &str = include_str!("fixtures/state-before-no-tool-call.json");
 
 /// The task of `state` that has renewals.
-fn renewed_task(state: &State) -> TaskId {
+fn renewed_task(state: &State) -> Option<TaskId> {
     state
         .teams()
         .iter()
@@ -18,7 +18,6 @@ fn renewed_task(state: &State) -> TaskId {
         .map(|(_, member)| member)
         .find(|member| member.renewals().is_some())
         .map(|member| member.task().clone())
-        .expect("the fixture has a renewed task")
 }
 
 /// The number of the question about an overdue member of `task` in `state`, when there is one.
@@ -31,14 +30,14 @@ fn question_of(state: &State, task: &TaskId) -> Option<NonZeroU32> {
 #[test]
 fn a_state_saved_before_the_question_loads_with_none() {
     let state = State::from_json(BEFORE).unwrap();
-    let task = renewed_task(&state);
+    let task = renewed_task(&state).expect("the fixture has a renewed task");
     assert_eq!(question_of(&state, &task), None);
 }
 
 #[test]
 fn the_question_of_an_overdue_member_is_saved_and_loaded_with_its_renewals() {
     let mut state = State::from_json(BEFORE).unwrap();
-    let task = renewed_task(&state);
+    let task = renewed_task(&state).expect("the fixture has a renewed task");
     let question = NonZeroU32::new(2).unwrap();
 
     let recorded = state.record_round_overdue_question(&task, question).unwrap();
