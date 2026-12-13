@@ -198,6 +198,12 @@ impl Home {
         self.tasks_dir().join(task.as_str())
     }
 
+    /// The records of `task`: the questions the human answers and their markers, out of the reach of its runs.
+    #[must_use]
+    pub fn records_dir(&self, task: &TaskId) -> PathBuf {
+        self.task_dir(task)
+    }
+
     /// The activity log of `task`.
     #[must_use]
     pub fn activity_log(&self, task: &TaskId) -> PathBuf {
@@ -344,10 +350,17 @@ impl Home {
         self.task_dir(task).join(format!("review-pr{pr}-pass{pass}.md"))
     }
 
-    /// The questions file number `number` of `task`, in the task's directory.
+    /// The questions file number `number` of `task` that the human answers, in the task's records.
     #[must_use]
     pub fn questions_file(&self, task: &TaskId, number: NonZeroU32) -> PathBuf {
         self.task_dir(task).join(format!("questions-{number}.md"))
+    }
+
+    /// The questions file number `number` of `task` as its run wrote it, in the task's directory. The daemon takes the
+    /// questions from it when the run ends; its answers are never read from it.
+    #[must_use]
+    pub fn run_questions_file(&self, task: &TaskId, number: NonZeroU32) -> PathBuf {
+        PathBuf::new()
     }
 
     /// The copy of the questions number `number` of `task` as the checks asked them, in the task's directory: the text
@@ -1446,6 +1459,39 @@ mod tests {
         let found = home.worktree_of(&home.worktrees_dir());
 
         assert_eq!(found, None);
+    }
+
+    #[test]
+    fn questions_the_human_answers_are_in_the_records_and_the_run_file_in_the_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let task: TaskId = "task-20261205-090000-abcd".parse().unwrap();
+        let number = NonZeroU32::new(2).unwrap();
+        let copy = NonZeroU32::new(1).unwrap();
+        let records = home.root().join("records").join(task.as_str());
+        let run_dir = home.root().join("tasks").join(task.as_str());
+
+        let cases = [
+            (home.questions_file(&task, number), records.join("questions-2.md")),
+            (home.run_questions_file(&task, number), run_dir.join("questions-2.md")),
+            (home.questions_asked_file(&task, number), records.join("questions-2.asked.md")),
+            (
+                home.questions_set_aside_file(&task, number, copy),
+                records.join("questions-2.set-aside-1.md"),
+            ),
+            (
+                home.questions_checked_since_file(&task, number),
+                records.join("questions-2.checked-since"),
+            ),
+            (
+                home.questions_run_judged_file(&task, number),
+                records.join("questions-2.run-judged"),
+            ),
+        ];
+
+        for (found, expected) in cases {
+            assert_eq!(found, expected);
+        }
     }
 
     #[test]
