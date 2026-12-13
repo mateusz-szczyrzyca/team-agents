@@ -165,11 +165,11 @@ impl Owner {
             if member.status() == TaskStatus::Failed && !member.runs().iter().any(agent_core::state::Run::used_tool) {
                 continue;
             }
-            // A member stopped for its second round overdue with the question to the human still open waits for the human's
-            // answer: its work is not handed to the lead before that answer, whatever the lead's gate says.
+            // A member stopped for its second round overdue waits for the human's decision, whatever the lead's gate says: its
+            // work is not handed to the lead before that. This holds also when its question could not be written, so no
+            // question is recorded for it; the guard therefore keys on the stop, not on an open question.
             if member.status() == TaskStatus::Stopped
                 && member.idle() == Some(IdleCause::Stopped(StopCause::RoundOverdue))
-                && member.open_question().is_some()
             {
                 continue;
             }
