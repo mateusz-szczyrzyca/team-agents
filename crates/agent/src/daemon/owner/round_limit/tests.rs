@@ -1769,5 +1769,8 @@ async fn a_second_overdue_whose_question_cannot_be_written_still_stops_the_task(
     let member = owner.parts.state.find_task(&task(2)).unwrap().member;
     assert_eq!(member.status(), TaskStatus::Stopped);
     assert_eq!(member.idle(), Some(IdleCause::Stopped(StopCause::RoundOverdue)));
-    assert!(!member.given_to_lead(), "the lead is given nothing for the second overdue");
+    assert!(
+        !member.given_to_lead(),
+        "the lead is given nothing for the second overdue"
+    );
 }
