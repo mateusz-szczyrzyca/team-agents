@@ -1417,7 +1417,9 @@ async fn the_overdue_note_is_not_given_for_a_round_other_than_the_one_of_the_ses
     let (_daemon, owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
     let other: RoundId = "round-20261111-193001-zz9z".parse().unwrap();
 
-    let note = owner.overdue_note(&task(2), agent_core::decide::ladder::Trouble::RoundOverdue, &other).unwrap();
+    let note = owner
+        .overdue_note(&task(2), agent_core::decide::ladder::Trouble::RoundOverdue, &other)
+        .unwrap();
 
     assert_eq!(note, None);
 }

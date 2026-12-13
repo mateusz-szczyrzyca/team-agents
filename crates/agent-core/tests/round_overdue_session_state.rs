@@ -158,5 +158,8 @@ fn a_state_written_before_the_overdue_session_loads_and_is_saved_without_it() {
     assert_eq!(overdue_round_of(&state, &task), None);
 
     let saved = state.to_json().unwrap();
-    assert!(!saved.contains("overdue_round"), "a task with no overdue session is saved as before");
+    assert!(
+        !saved.contains("overdue_round"),
+        "a task with no overdue session is saved as before"
+    );
 }
