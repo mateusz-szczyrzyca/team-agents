@@ -1061,7 +1061,13 @@ impl Member {
             return false;
         };
         let holders = self.past_holders.len();
-        self.overdue_round = Some(renewal::OverdueRound::new(round, minutes, limit, renewals.at(), holders));
+        self.overdue_round = Some(renewal::OverdueRound::new(
+            round,
+            minutes,
+            limit,
+            renewals.at(),
+            holders,
+        ));
         true
     }
 
