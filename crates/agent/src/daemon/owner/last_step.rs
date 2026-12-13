@@ -300,6 +300,9 @@ impl Owner {
                 )),
             };
         }
+        if found.member.round_overdue_question() == Some(number) {
+            return self.after_round_overdue_answer(task, file);
+        }
         if found.member.asked_after_last_step() != Some(number) {
             return Ok((TaskStatus::Queued, None));
         }
@@ -322,6 +325,37 @@ impl Owner {
                 };
                 Ok((TaskStatus::Stopped, Some(cause)))
             }
+        }
+    }
+}
+
+impl Owner {
+    /// What follows the human's answer to the question whether an overdue member gets one more session of its round: `a` or
+    /// `ok` begins that session on the member's own worktree, any other answer leaves the task stopped for the round.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the task is gone or its session cannot begin.
+    fn after_round_overdue_answer(
+        &mut self,
+        task: &TaskId,
+        file: &QuestionsFile,
+    ) -> Result<(TaskStatus, Option<agent_core::state::IdleCause>), OwnerError> {
+        match last_step_answer(file.entries().first().and_then(Entry::verdict)) {
+            LastStepAnswer::OnceMore => {
+                let at = self.after_last_run(task)?;
+                let begun = self.parts.state.begin_holder_session(task, Trouble::RoundOverdue, at)?;
+                if !begun {
+                    return Err(OwnerError::OverdueRoundUnrecorded { task: task.clone() });
+                }
+                log_decision("round_overdue", &task.as_str(), "new_session");
+                Ok((TaskStatus::Queued, None))
+            }
+            LastStepAnswer::Stop => Ok((
+                TaskStatus::Stopped,
+                Some(agent_core::state::IdleCause::Stopped(
+                    agent_core::state::StopCause::RoundOverdue,
+                )),
+            )),
         }
     }
 }
