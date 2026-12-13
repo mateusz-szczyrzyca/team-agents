@@ -641,7 +641,9 @@ async fn stop_task(rig: &Rig, task: &TaskId) -> agent_core::protocol::Reply {
                 {
                     Ok(Ok(reply)) => reply,
                     Ok(Err(err)) => panic!("the stop of {task} failed: {err}"),
-                    Err(_elapsed) => panic!("the daemon did not answer the stop of {task} within {CEILING:?}"),
+                    Err(elapsed) => {
+                        panic!("the daemon did not answer the stop of {task} within {CEILING:?}: {elapsed}")
+                    }
                 };
             }
             Err(err) if is_connect_retried(&err) => {
