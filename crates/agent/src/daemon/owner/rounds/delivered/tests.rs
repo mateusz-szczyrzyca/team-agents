@@ -170,3 +170,66 @@ async fn a_member_stopped_with_its_round_overdue_question_open_is_not_failed_hol
     let (owner, _sinks) = daemon.bare_owner().await;
     assert!(owner.failed_holders(&team_id(0)).is_empty());
 }
+
+/// An integration team of one member with unmerged work on item 1.1, the member stopped for `cause`. The member has no
+/// question recorded: the state a second round overdue leaves when its question cannot be written.
+fn integration_member_stopped_for(cause: StopCause) -> agent_core::state::State {
+    use crate::fixtures::{LIST, investigator, member, normal, repo, worker};
+    use agent_core::config::PublicationMode;
+    use agent_core::state::{Crew, IdleCause, MergeMode, State, TaskListText, Team, TeamMembers};
+
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, investigator("inv-opus")),
+        members: vec![member(2, normal("claude-1"))],
+        workers: vec![member(3, worker("glm-1"))],
+    })
+    .unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new(LIST.to_owned()).unwrap(),
+        crew,
+    );
+    team.record_publication(PublicationMode::Integration);
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    let item: ItemId = "1.1".parse().unwrap();
+    let round: RoundId = "round-20261205-010000-fh01".parse().unwrap();
+    {
+        let mut found = state.team_mut(&team_id(0)).unwrap();
+        found.open_round(round.clone(), Some(item), at(10)).unwrap();
+        found
+            .advance_item(
+                item,
+                ItemPhase::InProgress {
+                    assignee: "claude-1".parse().unwrap(),
+                    branch: "agents/claude-1/task-2-1.1".parse().unwrap(),
+                },
+            )
+            .unwrap();
+        let (_, mut member) = found.find_mut(&task(2)).unwrap();
+        member.transition(TaskStatus::Stopped).unwrap();
+        member.set_idle(Some(IdleCause::Stopped(cause)));
+    }
+    state
+}
+
+#[tokio::test]
+async fn a_member_stopped_with_its_round_overdue_question_unwritten_is_not_failed_holder() {
+    let state = integration_member_stopped_for(StopCause::RoundOverdue);
+    let daemon = Daemon::new(&state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    assert!(owner.failed_holders(&team_id(0)).is_empty());
+}
+
+#[tokio::test]
+async fn a_member_stopped_for_another_cause_with_unmerged_work_is_a_failed_holder() {
+    let state = integration_member_stopped_for(StopCause::Human);
+    let daemon = Daemon::new(&state, None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let holders = owner.failed_holders(&team_id(0));
+    assert_eq!(holders.len(), 1);
+    assert_eq!(holders[0].task, task(2));
+}
