@@ -1207,7 +1207,7 @@ async fn the_new_session_of_an_overdue_member_is_briefed_with_its_round_item_and
     let (_daemon, owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
 
     let note = owner
-        .overdue_note(&task(2), Trouble::RoundOverdue)
+        .overdue_note(&task(2), Trouble::RoundOverdue, &round())
         .unwrap()
         .expect("the new session of an overdue round has its reason");
     assert!(note.contains(&format!("round {}", round())), "{note}");
@@ -1223,7 +1223,7 @@ async fn the_new_session_is_briefed_with_the_minutes_and_the_limit_of_the_cut() 
     let (_daemon, owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
 
     let note = owner
-        .overdue_note(&task(2), Trouble::RoundOverdue)
+        .overdue_note(&task(2), Trouble::RoundOverdue, &round())
         .unwrap()
         .expect("the new session of an overdue round has its reason");
     assert!(
@@ -1243,7 +1243,7 @@ async fn a_task_begun_by_another_session_after_its_overdue_one_is_not_briefed_as
         .begin_holder_session(&task(2), Trouble::RoundOverdue, at(30))
         .unwrap();
 
-    let note = owner.overdue_note(&task(2), Trouble::RoundOverdue).unwrap();
+    let note = owner.overdue_note(&task(2), Trouble::RoundOverdue, &round()).unwrap();
     assert_eq!(
         note, None,
         "the session that began after the overdue one is not the overdue session"
@@ -1394,4 +1394,30 @@ fn team_in(publication: PublicationMode) -> State {
             .unwrap();
     }
     state
+}
+
+#[tokio::test]
+async fn a_member_of_an_integration_team_whose_investigator_lead_writes_gets_a_new_session_under_the_global_off() {
+    use agent_core::status::TaskStatus;
+
+    let (_daemon, owner) = cut_member_overdue_edited(
+        PublicationMode::Integration,
+        "\n[investigators.inv-opus]\ncli = \"claude\"\nsandbox = \"writes\"\n",
+        |_| {},
+    )
+    .await;
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Queued);
+    assert_eq!(member.overdue_round(), Some(&round()));
+}
+
+#[tokio::test]
+async fn the_overdue_note_is_not_given_for_a_round_other_than_the_one_of_the_session() {
+    let (_daemon, owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let other: RoundId = "round-20261111-193001-zz9z".parse().unwrap();
+
+    let note = owner.overdue_note(&task(2), agent_core::decide::ladder::Trouble::RoundOverdue, &other).unwrap();
+
+    assert_eq!(note, None);
 }

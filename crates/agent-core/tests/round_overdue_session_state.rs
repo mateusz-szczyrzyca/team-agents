@@ -1,4 +1,4 @@
-//! The round of an overdue session is kept in the renewals of its task, and a state written before it loads without it.
+//! The round of an overdue session is stored on its member, next to its renewals, and a state written before it loads without it.
 
 use agent_core::ids::{RoundId, TaskId};
 use agent_core::state::State;
