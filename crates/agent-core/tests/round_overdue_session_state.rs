@@ -171,3 +171,34 @@ fn a_state_written_before_the_overdue_session_loads_and_is_saved_without_it() {
         "a task with no overdue session is saved as before"
     );
 }
+
+#[test]
+fn a_replacement_handed_over_in_the_same_second_ends_the_overdue_session() {
+    use agent_core::decide::ladder::Trouble;
+    use agent_core::state::Participant;
+    use std::str::FromStr;
+    use agent_core::ids::AgentName;
+
+    let round: RoundId = "round-20261111-193001-q1w2".parse().unwrap();
+    let mut state = State::from_json(BEFORE).unwrap();
+    let task = renewed_task(&state).expect("the fixture has a renewed task");
+    // The cut's session and the replacement's both begin at the start of the task's last run: the same second.
+    let started = state
+        .find_task(&task)
+        .unwrap()
+        .member
+        .runs()
+        .last()
+        .expect("the fixture's task has a run")
+        .started_at();
+    state.begin_holder_session(&task, Trouble::RoundOverdue, started).unwrap();
+    state.record_overdue_round(&task, round.clone(), 130, 120).unwrap();
+
+    let replacement = Participant::Normal(AgentName::from_str("claude-9").unwrap());
+    state.hand_over_task(&task, replacement, started).unwrap();
+    state.begin_holder_session(&task, Trouble::RoundOverdue, started).unwrap();
+
+    let member = &state.find_task(&task).unwrap().member;
+    assert_eq!(member.overdue_session(), None, "a replacement began a session after the cut");
+    assert_eq!(member.overdue_round(), Some(&round), "the round stays spent for the allowance");
+}
