@@ -4,6 +4,7 @@
 
 use agent_core::decide::ladder::Trouble;
 use agent_core::ids::{RoundId, TaskId};
+use agent_core::kinds::Role;
 use agent_core::state::{RenewTaskError, RoundCut, State};
 
 /// A state saved before the overdue session of a member was kept: its one renewed task has renewals and no such session.
@@ -79,4 +80,56 @@ fn renewing_an_unknown_task_is_an_error() {
     let error = state.renew_overdue_marker(&unknown).unwrap_err();
 
     assert!(matches!(error, RenewTaskError::NoTask { task } if task == unknown));
+}
+
+/// The task of `state` that has no run yet and was never renewed, of a solo task, a member or a coordinator: the roles
+/// that a session can begin for.
+fn task_without_runs(state: &State) -> Option<TaskId> {
+    state
+        .teams()
+        .iter()
+        .flat_map(|team| team.crew().roster())
+        .map(|(_, member)| member.task().clone())
+        .find(|task| {
+            let Some(found) = state.find_task(task) else {
+                return false;
+            };
+            matches!(found.role, Role::Solo | Role::Member | Role::Coordinator)
+                && found.member.runs().is_empty()
+                && found.member.renewals().is_none()
+        })
+}
+
+#[test]
+fn renewing_an_unknown_task_is_refused_as_no_task() {
+    let mut state = State::from_json(BEFORE).unwrap();
+    let unknown: TaskId = "task-20261111-000000-zzzz".parse().unwrap();
+
+    let refused = state.renew_overdue_marker(&unknown);
+
+    assert_eq!(refused, Err(RenewTaskError::NoTask { task: unknown }));
+}
+
+#[test]
+fn renewing_a_task_without_renewals_keeps_nothing() {
+    let mut state = State::from_json(include_str!("fixtures/state-before-change-agent.json")).unwrap();
+    let task = task_without_runs(&state).expect("the fixture has a solo task that was never run");
+
+    let renewed = state.renew_overdue_marker(&task).unwrap();
+
+    assert!(!renewed, "a task without renewals has no overdue session to move");
+    assert!(state.find_task(&task).unwrap().member.renewals().is_none());
+}
+
+#[test]
+fn a_task_without_runs_begins_no_session_and_keeps_no_marker() {
+    let mut state = State::from_json(include_str!("fixtures/state-before-change-agent.json")).unwrap();
+    let task = task_without_runs(&state).expect("the fixture has a solo task that was never run");
+    let at = "2026-12-13T08:00:00Z".parse().unwrap();
+
+    let begun = state.begin_holder_session(&task, Trouble::RoundOverdue, at).unwrap();
+
+    assert!(!begun, "a task with no run has no session to begin");
+    assert!(state.find_task(&task).unwrap().member.renewals().is_none());
+    assert!(!state.renew_overdue_marker(&task).unwrap());
 }
