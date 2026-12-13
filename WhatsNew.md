@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.312.0 · agent-core 0.273.0 — 13.12.2026 — PR #823
+
+### Bug fixes
+- [agent] [agent-core] An overdue team member that no `[replacement]` agent can take is no longer handed to its lead when the lead cannot use the work (a `per-item` team, or `[sandbox] mode` other than `off`): it gets one new session of its own, on its own worktree, briefed that its round went over `[limits] round_minutes`.
+- [agent] [agent-core] A briefing of a new session given for an overdue round names the round, its item and the limit it went past.
+
 ## agent-core 0.272.0 · agent-runtime 0.224.0 — 13.12.2026 — PR #824
 
 ### Bug fixes
