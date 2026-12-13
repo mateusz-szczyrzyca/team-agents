@@ -43,7 +43,11 @@ fn renewing_the_overdue_session_moves_its_start_to_the_new_session() {
         )
         .unwrap();
     let new_session = "2026-12-13T08:00:00Z".parse().unwrap();
-    assert!(state.begin_holder_session(&task, Trouble::RoundOverdue, new_session).unwrap());
+    assert!(
+        state
+            .begin_holder_session(&task, Trouble::RoundOverdue, new_session)
+            .unwrap()
+    );
 
     let renewed = state.renew_overdue_marker(&task).unwrap();
 
@@ -53,7 +57,10 @@ fn renewing_the_overdue_session_moves_its_start_to_the_new_session() {
     assert_eq!(session.round(), &round);
     assert_eq!((session.minutes(), session.limit()), (130, 120));
     assert_eq!(session.at(), new_session);
-    assert_eq!(member.renewals().map(agent_core::state::Renewals::at), Some(new_session));
+    assert_eq!(
+        member.renewals().map(agent_core::state::Renewals::at),
+        Some(new_session)
+    );
 }
 
 #[test]

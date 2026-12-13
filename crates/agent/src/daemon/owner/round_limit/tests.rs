@@ -1811,8 +1811,10 @@ async fn an_answer_b_to_the_round_overdue_question_leaves_the_member_stopped() {
     use agent_core::state::{IdleCause, StopCause};
     use agent_core::status::TaskStatus;
 
-    let (_daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let (daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
     let number = ask_about_a_second_overdue(&mut owner, 7, 150, 40).await;
+    // The answer is stamped by the clock: it comes after the question was asked.
+    daemon.clock.advance(time::Duration::seconds(3600));
     let Command::Answer(request) = answer(2, number.get(), &[(1, "b")]) else {
         panic!("the fixture builds an answer command");
     };
@@ -1870,7 +1872,8 @@ async fn ask_about_a_second_overdue(
         .unwrap()
         .member
         .round_overdue_question()
-        .expect("the second overdue keeps the number of its question")
+        .map(agent_core::state::Question::number)
+        .expect("the second overdue asks its question of the stopped member")
 }
 
 #[tokio::test]
@@ -1994,8 +1997,10 @@ async fn an_answer_a_through_the_answer_request_starts_one_more_session() {
     use agent_core::protocol::{Client, Command};
     use agent_core::status::TaskStatus;
 
-    let (_daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let (daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
     let number = ask_about_a_second_overdue(&mut owner, 7, 150, 40).await;
+    // The answer is stamped by the clock: it comes after the question was asked.
+    daemon.clock.advance(time::Duration::seconds(3600));
 
     let Command::Answer(request) = answer(2, number.get(), &[(1, "a")]) else {
         panic!("the fixture builds an answer command");
