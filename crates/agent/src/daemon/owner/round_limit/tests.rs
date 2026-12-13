@@ -1731,10 +1731,17 @@ async fn a_first_overdue_of_a_later_round_gets_a_new_session_not_a_question() {
 
 #[tokio::test]
 async fn a_second_overdue_whose_question_cannot_be_written_still_stops_the_task() {
+    use crate::daemon::owner::fixture::LogEvents;
     use agent_core::state::{IdleCause, StopCause};
     use agent_core::status::TaskStatus;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
 
     let (daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let (notices_tx, mut deliveries) = tokio::sync::mpsc::channel(16);
+    owner.parts.notices = notices_tx;
     resume_member_round(&mut owner.parts.state, 7, 35);
     owner
         .parts
@@ -1772,5 +1779,27 @@ async fn a_second_overdue_whose_question_cannot_be_written_still_stops_the_task(
     assert!(
         !member.given_to_lead(),
         "the lead is given nothing for the second overdue"
+    );
+
+    let delivery = deliveries
+        .try_recv()
+        .expect("the human is told that the question is missing");
+    assert_eq!(delivery.task, task(2));
+    assert!(
+        delivery.notification.body().contains(&path.display().to_string()),
+        "the notice names the questions file that cannot be written: {}",
+        delivery.notification.body()
+    );
+
+    let decisions: Vec<_> = logs
+        .named("decision_taken")
+        .into_iter()
+        .filter(|row| row.get("decision").map(String::as_str) == Some("round_overdue"))
+        .collect();
+    let last = decisions.last().expect("the second overdue is a decision");
+    assert_eq!(
+        last.get("result").map(String::as_str),
+        Some("\"asked\""),
+        "{decisions:?}"
     );
 }
