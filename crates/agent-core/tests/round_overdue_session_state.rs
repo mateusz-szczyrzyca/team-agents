@@ -117,3 +117,46 @@ fn recording_refuses_a_task_that_is_not_in_the_state() {
     let refused = state.record_overdue_round(&unknown, round, 130, 120);
     assert!(matches!(refused, Err(RenewTaskError::NoTask { task }) if task == unknown));
 }
+
+#[test]
+fn recording_refuses_a_worker_which_is_never_started_in_a_new_session() {
+    use agent_core::state::RenewTaskError;
+
+    // The renewed task becomes a worker of a team; its coordinator is another task.
+    let mut json: serde_json::Value = serde_json::from_str(BEFORE).unwrap();
+    let solo = json["teams"][0]["crew"]["member"].clone();
+    let task: TaskId = solo["task"].as_str().unwrap().parse().unwrap();
+    let mut coordinator = solo.clone();
+    coordinator["task"] = "task-20261212-000001-aaaa".into();
+    coordinator["agent"] = serde_json::json!({"tier": "normal", "name": "codex-2"});
+    coordinator.as_object_mut().unwrap().remove("renewals");
+    let mut item_member = coordinator.clone();
+    item_member["task"] = "task-20261212-000002-bbbb".into();
+    item_member["agent"] = serde_json::json!({"tier": "normal", "name": "codex-3"});
+    let mut worker = solo;
+    worker["agent"] = serde_json::json!({"tier": "worker", "name": "glm-1"});
+    json["teams"][0]["crew"] = serde_json::json!({
+        "kind": "team",
+        "coordinator": coordinator,
+        "members": [item_member],
+        "workers": [worker],
+    });
+    let mut state = State::from_json(&json.to_string()).unwrap();
+    let round: RoundId = "round-20261111-193001-q1w2".parse().unwrap();
+
+    let refused = state.record_overdue_round(&task, round, 130, 120);
+    assert!(matches!(refused, Err(RenewTaskError::Role { task: refused_task, .. }) if refused_task == task));
+}
+
+/// A state written before the overdue session was kept: a renewed task, and no `overdue_round` in its member.
+const BEFORE_OVERDUE_ROUND: &str = include_str!("fixtures/state-before-overdue-round.json");
+
+#[test]
+fn a_state_written_before_the_overdue_session_loads_and_is_saved_without_it() {
+    let state = State::from_json(BEFORE_OVERDUE_ROUND).unwrap();
+    let task = renewed_task(&state).expect("the fixture has a renewed task");
+    assert_eq!(overdue_round_of(&state, &task), None);
+
+    let saved = state.to_json().unwrap();
+    assert!(!saved.contains("overdue_round"), "a task with no overdue session is saved as before");
+}
