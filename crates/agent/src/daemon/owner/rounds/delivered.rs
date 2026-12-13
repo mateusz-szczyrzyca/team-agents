@@ -19,7 +19,7 @@ use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::repo_path::RepoPath;
-use agent_core::state::{CommitId, ItemPhase, ItemProgress, Timestamp};
+use agent_core::state::{CommitId, IdleCause, ItemPhase, ItemProgress, StopCause, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::git::{Git, Revision};
 use agent_runtime::history::log_decision;
@@ -163,6 +163,14 @@ impl Owner {
             // that stays with the human, as the brief of the ladder says (`used_tool` is what the daemon recorded of its
             // runs). A member the human stopped is looked at whatever it did: its files are never dropped.
             if member.status() == TaskStatus::Failed && !member.runs().iter().any(agent_core::state::Run::used_tool) {
+                continue;
+            }
+            // A member stopped for its second round overdue with the question to the human still open waits for the human's
+            // answer: its work is not handed to the lead before that answer, whatever the lead's gate says.
+            if member.status() == TaskStatus::Stopped
+                && member.idle() == Some(IdleCause::Stopped(StopCause::RoundOverdue))
+                && member.open_question().is_some()
+            {
                 continue;
             }
             // A stopped member the ladder gave to the lead had its files listed and snapshotted for the lead: the lead was
