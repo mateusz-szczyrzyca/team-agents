@@ -1446,7 +1446,10 @@ async fn the_next_run_of_an_overdue_member_is_briefed_with_the_round_overdue_tex
         .render_reviewed(&texts, &task(2), "PROMPT", briefed.review, briefed.told)
         .unwrap();
 
-    assert!(text.contains("went on 130 minutes, over `[limits] round_minutes = 120`"), "{text}");
+    assert!(
+        text.contains("went on 130 minutes, over `[limits] round_minutes = 120`"),
+        "{text}"
+    );
     assert!(text.contains("This is your one new session for it."), "{text}");
     assert!(text.contains("The round is not given to anyone else."), "{text}");
 }
@@ -1459,8 +1462,7 @@ async fn the_new_session_of_an_overdue_member_of_a_sandboxed_integration_team_is
     let logs = LogEvents::default();
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
 
-    let (_daemon, owner) =
-        cut_member_overdue(PublicationMode::Integration, "\n[sandbox]\nmode = \"writes\"\n").await;
+    let (_daemon, owner) = cut_member_overdue(PublicationMode::Integration, "\n[sandbox]\nmode = \"writes\"\n").await;
 
     let decisions: Vec<_> = logs
         .named("decision_taken")
