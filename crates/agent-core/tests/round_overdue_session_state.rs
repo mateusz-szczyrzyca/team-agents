@@ -37,8 +37,7 @@ fn the_overdue_round_of_a_task_is_saved_and_loaded_with_its_renewals() {
     let mut state = State::from_json(BEFORE).unwrap();
     let task = renewed_task(&state).expect("the fixture has a renewed task");
 
-    let marked = state.mark_overdue_round(&task, round.clone()).unwrap();
-    assert!(marked, "the renewed task records its overdue round");
+    state.record_overdue_round(&task, round.clone(), 130, 120).unwrap();
     assert_eq!(overdue_round_of(&state, &task), Some(round.clone()));
 
     let saved = state.to_json().unwrap();
@@ -62,8 +61,7 @@ fn the_overdue_session_keeps_the_minutes_and_the_limit_of_its_cut() {
     let mut state = State::from_json(BEFORE).unwrap();
     let task = renewed_task(&state).expect("the fixture has a renewed task");
 
-    let recorded = state.record_overdue_round(&task, round.clone(), 130, 120).unwrap();
-    assert!(recorded, "the renewed task records its overdue session");
+    state.record_overdue_round(&task, round.clone(), 130, 120).unwrap();
     let session = state.find_task(&task).unwrap().member.overdue_session().cloned();
     let session = session.expect("the session the cut began is pending");
     assert_eq!(
