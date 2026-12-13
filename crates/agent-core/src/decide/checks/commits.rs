@@ -246,7 +246,7 @@ pub fn describe(
         .ok_or_else(|| NoteError::NoCommit {
             commit: finding.commit.clone(),
         })?;
-    // Older facts lack combined diffs and retain their first-parent description.
+    // Older facts lack resolution changes and retain their first-parent description.
     let files = if commit.parents.len() > 1 {
         commit
             .merge_own

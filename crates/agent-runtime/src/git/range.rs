@@ -445,7 +445,7 @@ impl Git {
 
     /// The commits after `base` up to `head`, oldest first (a commit after its parents), each with its parents, its
     /// message and the files it changed against its first parent; a rename is a deletion and an addition. A merge has
-    /// per-parent changes and, separately, the lines its resolution changed against every parent.
+    /// per-parent changes and, separately, resolution changes compared with the automatic merge.
     ///
     /// # Errors
     /// [`GitError::TooManyCommits`] when the range has more than [`GitLimits::max_commits`](super::GitLimits); the
@@ -483,7 +483,7 @@ impl Git {
                     against_each.push(self.commit_files(&commit.id, Some(parent)).await?);
                 }
                 commit.merge_files = against_each;
-                commit.merge_own = Some(self.merge_resolution_files(commit).await?);
+                commit.merge_own = self.merge_resolution_files(commit).await?;
             } else {
                 commit.files = self.commit_files(&commit.id, None).await?;
             }
@@ -754,60 +754,90 @@ impl Git {
         parse_tree_diff(operation, whole(operation, &captured.stdout, self.limits)?)
     }
 
-    /// Files with lines the merge resolution changed against every parent, excluding lines taken from either side.
-    async fn merge_resolution_files(&self, commit: &CommitFacts) -> Result<Vec<FileChange>, GitError> {
+    /// Two-parent resolution changes compared with the automatic merge, retaining first-parent changes for conflicts.
+    async fn merge_resolution_files(&self, commit: &CommitFacts) -> Result<Option<Vec<FileChange>>, GitError> {
+        let [first, second] = commit.parents.as_slice() else {
+            return Ok(None);
+        };
+        let automatic = self.automatic_merge([first, second]).await?;
+        let mut own = Vec::new();
+        for file in commit.merge_files.first().into_iter().flatten() {
+            if automatic.conflicts.contains(&file.path) {
+                // Conflict markers cannot tell which lines the resolution authored; retain the first-parent judgment.
+                own.push(file.clone());
+            } else {
+                own.extend(self.resolution_changes(commit, &automatic, file).await?);
+            }
+        }
+        Ok(Some(own))
+    }
+
+    /// Reconstructs an automatic merge once; exit 1 reports conflicts rather than a failed git operation.
+    async fn automatic_merge(&self, parents: [&CommitId; 2]) -> Result<AutomaticMerge, GitError> {
+        let operation = GitOperation::MergeTree;
+        let [first, second] = parents;
+        let captured = self
+            .run(
+                operation,
+                Reach::Local,
+                &[
+                    arg("merge-tree"),
+                    arg("--write-tree"),
+                    arg("--name-only"),
+                    arg("-z"),
+                    arg(first.as_str()),
+                    arg(second.as_str()),
+                ],
+            )
+            .await?;
+        match captured.exit {
+            ExitReport::Exited { code: 0 | 1 } => {}
+            ExitReport::Exited { .. } | ExitReport::Signaled { .. } => return Err(failed(operation, &captured)),
+        }
+        let output = whole(operation, &captured.stdout, self.limits)?;
+        let mut fields = output.split(|byte| *byte == 0);
+        let tree = fields.next().ok_or_else(|| unexpected(operation, output))?;
+        let tree = commit_id(operation, &utf8(operation, tree)?)?;
+        let conflicts = fields
+            .take_while(|field| !field.is_empty())
+            .map(|field| repo_path(operation, field))
+            .collect::<Result<HashSet<_>, _>>()?;
+        Ok(AutomaticMerge { tree, conflicts })
+    }
+
+    /// Reads one clean path's differences from its automatic result under the normal per-command output limit.
+    async fn resolution_changes(
+        &self,
+        commit: &CommitFacts,
+        automatic: &AutomaticMerge,
+        file: &FileChange,
+    ) -> Result<Vec<FileChange>, GitError> {
         let operation = GitOperation::DiffTree;
-        let id = commit.id.to_string();
         let captured = self
             .run_ok(
                 operation,
                 Reach::Local,
                 &[
                     arg("diff-tree"),
-                    arg("-c"),
                     arg("-r"),
                     arg("-z"),
                     arg("--no-renames"),
-                    arg("--name-only"),
-                    arg("--no-commit-id"),
-                    arg(&id),
+                    arg("--no-ext-diff"),
+                    arg("--no-textconv"),
+                    arg("--raw"),
+                    arg("--numstat"),
+                    arg(automatic.tree.as_str()),
+                    arg(commit.id.as_str()),
                     arg("--"),
+                    arg(&literal(&file.path)),
                 ],
             )
             .await?;
-        let candidates = whole(operation, &captured.stdout, self.limits)?;
-        let mut own = Vec::new();
-        for token in candidates.split(|byte| *byte == 0).filter(|token| !token.is_empty()) {
-            let path = repo_path(operation, token)?;
-            let captured = self
-                .run_ok(
-                    operation,
-                    Reach::Local,
-                    &[
-                        arg("diff-tree"),
-                        arg("--cc"),
-                        arg("-p"),
-                        arg("--no-renames"),
-                        arg("--no-ext-diff"),
-                        arg("--no-textconv"),
-                        arg("--no-commit-id"),
-                        arg(&id),
-                        arg("--"),
-                        arg(&literal(&path)),
-                    ],
-                )
-                .await?;
-            let combined = whole(operation, &captured.stdout, self.limits)?;
-            if let Some(lines) = combined_lines(commit.parents.len(), combined)? {
-                let change = commit
-                    .merge_files
-                    .first()
-                    .and_then(|files| files.iter().find(|file| file.path == path))
-                    .map_or(Change::Modified, |file| file.change.clone());
-                own.push(FileChange { path, change, lines });
-            }
+        let mut changes = parse_tree_diff(operation, whole(operation, &captured.stdout, self.limits)?)?;
+        for changed in &mut changes {
+            changed.change = file.change.clone();
         }
-        Ok(own)
+        Ok(changes)
     }
 
     /// The lines added to the file `path` between `base` and `head`; `from` is where the file was when it was renamed.
@@ -855,33 +885,13 @@ impl Git {
     }
 }
 
-/// Counts only lines marked as added or removed against every parent in a combined patch.
-fn combined_lines(parents: usize, patch: &[u8]) -> Result<Option<Lines>, GitError> {
-    let mut in_hunk = false;
-    let mut added = 0_u32;
-    let mut removed = 0_u32;
-    for line in patch.split(|byte| *byte == b'\n') {
-        if line.starts_with(b"Binary files ") {
-            return Ok(Some(Lines::Binary));
-        }
-        if line.iter().take_while(|byte| **byte == b'@').count() == parents.saturating_add(1) {
-            in_hunk = true;
-        }
-        if !in_hunk {
-            continue;
-        }
-        let Some(columns) = line.get(..parents) else { continue };
-        if columns.iter().all(|byte| *byte == b'+') {
-            added = added
-                .checked_add(1)
-                .ok_or_else(|| unexpected(GitOperation::DiffTree, line))?;
-        } else if columns.iter().all(|byte| *byte == b'-') {
-            removed = removed
-                .checked_add(1)
-                .ok_or_else(|| unexpected(GitOperation::DiffTree, line))?;
-        }
-    }
-    Ok((added != 0 || removed != 0).then_some(Lines::Text { added, removed }))
+/// Git's automatic two-parent result and the paths where it could not merge cleanly.
+#[derive(Debug)]
+struct AutomaticMerge {
+    /// Object ID of the tree written by merge-tree, including conflict markers where needed.
+    tree: CommitId,
+    /// Paths requiring a resolution, read before merge-tree's informational messages.
+    conflicts: HashSet<RepoPath>,
 }
 
 /// The pathspec that names exactly `path`: no wildcard of it is a pattern.

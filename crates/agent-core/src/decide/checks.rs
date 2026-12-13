@@ -141,8 +141,8 @@ pub struct CommitFacts {
     /// For a merge, the files it changed against each of its parents, in the order of `parents`: what reached that
     /// parent's side through the merge, and what its resolution changed. Empty for a commit with one parent or none.
     pub merge_files: Vec<Vec<FileChange>>,
-    /// For a merge, files with resolution lines marked in every parent column of the combined diff; only those
-    /// lines are counted. `None` means not read, including commits with fewer than two parents and legacy facts.
+    /// For a two-parent merge, changes its resolution made beyond the automatic merge; conflicted paths retain
+    /// their first-parent changes. `None` means not read, including octopus merges and legacy facts.
     pub merge_own: Option<Vec<FileChange>>,
 }
 
@@ -682,7 +682,7 @@ fn edited_red_tests(rules: &Checks, facts: &RoundFacts) -> Vec<Issue> {
     issues
 }
 
-/// A merge's resolution-owned lines, regardless of which parent carries RED. Unread combined diffs retain the
+/// A merge's resolution-owned lines, regardless of which parent carries RED. Unread resolution facts retain the
 /// first-parent fallback: other-parent diffs can describe incoming work or an ours merge's discarded branch.
 fn changes_after<'a>(commit: &'a CommitFacts, having: &HashSet<&CommitId>) -> impl Iterator<Item = &'a FileChange> {
     let files = if commit.parents.len() > 1 {
