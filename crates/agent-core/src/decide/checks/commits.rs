@@ -246,9 +246,12 @@ pub fn describe(
         .ok_or_else(|| NoteError::NoCommit {
             commit: finding.commit.clone(),
         })?;
-    // A merge has no files of its own: what it changed against its first parent is what its resolution did to the test.
+    // Older facts lack resolution changes and retain their first-parent description.
     let files = if commit.parents.len() > 1 {
-        commit.merge_files.first().map_or(&[][..], Vec::as_slice)
+        commit
+            .merge_own
+            .as_deref()
+            .unwrap_or_else(|| commit.merge_files.first().map_or(&[][..], Vec::as_slice))
     } else {
         commit.files.as_slice()
     };

@@ -61,6 +61,7 @@ fn commit(digit: char, parents: &str, subject: &str, files: Vec<FileChange>) -> 
         body: String::new(),
         files,
         merge_files: Vec::new(),
+        merge_own: None,
     }
 }
 
@@ -2506,4 +2507,48 @@ fn a_cfg_that_hides_a_test_module_is_an_issue_for_the_team() {
             count: 1
         }]
     );
+}
+
+#[test]
+fn merge_own_empty_does_not_blame_main_for_a_frozen_test_edit() {
+    let mut merge = merging(
+        commit('3', "12", "Merge main", vec![]),
+        vec![vec![modified("tests/a.rs", 1, 1)], vec![modified("tests/a.rs", 1, 1)]],
+    );
+    merge.merge_own = Some(vec![]);
+    let mut facts = history(vec![
+        commit('1', "", "RED: freeze a", vec![added("tests/a.rs", 10)]),
+        commit('2', "", "Main changes", vec![modified("tests/a.rs", 1, 1)]),
+        merge,
+    ]);
+    facts.files = vec![added("tests/a.rs", 10)];
+
+    assert_eq!(found(&facts), vec![]);
+}
+
+#[test]
+fn merge_own_removals_edit_a_frozen_test_through_either_parent() {
+    for parents in ["12", "21"] {
+        let mut merge = merging(
+            commit('3', parents, "Resolve main", vec![]),
+            vec![vec![modified("tests/a.rs", 7, 5)], vec![modified("tests/a.rs", 8, 6)]],
+        );
+        merge.merge_own = Some(vec![modified("tests/a.rs", 0, 1)]);
+        let mut facts = history(vec![
+            commit('1', "", "RED: freeze a", vec![added("tests/a.rs", 10)]),
+            commit('2', "", "Main changes", vec![modified("tests/a.rs", 1, 1)]),
+            merge,
+        ]);
+        facts.files = vec![added("tests/a.rs", 9)];
+
+        assert_eq!(
+            found(&facts),
+            vec![Issue::RedTestEdited {
+                path: path("tests/a.rs"),
+                red: id('1'),
+                edit: id('3')
+            }],
+            "parents {parents}"
+        );
+    }
 }
