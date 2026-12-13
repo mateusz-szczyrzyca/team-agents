@@ -2099,3 +2099,136 @@ async fn a_saved_answer_a_to_the_round_overdue_question_starts_one_more_session(
     let member = owner.parts.state.find_task(&task(2)).unwrap().member;
     assert_eq!(member.status(), TaskStatus::Queued, "the saved answer a is taken");
 }
+
+/// [`team_on`] without a run of the member `task(2)`, which therefore has no session to begin.
+fn team_on_without_the_run_of_member(phase: Option<ItemPhase>) -> State {
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, investigator("inv-opus")),
+        members: vec![member(2, normal("claude-1"))],
+        workers: vec![member(3, worker("glm-1"))],
+    })
+    .unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new("Brief.\n\n1. Feature\n[ ] 1.1 Item\n".into()).unwrap(),
+        crew,
+    );
+    team.open_round(round(), Some(item()), at(5)).unwrap();
+    if let Some(phase) = phase {
+        team.advance_item(item(), phase).unwrap();
+    }
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    for n in [1, 3] {
+        state
+            .begin_run(
+                &task(n),
+                NewRun {
+                    id: run(n),
+                    at: at(10),
+                    session: None,
+                    rounds: vec![round()],
+                },
+            )
+            .unwrap();
+    }
+    state
+}
+
+#[tokio::test]
+async fn an_answer_a_to_a_stopped_member_without_a_run_is_refused_as_unrecorded() {
+    use crate::daemon::owner::OwnerError;
+    use agent_core::questions::QuestionsFile;
+    use agent_core::state::{AnsweredVia, IdleCause, Question, StopCause};
+    use agent_core::status::TaskStatus;
+    use std::num::NonZeroU32;
+
+    // A stopped member with an answered round-overdue question and no run: the state loader accepts it, and no
+    // session of the agent can begin for it, so the answer `a` must fail instead of starting nothing.
+    let dir = tempfile::tempdir().unwrap();
+    let number = NonZeroU32::new(1).unwrap();
+    let mut state = team_on_without_the_run_of_member(Some(in_progress("claude-1")));
+    {
+        let (_, mut member) = state.find_task_mut(&task(2)).unwrap();
+        member.transition(TaskStatus::Stopped).unwrap();
+        member.set_idle(Some(IdleCause::Stopped(StopCause::RoundOverdue)));
+        let path = dir.path().join("questions-2.md");
+        member
+            .ask_question(Question::new(number, path.to_str().unwrap().parse().unwrap(), at(1)))
+            .unwrap();
+        member.answer_question(number, at(4), AnsweredVia::SavedFile).unwrap();
+    }
+    let daemon = Daemon::new(&state, None);
+    daemon.configure(LIMIT);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    assert_eq!(owner.parts.state.find_task(&task(2)).unwrap().member.runs().len(), 0);
+
+    let located = owner.locate(&task(2)).unwrap();
+    let file = QuestionsFile::parse("# Questions\n\n## 1. Give one more session?\n**Verdict:** a\n").unwrap();
+    let refused = owner.after_answer_with_cause(&task(2), &located, number, &file);
+
+    assert!(matches!(
+        refused,
+        Err(OwnerError::OverdueRoundUnrecorded { task: refused_task }) if refused_task == task(2)
+    ));
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Stopped, "no session is begun");
+    assert!(member.renewals().is_none(), "no renewal is recorded");
+}
+
+#[tokio::test]
+async fn a_third_overdue_after_an_answer_a_through_the_answer_request_asks_again() {
+    use crate::daemon::owner::fixture::{LogEvents, answer};
+    use agent_core::protocol::{Client, Command};
+    use agent_core::state::{IdleCause, StopCause};
+    use agent_core::status::TaskStatus;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    let (daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let number = ask_about_a_second_overdue(&mut owner, 7, 150, 40).await;
+    daemon.clock.advance(time::Duration::seconds(3600));
+    let Command::Answer(request) = answer(2, number.get(), &[(1, "a")]) else {
+        panic!("the fixture builds an answer command");
+    };
+    let taken = owner.answer_request(&Client::Cli, request).await.unwrap();
+    assert!(taken.is_ok(), "the answer a is taken: {taken:?}");
+
+    // The one new session is begun and its overdue marker is kept: a further overdue of the round is the next question.
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Queued);
+    assert!(
+        member.overdue_session().is_some(),
+        "the new session stays the overdue one"
+    );
+
+    let third = ask_about_a_second_overdue(&mut owner, 8, 160, 60).await;
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Stopped);
+    assert_eq!(member.idle(), Some(IdleCause::Stopped(StopCause::RoundOverdue)));
+    assert!(daemon.home.questions_file(&task(2), third).exists());
+    let decisions: Vec<_> = logs
+        .named("decision_taken")
+        .into_iter()
+        .filter(|row| row.get("decision").map(String::as_str) == Some("round_overdue"))
+        .collect();
+    let results: Vec<_> = decisions.iter().filter_map(|row| row.get("result").cloned()).collect();
+    // The first overdue of the round gives its new session, the second asks, the answer gives one more session, and the
+    // third asks again.
+    assert_eq!(
+        results,
+        vec![
+            "\"new_session\"".to_owned(),
+            "\"asked\"".to_owned(),
+            "\"new_session\"".to_owned(),
+            "\"asked\"".to_owned()
+        ],
+        "{decisions:?}"
+    );
+}
