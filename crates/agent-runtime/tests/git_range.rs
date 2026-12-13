@@ -1233,6 +1233,8 @@ mod git_range {
                 .current_dir(&repo)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_COMMITTER_NAME", "Fixture")
+                .env("GIT_COMMITTER_EMAIL", "fixture@example.com")
                 .output()
                 .unwrap();
             assert_eq!(merged.status.code(), Some(i32::from(conflict)), "{merged:?}");
