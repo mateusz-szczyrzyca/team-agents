@@ -5,7 +5,8 @@ use agent_core::ids::TaskId;
 use agent_core::state::{ItemPhase, MergeMode, State};
 use agent_core::status::TaskStatus;
 
-use super::rig::{ONE, Rig, investigator, normal};
+use super::patience::{Patience, Wait};
+use super::rig::{ONE, PATIENCE, Rig, investigator, normal};
 
 /// A reviewer that approves.
 const APPROVE: &str = "verify:VERDICT: APPROVE\\nSUMMARY: fine";
@@ -614,19 +615,50 @@ async fn a_restart_while_the_lead_holds_the_members_work_keeps_the_rung() {
 }
 
 /// Asks the daemon of `rig` to stop `task`.
+///
+/// A connection that cannot be made in time, or a reply that is not in time, is asked again while the daemon shows
+/// progress in its state or its history; a refusal of the daemon is an answer and is returned, not retried.
+///
+/// # Panics
+/// When the daemon shows no progress for the whole patience, or fails in another way: the test fails with the last
+/// error.
 async fn stop_task(rig: &Rig, task: &TaskId) -> agent_core::protocol::Reply {
     use agent_core::protocol::{Client, Command, ControlRequest, Target};
-    crate::client::Connection::connect(&rig.home.socket_file())
-        .await
-        .unwrap()
-        .request(
-            Client::Cli,
-            Command::Stop(ControlRequest {
-                target: Target::Task(task.clone()),
-            }),
-        )
-        .await
-        .unwrap()
+    let mut wait = Wait::begin(
+        Patience::idle(PATIENCE),
+        vec![rig.home.state_file(), rig.home.history_file()],
+    );
+    loop {
+        let command = Command::Stop(ControlRequest {
+            target: Target::Task(task.clone()),
+        });
+        let attempt = match crate::client::Connection::connect(&rig.home.socket_file()).await {
+            Ok(mut connection) => connection.request(Client::Cli, command).await,
+            Err(err) => Err(err),
+        };
+        match attempt {
+            Ok(reply) => return reply,
+            Err(err) if is_retried(&err) => {
+                if let Some(why) = wait.expired() {
+                    panic!("the daemon did not answer the stop of {task}: {why}; the last error: {err}");
+                }
+                tokio::time::sleep(STOP_RETRY_BACKOFF).await;
+            }
+            Err(err) => panic!("the stop of {task} failed: {err}"),
+        }
+    }
+}
+
+/// The pause between two attempts of [`stop_task`], so a refused connection is not retried in a tight loop.
+const STOP_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Whether `err` is a connection or a reply that took too long, which another attempt may get past.
+fn is_retried(err: &crate::client::ClientError) -> bool {
+    use crate::client::ClientError;
+    matches!(
+        err,
+        ClientError::Connect { .. } | ClientError::ConnectTimeout { .. } | ClientError::Timeout { .. }
+    )
 }
 
 // Rule: a state written before the ladder took declared failures — a team whose member is failed, as `[replacement]
