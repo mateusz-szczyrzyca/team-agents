@@ -1423,3 +1423,59 @@ async fn the_overdue_note_is_not_given_for_a_round_other_than_the_one_of_the_ses
 
     assert_eq!(note, None);
 }
+
+#[tokio::test]
+async fn the_next_run_of_an_overdue_member_is_briefed_with_the_round_overdue_text() {
+    use crate::daemon::owner::briefing::ReviewFacts;
+    use std::sync::Arc;
+
+    let (_daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let worktree = owner.parts.store.home().worktree_dir(&repo(), &task(2));
+    crate::recorded_worktree::create(owner.parts.store.home(), &worktree, "fixture\n");
+
+    let gathered = owner
+        .briefing_facts(&task(2))
+        .await
+        .unwrap()
+        .expect("the new session of an overdue member is briefed");
+    let review = ReviewFacts::default();
+    let briefed = gathered.briefed(&review);
+    let texts = Arc::clone(&owner.parts.texts);
+    let text = briefed
+        .draft
+        .render_reviewed(&texts, &task(2), "PROMPT", briefed.review, briefed.told)
+        .unwrap();
+
+    assert!(text.contains("went on 130 minutes, over `[limits] round_minutes = 120`"), "{text}");
+    assert!(text.contains("This is your one new session for it."), "{text}");
+    assert!(text.contains("The round is not given to anyone else."), "{text}");
+}
+
+#[tokio::test]
+async fn the_new_session_of_an_overdue_member_of_a_sandboxed_integration_team_is_logged_as_new_session() {
+    use crate::daemon::owner::fixture::LogEvents;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    let (_daemon, owner) =
+        cut_member_overdue(PublicationMode::Integration, "\n[sandbox]\nmode = \"writes\"\n").await;
+
+    let decisions: Vec<_> = logs
+        .named("decision_taken")
+        .into_iter()
+        .filter(|row| row.get("decision").map(String::as_str) == Some("round_overdue"))
+        .collect();
+    assert_eq!(decisions.len(), 1, "{decisions:?}");
+    assert_eq!(decisions[0].get("result").map(String::as_str), Some("\"new_session\""));
+    assert!(logs.named("task_handed_over").is_empty(), "no hand-over is logged");
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert!(!member.given_to_lead(), "the lead is given nothing for the new session");
+    assert_eq!(
+        member.renewals().map(agent_core::state::Renewals::used),
+        Some(0),
+        "the new session is not counted"
+    );
+    assert!(member.awaits_new_session(), "the new session waits for its run");
+}
