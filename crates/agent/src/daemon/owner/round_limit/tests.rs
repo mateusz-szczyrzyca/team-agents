@@ -1502,3 +1502,67 @@ async fn overdue_note_is_not_given_to_a_replacement_taken_over_after_the_cut() {
     let note = owner.overdue_note(&task(2), Trouble::RoundOverdue, &round()).unwrap();
     assert_eq!(note, None);
 }
+
+#[tokio::test]
+async fn a_solo_task_of_a_per_item_team_gets_no_new_session_of_its_own() {
+    use agent_core::state::Crew;
+    use agent_core::status::TaskStatus;
+
+    let crew = Crew::solo(member(1, normal("claude-1"))).unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new("One item.\n\n1. Work\n[ ] 1.1 Fix\n    Do it.\n".to_owned()).unwrap(),
+        crew,
+    );
+    team.record_publication(PublicationMode::PerItem);
+    team.open_round(round(), Some(item()), at(5)).unwrap();
+    team.advance_item(item(), in_progress("claude-1")).unwrap();
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    state
+        .begin_run(
+            &task(1),
+            NewRun {
+                id: run(1),
+                at: at(10),
+                session: None,
+                rounds: vec![round()],
+            },
+        )
+        .unwrap();
+    state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(1)).unwrap();
+    owner
+        .hand_over_overdue(
+            &task(1),
+            &located,
+            at(20),
+            OverdueCut {
+                round: round(),
+                item: item(),
+                minutes: 130,
+                limit: 120,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+
+    let solo = owner.parts.state.find_task(&task(1)).unwrap().member;
+    assert_eq!(
+        solo.overdue_round(),
+        None,
+        "only a member of a team is given a new session, a solo task keeps its path"
+    );
+    assert_ne!(solo.status(), TaskStatus::Queued);
+}
