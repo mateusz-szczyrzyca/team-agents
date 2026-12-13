@@ -1659,3 +1659,61 @@ async fn a_second_overdue_of_a_per_item_member_stops_the_task_and_asks_the_human
     assert_eq!(last.get("result").map(String::as_str), Some("\"asked\""), "{decisions:?}");
     assert!(logs.named("task_handed_over").is_empty(), "no hand-over is logged");
 }
+
+#[tokio::test]
+async fn a_first_overdue_of_a_later_round_gets_a_new_session_not_a_question() {
+    use crate::daemon::owner::fixture::LogEvents;
+    use agent_core::status::TaskStatus;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    let (daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    resume_member_round(&mut owner.parts.state, 7, 35);
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    // A round the member has not had its overdue session in: the first overdue of it is a new session again.
+    let later: RoundId = "round-20261112-090000-zz99".parse().unwrap();
+    let located = owner.locate(&task(2)).unwrap();
+    owner
+        .hand_over_overdue(
+            &task(2),
+            &located,
+            at(40),
+            OverdueCut {
+                round: later.clone(),
+                item: item(),
+                minutes: 150,
+                limit: 120,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Queued);
+    assert_eq!(member.overdue_round(), Some(&later));
+    assert!(
+        !daemon
+            .home
+            .questions_file(&task(2), std::num::NonZeroU32::new(1).unwrap())
+            .exists(),
+        "a first overdue of a round asks nobody"
+    );
+
+    let decisions: Vec<_> = logs
+        .named("decision_taken")
+        .into_iter()
+        .filter(|row| row.get("decision").map(String::as_str) == Some("round_overdue"))
+        .collect();
+    let last = decisions.last().expect("the overdue cut is a decision");
+    assert_eq!(last.get("result").map(String::as_str), Some("\"new_session\""), "{decisions:?}");
+}
