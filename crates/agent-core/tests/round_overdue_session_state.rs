@@ -271,3 +271,75 @@ fn a_replacement_handed_over_in_the_same_second_ends_the_overdue_session() {
         "the round stays spent for the allowance"
     );
 }
+
+/// A state of `BEFORE` whose renewed task is among the reviewers of its team, as an investigator when `investigator`
+/// is true, or as a reviewer otherwise. Its coordinator is another task.
+fn state_with_the_task_among_reviewers(investigator: bool) -> (State, TaskId) {
+    let mut json: serde_json::Value = serde_json::from_str(BEFORE).unwrap();
+    let solo = json["teams"][0]["crew"]["member"].clone();
+    let task: TaskId = solo["task"].as_str().unwrap().parse().unwrap();
+    let mut coordinator = solo.clone();
+    coordinator["task"] = "task-20261212-000001-aaaa".into();
+    coordinator["agent"] = serde_json::json!({"tier": "normal", "name": "codex-2"});
+    coordinator.as_object_mut().unwrap().remove("renewals");
+    let mut item_member = coordinator.clone();
+    item_member["task"] = "task-20261212-000002-bbbb".into();
+    item_member["agent"] = serde_json::json!({"tier": "normal", "name": "codex-4"});
+    let mut reviewer = solo;
+    reviewer["agent"] = serde_json::json!({"tier": "investigator", "name": "codex-3"});
+    if investigator {
+        reviewer["role"] = "investigator".into();
+    }
+    json["teams"][0]["crew"] = serde_json::json!({
+        "kind": "team",
+        "coordinator": coordinator,
+        "members": [item_member],
+        "workers": [],
+    });
+    json["teams"][0]["reviewers"] = serde_json::json!([reviewer]);
+    (State::from_json(&json.to_string()).unwrap(), task)
+}
+
+#[test]
+fn recording_refuses_a_reviewer_which_is_never_started_in_a_new_session() {
+    use agent_core::kinds::Role;
+    use agent_core::state::RenewTaskError;
+
+    let (mut state, task) = state_with_the_task_among_reviewers(false);
+    let round: RoundId = "round-20261111-193001-q1w2".parse().unwrap();
+
+    let refused = state.record_overdue_cut(
+        &task,
+        round,
+        RoundCut {
+            minutes: 130,
+            limit: 120,
+        },
+    );
+    assert!(matches!(
+        refused,
+        Err(RenewTaskError::Role { task: refused_task, role: Role::Reviewer }) if refused_task == task
+    ));
+}
+
+#[test]
+fn recording_refuses_an_investigator_which_is_never_started_in_a_new_session() {
+    use agent_core::kinds::Role;
+    use agent_core::state::RenewTaskError;
+
+    let (mut state, task) = state_with_the_task_among_reviewers(true);
+    let round: RoundId = "round-20261111-193001-q1w2".parse().unwrap();
+
+    let refused = state.record_overdue_cut(
+        &task,
+        round,
+        RoundCut {
+            minutes: 130,
+            limit: 120,
+        },
+    );
+    assert!(matches!(
+        refused,
+        Err(RenewTaskError::Role { task: refused_task, role: Role::Investigator }) if refused_task == task
+    ));
+}
