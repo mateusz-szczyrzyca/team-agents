@@ -218,6 +218,8 @@ pub(super) struct Rig {
     clock: TickingClock,
     pub(super) free_space: agent_runtime::disk::FakeFreeSpace,
     zone: agent_core::local_time::Zone,
+    /// Run hang timeout passed to [`DaemonSetup`]; defaults to 20 s.
+    hang: Duration,
 }
 
 impl Rig {
@@ -271,7 +273,14 @@ impl Rig {
             clock: TickingClock::new(),
             free_space,
             zone,
+            hang: Duration::from_secs(20),
         }
+    }
+
+    /// Sets the run hang timeout used by [`Self::setup`] without changing the 20 s default of [`Self::new`].
+    pub(super) fn with_hang(mut self, hang: Duration) -> Self {
+        self.hang = hang;
+        self
     }
 
     /// The surroundings of this daemon: the environment of the process, with the fake measure of free disk space.
@@ -293,7 +302,7 @@ impl Rig {
                 tick: Duration::from_millis(25),
                 run: RunTimings {
                     poll: Duration::from_millis(20),
-                    hang: Duration::from_secs(20),
+                    hang: self.hang,
                     stop_grace: Duration::from_secs(5),
                 },
             }),
