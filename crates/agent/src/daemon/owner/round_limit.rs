@@ -323,8 +323,9 @@ impl Owner {
     }
 
     /// Whether the overdue task `task` of `role` gets one new session of its own instead of a hand-over: it is a member
-    /// whose lead cannot use its work (a per-item team, or a sandbox that is not off), and no `[replacement]` agent takes
-    /// it over. A member of an integration team without a sandbox keeps the hand-over to its lead.
+    /// whose lead cannot use its work (a per-item team, or a lead whose sandbox is not off, since the lead cannot write
+    /// the member's worktree then), and no `[replacement]` agent takes it over. A member whose lead is not sandboxed keeps
+    /// the hand-over to its lead.
     fn lead_cannot_use_work(&self, task: &TaskId, role: Role, round: &RoundId) -> Result<bool, OwnerError> {
         if role != Role::Member {
             return Ok(false);
@@ -335,15 +336,14 @@ impl Owner {
             .find_task(task)
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
         let per_item = found.team.publication() == PublicationMode::PerItem;
-        let sandboxed = match found.member.agent() {
-            Participant::Normal(name) | Participant::Worker(name) => {
-                self.parts.settings.config.sandbox_mode_of(name) != SandboxMode::Off
-            }
-            Participant::Investigator(_) => false,
-        };
+        // The sandbox that counts is the lead's: the member's own mode decides what the member may write, not what its lead
+        // may write in the member's worktree.
+        let lead_sandboxed = found.team.crew().coordinator().is_some_and(|lead| {
+            self.parts.settings.config.sandbox_mode_of(&lead.agent().agent_name()) != SandboxMode::Off
+        });
         // A member whose overdue session was this round's is not given another one here: the round is asked of the human.
         let not_yet_this_round = found.member.overdue_round() != Some(round);
-        Ok((per_item || sandboxed) && not_yet_this_round && self.lead_or_nobody(task, role)?)
+        Ok((per_item || lead_sandboxed) && not_yet_this_round && self.lead_or_nobody(task, role)?)
     }
 
     /// Begins the one new session of the overdue member `task` for `cut.round` on its own worktree: the same agent, queued,
