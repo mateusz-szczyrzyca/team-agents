@@ -388,12 +388,8 @@ impl Owner {
             .with("minutes", &minutes)?
             .with("limit", &limit)?
             .with("agent", &agent)?;
-        self.write_question_text(task, HarnessPrompt::NoticeRoundOverdue, &values, number, now)
-            .await?;
-        let notice = match self.ask(task, located, now, &mut events).await? {
-            Asked::Recorded(notice) => notice,
-            Asked::Unusable { notice, .. } => Some(notice),
-        };
+        // The task is stopped before the question is written: a question that cannot be written must not leave the member
+        // running with no run to end, so the stop is kept and the human is told of the missing file instead.
         self.move_idle(
             task,
             &located.team,
@@ -409,6 +405,27 @@ impl Owner {
             ),
             "asked",
         );
+        let path = self.parts.store.home().questions_file(task, number);
+        let notice = match self
+            .write_question_text(task, HarnessPrompt::NoticeRoundOverdue, &values, number, now)
+            .await
+        {
+            Ok(()) => match self.ask(task, located, now, &mut events).await? {
+                Asked::Recorded(notice) => notice,
+                Asked::Unusable { notice, .. } => Some(notice),
+            },
+            Err(error) => {
+                let reason = error_chain(&error);
+                tracing::warn!(
+                    event = LogEvent::QuestionsFileInvalid.as_str(),
+                    task = %task,
+                    path = %path.display(),
+                    %reason,
+                    "the question after a second round overdue cannot be written: the task stays stopped"
+                );
+                Some(Notice::QuestionsMissing { file: path, reason })
+            }
+        };
         self.commit(task, located, now, events, notice).await?;
         Ok(())
     }
