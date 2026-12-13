@@ -47,12 +47,19 @@ fn the_overdue_round_of_a_task_is_saved_and_loaded_with_its_renewals() {
 }
 
 /// A state of `BEFORE` whose renewed task has no renewals: it was never started anew.
-fn state_without_renewals() -> (State, TaskId) {
-    let mut json: serde_json::Value = serde_json::from_str(BEFORE).unwrap();
-    let member = json["teams"][0]["crew"]["member"].as_object_mut().unwrap();
-    let task = member["task"].as_str().unwrap().parse().unwrap();
+fn state_without_renewals() -> Result<(State, TaskId), Box<dyn std::error::Error>> {
+    let mut json: serde_json::Value = serde_json::from_str(BEFORE)?;
+    let member = json
+        .pointer_mut("/teams/0/crew/member")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("the state has no member in its first team")?;
+    let task: TaskId = member
+        .get("task")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("the member has no task")?
+        .parse()?;
     member.remove("renewals");
-    (State::from_json(&json.to_string()).unwrap(), task)
+    Ok((State::from_json(&json.to_string())?, task))
 }
 
 #[test]
@@ -96,14 +103,15 @@ fn the_overdue_session_is_no_longer_pending_once_another_session_begins() {
 }
 
 #[test]
-fn recording_refuses_a_task_with_no_renewals() {
+fn recording_refuses_a_task_with_no_renewals() -> Result<(), Box<dyn std::error::Error>> {
     use agent_core::state::RenewTaskError;
 
-    let (mut state, task) = state_without_renewals();
+    let (mut state, task) = state_without_renewals()?;
     let round: RoundId = "round-20261111-193001-q1w2".parse().unwrap();
 
     let refused = state.record_overdue_round(&task, round, 130, 120);
     assert!(matches!(refused, Err(RenewTaskError::NoRenewals { task: refused_task }) if refused_task == task));
+    Ok(())
 }
 
 #[test]
