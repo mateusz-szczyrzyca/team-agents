@@ -1210,15 +1210,10 @@ async fn the_new_session_of_an_overdue_member_is_briefed_with_its_round_item_and
         .overdue_note(&task(2), Trouble::RoundOverdue)
         .unwrap()
         .expect("the new session of an overdue round has its reason");
-    let limit = owner.parts.settings.config.limits().round_minutes;
-    let found = owner.parts.state.find_task(&task(2)).unwrap();
-    let opened = found.team.round(&round()).unwrap().opened_at();
-    let started = found.member.renewals().unwrap().at();
-    let minutes = (started.as_utc() - opened.as_utc()).whole_minutes();
     assert!(note.contains(&format!("round {}", round())), "{note}");
     assert!(note.contains("(item 1.1)"), "{note}");
-    assert!(note.contains(&format!("went on {minutes} minutes")), "{note}");
-    assert!(note.contains(&format!("`[limits] round_minutes = {limit}`")), "{note}");
+    assert!(note.contains("went on 130 minutes"), "{note}");
+    assert!(note.contains("`[limits] round_minutes = 120`"), "{note}");
 }
 
 #[tokio::test]
