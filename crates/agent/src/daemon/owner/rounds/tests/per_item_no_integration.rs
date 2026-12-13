@@ -70,7 +70,7 @@ async fn merging_one_item_does_not_resend_member_finished_in_per_item_mode() {
     .unwrap();
     rig.start().await;
 
-    let (team, _tasks) = rig
+    let (_team, _tasks) = rig
         .run(
             &["inv-lead", "claude-1", "claude-2"],
             PARALLEL,
@@ -78,34 +78,32 @@ async fn merging_one_item_does_not_resend_member_finished_in_per_item_mode() {
             Some("inv-lead"),
         )
         .await;
-    let state = rig
-        .state_where("1.1 merges and 2.1 has its own pull request", |state| {
-            state.team(&team).is_some_and(|found| {
-                let merged_1 = found.item("1.1".parse().unwrap()).is_some_and(|item| {
-                    matches!(
-                        item.phase(),
-                        ItemPhase::Done {
-                            completion: Completion::Merged { .. }
-                        }
-                    )
-                });
-                let has_pr_2 = found
-                    .item("2.1".parse().unwrap())
-                    .is_some_and(|item| pull_of(item.phase()).is_some());
-                merged_1 && has_pr_2
-            })
-        })
-        .await;
+    // The team is removed once 2.1 merges as well, and then no state can hold again: the wait is on the fake GitHub's
+    // pull requests, which keep every merge and every pull request.
+    rig.wait_for("1.1 merged and 2.1 has its own pull request", || {
+        let pulls = rig.github.pulls();
+        pulls
+            .iter()
+            .any(|pull| pull.merged && pull.head.starts_with("agents/claude-1/"))
+            && pulls.iter().any(|pull| pull.head.starts_with("agents/claude-2/"))
+    })
+    .await;
     let to_lead = bus_messages_to(&rig, "inv-lead");
     rig.stop().await.unwrap();
 
-    let found = state.team(&team).unwrap();
-    let pr_1 = pull_of(found.item("1.1".parse().unwrap()).unwrap().phase()).unwrap();
-    let pr_2 = pull_of(found.item("2.1".parse().unwrap()).unwrap().phase()).unwrap();
+    let pulls = rig.github.pulls();
+    let pr_1 = pulls
+        .iter()
+        .find(|pull| pull.title.contains("1.1") && !pull.title.contains("2.1"))
+        .unwrap();
+    let pr_2 = pulls
+        .iter()
+        .find(|pull| pull.title.contains("2.1") && !pull.title.contains("1.1"))
+        .unwrap();
     assert_ne!(pr_1.number, pr_2.number, "each item must have its own pull request");
-    assert_ne!(pr_1.branch, pr_2.branch);
-    assert!(pr_1.branch.as_str().starts_with("agents/claude-1/"), "{}", pr_1.branch);
-    assert!(pr_2.branch.as_str().starts_with("agents/claude-2/"), "{}", pr_2.branch);
+    assert_ne!(pr_1.head, pr_2.head);
+    assert!(pr_1.head.starts_with("agents/claude-1/"), "{}", pr_1.head);
+    assert!(pr_2.head.starts_with("agents/claude-2/"), "{}", pr_2.head);
     assert_eq!(rig.github.pulls().len(), 2);
 
     let finished_2_1 = to_lead
