@@ -62,9 +62,11 @@ fn exercise(mode: &str) {
         .join("worktrees/example")
         .join(&task)
         .join(".hosted-report.json");
-    eventually("hosted client report", &world.watching(&report_path), || {
-        report_path.exists()
-    });
+    eventually(
+        "hosted client report",
+        &world.watching(&[report_path.with_extension("tmp"), report_path.clone()]),
+        || report_path.exists(),
+    );
     let report: serde_json::Value = serde_json::from_slice(&std::fs::read(report_path).unwrap()).unwrap();
     assert_eq!(report["write"], "refused", "{report}");
     assert_eq!(report["state"], "refused", "{report}");
@@ -159,9 +161,11 @@ fn hosted_proof(mode: &str) {
         .join("worktrees/example")
         .join(&task)
         .join(".hosted-report.json");
-    eventually("hosted proof report", &world.watching(&report_path), || {
-        report_path.exists()
-    });
+    eventually(
+        "hosted proof report",
+        &world.watching(&[report_path.with_extension("tmp"), report_path.clone()]),
+        || report_path.exists(),
+    );
     let report: serde_json::Value = serde_json::from_slice(&std::fs::read(report_path).unwrap()).unwrap();
     assert_eq!(report["state"], "refused", "{report}");
     assert_eq!(report["delegate"]["result"]["isError"], true, "{report}");
@@ -331,9 +335,11 @@ fn delegate_refusal(mode: &str) {
         .join("worktrees/example")
         .join(&task)
         .join(".delegate-report.json");
-    eventually("delegate report", &world.watching(&report_path), || {
-        report_path.exists()
-    });
+    eventually(
+        "delegate report",
+        &world.watching(&[report_path.with_extension("tmp"), report_path.clone()]),
+        || report_path.exists(),
+    );
     let report: serde_json::Value = serde_json::from_slice(&std::fs::read(report_path).unwrap()).unwrap();
     assert_eq!(report["delegate"]["result"]["isError"], true, "{mode}: {report}");
     let answer = report["delegate"]["result"]["content"][0]["text"]
