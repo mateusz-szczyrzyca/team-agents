@@ -320,7 +320,7 @@ pub(crate) enum OwnerError {
     #[error("cannot recover the state")]
     Recovery(#[from] RecoveryError),
     /// The new session of a task for its overdue round cannot be begun and recorded: the task has no run to begin it after,
-    /// or no renewals to keep the round in.
+    /// or no renewals to store the round with (the round is stored on the member, which needs its renewals).
     #[error("the overdue round of task {task} cannot be recorded: no new session can begin for it")]
     OverdueRoundUnrecorded {
         /// The task.

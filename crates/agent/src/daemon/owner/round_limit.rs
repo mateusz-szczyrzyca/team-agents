@@ -1,5 +1,6 @@
 //! The limit of a round, `[limits] round_minutes`: the run of a task whose item has gone on longer than the limit without
-//! its pull request in review is cut, and the task is handed over through `[replacement]` as a task whose runs went bad
+//! its pull request in review is cut. An overdue member that its lead cannot use (a per-item team, or a sandboxed lead) gets
+//! one new session of its own first; any other task is handed over through `[replacement]` as a task whose runs went bad
 //! is — to another agent, briefed in a new session, or to the lead. With nobody to take it over the task fails and the
 //! human is told.
 //!
@@ -341,7 +342,8 @@ impl Owner {
         let lead_sandboxed = found.team.crew().coordinator().is_some_and(|lead| {
             self.parts.settings.config.sandbox_mode_of(&lead.agent().agent_name()) != SandboxMode::Off
         });
-        // A member whose overdue session was this round's is not given another one here: the round is asked of the human.
+        // A member whose overdue session was already this round's gets no second one: it falls through to the hand-over of
+        // `hand_over_overdue`, as a member of an integration team with the sandbox off does.
         let not_yet_this_round = found.member.overdue_round() != Some(round);
         Ok((per_item || lead_sandboxed) && not_yet_this_round && self.lead_or_nobody(task, role)?)
     }
@@ -356,8 +358,9 @@ impl Owner {
         cut: OverdueCut,
         mut events: Vec<EventKind>,
     ) -> Result<(), OwnerError> {
-        // The session and its round are kept together: a task with no run to begin a session after, or without renewals to
-        // keep the round in, would get a new session again at every overdue cut, so it is refused rather than left as is.
+        // The session and its round are recorded together: a task with no run to begin a session after, or without renewals
+        // to store the round with (it is stored on the member), would get a new session again at every overdue cut, so it is
+        // refused rather than left as is.
         let begun = self
             .parts
             .state
@@ -381,10 +384,12 @@ impl Owner {
         Ok(())
     }
 
-    /// Ends the run `cut` was made for and hands its task over under `[replacement]`, as a task whose runs went bad with
-    /// [`Trouble::RoundOverdue`]: to another agent, which is briefed in a new session; to the lead, which is given the
-    /// work; or to nobody, and the task fails with a notice to the human. The run ended as a stop, which no retry, turn
-    /// count or rejection counts; the briefing of the agent or the lead that takes it over shows what it left.
+    /// Ends the run `cut` was made for. An overdue member that its lead cannot use and that had no overdue session this round
+    /// begins its one new session of its own ([`Self::begin_overdue_session`]). Any other task is handed over under
+    /// `[replacement]`, as a task whose runs went bad with [`Trouble::RoundOverdue`]: to another agent, which is briefed in a
+    /// new session; to the lead, which is given the work; or to nobody, and the task fails with a notice to the human. The run
+    /// ended as a stop, which no retry, turn count or rejection counts; the briefing of the agent or the lead that takes it
+    /// over shows what it left.
     ///
     /// # Errors
     /// [`OwnerError`] when the run cannot be ended, the task handed over or moved, or the state saved.
