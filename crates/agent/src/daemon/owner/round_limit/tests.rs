@@ -1728,3 +1728,46 @@ async fn a_first_overdue_of_a_later_round_gets_a_new_session_not_a_question() {
         "{decisions:?}"
     );
 }
+
+#[tokio::test]
+async fn a_second_overdue_whose_question_cannot_be_written_still_stops_the_task() {
+    use agent_core::state::{IdleCause, StopCause};
+    use agent_core::status::TaskStatus;
+
+    let (daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    resume_member_round(&mut owner.parts.state, 7, 35);
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    // The question's file cannot be written: a directory stands where it goes.
+    let path = daemon
+        .home
+        .questions_file(&task(2), std::num::NonZeroU32::new(1).unwrap());
+    std::fs::create_dir_all(&path).unwrap();
+    let located = owner.locate(&task(2)).unwrap();
+    owner
+        .hand_over_overdue(
+            &task(2),
+            &located,
+            at(40),
+            OverdueCut {
+                round: round(),
+                item: item(),
+                minutes: 150,
+                limit: 120,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Stopped);
+    assert_eq!(member.idle(), Some(IdleCause::Stopped(StopCause::RoundOverdue)));
+    assert!(!member.given_to_lead(), "the lead is given nothing for the second overdue");
+}
