@@ -595,6 +595,30 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
     }
 
     #[test]
+    fn patience_is_renewed_when_a_nested_file_of_a_watched_directory_grows() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let task = dir.path().join("tasks/task-1");
+        std::fs::create_dir_all(task.join("runs")).expect("task directory");
+        let nested = task.join("runs/1.log");
+        std::fs::write(&nested, b"ab").expect("first write");
+        let watch = std::slice::from_ref(&task);
+        let t0 = Instant::now();
+        let mut patience = test_patience(t0, watched(watch));
+        std::fs::write(&nested, b"abcd").expect("grow the nested file");
+        let grown = Duration::from_secs(30);
+        assert_eq!(patience.observe(t0 + grown, watched(watch)), None);
+        assert_eq!(
+            patience.observe(t0 + grown + Duration::from_secs(35), watched(watch)),
+            None,
+            "the growth at 30 s renews the wait: 35 s later it has not been idle for 60 s"
+        );
+        assert_eq!(
+            patience.observe(t0 + grown + PATIENCE, watched(watch)),
+            Some(Expired::Idle)
+        );
+    }
+
+    #[test]
     fn patience_expires_at_the_ceiling_despite_progress() {
         let t0 = Instant::now();
         let mut patience = test_patience(t0, vec![Some((1, 0))]);
@@ -662,8 +686,9 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             vec![self.home.join("state.json")]
         }
 
-        /// The progress files of the daemon, plus `files`: what a wait for a task's output watches, the output itself
-        /// and the temporary file it is written through, so the wait sees the task write before the final rename.
+        /// The progress files of the daemon, plus `files`: what a wait watches besides the daemon. A wait for a task
+        /// passes the final report file, which appears when the task is done, and the task's directory, which renews
+        /// the wait as the task writes its files (see [`look_at`]).
         fn watching(&self, files: &[PathBuf]) -> Vec<PathBuf> {
             let mut watch = self.progress_files();
             watch.extend(files.iter().cloned());
