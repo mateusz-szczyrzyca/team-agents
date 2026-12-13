@@ -16,7 +16,7 @@ use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::protocol::EventKind;
 use agent_core::state::{
-    ItemPhase, Participant, Question, QuestionState, Round, RunEnd, RunState, State, StopCause, TaskRef, Timestamp,
+    ItemPhase, Question, QuestionState, Round, RunEnd, RunState, State, StopCause, TaskRef, Timestamp,
 };
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::process::error_chain;
@@ -362,7 +362,14 @@ impl Owner {
             .parts
             .state
             .begin_holder_session(task, Trouble::RoundOverdue, now)?;
-        if !begun || !self.parts.state.mark_overdue_round(task, cut.round.clone())? {
+        if !begun
+            || !self.parts.state.record_overdue_round(
+                task,
+                cut.round.clone(),
+                u64::from(cut.minutes),
+                u64::from(cut.limit),
+            )?
+        {
             return Err(OwnerError::OverdueRoundUnrecorded { task: task.clone() });
         }
         self.move_to(task, &located.team, TaskStatus::Queued, &mut events)?;

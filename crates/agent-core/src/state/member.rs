@@ -347,6 +347,11 @@ impl CheckedMut<'_, Member> {
         self.value.mark_overdue_round(round)
     }
 
+    /// See [`Member::record_overdue_round`].
+    pub(crate) fn record_overdue_round(&mut self, round: RoundId, minutes: u64, limit: u64) -> bool {
+        self.value.record_overdue_round(round, minutes, limit)
+    }
+
     /// See [`Member::lead_told`].
     pub(crate) fn lead_told(&mut self) {
         self.value.lead_told();
@@ -1063,9 +1068,14 @@ impl Member {
         true
     }
 
-    /// Records the overdue session of the task, cut at `minutes` against `limit`; `false` for a task with no renewals.
-    pub(crate) fn record_overdue_round(&mut self, _round: RoundId, _minutes: u64, _limit: u64) -> bool {
-        false
+    /// Records the overdue session of the task, cut at `minutes` against `limit`, begun at the time of its renewals;
+    /// `false` for a task with no renewals, which records nothing.
+    pub(crate) fn record_overdue_round(&mut self, round: RoundId, minutes: u64, limit: u64) -> bool {
+        let Some(renewals) = self.renewals.as_ref() else {
+            return false;
+        };
+        self.overdue_round = Some(renewal::OverdueRound::new(round, minutes, limit, renewals.at()));
+        true
     }
 
     /// The round of the overdue session of the task, when the session began for an overdue round.
@@ -1077,7 +1087,9 @@ impl Member {
     /// The overdue session of the task while it is the session that began it: `None` once another session began.
     #[must_use]
     pub fn overdue_session(&self) -> Option<&renewal::OverdueRound> {
-        None
+        let session = self.overdue_round.as_ref()?;
+        let renewals = self.renewals.as_ref()?;
+        (renewals.at() == session.at()).then_some(session)
     }
 
     /// Records the start of a new session, by `start`, after `trouble`, at `at`; `false` for a task with no run.

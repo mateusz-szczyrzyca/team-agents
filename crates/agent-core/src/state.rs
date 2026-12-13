@@ -1244,18 +1244,35 @@ impl State {
     }
 
     /// Records the overdue session of `task`: the round `round` the round limit cut after `minutes` against `limit`, begun
-    /// with the task's renewals. Returns `false` when nothing was recorded.
+    /// with the task's renewals, so that the session can say what the cut said. Returns `true` once it is recorded.
     ///
     /// # Errors
-    /// [`RenewTaskError`] when the task is not in the state, is of a worker or a reviewer, or has no renewals.
+    /// [`RenewTaskError`] when the task is not in the state, is of a worker, a reviewer or an investigator, or has no
+    /// renewals to keep the session in.
     pub fn record_overdue_round(
         &mut self,
-        _task: &TaskId,
-        _round: crate::ids::RoundId,
-        _minutes: u64,
-        _limit: u64,
+        task: &TaskId,
+        round: crate::ids::RoundId,
+        minutes: u64,
+        limit: u64,
     ) -> Result<bool, RenewTaskError> {
-        Ok(false)
+        let (role, mut member) = self
+            .find_task_mut(task)
+            .ok_or_else(|| RenewTaskError::NoTask { task: task.clone() })?;
+        match role {
+            Role::Solo | Role::Coordinator | Role::Member => {}
+            Role::Worker | Role::Reviewer | Role::Investigator => {
+                return Err(RenewTaskError::Role {
+                    task: task.clone(),
+                    role,
+                });
+            }
+        }
+        if member.record_overdue_round(round, minutes, limit) {
+            Ok(true)
+        } else {
+            Err(RenewTaskError::NoRenewals { task: task.clone() })
+        }
     }
 
     /// Records the round of the overdue session of `task`; `false` for a task that has no renewals to keep it in.
