@@ -113,7 +113,9 @@ pub struct AnswerBeforeQuestion {
 impl Question {
     /// Points the question at `file`, where its questions file now is: the daemon moves the file of an earlier version
     /// into the records. The number, the time asked and the answer state are kept.
-    pub fn relocate(&mut self, _file: AbsolutePath) {}
+    pub fn relocate(&mut self, file: AbsolutePath) {
+        self.file = file;
+    }
 
     /// Questions that have just been asked.
     #[must_use]

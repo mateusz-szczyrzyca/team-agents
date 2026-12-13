@@ -11,6 +11,7 @@ use super::checked::CheckedMut;
 use super::holding;
 use super::idle_cause::IdleCause;
 use super::plan::{PlanKeeping, PlanReason, RunningPlanCheck};
+use crate::config::AbsolutePath;
 use super::question::{AnswerBeforeQuestion, AnsweredVia, Question};
 use super::renewal::{self, RoundCut};
 use super::run::{Run, RunEnd, RunError, RunState};
@@ -407,6 +408,14 @@ impl CheckedMut<'_, Member> {
     /// [`QuestionError`]: the last questions are open, their number is not the next one, or the numbers are used up.
     pub fn ask_question(&mut self, question: Question) -> Result<(), QuestionError> {
         self.value.ask_question(question)
+    }
+
+    /// See [`Member::relocate_question`].
+    ///
+    /// # Errors
+    /// [`QuestionError::NoSuchQuestions`] when the task asked no questions with `number`.
+    pub fn relocate_question(&mut self, number: NonZeroU32, file: AbsolutePath) -> Result<(), QuestionError> {
+        self.value.relocate_question(number, file)
     }
 
     /// See [`Member::answer_question`].
@@ -1367,6 +1376,20 @@ impl Member {
     pub fn ask_question(&mut self, question: Question) -> Result<(), QuestionError> {
         check_next_question(self.questions.last(), &question)?;
         self.questions.push(question);
+        Ok(())
+    }
+
+    /// Points the questions `number` at `file`, where the daemon moved their file; see [`Question::relocate`].
+    ///
+    /// # Errors
+    /// [`QuestionError::NoSuchQuestions`] when the task asked no questions with `number`.
+    pub fn relocate_question(&mut self, number: NonZeroU32, file: AbsolutePath) -> Result<(), QuestionError> {
+        let question = self
+            .questions
+            .iter_mut()
+            .find(|question| question.number() == number)
+            .ok_or(QuestionError::NoSuchQuestions { number })?;
+        question.relocate(file);
         Ok(())
     }
 
