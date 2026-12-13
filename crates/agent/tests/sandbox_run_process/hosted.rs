@@ -62,7 +62,9 @@ fn exercise(mode: &str) {
         .join("worktrees/example")
         .join(&task)
         .join(".hosted-report.json");
-    eventually("hosted client report", || report_path.exists());
+    eventually("hosted client report", &world.watching(&report_path), || {
+        report_path.exists()
+    });
     let report: serde_json::Value = serde_json::from_slice(&std::fs::read(report_path).unwrap()).unwrap();
     assert_eq!(report["write"], "refused", "{report}");
     assert_eq!(report["state"], "refused", "{report}");
@@ -73,7 +75,7 @@ fn exercise(mode: &str) {
     assert!(report["board"]["result"].is_object(), "{report}");
     assert_ne!(report["board"]["result"]["isError"], true, "{report}");
     world.wait_task_finished(&task);
-    eventually("bus socket removed", || {
+    eventually("bus socket removed", &world.progress_files(), || {
         !world.home.join("sockets").join(format!("bus-{task}.sock")).exists()
     });
 }
@@ -157,7 +159,9 @@ fn hosted_proof(mode: &str) {
         .join("worktrees/example")
         .join(&task)
         .join(".hosted-report.json");
-    eventually("hosted proof report", || report_path.exists());
+    eventually("hosted proof report", &world.watching(&report_path), || {
+        report_path.exists()
+    });
     let report: serde_json::Value = serde_json::from_slice(&std::fs::read(report_path).unwrap()).unwrap();
     assert_eq!(report["state"], "refused", "{report}");
     assert_eq!(report["delegate"]["result"]["isError"], true, "{report}");
@@ -174,7 +178,9 @@ fn hosted_proof(mode: &str) {
             "the hosted bus must not run in the sandbox: {record}"
         );
         let pid = record["pid"].as_u64().unwrap();
-        eventually("hosted process reaped", || !Path::new(&format!("/proc/{pid}")).exists());
+        eventually("hosted process reaped", &world.progress_files(), || {
+            !Path::new(&format!("/proc/{pid}")).exists()
+        });
     }
     assert!(
         !world
@@ -184,7 +190,7 @@ fn hosted_proof(mode: &str) {
             .join(".wake-ran")
             .exists()
     );
-    eventually("proof socket removed", || {
+    eventually("proof socket removed", &world.progress_files(), || {
         !world.home.join("sockets").join(format!("bus-{task}.sock")).exists()
     });
 }
@@ -300,7 +306,9 @@ fn delegate_refusal(mode: &str) {
         std::fs::write(unsettled.join(format!("request-workspace-{n}.json")), record).unwrap();
     }
     // The socket file can exist before the daemon listens on it: wait until the daemon answers a request.
-    eventually("the daemon answers", || world.agent(&["status"]).status.success());
+    eventually("the daemon answers", &world.progress_files(), || {
+        world.agent(&["status"]).status.success()
+    });
     let list = world.run_tmp.join("hosted-delegate-list.md");
     std::fs::write(&list, "Hosted delegate.\n\n1. Check\n[ ] 1.1 Exercise the bus\n").unwrap();
     let started = world.agent(&[
@@ -323,7 +331,9 @@ fn delegate_refusal(mode: &str) {
         .join("worktrees/example")
         .join(&task)
         .join(".delegate-report.json");
-    eventually("delegate report", || report_path.exists());
+    eventually("delegate report", &world.watching(&report_path), || {
+        report_path.exists()
+    });
     let report: serde_json::Value = serde_json::from_slice(&std::fs::read(report_path).unwrap()).unwrap();
     assert_eq!(report["delegate"]["result"]["isError"], true, "{mode}: {report}");
     let answer = report["delegate"]["result"]["content"][0]["text"]

@@ -31,8 +31,12 @@ mod sandbox_run_process {
     use rustix::process::{Pid, Signal};
     use tokio_util::sync::CancellationToken;
 
-    /// Maximum wait for daemon transitions in end-to-end tests.
+    /// How long a wait for a daemon transition may go without progress in its watched files before it fails.
     const PATIENCE: Duration = Duration::from_secs(60);
+
+    /// The most a wait for a daemon transition may last in all, progress or not: a wait that goes on this long is a
+    /// hang, not a slow daemon.
+    const CEILING: Duration = Duration::from_secs(600);
 
     /// Fake `claude` CLI script placed under `<temp>/bin/cli/fake-claude.sh`.
     ///
@@ -422,12 +426,46 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         }
     }
 
-    fn eventually(what: &str, mut check: impl FnMut() -> bool) {
-        let deadline = Instant::now() + PATIENCE;
-        while !check() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+    /// Waits until `check` holds. The wait gives up after [`PATIENCE`] without progress, and never after [`CEILING`].
+    /// Progress is a change of a file in `watch`: one that appears, or grows, or is written again. A fixed deadline
+    /// fails under load for no cause in the code, since the daemon and the commands it runs can each take seconds.
+    fn eventually(what: &str, watch: &[PathBuf], mut check: impl FnMut() -> bool) {
+        let started = Instant::now();
+        let mut seen = watched(watch);
+        let mut progress_at = started;
+        loop {
+            if check() {
+                return;
+            }
+            let now = Instant::now();
+            let current = watched(watch);
+            if current != seen {
+                seen = current;
+                progress_at = now;
+            }
+            assert!(
+                now.duration_since(started) < CEILING,
+                "timed out waiting for {what} after {CEILING:?}"
+            );
+            assert!(
+                now.duration_since(progress_at) < PATIENCE,
+                "timed out waiting for {what}: no progress for {PATIENCE:?}"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// The look of each file of `watch`: `None` while the file is missing, otherwise its length and its modification
+    /// time. Two looks that differ show progress; a missing file is a state of its own, not an error of the wait.
+    fn watched(watch: &[PathBuf]) -> Vec<Option<(u64, Option<std::time::SystemTime>)>> {
+        watch
+            .iter()
+            .map(|path| {
+                std::fs::metadata(path)
+                    .ok()
+                    .map(|meta| (meta.len(), meta.modified().ok()))
+            })
+            .collect()
     }
 
     fn host_caps() -> (bool, bool, bool, bool, bool) {
@@ -472,6 +510,24 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
     }
 
     impl SandboxWorld {
+        /// The files that show the daemon moving on: its state and its history, the two files a daemon writes as a run
+        /// goes. The names are the on-disk layout of `docs/state.md`; the daemon's own log is not kept here, since its
+        /// output goes to null in these tests.
+        fn progress_files(&self) -> Vec<PathBuf> {
+            vec![
+                self.home.join("state.json"),
+                self.home.join("history.db"),
+                self.home.join("history.db-wal"),
+            ]
+        }
+
+        /// The progress files of the daemon, plus `file`, a file the test waits for and that a task writes.
+        fn watching(&self, file: &Path) -> Vec<PathBuf> {
+            let mut watch = self.progress_files();
+            watch.push(file.to_path_buf());
+            watch
+        }
+
         fn new(sandbox_mode: Option<&str>) -> Self {
             let dir = tempfile::tempdir().expect("tempdir");
             let root = dir.path().canonicalize().expect("canonicalize");
@@ -602,7 +658,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             let pid = daemon.id();
             std::fs::write(self.run_tmp.join("daemon.pid"), format!("{pid}\n")).expect("write daemon.pid");
             let socket = self.home.join("agent.sock");
-            eventually("agent.sock", || socket.exists());
+            eventually("agent.sock", &self.progress_files(), || socket.exists());
             self.daemon = Some(daemon);
             pid
         }
@@ -644,7 +700,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
 
         fn first_task_id(&self) -> String {
             let tasks_dir = self.home.join("tasks");
-            eventually("a task directory", || {
+            eventually("a task directory", &self.progress_files(), || {
                 std::fs::read_dir(&tasks_dir)
                     .ok()
                     .and_then(|mut it| it.next())
@@ -776,7 +832,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         let task = world.first_task_id();
 
         if !fs_write {
-            eventually("task fails without Landlock", || {
+            eventually("task fails without Landlock", &world.progress_files(), || {
                 let st = world.status_tasks();
                 st.contains(&task) && st.contains("failed")
             });
@@ -858,7 +914,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         );
 
         let tasks_dir = world.home.join("tasks");
-        eventually("two team tasks", || {
+        eventually("two team tasks", &world.progress_files(), || {
             std::fs::read_dir(&tasks_dir).ok().map_or(0, |it| {
                 it.filter_map(Result::ok)
                     .filter(|e| e.file_name().to_string_lossy().starts_with("task-"))
@@ -880,7 +936,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         std::fs::write(world.run_tmp.join("teammate_q.path"), format!("{}\n", mate_q.display())).expect("write path");
 
         if !(fs_write && fs_read) {
-            eventually("task fails without Landlock full", || {
+            eventually("task fails without Landlock full", &world.progress_files(), || {
                 let st = world.status_tasks();
                 st.contains(&task) && st.contains("failed")
             });
