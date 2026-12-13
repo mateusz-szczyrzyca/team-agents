@@ -1566,3 +1566,25 @@ async fn a_solo_task_of_a_per_item_team_gets_no_new_session_of_its_own() {
     );
     assert_ne!(solo.status(), TaskStatus::Queued);
 }
+
+#[tokio::test]
+async fn the_overdue_note_of_a_round_the_team_does_not_have_is_an_error() {
+    use crate::daemon::owner::briefing::BriefingProblem;
+    use agent_core::decide::ladder::Trouble;
+    use agent_core::state::RoundCut;
+
+    let (_daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let foreign: RoundId = "round-20261111-193001-zz9z".parse().unwrap();
+    owner
+        .parts
+        .state
+        .record_overdue_cut(&task(2), foreign.clone(), RoundCut { minutes: 130, limit: 120 })
+        .unwrap();
+
+    let result = owner.overdue_note(&task(2), Trouble::RoundOverdue, &foreign);
+
+    assert!(
+        matches!(result, Err(BriefingProblem::OverdueRound { ref task, ref round }) if *task == self::task(2) && *round == foreign),
+        "a round the team has no record of cannot be briefed: {result:?}"
+    );
+}
