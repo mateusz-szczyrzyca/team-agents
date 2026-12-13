@@ -297,6 +297,16 @@ pub enum RenewTaskError {
     },
 }
 
+/// What the round limit counted when it cut an overdue round: the minutes the round had gone on and the limit it went
+/// past. The fields are named so that the two numbers cannot be exchanged where a cut is recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoundCut {
+    /// The whole minutes the round had gone on at the cut, as the round clock counted them.
+    pub minutes: u64,
+    /// The `[limits] round_minutes` the round went past, in minutes.
+    pub limit: u64,
+}
+
 /// The overdue session of a task: the round the round limit cut, the minutes it went on and the limit it went past when
 /// it was cut, and when the session began (the `at` of the task's renewals then). It is kept on the member, beside its
 /// renewals, so that the briefing of the session says what the cut said, also after a restart of the daemon.
@@ -319,11 +329,11 @@ pub struct OverdueRound {
 
 impl OverdueRound {
     /// The overdue session of `round`, cut after `minutes` against `limit`, which began at `at`.
-    pub(crate) const fn new(round: RoundId, minutes: u64, limit: u64, at: Timestamp, holders: usize) -> Self {
+    pub(crate) const fn new(round: RoundId, cut: RoundCut, at: Timestamp, holders: usize) -> Self {
         Self {
             round,
-            minutes,
-            limit,
+            minutes: cut.minutes,
+            limit: cut.limit,
             at,
             holders,
         }

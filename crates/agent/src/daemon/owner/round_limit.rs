@@ -17,7 +17,7 @@ use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::protocol::EventKind;
 use agent_core::state::{
-    ItemPhase, Question, QuestionState, Round, RunEnd, RunState, State, StopCause, TaskRef, Timestamp,
+    ItemPhase, Question, QuestionState, Round, RoundCut, RunEnd, RunState, State, StopCause, TaskRef, Timestamp,
 };
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::process::error_chain;
@@ -370,7 +370,14 @@ impl Owner {
         }
         self.parts
             .state
-            .record_overdue_round(task, cut.round.clone(), cut.minutes, u64::from(cut.limit))?;
+            .record_overdue_cut(
+                task,
+                cut.round.clone(),
+                RoundCut {
+                    minutes: cut.minutes,
+                    limit: u64::from(cut.limit),
+                },
+            )?;
         self.move_to(task, &located.team, TaskStatus::Queued, &mut events)?;
         agent_runtime::history::log_decision(
             "round_overdue",

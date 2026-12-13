@@ -11,7 +11,7 @@ use super::holding;
 use super::idle_cause::IdleCause;
 use super::plan::{PlanKeeping, PlanReason, RunningPlanCheck};
 use super::question::{AnswerBeforeQuestion, AnsweredVia, Question};
-use super::renewal;
+use super::renewal::{self, RoundCut};
 use super::run::{Run, RunEnd, RunError, RunState};
 use super::values::{CommitId, SessionId, Timestamp};
 use crate::decide::ladder;
@@ -343,8 +343,8 @@ impl CheckedMut<'_, Member> {
     }
 
     /// See [`Member::record_overdue_round`].
-    pub(crate) fn record_overdue_round(&mut self, round: RoundId, minutes: u64, limit: u64) -> bool {
-        self.value.record_overdue_round(round, minutes, limit)
+    pub(crate) fn record_overdue_round(&mut self, round: RoundId, cut: RoundCut) -> bool {
+        self.value.record_overdue_round(round, cut)
     }
 
     /// See [`Member::lead_told`].
@@ -1056,18 +1056,12 @@ impl Member {
 
     /// Records the overdue session of the task, cut at `minutes` against `limit`, begun at the time of its renewals;
     /// `false` for a task with no renewals, which records nothing.
-    pub(crate) fn record_overdue_round(&mut self, round: RoundId, minutes: u64, limit: u64) -> bool {
+    pub(crate) fn record_overdue_round(&mut self, round: RoundId, cut: RoundCut) -> bool {
         let Some(renewals) = self.renewals.as_ref() else {
             return false;
         };
         let holders = self.past_holders.len();
-        self.overdue_round = Some(renewal::OverdueRound::new(
-            round,
-            minutes,
-            limit,
-            renewals.at(),
-            holders,
-        ));
+        self.overdue_round = Some(renewal::OverdueRound::new(round, cut, renewals.at(), holders));
         true
     }
 

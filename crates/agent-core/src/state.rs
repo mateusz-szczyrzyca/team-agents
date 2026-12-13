@@ -101,7 +101,7 @@ pub use limit_readings::{KeptReading, LimitReadings, ReadingOwner, keep_reading}
 pub use member::{Member, MemberError, MemberMut, Participant, QuestionError};
 pub use plan::{PlanFault, PlanKeeping, PlanReason, PlanStage, RunningPlanCheck, SeededStep, StepMismatch};
 pub use question::{AnswerBeforeQuestion, AnsweredVia, Question, QuestionState};
-pub use renewal::{InvalidRenewalLimit, OverdueRound, RenewTaskError, RenewalError, RenewalLimit, Renewals};
+pub use renewal::{InvalidRenewalLimit, OverdueRound, RenewTaskError, RenewalError, RenewalLimit, Renewals, RoundCut};
 pub use round::{ClosedBeforeOpened, Round, RoundEnd, RoundLife};
 pub use run::{Run, RunEnd, RunError, RunState};
 pub use stop_cause::StopCause;
@@ -1249,12 +1249,11 @@ impl State {
     /// # Errors
     /// [`RenewTaskError`] when the task is not in the state, is of a worker, a reviewer or an investigator, or has no
     /// renewals to keep the session in.
-    pub fn record_overdue_round(
+    pub fn record_overdue_cut(
         &mut self,
         task: &TaskId,
         round: crate::ids::RoundId,
-        minutes: u64,
-        limit: u64,
+        cut: RoundCut,
     ) -> Result<(), RenewTaskError> {
         let (role, mut member) = self
             .find_task_mut(task)
@@ -1268,11 +1267,26 @@ impl State {
                 });
             }
         }
-        if member.record_overdue_round(round, minutes, limit) {
+        if member.record_overdue_round(round, cut) {
             Ok(())
         } else {
             Err(RenewTaskError::NoRenewals { task: task.clone() })
         }
+    }
+
+    /// Records the overdue session of `task` for the round `round` cut after `minutes` against `limit`: the same as
+    /// [`State::record_overdue_cut`], with the two numbers given in order.
+    ///
+    /// # Errors
+    /// The same as [`State::record_overdue_cut`].
+    pub fn record_overdue_round(
+        &mut self,
+        task: &TaskId,
+        round: crate::ids::RoundId,
+        minutes: u64,
+        limit: u64,
+    ) -> Result<(), RenewTaskError> {
+        self.record_overdue_cut(task, round, RoundCut { minutes, limit })
     }
 
     /// Records that the human is asked, in questions `question`, what becomes of `task`, whose runs went bad with
