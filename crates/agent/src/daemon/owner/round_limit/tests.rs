@@ -1595,3 +1595,211 @@ async fn the_overdue_note_of_a_round_the_team_does_not_have_is_an_error() {
         "a round the team has no record of cannot be briefed: {result:?}"
     );
 }
+
+#[tokio::test]
+async fn a_second_overdue_of_a_per_item_member_stops_the_task_and_asks_the_human() {
+    use crate::daemon::owner::fixture::LogEvents;
+    use agent_core::state::{IdleCause, StopCause};
+    use agent_core::status::TaskStatus;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    let (daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    // The new session starts a run of its own, which the second cut ends.
+    resume_member_round(&mut owner.parts.state, 7, 35);
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let located = owner.locate(&task(2)).unwrap();
+    owner
+        .hand_over_overdue(
+            &task(2),
+            &located,
+            at(40),
+            OverdueCut {
+                round: round(),
+                item: item(),
+                minutes: 150,
+                limit: 120,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Stopped);
+    assert_eq!(member.idle(), Some(IdleCause::Stopped(StopCause::RoundOverdue)));
+    assert!(
+        !member.given_to_lead(),
+        "the lead is given nothing for the second overdue"
+    );
+
+    let text = std::fs::read_to_string(
+        daemon
+            .home
+            .questions_file(&task(2), std::num::NonZeroU32::new(1).unwrap()),
+    )
+    .unwrap();
+    assert!(
+        text.contains("went past `[limits] round_minutes = 120` again (150 minutes)"),
+        "the question names the minutes and the limit of the second cut: {text}"
+    );
+
+    let decisions: Vec<_> = logs
+        .named("decision_taken")
+        .into_iter()
+        .filter(|row| row.get("decision").map(String::as_str) == Some("round_overdue"))
+        .collect();
+    let last = decisions.last().expect("the second overdue is a decision");
+    assert_eq!(
+        last.get("result").map(String::as_str),
+        Some("\"asked\""),
+        "{decisions:?}"
+    );
+    assert!(logs.named("task_handed_over").is_empty(), "no hand-over is logged");
+}
+
+#[tokio::test]
+async fn a_first_overdue_of_a_later_round_gets_a_new_session_not_a_question() {
+    use crate::daemon::owner::fixture::LogEvents;
+    use agent_core::status::TaskStatus;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    let (daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    resume_member_round(&mut owner.parts.state, 7, 35);
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    // A round the member has not had its overdue session in: the first overdue of it is a new session again.
+    let later: RoundId = "round-20261112-090000-zz99".parse().unwrap();
+    let located = owner.locate(&task(2)).unwrap();
+    owner
+        .hand_over_overdue(
+            &task(2),
+            &located,
+            at(40),
+            OverdueCut {
+                round: later.clone(),
+                item: item(),
+                minutes: 150,
+                limit: 120,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Queued);
+    assert_eq!(member.overdue_round(), Some(&later));
+    assert!(
+        !daemon
+            .home
+            .questions_file(&task(2), std::num::NonZeroU32::new(1).unwrap())
+            .exists(),
+        "a first overdue of a round asks nobody"
+    );
+
+    let decisions: Vec<_> = logs
+        .named("decision_taken")
+        .into_iter()
+        .filter(|row| row.get("decision").map(String::as_str) == Some("round_overdue"))
+        .collect();
+    let last = decisions.last().expect("the overdue cut is a decision");
+    assert_eq!(
+        last.get("result").map(String::as_str),
+        Some("\"new_session\""),
+        "{decisions:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_second_overdue_whose_question_cannot_be_written_still_stops_the_task() {
+    use crate::daemon::owner::fixture::LogEvents;
+    use agent_core::state::{IdleCause, StopCause};
+    use agent_core::status::TaskStatus;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    let (daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let (notices_tx, mut deliveries) = tokio::sync::mpsc::channel(16);
+    owner.parts.notices = notices_tx;
+    resume_member_round(&mut owner.parts.state, 7, 35);
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    // The question's file cannot be written: a directory stands where it goes.
+    let path = daemon
+        .home
+        .questions_file(&task(2), std::num::NonZeroU32::new(1).unwrap());
+    std::fs::create_dir_all(&path).unwrap();
+    let located = owner.locate(&task(2)).unwrap();
+    owner
+        .hand_over_overdue(
+            &task(2),
+            &located,
+            at(40),
+            OverdueCut {
+                round: round(),
+                item: item(),
+                minutes: 150,
+                limit: 120,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Stopped);
+    assert_eq!(member.idle(), Some(IdleCause::Stopped(StopCause::RoundOverdue)));
+    assert!(
+        !member.given_to_lead(),
+        "the lead is given nothing for the second overdue"
+    );
+
+    let delivery = deliveries
+        .try_recv()
+        .expect("the human is told that the question is missing");
+    assert_eq!(delivery.task, task(2));
+    assert!(
+        delivery.notification.body().contains(&path.display().to_string()),
+        "the notice names the questions file that cannot be written: {}",
+        delivery.notification.body()
+    );
+
+    let decisions: Vec<_> = logs
+        .named("decision_taken")
+        .into_iter()
+        .filter(|row| row.get("decision").map(String::as_str) == Some("round_overdue"))
+        .collect();
+    let last = decisions.last().expect("the second overdue is a decision");
+    assert_eq!(
+        last.get("result").map(String::as_str),
+        Some("\"asked\""),
+        "{decisions:?}"
+    );
+}

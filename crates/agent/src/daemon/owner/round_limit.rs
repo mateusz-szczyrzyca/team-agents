@@ -1,8 +1,9 @@
 //! The limit of a round, `[limits] round_minutes`: the run of a task whose item has gone on longer than the limit without
 //! its pull request in review is cut. An overdue member that its lead cannot use (a per-item team, or a sandboxed lead) gets
-//! one new session of its own first; any other task is handed over through `[replacement]` as a task whose runs went bad
-//! is — to another agent, briefed in a new session, or to the lead. With nobody to take it over the task fails and the
-//! human is told.
+//! one new session of its own first. A second overdue of the same round stops the task and asks the human in its
+//! questions file (one more session, or stay stopped). Any other task is handed over through `[replacement]` as a task whose
+//! runs went bad is — to another agent, briefed in a new session, or to the lead. With nobody to take it over the task fails
+//! and the human is told.
 //!
 //! What the daemon keeps between the cut and the end of the run is in memory only: a restart of the daemon resumes the cut
 //! run as any interrupted run, and the next look cuts it again when the round is still overdue.
@@ -15,6 +16,7 @@ use agent_core::history::CheckpointCause;
 use agent_core::ids::{ItemId, RoundId, TaskId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
+use agent_core::prompt::{HarnessPrompt, Variables};
 use agent_core::protocol::EventKind;
 use agent_core::state::{
     ItemPhase, Question, QuestionState, Round, RoundCut, RunEnd, RunState, State, StopCause, TaskRef, Timestamp,
@@ -22,8 +24,9 @@ use agent_core::state::{
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::process::error_chain;
 
+use super::start::next_number;
 use super::takeover::Takeover;
-use super::{Located, Owner, OwnerError};
+use super::{Asked, Located, Owner, OwnerError};
 use crate::commands::board_done_check::{self, Answer};
 use crate::daemon::notice::Notice;
 
@@ -326,8 +329,9 @@ impl Owner {
     /// Whether the overdue task `task` of `role` gets one new session of its own instead of a hand-over: it is a member
     /// whose lead cannot use its work (a per-item team, or a lead whose sandbox is not off, since the lead cannot write
     /// the member's worktree then), and no `[replacement]` agent takes it over. A member whose lead is not sandboxed keeps
-    /// the hand-over to its lead.
-    fn lead_cannot_use_work(&self, task: &TaskId, role: Role, round: &RoundId) -> Result<bool, OwnerError> {
+    /// the hand-over to its lead. Whether the member was already given its overdue session this round is not decided here:
+    /// `hand_over_overdue` checks it, since a second overdue of the round is asked rather than given a new session.
+    fn lead_cannot_use_work(&self, task: &TaskId, role: Role) -> Result<bool, OwnerError> {
         if role != Role::Member {
             return Ok(false);
         }
@@ -342,10 +346,90 @@ impl Owner {
         let lead_sandboxed = found.team.crew().coordinator().is_some_and(|lead| {
             self.parts.settings.config.sandbox_mode_of(&lead.agent().agent_name()) != SandboxMode::Off
         });
-        // A member whose overdue session was already this round's gets no second one: it falls through to the hand-over of
-        // `hand_over_overdue`, as a member of an integration team with the sandbox off does.
-        let not_yet_this_round = found.member.overdue_round() != Some(round);
-        Ok((per_item || lead_sandboxed) && not_yet_this_round && self.lead_or_nobody(task, role)?)
+        Ok((per_item || lead_sandboxed) && self.lead_or_nobody(task, role)?)
+    }
+
+    /// Whether `task` already had its one new session for `round`: an overdue cut of it in `round` again is the second one.
+    fn overdue_session_is_this_round(&self, task: &TaskId, round: &RoundId) -> Result<bool, OwnerError> {
+        let found = self
+            .parts
+            .state
+            .find_task(task)
+            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+        Ok(found.member.overdue_round() == Some(round))
+    }
+
+    /// Stops `task`, an overdue member whose one new session for `cut.round` already went overdue, and asks the human in its
+    /// questions file whether it gets one more session or stays stopped. Nothing is handed over and the lead is owed nothing.
+    async fn ask_second_overdue(
+        &mut self,
+        task: &TaskId,
+        located: &Located,
+        now: Timestamp,
+        cut: OverdueCut,
+        mut events: Vec<EventKind>,
+    ) -> Result<(), OwnerError> {
+        let (agent, number) = {
+            let found = self
+                .parts
+                .state
+                .find_task(task)
+                .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+            let number = next_number(found.member).ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
+            (found.member.agent().name().to_owned(), number)
+        };
+        let (round, item, minutes, limit) = (
+            cut.round.to_string(),
+            cut.item.to_string(),
+            cut.minutes.to_string(),
+            cut.limit.to_string(),
+        );
+        let values = Variables::new()
+            .with("round", &round)?
+            .with("item", &item)?
+            .with("minutes", &minutes)?
+            .with("limit", &limit)?
+            .with("agent", &agent)?;
+        // The task is stopped before the question is written: a question that cannot be written must not leave the member
+        // running with no run to end, so the stop is kept and the human is told of the missing file instead.
+        self.move_idle(
+            task,
+            &located.team,
+            TaskStatus::Stopped,
+            agent_core::state::IdleCause::Stopped(StopCause::RoundOverdue),
+            &mut events,
+        )?;
+        agent_runtime::history::log_decision(
+            "round_overdue",
+            &format!(
+                "task={task}, round={}, item={}, minutes={}, limit={}",
+                cut.round, cut.item, cut.minutes, cut.limit
+            ),
+            "asked",
+        );
+        let path = self.parts.store.home().questions_file(task, number);
+        let notice = match self
+            .write_question_text(task, HarnessPrompt::NoticeRoundOverdue, &values, number, now)
+            .await
+        {
+            Ok(()) => match self.ask(task, located, now, &mut events).await? {
+                Asked::Recorded(notice) => notice,
+                Asked::Unusable { notice, .. } => Some(notice),
+            },
+            Err(error) => {
+                let reason = error_chain(&error);
+                tracing::warn!(
+                    event = LogEvent::QuestionsFileInvalid.as_str(),
+                    task = %task,
+                    path = %path.display(),
+                    %reason,
+                    "the question after a second round overdue cannot be written: the task stays stopped"
+                );
+                Some(Notice::QuestionsMissing { file: path, reason })
+            }
+        };
+        self.commit(task, located, now, events, notice).await?;
+        Ok(())
     }
 
     /// Begins the one new session of the overdue member `task` for `cut.round` on its own worktree: the same agent, queued,
@@ -390,9 +474,11 @@ impl Owner {
     }
 
     /// Ends the run `cut` was made for. An overdue member that its lead cannot use and that had no overdue session this round
-    /// begins its one new session of its own ([`Self::begin_overdue_session`]). Any other task is handed over under
-    /// `[replacement]`, as a task whose runs went bad with [`Trouble::RoundOverdue`]: to another agent, which is briefed in a
-    /// new session; to the lead, which is given the work; or to nobody, and the task fails with a notice to the human. The run
+    /// begins its one new session of its own ([`Self::begin_overdue_session`]). An overdue member that its lead cannot use and
+    /// that already had its overdue session this round is stopped and asked ([`Self::ask_second_overdue`]): nothing is handed
+    /// over and the lead is owed nothing. Any other task is handed over under `[replacement]`, as a task whose runs went bad
+    /// with [`Trouble::RoundOverdue`]: to another agent, which is briefed in a new session; to the lead, which is given the
+    /// work; or to nobody, and the task fails with a notice to the human. The run
     /// ended as a stop, which no retry, turn count or rejection counts; the briefing of the agent or the lead that takes it
     /// over shows what it left.
     ///
@@ -409,7 +495,10 @@ impl Owner {
         // The commits the cut round holds are kept before the take-over writes anything about the task.
         self.checkpoint_now(task, CheckpointCause::RoundOverdue).await;
         self.end_run(task, &located.team, now, RunEnd::Stopped, false, None, &mut events)?;
-        if self.lead_cannot_use_work(task, located.role, &cut.round)? {
+        if self.lead_cannot_use_work(task, located.role)? {
+            if self.overdue_session_is_this_round(task, &cut.round)? {
+                return self.ask_second_overdue(task, located, now, cut, events).await;
+            }
             return self.begin_overdue_session(task, located, now, cut, events).await;
         }
         let takeover = self.take_over(task, located.role, Trouble::RoundOverdue)?;
