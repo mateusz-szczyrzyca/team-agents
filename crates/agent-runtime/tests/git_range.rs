@@ -1098,4 +1098,178 @@ mod git_range {
             ]
         );
     }
+
+    /// Both branches change distant lines of one test; the branch also changes a binary file.
+    fn merge_own_branches() -> (tempfile::TempDir, PathBuf, CommitId) {
+        let (tmp, repo) = repository();
+        write(
+            &repo,
+            "tests/t.rs",
+            b"1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n",
+        );
+        write(&repo, "image.bin", b"base\0");
+        let base = commit_all(&repo, "before the range");
+        raw(&repo, &["switch", "-q", "-c", "branch"]);
+        write(
+            &repo,
+            "tests/t.rs",
+            b"1\ntwo\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n",
+        );
+        write(&repo, "image.bin", b"branch\0");
+        commit_all(&repo, "RED: branch changes");
+        raw(&repo, &["switch", "-q", "main"]);
+        write(
+            &repo,
+            "tests/t.rs",
+            b"1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\ntwelve\n13\n14\n15\n",
+        );
+        commit_all(&repo, "main changes");
+        raw(&repo, &["switch", "-q", "branch"]);
+        (tmp, repo, base)
+    }
+
+    #[tokio::test]
+    async fn merge_own_is_empty_for_a_clean_merge_of_different_lines_in_the_same_test() {
+        let (_tmp, repo, base) = merge_own_branches();
+        raw(&repo, &["merge", "-q", "--no-ff", "-m", "Merge main", "main"]);
+        let merge = head_of(&repo);
+
+        let commits = handle(&repo).range_commits(&base, &merge).await.unwrap();
+        let facts = commits.iter().find(|commit| commit.id == merge).unwrap();
+
+        assert!(
+            facts
+                .merge_files
+                .iter()
+                .all(|files| files.iter().any(|file| file.path == path("tests/t.rs")))
+        );
+        assert_eq!(facts.merge_own, Some(vec![]));
+    }
+
+    #[tokio::test]
+    async fn merge_own_counts_only_lines_written_by_the_resolution() {
+        let (_tmp, repo, base) = merge_own_branches();
+        raw(&repo, &["merge", "-q", "--no-ff", "--no-commit", "main"]);
+        write(
+            &repo,
+            "tests/t.rs",
+            b"1\ntwo\n3\n4\n5\n6\nseven\n8\n9\n10\n11\ntwelve\n13\n14\n15\n",
+        );
+        let merge = commit_all(&repo, "Resolve main");
+
+        let commits = handle(&repo).range_commits(&base, &merge).await.unwrap();
+        let facts = commits.iter().find(|commit| commit.id == merge).unwrap();
+
+        assert_eq!(
+            facts.merge_own,
+            Some(vec![change(
+                "tests/t.rs",
+                Change::Modified,
+                Lines::Text { added: 1, removed: 1 }
+            )])
+        );
+    }
+
+    #[tokio::test]
+    async fn merge_own_is_empty_for_an_ours_merge() {
+        let (_tmp, repo, base) = merge_own_branches();
+        raw(&repo, &["merge", "-q", "-s", "ours", "-m", "Keep branch", "main"]);
+        let merge = head_of(&repo);
+
+        let commits = handle(&repo).range_commits(&base, &merge).await.unwrap();
+
+        assert_eq!(
+            commits.iter().find(|commit| commit.id == merge).unwrap().merge_own,
+            Some(vec![])
+        );
+    }
+
+    #[tokio::test]
+    async fn merge_own_is_unread_for_commits_without_multiple_parents() {
+        let (_tmp, repo, base) = merge_own_branches();
+        let head = head_of(&repo);
+
+        let commits = handle(&repo).range_commits(&base, &head).await.unwrap();
+
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].parents.len(), 1);
+        assert_eq!(commits[0].merge_own, None);
+    }
+
+    #[tokio::test]
+    async fn merge_own_marks_binary_content_written_by_the_resolution() {
+        let (_tmp, repo, base) = merge_own_branches();
+        raw(&repo, &["merge", "-q", "--no-ff", "--no-commit", "main"]);
+        write(&repo, "image.bin", b"resolution\0");
+        let merge = commit_all(&repo, "Resolve binary");
+
+        let commits = handle(&repo).range_commits(&base, &merge).await.unwrap();
+        let facts = commits.iter().find(|commit| commit.id == merge).unwrap();
+
+        assert_eq!(
+            facts.merge_own,
+            Some(vec![change("image.bin", Change::Modified, Lines::Binary)])
+        );
+    }
+
+    #[tokio::test]
+    async fn merge_own_revised_counts_removals_when_the_other_parent_lacks_the_file_or_conflicts() {
+        for conflict in [false, true] {
+            let (_tmp, repo) = repository();
+            write(&repo, "README.md", b"base\n");
+            let base = commit_all(&repo, "Base");
+            raw(&repo, &["switch", "-q", "-c", "branch"]);
+            write(&repo, "tests/żółw.rs", b"a\nb\nc\n");
+            commit_all(&repo, "RED: Freeze test");
+            raw(&repo, &["switch", "-q", "-c", "side", base.as_str()]);
+            write(&repo, "side.txt", b"side\n");
+            if conflict {
+                write(&repo, "tests/żółw.rs", b"a\nc\n");
+            }
+            commit_all(&repo, "Side changes");
+            raw(&repo, &["switch", "-q", "branch"]);
+            let merged = Command::new("git")
+                .args(["-c", "commit.gpgsign=false", "merge", "--no-commit", "--no-ff", "side"])
+                .current_dir(&repo)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_COMMITTER_NAME", "Fixture")
+                .env("GIT_COMMITTER_EMAIL", "fixture@example.com")
+                .output()
+                .unwrap();
+            assert_eq!(merged.status.code(), Some(i32::from(conflict)), "{merged:?}");
+            write(&repo, "tests/żółw.rs", b"a\nc\n");
+            let merge = commit_all(&repo, "Resolve merge");
+
+            let commits = handle(&repo).range_commits(&base, &merge).await.unwrap();
+            let facts = commits.iter().find(|commit| commit.id == merge).unwrap();
+
+            assert_eq!(
+                facts.merge_own,
+                Some(vec![change(
+                    "tests/żółw.rs",
+                    Change::Modified,
+                    Lines::Text { added: 0, removed: 1 }
+                )]),
+                "conflict: {conflict}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn merge_own_revised_is_unread_for_octopus_merges() {
+        let (_tmp, repo, base) = merge_own_branches();
+        raw(&repo, &["switch", "-q", "-c", "third", base.as_str()]);
+        write(&repo, "third.txt", b"third\n");
+        commit_all(&repo, "Third branch");
+        raw(&repo, &["switch", "-q", "branch"]);
+        raw(&repo, &["merge", "-q", "--no-ff", "-m", "Merge both", "main", "third"]);
+        let merge = head_of(&repo);
+
+        let commits = handle(&repo).range_commits(&base, &merge).await.unwrap();
+        let facts = commits.iter().find(|commit| commit.id == merge).unwrap();
+
+        assert_eq!(facts.parents.len(), 3);
+        assert_eq!(facts.merge_own, None);
+    }
 }

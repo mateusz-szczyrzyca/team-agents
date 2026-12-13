@@ -11,6 +11,7 @@ fn commit(digit: char, subject: &str, body: &str) -> CommitFacts {
         body: body.to_owned(),
         files: Vec::new(),
         merge_files: Vec::new(),
+        merge_own: None,
     }
 }
 

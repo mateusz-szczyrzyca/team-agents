@@ -63,6 +63,7 @@ fn commit(digit: char, subject: &str, files: Vec<FileChange>) -> CommitFacts {
         body: String::new(),
         files,
         merge_files: Vec::new(),
+        merge_own: None,
     }
 }
 

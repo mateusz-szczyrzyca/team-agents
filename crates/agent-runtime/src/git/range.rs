@@ -445,7 +445,7 @@ impl Git {
 
     /// The commits after `base` up to `head`, oldest first (a commit after its parents), each with its parents, its
     /// message and the files it changed against its first parent; a rename is a deletion and an addition. A merge has
-    /// no files of its own but those it changed against each of its parents.
+    /// per-parent changes and, separately, resolution changes compared with the automatic merge.
     ///
     /// # Errors
     /// [`GitError::TooManyCommits`] when the range has more than [`GitLimits::max_commits`](super::GitLimits); the
@@ -483,6 +483,7 @@ impl Git {
                     against_each.push(self.commit_files(&commit.id, Some(parent)).await?);
                 }
                 commit.merge_files = against_each;
+                commit.merge_own = self.merge_resolution_files(commit).await?;
             } else {
                 commit.files = self.commit_files(&commit.id, None).await?;
             }
@@ -753,6 +754,92 @@ impl Git {
         parse_tree_diff(operation, whole(operation, &captured.stdout, self.limits)?)
     }
 
+    /// Two-parent resolution changes compared with the automatic merge, retaining first-parent changes for conflicts.
+    async fn merge_resolution_files(&self, commit: &CommitFacts) -> Result<Option<Vec<FileChange>>, GitError> {
+        let [first, second] = commit.parents.as_slice() else {
+            return Ok(None);
+        };
+        let automatic = self.automatic_merge([first, second]).await?;
+        let mut own = Vec::new();
+        for file in commit.merge_files.first().into_iter().flatten() {
+            if automatic.conflicts.contains(&file.path) {
+                // Conflict markers cannot tell which lines the resolution authored; retain the first-parent judgment.
+                own.push(file.clone());
+            } else {
+                own.extend(self.resolution_changes(commit, &automatic, file).await?);
+            }
+        }
+        Ok(Some(own))
+    }
+
+    /// Reconstructs an automatic merge once; exit 1 reports conflicts rather than a failed git operation.
+    async fn automatic_merge(&self, parents: [&CommitId; 2]) -> Result<AutomaticMerge, GitError> {
+        let operation = GitOperation::MergeTree;
+        let [first, second] = parents;
+        let captured = self
+            .run(
+                operation,
+                Reach::Local,
+                &[
+                    arg("merge-tree"),
+                    arg("--write-tree"),
+                    arg("--name-only"),
+                    arg("-z"),
+                    arg(first.as_str()),
+                    arg(second.as_str()),
+                ],
+            )
+            .await?;
+        match captured.exit {
+            ExitReport::Exited { code: 0 | 1 } => {}
+            ExitReport::Exited { .. } | ExitReport::Signaled { .. } => return Err(failed(operation, &captured)),
+        }
+        let output = whole(operation, &captured.stdout, self.limits)?;
+        let mut fields = output.split(|byte| *byte == 0);
+        let tree = fields.next().ok_or_else(|| unexpected(operation, output))?;
+        let tree = commit_id(operation, &utf8(operation, tree)?)?;
+        let conflicts = fields
+            .take_while(|field| !field.is_empty())
+            .map(|field| repo_path(operation, field))
+            .collect::<Result<HashSet<_>, _>>()?;
+        Ok(AutomaticMerge { tree, conflicts })
+    }
+
+    /// Reads one clean path's differences from its automatic result under the normal per-command output limit.
+    async fn resolution_changes(
+        &self,
+        commit: &CommitFacts,
+        automatic: &AutomaticMerge,
+        file: &FileChange,
+    ) -> Result<Vec<FileChange>, GitError> {
+        let operation = GitOperation::DiffTree;
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Local,
+                &[
+                    arg("diff-tree"),
+                    arg("-r"),
+                    arg("-z"),
+                    arg("--no-renames"),
+                    arg("--no-ext-diff"),
+                    arg("--no-textconv"),
+                    arg("--raw"),
+                    arg("--numstat"),
+                    arg(automatic.tree.as_str()),
+                    arg(commit.id.as_str()),
+                    arg("--"),
+                    arg(&literal(&file.path)),
+                ],
+            )
+            .await?;
+        let mut changes = parse_tree_diff(operation, whole(operation, &captured.stdout, self.limits)?)?;
+        for changed in &mut changes {
+            changed.change = file.change.clone();
+        }
+        Ok(changes)
+    }
+
     /// The lines added to the file `path` between `base` and `head`; `from` is where the file was when it was renamed.
     async fn added_in(
         &self,
@@ -796,6 +883,15 @@ impl Git {
         let captured = patching.run_ok(operation, Reach::Local, &args).await?;
         parse_patch(operation, path, whole(operation, &captured.stdout, patching.limits)?)
     }
+}
+
+/// Git's automatic two-parent result and the paths where it could not merge cleanly.
+#[derive(Debug)]
+struct AutomaticMerge {
+    /// Object ID of the tree written by merge-tree, including conflict markers where needed.
+    tree: CommitId,
+    /// Paths requiring a resolution, read before merge-tree's informational messages.
+    conflicts: HashSet<RepoPath>,
 }
 
 /// The pathspec that names exactly `path`: no wildcard of it is a pattern.
@@ -943,6 +1039,7 @@ fn parse_log(operation: GitOperation, bytes: &[u8]) -> Result<Vec<CommitFacts>, 
             body: String::from_utf8_lossy(body).trim_end().to_owned(),
             files: Vec::new(),
             merge_files: Vec::new(),
+            merge_own: None,
         });
     }
     Ok(commits)
