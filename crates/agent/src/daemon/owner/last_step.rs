@@ -169,7 +169,8 @@ impl Owner {
             .with("agent", agent.as_str())?
             .with("held", held.as_str())?
             .with("reason", reason_word(trouble))?;
-        self.write_question_text(task, HarnessPrompt::NoticeLastStep, &values, number, now).await
+        self.write_question_text(task, HarnessPrompt::NoticeLastStep, &values, number, now)
+            .await
     }
 
     /// Writes the question `prompt`, rendered with `values`, into the questions file `number` of `task`, and keeps it as
