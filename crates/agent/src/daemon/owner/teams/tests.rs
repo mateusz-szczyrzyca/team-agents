@@ -1644,6 +1644,7 @@ async fn a_message_to_a_member_that_sleeps_starts_its_task_again_with_the_wake()
     f.start().await;
     let (team, tasks) = f.start_team(&["inv-opus", "claude-1"], PLAIN).await;
     f.status_is(&tasks[0], TaskStatus::Waiting).await;
+    f.status_is(&tasks[1], TaskStatus::Waiting).await;
     assert_eq!(f.runs(&tasks[1]), 1, "its first run slept: {}", f.messages());
 
     f.bus()
