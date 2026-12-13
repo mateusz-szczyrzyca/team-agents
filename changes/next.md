@@ -1,0 +1,2 @@
+### Enhancements
+- [agent-runtime] The daemon keeps its records of a task (the gate's results, the checks, the review's findings, the PR's description) in `AGENTS_HOME/records/`, where an agent's run cannot change them; the records of existing tasks are moved there at the first start.
