@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.314.0 · agent-core 0.275.0 — 13.12.2026 — PR #827
+
+### New features
+- [agent] [agent-core] Answering `a` (or `ok`) to the question whether an overdue team member gets one more session of its round starts that session on its own worktree; any other answer leaves the task stopped.
+
 ## agent 0.313.0 · agent-core 0.274.0 — 13.12.2026 — PR #825
 
 ### Bug fixes
