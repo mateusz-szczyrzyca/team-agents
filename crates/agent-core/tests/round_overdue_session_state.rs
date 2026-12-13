@@ -272,41 +272,78 @@ fn a_replacement_handed_over_in_the_same_second_ends_the_overdue_session() {
     );
 }
 
+/// Sets `key` of the JSON object `member` to `value`; a fixture's member is always an object.
+fn with_field(
+    mut member: serde_json::Value,
+    key: &str,
+    value: serde_json::Value,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    member
+        .as_object_mut()
+        .ok_or("a member of the fixture is not an object")?
+        .insert(key.to_owned(), value);
+    Ok(member)
+}
+
 /// A state of `BEFORE` whose renewed task is among the reviewers of its team, as an investigator when `investigator`
-/// is true, or as a reviewer otherwise. Its coordinator is another task.
-fn state_with_the_task_among_reviewers(investigator: bool) -> (State, TaskId) {
-    let mut json: serde_json::Value = serde_json::from_str(BEFORE).unwrap();
-    let solo = json["teams"][0]["crew"]["member"].clone();
-    let task: TaskId = solo["task"].as_str().unwrap().parse().unwrap();
-    let mut coordinator = solo.clone();
-    coordinator["task"] = "task-20261212-000001-aaaa".into();
-    coordinator["agent"] = serde_json::json!({"tier": "normal", "name": "codex-2"});
-    coordinator.as_object_mut().unwrap().remove("renewals");
-    let mut item_member = coordinator.clone();
-    item_member["task"] = "task-20261212-000002-bbbb".into();
-    item_member["agent"] = serde_json::json!({"tier": "normal", "name": "codex-4"});
-    let mut reviewer = solo;
-    reviewer["agent"] = serde_json::json!({"tier": "investigator", "name": "codex-3"});
+/// is true, or as a reviewer otherwise. Its coordinator and its item member are other tasks.
+fn state_with_the_task_among_reviewers(investigator: bool) -> Result<(State, TaskId), Box<dyn std::error::Error>> {
+    let mut json: serde_json::Value = serde_json::from_str(BEFORE)?;
+    let solo = json
+        .pointer("/teams/0/crew/member")
+        .ok_or("the state has no member in its first team")?
+        .clone();
+    let task: TaskId = solo
+        .get("task")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("the member has no task")?
+        .parse()?;
+    let coordinator = with_field(solo.clone(), "task", "task-20261212-000001-aaaa".into())?;
+    let mut coordinator = with_field(
+        coordinator,
+        "agent",
+        serde_json::json!({"tier": "normal", "name": "codex-2"}),
+    )?;
+    coordinator
+        .as_object_mut()
+        .ok_or("the coordinator is not an object")?
+        .remove("renewals");
+    let item_member = with_field(coordinator.clone(), "task", "task-20261212-000002-bbbb".into())?;
+    let item_member = with_field(
+        item_member,
+        "agent",
+        serde_json::json!({"tier": "normal", "name": "codex-4"}),
+    )?;
+    let mut reviewer = with_field(
+        solo,
+        "agent",
+        serde_json::json!({"tier": "investigator", "name": "codex-3"}),
+    )?;
     if investigator {
-        reviewer["role"] = "investigator".into();
+        reviewer = with_field(reviewer, "role", "investigator".into())?;
     }
-    json["teams"][0]["crew"] = serde_json::json!({
+    let crew = serde_json::json!({
         "kind": "team",
         "coordinator": coordinator,
         "members": [item_member],
         "workers": [],
     });
-    json["teams"][0]["reviewers"] = serde_json::json!([reviewer]);
-    (State::from_json(&json.to_string()).unwrap(), task)
+    let team = json
+        .pointer_mut("/teams/0")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("the state has no first team")?;
+    team.insert("crew".to_owned(), crew);
+    team.insert("reviewers".to_owned(), serde_json::json!([reviewer]));
+    Ok((State::from_json(&json.to_string())?, task))
 }
 
 #[test]
-fn recording_refuses_a_reviewer_which_is_never_started_in_a_new_session() {
+fn recording_refuses_a_reviewer_which_is_never_started_in_a_new_session() -> Result<(), Box<dyn std::error::Error>> {
     use agent_core::kinds::Role;
     use agent_core::state::RenewTaskError;
 
-    let (mut state, task) = state_with_the_task_among_reviewers(false);
-    let round: RoundId = "round-20261111-193001-q1w2".parse().unwrap();
+    let (mut state, task) = state_with_the_task_among_reviewers(false)?;
+    let round: RoundId = "round-20261111-193001-q1w2".parse()?;
 
     let refused = state.record_overdue_cut(
         &task,
@@ -320,15 +357,17 @@ fn recording_refuses_a_reviewer_which_is_never_started_in_a_new_session() {
         refused,
         Err(RenewTaskError::Role { task: refused_task, role: Role::Reviewer }) if refused_task == task
     ));
+    Ok(())
 }
 
 #[test]
-fn recording_refuses_an_investigator_which_is_never_started_in_a_new_session() {
+fn recording_refuses_an_investigator_which_is_never_started_in_a_new_session() -> Result<(), Box<dyn std::error::Error>>
+{
     use agent_core::kinds::Role;
     use agent_core::state::RenewTaskError;
 
-    let (mut state, task) = state_with_the_task_among_reviewers(true);
-    let round: RoundId = "round-20261111-193001-q1w2".parse().unwrap();
+    let (mut state, task) = state_with_the_task_among_reviewers(true)?;
+    let round: RoundId = "round-20261111-193001-q1w2".parse()?;
 
     let refused = state.record_overdue_cut(
         &task,
@@ -342,4 +381,5 @@ fn recording_refuses_an_investigator_which_is_never_started_in_a_new_session() {
         refused,
         Err(RenewTaskError::Role { task: refused_task, role: Role::Investigator }) if refused_task == task
     ));
+    Ok(())
 }
