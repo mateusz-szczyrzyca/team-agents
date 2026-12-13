@@ -1827,3 +1827,163 @@ async fn an_answer_b_to_the_round_overdue_question_leaves_the_member_stopped() {
 
     assert_eq!(status, TaskStatus::Stopped);
 }
+
+/// Puts the overdue member of [`cut_member_overdue`] through its second overdue in the same round: the question about one
+/// more session is written and recorded, and the task is stopped. Returns the question's number.
+async fn ask_about_a_second_overdue(
+    owner: &mut Owner,
+    run_id: u32,
+    minutes: u64,
+    at_minute: u32,
+) -> std::num::NonZeroU32 {
+    use agent_core::status::TaskStatus;
+
+    resume_member_round(&mut owner.parts.state, run_id, at_minute - 5);
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let located = owner.locate(&task(2)).unwrap();
+    owner
+        .hand_over_overdue(
+            &task(2),
+            &located,
+            at(at_minute),
+            OverdueCut {
+                round: round(),
+                item: item(),
+                minutes,
+                limit: 120,
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    owner
+        .parts
+        .state
+        .find_task(&task(2))
+        .unwrap()
+        .member
+        .round_overdue_question()
+        .expect("the second overdue keeps the number of its question")
+}
+
+#[tokio::test]
+async fn an_answer_a_to_the_round_overdue_question_starts_one_more_session() {
+    use crate::daemon::owner::fixture::LogEvents;
+    use agent_core::questions::QuestionsFile;
+    use agent_core::status::TaskStatus;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    let (_daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let number = ask_about_a_second_overdue(&mut owner, 7, 150, 40).await;
+    let owner_agent = owner.parts.state.find_task(&task(2)).unwrap().member.agent().clone();
+
+    let located = owner.locate(&task(2)).unwrap();
+    let file = QuestionsFile::parse("# Questions\n\n## 1. Give one more session?\n**Verdict:** a\n").unwrap();
+    let (status, cause) = owner
+        .after_answer_with_cause(&task(2), &located, number, &file)
+        .unwrap();
+
+    assert_eq!(status, TaskStatus::Queued);
+    assert_eq!(cause, None);
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.agent(), &owner_agent, "the same agent gets the session");
+
+    let decisions: Vec<_> = logs
+        .named("decision_taken")
+        .into_iter()
+        .filter(|row| row.get("decision").map(String::as_str) == Some("round_overdue"))
+        .collect();
+    let last = decisions.last().expect("the answer is a decision");
+    assert_eq!(
+        last.get("result").map(String::as_str),
+        Some("\"new_session\""),
+        "{decisions:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_answer_to_the_round_overdue_question_leaves_the_member_stopped() {
+    use agent_core::questions::QuestionsFile;
+    use agent_core::state::{IdleCause, StopCause};
+    use agent_core::status::TaskStatus;
+
+    let (_daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let number = ask_about_a_second_overdue(&mut owner, 7, 150, 40).await;
+
+    let located = owner.locate(&task(2)).unwrap();
+    let file = QuestionsFile::parse("# Questions\n\n## 1. Give one more session?\n**Verdict:** maybe\n").unwrap();
+    let (status, cause) = owner
+        .after_answer_with_cause(&task(2), &located, number, &file)
+        .unwrap();
+
+    assert_eq!(status, TaskStatus::Stopped);
+    assert_eq!(cause, Some(IdleCause::Stopped(StopCause::RoundOverdue)));
+}
+
+#[tokio::test]
+async fn a_third_overdue_after_an_answer_a_asks_again_and_is_not_failed() {
+    use crate::daemon::owner::fixture::LogEvents;
+    use agent_core::questions::QuestionsFile;
+    use agent_core::state::{IdleCause, StopCause};
+    use agent_core::status::TaskStatus;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    let (daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let number = ask_about_a_second_overdue(&mut owner, 7, 150, 40).await;
+    let located = owner.locate(&task(2)).unwrap();
+    let file = QuestionsFile::parse("# Questions\n\n## 1. Give one more session?\n**Verdict:** a\n").unwrap();
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .answer_question(number, at(45), agent_core::state::AnsweredVia::SavedFile)
+        .unwrap();
+    let (status, _) = owner
+        .after_answer_with_cause(&task(2), &located, number, &file)
+        .unwrap();
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(status)
+        .unwrap();
+
+    let third = ask_about_a_second_overdue(&mut owner, 8, 160, 60).await;
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Stopped);
+    assert_eq!(member.idle(), Some(IdleCause::Stopped(StopCause::RoundOverdue)));
+    assert!(
+        daemon.home.questions_file(&task(2), third).exists(),
+        "the third overdue writes its question"
+    );
+
+    let decisions: Vec<_> = logs
+        .named("decision_taken")
+        .into_iter()
+        .filter(|row| row.get("decision").map(String::as_str) == Some("round_overdue"))
+        .collect();
+    let last = decisions.last().expect("the third overdue is a decision");
+    assert_eq!(
+        last.get("result").map(String::as_str),
+        Some("\"asked\""),
+        "{decisions:?}"
+    );
+}
