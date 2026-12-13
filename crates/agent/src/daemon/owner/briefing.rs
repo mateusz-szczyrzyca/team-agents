@@ -256,6 +256,14 @@ pub(super) enum BriefingProblem {
         /// The round that was overdue.
         round: RoundId,
     },
+    /// The overdue session of a task has no start: its renewals are not in the state.
+    #[error("the overdue session of task {task} in round {round} has no start")]
+    OverdueStart {
+        /// The task.
+        task: TaskId,
+        /// The round that was overdue.
+        round: RoundId,
+    },
     /// The values of the reason of an overdue round cannot be given.
     #[error("cannot give the values of the reason of an overdue round")]
     OverdueValues(#[source] agent_core::prompt::VariablesError),
@@ -451,6 +459,7 @@ impl Owner {
     ///
     /// # Errors
     /// [`BriefingProblem::OverdueRound`] when the round is not a round with an item of the task's team;
+    /// [`BriefingProblem::OverdueStart`] when the task has no renewals to tell when its session began;
     /// [`BriefingProblem::OverdueValues`] or [`BriefingProblem::OverdueText`] when the text cannot be filled.
     pub(super) fn overdue_note(&self, task: &TaskId, reason: Trouble) -> Result<Option<String>, BriefingProblem> {
         if reason != Trouble::RoundOverdue {
@@ -464,19 +473,34 @@ impl Owner {
         let Some(round) = found.member.overdue_round() else {
             return Ok(None);
         };
-        let item = found
-            .team
-            .round(round)
-            .and_then(agent_core::state::Round::item)
-            .ok_or_else(|| BriefingProblem::OverdueRound {
+        let opened = found.team.round(round).ok_or_else(|| BriefingProblem::OverdueRound {
+            task: task.clone(),
+            round: round.clone(),
+        })?;
+        let item = opened.item().ok_or_else(|| BriefingProblem::OverdueRound {
+            task: task.clone(),
+            round: round.clone(),
+        })?;
+        // The minutes are the wall time from the opening of the round to the session's start: the clock's counted minutes
+        // are not kept with the state, and the session starts at the cut.
+        let started = found
+            .member
+            .renewals()
+            .ok_or_else(|| BriefingProblem::OverdueStart {
                 task: task.clone(),
                 round: round.clone(),
-            })?;
+            })?
+            .at();
+        let minutes = (started.as_utc() - opened.opened_at().as_utc())
+            .whole_minutes()
+            .unsigned_abs();
         let limit = self.parts.settings.config.limits().round_minutes;
         let values = Variables::new()
             .with("round", round.to_string())
             .map_err(BriefingProblem::OverdueValues)?
             .with("item", item.to_string())
+            .map_err(BriefingProblem::OverdueValues)?
+            .with("minutes", minutes.to_string())
             .map_err(BriefingProblem::OverdueValues)?
             .with("limit", limit.to_string())
             .map_err(BriefingProblem::OverdueValues)?;

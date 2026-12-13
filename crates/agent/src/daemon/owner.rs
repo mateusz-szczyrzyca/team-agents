@@ -319,6 +319,13 @@ pub(crate) enum OwnerError {
     /// Recovery on start failed.
     #[error("cannot recover the state")]
     Recovery(#[from] RecoveryError),
+    /// The new session of a task for its overdue round cannot be begun and recorded: the task has no run to begin it after,
+    /// or no renewals to keep the round in.
+    #[error("the overdue round of task {task} cannot be recorded: no new session can begin for it")]
+    OverdueRoundUnrecorded {
+        /// The task.
+        task: TaskId,
+    },
     /// The renewal of a task that the ladder starts in a new session cannot be recorded.
     #[error("the ladder's new session cannot be recorded")]
     Renewal(#[from] agent_core::state::RenewTaskError),

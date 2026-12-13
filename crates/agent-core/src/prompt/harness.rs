@@ -133,7 +133,7 @@ pub enum HarnessPrompt {
     /// The heading of the briefing's steps that are not done.
     BriefingPlanNotDone,
     /// The reason of a briefing whose task was given a new session because its round went past its limit: the round, its
-    /// item and the limit `{{limit}}` of `[limits] round_minutes` it went past.
+    /// item, the minutes `{{minutes}}` the round went on and the limit `{{limit}}` of `[limits] round_minutes` it went past.
     BriefingRoundOverdue,
     /// Tell the human that consecutive turn-limit resumes are exhausted.
     NoticeTurnLimitExhausted,
@@ -528,7 +528,7 @@ impl HarnessPrompt {
             Self::BriefingRoundOverdue => PromptSpec::new(
                 "harness/run/briefing-round-overdue.md",
                 Audience::Model,
-                &["round", "item", "limit"],
+                &["round", "item", "minutes", "limit"],
             ),
             Self::NoticeTurnLimitExhausted => PromptSpec::new(
                 "harness/run/notice-turn-limit-exhausted.md",

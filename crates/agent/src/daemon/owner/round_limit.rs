@@ -356,10 +356,15 @@ impl Owner {
         cut: OverdueCut,
         mut events: Vec<EventKind>,
     ) -> Result<(), OwnerError> {
-        self.parts
+        // The session and its round are kept together: a task with no run to begin a session after, or without renewals to
+        // keep the round in, would get a new session again at every overdue cut, so it is refused rather than left as is.
+        let begun = self
+            .parts
             .state
             .begin_holder_session(task, Trouble::RoundOverdue, now)?;
-        self.parts.state.mark_overdue_round(task, cut.round.clone())?;
+        if !begun || !self.parts.state.mark_overdue_round(task, cut.round.clone())? {
+            return Err(OwnerError::OverdueRoundUnrecorded { task: task.clone() });
+        }
         self.move_to(task, &located.team, TaskStatus::Queued, &mut events)?;
         agent_runtime::history::log_decision(
             "round_overdue",
