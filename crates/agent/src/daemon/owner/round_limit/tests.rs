@@ -1987,3 +1987,82 @@ async fn a_third_overdue_after_an_answer_a_asks_again_and_is_not_failed() {
         "{decisions:?}"
     );
 }
+
+#[tokio::test]
+async fn an_answer_a_through_the_answer_request_starts_one_more_session() {
+    use crate::daemon::owner::fixture::answer;
+    use agent_core::protocol::{Client, Command};
+    use agent_core::status::TaskStatus;
+
+    let (_daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let number = ask_about_a_second_overdue(&mut owner, 7, 150, 40).await;
+
+    let Command::Answer(request) = answer(2, number.get(), &[(1, "a")]) else {
+        panic!("the fixture builds an answer command");
+    };
+    let taken = owner.answer_request(&Client::Cli, request).await.unwrap();
+    assert!(
+        taken.is_ok(),
+        "the answer to the stopped member's question is taken: {taken:?}"
+    );
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Queued);
+}
+
+#[tokio::test]
+async fn an_ok_answer_to_the_round_overdue_question_starts_one_more_session() {
+    use agent_core::questions::QuestionsFile;
+    use agent_core::status::TaskStatus;
+
+    let (_daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let number = ask_about_a_second_overdue(&mut owner, 7, 150, 40).await;
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .answer_question(number, at(45), agent_core::state::AnsweredVia::SavedFile)
+        .unwrap();
+
+    let located = owner.locate(&task(2)).unwrap();
+    let file = QuestionsFile::parse("# Questions\n\n## 1. Give one more session?\n**Verdict:** ok\n").unwrap();
+    let (status, cause) = owner
+        .after_answer_with_cause(&task(2), &located, number, &file)
+        .unwrap();
+
+    assert_eq!(status, TaskStatus::Queued, "ok accepts the recommended option a");
+    assert_eq!(cause, None);
+}
+
+#[tokio::test]
+async fn after_an_answer_a_the_next_briefing_says_the_round_is_overdue() {
+    use agent_core::questions::QuestionsFile;
+    use agent_core::status::TaskStatus;
+
+    let (_daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let number = ask_about_a_second_overdue(&mut owner, 7, 150, 40).await;
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .answer_question(number, at(45), agent_core::state::AnsweredVia::SavedFile)
+        .unwrap();
+
+    let located = owner.locate(&task(2)).unwrap();
+    let file = QuestionsFile::parse("# Questions\n\n## 1. Give one more session?\n**Verdict:** a\n").unwrap();
+    let (status, _) = owner
+        .after_answer_with_cause(&task(2), &located, number, &file)
+        .unwrap();
+    assert_eq!(status, TaskStatus::Queued);
+
+    let note = owner
+        .overdue_note(&task(2), agent_core::decide::ladder::Trouble::RoundOverdue, &round())
+        .unwrap();
+    assert!(
+        note.is_some(),
+        "the one more session is briefed that its round is overdue"
+    );
+}
