@@ -852,6 +852,40 @@ async fn the_end_of_the_run_takes_a_done_task_out_of_the_exempt_set() {
 }
 
 #[tokio::test]
+async fn a_member_under_the_global_sandbox_gets_a_new_session_when_its_lead_writes_there() {
+    use agent_core::status::TaskStatus;
+
+    let (_daemon, owner) = cut_member_overdue_edited(
+        PublicationMode::Integration,
+        "\n[sandbox]\nmode = \"writes\"\n",
+        |daemon| {
+            set_agent_sandbox(daemon, "claude-1", "off");
+        },
+    )
+    .await;
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Queued);
+    assert_eq!(member.overdue_round(), Some(&round()));
+}
+
+#[tokio::test]
+async fn a_member_with_its_own_sandbox_is_handed_to_a_lead_that_is_not_sandboxed() {
+    use agent_core::state::{IdleCause, StopCause};
+    use agent_core::status::TaskStatus;
+
+    let (_daemon, owner) = cut_member_overdue_edited(PublicationMode::Integration, "", |daemon| {
+        set_agent_sandbox(daemon, "claude-1", "writes");
+    })
+    .await;
+
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Stopped);
+    assert_eq!(member.idle(), Some(IdleCause::Stopped(StopCause::RoundOverdue)));
+    assert_eq!(member.overdue_round(), None);
+}
+
+#[tokio::test]
 async fn hand_over_overdue_to_lead_sets_idle_round_overdue_and_logs_cause() {
     use agent_core::state::{IdleCause, StopCause};
     use agent_core::status::TaskStatus;
@@ -1082,6 +1116,25 @@ async fn a_finished_gate_span_is_dropped_once_its_round_is_closed() {
 /// Cuts the overdue round of task 2 of [`team_on`] in a team of `publication`, its member running, with the configuration
 /// `extra` appended; returns the daemon (which keeps the home) and the owner after the cut.
 async fn cut_member_overdue(publication: PublicationMode, extra: &str) -> (Daemon, Owner) {
+    cut_member_overdue_edited(publication, extra, |_| {}).await
+}
+
+/// Sets the sandbox of the agent `agent` of the configuration of `daemon` to `mode`, in its `[agents]` table.
+fn set_agent_sandbox(daemon: &Daemon, agent: &str, mode: &str) {
+    let path = daemon.config_file();
+    let config = std::fs::read_to_string(&path).unwrap();
+    let table = format!("[agents.{agent}]\ncli = \"claude\"\n");
+    assert!(config.contains(&table), "{config}");
+    let edited = config.replacen(&table, &format!("{table}sandbox = \"{mode}\"\n"), 1);
+    std::fs::write(path, edited).unwrap();
+}
+
+/// [`cut_member_overdue`] with the configuration edited by `edit` before the owner is made.
+async fn cut_member_overdue_edited(
+    publication: PublicationMode,
+    extra: &str,
+    edit: impl FnOnce(&Daemon),
+) -> (Daemon, Owner) {
     use agent_core::status::TaskStatus;
 
     let mut state = team_in(publication);
@@ -1093,6 +1146,7 @@ async fn cut_member_overdue(publication: PublicationMode, extra: &str) -> (Daemo
         .unwrap();
     let daemon = Daemon::new(&state, None);
     daemon.append_config(extra);
+    edit(&daemon);
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let located = owner.locate(&task(2)).unwrap();
     owner

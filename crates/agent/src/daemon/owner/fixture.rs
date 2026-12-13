@@ -213,6 +213,11 @@ impl Daemon {
         }
     }
 
+    /// The configuration file of the home, to be edited before the owner that reads it is made.
+    pub(super) fn config_file(&self) -> std::path::PathBuf {
+        self.home.config_file()
+    }
+
     /// Appends `text` to the configuration file of the home, so that the owner made after it reads the extra keys.
     pub(super) fn append_config(&self, text: &str) {
         let path = self.home.config_file();
