@@ -1284,8 +1284,10 @@ impl State {
         task: &TaskId,
         question: std::num::NonZeroU32,
     ) -> Result<bool, RenewTaskError> {
-        let _ = (task, question);
-        Ok(false)
+        let (_, mut member) = self
+            .find_task_mut(task)
+            .ok_or_else(|| RenewTaskError::NoTask { task: task.clone() })?;
+        Ok(member.ask_round_overdue(question))
     }
 
     /// Records that the human is asked, in questions `question`, what becomes of `task`, whose runs went bad with

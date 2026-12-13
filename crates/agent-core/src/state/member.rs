@@ -432,6 +432,11 @@ impl CheckedMut<'_, Member> {
         self.value.plan_asked(question);
     }
 
+    /// See [`Member::ask_round_overdue`].
+    pub(crate) fn ask_round_overdue(&mut self, question: NonZeroU32) -> bool {
+        self.value.ask_round_overdue(question)
+    }
+
     /// See [`Member::take_plan_reason`].
     pub fn take_plan_reason(&mut self) -> Option<PlanReason> {
         self.value.take_plan_reason()
@@ -698,7 +703,21 @@ impl Member {
     /// The question the human was asked whether an overdue member gets one more session; `None` until it was asked.
     #[must_use]
     pub fn round_overdue_question(&self) -> Option<NonZeroU32> {
-        None
+        self.renewals
+            .as_ref()
+            .and_then(renewal::Renewals::round_overdue_question)
+    }
+
+    /// Records the question by which the human is asked whether the overdue member gets one more session. Returns `false`
+    /// for a member with no renewals, which keeps nothing.
+    pub(crate) fn ask_round_overdue(&mut self, question: NonZeroU32) -> bool {
+        match self.renewals.as_mut() {
+            Some(renewals) => {
+                renewals.ask_round_overdue(question);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Whether the work of this member's task is owed to its team's lead, which is still to be told of it.
