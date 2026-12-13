@@ -31,8 +31,12 @@ mod sandbox_run_process {
     use rustix::process::{Pid, Signal};
     use tokio_util::sync::CancellationToken;
 
-    /// Maximum wait for daemon transitions in end-to-end tests.
+    /// How long a wait for a daemon transition may go without progress in its watched files before it fails.
     const PATIENCE: Duration = Duration::from_secs(60);
+
+    /// The most a wait for a daemon transition may last in all, progress or not: a wait that goes on this long is a
+    /// hang, not a slow daemon.
+    const CEILING: Duration = Duration::from_secs(600);
 
     /// Fake `claude` CLI script placed under `<temp>/bin/cli/fake-claude.sh`.
     ///
@@ -422,11 +426,213 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         }
     }
 
-    fn eventually(what: &str, mut check: impl FnMut() -> bool) {
-        let deadline = Instant::now() + PATIENCE;
-        while !check() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+    /// Waits until `check` holds. The wait gives up after [`PATIENCE`] without progress, and never after [`CEILING`].
+    /// Progress is a change in the length of a file in `watch`, or a file that appears. A fixed deadline fails under
+    /// load for no cause in the code, since the daemon and the commands it runs can each take seconds.
+    fn eventually(what: &str, watch: &[PathBuf], mut check: impl FnMut() -> bool) {
+        let started = Instant::now();
+        let mut patience = Patience::new(started, watched(watch), PATIENCE, CEILING);
+        loop {
+            if check() {
+                return;
+            }
+            if let Some(expired) = patience.observe(Instant::now(), watched(watch)) {
+                match expired {
+                    Expired::Ceiling => panic!("timed out waiting for {what} after {CEILING:?}"),
+                    Expired::Idle => panic!("timed out waiting for {what}: no progress for {PATIENCE:?}"),
+                }
+            }
             std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The look of each path of `watch`: `None` while it is missing. A file looks like `(1, its length)`; a directory
+    /// looks like the number of entries under it and their total length, so a task's directory shows progress when a
+    /// file in it appears or grows. A missing path is a state of its own, not an error of the wait; any other I/O
+    /// error is a broken test and panics.
+    fn watched(watch: &[PathBuf]) -> Look {
+        watch.iter().map(|path| look_at(path)).collect()
+    }
+
+    /// The look of one path, see [`watched`]. An entry that vanishes while it is walked is skipped, as if it had never
+    /// been there.
+    fn look_at(path: &Path) -> Option<(u64, u64)> {
+        let meta = match std::fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => panic!("cannot look at {}: {error}", path.display()),
+        };
+        if !meta.is_dir() {
+            return Some((1, meta.len()));
+        }
+        let mut count = 1;
+        let mut bytes = 0;
+        let entries = std::fs::read_dir(path).unwrap_or_else(|error| panic!("cannot list {}: {error}", path.display()));
+        for entry in entries {
+            let entry = entry.unwrap_or_else(|error| panic!("cannot list {}: {error}", path.display()));
+            if let Some((n, b)) = look_at(&entry.path()) {
+                count += n;
+                bytes += b;
+            }
+        }
+        Some((count, bytes))
+    }
+
+    /// What a wait saw of its watched paths, one [`watched`] look each. Modification times are not used: the daemon
+    /// rewrites its database files many times a second without making progress, which would renew a wait forever.
+    type Look = Vec<Option<(u64, u64)>>;
+
+    /// Why a wait gives up.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Expired {
+        /// The wait has lasted the whole ceiling, progress or not.
+        Ceiling,
+        /// The watched files have not changed for the whole idle patience.
+        Idle,
+    }
+
+    /// The clock of one wait. It is fed the instants and the looks of the files, so its rules are testable without a
+    /// real clock: it expires after `idle` without a changed [`Look`], and never after `ceiling` in all.
+    struct Patience {
+        /// When the wait started; the ceiling counts from here.
+        started: Instant,
+        /// When the watched files last changed, or when the wait started.
+        progress_at: Instant,
+        /// The looks seen at the last observation.
+        seen: Look,
+        /// How long the wait may go without progress.
+        idle: Duration,
+        /// The most the wait may last in all.
+        ceiling: Duration,
+    }
+
+    impl Patience {
+        /// A wait that starts at `now`, having seen `seen`.
+        fn new(now: Instant, seen: Look, idle: Duration, ceiling: Duration) -> Self {
+            Self {
+                started: now,
+                progress_at: now,
+                seen,
+                idle,
+                ceiling,
+            }
+        }
+
+        /// Records what the files look like at `now`. Returns why the wait gives up, or `None` to keep waiting.
+        /// The ceiling is checked first: it holds whatever the progress.
+        fn observe(&mut self, now: Instant, current: Look) -> Option<Expired> {
+            if current != self.seen {
+                self.seen = current;
+                self.progress_at = now;
+            }
+            if now.duration_since(self.started) >= self.ceiling {
+                return Some(Expired::Ceiling);
+            }
+            if now.duration_since(self.progress_at) >= self.idle {
+                return Some(Expired::Idle);
+            }
+            None
+        }
+    }
+
+    /// Patience of 60 s idle and 600 s in all, as in the wait of the daemon, for the unit tests below.
+    fn test_patience(now: Instant, seen: Look) -> Patience {
+        Patience::new(now, seen, PATIENCE, CEILING)
+    }
+
+    #[test]
+    fn patience_expires_after_the_idle_time_without_progress() {
+        let t0 = Instant::now();
+        let mut patience = test_patience(t0, vec![Some((1, 10))]);
+        assert_eq!(
+            patience.observe(t0 + Duration::from_secs(59), vec![Some((1, 10))]),
+            None
+        );
+        assert_eq!(
+            patience.observe(t0 + PATIENCE, vec![Some((1, 10))]),
+            Some(Expired::Idle)
+        );
+    }
+
+    #[test]
+    fn patience_is_renewed_when_a_watched_file_grows() {
+        let t0 = Instant::now();
+        let mut patience = test_patience(t0, vec![Some((1, 10))]);
+        assert_eq!(
+            patience.observe(t0 + Duration::from_secs(50), vec![Some((1, 11))]),
+            None
+        );
+        assert_eq!(
+            patience.observe(t0 + Duration::from_secs(100), vec![Some((1, 11))]),
+            None
+        );
+        assert_eq!(
+            patience.observe(t0 + Duration::from_secs(50) + PATIENCE, vec![Some((1, 11))]),
+            Some(Expired::Idle)
+        );
+    }
+
+    #[test]
+    fn patience_is_renewed_when_a_missing_file_appears() {
+        let t0 = Instant::now();
+        let mut patience = test_patience(t0, vec![None]);
+        assert_eq!(patience.observe(t0 + Duration::from_secs(55), vec![Some((1, 0))]), None);
+        assert_eq!(
+            patience.observe(t0 + Duration::from_secs(55) + PATIENCE, vec![Some((1, 0))]),
+            Some(Expired::Idle)
+        );
+    }
+
+    #[test]
+    fn patience_is_not_renewed_by_a_file_rewritten_at_the_same_length() {
+        let t0 = Instant::now();
+        let mut patience = test_patience(t0, vec![Some((1, 10))]);
+        assert_eq!(
+            patience.observe(t0 + PATIENCE, vec![Some((1, 10))]),
+            Some(Expired::Idle),
+            "a rewrite without growth is not progress"
+        );
+    }
+
+    #[test]
+    fn patience_is_renewed_when_a_nested_file_of_a_watched_directory_grows() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let task = dir.path().join("tasks/task-1");
+        std::fs::create_dir_all(task.join("runs")).expect("task directory");
+        let nested = task.join("runs/1.log");
+        std::fs::write(&nested, b"ab").expect("first write");
+        let watch = std::slice::from_ref(&task);
+        let t0 = Instant::now();
+        let mut patience = test_patience(t0, watched(watch));
+        std::fs::write(&nested, b"abcd").expect("grow the nested file");
+        let grown = Duration::from_secs(30);
+        assert_eq!(patience.observe(t0 + grown, watched(watch)), None);
+        assert_eq!(
+            patience.observe(t0 + grown + Duration::from_secs(35), watched(watch)),
+            None,
+            "the growth at 30 s renews the wait: 35 s later it has not been idle for 60 s"
+        );
+        assert_eq!(
+            patience.observe(t0 + grown + PATIENCE, watched(watch)),
+            Some(Expired::Idle)
+        );
+    }
+
+    #[test]
+    fn patience_expires_at_the_ceiling_despite_progress() {
+        let t0 = Instant::now();
+        let mut patience = test_patience(t0, vec![Some((1, 0))]);
+        let mut now = t0;
+        let mut length = 0;
+        while now.duration_since(t0) < CEILING {
+            now += Duration::from_secs(30);
+            length += 1;
+            let expired = patience.observe(now, vec![Some((1, length))]);
+            if now.duration_since(t0) >= CEILING {
+                assert_eq!(expired, Some(Expired::Ceiling));
+            } else {
+                assert_eq!(expired, None);
+            }
         }
     }
 
@@ -472,6 +678,23 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
     }
 
     impl SandboxWorld {
+        /// The files that show the daemon moving on: its state, which changes when a transition happens (`docs/state.md`).
+        /// `history.db` is not one of them: the daemon also writes its own log rows there (`docs/log.md`) and grows it on
+        /// every request, a status request included, so its growth is no sign of a transition and a wait that polls the
+        /// daemon would be renewed forever. Its stderr goes to null in these tests.
+        fn progress_files(&self) -> Vec<PathBuf> {
+            vec![self.home.join("state.json")]
+        }
+
+        /// The progress files of the daemon, plus `files`: what a wait watches besides the daemon. A wait for a task
+        /// passes the final report file, which appears when the task is done, and the task's directory, which renews
+        /// the wait as the task writes its files (see [`look_at`]).
+        fn watching(&self, files: &[PathBuf]) -> Vec<PathBuf> {
+            let mut watch = self.progress_files();
+            watch.extend(files.iter().cloned());
+            watch
+        }
+
         fn new(sandbox_mode: Option<&str>) -> Self {
             let dir = tempfile::tempdir().expect("tempdir");
             let root = dir.path().canonicalize().expect("canonicalize");
@@ -602,7 +825,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             let pid = daemon.id();
             std::fs::write(self.run_tmp.join("daemon.pid"), format!("{pid}\n")).expect("write daemon.pid");
             let socket = self.home.join("agent.sock");
-            eventually("agent.sock", || socket.exists());
+            eventually("agent.sock", &self.progress_files(), || socket.exists());
             self.daemon = Some(daemon);
             pid
         }
@@ -644,7 +867,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
 
         fn first_task_id(&self) -> String {
             let tasks_dir = self.home.join("tasks");
-            eventually("a task directory", || {
+            eventually("a task directory", &self.progress_files(), || {
                 std::fs::read_dir(&tasks_dir)
                     .ok()
                     .and_then(|mut it| it.next())
@@ -776,7 +999,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         let task = world.first_task_id();
 
         if !fs_write {
-            eventually("task fails without Landlock", || {
+            eventually("task fails without Landlock", &world.progress_files(), || {
                 let st = world.status_tasks();
                 st.contains(&task) && st.contains("failed")
             });
@@ -858,7 +1081,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         );
 
         let tasks_dir = world.home.join("tasks");
-        eventually("two team tasks", || {
+        eventually("two team tasks", &world.progress_files(), || {
             std::fs::read_dir(&tasks_dir).ok().map_or(0, |it| {
                 it.filter_map(Result::ok)
                     .filter(|e| e.file_name().to_string_lossy().starts_with("task-"))
@@ -880,7 +1103,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         std::fs::write(world.run_tmp.join("teammate_q.path"), format!("{}\n", mate_q.display())).expect("write path");
 
         if !(fs_write && fs_read) {
-            eventually("task fails without Landlock full", || {
+            eventually("task fails without Landlock full", &world.progress_files(), || {
                 let st = world.status_tasks();
                 st.contains(&task) && st.contains("failed")
             });
