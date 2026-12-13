@@ -1806,26 +1806,26 @@ async fn a_second_overdue_whose_question_cannot_be_written_still_stops_the_task(
 
 #[tokio::test]
 async fn an_answer_b_to_the_round_overdue_question_leaves_the_member_stopped() {
-    use agent_core::questions::QuestionsFile;
+    use crate::daemon::owner::fixture::answer;
+    use agent_core::protocol::{Client, Command};
+    use agent_core::state::{IdleCause, StopCause};
     use agent_core::status::TaskStatus;
-    use std::num::NonZeroU32;
 
     let (_daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
-    let number = NonZeroU32::new(1).unwrap();
-    let recorded = owner
-        .parts
-        .state
-        .record_round_overdue_question(&task(2), number)
-        .unwrap();
-    assert!(recorded, "the overdue member keeps the question");
+    let number = ask_about_a_second_overdue(&mut owner, 7, 150, 40).await;
+    let Command::Answer(request) = answer(2, number.get(), &[(1, "b")]) else {
+        panic!("the fixture builds an answer command");
+    };
+    let taken = owner.answer_request(&Client::Cli, request).await.unwrap();
+    assert!(taken.is_ok(), "the answer b is taken: {taken:?}");
+    let runs = owner.parts.state.find_task(&task(2)).unwrap().member.runs().len();
 
-    let located = owner.locate(&task(2)).unwrap();
-    let file = QuestionsFile::parse("# Questions\n\n## 1. Give one more session?\n**Verdict:** b\n").unwrap();
-    let (status, _) = owner
-        .after_answer_with_cause(&task(2), &located, number, &file)
-        .unwrap();
+    owner.start_queued().await.unwrap();
 
-    assert_eq!(status, TaskStatus::Stopped);
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Stopped);
+    assert_eq!(member.idle(), Some(IdleCause::Stopped(StopCause::RoundOverdue)));
+    assert_eq!(member.runs().len(), runs, "the pass starts no run");
 }
 
 /// Puts the overdue member of [`cut_member_overdue`] through its second overdue in the same round: the question about one
