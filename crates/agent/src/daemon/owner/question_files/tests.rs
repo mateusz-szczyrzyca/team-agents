@@ -365,3 +365,33 @@ async fn tier_question_keeps_self_answer_markers() {
     );
     assert!(daemon.home.questions_checked_since_file(&task(1), nz(1)).exists());
 }
+
+#[test]
+fn a_run_answer_is_taken_out_of_the_copy_of_its_questions() {
+    let text = "## 1. Split?\na) yes\n**Verdict:** a)\nbecause it is small\n\n**ANSWERED**\n";
+
+    let (copy, taken) = super::without_run_answers(text);
+
+    assert_eq!(copy, "## 1. Split?\na) yes\n**Verdict:**\n\n");
+    assert!(taken);
+}
+
+#[test]
+fn a_questions_text_without_answers_is_kept_as_it_is() {
+    let text = "## 1. Split?\na) yes\n**Verdict:**\n";
+
+    let (copy, taken) = super::without_run_answers(text);
+
+    assert_eq!(copy, text);
+    assert!(!taken);
+}
+
+#[test]
+fn a_label_after_a_run_verdict_is_kept_for_the_human() {
+    let text = "## 1. Split?\n**Verdict:** a)\n**Recommended:** a) small\n";
+
+    let (copy, taken) = super::without_run_answers(text);
+
+    assert_eq!(copy, "## 1. Split?\n**Verdict:**\n**Recommended:** a) small\n");
+    assert!(taken);
+}

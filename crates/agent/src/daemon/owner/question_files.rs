@@ -10,6 +10,68 @@ use agent_runtime::history::log_decision;
 use agent_runtime::store::Home;
 use agent_runtime::text_file::{ReplaceError, replace_text_file};
 
+/// The label of a verdict, as the questions file writes it; the copy of a run's questions keeps it empty.
+const VERDICT_LABEL: &str = "**Verdict:**";
+
+/// The marker that says a questions file is answered, as the human writes it on its last line.
+const ANSWERED_MARKER: &str = "**ANSWERED**";
+
+/// Why the records of a task, where the questions the human answers are kept, could not be written.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RecordsError {
+    /// The records directory of the task cannot be created.
+    #[error("cannot create the records directory {path:?}")]
+    Directory {
+        /// The directory that could not be created.
+        path: PathBuf,
+        /// What the operating system said.
+        source: io::Error,
+    },
+    /// The copy of the questions in the records cannot be written.
+    #[error("cannot write the questions file {path:?} in the records")]
+    Write {
+        /// The questions file in the records.
+        path: PathBuf,
+        /// Why the text could not be put in place of the file.
+        source: ReplaceError,
+    },
+}
+
+/// Makes the records directory of `task`, which keeps the questions the human answers out of the runs' reach.
+///
+/// # Errors
+/// [`RecordsError::Directory`] when the directory cannot be created.
+pub(super) async fn ensure_records(home: &Home, task: &TaskId) -> Result<(), RecordsError> {
+    let directory = home.records_dir(task);
+    tokio::fs::create_dir_all(&directory)
+        .await
+        .map_err(|source| RecordsError::Directory { path: directory, source })
+}
+
+/// Puts the questions a run wrote, with the text `text` of its file, into the records of `task` as the questions file
+/// number `number`. The run's own file is left where the run wrote it.
+///
+/// # Errors
+/// [`RecordsError`] when the records directory or the copy cannot be written.
+pub(super) async fn take_run_file(
+    home: &Home,
+    task: &TaskId,
+    number: NonZeroU32,
+    text: &str,
+    mode: u32,
+) -> Result<(), RecordsError> {
+    ensure_records(home, task).await?;
+    let path = home.questions_file(task, number);
+    replace_text_file(&path, text, mode)
+        .await
+        .map_err(|source| RecordsError::Write { path, source })
+}
+
+/// Stub: keeps the text as it is.
+pub(super) fn without_run_answers(text: &str) -> (String, bool) {
+    (text.to_owned(), false)
+}
+
 /// What [`set_aside_stray`] did with any file already at the target questions path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SetAside {
@@ -48,6 +110,12 @@ pub(crate) enum SetAsideError {
         /// What the operating system said.
         source: io::Error,
     },
+    /// The records directory of the task, where the stray file is moved, cannot be made.
+    #[error("cannot prepare the records of the questions")]
+    Records {
+        /// Why the records directory could not be made.
+        source: RecordsError,
+    },
     /// All `u32` set-aside copy numbers are already taken.
     #[error("no set-aside copy number left for {path:?}")]
     Exhausted {
@@ -67,6 +135,9 @@ pub(super) async fn set_aside_stray(
     number: NonZeroU32,
     text: &str,
 ) -> Result<SetAside, SetAsideError> {
+    ensure_records(home, task)
+        .await
+        .map_err(|source| SetAsideError::Records { source })?;
     let path = home.questions_file(task, number);
     let existing = match tokio::fs::read(&path).await {
         Ok(bytes) => bytes,
@@ -122,6 +193,10 @@ pub(super) async fn keep_as_asked(
     mode: u32,
 ) -> Result<(), ReplaceError> {
     // The text as asked, kept apart: a questions file that a run of the team answered itself is put back from it.
+    ensure_records(home, task).await.map_err(|error| match error {
+        RecordsError::Directory { path, source } => ReplaceError::Write { path, source },
+        RecordsError::Write { source, .. } => source,
+    })?;
     let asked_copy = home.questions_asked_file(task, number);
     replace_text_file(&asked_copy, text, mode).await?;
     // From this time on the steps of the runs count against an answer saved in the file.
