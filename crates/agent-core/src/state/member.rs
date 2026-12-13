@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
+use super::StopCause;
 use super::checked::CheckedMut;
 use super::holding;
 use super::idle_cause::IdleCause;
@@ -432,6 +433,11 @@ impl CheckedMut<'_, Member> {
         self.value.plan_asked(question);
     }
 
+    /// See [`Member::renew_overdue_session`].
+    pub(crate) fn renew_overdue_session(&mut self) -> bool {
+        self.value.renew_overdue_session()
+    }
+
     /// See [`Member::take_plan_reason`].
     pub fn take_plan_reason(&mut self) -> Option<PlanReason> {
         self.value.take_plan_reason()
@@ -693,6 +699,44 @@ impl Member {
     #[must_use]
     pub fn asked_after_last_step(&self) -> Option<NonZeroU32> {
         self.renewals.as_ref().and_then(renewal::Renewals::asked)
+    }
+
+    /// The question the human is asked whether an overdue member gets one more session, while the member is stopped for
+    /// it: the member's last question, answered or not. `None` for any other member.
+    #[must_use]
+    pub fn round_overdue_question(&self) -> Option<&Question> {
+        if self.status() != TaskStatus::Stopped || self.idle() != Some(IdleCause::Stopped(StopCause::RoundOverdue)) {
+            return None;
+        }
+        self.questions.last()
+    }
+
+    /// The question the human has to answer now: the open question of a member that waits for answers, or the open
+    /// question whether an overdue member that is stopped for its round gets one more session.
+    #[must_use]
+    pub fn awaiting_answer(&self) -> Option<&Question> {
+        match self.status() {
+            TaskStatus::Questions => self.open_question(),
+            TaskStatus::Queued
+            | TaskStatus::Running
+            | TaskStatus::Waiting
+            | TaskStatus::Paused
+            | TaskStatus::Stopped
+            | TaskStatus::Failed
+            | TaskStatus::Done => self.round_overdue_question().filter(|question| question.is_open()),
+        }
+    }
+
+    /// Moves the overdue session of this member to the session it has now, begun at the time of its renewals: the round
+    /// and the cut are kept, so that the briefing of that session still says the round is overdue. `false` for a member
+    /// with no overdue session, or no renewals.
+    pub(crate) fn renew_overdue_session(&mut self) -> bool {
+        let (Some(renewals), Some(session)) = (self.renewals.as_ref(), self.overdue_round.as_ref()) else {
+            return false;
+        };
+        let renewed = session.begun_again(renewals.at(), self.past_holders.len());
+        self.overdue_round = Some(renewed);
+        true
     }
 
     /// Whether the work of this member's task is owed to its team's lead, which is still to be told of it.

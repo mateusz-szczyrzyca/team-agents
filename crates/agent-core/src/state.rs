@@ -1274,6 +1274,19 @@ impl State {
         }
     }
 
+    /// Moves the overdue session of `task` to the session it has now, the one a human granted with one more session of
+    /// the overdue round: its round and cut are kept, and the briefing of that session still says the round is overdue.
+    /// Returns `false` for a task with no overdue session to move.
+    ///
+    /// # Errors
+    /// [`RenewTaskError`] when the task is not in the state.
+    pub fn renew_overdue_marker(&mut self, task: &TaskId) -> Result<bool, RenewTaskError> {
+        let (_, mut member) = self
+            .find_task_mut(task)
+            .ok_or_else(|| RenewTaskError::NoTask { task: task.clone() })?;
+        Ok(member.renew_overdue_session())
+    }
+
     /// Records that the human is asked, in questions `question`, what becomes of `task`, whose runs went bad with
     /// `trouble` after the last step of the ladder, at `at`: a new session begins for whatever the answer is, no new
     /// session of the agent is counted, and the task is asked so only once. Returns whether a session was begun: `false`

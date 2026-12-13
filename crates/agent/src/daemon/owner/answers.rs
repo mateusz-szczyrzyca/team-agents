@@ -163,9 +163,8 @@ impl Owner {
             .flat_map(|team| {
                 let crew = team.crew().roster().into_iter().map(|(_, member)| member);
                 crew.chain(team.reviewers().iter())
-                    .filter(|member| member.status() == TaskStatus::Questions)
                     .filter_map(|member| {
-                        member.open_question().map(|question| Saved {
+                        member.awaiting_answer().map(|question| Saved {
                             task: member.task().clone(),
                             number: question.number(),
                         })
@@ -271,8 +270,7 @@ impl Owner {
             kind: FailureKind::NotFound,
             message: format!("there is no task {task}"),
         })?;
-        let waiting = found.member.status() == TaskStatus::Questions;
-        let Some(question) = found.member.open_question().filter(|_| waiting) else {
+        let Some(question) = found.member.awaiting_answer() else {
             return Err(Failure {
                 kind: FailureKind::Conflict,
                 message: not_waiting_message(task, found.member.status()),
@@ -523,7 +521,14 @@ impl Owner {
             self.settle_plan_answer_done(task, &open.located, &mut events)?;
         } else {
             let (next, cause) = self.after_answer_with_cause(task, &open.located, open.number, file)?;
-            if let Some(cause) = cause {
+            // A member stopped for its overdue round that answers b is stopped already: nothing moves.
+            let unchanged = self
+                .parts
+                .state
+                .find_task(task)
+                .is_some_and(|found| found.member.status() == next && found.member.idle() == cause);
+            if unchanged {
+            } else if let Some(cause) = cause {
                 self.move_idle(task, &open.located.team, next, cause, &mut events)?;
             } else {
                 self.move_to(task, &open.located.team, next, &mut events)?;

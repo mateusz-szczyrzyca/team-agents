@@ -363,6 +363,18 @@ impl OverdueRound {
         self.limit
     }
 
+    /// The same overdue session, its round and cut kept, begun again at `at` with `holders` past holders. The session a
+    /// human grants with one more session of the overdue round is the one the marker then names.
+    pub(crate) fn begun_again(&self, at: Timestamp, holders: usize) -> Self {
+        Self {
+            round: self.round.clone(),
+            minutes: self.minutes,
+            limit: self.limit,
+            at,
+            holders,
+        }
+    }
+
     /// When the session began.
     #[must_use]
     pub const fn at(&self) -> Timestamp {
