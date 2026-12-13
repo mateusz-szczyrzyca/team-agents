@@ -45,10 +45,6 @@ pub struct Renewals {
     /// written before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     context_tokens: Option<u64>,
-    /// The question the human was asked whether the task, an overdue member, gets one more session in its round; `None`
-    /// until it was asked, and in a state written before such questions were kept.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    round_overdue_question: Option<NonZeroU32>,
 }
 
 impl Renewals {
@@ -74,17 +70,6 @@ impl Renewals {
     /// Records the size in tokens of the context that ended the session.
     pub(super) const fn keep_context_tokens(&mut self, tokens: u64) {
         self.context_tokens = Some(tokens);
-    }
-
-    /// The question the human was asked whether the overdue member gets one more session, if it was asked.
-    #[must_use]
-    pub const fn round_overdue_question(&self) -> Option<NonZeroU32> {
-        self.round_overdue_question
-    }
-
-    /// Records that the human was asked, in questions `question`, whether the overdue member gets one more session.
-    pub(super) const fn ask_round_overdue(&mut self, question: NonZeroU32) {
-        self.round_overdue_question = Some(question);
     }
 
     /// Why the task was last started anew.
@@ -155,7 +140,6 @@ impl Renewals {
             given_to_lead: false,
             busy_notice_owed: false,
             context_tokens: None,
-            round_overdue_question: None,
         }
     }
 
@@ -172,7 +156,6 @@ impl Renewals {
             given_to_lead: false,
             busy_notice_owed: false,
             context_tokens: None,
-            round_overdue_question: None,
         }
     }
 
@@ -378,6 +361,18 @@ impl OverdueRound {
     #[must_use]
     pub const fn limit(&self) -> u64 {
         self.limit
+    }
+
+    /// The same overdue session, its round and cut kept, begun again at `at` with `holders` past holders. The session a
+    /// human grants with one more session of the overdue round is the one the marker then names.
+    pub(crate) fn begun_again(&self, at: Timestamp, holders: usize) -> Self {
+        Self {
+            round: self.round.clone(),
+            minutes: self.minutes,
+            limit: self.limit,
+            at,
+            holders,
+        }
     }
 
     /// When the session began.

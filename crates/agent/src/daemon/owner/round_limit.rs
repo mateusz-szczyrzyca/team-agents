@@ -408,10 +408,6 @@ impl Owner {
             "asked",
         );
         let path = self.parts.store.home().questions_file(task, number);
-        // The state keeps the number, so that the answer is read as the answer to this overdue question.
-        if !self.parts.state.record_round_overdue_question(task, number)? {
-            return Err(OwnerError::OverdueRoundUnrecorded { task: task.clone() });
-        }
         let notice = match self
             .write_question_text(task, HarnessPrompt::NoticeRoundOverdue, &values, number, now)
             .await

@@ -1274,20 +1274,17 @@ impl State {
         }
     }
 
-    /// Records the question by which the human is asked whether the overdue member `task` gets one more session.
-    /// Returns `false` for a task with no renewals, which keeps nothing.
+    /// Moves the overdue session of `task` to the session it has now, the one a human granted with one more session of
+    /// the overdue round: its round and cut are kept, and the briefing of that session still says the round is overdue.
+    /// Returns `false` for a task with no overdue session to move.
     ///
     /// # Errors
     /// [`RenewTaskError`] when the task is not in the state.
-    pub fn record_round_overdue_question(
-        &mut self,
-        task: &TaskId,
-        question: std::num::NonZeroU32,
-    ) -> Result<bool, RenewTaskError> {
+    pub fn renew_overdue_marker(&mut self, task: &TaskId) -> Result<bool, RenewTaskError> {
         let (_, mut member) = self
             .find_task_mut(task)
             .ok_or_else(|| RenewTaskError::NoTask { task: task.clone() })?;
-        Ok(member.ask_round_overdue(question))
+        Ok(member.renew_overdue_session())
     }
 
     /// Records that the human is asked, in questions `question`, what becomes of `task`, whose runs went bad with

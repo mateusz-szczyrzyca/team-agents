@@ -13,7 +13,7 @@ use agent_core::ids::TaskId;
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{HarnessPrompt, Variables, VariablesError};
-use agent_core::questions::{Entry, QuestionsFile};
+use agent_core::questions::{Entry, QuestionsFile, Verdict};
 use agent_core::state::{ItemPhase, Team, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::harness_prompts::RenderTextError;
@@ -300,7 +300,11 @@ impl Owner {
                 )),
             };
         }
-        if found.member.round_overdue_question() == Some(number) {
+        if found
+            .member
+            .round_overdue_question()
+            .is_some_and(|question| question.number() == number)
+        {
             return self.after_round_overdue_answer(task, file);
         }
         if found.member.asked_after_last_step() != Some(number) {
@@ -340,14 +344,15 @@ impl Owner {
         task: &TaskId,
         file: &QuestionsFile,
     ) -> Result<(TaskStatus, Option<agent_core::state::IdleCause>), OwnerError> {
-        match last_step_answer(file.entries().first().and_then(Entry::verdict)) {
+        match round_overdue_answer(file.entries().first().and_then(Entry::verdict)) {
             LastStepAnswer::OnceMore => {
                 let at = self.after_last_run(task)?;
                 let begun = self.parts.state.begin_holder_session(task, Trouble::RoundOverdue, at)?;
-                if !begun {
+                // The overdue session moves to the one begun now, so that its briefing says the round is overdue.
+                if !begun || !self.parts.state.renew_overdue_marker(task)? {
                     return Err(OwnerError::OverdueRoundUnrecorded { task: task.clone() });
                 }
-                log_decision("round_overdue", &task.as_str(), "new_session");
+                self.log_overdue_session(task)?;
                 Ok((TaskStatus::Queued, None))
             }
             LastStepAnswer::Stop => Ok((
@@ -357,6 +362,50 @@ impl Owner {
                 )),
             )),
         }
+    }
+}
+
+impl Owner {
+    /// Writes the decision row of the one new session of the overdue member `task`, with the round, item, minutes and limit
+    /// of its cut, as the row of the cut has them.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the task is gone or has no overdue session to name.
+    fn log_overdue_session(&self, task: &TaskId) -> Result<(), OwnerError> {
+        let found = self
+            .parts
+            .state
+            .find_task(task)
+            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+        let session = found
+            .member
+            .overdue_session()
+            .ok_or_else(|| OwnerError::OverdueRoundUnrecorded { task: task.clone() })?;
+        let item = found
+            .team
+            .round(session.round())
+            .and_then(agent_core::state::Round::item)
+            .map_or_else(|| "none".to_owned(), |item| item.to_string());
+        log_decision(
+            "round_overdue",
+            &format!(
+                "task={task}, round={}, item={item}, minutes={}, limit={}",
+                session.round(),
+                session.minutes(),
+                session.limit()
+            ),
+            "new_session",
+        );
+        Ok(())
+    }
+}
+
+/// What the human's answer to the question whether an overdue member gets one more session means: `ok` accepts the
+/// recommended option `a`, so it gives the session too; any other answer is read as after the last step.
+fn round_overdue_answer(verdict: Option<&Verdict>) -> LastStepAnswer {
+    match verdict {
+        Some(Verdict::Accept) => LastStepAnswer::OnceMore,
+        other => last_step_answer(other),
     }
 }
 
