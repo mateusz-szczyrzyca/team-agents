@@ -1578,7 +1578,14 @@ async fn the_overdue_note_of_a_round_the_team_does_not_have_is_an_error() {
     owner
         .parts
         .state
-        .record_overdue_cut(&task(2), foreign.clone(), RoundCut { minutes: 130, limit: 120 })
+        .record_overdue_cut(
+            &task(2),
+            foreign.clone(),
+            RoundCut {
+                minutes: 130,
+                limit: 120,
+            },
+        )
         .unwrap();
 
     let result = owner.overdue_note(&task(2), Trouble::RoundOverdue, &foreign);
