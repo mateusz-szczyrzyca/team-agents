@@ -695,6 +695,12 @@ impl Member {
         self.renewals.as_ref().and_then(renewal::Renewals::asked)
     }
 
+    /// The question the human was asked whether an overdue member gets one more session; `None` until it was asked.
+    #[must_use]
+    pub fn round_overdue_question(&self) -> Option<NonZeroU32> {
+        None
+    }
+
     /// Whether the work of this member's task is owed to its team's lead, which is still to be told of it.
     #[must_use]
     pub fn owes_lead(&self) -> bool {

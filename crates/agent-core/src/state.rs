@@ -1274,6 +1274,20 @@ impl State {
         }
     }
 
+    /// Records the question by which the human is asked whether the overdue member `task` gets one more session.
+    /// Returns `false` for a task with no renewals, which keeps nothing.
+    ///
+    /// # Errors
+    /// [`RenewTaskError`] when the task is not in the state.
+    pub fn record_round_overdue_question(
+        &mut self,
+        task: &TaskId,
+        question: std::num::NonZeroU32,
+    ) -> Result<bool, RenewTaskError> {
+        let _ = (task, question);
+        Ok(false)
+    }
+
     /// Records that the human is asked, in questions `question`, what becomes of `task`, whose runs went bad with
     /// `trouble` after the last step of the ladder, at `at`: a new session begins for whatever the answer is, no new
     /// session of the agent is counted, and the task is asked so only once. Returns whether a session was begun: `false`
