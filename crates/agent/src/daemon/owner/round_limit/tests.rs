@@ -1312,7 +1312,7 @@ async fn the_new_session_of_an_overdue_member_is_logged_as_new_session_and_hands
     let member = owner.parts.state.find_task(&task(2)).unwrap().member;
     assert!(!member.given_to_lead(), "the lead is given nothing for the new session");
     assert_eq!(
-        member.renewals().map(|renewals| renewals.used()),
+        member.renewals().map(agent_core::state::Renewals::used),
         Some(0),
         "the new session is not counted"
     );
