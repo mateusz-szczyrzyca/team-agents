@@ -1,7 +1,7 @@
 //! The round of an overdue session is stored on its member, next to its renewals, and a state written before it loads without it.
 
 use agent_core::ids::{RoundId, TaskId};
-use agent_core::state::State;
+use agent_core::state::{RoundCut, State};
 
 /// A state saved before the round of an overdue session was kept: its one renewed task has renewals and no round.
 const BEFORE: &str = include_str!("fixtures/state-before-no-tool-call.json");
@@ -37,7 +37,16 @@ fn the_overdue_round_of_a_task_is_saved_and_loaded_with_its_renewals() {
     let mut state = State::from_json(BEFORE).unwrap();
     let task = renewed_task(&state).expect("the fixture has a renewed task");
 
-    state.record_overdue_round(&task, round.clone(), 130, 120).unwrap();
+    state
+        .record_overdue_cut(
+            &task,
+            round.clone(),
+            RoundCut {
+                minutes: 130,
+                limit: 120,
+            },
+        )
+        .unwrap();
     assert_eq!(overdue_round_of(&state, &task), Some(round.clone()));
 
     let saved = state.to_json().unwrap();
@@ -68,7 +77,16 @@ fn the_overdue_session_keeps_the_minutes_and_the_limit_of_its_cut() {
     let mut state = State::from_json(BEFORE).unwrap();
     let task = renewed_task(&state).expect("the fixture has a renewed task");
 
-    state.record_overdue_round(&task, round.clone(), 130, 120).unwrap();
+    state
+        .record_overdue_cut(
+            &task,
+            round.clone(),
+            RoundCut {
+                minutes: 130,
+                limit: 120,
+            },
+        )
+        .unwrap();
     let session = state.find_task(&task).unwrap().member.overdue_session().cloned();
     let session = session.expect("the session the cut began is pending");
     assert_eq!(
@@ -86,7 +104,16 @@ fn the_overdue_session_is_no_longer_pending_once_another_session_begins() {
     let round: RoundId = "round-20261111-193001-q1w2".parse().unwrap();
     let mut state = State::from_json(BEFORE).unwrap();
     let task = renewed_task(&state).expect("the fixture has a renewed task");
-    state.record_overdue_round(&task, round.clone(), 130, 120).unwrap();
+    state
+        .record_overdue_cut(
+            &task,
+            round.clone(),
+            RoundCut {
+                minutes: 130,
+                limit: 120,
+            },
+        )
+        .unwrap();
 
     let later: agent_core::state::Timestamp = "2030-01-01T00:00:00Z".parse().unwrap();
     state
@@ -109,7 +136,14 @@ fn recording_refuses_a_task_with_no_renewals() -> Result<(), Box<dyn std::error:
     let (mut state, task) = state_without_renewals()?;
     let round: RoundId = "round-20261111-193001-q1w2".parse().unwrap();
 
-    let refused = state.record_overdue_round(&task, round, 130, 120);
+    let refused = state.record_overdue_cut(
+        &task,
+        round,
+        RoundCut {
+            minutes: 130,
+            limit: 120,
+        },
+    );
     assert!(matches!(refused, Err(RenewTaskError::NoRenewals { task: refused_task }) if refused_task == task));
     Ok(())
 }
@@ -122,7 +156,14 @@ fn recording_refuses_a_task_that_is_not_in_the_state() {
     let unknown: TaskId = "task-20261212-000000-zzzz".parse().unwrap();
     let round: RoundId = "round-20261111-193001-q1w2".parse().unwrap();
 
-    let refused = state.record_overdue_round(&unknown, round, 130, 120);
+    let refused = state.record_overdue_cut(
+        &unknown,
+        round,
+        RoundCut {
+            minutes: 130,
+            limit: 120,
+        },
+    );
     assert!(matches!(refused, Err(RenewTaskError::NoTask { task }) if task == unknown));
 }
 
@@ -152,7 +193,14 @@ fn recording_refuses_a_worker_which_is_never_started_in_a_new_session() {
     let mut state = State::from_json(&json.to_string()).unwrap();
     let round: RoundId = "round-20261111-193001-q1w2".parse().unwrap();
 
-    let refused = state.record_overdue_round(&task, round, 130, 120);
+    let refused = state.record_overdue_cut(
+        &task,
+        round,
+        RoundCut {
+            minutes: 130,
+            limit: 120,
+        },
+    );
     assert!(matches!(refused, Err(RenewTaskError::Role { task: refused_task, .. }) if refused_task == task));
 }
 
@@ -194,7 +242,16 @@ fn a_replacement_handed_over_in_the_same_second_ends_the_overdue_session() {
     state
         .begin_holder_session(&task, Trouble::RoundOverdue, started)
         .unwrap();
-    state.record_overdue_round(&task, round.clone(), 130, 120).unwrap();
+    state
+        .record_overdue_cut(
+            &task,
+            round.clone(),
+            RoundCut {
+                minutes: 130,
+                limit: 120,
+            },
+        )
+        .unwrap();
 
     let replacement = Participant::Normal(AgentName::from_str("claude-9").unwrap());
     state.hand_over_task(&task, replacement, started).unwrap();
