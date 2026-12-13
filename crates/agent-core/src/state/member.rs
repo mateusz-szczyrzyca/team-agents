@@ -717,7 +717,13 @@ impl Member {
     pub fn awaiting_answer(&self) -> Option<&Question> {
         match self.status() {
             TaskStatus::Questions => self.open_question(),
-            _ => self.round_overdue_question().filter(|question| question.is_open()),
+            TaskStatus::Queued
+            | TaskStatus::Running
+            | TaskStatus::Waiting
+            | TaskStatus::Paused
+            | TaskStatus::Stopped
+            | TaskStatus::Failed
+            | TaskStatus::Done => self.round_overdue_question().filter(|question| question.is_open()),
         }
     }
 
