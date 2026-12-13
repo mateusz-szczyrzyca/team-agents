@@ -161,7 +161,7 @@ async fn a_member_stopped_with_its_round_overdue_question_open_is_not_failed_hol
         member
             .ask_question(Question::new(
                 std::num::NonZeroU32::new(1).unwrap(),
-                "/home/dev/agents-rs-trial/tasks/questions-1.md".parse().unwrap(),
+                "/example/tasks/questions-1.md".parse().unwrap(),
                 at(20),
             ))
             .unwrap();
