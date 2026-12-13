@@ -303,8 +303,10 @@ impl Gathered {
         Briefed {
             draft: &self.draft,
             review,
-            checkpoint: self.checkpoint.as_deref(),
-            overdue: self.overdue.as_deref(),
+            told: Told {
+                checkpoint: self.checkpoint.as_deref(),
+                overdue: self.overdue.as_deref(),
+            },
         }
     }
 }
@@ -882,6 +884,13 @@ pub(super) struct Briefed<'a> {
     pub(super) draft: &'a BriefingDraft,
     /// The pull request of the task's item and its review.
     pub(super) review: &'a ReviewFacts,
+    /// The texts of the briefing that are told from the state and the history.
+    pub(super) told: Told<'a>,
+}
+
+/// The texts a briefing takes from the state and the history, told; each is `None` when it does not apply.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Told<'a> {
     /// The last checkpoint of the task's round, told; `None` when the round has none.
     pub(super) checkpoint: Option<&'a str>,
     /// The reason of a new session given for an overdue round, told; `None` for any other reason.
@@ -941,7 +950,7 @@ impl BriefingDraft {
     /// [`ComposeError`] when the text of the briefing cannot be filled.
     #[cfg(test)]
     pub(super) fn render(&self, texts: &HarnessPrompts, task: &TaskId, prompt: &str) -> Result<String, ComposeError> {
-        self.render_reviewed(texts, task, prompt, &ReviewFacts::default(), None, None)
+        self.render_reviewed(texts, task, prompt, &ReviewFacts::default(), Told::default())
     }
 
     /// The briefing of `task`, whose own prompt is `prompt`, with the pull request and review `review` of its item, rendered
@@ -955,16 +964,10 @@ impl BriefingDraft {
         task: &TaskId,
         prompt: &str,
         review: &ReviewFacts,
-        checkpoint: Option<&str>,
-        overdue: Option<&str>,
+        told: Told<'_>,
     ) -> Result<String, ComposeError> {
-        self.facts.render_with(
-            texts,
-            task,
-            prompt,
-            (&self.history, &review.as_review()),
-            (checkpoint, overdue),
-        )
+        self.facts
+            .render_with(texts, task, prompt, (&self.history, &review.as_review()), told)
     }
 
     /// What a lead given the work of `task` is told the runs of the task left, rendered through `texts`.
@@ -1007,7 +1010,7 @@ impl BriefingFacts {
             task,
             prompt,
             (&BriefingHistory::default(), &BriefingReview::default()),
-            (None, None),
+            Told::default(),
         )
     }
 
@@ -1021,9 +1024,9 @@ impl BriefingFacts {
         task: &TaskId,
         prompt: &str,
         (history, review): (&BriefingHistory, &BriefingReview<'_>),
-        (checkpoint, overdue): (Option<&str>, Option<&str>),
+        told: Told<'_>,
     ) -> Result<String, ComposeError> {
-        let values = self.variables(texts, task, prompt, (history, review, checkpoint, overdue))?;
+        let values = self.variables(texts, task, prompt, (history, review, told))?;
         Ok(texts.render(HarnessPrompt::Briefing, &values)?)
     }
 
@@ -1064,7 +1067,7 @@ impl BriefingFacts {
         history: &BriefingHistory,
         text: HarnessPrompt,
     ) -> Result<String, ComposeError> {
-        let all = self.variables(texts, task, "", (history, &BriefingReview::default(), None, None))?;
+        let all = self.variables(texts, task, "", (history, &BriefingReview::default(), Told::default()))?;
         let mut values = Variables::new();
         // The lead's briefing has neither the task's prompt nor the item's pull request.
         for name in all
@@ -1084,7 +1087,7 @@ impl BriefingFacts {
         texts: &HarnessPrompts,
         task: &TaskId,
         prompt: &str,
-        (history, review, checkpoint, overdue): (&BriefingHistory, &BriefingReview<'_>, Option<&str>, Option<&str>),
+        (history, review, told): (&BriefingHistory, &BriefingReview<'_>, Told<'_>),
     ) -> Result<Variables, ComposeError> {
         let commits: Vec<String> = self.commits.iter().map(|commit| commit.id.to_string()).collect();
         let listed: Vec<BriefingCommit<'_>> = self
@@ -1162,7 +1165,7 @@ impl BriefingFacts {
             left_out: left_out.as_deref(),
             snapshot: &self.snapshot,
         };
-        let reason_note = match overdue {
+        let reason_note = match told.overdue {
             Some(note) => Some(note.to_owned()),
             None => reason_note(texts, self.reason)?,
         };
@@ -1179,7 +1182,7 @@ impl BriefingFacts {
                 not_done: &not_done,
             },
             review: *review,
-            checkpoint,
+            checkpoint: told.checkpoint,
             reason_note: reason_note.as_deref(),
         };
         Ok(briefing_variables_with(&facts, &notes)?)
