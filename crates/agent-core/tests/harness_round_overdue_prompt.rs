@@ -39,6 +39,7 @@ mod harness_round_overdue_prompt {
         let text = render(&[
             ("round", "round-20261120-090000-abcd"),
             ("item", "1.2"),
+            ("minutes", "130"),
             ("limit", "120"),
         ]);
 
@@ -50,10 +51,12 @@ mod harness_round_overdue_prompt {
         let text = render(&[
             ("round", "round-20261120-090000-abcd"),
             ("item", "1.2"),
+            ("minutes", "130"),
             ("limit", "120"),
         ]);
 
         assert!(text.contains("round-20261120-090000-abcd"), "{text}");
+        assert!(text.contains("went on 130 minutes"), "{text}");
         assert!(text.contains("`[limits] round_minutes = 120`"), "{text}");
     }
 }
