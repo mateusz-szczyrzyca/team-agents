@@ -94,11 +94,11 @@ async fn merging_one_item_does_not_resend_member_finished_in_per_item_mode() {
     let pulls = rig.github.pulls();
     let pr_1 = pulls
         .iter()
-        .find(|pull| pull.head.starts_with("agents/claude-1/"))
+        .find(|pull| pull.title.contains("1.1") && !pull.title.contains("2.1"))
         .unwrap();
     let pr_2 = pulls
         .iter()
-        .find(|pull| pull.head.starts_with("agents/claude-2/"))
+        .find(|pull| pull.title.contains("2.1") && !pull.title.contains("1.1"))
         .unwrap();
     assert_ne!(pr_1.number, pr_2.number, "each item must have its own pull request");
     assert_ne!(pr_1.head, pr_2.head);
