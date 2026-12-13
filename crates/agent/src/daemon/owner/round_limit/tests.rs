@@ -1803,3 +1803,27 @@ async fn a_second_overdue_whose_question_cannot_be_written_still_stops_the_task(
         "{decisions:?}"
     );
 }
+
+#[tokio::test]
+async fn an_answer_b_to_the_round_overdue_question_leaves_the_member_stopped() {
+    use agent_core::questions::QuestionsFile;
+    use agent_core::status::TaskStatus;
+    use std::num::NonZeroU32;
+
+    let (_daemon, mut owner) = cut_member_overdue(PublicationMode::PerItem, "").await;
+    let number = NonZeroU32::new(1).unwrap();
+    let recorded = owner
+        .parts
+        .state
+        .record_round_overdue_question(&task(2), number)
+        .unwrap();
+    assert!(recorded, "the overdue member keeps the question");
+
+    let located = owner.locate(&task(2)).unwrap();
+    let file = QuestionsFile::parse("# Questions\n\n## 1. Give one more session?\n**Verdict:** b\n").unwrap();
+    let (status, _) = owner
+        .after_answer_with_cause(&task(2), &located, number, &file)
+        .unwrap();
+
+    assert_eq!(status, TaskStatus::Stopped);
+}
