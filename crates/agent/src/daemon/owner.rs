@@ -4259,6 +4259,7 @@ impl Owner {
         detail: String,
         notice: Notice,
     ) -> Result<(TaskStatus, Option<Notice>), OwnerError> {
+        self.release_watch(task);
         let bounces = self.parts.settings.config.plan().bounces();
         let (_, mut member) = self.member_mut(task)?;
         let can_send_back = member.plan().is_some_and(|keeping| {
