@@ -1,5 +1,6 @@
 //! One-time upgrade of daemon-authored records from writable task directories.
 
+use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 
@@ -109,8 +110,10 @@ fn is_record(name: &str) -> bool {
             | "worker-step-refusals.json"
             | "worker-step-returns.json"
             | "worker-step-notices.json"
-    ) || (name.starts_with("worker-recovery-") && name.ends_with(".json"))
-        || (name.starts_with("review-pr") && name.ends_with(".md") && !name.ends_with("-findings.md"))
+    ) || (name.starts_with("worker-recovery-") && Path::new(name).extension() == Some(OsStr::new("json")))
+        || (name.starts_with("review-pr")
+            && Path::new(name).extension() == Some(OsStr::new("md"))
+            && !name.ends_with("-findings.md"))
 }
 
 /// Renames one record, preserving the original cause and both paths on failure.
