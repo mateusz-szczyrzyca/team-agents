@@ -762,6 +762,14 @@ impl StateStore {
         Ok(Self { home, _lock: lock })
     }
 
+    /// Moves legacy daemon-authored records once, before the daemon starts any run.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] when records cannot be listed, moved or durably marked migrated.
+    pub async fn migrate_records(&self) -> Result<(), StoreError> {
+        Ok(())
+    }
+
     /// The layout of the home.
     #[must_use]
     pub fn home(&self) -> &Home {

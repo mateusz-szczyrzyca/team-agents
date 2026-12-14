@@ -24,3 +24,112 @@ fn records_paths_are_outside_the_writable_task_directory() {
         assert!(!actual.starts_with(home.task_dir(&task)));
     }
 }
+
+#[tokio::test]
+async fn records_writes_keep_current_previous_checks_and_reports_protected() {
+    use agent_core::state::{ChecksRecord, GateRecord};
+    use agent_runtime::store::StateStore;
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&dir.path().to_str().unwrap().parse().unwrap());
+    let store = StateStore::open(home.clone()).await.unwrap();
+    let task: TaskId = "task-20261111-153601-k3x9".parse().unwrap();
+    let record: GateRecord = serde_json::from_str(include_str!("fixtures/records-before-move/gate.json")).unwrap();
+    store.save_gate_record(&task, &record).await.unwrap();
+    store.save_gate_record(&task, &record).await.unwrap();
+    assert_eq!(store.load_gate_record(&task).await.unwrap(), Some(record.clone()));
+    store.save_checks_record(&task, &ChecksRecord::default()).await.unwrap();
+    let pr = PrNumber::new(NonZeroU32::new(7).unwrap());
+    store.save_review_report(&task, pr, 2, "żółć").await.unwrap();
+    assert_eq!(store.load_gate_record(&task).await.unwrap(), Some(record.clone()));
+    assert_eq!(store.previous_gate_record(&task).await.unwrap(), Some(record));
+    assert_eq!(
+        store.load_checks_record(&task).await.unwrap(),
+        Some(ChecksRecord::default())
+    );
+    assert_eq!(
+        store.load_review_report(&task, pr, 2).await.unwrap(),
+        Some("żółć".into())
+    );
+    for name in ["gate.json", "gate-previous.json", "checks.json", "review-pr7-pass2.md"] {
+        assert!(home.records_dir(&task).join(name).is_file());
+        assert!(!home.task_dir(&task).join(name).exists());
+    }
+}
+
+#[tokio::test]
+async fn records_migration_preserves_baseline_files_and_newer_records_only_once() {
+    use agent_core::state::GateRecord;
+    use agent_runtime::store::StateStore;
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&dir.path().to_str().unwrap().parse().unwrap());
+    let task: TaskId = "task-20261111-153601-k3x9".parse().unwrap();
+    let source = home.task_dir(&task);
+    std::fs::create_dir_all(&source).unwrap();
+    let gate = include_str!("fixtures/records-before-move/gate.json");
+    for (name, body) in [
+        ("gate.json", gate),
+        ("gate-previous.json", gate),
+        ("checks.json", "{}"),
+        ("review-pr7-pass2.md", "żółć"),
+        ("context.json", "{}"),
+        ("worker-step-claims.json", "{}"),
+        ("worker-steps.json", "{}"),
+        ("worker-step-refusals.json", "{}"),
+        ("worker-step-returns.json", "{}"),
+        ("worker-step-notices.json", "{}"),
+        ("worker-recovery-1.json", "{}"),
+        ("findings-shown.json", "{}"),
+    ] {
+        std::fs::write(source.join(name), body).unwrap();
+    }
+    std::fs::write(source.join("description.md"), "run input").unwrap();
+    std::fs::create_dir_all(home.records_dir(&task)).unwrap();
+    std::fs::write(home.records_dir(&task).join("context.json"), "newer").unwrap();
+    let store = StateStore::open(home.clone()).await.unwrap();
+    store.migrate_records().await.unwrap();
+    assert_eq!(
+        store.load_gate_record(&task).await.unwrap(),
+        Some(serde_json::from_str::<GateRecord>(gate).unwrap())
+    );
+    assert_eq!(
+        store.previous_gate_record(&task).await.unwrap(),
+        store.load_gate_record(&task).await.unwrap()
+    );
+    for name in [
+        "gate.json",
+        "gate-previous.json",
+        "checks.json",
+        "review-pr7-pass2.md",
+        "worker-step-claims.json",
+        "worker-steps.json",
+        "worker-step-refusals.json",
+        "worker-step-returns.json",
+        "worker-step-notices.json",
+        "worker-recovery-1.json",
+        "findings-shown.json",
+    ] {
+        assert!(home.records_dir(&task).join(name).is_file(), "{name}");
+        assert!(!source.join(name).exists(), "{name}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(home.records_dir(&task).join("context.json")).unwrap(),
+        "newer"
+    );
+    assert_eq!(std::fs::read_to_string(source.join("context.json.old")).unwrap(), "{}");
+    assert_eq!(
+        std::fs::read_to_string(source.join("description.md")).unwrap(),
+        "run input"
+    );
+    std::fs::write(source.join("gate.json"), "forged after upgrade").unwrap();
+    drop(store);
+    let store = StateStore::open(home.clone()).await.unwrap();
+    store.migrate_records().await.unwrap();
+    assert_eq!(
+        store.load_gate_record(&task).await.unwrap(),
+        Some(serde_json::from_str::<GateRecord>(gate).unwrap())
+    );
+    assert_eq!(
+        std::fs::read_to_string(source.join("gate.json")).unwrap(),
+        "forged after upgrade"
+    );
+}
