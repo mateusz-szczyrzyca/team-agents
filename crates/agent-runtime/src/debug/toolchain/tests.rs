@@ -89,3 +89,16 @@ async fn toolchain_diagnostic_bounds_files_and_listing_and_rejects_non_text() {
         Err(ToolchainError::Utf8(_))
     ));
 }
+
+#[tokio::test]
+async fn review_symlinked_toolchain_is_refused_without_reading_its_target() {
+    let (dir, program) = fixture("exit 2");
+    let target = dir.path().join("private");
+    std::fs::write(&target, "private-sentinel-not-a-toolchain").expect("private file");
+    std::os::unix::fs::symlink(&target, dir.path().join("rust-toolchain.toml")).expect("toolchain alias");
+
+    let error = describe(dir.path(), &program).await.expect_err("symlink refused");
+
+    assert!(matches!(error, ToolchainError::Read(_)));
+    assert!(!crate::process::error_chain(&error).contains("private-sentinel-not-a-toolchain"));
+}
