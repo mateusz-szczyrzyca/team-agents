@@ -182,6 +182,22 @@ async fn records_run_end_takes_the_description_and_findings_into_records() {
 }
 
 #[tokio::test]
+async fn records_run_end_takes_a_description_the_run_wrote_during_its_run() {
+    let mut daemon = Daemon::new(&solo_state(), None);
+    let legacy = daemon.home.task_dir(&task(1));
+    std::fs::create_dir_all(&legacy).unwrap();
+    daemon.scenario(1, &format!("write-description {}", legacy.display()));
+    daemon.start().await;
+    daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+    let taken = daemon.home.records_dir(&task(1)).join("description.md");
+    assert_eq!(
+        std::fs::read_to_string(&taken).unwrap(),
+        "run text written during the run\n"
+    );
+}
+
+#[tokio::test]
 async fn records_a_run_that_rewrites_its_copies_changes_no_record_and_no_decision() {
     let mut daemon = Daemon::new(&solo_state(), None);
     let legacy = daemon.home.task_dir(&task(1));
