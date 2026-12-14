@@ -602,3 +602,82 @@ async fn a_harness_question_in_the_records_gets_its_instructions() {
     let copy = std::fs::read_to_string(&path).unwrap();
     assert!(copy.contains("agent answer"), "the copy has no instructions: {copy:?}");
 }
+
+/// Begins a run of task 1 and asks its questions in `origin`, returning whether the questions were recorded.
+async fn ask_task_one(owner: &mut crate::daemon::owner::Owner, origin: crate::daemon::owner::QuestionOrigin) -> bool {
+    use crate::fixtures::at;
+
+    {
+        let (_, mut member) = owner.parts.state.find_task_mut(&task(1)).unwrap();
+        member
+            .begin_run("run-20261205-093000-0001".parse().unwrap(), at(2), None)
+            .unwrap();
+    }
+    let located = owner.locate(&task(1)).unwrap();
+    let asked = owner
+        .ask(&task(1), &located, at(5), &mut Vec::new(), origin)
+        .await
+        .unwrap();
+    matches!(asked, crate::daemon::owner::Asked::Recorded(_))
+}
+
+#[tokio::test]
+async fn a_run_file_taken_into_the_records_is_set_aside_in_the_task_directory() {
+    use crate::daemon::owner::QuestionOrigin;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let run_file = daemon.home.run_questions_file(&task(1), nz(1));
+    std::fs::create_dir_all(run_file.parent().unwrap()).unwrap();
+    std::fs::write(&run_file, "## 1. Split?\na) yes\n").unwrap();
+
+    assert!(ask_task_one(&mut owner, QuestionOrigin::Run).await);
+
+    assert!(!run_file.exists(), "the run's file is still where the run wrote it");
+    let set_aside = daemon.home.run_questions_set_aside_file(&task(1), nz(1), nz(1));
+    assert!(set_aside.exists(), "the run's file was not set aside at {set_aside:?}");
+    assert!(daemon.home.questions_file(&task(1), nz(1)).exists());
+}
+
+#[tokio::test]
+async fn an_unreadable_run_file_is_not_replaced_by_the_copy_in_the_records() {
+    use crate::daemon::owner::QuestionOrigin;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let copy = daemon.home.questions_file(&task(1), nz(1));
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::write(&copy, "## 1. Earlier copy?\n").unwrap();
+    let run_file = daemon.home.run_questions_file(&task(1), nz(1));
+    std::fs::create_dir_all(run_file.parent().unwrap()).unwrap();
+    std::fs::write(&run_file, "not a questions file\n").unwrap();
+
+    assert!(!ask_task_one(&mut owner, QuestionOrigin::Run).await);
+
+    let member = owner.parts.state.find_task(&task(1)).unwrap().member;
+    assert!(
+        member.questions().is_empty(),
+        "the copy was asked in place of the run's file"
+    );
+}
+
+#[tokio::test]
+async fn a_harness_question_is_read_from_the_records_not_from_a_run_file() {
+    use crate::daemon::owner::QuestionOrigin;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let run_file = daemon.home.run_questions_file(&task(1), nz(1));
+    std::fs::create_dir_all(run_file.parent().unwrap()).unwrap();
+    std::fs::write(&run_file, "## 1. Stale run question?\n").unwrap();
+    let copy = daemon.home.questions_file(&task(1), nz(1));
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::write(&copy, "## 1. Harness question?\n").unwrap();
+
+    assert!(ask_task_one(&mut owner, QuestionOrigin::Harness).await);
+
+    let text = std::fs::read_to_string(&copy).unwrap();
+    assert!(text.contains("Harness question?"), "{text:?}");
+    assert!(!text.contains("Stale run question?"), "{text:?}");
+    assert!(run_file.exists(), "a harness question touched the run's file");
+}

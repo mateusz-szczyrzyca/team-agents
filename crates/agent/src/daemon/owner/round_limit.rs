@@ -412,7 +412,10 @@ impl Owner {
             .write_question_text(task, HarnessPrompt::NoticeRoundOverdue, &values, number, now)
             .await
         {
-            Ok(()) => match self.ask(task, located, now, &mut events).await? {
+            Ok(()) => match self
+                .ask(task, located, now, &mut events, super::QuestionOrigin::Harness)
+                .await?
+            {
                 Asked::Recorded(notice) => notice,
                 Asked::Unusable { notice, .. } => Some(notice),
             },

@@ -289,6 +289,37 @@ pub(super) async fn take_run_file(
         })
 }
 
+/// Sets aside the run's own questions file, `number` of `task`, once its questions are in the records: the file is
+/// renamed to the first free set-aside name in the task's directory, so the next question of the task starts from the
+/// records. An absent file is nothing to set aside.
+///
+/// # Errors
+/// [`RecordsError`] when the names cannot be looked at or the file cannot be renamed.
+pub(super) async fn set_aside_run_file(home: &Home, task: &TaskId, number: NonZeroU32) -> Result<(), RecordsError> {
+    let from = home.run_questions_file(task, number);
+    let mut copy = NonZeroU32::MIN;
+    loop {
+        let to = home.run_questions_set_aside_file(task, number, copy);
+        match tokio::fs::try_exists(&to).await {
+            Ok(false) => break,
+            Ok(true) => {
+                copy = copy.checked_add(1).ok_or_else(|| RecordsError::Move {
+                    from: from.clone(),
+                    to: to.clone(),
+                    source: io::Error::other("no set-aside name left"),
+                })?;
+            }
+            Err(source) => return Err(RecordsError::Move { from, to, source }),
+        }
+    }
+    let to = home.run_questions_set_aside_file(task, number, copy);
+    match tokio::fs::rename(&from, &to).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(RecordsError::Move { from, to, source }),
+    }
+}
+
 /// Removes the copy of the questions number `number` of `task` from the records when the harness did not write it and no
 /// question was asked for it: a copy published by a run that did not ask is stale and must not answer the question the
 /// next run asks. A question the harness wrote keeps its copy: the harness keeps the text it asked (its asked copy) right

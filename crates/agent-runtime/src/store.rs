@@ -367,6 +367,14 @@ impl Home {
         self.task_dir(task).join(format!("questions-{number}.md"))
     }
 
+    /// The name a run's questions file takes when it is set aside, number `copy`, in the task's directory: the daemon has
+    /// taken its questions into the records, and the file the run wrote is out of the way of the next questions.
+    #[must_use]
+    pub fn run_questions_set_aside_file(&self, task: &TaskId, number: NonZeroU32, copy: NonZeroU32) -> PathBuf {
+        self.task_dir(task)
+            .join(format!("questions-{number}.set-aside-{copy}.md"))
+    }
+
     /// The copy of the questions number `number` of `task` as the checks asked them, in the task's directory: the text
     /// the questions file is restored to when a run of the team wrote the answers itself.
     #[must_use]

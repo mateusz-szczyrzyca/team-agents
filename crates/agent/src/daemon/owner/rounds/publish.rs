@@ -2875,7 +2875,13 @@ impl Owner {
         let located = self.locate(&site.lead.task)?;
         let mut events = Vec::new();
         let notice = match self
-            .ask(&site.lead.task, &located, now, &mut events)
+            .ask(
+                &site.lead.task,
+                &located,
+                now,
+                &mut events,
+                super::super::QuestionOrigin::Harness,
+            )
             .await
             .map_err(|error| match error {
                 OwnerError::Question { task, source } => OwnerError::from(PublishQuestionError::State { task, source }),

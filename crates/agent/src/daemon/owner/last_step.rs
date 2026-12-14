@@ -120,7 +120,10 @@ impl Owner {
             };
         }
         log_decision("last_step", &format!("task={task}, trouble={trouble:?}"), "ask_human");
-        let next = match self.ask(task, located, now, events).await? {
+        let next = match self
+            .ask(task, located, now, events, super::QuestionOrigin::Harness)
+            .await?
+        {
             Asked::Recorded(notice) => (TaskStatus::Questions, notice),
             Asked::Unusable { notice, .. } => (TaskStatus::Failed, Some(notice)),
         };
