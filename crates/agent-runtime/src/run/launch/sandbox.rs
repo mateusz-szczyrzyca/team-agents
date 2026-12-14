@@ -10,7 +10,9 @@ use agent_core::config::{AbsolutePath, EnvName, Program, SandboxMode};
 use agent_core::ids::{AgentName, TaskId};
 use agent_core::kinds::CliKind;
 use agent_core::log::LogEvent;
-use agent_core::sandbox::{AgentSandboxConfig, RunEnvironment, TaskPlaces, TeammatePlaces, sandbox_rules};
+use agent_core::sandbox::{
+    AgentSandboxConfig, RunEnvironment, TASK_BUILD_CACHES, TaskPlaces, TeammatePlaces, sandbox_rules,
+};
 use agent_core::state::Team;
 use tokio::io::AsyncWriteExt as _;
 
@@ -111,6 +113,7 @@ pub(super) async fn apply_sandbox_with_git(
     let Some(core_rules) = sandbox_rules(&task_places, &agent_config, &run_env) else {
         return Ok(());
     };
+    prepare_build_caches(&mut process.env, &task_places.task_dir).await?;
     let support = kernel_support.unwrap_or_else(probe_kernel);
     // The kernel decides first: a host without the Landlock support the rules need is reported as such,
     // before the hosted bus inputs are checked against the grants.
@@ -169,6 +172,21 @@ fn isolate_global_git_config(env: &mut BTreeMap<EnvName, String>) -> Result<(), 
 fn name_temp_dir(env: &mut BTreeMap<EnvName, String>, temp_dir: &AbsolutePath) -> Result<(), RunError> {
     env.entry(env_name(TMPDIR_ENV)?)
         .or_insert_with(|| temp_dir.as_path().display().to_string());
+    Ok(())
+}
+
+/// Creates task-owned caches before launch and gives them precedence over account and secret variables.
+async fn prepare_build_caches(env: &mut BTreeMap<EnvName, String>, task_dir: &AbsolutePath) -> Result<(), RunError> {
+    for (name, relative) in TASK_BUILD_CACHES {
+        let path = task_dir.as_path().join("cache").join(relative);
+        tokio::fs::create_dir_all(&path)
+            .await
+            .map_err(|source| RunError::LayDown {
+                path: path.clone(),
+                source,
+            })?;
+        env.insert(env_name(name)?, utf8(&path)?.to_owned());
+    }
     Ok(())
 }
 

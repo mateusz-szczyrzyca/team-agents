@@ -1233,3 +1233,80 @@ fn a_run_that_starts_while_the_collection_is_paused_leaves_no_token_in_the_bundl
         .expect("the run writes its files");
     assert_no_secret_in_directory(&result.bundle_dir, token.expose());
 }
+
+#[tokio::test]
+async fn debug_summary_names_a_requested_toolchain_that_is_not_installed() {
+    let (dir, home, args) = fixture();
+    let rustup = dir.path().join("rustup");
+    std::fs::write(
+        &rustup,
+        "#!/bin/sh\n[ \"$*\" = 'toolchain list' ] || exit 2\nprintf ''\n",
+    )
+    .expect("fake rustup");
+    std::fs::set_permissions(&rustup, std::fs::Permissions::from_mode(0o700)).expect("executable");
+    let task = "task-20261117-120000-a1b2".parse().expect("task");
+    let repo = "example".parse().expect("repository");
+    let worktree = home.worktree_dir(&repo, &task);
+    std::fs::create_dir_all(&worktree).expect("worktree");
+    std::fs::write(
+        worktree.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = '0.0.0-test-cache-isolation'\n",
+    )
+    .expect("toolchain");
+    let result = execute_debug_internal(
+        &home,
+        args,
+        None,
+        DebugLocation {
+            zone: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
+            checkout: None,
+        },
+        DebugPaths {
+            procfs: std::path::Path::new("/proc"),
+            temporary: dir.path(),
+            rustup: &rustup,
+        },
+        &|| {},
+    )
+    .await
+    .expect("debug bundle");
+    let summary = std::fs::read_to_string(result.summary_path).expect("summary");
+    assert!(
+        summary.contains("Rust toolchain: 0.0.0-test-cache-isolation; installed: false"),
+        "{summary}"
+    );
+}
+
+#[tokio::test]
+async fn review_large_task_cache_does_not_hide_run_logs_or_questions() {
+    let (_dir, home, args) = fixture();
+    let task = "task-20261117-120000-a1b2".parse().expect("task");
+    let root = home.task_dir(&task);
+    let cache = root.join("cache");
+    let run = root.join("runs/run-1");
+    std::fs::create_dir_all(&cache).expect("cache");
+    std::fs::create_dir_all(run.join("cache")).expect("run artifacts");
+    for number in 0..4100 {
+        std::fs::write(cache.join(number.to_string()), "cached").expect("cached file");
+    }
+    std::fs::write(root.join("questions-1.md"), "question").expect("question");
+    std::fs::write(run.join("out.jsonl"), "run output").expect("run output");
+    std::fs::write(run.join("cache/diagnostic"), "nested artifact").expect("nested artifact");
+
+    let result = execute_debug(&home, args, None, &mut Vec::new()).await.expect("bundle");
+    let bundled = result.bundle_dir.join("tasks").join(task.as_str());
+
+    assert_eq!(
+        std::fs::read_to_string(bundled.join("runs/run-1/out.jsonl")).expect("bundled run"),
+        "run output"
+    );
+    assert_eq!(
+        std::fs::read_to_string(bundled.join("questions-1.md")).expect("bundled question"),
+        "question"
+    );
+    assert_eq!(
+        std::fs::read_to_string(bundled.join("runs/run-1/cache/diagnostic")).expect("nested diagnostic"),
+        "nested artifact"
+    );
+    assert!(!bundled.join("cache").exists());
+}
