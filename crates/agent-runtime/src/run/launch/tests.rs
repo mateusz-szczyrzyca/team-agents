@@ -1185,4 +1185,82 @@ claude = \"/usr/bin/true\"
         let env = launch_env_in_mode("full", "TMPDIR = \"/opt/agents/tmp\"\n").await;
         assert_eq!(temp_dir_env(&env), Some("/opt/agents/tmp"));
     }
+    #[tokio::test]
+    async fn private_cache_variables_override_accounts_and_secrets_only_when_sandboxed() {
+        for mode in ["writes", "full", "off"] {
+            let dir = outside_tmp_dir();
+            let home_root = dir.path().join("agents-home");
+            let worktree = dir.path().join("wt");
+            let fake_home = dir.path().join("home");
+            std::fs::create_dir_all(&worktree).expect("worktree");
+            std::fs::create_dir_all(&fake_home).expect("home");
+            let (mut parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
+            let config = format!(
+                "[sandbox]\nmode = \"{mode}\"\n[agents.claude-1]\ncli = \"claude\"\naccount = \"alt\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"/usr/bin/true\"\n[accounts.alt]\nowner = \"claude\"\n[accounts.alt.env]\nCARGO_HOME = \"/account/cargo\"\nCLAUDE_CONFIG_DIR = \"{}\"\n",
+                fake_home.join("account-claude").display(),
+            );
+            parts.config = Arc::new(Config::from_toml_str(&config).expect("config"));
+            parts.secrets = Arc::new(
+                Secrets::parse(
+                    &format!(
+                        "[agent_env]\nHOME = \"{}\"\nGOCACHE = \"/secret/go-build\"\n",
+                        fake_home.display()
+                    ),
+                    0o600,
+                )
+                .expect("secrets"),
+            );
+            let account = "alt".parse().expect("account");
+            let expected = super::super::prepare_unsandboxed(&parts, &job, Some(&account))
+                .await
+                .expect("off spec")
+                .process;
+            let process = prepare(&parts, &job, Some(&account), Some(&ctx), Some(full_kernel()))
+                .await
+                .expect("launch")
+                .process;
+            if mode == "off" {
+                assert_eq!(process.program, expected.program);
+                assert_eq!(process.args, expected.args);
+                assert_eq!(process.env, expected.env);
+                assert_eq!(process.working_dir, expected.working_dir);
+                assert_eq!(process.stdout_file, expected.stdout_file);
+                assert_eq!(process.stderr_file, expected.stderr_file);
+                assert!(!parts.store.home().task_dir(&job.task).join("cache").exists());
+                continue;
+            }
+            for (key, relative) in [
+                ("CARGO_HOME", "cargo"),
+                ("GOPATH", "go"),
+                ("GOMODCACHE", "go/pkg/mod"),
+                ("GOCACHE", "go-build"),
+                ("XDG_CACHE_HOME", "xdg"),
+            ] {
+                let path = parts.store.home().task_dir(&job.task).join("cache").join(relative);
+                let key = agent_core::config::EnvName::from_str(key).expect("key");
+                assert_eq!(process.env.get(&key), Some(&path.to_str().expect("utf8").to_owned()));
+                assert!(path.is_dir(), "cache directory {path:?} must exist before starting");
+            }
+        }
+    }
+    #[tokio::test]
+    async fn private_cache_creation_failure_prevents_launch() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        std::fs::create_dir_all(&fake_home).expect("home");
+        let (mut parts, job, ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        parts.config = Arc::new(Config::from_toml_str(&format!(
+            "[sandbox]\nmode = \"writes\"\n[agents.claude-1]\ncli = \"claude\"\naccount = \"alt\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"/usr/bin/true\"\n[accounts.alt]\nowner = \"claude\"\n[accounts.alt.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n", fake_home.join("account-claude").display()
+        )).expect("account config"));
+        let task_dir = parts.store.home().task_dir(&job.task);
+        std::fs::create_dir_all(&task_dir).expect("task directory");
+        std::fs::write(task_dir.join("cache"), "not a directory").expect("block cache creation");
+        let account = "alt".parse().expect("account");
+        let result = prepare(&parts, &job, Some(&account), Some(&ctx), Some(full_kernel())).await;
+        assert!(matches!(result, Err(RunError::LayDown { path, .. }) if path == task_dir.join("cache/cargo")));
+    }
 }
