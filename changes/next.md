@@ -1,0 +1,2 @@
+### Enhancements
+- [agent-core] [agent-runtime] A sandboxed agent builds with caches of its own task (cargo, Go and the cache directory) and can no longer change the shared ones that other teams, the gate and the human build with.
