@@ -186,11 +186,12 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   `refs/remotes/origin/*` or the harness's own refs, and it cannot delete a branch (git locks `packed-refs` for every
   deletion). Before each sandboxed start the daemon creates the agent's branch directories and fetches the base and the
   checked-out branch into `refs/remotes/`; a failed fetch is logged as a warning and the run starts with the refs of its
-  last fetch. Sandboxed runs keep `packed-refs` in `<common>/packed-refs.d/`
-  behind a relative symlink so ref updates work while the top level stays read-only (`git fsck` then reports
-  `badRefFiletype` for that symlink; `git config fsck.badRefFiletype ignore` silences it), and git in a sandboxed run
-  gets `maintenance.auto=false` because automatic maintenance would write `packed-refs` at that top level (run
-  `git maintenance` or `git gc` outside the sandbox if you want it). Also writable: the temporary directory; build tool
+  last fetch. The daemon moves `packed-refs` into `<common>/packed-refs.d/` behind a relative symlink so that the top
+  level stays read-only: `packed-refs.d/` is not writable for a sandboxed run, so a run cannot rewrite packed refs or
+  delete a branch, and it can only read them in `full` (`git fsck` reports `badRefFiletype` for that symlink;
+  `git config fsck.badRefFiletype ignore` silences it). Git in a sandboxed run gets `maintenance.auto=false` because
+  automatic maintenance would write `packed-refs` at that top level (run `git maintenance` or `git gc` outside the
+  sandbox if you want it). Also writable: the temporary directory; build tool
   caches (`~/.cargo`,
   `~/.rustup`, `~/go`, `~/.cache`); the CLI's own session/login directories (following account environment overrides
   such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, plus `~/.serena`); `/dev/null`, `/dev/tty`, and terminal devices; and
