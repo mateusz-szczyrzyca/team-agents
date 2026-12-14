@@ -133,10 +133,17 @@ async fn lead_forms_omit_findings_awaiting_an_explanation_verdict_or_opinion() {
                     .unwrap()
                     .with(
                         "allowed",
-                        texts
-                            .render(AutopilotPrompt::ReviewResponseExplain, &Variables::new())
-                            .unwrap()
-                            .trim_end()
+                        format!(
+                            "{}\n{}",
+                            texts
+                                .render(AutopilotPrompt::ReviewResponseExplain, &Variables::new())
+                                .unwrap()
+                                .trim_end(),
+                            texts
+                                .render(AutopilotPrompt::ReviewResponseAccepted, &Variables::new())
+                                .unwrap()
+                                .trim_end()
+                        )
                     )
                     .unwrap(),
             )

@@ -845,6 +845,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
         // warn (16)
         for variant in [
             LogEvent::WorkerStepsUnread,
+            LogEvent::AcceptanceCopyUnread,
             LogEvent::ShareReturned,
             LogEvent::MergeBaseGateFailed,
             LogEvent::RunNoToolFailed,
@@ -1834,6 +1835,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     record_no_tool_startup_events(&mut observed).await;
     super::investigations_tests::record_investigation_events(&mut observed).await;
     super::investigations_tests::record_investigation_failure_events(&mut observed).await;
+    record_acceptance_copy_unread(&mut observed);
     super::merge_conflict_tests::record_merge_conflict_investigated(&mut observed).await;
     super::shares_tests::record_share_events(&mut observed).await;
     crate::daemon::owner::outside_round::tests::record_run_outside_round(&mut observed).await;
@@ -2524,4 +2526,65 @@ fn assert_gate_log_copy_failure(logs: &[agent_core::log::LogEntry], observed: &m
         "the field error gives the reason: {error:?}"
     );
     observed.insert(LogEvent::GateLogCopyFailed);
+}
+
+/// Records the names of the events that reach the subscriber, for the test of a warning that has no daemon history.
+#[derive(Clone, Default)]
+struct EventNames(Arc<Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> Layer<S> for EventNames {
+    fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+        /// The `event` field of one event, when it is a string.
+        #[derive(Default)]
+        struct Name(Option<String>);
+        impl tracing::field::Visit for Name {
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "event" {
+                    self.0 = Some(value.to_owned());
+                }
+            }
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+        }
+        let mut name = Name::default();
+        event.record(&mut name);
+        if let Some(name) = name.0 {
+            self.0.lock().unwrap().push(name);
+        }
+    }
+}
+
+/// Produces `acceptance_copy_unread`: the human's copy of a questions file that cannot be read (#842).
+fn record_acceptance_copy_unread(observed: &mut BTreeSet<LogEvent>) {
+    use std::num::NonZeroU32;
+    use std::str::FromStr;
+
+    use agent_core::config::AbsolutePath;
+    use agent_core::state::Findings;
+    use agent_runtime::store::Home;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&AbsolutePath::from_str(dir.path().to_str().unwrap()).unwrap());
+    let number = NonZeroU32::new(8).unwrap();
+    let copy = home.questions_file(&task(1), number);
+    // A directory where the copy should be: reading it fails, so the copy names nothing.
+    std::fs::create_dir_all(&copy).unwrap();
+    let names = EventNames::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(names.clone()));
+
+    let acceptances = crate::daemon::owner::rounds::responses::read_human_acceptances(
+        &home,
+        &[(task(1), number)],
+        &Findings::new(vec![]).unwrap(),
+    );
+
+    assert_eq!(
+        acceptances,
+        agent_core::review_response::opinion::HumanAcceptances::default()
+    );
+    let names = names.0.lock().unwrap().clone();
+    assert!(
+        names.iter().any(|name| name == LogEvent::AcceptanceCopyUnread.as_str()),
+        "{names:?}"
+    );
+    observed.insert(LogEvent::AcceptanceCopyUnread);
 }
