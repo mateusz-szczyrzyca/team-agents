@@ -545,6 +545,8 @@ impl Collection {
                         let mut children = Vec::new();
                         loop {
                             match entries.next_entry().await {
+                                // Build inputs must not spend the entry or byte budget reserved for run evidence.
+                                Ok(Some(entry)) if depth == 0 && entry.file_name() == "cache" => {}
                                 Ok(Some(entry))
                                     if pending.len().saturating_add(children.len()).saturating_add(visited)
                                         < ENTRY_LIMIT =>
