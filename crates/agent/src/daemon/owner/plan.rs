@@ -315,18 +315,6 @@ pub(crate) enum PlanCheckCleanupError {
         #[source]
         source: std::io::Error,
     },
-    /// An entry of the `tasks` directory is not a valid task directory name. Not built any more: such an entry is
-    /// skipped with a warning (see `end_leftover_checks_in`); the variant stays so that the error type of the scan keeps
-    /// naming this case.
-    #[error("invalid task directory entry {}", path.display())]
-    #[expect(
-        dead_code,
-        reason = "no longer built: a stray entry of tasks/ is skipped with a warning"
-    )]
-    InvalidTaskEntry {
-        /// The invalid entry path.
-        path: PathBuf,
-    },
     /// A running check record could not be recovered or its process group could not be ended.
     #[error("cannot end the running command check of task {task}")]
     Recover {
