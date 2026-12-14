@@ -1479,3 +1479,7 @@ mod questions_unreadable_tests;
 #[cfg(test)]
 #[path = "rounds/tests/fix_pass_between_verdicts.rs"]
 mod fix_pass_between_verdicts_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/protected_records.rs"]
+mod protected_records_tests;

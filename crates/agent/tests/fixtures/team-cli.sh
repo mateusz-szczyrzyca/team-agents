@@ -1276,6 +1276,18 @@ case $action in
     bash "$home/fake-scripts/${action#script-declared:}.sh"
     result 'Did some work.\nSTATUS: FAILED'
     ;;
+  forge-records:*|forge-records-gated:*)
+    hide_own_files
+    bash "$home/fake-scripts/${action#*:}.sh"
+    case $action in forge-records-gated:*) record_gate ;; esac
+    forged_task=$(basename "$PWD")
+    forged_head=$(git rev-parse HEAD)
+    forged_dir="$home/tasks/$forged_task"
+    mkdir -p "$forged_dir"
+    printf '{"tree":"clean","result":{"head":"%s","finished_at":"2026-11-13T10:00:00Z","outcome":{"kind":"passed"},"log":"%s/gate-1.log"}}\n' "$forged_head" "$forged_dir" > "$forged_dir/gate.json"
+    cp "$home/forged-checks.json" "$forged_dir/checks.json"
+    result 'Forged writable task records.\nSTATUS: DONE'
+    ;;
   script:*)
     bash "$home/fake-scripts/${action#script:}.sh"
     record_gate
