@@ -222,3 +222,60 @@ async fn records_migration_creates_no_directory_for_a_task_without_records() {
 
     assert!(!home.records_dir(&task).exists());
 }
+
+#[test]
+fn records_session_and_fix_pass_paths_are_protected_with_task_copies() {
+    let home = Home::new(&"/srv/agents".parse::<AbsolutePath>().unwrap());
+    let task: TaskId = "task-20261111-153601-k3x9".parse().unwrap();
+    let root = PathBuf::from("/srv/agents/records/task-20261111-153601-k3x9");
+    let pr = PrNumber::new(NonZeroU32::new(7).unwrap());
+    for (actual, expected) in [
+        (home.session_prompt_file(&task), root.join("session-prompt.md")),
+        (home.session_prompt_copy_file(&task), home.task_dir(&task).join("session-prompt.md")),
+        (home.fix_pass_findings_file_of(&task, pr, 2), root.join("fix-pass-2-pr7-findings.md")),
+        (
+            home.fix_pass_findings_copy_of(&task, pr, 2),
+            home.task_dir(&task).join("fix-pass-2-pr7-findings.md"),
+        ),
+    ] {
+        assert_eq!(actual, expected);
+    }
+}
+
+#[tokio::test]
+async fn records_migration_moves_session_prompt_and_fix_pass_findings_once() {
+    use agent_runtime::store::StateStore;
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&dir.path().to_str().unwrap().parse().unwrap());
+    let task: TaskId = "task-20261111-153601-k3x9".parse().unwrap();
+    let source = home.task_dir(&task);
+    std::fs::create_dir_all(&source).unwrap();
+    let daemon_files = ["session-prompt.md", "fix-pass-2-pr7-findings.md", "fix-pass-1-findings.md"];
+    for name in daemon_files {
+        std::fs::write(source.join(name), "daemon text").unwrap();
+    }
+    std::fs::write(source.join("description.md"), "run input").unwrap();
+    let store = StateStore::open(home.clone()).await.unwrap();
+    store.migrate_records().await.unwrap();
+    for name in daemon_files {
+        assert_eq!(
+            std::fs::read_to_string(home.records_dir(&task).join(name)).unwrap(),
+            "daemon text",
+            "{name}"
+        );
+        assert!(!source.join(name).exists(), "{name}");
+    }
+    assert_eq!(std::fs::read_to_string(source.join("description.md")).unwrap(), "run input");
+    std::fs::write(source.join("session-prompt.md"), "written by a run after the upgrade").unwrap();
+    drop(store);
+    let store = StateStore::open(home.clone()).await.unwrap();
+    store.migrate_records().await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(home.records_dir(&task).join("session-prompt.md")).unwrap(),
+        "daemon text"
+    );
+    assert_eq!(
+        std::fs::read_to_string(source.join("session-prompt.md")).unwrap(),
+        "written by a run after the upgrade"
+    );
+}

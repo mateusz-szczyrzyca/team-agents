@@ -328,6 +328,13 @@ impl Home {
         self.task_dir(task).join(format!("fix-pass-{pass}-pr{pr}-findings.md"))
     }
 
+    /// The disposable copy of the findings of fix pass `pass` that the run of `task` reads, in the task's directory: written
+    /// with the protected file and never read back by the daemon.
+    #[must_use]
+    pub fn fix_pass_findings_copy_of(&self, task: &TaskId, pr: PrNumber, pass: usize) -> PathBuf {
+        self.records_dir(task).join(format!("fix-pass-{pass}-pr{pr}-findings.md"))
+    }
+
     /// Reads findings of `pr` and its review `pass`, falling back to the older task-wide name.
     ///
     /// # Errors
@@ -394,6 +401,13 @@ impl Home {
     #[must_use]
     pub fn session_prompt_file(&self, task: &TaskId) -> PathBuf {
         self.task_dir(task).join("session-prompt.md")
+    }
+
+    /// The disposable copy of the session prompt that the run of `task` reads, in the task's directory: written at each run
+    /// start and never read back by the daemon.
+    #[must_use]
+    pub fn session_prompt_copy_file(&self, task: &TaskId) -> PathBuf {
+        self.records_dir(task).join("session-prompt.md")
     }
 
     /// The file where measured free disk space in bytes is recorded.
