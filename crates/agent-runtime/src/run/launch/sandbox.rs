@@ -508,7 +508,7 @@ async fn prepare_sandbox_refs(
         task: job.task.clone(),
         source,
     })?;
-    for target in base.cloned().into_iter().chain(branch) {
+    for target in fetch_targets(base, branch) {
         // A failed fetch does not stop the run: a repository without `origin` (a local-only task) or an offline host
         // keeps the refs of its last fetch, and the run is told nothing it cannot check itself.
         if let Err(error) = git.fetch(&target).await {
@@ -519,8 +519,12 @@ async fn prepare_sandbox_refs(
 }
 
 /// The branches a sandboxed start fetches, each once: the base and the run's branch, which may be the same branch.
-pub(super) fn fetch_targets(_base: Option<&BranchName>, _branch: Option<BranchName>) -> Vec<BranchName> {
-    Vec::new()
+pub(super) fn fetch_targets(base: Option<&BranchName>, branch: Option<BranchName>) -> Vec<BranchName> {
+    let mut targets: Vec<BranchName> = base.cloned().into_iter().collect();
+    if let Some(branch) = branch.filter(|branch| !targets.contains(branch)) {
+        targets.push(branch);
+    }
+    targets
 }
 
 /// Builds [`TaskPlaces`] for `job`, querying Git for the common and worktree admin directories when present.
