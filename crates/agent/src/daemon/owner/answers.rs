@@ -454,34 +454,34 @@ impl Owner {
             self.publish_running_question(&saved.task, saved.number).await;
             return Ok(());
         }
-        self.note_run_self_answer(&saved).await;
+        self.note_run_self_answer(&saved).await?;
         let window = self.window_of_a_save(&saved).await;
         self.adopt_file(saved, window).await.map(drop)
     }
 
     /// Logs that the run of a task that waits for answers wrote answers in its own questions file. Those are never
-    /// taken: the human answers the copy in the records, and the task goes on waiting.
-    async fn note_run_self_answer(&self, saved: &Saved) {
+    /// taken: the human answers the copy in the records, and the task goes on waiting. The run's file is read where the
+    /// run wrote it; a run's file that was set aside when its questions were taken is not there to be read.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTask`] when the task has no run to name in the log.
+    async fn note_run_self_answer(&self, saved: &Saved) -> Result<(), OwnerError> {
         let Ok(open) = self.waiting_questions(&saved.task) else {
-            return;
+            return Ok(());
         };
         if open.number != saved.number {
-            return;
+            return Ok(());
         }
         let run_file = self.parts.store.home().run_questions_file(&saved.task, saved.number);
         let Ok(loaded) = questions::read(&run_file).await else {
             // The run's file is read again when the run's own text is taken: a save that cannot be read is not judged.
-            return;
+            return Ok(());
         };
         let (_, self_answered) = super::question_files::without_run_answers(&loaded.text);
         if self_answered {
-            tracing::warn!(
-                event = LogEvent::QuestionsSelfAnswered.as_str(),
-                task = %saved.task,
-                number = %saved.number,
-                "the run wrote answers in its own questions file: they are not taken, the task keeps waiting for the human"
-            );
+            self.log_run_self_answer(&saved.task, saved.number)?;
         }
+        Ok(())
     }
 
     /// The same as [`Self::adopt_saved_file`], judging a checks file by the steps of `window`.

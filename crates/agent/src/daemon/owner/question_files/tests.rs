@@ -681,3 +681,37 @@ async fn a_harness_question_is_read_from_the_records_not_from_a_run_file() {
     assert!(!text.contains("Stale run question?"), "{text:?}");
     assert!(run_file.exists(), "a harness question touched the run's file");
 }
+
+#[tokio::test]
+async fn a_save_of_the_copy_after_a_run_answered_its_own_questions_does_not_take_the_answer() {
+    use crate::daemon::owner::QuestionOrigin;
+    use crate::daemon::questions::watch::Saved;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let run_file = daemon.home.run_questions_file(&task(1), nz(1));
+    std::fs::create_dir_all(run_file.parent().unwrap()).unwrap();
+    std::fs::write(&run_file, "## 1. Split?\na) yes\n**Verdict:** a)\n\n**ANSWERED**\n").unwrap();
+    assert!(ask_task_one(&mut owner, QuestionOrigin::Run).await);
+    let copy = daemon.home.questions_file(&task(1), nz(1));
+    let asked = std::fs::read_to_string(&copy).unwrap();
+    assert!(
+        !copy_holds_an_answer(&asked),
+        "the copy holds the run's answer: {asked:?}"
+    );
+
+    owner
+        .adopt_saved_file(Saved {
+            task: task(1),
+            number: nz(1),
+        })
+        .await
+        .unwrap();
+
+    let member = owner.parts.state.find_task(&task(1)).unwrap().member;
+    assert!(
+        matches!(member.questions()[0].state(), agent_core::state::QuestionState::Open),
+        "the question was answered without the human"
+    );
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), asked);
+}
