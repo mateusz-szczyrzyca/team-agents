@@ -69,7 +69,7 @@ Note: claude-1 has questions (<task-4>)
 
 1.1 The first item
 
-Questions number 1 of task <task-4> wait for your answers in <home>/tasks/<task-4>/questions-1.md.
+Questions number 1 of task <task-4> wait for your answers in <home>/records/<task-4>/questions-1.md.
 Answer in the file (put **ANSWERED** on its last line and save) or run `agent answer <task-4>`.
 
 TASK (<task-4>):

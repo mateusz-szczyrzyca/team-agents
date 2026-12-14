@@ -1,5 +1,7 @@
-//! A questions file already carrying `**ANSWERED**` when a run ends `STATUS: QUESTIONS` is recorded and adopted
-//! without writing a "waiting for answers" notification; the same file without `**ANSWERED**` still writes one.
+//! A questions file that a run marked `**ANSWERED**` when it ends `STATUS: QUESTIONS` is not adopted: the copy under the
+//! records still waits for the human and the notice names it; a file without the marker writes the same notice.
+
+use std::num::NonZeroU32;
 
 use agent_core::history::{HistoryEvent, Record};
 use agent_core::log::LogEvent;
@@ -15,6 +17,7 @@ const SILENT: &str = "sleep";
 /// The text of a questions notification that tells the human the task waits for answers.
 const WAITING_FOR_ANSWERS: &str = "waiting for answers";
 
+// The name predates the rule: the run's own answer is not adopted. The question waits and the human is told where to answer.
 #[tokio::test]
 async fn already_answered_questions_file_resumes_the_task_without_waiting_for_answers_notice() {
     let mut rig = Rig::new(
@@ -30,23 +33,35 @@ async fn already_answered_questions_file_resumes_the_task_without_waiting_for_an
     rig.start().await;
 
     let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
-    rig.wait_for("the task runs again after adopting the saved answer", || {
-        rig.runs(&tasks[0]) >= 2
+    let notice = rig.notification_with(WAITING_FOR_ANSWERS).await;
+    rig.wait_for("the run's own answer to be logged", || {
+        Reader::open(&rig.home.history_file())
+            .and_then(|reader| reader.daemon_logs())
+            .is_ok_and(|logs| logs.iter().any(|row| row.event() == LogEvent::QuestionsSelfAnswered))
     })
     .await;
+    rig.status_is(&tasks[0], TaskStatus::Questions).await;
     rig.stop().await.unwrap();
 
-    let notifications = rig.notifications();
+    let copy_path = rig.home.questions_file(&tasks[0], NonZeroU32::MIN);
     assert!(
-        notifications.iter().all(|text| !text.contains(WAITING_FOR_ANSWERS)),
-        "expected no 'waiting for answers' notification, got: {notifications:?}"
+        notice.contains(&copy_path.display().to_string()),
+        "the notice must name the records copy, got: {notice}"
+    );
+    assert_eq!(rig.runs(&tasks[0]), 1, "the run's own answer woke the lead again");
+    let copy = std::fs::read_to_string(&copy_path).unwrap();
+    assert!(
+        !copy
+            .lines()
+            .any(|line| line.trim() == "**ANSWERED**" || line.trim_end() == "**Verdict:** a"),
+        "the run's answer leaked into the records copy: {copy}"
     );
 
     let reader = Reader::open(&rig.home.history_file()).unwrap();
     let logs = reader.daemon_logs().unwrap();
     assert!(
-        logs.iter().any(|row| row.event() == LogEvent::QuestionsAnswered),
-        "expected a questions_answered log row, got: {logs:?}"
+        !logs.iter().any(|row| row.event() == LogEvent::QuestionsAnswered),
+        "the run's own answer must not be logged as an answer, got: {logs:?}"
     );
     let asked_count = reader
         .team_records(&team)
@@ -67,7 +82,7 @@ async fn already_answered_questions_file_resumes_the_task_without_waiting_for_an
     let state = rig.state();
     let questions = state.find_task(&tasks[0]).unwrap().member.questions();
     assert_eq!(questions.len(), 1);
-    assert!(!questions[0].is_open());
+    assert!(questions[0].is_open(), "the run's answer closed the question");
 }
 
 #[tokio::test]

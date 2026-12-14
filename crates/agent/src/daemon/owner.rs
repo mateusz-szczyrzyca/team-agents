@@ -687,6 +687,16 @@ impl BusStanding {
     }
 }
 
+/// Where the questions being recorded were written: by the run that ended, which wrote its own file, or by the harness,
+/// which wrote the copy in the records itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum QuestionOrigin {
+    /// The run that ended wrote the questions in its own file: they are read from there.
+    Run,
+    /// The harness wrote the questions into the records: that copy is the question.
+    Harness,
+}
+
 /// How a questions file went.
 enum Asked {
     /// The questions are recorded; the human is told when the file is not already answered.
@@ -1169,6 +1179,7 @@ impl Owner {
         let mut alive_at = None;
         self.write_heartbeat(now, &mut alive_at).await;
         self.recover().await?;
+        self.migrate_baseline_questions().await?;
         self.adopt_open_questions().await?;
         let mut retained_at = None;
         let mut idle_checked_at: Option<Timestamp> = None;
@@ -1984,6 +1995,8 @@ impl Owner {
         }
         Box::pin(self.start_owned_team_request(task, &plan.run)).await?;
         let sandbox = self.sandbox_context_for_task(task, &located);
+        // The questions of the run are watched before it starts: a copy the human saves while it goes is then noticed.
+        self.prepare_run_questions(task).await;
         self.spawn_job(task.clone(), plan.job, account, sandbox, run_span);
         Ok(())
     }
@@ -2583,6 +2596,7 @@ impl Owner {
         self.keep_plan_out_of_delivery(task, &located).await;
         if let Err(refusal) = self.task_git.check(task) {
             self.task_git.acknowledge(task);
+            self.release_watch(task);
             return self.failed(task, refusal.failure_reason()).await;
         }
         self.attach_session(task, run.session.clone())?;
@@ -2598,6 +2612,13 @@ impl Owner {
                 &task.as_str(),
                 &format!("number={number}, why={why:?}, reported={reported_end:?}"),
             );
+        }
+        match run.classified.end {
+            RunEnd::Reported {
+                outcome: RunOutcome::Questions,
+            } => {}
+            // No question waits for a save after other outcomes.
+            _ => self.release_watch(task),
         }
         let settled = settle(
             located.role,
@@ -3369,7 +3390,8 @@ impl Owner {
             }
             Settled::Questions => {
                 self.hangs.remove(task);
-                match self.ask(task, located, now, events).await? {
+                let origin = self.questions_origin(task).await?;
+                match self.ask(task, located, now, events, origin).await? {
                     Asked::Recorded(notice) => (TaskStatus::Questions, notice),
                     Asked::Unusable { number, detail, notice } => {
                         self.unusable_questions(task, number, detail, notice)?
@@ -4044,6 +4066,94 @@ impl Owner {
             .unwrap_or(now))
     }
 
+    /// Logs that the run that ended with `number` wrote answers in its own questions file: they are not taken.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTask`] when the task has no run to name.
+    fn log_run_self_answer(&self, task: &TaskId, number: NonZeroU32) -> Result<(), OwnerError> {
+        let lost = || OwnerError::LostTask { task: task.clone() };
+        let run = self
+            .parts
+            .state
+            .find_task(task)
+            .ok_or_else(lost)?
+            .member
+            .runs()
+            .last()
+            .map(|run| run.id().clone())
+            .ok_or_else(lost)?;
+        tracing::warn!(
+            event = LogEvent::QuestionsSelfAnswered.as_str(),
+            task = %task,
+            run = %run,
+            number = %number,
+            "the run wrote answers in its questions file: they are not taken, the human answers the copy"
+        );
+        Ok(())
+    }
+
+    /// Publishes and sets aside run questions, or adds instructions to unanswered harness questions.
+    ///
+    /// # Errors
+    /// The reason, as text, when the copy or the instructions cannot be written.
+    async fn copy_questions(
+        &self,
+        task: &TaskId,
+        number: NonZeroU32,
+        origin: QuestionOrigin,
+        loaded: &questions::Loaded,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        if origin == QuestionOrigin::Run {
+            let text = question_files::human_copy(&loaded.text, &self.parts.question_texts, task)
+                .map_err(|problem| error_chain(&problem))?;
+            question_files::take_run_file(self.parts.store.home(), task, number, &text, loaded.mode)
+                .await
+                .map_err(|problem| error_chain(&problem))?;
+            // The run's own file is set aside: its questions are the records' copy from now on.
+            if let Err(problem) = question_files::set_aside_run_file(self.parts.store.home(), task, number).await {
+                tracing::warn!(
+                    event = LogEvent::QuestionsFileInvalid.as_str(),
+                    task = %task,
+                    error = %error_chain(&problem),
+                    "the run's questions file cannot be set aside: the copy in the records is the question"
+                );
+            }
+        } else if !loaded.file.is_answered() {
+            // The harness wrote this question into the records itself: the copy gets the daemon's instructions.
+            let prepared = question_files::harness_copy(&loaded.file, &self.parts.question_texts, task)
+                .map_err(|problem| error_chain(&problem))?;
+            agent_runtime::text_file::replace_text_file(path, &prepared, loaded.mode)
+                .await
+                .map_err(|problem| error_chain(&problem))?;
+        }
+        Ok(())
+    }
+
+    /// Uses the protected asked marker to identify harness questions; a missing run source stays a run question.
+    ///
+    /// # Errors
+    /// [`OwnerError::QuestionNumbers`] when the task has no number left for its questions.
+    async fn questions_origin(&mut self, task: &TaskId) -> Result<QuestionOrigin, OwnerError> {
+        let number =
+            next_number(&self.member_mut(task)?.1).ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
+        let asked_file = self.parts.store.home().questions_asked_file(task, number);
+        match tokio::fs::try_exists(&asked_file).await {
+            Ok(true) => Ok(QuestionOrigin::Harness),
+            Ok(false) => Ok(QuestionOrigin::Run),
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::QuestionsFileInvalid.as_str(),
+                    task = %task,
+                    path = %asked_file.display(),
+                    error = %error,
+                    "the asked marker cannot be looked at: the run must supply its questions"
+                );
+                Ok(QuestionOrigin::Run)
+            }
+        }
+    }
+
     /// Records the questions the agent asked, when their file is usable.
     async fn ask(
         &mut self,
@@ -4051,30 +4161,48 @@ impl Owner {
         located: &Located,
         now: Timestamp,
         events: &mut Vec<EventKind>,
+        origin: QuestionOrigin,
     ) -> Result<Asked, OwnerError> {
         let number =
             next_number(&self.member_mut(task)?.1).ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
+        // The run's own file is read once, here; the human answers its copy in the records, which the run cannot write.
+        let run_path = self.parts.store.home().run_questions_file(task, number);
         let path = self.parts.store.home().questions_file(task, number);
         let unusable = |reason: String| Asked::Unusable {
             number,
             detail: reason.clone(),
             notice: Notice::QuestionsMissing {
-                file: path.clone(),
+                file: run_path.clone(),
                 reason,
             },
         };
-        let loaded = match questions::read(&path).await {
+        // A bad run source must fail rather than fall back to an older publication.
+        let from_run = origin == QuestionOrigin::Run;
+        let source = if from_run { &run_path } else { &path };
+        let loaded = match questions::read(source).await {
             Ok(loaded) => loaded,
             Err(problem) => {
                 let reason = error_chain(&problem);
                 tracing::warn!(
                     event = LogEvent::QuestionsFileInvalid.as_str(),
-                    path = %path.display(),
+                    path = %source.display(),
                     %reason,
                     "a questions file cannot be read or is invalid"
                 );
                 return Ok(unusable(reason));
             }
+        };
+        // Judge only the run source; a harness question may already contain the human's answers.
+        let self_answered = from_run && question_files::without_run_answers(&loaded.text).1;
+        if self_answered {
+            self.log_run_self_answer(task, number)?;
+        }
+        if let Err(reason) = self.copy_questions(task, number, origin, &loaded, &path).await {
+            return Ok(unusable(reason));
+        }
+        let loaded = match questions::read(&path).await {
+            Ok(loaded) => loaded,
+            Err(problem) => return Ok(unusable(error_chain(&problem))),
         };
         let file = match path.to_str().map(AbsolutePath::from_str) {
             Some(Ok(file)) => file,
@@ -4093,9 +4221,8 @@ impl Owner {
             task: task.clone(),
             number,
         });
-        // A recovered answer is already the human's completed document; preserve its exact contents.
         if !loaded.file.is_answered() {
-            self.prepare_questions(task, &path, &loaded).await;
+            self.watch_questions(task, &path);
         }
         // What the human sees is the file with the daemon's instructions in it.
         if let Some(text) = self
@@ -4132,6 +4259,7 @@ impl Owner {
         detail: String,
         notice: Notice,
     ) -> Result<(TaskStatus, Option<Notice>), OwnerError> {
+        self.release_watch(task);
         let bounces = self.parts.settings.config.plan().bounces();
         let (_, mut member) = self.member_mut(task)?;
         let can_send_back = member.plan().is_some_and(|keeping| {

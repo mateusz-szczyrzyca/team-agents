@@ -2756,6 +2756,21 @@ impl Owner {
         path: &std::path::Path,
         reason: &str,
     ) -> Result<(), PublishQuestionError> {
+        super::super::question_files::ensure_records(self.parts.store.home(), &site.lead.task)
+            .await
+            .map_err(|error| match error {
+                super::super::question_files::RecordsDirectoryError::Create {
+                    path: directory,
+                    source,
+                } => PublishQuestionError::Write {
+                    task: site.lead.task.clone(),
+                    path: path.to_path_buf(),
+                    source: agent_runtime::text_file::ReplaceError::Write {
+                        path: directory,
+                        source,
+                    },
+                },
+            })?;
         let items_text = items_of(publication).join(", ");
         let vars = Variables::new()
             .with("task", site.lead.task.as_str())
@@ -2860,7 +2875,13 @@ impl Owner {
         let located = self.locate(&site.lead.task)?;
         let mut events = Vec::new();
         let notice = match self
-            .ask(&site.lead.task, &located, now, &mut events)
+            .ask(
+                &site.lead.task,
+                &located,
+                now,
+                &mut events,
+                super::super::QuestionOrigin::Harness,
+            )
             .await
             .map_err(|error| match error {
                 OwnerError::Question { task, source } => OwnerError::from(PublishQuestionError::State { task, source }),

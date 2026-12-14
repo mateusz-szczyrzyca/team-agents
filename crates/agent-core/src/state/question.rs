@@ -111,6 +111,12 @@ pub struct AnswerBeforeQuestion {
 }
 
 impl Question {
+    /// Points the question at `file`, where its questions file now is: the daemon moves the file of an earlier version
+    /// into the records. The number, the time asked and the answer state are kept.
+    pub fn relocate(&mut self, file: AbsolutePath) {
+        self.file = file;
+    }
+
     /// Questions that have just been asked.
     #[must_use]
     pub const fn new(number: NonZeroU32, file: AbsolutePath, asked_at: Timestamp) -> Self {
@@ -161,6 +167,18 @@ mod tests {
 
     use super::*;
     use crate::state::fixtures::{assert_refused, at, nz, path};
+
+    #[test]
+    fn relocating_a_question_moves_its_file_and_keeps_the_rest() {
+        let mut question = asked();
+
+        question.relocate(path("/home/u/agents/records/task-1/questions-1.md"));
+
+        assert_eq!(question.file(), &path("/home/u/agents/records/task-1/questions-1.md"));
+        assert_eq!(question.number(), nz(1));
+        assert_eq!(question.asked_at(), at(5));
+        assert!(question.is_open());
+    }
 
     /// Questions number 1 asked at 5 seconds.
     fn asked() -> Question {

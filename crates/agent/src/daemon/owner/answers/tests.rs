@@ -19,7 +19,7 @@ use crate::fixtures::{solo_state, task};
 /// A daemon whose task 1 asked its question and waits for the answers; its next run ends with `DONE`.
 async fn waiting_for_answers() -> Daemon {
     let mut daemon = Daemon::new(&solo_state(), None);
-    let file = daemon.questions_file(1, 1);
+    let file = daemon.run_questions_file(1, 1);
     daemon.scenario(1, &format!("questions {}", file.display()));
     daemon.start().await;
     daemon.status_is(1, TaskStatus::Questions).await;
@@ -291,7 +291,7 @@ async fn answers_for_a_task_that_is_not_there_are_refused_as_not_found() {
 #[tokio::test]
 async fn a_task_that_asks_again_gets_its_next_round_in_the_next_file() {
     let mut daemon = waiting_for_answers().await;
-    let second = daemon.questions_file(1, 2);
+    let second = daemon.run_questions_file(1, 2);
     daemon.scenario(1, &format!("questions {}", second.display()));
 
     daemon.ask(answer(1, 1, &[(1, "ok")])).await.unwrap();
@@ -302,7 +302,8 @@ async fn a_task_that_asks_again_gets_its_next_round_in_the_next_file() {
         })
         .await;
     daemon.status_is(1, TaskStatus::Questions).await;
-    assert!(second.exists());
+    assert!(daemon.questions_file(1, 2).exists());
+    assert!(!second.exists());
     let (kind, _) = refusal(daemon.ask(answer(1, 1, &[(1, "ok")])).await);
     assert_eq!(
         kind,
@@ -478,7 +479,7 @@ async fn a_new_questions_file_is_opened_in_the_window_of_vscode_when_that_is_con
         "[questions]\nopen = \"vscode\"\nvscode_server_dirs = [\"{}\"]",
         servers.display()
     ));
-    let file = daemon.questions_file(1, 1);
+    let file = daemon.run_questions_file(1, 1);
     daemon.scenario(1, &format!("questions {}", file.display()));
 
     daemon.start().await;
@@ -486,7 +487,7 @@ async fn a_new_questions_file_is_opened_in_the_window_of_vscode_when_that_is_con
     // Stopping ends the task that opens files after it has done what was queued.
     daemon.stop().await.unwrap();
 
-    assert_eq!(opened_in(&opened), [file.display().to_string()]);
+    assert_eq!(opened_in(&opened), [daemon.questions_file(1, 1).display().to_string()]);
 }
 
 #[tokio::test]
@@ -496,14 +497,14 @@ async fn the_servers_are_looked_for_in_the_home_of_the_user_when_the_configurati
     Daemon::vscode_server(&home.join(".vscode-server"));
     let opened = daemon.vscode_window();
     daemon.configure("[questions]\nopen = \"vscode\"");
-    let file = daemon.questions_file(1, 1);
+    let file = daemon.run_questions_file(1, 1);
     daemon.scenario(1, &format!("questions {}", file.display()));
 
     daemon.start().await;
     daemon.status_is(1, TaskStatus::Questions).await;
     daemon.stop().await.unwrap();
 
-    assert_eq!(opened_in(&opened), [file.display().to_string()]);
+    assert_eq!(opened_in(&opened), [daemon.questions_file(1, 1).display().to_string()]);
 }
 
 #[tokio::test]
@@ -516,7 +517,7 @@ async fn a_new_questions_file_is_not_opened_unless_the_configuration_asks_for_it
         "[questions]\nvscode_server_dirs = [\"{}\"]",
         servers.display()
     ));
-    let file = daemon.questions_file(1, 1);
+    let file = daemon.run_questions_file(1, 1);
     daemon.scenario(1, &format!("questions {}", file.display()));
 
     daemon.start().await;
@@ -535,7 +536,7 @@ async fn a_window_that_cannot_be_reached_does_not_keep_the_human_from_being_told
         "[questions]\nopen = \"vscode\"\nvscode_server_dirs = [\"{}\"]",
         servers.display()
     ));
-    let file = daemon.questions_file(1, 1);
+    let file = daemon.run_questions_file(1, 1);
     daemon.scenario(1, &format!("questions {}", file.display()));
 
     daemon.start().await;
@@ -574,7 +575,7 @@ async fn a_rescan_reads_the_open_files_whose_save_was_not_reported() {
 /// the returned worktree: the human has the file in their hands while the run still goes.
 async fn asking_while_running() -> (Daemon, PathBuf) {
     let mut daemon = Daemon::new(&solo_state(), None);
-    let file = daemon.questions_file(1, 1);
+    let file = daemon.run_questions_file(1, 1);
     let worktree = daemon.scenario(1, &format!("questions-hold {}", file.display()));
     daemon.start().await;
     written(&file).await;
@@ -792,7 +793,7 @@ async fn an_unreadable_asked_copy_probe_warns_and_requires_the_self_answer_check
 
     let daemon = Daemon::new(&solo_state(), None);
     let (owner, _sinks) = daemon.bare_owner().await;
-    let directory = daemon.home.task_dir(&task(1));
+    let directory = daemon.home.records_dir(&task(1));
     if directory.exists() {
         std::fs::remove_dir_all(&directory).unwrap();
     }
@@ -959,4 +960,39 @@ async fn settle_plan_answer_done_logs_item_in_flight_cause_on_task_status_change
     let waiting = rows.last().expect("waiting task_status_changed row");
     assert_eq!(waiting.get("to").map(String::as_str), Some("waiting"));
     assert_eq!(waiting.get("cause").map(String::as_str), Some("item_in_flight"));
+}
+
+/// A watch put on a task that waits is kept for it, and letting it go forgets it, so the next run watches it again.
+#[tokio::test]
+async fn letting_go_of_the_watch_of_a_task_forgets_it() {
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    std::fs::create_dir_all(daemon.home.records_dir(&task(1))).unwrap();
+    std::fs::create_dir_all(daemon.home.task_dir(&task(1))).unwrap();
+    owner.watch_task(&task(1));
+    assert!(
+        owner.watched.contains(&task(1)),
+        "the task's directories are watched after a watch is put"
+    );
+    owner.release_watch(&task(1));
+    assert!(!owner.watched.contains(&task(1)), "the released watch is forgotten");
+    owner.release_watch(&task(1));
+    assert!(
+        !owner.watched.contains(&task(1)),
+        "releasing a task that is not watched changes nothing"
+    );
+}
+
+/// A watch whose second directory cannot be watched is not kept: the task is not marked as watched, so the next
+/// attempt starts again from the first directory.
+#[tokio::test]
+async fn a_watch_whose_task_directory_is_missing_is_not_kept() {
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    std::fs::create_dir_all(daemon.home.records_dir(&task(1))).unwrap();
+    owner.watch_task(&task(1));
+    assert!(
+        !owner.watched.contains(&task(1)),
+        "a half-made watch of the task is not kept"
+    );
 }

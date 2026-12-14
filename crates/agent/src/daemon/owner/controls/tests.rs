@@ -404,7 +404,7 @@ async fn stopping_a_team_stops_its_reviewers_too_and_a_word_to_it_is_not_for_the
 async fn a_task_that_waits_for_answers_is_not_stopped_so_that_its_round_stays_the_one_to_answer() {
     let mut daemon = Daemon::new(&pair_state(), None);
     daemon.scenario(1, "busy");
-    let file = daemon.questions_file(2, 1);
+    let file = daemon.run_questions_file(2, 1);
     daemon.scenario(2, &format!("questions {}", file.display()));
     daemon.start().await;
     daemon.status_is(1, TaskStatus::Running).await;

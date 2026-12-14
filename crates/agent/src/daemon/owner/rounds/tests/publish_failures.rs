@@ -2167,8 +2167,9 @@ async fn publish_failure_question_write_failure_recovers_when_storage_restored()
     config_text.push_str("\n[publish]\ntries = 0\n");
     std::fs::write(rig.home.config_file(), config_text).unwrap();
 
-    // 2. Simulate storage failure: make task directory read-only so question file cannot be written:
-    let task_dir = rig.home.task_dir(&task);
+    // 2. Simulate storage failure: make the records directory read-only so question file cannot be written:
+    let task_dir = rig.home.records_dir(&task);
+    std::fs::create_dir_all(&task_dir).unwrap();
     std::fs::set_permissions(
         &task_dir,
         <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o555),

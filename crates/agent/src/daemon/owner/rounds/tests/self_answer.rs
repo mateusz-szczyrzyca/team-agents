@@ -193,16 +193,39 @@ async fn agent_answer_is_taken_even_after_a_refused_self_answer() {
     assert!(!rig.github.pulls()[0].draft);
 }
 
+/// Whether the history holds a `questions_self_answered` row, which the daemon writes when a run answers its own question.
+fn self_answered_logged(rig: &Rig) -> bool {
+    Reader::open(&rig.home.history_file())
+        .and_then(|reader| reader.daemon_logs())
+        .is_ok_and(|logs| logs.iter().any(|row| row.event() == LogEvent::QuestionsSelfAnswered))
+}
+
+// The name predates the rule: the run's own answer is not adopted. The question stays open for the human.
 #[tokio::test]
 async fn an_agent_answer_to_its_own_questions_is_adopted_as_before() {
     let mut rig = checking_rig("ask-answered,work").await;
     rig.start().await;
     let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
 
-    rig.wait_for("the second run of the lead", || rig.runs(&tasks[0]) >= 2)
+    rig.wait_for("the run's own answer to be logged", || self_answered_logged(&rig))
         .await;
     rig.stop().await.unwrap();
 
+    assert_eq!(rig.runs(&tasks[0]), 1, "the run's own answer woke the lead again");
+    let state = rig.state();
+    let found = state.find_task(&tasks[0]).unwrap();
+    assert_eq!(found.member.status(), TaskStatus::Questions);
+    let questions = found.member.questions();
+    assert_eq!(questions.len(), 1);
+    assert!(questions[0].is_open(), "the run's answer closed the question");
+    let copy = std::fs::read_to_string(questions_file(&rig, &tasks[0])).unwrap();
+    // The instructions name the marker in running text; only a line of its own is the human's marker.
+    assert!(
+        !copy
+            .lines()
+            .any(|line| line.trim() == "**ANSWERED**" || line.trim_end() == "**Verdict:** a"),
+        "{copy}"
+    );
     assert!(
         rig.notifications()
             .iter()
@@ -211,14 +234,13 @@ async fn an_agent_answer_to_its_own_questions_is_adopted_as_before() {
         rig.notifications()
     );
     let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
-    assert!(
-        logs.iter().all(|row| row.event() != LogEvent::QuestionsSelfAnswered),
-        "{logs:?}"
-    );
-    let state = rig.state();
-    let questions = state.find_task(&tasks[0]).unwrap().member.questions();
-    assert_eq!(questions.len(), 1);
-    assert!(!questions[0].is_open());
+    let run = found.member.runs()[0].id().to_string();
+    let row = logs
+        .iter()
+        .find(|row| row.event() == LogEvent::QuestionsSelfAnswered)
+        .unwrap_or_else(|| panic!("no questions_self_answered row in {logs:?}"));
+    assert_eq!(row.task().map(ToString::to_string), Some(tasks[0].to_string()));
+    assert_eq!(row.run().map(ToString::to_string), Some(run));
 }
 
 /// Provokes `QuestionsSelfAnswered` through a lead that answers the checks itself, and adds it to `observed` when its

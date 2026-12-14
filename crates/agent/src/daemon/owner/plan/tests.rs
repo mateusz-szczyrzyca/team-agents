@@ -692,7 +692,7 @@ async fn plan_steps_are_judged_when_run_asks_questions() {
     use std::num::NonZeroU32;
 
     let mut daemon = with_bounces(&solo_state(), 1);
-    let questions_file = daemon.home.questions_file(&task(1), NonZeroU32::new(1).unwrap());
+    let questions_file = daemon.home.run_questions_file(&task(1), NonZeroU32::new(1).unwrap());
     let dir = daemon.scenario(
         1,
         &format!("questions-with-committed-inputs {}", questions_file.display()),

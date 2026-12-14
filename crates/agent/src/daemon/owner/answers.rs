@@ -9,8 +9,11 @@
 mod self_answer;
 mod splits;
 
+use std::num::NonZeroU32;
 use std::path::Path;
+use std::str::FromStr;
 
+use agent_core::config::AbsolutePath;
 use agent_core::history::HistoryEvent;
 use agent_core::ids::TaskId;
 use agent_core::log::LogEvent;
@@ -26,7 +29,7 @@ use super::plan::PlanApplied;
 use super::{Located, Owner, OwnerError};
 use crate::daemon::notice::Notice;
 use crate::daemon::questions::watch::{Report, Saved};
-use crate::daemon::questions::{self, Judgement, Loaded};
+use crate::daemon::questions::{self, Judgement};
 use crate::daemon::settle::{Settled, after_done};
 
 /// The questions a task waits for answers to.
@@ -61,33 +64,86 @@ fn not_waiting_message(task: &TaskId, status: TaskStatus) -> String {
 impl Owner {
     // ---- the file of new questions --------------------------------------------------------------------------
 
-    /// Gives the file of the questions that were just asked its instructions and starts watching for the human's save.
-    ///
-    /// What cannot be done is told in the log and does not stop the questions: they are recorded and the human is
-    /// notified, and can answer with `agent answer` whatever the file looks like.
-    pub(super) async fn prepare_questions(&mut self, task: &TaskId, path: &Path, loaded: &Loaded) {
-        match questions::with_instructions(&loaded.file, &self.parts.question_texts, task) {
-            Ok(prepared) => {
-                if let Err(error) = replace_text_file(path, &prepared.render(), loaded.mode).await {
-                    tracing::warn!(
-                        event = LogEvent::QuestionsFileInvalid.as_str(),
-                        task = %task,
-                        error = %error_chain(&error),
-                        "the instructions cannot be put in the questions file"
-                    );
-                }
-            }
+    /// Watches the questions of `task` for the human's save and asks for the file to be opened in the editor. The file
+    /// itself is not written here: its copy was published with its instructions, and a copy the human saved is kept.
+    pub(super) fn watch_questions(&mut self, task: &TaskId, path: &Path) {
+        self.watch_task(task);
+        self.open_in_editor(task, path);
+    }
+
+    /// Publishes the running task's next question for human edits. Incomplete run text waits for another watcher event
+    /// or run completion; existing human edits are preserved.
+    pub(super) async fn publish_running_question(&self, task: &TaskId, number: NonZeroU32) {
+        let Some(found) = self.parts.state.find_task(task) else {
+            return;
+        };
+        if super::start::next_number(found.member) != Some(number) {
+            return;
+        }
+        let home = self.parts.store.home();
+        let run_file = home.run_questions_file(task, number);
+        let Ok(loaded) = questions::read(&run_file).await else {
+            return;
+        };
+        let text = match super::question_files::human_copy(&loaded.text, &self.parts.question_texts, task) {
+            Ok(text) => text,
             Err(error) => {
                 tracing::warn!(
                     event = LogEvent::QuestionsFileInvalid.as_str(),
                     task = %task,
                     error = %error_chain(&error),
-                    "the instructions of the questions file cannot be made"
+                    "the questions of the run cannot be copied for the human yet"
                 );
+                return;
             }
+        };
+        if let Err(error) = super::question_files::take_run_file(home, task, number, &text, loaded.mode).await {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                error = %error_chain(&error),
+                "the copy of the questions for the human cannot be written"
+            );
+        }
+    }
+
+    /// Clears unasked publications and watches both directories before a run starts, allowing publication during it.
+    pub(super) async fn prepare_run_questions(&mut self, task: &TaskId) {
+        let Ok((_, member)) = self.member_mut(task) else {
+            return;
+        };
+        let Some(number) = super::start::next_number(&member) else {
+            return;
+        };
+        let home = self.parts.store.home();
+        if let Err(error) = super::question_files::clear_unasked_copy(home, task, number).await {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                error = %error_chain(&error),
+                "a stale copy of the questions cannot be removed from the records"
+            );
+        }
+        // The task's directory is made here too: a watch cannot be put on a directory that does not exist yet.
+        let directory = home.task_dir(task);
+        if let Err(source) = tokio::fs::create_dir_all(&directory).await {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                path = %directory.display(),
+                error = %source,
+                "the directory of the task cannot be made: the questions of the run are copied when it ends"
+            );
+        }
+        if let Err(error) = super::question_files::ensure_records(home, task).await {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                error = %error_chain(&error),
+                "the records of the questions cannot be made: the questions of the run are copied when it ends"
+            );
         }
         self.watch_task(task);
-        self.open_in_editor(task, path);
     }
 
     /// Asks for the questions file to be opened in the editor of the human, when the configuration asks for it.
@@ -106,7 +162,8 @@ impl Owner {
         }
     }
 
-    /// Starts watching the directory of `task` for a save of its questions file.
+    /// Starts watching the records of `task` for a save of its questions file, and its directory for a file the run
+    /// wrote: a save there is never an answer, but it is noticed when the run answered its own questions.
     pub(super) fn watch_task(&mut self, task: &TaskId) {
         let Some(watcher) = self.watcher.as_mut() else {
             return;
@@ -114,39 +171,98 @@ impl Owner {
         if self.watched.contains(task) {
             return;
         }
-        match watcher.watch(&self.parts.store.home().task_dir(task)) {
-            Ok(()) => {
-                self.watched.insert(task.clone());
-            }
-            Err(error) => {
+        let home = self.parts.store.home();
+        let records = home.records_dir(task);
+        if let Err(error) = watcher.watch(&records) {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                error = %error_chain(&error),
+                "a save of the questions file is not noticed: answer with `agent answer`"
+            );
+            return;
+        }
+        if let Err(error) = watcher.watch(&home.task_dir(task)) {
+            // Roll back the first watch: a half-made pair would leak the records' watch, as nothing records it.
+            if let Err(unwatch) = watcher.unwatch(&records) {
                 tracing::warn!(
                     event = LogEvent::QuestionsFileInvalid.as_str(),
                     task = %task,
-                    error = %error_chain(&error),
-                    "a save of the questions file is not noticed: answer with `agent answer`"
+                    error = %error_chain(&unwatch),
+                    "the watch on the records of the questions cannot be let go after a failed watch"
                 );
             }
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                error = %error_chain(&error),
+                "a save of the questions file is not noticed: answer with `agent answer`"
+            );
+            return;
         }
+        self.watched.insert(task.clone());
     }
 
-    /// Stops watching the directory of `task`, whose questions are answered.
+    /// Stops watching the directories of `task`, whose questions are answered, and forgets the task's incomplete copy.
     fn unwatch_task(&mut self, task: &TaskId) {
         self.incomplete.remove(task);
+        self.release_watch(task);
+    }
+
+    /// Lets go of the watches on the records and the task's directory, if the task holds them. A run that ends without
+    /// questions calls it: nothing is waiting for a save then, and the watches would otherwise stay for the daemon's life.
+    pub(super) fn release_watch(&mut self, task: &TaskId) {
         if !self.watched.remove(task) {
             return;
         }
         let Some(watcher) = self.watcher.as_mut() else {
             return;
         };
-        if let Err(error) = watcher.unwatch(&self.parts.store.home().task_dir(task)) {
-            // The directory may be gone with the task: a watch that cannot be let go costs nothing.
-            tracing::warn!(
-                event = LogEvent::QuestionsFileInvalid.as_str(),
-                task = %task,
-                error = %error_chain(&error),
-                "the watch on the questions file cannot be let go"
-            );
+        let home = self.parts.store.home();
+        for dir in [home.records_dir(task), home.task_dir(task)] {
+            if let Err(error) = watcher.unwatch(&dir) {
+                // The directory may be gone with the task: a watch that cannot be let go costs nothing.
+                tracing::warn!(
+                    event = LogEvent::QuestionsFileInvalid.as_str(),
+                    task = %task,
+                    error = %error_chain(&error),
+                    "the watch on the questions file cannot be let go"
+                );
+            }
         }
+    }
+
+    /// Migrates all recorded legacy questions once at startup, including answered questions of queued tasks.
+    /// Failed moves are logged and retain the original state path; rescans never migrate files.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state cannot be saved.
+    pub(super) async fn migrate_baseline_questions(&mut self) -> Result<(), OwnerError> {
+        let home = self.parts.store.home();
+        let baseline: Vec<(TaskId, NonZeroU32)> = self
+            .parts
+            .state
+            .teams()
+            .iter()
+            .flat_map(|team| {
+                let crew = team.crew().roster().into_iter().map(|(_, member)| member);
+                crew.chain(team.reviewers().iter())
+                    .flat_map(|member| {
+                        let task_dir = home.task_dir(member.task());
+                        member
+                            .questions()
+                            .iter()
+                            .filter(|question| question.file().as_path().starts_with(&task_dir))
+                            .map(|question| (member.task().clone(), question.number()))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for (task, number) in baseline {
+            self.move_baseline_question(&task, number).await?;
+        }
+        Ok(())
     }
 
     /// Watches the tasks that wait for answers, and looks at their files: after a start, the human may have saved the
@@ -177,6 +293,43 @@ impl Owner {
             self.adopt_saved_file(saved).await?;
         }
         Ok(())
+    }
+
+    /// Moves one questions file of an earlier daemon, `number` of `task`, into the records and points the state at it.
+    /// A file that cannot be moved is logged and the state keeps its file.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state cannot be saved.
+    async fn move_baseline_question(&mut self, task: &TaskId, number: NonZeroU32) -> Result<(), OwnerError> {
+        let home = self.parts.store.home();
+        if let Err(error) = super::question_files::move_to_records(home, task, number).await {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                error = %error_chain(&error),
+                "the questions of an earlier version cannot be moved into the records: the answers are read from the old file"
+            );
+            return Ok(());
+        }
+        let records = home.questions_file(task, number);
+        let Some(Ok(file)) = records.to_str().map(AbsolutePath::from_str) else {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                path = %records.display(),
+                "the records of the questions have no usable path: the state keeps the old one"
+            );
+            return Ok(());
+        };
+        let (_, mut member) = self.member_mut(task)?;
+        let relocated = member
+            .relocate_question(number, file)
+            .map_err(|source| OwnerError::Question {
+                task: task.clone(),
+                source,
+            });
+        relocated?;
+        self.save().await
     }
 
     /// Takes up what the human saved in the questions file of `task` while its run still went: a save of a file whose run
@@ -283,7 +436,7 @@ impl Owner {
                 agent: found.member.agent().name().to_owned(),
             },
             number: question.number(),
-            path: question.file().as_path().to_path_buf(),
+            path: self.parts.store.home().questions_file(task, question.number()),
             asked_at: question.asked_at(),
         })
     }
@@ -305,8 +458,39 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved.
     pub(super) async fn adopt_saved_file(&mut self, saved: Saved) -> Result<(), OwnerError> {
+        if self.waiting_questions(&saved.task).is_err() {
+            // A task that runs: its run wrote a file, or the file was saved in the records of a copy already there.
+            self.publish_running_question(&saved.task, saved.number).await;
+            return Ok(());
+        }
+        self.note_run_self_answer(&saved).await?;
         let window = self.window_of_a_save(&saved).await;
         self.adopt_file(saved, window).await.map(drop)
+    }
+
+    /// Logs that the run of a task that waits for answers wrote answers in its own questions file. Those are never
+    /// taken: the human answers the copy in the records, and the task goes on waiting. The run's file is read where the
+    /// run wrote it; a run's file that was set aside when its questions were taken is not there to be read.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTask`] when the task has no run to name in the log.
+    async fn note_run_self_answer(&self, saved: &Saved) -> Result<(), OwnerError> {
+        let Ok(open) = self.waiting_questions(&saved.task) else {
+            return Ok(());
+        };
+        if open.number != saved.number {
+            return Ok(());
+        }
+        let run_file = self.parts.store.home().run_questions_file(&saved.task, saved.number);
+        let Ok(loaded) = questions::read(&run_file).await else {
+            // The run's file is read again when the run's own text is taken: a save that cannot be read is not judged.
+            return Ok(());
+        };
+        let (_, self_answered) = super::question_files::without_run_answers(&loaded.text);
+        if self_answered {
+            self.log_run_self_answer(&saved.task, saved.number)?;
+        }
+        Ok(())
     }
 
     /// The same as [`Self::adopt_saved_file`], judging a checks file by the steps of `window`.
@@ -386,7 +570,9 @@ impl Owner {
         }
     }
 
-    /// Whether a saved questions file belongs to the harness and must pass the self-answer check before adoption.
+    /// Whether a saved questions file must pass the self-answer check before adoption. Every saved file does (K1): a run
+    /// of the team may write the copy whether or not the harness kept an asked copy, so the asked copy is no longer a
+    /// reason to skip the check. The asked copy is still probed, and a failed probe is logged as before.
     async fn needs_self_answer_check(
         &self,
         task: &TaskId,
@@ -397,20 +583,16 @@ impl Owner {
             return true;
         }
         let asked = self.parts.store.home().questions_asked_file(task, number);
-        match tokio::fs::try_exists(&asked).await {
-            Ok(exists) => exists,
-            Err(error) => {
-                // Probing the asked copy failed: judge on the safe side rather than adopting an unchecked save.
-                tracing::warn!(
-                    event = LogEvent::QuestionsFileInvalid.as_str(),
-                    task = %task,
-                    path = %asked.display(),
-                    error = %error,
-                    "cannot check whether the questions file has an asked copy; running the self-answer check"
-                );
-                true
-            }
+        if let Err(error) = tokio::fs::try_exists(&asked).await {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                path = %asked.display(),
+                error = %error,
+                "cannot check whether the questions file has an asked copy; running the self-answer check"
+            );
         }
+        true
     }
 
     /// Tells the human what keeps the answers saved for `task` from being taken, unless the last save said the same.
