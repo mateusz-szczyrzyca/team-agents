@@ -198,6 +198,12 @@ impl Home {
         self.tasks_dir().join(task.as_str())
     }
 
+    /// The daemon-owned records of `task`, outside its writable run directory.
+    #[must_use]
+    pub fn records_dir(&self, task: &TaskId) -> PathBuf {
+        self.task_dir(task)
+    }
+
     /// The activity log of `task`.
     #[must_use]
     pub fn activity_log(&self, task: &TaskId) -> PathBuf {
