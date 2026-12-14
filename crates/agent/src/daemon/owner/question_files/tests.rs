@@ -397,3 +397,29 @@ fn a_label_after_a_run_verdict_is_kept_for_the_human() {
     assert_eq!(copy, "## 1. Split?\n**Verdict:**\n**Recommended:** a) small\n");
     assert!(taken);
 }
+
+/// The copy of a run's text, read back by the parser: whether it still holds a verdict or the marker.
+fn copy_holds_an_answer(copy: &str) -> bool {
+    let file = QuestionsFile::parse(copy).unwrap();
+    file.is_answered() || file.entries().iter().any(|entry| entry.verdict().is_some())
+}
+
+#[test]
+fn a_spaced_verdict_label_and_marker_are_taken_out_of_the_copy() {
+    let text = "## 1. Split?\n** Verdict :** a)\n\n** ANSWERED **\n";
+
+    let (copy, taken) = super::without_run_answers(text);
+
+    assert!(taken);
+    assert!(!copy_holds_an_answer(&copy), "the copy still holds an answer: {copy:?}");
+}
+
+#[test]
+fn a_verdict_answered_under_a_blank_line_is_taken_out_of_the_copy() {
+    let text = "## 1. Split?\n**Verdict:**\n\na) yes\n**ANSWERED**\n";
+
+    let (copy, taken) = super::without_run_answers(text);
+
+    assert!(taken);
+    assert!(!copy_holds_an_answer(&copy), "the copy still holds an answer: {copy:?}");
+}
