@@ -915,7 +915,6 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             "cli_state_write",
             "guard_refused_missing_step",
             "guard_allowed_step",
-            "git_fetch",
             "git_push",
             "questions_write",
             "gate_ok",
@@ -931,6 +930,11 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         ] {
             assert_eq!(report.get(key).map(String::as_str), Some("ok"), "{key} in {report:?}");
         }
+        // Item 2.1: refs/remotes is not writable in a sandboxed run, so `git fetch` must be refused.
+        assert!(
+            report.get("git_fetch").is_some_and(|v| v.starts_with("fetch_failed")),
+            "git_fetch must be refused in a sandboxed run: {report:?}"
+        );
         if has_signals {
             assert_eq!(
                 report.get("signal_daemon").map(String::as_str),
