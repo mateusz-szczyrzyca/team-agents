@@ -3434,7 +3434,7 @@ make tools       # installs the pinned linters (golangci-lint, staticcheck, shel
 The tests need no network and no accounts: they run the daemon against a temporary `AGENTS_HOME` with fake CLIs and a
 fake GitHub (`crates/*/tests/`), and build `agentbus` from its source. The gate builds `agentbus` once, runs the tests of
 the whole workspace in one pool with [cargo-nextest](https://nexte.st) (one process per test; `make tools` installs
-it, `.config/nextest.toml` configures it) and runs the doctests with `cargo test --doc`; the tests that need a bus use
+it, `.config/nextest.toml` configures it: a test still running after eight minutes is stopped and fails the gate) and runs the doctests with `cargo test --doc`; the tests that need a bus use
 the one named in `AGENTBUS_UNDER_TEST` and build their own when it is not set. A single crate's tests (`make test-one`)
 still use `cargo test`. The gate fails fast: its first step, `rust-static` (fmt, clippy, the compile of every crate's
 tests, the docs), takes no test lock, and when it fails the gate stops there with `skip  rust-tests`, so a formatting,
