@@ -832,6 +832,12 @@ impl StateStore {
             };
             match read {
                 Some(file) => {
+                    // An input with the copy's text keeps the copy file: every look at an open PR would rewrite it otherwise.
+                    // A copy that cannot be read is replaced, which is the fallback for a copy damaged by someone else.
+                    let current = read_text_file(&target, records::RUN_INPUT_BYTES).await;
+                    if matches!(&current, Ok(Some(copy)) if copy.text == file.text) {
+                        continue;
+                    }
                     let directory = destination.clone();
                     blocking(move || {
                         create_dir(&directory)?;
