@@ -5178,7 +5178,7 @@ async fn a_directory_in_tasks_that_is_not_a_task_does_not_stop_the_recovery() {
     std::fs::create_dir_all(&checks).expect("checks directory");
     let (mut child, ticks) = leftover_check_process();
     std::fs::write(checks.join("running"), format!("{} {ticks}\n", child.id())).expect("record");
-    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let (owner, _sinks) = daemon.bare_owner().await;
 
     let result = owner.end_leftover_checks();
 
