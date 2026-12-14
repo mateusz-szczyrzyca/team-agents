@@ -5,7 +5,7 @@ use agent_core::ids::{AgentName, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::Variables;
-use agent_core::state::{ItemPhase, Member, OpinionStage, PrNumber, Round, RoundLife, Team, Timestamp};
+use agent_core::state::{ItemPhase, Member, MergeMode, OpinionStage, PrNumber, Round, RoundLife, Team, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::github::{GitHubError, Outlook};
 use agent_runtime::process::error_chain;
@@ -530,7 +530,11 @@ impl Owner {
             Some(ItemPhase::InReview { .. }) => Some(Obligation::Review),
             Some(ItemPhase::Approved { .. }) => match item.and_then(agent_core::state::ItemProgress::merge_conflict) {
                 Some(agent_core::state::MergeConflict::MergingBase { .. }) => Some(Obligation::LeadCorrection),
-                Some(agent_core::state::MergeConflict::AskingHuman { .. }) | None => Some(Obligation::Human),
+                Some(agent_core::state::MergeConflict::AskingHuman { .. }) => Some(Obligation::Human),
+                None => match team.merge() {
+                    MergeMode::Autopilot => Some(Obligation::Merge),
+                    MergeMode::NoMerge => Some(Obligation::Human),
+                },
             },
             Some(ItemPhase::InProgress { assignee, .. })
                 if assignee.as_str() != lead.agent().name()
