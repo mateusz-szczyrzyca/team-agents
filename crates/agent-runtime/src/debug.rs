@@ -14,6 +14,7 @@ mod notifications;
 mod process_facts;
 #[cfg(test)]
 mod tests;
+mod toolchain;
 mod untracked;
 
 use std::io::Write;

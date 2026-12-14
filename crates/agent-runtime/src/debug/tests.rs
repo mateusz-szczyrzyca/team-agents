@@ -1233,3 +1233,25 @@ fn a_run_that_starts_while_the_collection_is_paused_leaves_no_token_in_the_bundl
         .expect("the run writes its files");
     assert_no_secret_in_directory(&result.bundle_dir, token.expose());
 }
+
+#[tokio::test]
+async fn debug_summary_names_a_requested_toolchain_that_is_not_installed() {
+    let (_dir, home, args) = fixture();
+    let task = "task-20261117-120000-a1b2".parse().expect("task");
+    let repo = "example".parse().expect("repository");
+    let worktree = home.worktree_dir(&repo, &task);
+    std::fs::create_dir_all(&worktree).expect("worktree");
+    std::fs::write(
+        worktree.join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = '0.0.0-test-cache-isolation'\n",
+    )
+    .expect("toolchain");
+    let result = execute_debug(&home, args, None, &mut Vec::new())
+        .await
+        .expect("debug bundle");
+    let summary = std::fs::read_to_string(result.summary_path).expect("summary");
+    assert!(
+        summary.contains("Rust toolchain: 0.0.0-test-cache-isolation; installed: false"),
+        "{summary}"
+    );
+}

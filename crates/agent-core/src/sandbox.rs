@@ -3,6 +3,9 @@
 //! Nothing here touches the filesystem or kernel: the caller passes the task's paths, the agent's configuration, and
 //! the run's environment, and receives the portable rules specification consumed by `agent sandbox-exec`.
 
+mod toolchain;
+pub use toolchain::{ToolchainParseError, requested_rust_toolchain};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
