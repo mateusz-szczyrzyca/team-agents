@@ -917,7 +917,7 @@ mod run_history {
 
     /// The context file of the task as JSON, or `None` when the run wrote none.
     fn context_file(rig: &Rig) -> Option<serde_json::Value> {
-        let path = rig.home.task_dir(&rig.task).join("context.json");
+        let path = rig.home.records_dir(&rig.task).join("context.json");
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
@@ -926,7 +926,7 @@ mod run_history {
         Some(serde_json::from_str(&text).expect("the context file is JSON"))
     }
 
-    // Rule: a run whose stream tells the context of its model calls leaves the latest in `tasks/<task>/context.json`,
+    // Rule: a run whose stream tells the context of its model calls leaves the latest in `records/<task>/context.json`,
     // with its run and its session, for the daemon to read while the run goes on.
     #[tokio::test]
     async fn a_run_leaves_the_latest_context_of_its_calls_in_the_context_file_of_its_task() {

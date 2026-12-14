@@ -1,0 +1,111 @@
+//! A baseline task continues after startup migrates its daemon-authored records.
+
+use agent_core::log::LogEvent;
+use agent_core::status::TaskStatus;
+use agent_runtime::history::Reader;
+use agent_runtime::store::StateStore;
+
+use super::fixture::Daemon;
+use crate::fixtures::{solo_state, task};
+
+#[tokio::test]
+async fn records_startup_migrates_a_baseline_task_before_continuing_it() {
+    let mut daemon = Daemon::new(&solo_state(), None);
+    daemon.scenario(1, "done");
+    let legacy = daemon.home.task_dir(&task(1));
+    std::fs::create_dir_all(&legacy).unwrap();
+    let gate = include_str!("../../../../agent-runtime/tests/fixtures/records-before-move/gate.json");
+    std::fs::write(legacy.join("gate.json"), gate).unwrap();
+    std::fs::write(legacy.join("checks.json"), "{}").unwrap();
+    std::fs::write(legacy.join("review-pr7-pass2.md"), "baseline report — żółć").unwrap();
+    daemon.start().await;
+    let state = daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(state.find_task(&task(1)).unwrap().member.runs().len(), 1);
+    let store = StateStore::open(daemon.home.clone()).await.unwrap();
+    assert_eq!(
+        store.load_gate_record(&task(1)).await.unwrap(),
+        Some(serde_json::from_str(gate).unwrap())
+    );
+    for name in ["gate.json", "checks.json", "review-pr7-pass2.md"] {
+        assert!(!legacy.join(name).exists(), "{name}");
+        assert!(daemon.home.records_dir(&task(1)).join(name).is_file(), "{name}");
+    }
+    let logs = Reader::open(&daemon.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap();
+    let moved: Vec<_> = logs
+        .iter()
+        .filter(|log| log.event() == LogEvent::RecordsMoved)
+        .collect();
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].task(), Some(&task(1)));
+    let files = moved[0].fields().get("files").unwrap().as_str().unwrap();
+    for name in ["gate.json", "checks.json", "review-pr7-pass2.md"] {
+        assert!(files.contains(name), "{files}");
+    }
+    drop(store);
+    daemon.start().await;
+    daemon.stop().await.unwrap();
+    let logs = Reader::open(&daemon.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap();
+    assert_eq!(
+        logs.iter().filter(|log| log.event() == LogEvent::RecordsMoved).count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn records_context_is_written_outside_a_new_runs_writable_task_directory() {
+    let mut daemon = Daemon::new(&solo_state(), None);
+    let worktree = daemon.scenario(1, "big-context");
+    std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+    daemon.start().await;
+    daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+    let context = agent_runtime::run::context::read_context(&daemon.home.records_dir(&task(1)))
+        .await
+        .unwrap();
+    assert_eq!(context.map(|record| record.context), Some(130_000));
+    assert!(!daemon.home.task_dir(&task(1)).join("context.json").exists());
+}
+
+#[tokio::test]
+async fn records_launch_refreshes_only_the_advisory_worker_ledger_copy() {
+    let mut daemon = Daemon::new(&solo_state(), None);
+    daemon.scenario(1, "done");
+    let protected = daemon.home.records_dir(&task(1)).join("worker-steps.json");
+    let copy = daemon.home.task_dir(&task(1)).join("worker-steps.json");
+    std::fs::create_dir_all(protected.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    let record = serde_json::to_string(&agent_core::decide::worker_steps::WorkerSteps::default()).unwrap();
+    std::fs::write(&protected, &record).unwrap();
+    std::fs::write(&copy, "forged copy").unwrap();
+    daemon.start().await;
+    daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+    assert!(copy.is_file(), "the run receives an advisory ledger copy");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), record);
+    assert_eq!(std::fs::read_to_string(&protected).unwrap(), record);
+}
+
+/// Supplies the persisted startup migration cause to the exhaustive event test.
+pub(super) async fn record_records_moved(observed: &mut std::collections::BTreeSet<LogEvent>) {
+    let mut daemon = Daemon::new(&solo_state(), None);
+    let legacy = daemon.home.task_dir(&task(1));
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(legacy.join("checks.json"), "{}").unwrap();
+    daemon.start().await;
+    daemon.stop().await.unwrap();
+    let logs = Reader::open(&daemon.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap();
+    let moved = logs.iter().find(|row| row.event() == LogEvent::RecordsMoved).unwrap();
+    assert_eq!(moved.level(), agent_core::log::LogLevel::Info);
+    assert_eq!(moved.task(), Some(&task(1)));
+    observed.insert(moved.event());
+}

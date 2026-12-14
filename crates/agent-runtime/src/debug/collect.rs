@@ -334,8 +334,15 @@ impl Collection {
         })
     }
 
+    /// Adds an artifact; a later artifact with the same path replaces the earlier one. The protected records are
+    /// collected after the task directory, so their gate.json and checks.json replace the advisory copies of the
+    /// same names, which the bundle would otherwise hold twice.
     pub(super) fn add(&mut self, path: impl Into<PathBuf>, bytes: Vec<u8>) {
-        self.artifacts.push((path.into(), bytes));
+        let path = path.into();
+        match self.artifacts.iter_mut().find(|(existing, _)| *existing == path) {
+            Some(entry) => entry.1 = bytes,
+            None => self.artifacts.push((path, bytes)),
+        }
     }
 
     /// Adds the daemon artifact and its structured summary facts.
@@ -441,6 +448,13 @@ impl Collection {
         });
         self.tree(home.task_dir(id), PathBuf::from("tasks").join(id.as_str()), member)
             .await;
+        self.tree_with_required_run(
+            home.records_dir(id),
+            PathBuf::from("tasks").join(id.as_str()),
+            member,
+            None,
+        )
+        .await;
         self.collect_sandbox_status(home, id).await;
         self.gate(home, id).await;
         Ok(())
@@ -472,6 +486,18 @@ impl Collection {
     }
 
     async fn tree(&mut self, root: PathBuf, destination: PathBuf, member: &Member) {
+        self.tree_with_required_run(root, destination, member, member.runs().last())
+            .await;
+    }
+
+    /// A missing optional records root is normal even after a task has run.
+    async fn tree_with_required_run(
+        &mut self,
+        root: PathBuf,
+        destination: PathBuf,
+        member: &Member,
+        required_by: Option<&agent_core::state::Run>,
+    ) {
         let task = member.task();
         let mut pending = vec![(root, destination, 0_usize)];
         let mut visited = 0_usize;
@@ -483,9 +509,7 @@ impl Collection {
             visited = visited.saturating_add(1);
             let metadata = match tokio::fs::symlink_metadata(&source).await {
                 Ok(value) => value,
-                Err(error)
-                    if depth == 0 && error.kind() == std::io::ErrorKind::NotFound && member.runs().is_empty() =>
-                {
+                Err(error) if depth == 0 && error.kind() == std::io::ErrorKind::NotFound && required_by.is_none() => {
                     continue;
                 }
                 Err(error) => {

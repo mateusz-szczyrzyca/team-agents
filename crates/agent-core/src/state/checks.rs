@@ -1,4 +1,4 @@
-//! What the daemon keeps of the checks before a review, in `tasks/<lead>/checks.json`: how often each item was sent back,
+//! What the daemon keeps of the checks before a review, in `records/<lead>/checks.json`: how often each item was sent back,
 //! what the human allowed for it, the question the round waits on and what the lead is still to be told.
 //!
 //! It is a file of the lead's task and not a part of the state: the state's items stay as the plan of the state made them,

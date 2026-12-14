@@ -65,7 +65,7 @@ enum FindingsError {
     /// The prompt catalog could not render the section.
     #[error("cannot render findings section")]
     Render(#[from] RenderTextError),
-    /// Filesystem metadata or task-directory creation failed.
+    /// Filesystem metadata or protected-record directory creation failed.
     #[error("cannot prepare findings path {path:?}")]
     Io {
         /// Path being prepared or inspected.
@@ -127,7 +127,7 @@ impl Delivery<'_> {
         findings: &[Finding],
         paths: &[RepoPath],
     ) -> Result<Option<String>, FindingsError> {
-        let directory = self.home.task_dir(task);
+        let directory = self.home.records_dir(task);
         let record = directory.join("findings-shown.json");
         let mut shown = ShownFindings::read(&record).await?;
         let limits = self.config.findings();

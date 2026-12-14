@@ -425,6 +425,7 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `run_ended` | `info` | A model CLI run ends, including a pool worker interrupted by the harness. A stopped run carries the field `cause` — `human`, `commit_cut`, `round_overdue`, `lead_shift`, `swap`, `outside_round`, `silent_opinion` or `investigation`. |
 | `daemon_started` | `info` | The daemon has opened its state and its history and serves its socket, with `home`. |
 | `daemon_outage_recorded` | `info` | At the start of the daemon: it was not running from `from` to `to` (`minutes`); the round clock leaves this time out. |
+| `records_moved` | `info` | At the start of the daemon, the records a task had in its task directory (`gate.json`, `checks.json`, the review reports, `context.json`, the worker ledgers) were moved into `records/<task>/`; fields: `task`, `files` (the names moved). Once per task. |
 | `daemon_stop_requested` | `info` | A signal asks the daemon to stop, with `signal` (`SIGTERM` or `SIGINT`). |
 | `daemon_stopped` | `info` | Everything of the daemon but its history has ended, with `outcome`: the last record of a daemon that ended; its absence after a `daemon_started` means the daemon was killed. |
 | `request_delegated` | `info` | A request for a worker is given to a worker, with `request` and `worker`; also the result of a worker is settled (`request`, `worker`, `requester`, `step`, `outcome`, `run_seconds`). |

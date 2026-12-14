@@ -919,6 +919,14 @@ impl Service {
                 task: job.task.clone(),
                 source,
             })?;
+        self.parts
+            .store
+            .save_gate_record_copy(&job.task, &record)
+            .await
+            .map_err(|source| GateError::Record {
+                task: job.task.clone(),
+                source,
+            })?;
         self.remember(job, &record, answered_at);
         self.announce(job, &record);
         Ok(record)
@@ -1288,6 +1296,14 @@ impl Service {
         self.parts
             .store
             .save_gate_record(&job.task, &record)
+            .await
+            .map_err(|source| GateError::Record {
+                task: job.task.clone(),
+                source,
+            })?;
+        self.parts
+            .store
+            .save_gate_record_copy(&job.task, &record)
             .await
             .map_err(|source| GateError::Record {
                 task: job.task.clone(),

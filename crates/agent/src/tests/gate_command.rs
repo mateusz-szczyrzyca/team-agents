@@ -163,7 +163,7 @@ async fn gate_says_first_where_its_result_is_kept_for_a_command_that_is_cut_shor
 
     result.unwrap_err();
     let out = String::from_utf8(out).unwrap();
-    let record = root.join("tasks").join(task(1).as_str()).join("gate.json");
+    let record = root.join("records").join(task(1).as_str()).join("gate.json");
     let first = out.lines().next().unwrap();
     assert!(
         first.contains(record.to_str().unwrap()),

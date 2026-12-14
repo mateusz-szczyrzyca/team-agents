@@ -22,6 +22,8 @@ use tokio::task::JoinError;
 
 use crate::text_file::{TextFileError, read_text_file};
 
+mod records;
+
 /// The state file in the home.
 const STATE_FILE: &str = "state.json";
 
@@ -34,8 +36,7 @@ const LOCK_FILE: &str = "daemon.lock";
 /// The directory of the tasks in the home; one directory per task.
 pub(crate) const TASKS_DIR: &str = "tasks";
 
-/// The directory of the records in the home, one directory per task: the questions the human answers and their
-/// markers. A run's sandbox gives it its task's directory only, so no run can write here.
+/// The daemon-owned task records, outside the writable directories of runs.
 pub(crate) const RECORDS_DIR: &str = "records";
 
 /// The directory of the runs inside a task's directory; one directory per run.
@@ -202,7 +203,7 @@ impl Home {
         self.tasks_dir().join(task.as_str())
     }
 
-    /// The records of `task`: the questions the human answers and their markers, out of the reach of its runs.
+    /// The daemon-owned records of `task`, outside its writable run directory.
     #[must_use]
     pub fn records_dir(&self, task: &TaskId) -> PathBuf {
         self.root().join(RECORDS_DIR).join(task.as_str())
@@ -295,17 +296,16 @@ impl Home {
             .join(format!("review-pr{pull_request}-pass{pass}-findings.md"))
     }
 
-    /// The file with the last gate record of `task`, in the task's directory.
+    /// The file with the last gate record of `task`, in its protected records directory.
     #[must_use]
     pub fn gate_record_file(&self, task: &TaskId) -> PathBuf {
-        self.task_dir(task).join(GATE_RECORD_FILE)
+        self.records_dir(task).join(GATE_RECORD_FILE)
     }
 
-    /// The file with the record of the checks before a review that `task`, the lead of a team, keeps, in the task's
-    /// directory.
+    /// The protected file of checks before a review that `task`, the lead of a team, keeps.
     #[must_use]
     pub fn checks_file(&self, task: &TaskId) -> PathBuf {
-        self.task_dir(task).join(CHECKS_RECORD_FILE)
+        self.records_dir(task).join(CHECKS_RECORD_FILE)
     }
 
     /// The file holding the Landlock rules (`sandbox-rules.json`) for `task`, in the task's directory.
@@ -348,10 +348,10 @@ impl Home {
         }
     }
 
-    /// The report of the review of pull request `pr` that `task` gave after `pass` fix passes, in the task's directory.
+    /// The protected review report of pull request `pr` that `task` gave after `pass` fix passes.
     #[must_use]
     pub fn review_report_file(&self, task: &TaskId, pr: PrNumber, pass: u32) -> PathBuf {
-        self.task_dir(task).join(format!("review-pr{pr}-pass{pass}.md"))
+        self.records_dir(task).join(format!("review-pr{pr}-pass{pass}.md"))
     }
 
     /// The questions file number `number` of `task` that the human answers, in the task's records.
@@ -571,6 +571,22 @@ pub enum StoreError {
         /// What the operating system said.
         source: io::Error,
     },
+    /// A legacy task record cannot be moved to its protected destination.
+    #[error("cannot move task record {from:?} to {to:?}")]
+    MoveRecord {
+        /// The legacy record.
+        from: PathBuf,
+        /// Its protected destination or collision sidecar.
+        to: PathBuf,
+        /// The filesystem refusal.
+        source: io::Error,
+    },
+    /// A legacy record or task directory is a link or has an unexpected file type.
+    #[error("cannot migrate linked or nonregular task record {path:?}")]
+    RecordType {
+        /// The entry that cannot be trusted as a standalone record or directory.
+        path: PathBuf,
+    },
     /// The temporary file cannot be renamed over the state file; the old state is untouched.
     #[error("cannot replace the state file {path:?}")]
     Replace {
@@ -788,6 +804,24 @@ impl StateStore {
         Ok(Self { home, _lock: lock })
     }
 
+    /// Moves legacy daemon-authored records once, before the daemon starts any run.
+    ///
+    /// # Errors
+    /// Returns [`StoreError`] when records cannot be listed, moved or durably marked migrated.
+    pub async fn migrate_records(&self) -> Result<(), StoreError> {
+        let home = self.home.clone();
+        let moved = blocking(move || records::migrate(&home)).await?;
+        for (task, files) in moved {
+            tracing::info!(
+                event = agent_core::log::LogEvent::RecordsMoved.as_str(),
+                task = %task,
+                files = ?files,
+                "legacy daemon records moved"
+            );
+        }
+        Ok(())
+    }
+
     /// The layout of the home.
     #[must_use]
     pub fn home(&self) -> &Home {
@@ -846,7 +880,8 @@ impl StateStore {
     }
 
     /// Saves `record` as the last gate record of `task`, replacing the one before: written to a temporary file in the
-    /// task's directory and renamed over [`Home::gate_record_file`], so that a reader sees a whole record or none.
+    /// protected records directory ([`Home::records_dir`]) and renamed over [`Home::gate_record_file`], so that a
+    /// reader sees a whole record or none.
     /// The preceding record is retained in the optional sidecar before replacing the latest record.
     ///
     /// # Errors
@@ -855,15 +890,25 @@ impl StateStore {
     /// [`StoreError::SyncDir`] and [`StoreError::Worker`].
     pub async fn save_gate_record(&self, task: &TaskId, record: &GateRecord) -> Result<(), StoreError> {
         if let Some(previous) = self.load_gate_record(task).await? {
-            self.write_gate_record(task, PREVIOUS_GATE_FILE, &previous).await?;
+            self.write_gate_record(self.home.records_dir(task), PREVIOUS_GATE_FILE, &previous)
+                .await?;
         }
-        self.write_gate_record(task, GATE_RECORD_FILE, record).await
+        self.write_gate_record(self.home.records_dir(task), GATE_RECORD_FILE, record)
+            .await
+    }
+
+    /// Writes the run-side completion check's untrusted gate copy.
+    ///
+    /// # Errors
+    /// Returns the same filesystem and encoding errors as [`Self::save_gate_record`].
+    pub async fn save_gate_record_copy(&self, task: &TaskId, record: &GateRecord) -> Result<(), StoreError> {
+        self.write_gate_record(self.home.task_dir(task), GATE_RECORD_FILE, record)
+            .await
     }
 
     /// Atomically replaces one gate record while the store holds the home lock.
-    async fn write_gate_record(&self, task: &TaskId, name: &str, record: &GateRecord) -> Result<(), StoreError> {
+    async fn write_gate_record(&self, dir: PathBuf, name: &str, record: &GateRecord) -> Result<(), StoreError> {
         let text = serde_json::to_vec_pretty(record).map_err(|source| StoreError::RenderGateRecord { source })?;
-        let dir = self.home.task_dir(task);
         let target = dir.join(name);
         let write_dir = dir.clone();
         let file = blocking(move || {
@@ -879,7 +924,7 @@ impl StateStore {
     /// # Errors
     /// Returns read and parse errors with the record path.
     pub async fn previous_gate_record(&self, task: &TaskId) -> Result<Option<GateRecord>, StoreError> {
-        read_gate_record(&self.home.task_dir(task).join(PREVIOUS_GATE_FILE)).await
+        read_gate_record(&self.home.records_dir(task).join(PREVIOUS_GATE_FILE)).await
     }
 
     /// The last gate record of `task`; `None` when the task has never been gated.
@@ -891,16 +936,16 @@ impl StateStore {
         read_gate_record(&self.home.gate_record_file(task)).await
     }
 
-    /// Saves `record`, the record of the checks before a review of `task`, in the task's directory, replacing the one
-    /// before: written to a temporary file and renamed over [`Home::checks_file`], so that a reader sees a whole record
-    /// or none.
+    /// Saves `record`, the record of the checks before a review of `task`, in the protected records directory
+    /// ([`Home::records_dir`]), replacing the one before: written to a temporary file and renamed over
+    /// [`Home::checks_file`], so that a reader sees a whole record or none.
     ///
     /// # Errors
     /// [`StoreError::RenderChecksRecord`], [`StoreError::CreateDir`], [`StoreError::WriteTemp`],
     /// [`StoreError::Replace`], [`StoreError::SyncDir`] and [`StoreError::Worker`].
     pub async fn save_checks_record(&self, task: &TaskId, record: &ChecksRecord) -> Result<(), StoreError> {
         let text = serde_json::to_vec_pretty(record).map_err(|source| StoreError::RenderChecksRecord { source })?;
-        let dir = self.home.task_dir(task);
+        let dir = self.home.records_dir(task);
         let target = self.home.checks_file(task);
         let write_dir = dir.clone();
         let file = blocking(move || {
@@ -920,8 +965,8 @@ impl StateStore {
         load_checks_record(&self.home, task).await
     }
 
-    /// Saves `report`, the report of a review of pull request `pr` after `pass` fix passes, in the directory of
-    /// `task`, replacing the one before: written to a temporary file and renamed, so that a reader sees a whole report
+    /// Saves `report`, the report of a review of pull request `pr` after `pass` fix passes, in the protected records
+    /// directory of `task` ([`Home::records_dir`]), replacing the one before: written to a temporary file and renamed, so that a reader sees a whole report
     /// or none.
     ///
     /// # Errors
@@ -934,7 +979,7 @@ impl StateStore {
         pass: u32,
         report: &str,
     ) -> Result<(), StoreError> {
-        let dir = self.home.task_dir(task);
+        let dir = self.home.records_dir(task);
         let target = self.home.review_report_file(task, pr, pass);
         let write_dir = dir.clone();
         let bytes = report.as_bytes().to_vec();
@@ -1401,7 +1446,7 @@ mod tests {
                 log: "/tmp/task/gate-1.log".parse().unwrap(),
             },
         };
-        tokio::fs::create_dir_all(home.task_dir(&task())).await.unwrap();
+        tokio::fs::create_dir_all(home.records_dir(&task())).await.unwrap();
         tokio::fs::write(home.gate_record_file(&task()), serde_json::to_vec(&first).unwrap())
             .await
             .unwrap();

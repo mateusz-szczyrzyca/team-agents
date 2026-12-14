@@ -153,7 +153,7 @@ impl Owner {
                         }
                     };
                     journal = recovery::advance(
-                        &self.parts.store.home().task_dir(&entry.from_task),
+                        &self.parts.store.home().records_dir(&entry.from_task),
                         entry.id,
                         transition,
                     )
@@ -232,7 +232,7 @@ impl Owner {
         self.note_snapshot(&worktree, &workspace.requester_round, task, snapshot.clone())
             .await;
         let updated = recovery::advance(
-            &self.parts.store.home().task_dir(&served.requester_task),
+            &self.parts.store.home().records_dir(&served.requester_task),
             served.request,
             Transition::RestartedQueued {
                 snapshot: recovery::SnapshotIdentity {
@@ -267,7 +267,7 @@ impl Owner {
         task: &TaskId,
         request: agent_runtime::agentbus::RequestId,
     ) -> Result<Option<Journal>, OwnerError> {
-        Ok(recovery::load(&self.parts.store.home().task_dir(task), request).await?)
+        Ok(recovery::load(&self.parts.store.home().records_dir(task), request).await?)
     }
 
     /// Binds a legacy crew worker's existing worktree without creating or releasing it.
@@ -327,8 +327,14 @@ impl Owner {
         if !self.parts.bus.helper_recovery(record.request).await? {
             return Ok(());
         }
-        let dir = self.parts.store.home().task_dir(&record.requester_task);
+        let dir = self.parts.store.home().records_dir(&record.requester_task);
         if recovery::load(&dir, record.request).await?.is_none() {
+            tokio::fs::create_dir_all(&dir)
+                .await
+                .map_err(|source| agent_runtime::store::StoreError::CreateDir {
+                    path: dir.clone(),
+                    source,
+                })?;
             recovery::prepare(&dir, workspace).await?;
         }
         let result = self
@@ -402,7 +408,7 @@ impl Owner {
         self.job_ended(task, agent_core::history::CheckpointCause::RunEnded)
             .await;
         let updated = recovery::advance(
-            &self.parts.store.home().task_dir(&served.requester_task),
+            &self.parts.store.home().records_dir(&served.requester_task),
             served.request,
             Transition::Interrupted {
                 run: run.clone(),
@@ -580,7 +586,7 @@ impl Owner {
             tracing::warn!(event = "worker_result_dropped", request = %served.request, %run, "late worker result dropped: execution no longer owns the request");
             return Ok(true);
         }
-        let dir = self.parts.store.home().task_dir(&served.requester_task);
+        let dir = self.parts.store.home().records_dir(&served.requester_task);
         recovery::advance(
             &dir,
             served.request,
@@ -722,7 +728,7 @@ impl Owner {
             OwnedOutcome::Applied | OwnedOutcome::Replay => {
                 if matches!(journal.phase(), Phase::Running(_)) {
                     recovery::advance(
-                        &self.parts.store.home().task_dir(&pending.requester_task),
+                        &self.parts.store.home().records_dir(&pending.requester_task),
                         pending.request,
                         Transition::Settled { run: run.clone() },
                     )
@@ -747,7 +753,7 @@ impl Owner {
         let Some(run) = assigned_run(&journal, &pending.worker_task, &pending.worker) else {
             return Ok(Some(true));
         };
-        let dir = self.parts.store.home().task_dir(&pending.requester_task);
+        let dir = self.parts.store.home().records_dir(&pending.requester_task);
         if matches!(journal.phase(), Phase::Running(_)) {
             let git = self
                 .git_of(&pending.team, &pending.worker_task, &pending.worker)
