@@ -197,7 +197,9 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   toolchains. A missing toolchain cannot be installed by a sandboxed run: cargo fails with rustup's error. Install
   it outside the sandbox; `agent debug` reports the channel requested by `rust-toolchain.toml` and whether it is
   installed. Mode `off` keeps its existing environment and shared caches. Gate and plan checks retain their own
-  verification caches.
+  verification caches. Debug bundles omit task build caches so cached dependencies cannot crowd out run logs
+  and questions; task removal also handles read-only Go module-cache directories. A writable path that reaches a
+  shared cache through an alias makes sandbox setup fail.
 - **Readable places (`full` only, besides writable places).** System directories (`/usr`, `/bin`, `/sbin`, `/lib*`,
   `/etc`, `/opt`, `/proc`, `/sys`, `/dev`, `/var`, `/snap` where present) and the useful subdirectories of `/run`
   (`/run/systemd`, `/run/resolvconf`, `/run/NetworkManager`, `/run/dbus`, `/run/lock`; `/run` as a whole and
