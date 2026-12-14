@@ -10,6 +10,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{AbsolutePath, EnvName, SandboxMode, SandboxPath};
+use crate::ids::AgentName;
 use crate::kinds::CliKind;
 
 /// Schema version written into `sandbox-rules.json` (shared contract with `agent-runtime::sandbox`).
@@ -178,9 +179,12 @@ pub struct TaskPlaces {
     pub worktree: Option<AbsolutePath>,
     /// The task's directory (`AGENTS_HOME/tasks/<task>/`).
     pub task_dir: AbsolutePath,
-    /// The repository's git common directory (e.g. `<repo>/.git`), if the task has a worktree. Only its `objects/`,
-    /// `refs/`, and `logs/` subdirectories become writable; the common directory itself is read-only in `full` mode.
+    /// The repository's git common directory (e.g. `<repo>/.git`), if the task has a worktree. Only its `objects/`
+    /// and the branch directories of `agent` become writable; the common directory itself is read-only in `full` mode.
     pub git_common_dir: Option<AbsolutePath>,
+    /// The agent whose sandboxed run this is: its own branches (`agents/<agent>/...`) are the only refs it may write.
+    /// `None` for a task without an agent name from the configuration: no ref directory is granted then.
+    pub agent: Option<AgentName>,
     /// The worktree's own git admin directory (e.g. `<repo>/.git/worktrees/<name>`), if the task has a worktree.
     pub git_worktree_dir: Option<AbsolutePath>,
     /// The repository's main checkout outside its git directory, if any; never granted readable or writable.

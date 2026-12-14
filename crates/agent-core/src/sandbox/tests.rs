@@ -5,6 +5,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use crate::config::{AbsolutePath, EnvName, SandboxMode, SandboxPath};
+use crate::ids::AgentName;
 use crate::kinds::CliKind;
 use crate::sandbox::{
     AgentSandboxConfig, RunEnvironment, SANDBOX_RULES_VERSION, SandboxRules, SandboxScope, TaskPlaces, TeammatePlaces,
@@ -44,6 +45,7 @@ fn base_task() -> TaskPlaces {
         git_common_dir: Some(abs("/home/dev/repos/team-agents/.git")),
         git_worktree_dir: Some(abs("/home/dev/repos/team-agents/.git/worktrees/task-a")),
         repo_checkout: Some(abs("/home/dev/repos/team-agents")),
+        agent: Some(AgentName::from_str("agent-a").expect("valid agent name")),
         bus_dir: abs("/home/dev/agents-home/bus"),
         teammate_places: Vec::new(),
     }

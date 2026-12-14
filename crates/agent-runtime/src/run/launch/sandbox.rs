@@ -506,6 +506,7 @@ async fn build_task_places(
         git_common_dir,
         git_worktree_dir,
         repo_checkout,
+        agent: context.agent.clone(),
         bus_dir: absolute(&bus_dir)?,
         teammate_places: context.teammate_places.clone(),
     })
