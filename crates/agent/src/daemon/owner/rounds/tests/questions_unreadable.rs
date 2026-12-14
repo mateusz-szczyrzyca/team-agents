@@ -65,7 +65,7 @@ async fn unreadable_questions_file_sends_run_back_with_parse_error_then_records_
 
     let expected_file = rig
         .home
-        .questions_file(&tasks[0], NonZeroU32::new(1).unwrap())
+        .run_questions_file(&tasks[0], NonZeroU32::new(1).unwrap())
         .display()
         .to_string();
     assert!(
@@ -249,7 +249,7 @@ async fn unreadable_questions_file_honours_human_granted_send_backs() {
 
     let expected_file = rig
         .home
-        .questions_file(&tasks[0], NonZeroU32::new(1).unwrap())
+        .run_questions_file(&tasks[0], NonZeroU32::new(1).unwrap())
         .display()
         .to_string();
     assert!(

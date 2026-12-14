@@ -263,7 +263,7 @@ async fn the_first_prompt_has_the_context_the_role_and_the_rules() {
     assert!(
         args.contains(
             f.home
-                .questions_file(&task(1), std::num::NonZeroU32::MIN)
+                .run_questions_file(&task(1), std::num::NonZeroU32::MIN)
                 .to_str()
                 .unwrap()
         ),
@@ -303,13 +303,14 @@ async fn a_run_that_asks_questions_records_the_round_and_tells_the_human() {
 
     let question = member_one(&state).open_question().unwrap();
     assert_eq!(question.number().get(), 1);
-    assert_eq!(question.file().as_path(), file);
+    let records = f.home.questions_file(&task(1), std::num::NonZeroU32::MIN);
+    assert_eq!(question.file().as_path(), records);
     assert!(file.is_file());
     let notes = f.notifications();
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].starts_with("❓ "), "{}", notes[0]);
     assert!(notes[0].contains("Note: claude-1 has questions"), "{}", notes[0]);
-    assert!(notes[0].contains(file.to_str().unwrap()), "{}", notes[0]);
+    assert!(notes[0].contains(records.to_str().unwrap()), "{}", notes[0]);
 }
 
 #[tokio::test]
