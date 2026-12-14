@@ -165,8 +165,12 @@ impl Collection {
             }
         }
         let target = PathBuf::from("tasks").join(worker.task.as_str());
-        self.worker_file(&root.join(CONTEXT_FILE), target.join(CONTEXT_FILE), &worker.task)
-            .await;
+        self.worker_file(
+            &home.records_dir(&worker.task).join(CONTEXT_FILE),
+            target.join(CONTEXT_FILE),
+            &worker.task,
+        )
+        .await;
         for run in worker.runs.iter().rev().take(WORKER_RUNS_KEPT) {
             let source = home.run_dir(&worker.task, &run.run);
             let destination = target.join("runs").join(run.run.as_str());

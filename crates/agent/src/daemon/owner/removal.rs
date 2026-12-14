@@ -707,10 +707,11 @@ impl Owner {
                 let bytes = size_of(dir.clone()).await?;
                 worktrees.push((task.clone(), absolute(&dir)?, bytes));
             }
-            let dir = home.task_dir(&task);
-            if exists(&dir).await? {
-                let bytes = size_of(dir.clone()).await?;
-                task_dirs.push((task, dir, bytes));
+            for dir in [home.task_dir(&task), home.records_dir(&task)] {
+                if exists(&dir).await? {
+                    let bytes = size_of(dir.clone()).await?;
+                    task_dirs.push((task.clone(), dir, bytes));
+                }
             }
         }
         Ok(Measure { worktrees, task_dirs })

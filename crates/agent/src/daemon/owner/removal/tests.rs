@@ -1328,3 +1328,35 @@ async fn removal_drops_the_gate_spans_of_its_tasks_only() {
         BTreeSet::from([task(3), task(4)])
     );
 }
+
+#[tokio::test]
+async fn removal_deletes_protected_records_even_without_a_task_directory() {
+    let state = two_teams();
+    let daemon = Daemon::new(&state, None);
+    let checkout = checkout();
+    make_team_files(&daemon, checkout.path(), &state, 1);
+    make_team_files(&daemon, checkout.path(), &state, 3);
+    for number in [1, 2, 3] {
+        let records = daemon.home.records_dir(&task(number));
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(records.join("gate.json"), "{}").unwrap();
+    }
+    std::fs::remove_dir_all(daemon.home.task_dir(&task(2))).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(removal.tasks, vec![task(1), task(2)]);
+    for number in [1, 2] {
+        assert!(!daemon.home.records_dir(&task(number)).exists());
+    }
+    assert!(daemon.home.records_dir(&task(3)).join("gate.json").is_file());
+}

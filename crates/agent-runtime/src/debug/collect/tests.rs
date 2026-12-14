@@ -1008,7 +1008,7 @@ async fn artifact_failures_use_the_sections_of_the_observed_parts() {
     let member = team.crew().roster()[0].1;
     let mut collection =
         Collection::new(&team, "2026-11-17T12:00:00Z".parse().unwrap(), Duration::from_secs(120)).unwrap();
-    std::fs::create_dir_all(home.task_dir(member.task())).unwrap();
+    std::fs::create_dir_all(home.records_dir(member.task())).unwrap();
     std::fs::write(home.gate_record_file(member.task()), b"invalid JSON").unwrap();
     collection.gate(&home, member.task()).await;
     assert_eq!(
@@ -1755,4 +1755,17 @@ async fn debug_history_keeps_an_explicit_human_stop_cause_human() {
         assert!(detail.lines().skip(1).any(|line| line.contains(expected)), "{detail}");
         assert!(!detail.contains("stopped by the harness"), "{detail}");
     }
+}
+
+#[test]
+fn a_later_artifact_with_the_same_path_replaces_the_earlier_one() {
+    let team = team();
+    let mut collection =
+        Collection::new(&team, "2026-11-17T12:00:00Z".parse().unwrap(), Duration::from_secs(120)).unwrap();
+    collection.add("gate.json", b"advisory copy".to_vec());
+    collection.add("gate.json", b"protected record".to_vec());
+    assert_eq!(
+        collection.artifacts,
+        vec![(std::path::PathBuf::from("gate.json"), b"protected record".to_vec())]
+    );
 }

@@ -45,7 +45,7 @@ mod task_files {
 
         assert_eq!(
             home.review_report_file(&task(), pr(7), 2),
-            PathBuf::from("/srv/agents-home/tasks/task-20261111-153601-k3x9/review-pr7-pass2.md")
+            PathBuf::from("/srv/agents-home/records/task-20261111-153601-k3x9/review-pr7-pass2.md")
         );
     }
 
@@ -74,7 +74,7 @@ mod task_files {
     #[tokio::test]
     async fn a_gate_record_that_is_not_json_is_an_error_that_names_the_file() {
         let (_dir, home, store) = store().await;
-        std::fs::create_dir_all(home.task_dir(&task())).unwrap();
+        std::fs::create_dir_all(home.records_dir(&task())).unwrap();
         std::fs::write(home.gate_record_file(&task()), "not json").unwrap();
 
         let error = store.load_gate_record(&task()).await.unwrap_err();
@@ -115,7 +115,7 @@ mod task_files {
 
         assert_eq!(first.as_deref(), Some("VERDICT: REQUEST_CHANGES\nżółć\n"));
         assert_eq!(second.as_deref(), Some("VERDICT: APPROVE\n"));
-        let names: Vec<String> = std::fs::read_dir(home.task_dir(&task()))
+        let names: Vec<String> = std::fs::read_dir(home.records_dir(&task()))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
@@ -134,7 +134,7 @@ mod task_files {
     #[tokio::test]
     async fn a_report_that_is_not_text_is_an_error_that_names_the_file() {
         let (_dir, home, store) = store().await;
-        std::fs::create_dir_all(home.task_dir(&task())).unwrap();
+        std::fs::create_dir_all(home.records_dir(&task())).unwrap();
         std::fs::write(home.review_report_file(&task(), pr(7), 0), [0xff, 0xfe]).unwrap();
 
         let error = store.load_review_report(&task(), pr(7), 0).await.unwrap_err();

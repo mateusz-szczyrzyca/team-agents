@@ -496,7 +496,7 @@ pub enum StoreError {
     },
 }
 
-/// Journal location in the original worker task directory, alongside existing request records.
+/// Journal location in the requester task’s protected records directory.
 fn journal_path(task_dir: &Path, request: RequestId) -> PathBuf {
     task_dir.join(format!("worker-recovery-{}.json", request.number()))
 }

@@ -228,8 +228,13 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   the allowed places. Add the needed path to `[sandbox] extra_writable` or `[sandbox] extra_readable` (an absolute path
   or a path under `~`; the path must exist when the configuration is loaded).
 - **What is not sandboxed and known limits.** Gates and the checks of plans and workers' steps use their own verification sandbox and checkout (see "The gate" and the checks paragraph below it).
-  Because the task's own directory (`tasks/<task>/`) is writable, records the daemon reads from it (`gate.json`,
-  `checks.json`) could still be modified by a sandboxed agent until a later isolation layer moves them.
+  The daemon keeps gate results, checks, review reports, context snapshots and worker ledgers in
+  `AGENTS_HOME/records/<task>/`, outside a run's writable places and, in `full`, its readable places.
+  Extra places and teammate directories cannot grant access to this directory. The first upgraded start
+  moves existing records there before tasks resume; a protected record wins a collision and the old file
+  is kept as `<name>.old` in the task directory. `records_moved` logs each migrated task and its files.
+  Subsequent starts do not import new files from writable task directories. Removing a task removes
+  its records. Run-authored findings, descriptions, session prompts and questions retain their existing locations.
   The daemon hosts each sandboxed run's bus outside Landlock; the run cannot write the bus directory or read it
   in `full`. Workspace scanning remains enabled, so delegation refuses immediately when no worker is free.
   The daemon's git in a task's worktree or a verification checkout follows only the gitdir recorded at creation
@@ -1269,7 +1274,7 @@ note that the harness restarted. Each cut is the log event `commit_cut`.
 default; the bound is `[session] max_context` or the agent's own) is told once, on the bus, to commit what is finished and
 to write in its report where it is and what is next: the next run may start a new session that sees only the commits, the
 list of uncommitted files and that report. While a run goes on, the engine keeps the context of its latest model call in
-`tasks/<task>/context.json`, and the daemon reads it at each look at the team. Claude Code, opencode and Antigravity tell
+`records/<task>/context.json`, and the daemon reads it at each look at the team. Claude Code, opencode and Antigravity tell
 their context; Codex tells none, so it has no file and is never reminded, and a session with no bound is not either. A
 resumed session is told once, a new one anew; the reminder is kept in memory, so a restart of the daemon arms it again.
 `context_percent = 0` turns it off. Each reminder is the log event `context_reminded`.
@@ -2846,7 +2851,7 @@ the wait in the file the daemon names in `TEST_LOCK_MARK`, and the daemon pauses
 `waiting`, so the wait does not count against it either. A single wait longer than 90 minutes is stopped and recorded as if
 the busy lock had refused it (exit 75): it ran no check and is not a failure of the commit. Only `tools/test-lock.sh` itself holds the lock, not the
 commands it runs, so a process a test leaves behind does not keep it once the gate is over; stopping or pausing the task stops its gate too. A holder of the test lock is taken for hung — its test run stopped and the lock taken over by the next in line — only when it is alive past `TEST_LOCK_STALE_MIN` minutes (default 10) *and* its process group has used no CPU for `TEST_LOCK_IDLE_SEC` seconds (default 60), or when it is past `TEST_LOCK_MAX_MIN` minutes (default 30), whatever it does; a gate that is slow under the load of other teams but works is left alone. The CPU is sampled by whoever asks for the lock, into `<lock file>.progress`, and the stop message says why: `no CPU for <n> s` or `past <m> min`. A holder that runs in another PID namespace — a gate inside the daemon's container — is never stopped from here: the caller names it and waits for the holder to end, because its process-group number means nothing on this side. A waiter is kept in line by an `flock` on its place file, not by a PID, so a waiter that runs in another PID namespace is not dropped either. A test run of a branch whose `tools/test-lock.sh` predates this (it judges waiters and holders by PID) still excludes the others by the `flock` on the lock file, but it judges a holder of another PID namespace by its PID: it can drop a waiter of the container's place or, once the holder looks stale, signal the container holder's process-group number. Update the branch (merge the base branch) before its gates run beside the daemon's container. The result is recorded with the pinned commit
-and whether the live tree was clean before the gate and the verification tree stayed clean, in `tasks/<task>/gate.json` and the task's activity log, and the full output is
+and whether the live tree was clean before the gate and the verification tree stayed clean, in `records/<task>/gate.json` and the task's activity log, and the full output is
 in `tasks/<task>/gate-<n>.log`. That log contains only the command’s output. A companion
 `gate-<n>.verification.json` records the judged `head` and `sandbox` mode (`writes` or `off`) without changing the
 strict `gate.json` format; reused results retain their original mode. Missing companions on old gates mean the mode
@@ -2855,7 +2860,7 @@ the command’s writable paths in `gate-<n>.sandbox`. A gate that does not pass 
 second-run pass; older task directories without that optional file remain readable. A tree is not clean when a file is changed or untracked, when a merge waits to be committed
 or when the gate itself changed the tree or `HEAD`: such a gate may run, but its pass is not a pass of the commit. A run
 that waits for its own gate is never cut by the watchdog. The command succeeds for a pass and fails (status 1) for a
-failure, a timeout and a refusal. The command says first where the result is recorded: a model CLI cuts a shell command that runs long (the Bash tool of Claude Code has a time limit, in minutes, and a gate may take 30) while the gate goes on, and the agent then reads `tasks/<task>/gate.json`.
+failure, a timeout and a refusal. The command says first where the result is recorded: a model CLI cuts a shell command that runs long (the Bash tool of Claude Code has a time limit, in minutes, and a gate may take 30) while the gate goes on, and the agent uses the command's reported result; full sandbox mode cannot read the protected record.
 
 A gate is not run again when its answer is already known. When the tree is clean, `HEAD` is the commit of the task's
 last gate and the gate command has not changed, a gate that passed there is answered with that pass, and one that failed
@@ -3137,7 +3142,7 @@ fresh enough to be considered (default 30 days, range 0-365 days), `max_shown` l
 range 500-10000). The selection algorithm prioritizes path relevance, then recency and numeric finding ID.
 
 The selected findings are shown only once per task, even across daemon restarts. The harness records which findings
-were shown in a task file (`findings-shown.json`) so that they won't be repeated in subsequent runs of the same task.
+were shown in a protected task record (`records/<task>/findings-shown.json`) so that they won't be repeated in subsequent runs of the same task.
 This ensures that agents get helpful context at the start of their work without being repeatedly reminded of the same
 information.
 
@@ -3183,7 +3188,8 @@ this lets idle pool workers take requests while workers with unsettled workspace
 
 **A `board_done` needs a gate that passed at your last commit.** The bus asks the harness's hidden `agent
 _board_done_check <task>` when a member or a worker submits the result of a board item with `board_done`. The command
-reads the task's recorded gate (`tasks/<task>/gate.json`, written by `agent gate`) and what git says about the task's
+reads the task's recorded gate (`records/<task>/gate.json`, written by `agent gate`), or its untrusted
+`tasks/<task>/gate.json` copy for external run-side checks, and what git says about the task's
 worktree. It says yes (exit 0) when a gate passed at the commit the worktree has out and the tree is clean; it says no
 (exit 3, one line on standard output: `no gate passed at <short-sha>: run agent gate in your worktree, then board_done
 again`) when there is no gate, the gate failed or timed out, it passed at another commit, or the tree has changes. An
@@ -3310,7 +3316,7 @@ removed steps receive no new hand-back notice. A latest queued, starting, runnin
 including an explicit holder delegation, suppresses the waiting deadline without being adopted as an
 automatic assignment. Already-saved pending return notices still recover their original decision.
 
-The task's `worker-steps.json` records waiting, accepted and returned assignments; `worker-step-refusals.json` retains the
+The task's protected `records/<task>/worker-steps.json` records waiting, accepted and returned assignments; `worker-step-refusals.json` retains the
 plan text and permanent refusals. Before submitting a request, `worker-step-claims.json` records its step so
 recovery can distinguish automatic submissions from explicit holder delegation. The claim is removed after
 saving an accepted assignment or receiving a definite refusal; an uncertain bus result retains it for recovery.
@@ -3319,7 +3325,7 @@ records which accepted requests have been announced to the holder. `worker-step-
 return's time, cause, full reason and pending or sent notice status before changing the step record; a pending
 notice recovers the original decision if saving was interrupted. These files are bounded UTF-8 JSON,
 replaced atomically. Missing files mean empty records, so
-existing tasks need no migration. Recovery looks up accepted requests by plan step and delivers pending holder
+existing tasks retain empty defaults; existing files are moved at the first upgraded daemon start. Recovery looks up accepted requests by plan step and delivers pending holder
 notices before submitting another one, including after a restart between submission and saving the record.
 These records belong to one item's plan: when a run starts on another item than the task's last run with a round
 (the next item, or a return to an earlier one), the harness removes them, because every item's plan numbers its steps
@@ -3329,6 +3335,8 @@ A fix pass, a resume or another split part of the same item keeps the records.
 Return notices are marked sent after the bus accepts them. An interruption between bus acceptance and
 saving the notice status can repeat the notice; the step remains returned and is never assigned again.
 
+At each run start and ledger update, the daemon writes an advisory copy of `worker-steps.json` into
+`tasks/<task>/`. The run-side commit guard reads that copy; the daemon never reads it back.
 While an open step is out with a worker, the holder's commit guard refuses staged paths equal to its `Files:`
 entries. Steps marked done (`[x]`) or given up (`[-]`) do not protect files or trigger a bus query.
 An amend checks the complete replacement commit, including changes already in `HEAD`.

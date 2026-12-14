@@ -449,7 +449,7 @@ fn setup_gated_split_worktree(rig: &Rig, task_id: &agent_core::ids::TaskId, bran
             "log": "/dev/null"
         }
     });
-    std::fs::create_dir_all(rig.home.tasks_dir().join(task_id.as_str())).unwrap();
+    std::fs::create_dir_all(rig.home.records_dir(task_id)).unwrap();
     std::fs::write(
         rig.home.gate_record_file(task_id),
         serde_json::to_string_pretty(&gate_record).unwrap(),
@@ -696,7 +696,7 @@ async fn split_part_legitimate_exhaustion_stays_held_without_bypassing() {
             "log": "/dev/null"
         }
     });
-    std::fs::create_dir_all(rig.home.tasks_dir().join(task_id.as_str())).unwrap();
+    std::fs::create_dir_all(rig.home.records_dir(&task_id)).unwrap();
     std::fs::write(
         rig.home.gate_record_file(&task_id),
         serde_json::to_string_pretty(&gate_record).unwrap(),

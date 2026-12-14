@@ -221,7 +221,8 @@ mod gate_after_answer {
 
     /// The last gate record of the task.
     fn record(home: &Home) -> serde_json::Value {
-        serde_json::from_slice(&std::fs::read(home.root().join("tasks").join(TASK).join("gate.json")).unwrap()).unwrap()
+        serde_json::from_slice(&std::fs::read(home.root().join("records").join(TASK).join("gate.json")).unwrap())
+            .unwrap()
     }
 
     /// The log of the last gate of the task, as the record names it.

@@ -1151,6 +1151,7 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved or is found inconsistent.
     pub(super) async fn run(mut self, mut inbox: mpsc::Receiver<Message>) -> Result<(), OwnerError> {
+        self.parts.store.migrate_records().await?;
         let now = Timestamp::now(&self.parts.clock)?;
         if let Some(from) = self.parts.store.home().read_alive().await
             && from < now
@@ -1886,6 +1887,7 @@ impl Owner {
         let mut events = Vec::new();
         self.rearm_outside_round_notice(task, &plan.run, &rounds).await?;
         self.forget_worker_steps_of_another_item(task, &rounds).await?;
+        self.copy_worker_ledger(task).await?;
         let seeded = self.seed_worker_plan(task, &rounds, &mut plan).await?;
         self.parts
             .state
@@ -5219,3 +5221,6 @@ fn question_watcher() -> (Option<Watcher>, Option<Saves>) {
         }
     }
 }
+
+#[cfg(test)]
+mod records_tests;

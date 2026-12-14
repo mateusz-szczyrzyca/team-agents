@@ -418,6 +418,6 @@ async fn a_pooled_worker_sees_findings_on_its_step_files_and_records_them() {
         "{prompt}"
     );
     let shown: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(f.home.task_dir(&task).join("findings-shown.json")).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(f.home.records_dir(&task).join("findings-shown.json")).unwrap()).unwrap();
     assert_eq!(shown, serde_json::json!({"shown":["F-1"]}));
 }

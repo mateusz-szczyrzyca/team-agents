@@ -61,7 +61,8 @@ async fn findings_follow_changed_files_once_and_survive_restart_excluding_own_ta
         "{prompt}"
     );
     let shown: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(rig.home.task_dir(&b[0]).join("findings-shown.json")).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(rig.home.records_dir(&b[0]).join("findings-shown.json")).unwrap())
+            .unwrap();
     assert_eq!(shown, json!({"shown":["F-1"]}));
     rig.resume(&a[0]).await;
     let own = rig.prompt(&a[0], 2).await;

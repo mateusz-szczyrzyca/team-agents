@@ -1063,7 +1063,7 @@ fn execute_board_done_check(
     let caller = if environment.hosted_bus() {
         Caller::HostedBus
     } else {
-        Caller::Other
+        Caller::Advisory
     };
     let code = runtime.block_on(board_done_check::run(&home, args, caller, out))?;
     Ok(code)

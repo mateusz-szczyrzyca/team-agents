@@ -27,7 +27,7 @@ async fn late_observation_keeps_the_current_serving_assignment() {
     .unwrap();
     let current: RunId = "run-20261124-120001-dddd".parse().unwrap();
     let old: RunId = "run-20261124-120000-dddd".parse().unwrap();
-    let dir = owner.parts.store.home().task_dir(&task(1));
+    let dir = owner.parts.store.home().records_dir(&task(1));
     std::fs::create_dir_all(&dir).unwrap();
     recovery::prepare(&dir, &workspace).await.unwrap();
     recovery::advance(
@@ -81,7 +81,7 @@ async fn pending_result_requires_an_observed_current_ending() {
     })
     .unwrap();
     let current: RunId = "run-20261124-120001-dddd".parse().unwrap();
-    let dir = owner.parts.store.home().task_dir(&task(1));
+    let dir = owner.parts.store.home().records_dir(&task(1));
     std::fs::create_dir_all(&dir).unwrap();
     recovery::prepare(&dir, &workspace).await.unwrap();
     recovery::advance(
@@ -154,7 +154,7 @@ async fn failed_bus_claim_leaves_the_unstarted_request_dispatchable() {
             stage: Stage::Working,
         })
         .unwrap();
-        let dir = owner.parts.store.home().task_dir(&task(1));
+        let dir = owner.parts.store.home().records_dir(&task(1));
         std::fs::create_dir_all(&dir).unwrap();
         let first = "run-20261124-120000-dddd".parse().unwrap();
         let error = owner.start_owned_request(&workspace, &first).await.unwrap_err();

@@ -203,6 +203,8 @@ pub enum LogEvent {
     DaemonStarted,
     /// A startup records the interval since the daemon last wrote its heartbeat.
     DaemonOutageRecorded,
+    /// Legacy daemon-authored records of a task were moved into protected storage.
+    RecordsMoved,
     /// A signal (`SIGTERM` or `SIGINT`) asks the daemon to stop.
     DaemonStopRequested,
     /// Everything of the daemon but its history has ended: the last record of a daemon that ended cleanly.
@@ -468,6 +470,7 @@ impl LogEvent {
             | Self::TaskWaitsForAgent
             | Self::DaemonStarted
             | Self::DaemonOutageRecorded
+            | Self::RecordsMoved
             | Self::DaemonStopRequested
             | Self::DaemonStopped
             | Self::RequestDelegated

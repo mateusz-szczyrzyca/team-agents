@@ -938,6 +938,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::InvestigationRequeued,
             LogEvent::InvestigationFailed,
             LogEvent::FindingsShown,
+            LogEvent::RecordsMoved,
         ] {
             daemon.clock.advance(time::Duration::seconds(1));
             tracing::info!(event = variant.as_str(), variant_name = variant.as_str(), "info event");
@@ -1844,6 +1845,8 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     bus_host_events::record_bus_host_failed(&mut observed).await;
     packed_refs_events::record_packed_refs_not_relocated(&mut observed).await;
     git_boundary_events::record_git_boundary_refused(&mut observed).await;
+
+    crate::daemon::owner::records_tests::record_records_moved(&mut observed).await;
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
     assert_eq!(

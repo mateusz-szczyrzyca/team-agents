@@ -167,4 +167,38 @@ mod board_done_check {
             "the message names the worktree: {message}"
         );
     }
+
+    #[test]
+    fn board_done_check_reads_the_gate_record_that_was_moved_to_records() {
+        let home = Home::new();
+        std::fs::create_dir_all(home.root.join("records").join(TASK)).unwrap();
+        let record = format!(
+            "{{\"tree\":\"clean\",\"result\":{{\"head\":\"{}\",\"finished_at\":\"2026-11-29T09:30:00Z\",\
+             \"outcome\":{{\"kind\":\"passed\"}},\"log\":\"{}/tasks/{TASK}/gate-1.log\"}}}}",
+            home.head,
+            home.root.display()
+        );
+        std::fs::write(home.root.join("records").join(TASK).join("gate.json"), record).unwrap();
+
+        let output = home.check(TASK);
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+    }
+
+    #[test]
+    fn board_done_check_falls_back_to_the_task_copy_when_the_records_directory_is_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = Home::new();
+        let head = home.head.clone();
+        home.record_gate(&head, "clean", "passed");
+        let records = home.root.join("records").join(TASK);
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(records.join("gate.json"), "{}").unwrap();
+        std::fs::set_permissions(&records, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let output = home.check(TASK);
+
+        std::fs::set_permissions(&records, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+    }
 }

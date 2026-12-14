@@ -253,7 +253,7 @@ mod gate_process {
         let error = stderr(&refused);
         assert!(error.contains(".agent/plan.md") && error.contains("line 3"), "{error}");
         assert!(!world.order.exists());
-        let record_file = world.home.join("tasks").join(&task).join("gate.json");
+        let record_file = world.home.join("records").join(&task).join("gate.json");
         assert!(!record_file.exists());
         let log = std::fs::read_to_string(world.home.join("daemon.log")).unwrap();
         assert_eq!(log.matches("gate_plan_unreadable").count(), 1, "{log}");
@@ -321,9 +321,10 @@ mod gate_process {
         );
         assert_eq!(lines[3], format!("end {b}"), "{order}");
         for (task, tree) in [(&first, &first_tree), (&second, &second_tree)] {
-            let record: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(world.home.join("tasks").join(task).join("gate.json")).unwrap())
-                    .unwrap();
+            let record: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(world.home.join("records").join(task).join("gate.json")).unwrap(),
+            )
+            .unwrap();
             assert_eq!(
                 record["result"]["head"],
                 serde_json::json!(git(tree, &["rev-parse", "HEAD"]))
@@ -370,9 +371,10 @@ mod gate_process {
             let (task, tree) = world.solo("claude-1");
             let output = world.agent_in(&tree, &["gate"]).output().unwrap();
             assert!(output.status.success(), "{}", stderr(&output));
-            let record: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(world.home.join("tasks").join(task).join("gate.json")).unwrap())
-                    .unwrap();
+            let record: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(world.home.join("records").join(task).join("gate.json")).unwrap(),
+            )
+            .unwrap();
             let log = record["result"]["log"].as_str().unwrap();
             assert_eq!(std::fs::read_to_string(log).unwrap(), expected);
         }

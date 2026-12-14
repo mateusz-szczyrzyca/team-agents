@@ -490,7 +490,8 @@ const WORKER_RECORDS: [&str; 4] = [
 
 /// Leaves records of the previous plan's step 1.1 as a task of the live installation had them (#679).
 fn write_worker_records(rig: &Rig, task: &agent_core::ids::TaskId) {
-    let directory = rig.home.task_dir(task);
+    let directory = rig.home.records_dir(task);
+    std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(
         directory.join("worker-steps.json"),
         r#"{"steps":{"1.1":{"state":"handed_back","at":"2026-12-07T05:18:55Z","why":"no_worker"}}}"#,
@@ -507,7 +508,7 @@ fn write_worker_records(rig: &Rig, task: &agent_core::ids::TaskId) {
 
 /// Names the worker-step records still present in the task's directory.
 fn worker_records_left(rig: &Rig, task: &agent_core::ids::TaskId) -> Vec<&'static str> {
-    let directory = rig.home.task_dir(task);
+    let directory = rig.home.records_dir(task);
     WORKER_RECORDS
         .into_iter()
         .filter(|name| directory.join(name).exists())
@@ -516,7 +517,7 @@ fn worker_records_left(rig: &Rig, task: &agent_core::ids::TaskId) -> Vec<&'stati
 
 /// Reads the refusal record that pins a plan text.
 fn worker_refusals(rig: &Rig, task: &agent_core::ids::TaskId) -> agent_core::decide::worker_steps::RefusedSteps {
-    let text = std::fs::read_to_string(rig.home.task_dir(task).join("worker-step-refusals.json")).unwrap();
+    let text = std::fs::read_to_string(rig.home.records_dir(task).join("worker-step-refusals.json")).unwrap();
     serde_json::from_str(&text).unwrap()
 }
 
@@ -570,5 +571,5 @@ async fn another_run_of_the_same_item_keeps_its_worker_step_records() {
     write_worker_records(&rig, task);
     observe_seed_resume(&mut rig, task, 2).await.unwrap();
     assert_eq!(worker_records_left(&rig, task), WORKER_RECORDS.to_vec());
-    assert!(!rig.home.task_dir(task).join("worker-step-refusals.json").exists());
+    assert!(!rig.home.records_dir(task).join("worker-step-refusals.json").exists());
 }

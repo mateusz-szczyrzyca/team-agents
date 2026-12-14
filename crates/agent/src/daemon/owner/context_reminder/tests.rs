@@ -90,7 +90,7 @@ async fn looked(daemon: &Daemon) {
 
 /// Whether the engine has written the context file of task 1.
 fn context_written(daemon: &Daemon) -> bool {
-    daemon.home.task_dir(&task(1)).join("context.json").exists()
+    daemon.home.records_dir(&task(1)).join("context.json").exists()
 }
 
 /// The records of the daemon's log for `event`, after the daemon has stopped and its history is complete.

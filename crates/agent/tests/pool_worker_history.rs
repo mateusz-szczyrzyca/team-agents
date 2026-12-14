@@ -529,7 +529,7 @@ git -c user.name=Worker -c user.email=worker@example.com commit -q -m 'Write the
         let worker = world.helper_task("1").unwrap();
 
         // Stop the daemon with the durable files as they were while the request ran: the crash window.
-        let journal_path = world.home.join("tasks").join(&member).join("worker-recovery-1.json");
+        let journal_path = world.home.join("records").join(&member).join("worker-recovery-1.json");
         let running_journal = std::fs::read(&journal_path).unwrap();
         let running_bus = std::fs::read(world.home.join("bus/state.json")).unwrap();
         world.stop();
