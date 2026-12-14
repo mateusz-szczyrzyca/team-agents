@@ -588,7 +588,10 @@ async fn a_harness_question_in_the_records_gets_its_instructions() {
     }
     let located = owner.locate(&task(1)).unwrap();
 
-    owner.ask(&task(1), &located, at(5), &mut Vec::new()).await.unwrap();
+    owner
+        .ask(&task(1), &located, at(5), &mut Vec::new(), crate::daemon::owner::QuestionOrigin::Harness)
+        .await
+        .unwrap();
 
     let copy = std::fs::read_to_string(&path).unwrap();
     assert!(copy.contains("agent answer"), "the copy has no instructions: {copy:?}");
