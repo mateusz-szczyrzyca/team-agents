@@ -113,7 +113,7 @@ pub(super) async fn ensure_records(home: &Home, task: &TaskId) -> Result<(), Rec
 
 /// Moves the open questions number `number` of `task` that an earlier daemon left in the task's directory, with their
 /// markers, into the records, where the human answers them from now on. A file that is not there, or whose target
-/// already exists, is left as it is: a link that is made only when the target is free never replaces a file.
+/// already exists, is left as it is: the move never replaces a file.
 ///
 /// # Errors
 /// [`RecordsError`] when the records directory cannot be made or a file cannot be moved.
@@ -133,13 +133,13 @@ pub(super) async fn move_to_records(home: &Home, task: &TaskId, number: NonZeroU
     Ok(())
 }
 
-/// Moves one file of a task's directory to its target in the records. A file with one name is linked into place and
-/// its old name removed, so nothing else names it. A file with another name too is copied into a file of its own, which
+/// Moves one file of a task's directory to its target in the records. A file with one name is renamed atomically,
+/// without replacing a target. A file with another name too is copied into a file of its own, which
 /// the records own: the other name keeps the old file, which no longer answers for the record. A link or a directory is
 /// refused. A file that is absent, or whose target exists, is left as it is.
 ///
 /// # Errors
-/// [`RecordsError`] when the file cannot be looked at, copied, linked or removed, or is not a plain file.
+/// [`RecordsError`] when the file cannot be looked at, copied, renamed or removed, or is not a plain file.
 async fn move_one(from: &Path, to: &Path) -> Result<(), RecordsError> {
     let metadata = match tokio::fs::symlink_metadata(from).await {
         Ok(metadata) => metadata,
@@ -158,35 +158,38 @@ async fn move_one(from: &Path, to: &Path) -> Result<(), RecordsError> {
         });
     }
     if metadata.nlink() == 1 {
-        match tokio::fs::hard_link(from, to).await {
-            Ok(()) => {}
-            // The records already hold a file of that name: the file in the task's directory is not touched.
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
-            Err(source) => {
-                return Err(RecordsError::Move {
-                    from: from.to_path_buf(),
-                    to: to.to_path_buf(),
-                    source,
-                });
-            }
-        }
-    } else {
-        let text = tokio::fs::read_to_string(from)
-            .await
-            .map_err(|source| RecordsError::Move {
+        return match rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            from,
+            rustix::fs::CWD,
+            to,
+            rustix::fs::RenameFlags::NOREPLACE,
+        ) {
+            Ok(()) => Ok(()),
+            // A human's existing record wins, including when it appeared after the metadata check.
+            Err(error) if error == rustix::io::Errno::EXIST => Ok(()),
+            Err(source) => Err(RecordsError::Move {
                 from: from.to_path_buf(),
                 to: to.to_path_buf(),
+                source: source.into(),
+            }),
+        };
+    }
+    let text = tokio::fs::read_to_string(from)
+        .await
+        .map_err(|source| RecordsError::Move {
+            from: from.to_path_buf(),
+            to: to.to_path_buf(),
+            source,
+        })?;
+    match create_new_text_file(to, &text, metadata.permissions().mode() & 0o777).await {
+        Ok(()) => {}
+        Err(ReplaceError::Write { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(source) => {
+            return Err(RecordsError::Write {
+                path: to.to_path_buf(),
                 source,
-            })?;
-        match create_new_text_file(to, &text, metadata.permissions().mode() & 0o777).await {
-            Ok(()) => {}
-            Err(ReplaceError::Write { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
-            Err(source) => {
-                return Err(RecordsError::Write {
-                    path: to.to_path_buf(),
-                    source,
-                });
-            }
+            });
         }
     }
     tokio::fs::remove_file(from).await.map_err(|source| RecordsError::Move {
