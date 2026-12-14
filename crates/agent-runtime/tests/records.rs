@@ -370,6 +370,33 @@ async fn records_intake_refuses_a_fifo_input_without_waiting_for_a_writer() {
 }
 
 #[tokio::test]
+async fn records_intake_refuses_a_symlink_input_and_keeps_no_copy() {
+    use agent_runtime::store::StateStore;
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&dir.path().to_str().unwrap().parse().unwrap());
+    let task: TaskId = "task-20261111-153603-k3x9".parse().unwrap();
+    let source = home.task_dir(&task);
+    let records = home.records_dir(&task);
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&records).unwrap();
+    // A run points its description at a file outside its task directory: the daemon must not read that file into
+    // the records, the PR description is built from them.
+    let outside = dir.path().join("outside.txt");
+    std::fs::write(&outside, "text outside the task directory").unwrap();
+    std::os::unix::fs::symlink(&outside, source.join("description.md")).unwrap();
+    let store = StateStore::open(home.clone()).await.unwrap();
+    store.intake_run_inputs(&task).await.unwrap();
+    assert!(
+        !records.join("description.md").exists(),
+        "a symlinked input is refused, so it has no copy"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&outside).unwrap(),
+        "text outside the task directory"
+    );
+}
+
+#[tokio::test]
 async fn records_intake_reports_a_copy_that_cannot_be_removed() {
     use agent_runtime::store::{StateStore, StoreError};
     let dir = tempfile::tempdir().unwrap();
