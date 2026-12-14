@@ -9,11 +9,6 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.316.0 · agent-runtime 0.226.0 — 14.12.2026 — PR #839
-
-### Enhancements
-- [agent] [agent-runtime] The daemon keeps the session prompt, the fix-pass findings and the PR description of a task in `AGENTS_HOME/records/`: a run reads its session prompt and findings from copies, and the daemon takes the description's text only from its copy, taken when the run ends. A description that cannot be read is left out of the copy and reported by the publication, and the run goes on. Existing tasks are moved at the first start, and their descriptions are taken then.
-
 ## agent 0.315.0 · agent-core 0.276.0 · agent-runtime 0.225.0 — 14.12.2026 — PR #835
 
 ### Enhancements
