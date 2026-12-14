@@ -696,7 +696,14 @@ impl QuestionsFile {
     /// whether any answer was there to take out.
     #[must_use]
     pub fn without_answers(&self) -> (Self, bool) {
-        (self.clone(), false)
+        let mut copy = self.clone();
+        let mut taken = copy.answered;
+        copy.answered = false;
+        for entry in &mut copy.entries {
+            taken |= entry.verdict().is_some();
+            entry.set_verdict(None);
+        }
+        (copy, taken)
     }
 
     /// The numbers of the questions without a recommendation, in file order.

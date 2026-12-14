@@ -14,12 +14,6 @@ use agent_runtime::text_file::{ReplaceError, create_new_text_file, replace_text_
 
 use crate::daemon::questions::{self, TextError};
 
-/// The label of a verdict, as the questions file writes it; the copy of a run's questions keeps it empty.
-const VERDICT_LABEL: &str = "**Verdict:**";
-
-/// The marker that says a questions file is answered, as the human writes it on its last line.
-const ANSWERED_MARKER: &str = "**ANSWERED**";
-
 /// Why the records directory of a task, where the questions the human answers are kept, could not be made.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RecordsDirectoryError {
@@ -206,12 +200,39 @@ pub(super) async fn clear_unasked_copy(home: &Home, task: &TaskId, number: NonZe
     }
 }
 
+/// The label of a verdict, as the questions file writes it; the copy of a run's questions keeps it empty.
+const VERDICT_LABEL: &str = "**Verdict:**";
+
+/// The marker that says a questions file is answered, as the human writes it on its last line.
+const ANSWERED_MARKER: &str = "**ANSWERED**";
+
 /// The text of a questions file as a run wrote it, without the answers the run put in it, and whether any were taken
-/// out. A run's `**Verdict:**` is emptied with the lines that continue it, and its `**ANSWERED**` marker is dropped: the
-/// copy the human answers starts unanswered, whatever the run wrote.
+/// out. The answer is found by the parser, so every spelling it accepts is taken: the copy the human answers starts
+/// unanswered, whatever the run wrote. The lines of the run's text are kept where they are; when a line-wise removal
+/// would leave an answer the parser still reads, the copy is the parsed file with its answers cleared. A text that is
+/// not a questions file has nothing taken out of it here; [`human_copy`] refuses it and says why.
 pub(super) fn without_run_answers(text: &str) -> (String, bool) {
+    let Ok(file) = QuestionsFile::parse(text) else {
+        return (text.to_owned(), false);
+    };
+    let (cleared, taken) = file.without_answers();
+    if !taken {
+        return (text.to_owned(), false);
+    }
+    let kept = strip_answer_lines(text);
+    let holds_answer = !QuestionsFile::parse(&kept)
+        .is_ok_and(|copy| !copy.is_answered() && copy.entries().iter().all(|entry| entry.verdict().is_none()));
+    if holds_answer {
+        (cleared.render(), true)
+    } else {
+        (kept, true)
+    }
+}
+
+/// The lines of a run's questions text with its answers taken out, line by line: a `**Verdict:**`'s answer, and the lines
+/// that continue it, are removed, and the `**ANSWERED**` marker is dropped. The other lines are kept as written.
+fn strip_answer_lines(text: &str) -> String {
     let mut copy = String::with_capacity(text.len());
-    let mut taken = false;
     // Whether the lines being read are the body of a verdict, which runs until a blank line or the next label.
     let mut in_verdict = false;
     for piece in text.split_inclusive('\n') {
@@ -223,23 +244,21 @@ pub(super) fn without_run_answers(text: &str) -> (String, bool) {
         };
         let trimmed = body.trim();
         if trimmed == ANSWERED_MARKER {
-            taken = true;
             in_verdict = false;
         } else if trimmed.starts_with(VERDICT_LABEL) {
-            // A label with an answer on its line, or with the answer under it: the copy keeps the empty label only.
-            taken |= trimmed != VERDICT_LABEL;
+            // The copy keeps the empty label only; an answer under it or on its line is left out.
             copy.push_str(VERDICT_LABEL);
             copy.push_str(ending);
             in_verdict = true;
         } else if in_verdict && !trimmed.is_empty() && !trimmed.starts_with("**") && !trimmed.starts_with('#') {
-            taken = true;
+            // The body of the verdict: left out.
         } else {
             // A blank line, a label or a heading ends the verdict's body.
             in_verdict = false;
             copy.push_str(piece);
         }
     }
-    (copy, taken)
+    copy
 }
 
 /// What [`set_aside_stray`] did with any file already at the target questions path.
