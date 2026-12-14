@@ -490,7 +490,7 @@ const WORKER_RECORDS: [&str; 4] = [
 
 /// Leaves records of the previous plan's step 1.1 as a task of the live installation had them (#679).
 fn write_worker_records(rig: &Rig, task: &agent_core::ids::TaskId) {
-    let directory = rig.home.task_dir(task);
+    let directory = rig.home.records_dir(task);
     std::fs::write(
         directory.join("worker-steps.json"),
         r#"{"steps":{"1.1":{"state":"handed_back","at":"2026-12-07T05:18:55Z","why":"no_worker"}}}"#,
@@ -507,7 +507,7 @@ fn write_worker_records(rig: &Rig, task: &agent_core::ids::TaskId) {
 
 /// Names the worker-step records still present in the task's directory.
 fn worker_records_left(rig: &Rig, task: &agent_core::ids::TaskId) -> Vec<&'static str> {
-    let directory = rig.home.task_dir(task);
+    let directory = rig.home.records_dir(task);
     WORKER_RECORDS
         .into_iter()
         .filter(|name| directory.join(name).exists())

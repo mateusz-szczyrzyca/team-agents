@@ -294,7 +294,7 @@ record_gate() {
   mkdir -p "$dir"
   temporary=$(mktemp "$dir/.gate.XXXXXXXXXX")
   printf '{"tree":"clean","result":{"head":"%s","finished_at":"2026-11-13T10:00:00Z","outcome":{"kind":"passed"},"log":"%s/gate-1.log"}}\n' \
-    "$head" "$dir" > "$temporary"
+    "$head" "$home/tasks/$task" > "$temporary"
   mv -- "$temporary" "$dir/gate.json"
 }
 

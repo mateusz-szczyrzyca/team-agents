@@ -91,3 +91,21 @@ async fn records_launch_refreshes_only_the_advisory_worker_ledger_copy() {
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), record);
     assert_eq!(std::fs::read_to_string(&protected).unwrap(), record);
 }
+
+/// Supplies the persisted startup migration cause to the exhaustive event test.
+pub(super) async fn record_records_moved(observed: &mut std::collections::BTreeSet<LogEvent>) {
+    let mut daemon = Daemon::new(&solo_state(), None);
+    let legacy = daemon.home.task_dir(&task(1));
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(legacy.join("checks.json"), "{}").unwrap();
+    daemon.start().await;
+    daemon.stop().await.unwrap();
+    let logs = Reader::open(&daemon.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap();
+    let moved = logs.iter().find(|row| row.event() == LogEvent::RecordsMoved).unwrap();
+    assert_eq!(moved.level(), agent_core::log::LogLevel::Info);
+    assert_eq!(moved.task(), Some(&task(1)));
+    observed.insert(moved.event());
+}

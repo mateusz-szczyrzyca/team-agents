@@ -211,6 +211,7 @@ async fn a_creation_record_does_not_change_the_answer_outside_the_hosted_bus() {
             log: home.task_dir(&task).join("gate.log").to_str().unwrap().parse().unwrap(),
         },
     };
+    fs::create_dir_all(home.records_dir(&task)).unwrap();
     fs::write(home.gate_record_file(&task), serde_json::to_string(&gate).unwrap()).unwrap();
     // The legacy answer is Yes here, and the trusted answer would be No: the record must not change it outside the hosted bus.
     let before = crate::commands::board_done_check::answer(
@@ -298,6 +299,7 @@ async fn a_clean_gitlink_is_accepted_outside_the_hosted_bus_before_and_after_cap
             log: home.task_dir(&task).join("gate.log").to_str().unwrap().parse().unwrap(),
         },
     };
+    fs::create_dir_all(home.records_dir(&task)).unwrap();
     fs::write(home.gate_record_file(&task), serde_json::to_string(&gate).unwrap()).unwrap();
     let before = crate::commands::board_done_check::answer(
         &home,

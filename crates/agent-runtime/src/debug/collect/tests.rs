@@ -1008,7 +1008,7 @@ async fn artifact_failures_use_the_sections_of_the_observed_parts() {
     let member = team.crew().roster()[0].1;
     let mut collection =
         Collection::new(&team, "2026-11-17T12:00:00Z".parse().unwrap(), Duration::from_secs(120)).unwrap();
-    std::fs::create_dir_all(home.task_dir(member.task())).unwrap();
+    std::fs::create_dir_all(home.records_dir(member.task())).unwrap();
     std::fs::write(home.gate_record_file(member.task()), b"invalid JSON").unwrap();
     collection.gate(&home, member.task()).await;
     assert_eq!(
