@@ -707,3 +707,23 @@ fn full_mode_grants_no_access_to_the_run_token_files_of_agents_home() {
         }
     }
 }
+
+#[test]
+fn records_are_never_granted_through_extras_or_teammate_places() {
+    let records = "/home/dev/agents-home/records";
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        let mut task = base_task();
+        task.teammate_places.push(TeammatePlaces {
+            task_dir: abs(records),
+            worktree: Some(abs(&format!("{records}/task-b"))),
+        });
+        let mut agent = base_agent(CliKind::Codex, mode);
+        agent.extra_writable.push(spath(records));
+        agent.extra_readable.push(spath(records));
+        let rules = sandbox_rules(&task, &agent, &base_env()).unwrap();
+        for path in rules.writable().iter().chain(rules.readable().into_iter().flatten()) {
+            assert!(!Path::new(records).starts_with(path.as_path()), "{path:?}");
+            assert!(!path.as_path().starts_with(records), "{path:?}");
+        }
+    }
+}
