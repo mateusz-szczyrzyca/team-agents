@@ -811,8 +811,14 @@ impl StateStore {
     pub async fn intake_run_inputs(&self, task: &TaskId) -> Result<(), StoreError> {
         let directory = self.home.task_dir(task);
         let destination = self.home.records_dir(task);
-        let inputs = records::run_input_names(&directory)?;
-        let copies = records::run_input_names(&destination)?;
+        let listed = (directory.clone(), destination.clone());
+        let (inputs, copies) = blocking(move || {
+            Ok((
+                records::run_input_names(&listed.0)?,
+                records::run_input_names(&listed.1)?,
+            ))
+        })
+        .await?;
         for name in copies.into_iter().filter(|name| !inputs.contains(name)) {
             let path = destination.join(name);
             blocking(move || records::remove_copy(path)).await?;
