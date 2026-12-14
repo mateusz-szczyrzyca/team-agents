@@ -208,3 +208,17 @@ async fn records_migration_rejects_hard_linked_records() {
     assert!(matches!(result, Err(StoreError::RecordType { path: rejected }) if rejected == legacy));
     assert!(!home.gate_record_file(&task).exists());
 }
+
+#[tokio::test]
+async fn records_migration_creates_no_directory_for_a_task_without_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&dir.path().to_str().unwrap().parse().unwrap());
+    let store = agent_runtime::store::StateStore::open(home.clone()).await.unwrap();
+    let task: TaskId = "task-20261111-153601-k3x9".parse().unwrap();
+    std::fs::create_dir_all(home.task_dir(&task)).unwrap();
+    std::fs::write(home.task_dir(&task).join("run-input.md"), "not a record").unwrap();
+
+    store.migrate_records().await.unwrap();
+
+    assert!(!home.records_dir(&task).exists());
+}
