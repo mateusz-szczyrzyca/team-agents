@@ -22,6 +22,8 @@ use tokio::task::JoinError;
 
 use crate::text_file::{TextFileError, read_text_file};
 
+mod records;
+
 /// The state file in the home.
 const STATE_FILE: &str = "state.json";
 
@@ -545,6 +547,16 @@ pub enum StoreError {
         /// What the operating system said.
         source: io::Error,
     },
+    /// A legacy task record cannot be moved to its protected destination.
+    #[error("cannot move task record {from:?} to {to:?}")]
+    MoveRecord {
+        /// The legacy record.
+        from: PathBuf,
+        /// Its protected destination or collision sidecar.
+        to: PathBuf,
+        /// The filesystem refusal.
+        source: io::Error,
+    },
     /// The temporary file cannot be renamed over the state file; the old state is untouched.
     #[error("cannot replace the state file {path:?}")]
     Replace {
@@ -767,7 +779,8 @@ impl StateStore {
     /// # Errors
     /// Returns [`StoreError`] when records cannot be listed, moved or durably marked migrated.
     pub async fn migrate_records(&self) -> Result<(), StoreError> {
-        Ok(())
+        let home = self.home.clone();
+        blocking(move || records::migrate(&home)).await
     }
 
     /// The layout of the home.
@@ -845,7 +858,7 @@ impl StateStore {
     /// Atomically replaces one gate record while the store holds the home lock.
     async fn write_gate_record(&self, task: &TaskId, name: &str, record: &GateRecord) -> Result<(), StoreError> {
         let text = serde_json::to_vec_pretty(record).map_err(|source| StoreError::RenderGateRecord { source })?;
-        let dir = self.home.task_dir(task);
+        let dir = self.home.records_dir(task);
         let target = dir.join(name);
         let write_dir = dir.clone();
         let file = blocking(move || {
@@ -861,7 +874,7 @@ impl StateStore {
     /// # Errors
     /// Returns read and parse errors with the record path.
     pub async fn previous_gate_record(&self, task: &TaskId) -> Result<Option<GateRecord>, StoreError> {
-        read_gate_record(&self.home.task_dir(task).join(PREVIOUS_GATE_FILE)).await
+        read_gate_record(&self.home.records_dir(task).join(PREVIOUS_GATE_FILE)).await
     }
 
     /// The last gate record of `task`; `None` when the task has never been gated.
@@ -882,7 +895,7 @@ impl StateStore {
     /// [`StoreError::Replace`], [`StoreError::SyncDir`] and [`StoreError::Worker`].
     pub async fn save_checks_record(&self, task: &TaskId, record: &ChecksRecord) -> Result<(), StoreError> {
         let text = serde_json::to_vec_pretty(record).map_err(|source| StoreError::RenderChecksRecord { source })?;
-        let dir = self.home.task_dir(task);
+        let dir = self.home.records_dir(task);
         let target = self.home.checks_file(task);
         let write_dir = dir.clone();
         let file = blocking(move || {
@@ -916,7 +929,7 @@ impl StateStore {
         pass: u32,
         report: &str,
     ) -> Result<(), StoreError> {
-        let dir = self.home.task_dir(task);
+        let dir = self.home.records_dir(task);
         let target = self.home.review_report_file(task, pr, pass);
         let write_dir = dir.clone();
         let bytes = report.as_bytes().to_vec();

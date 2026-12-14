@@ -1,0 +1,115 @@
+//! One-time upgrade of daemon-authored records from writable task directories.
+
+use std::io;
+use std::path::Path;
+
+use agent_core::ids::TaskId;
+
+use super::{Home, RECORDS_DIR, StoreError, create_dir, write_temp};
+
+/// Installation-wide marker: later restarts must never import files produced by a run.
+const MIGRATED: &str = ".daemon-records-migrated";
+
+/// Moves only daemon-authored records; run-authored inputs remain in the task directory.
+pub(super) fn migrate(home: &Home) -> Result<(), StoreError> {
+    let root = home.root().join(RECORDS_DIR);
+    create_dir(&root)?;
+    match std::fs::symlink_metadata(root.join(MIGRATED)) {
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(StoreError::ListDir { path: root, source }),
+    }
+    let source = home.tasks_dir();
+    let list_error = |source| StoreError::ListDir {
+        path: home.tasks_dir(),
+        source,
+    };
+    for entry in std::fs::read_dir(&source).map_err(list_error)? {
+        let entry = entry.map_err(list_error)?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(task) = name.parse::<TaskId>() else { continue };
+        let destination = home.records_dir(&task);
+        create_dir(&destination)?;
+        let list_error = |source| StoreError::ListDir {
+            path: entry.path(),
+            source,
+        };
+        for file in std::fs::read_dir(entry.path()).map_err(list_error)? {
+            let file = file.map_err(list_error)?;
+            if !file.file_name().to_str().is_some_and(is_record) {
+                continue;
+            }
+            let target = destination.join(file.file_name());
+            match rustix::fs::renameat_with(
+                rustix::fs::CWD,
+                file.path(),
+                rustix::fs::CWD,
+                &target,
+                rustix::fs::RenameFlags::NOREPLACE,
+            ) {
+                Ok(()) => {}
+                Err(error) if error == rustix::io::Errno::EXIST => {
+                    let mut old = file.file_name();
+                    old.push(".old");
+                    move_record(&file.path(), &entry.path().join(old))?;
+                }
+                Err(source) => {
+                    return Err(StoreError::MoveRecord {
+                        from: file.path(),
+                        to: target,
+                        source: source.into(),
+                    });
+                }
+            }
+        }
+        sync_dir(&destination)?;
+        sync_dir(&entry.path())?;
+    }
+    let marker = write_temp(&root, b"1\n")?;
+    marker
+        .persist(root.join(MIGRATED))
+        .map_err(|error| StoreError::Replace {
+            path: root.join(MIGRATED),
+            source: error.error,
+        })?;
+    sync_dir(&root)
+}
+
+/// Identifies the baseline daemon-authored files without importing run-authored inputs.
+fn is_record(name: &str) -> bool {
+    matches!(
+        name,
+        "gate.json"
+            | "gate-previous.json"
+            | "checks.json"
+            | "context.json"
+            | "findings-shown.json"
+            | "worker-step-claims.json"
+            | "worker-steps.json"
+            | "worker-step-refusals.json"
+            | "worker-step-returns.json"
+            | "worker-step-notices.json"
+    ) || (name.starts_with("worker-recovery-") && name.ends_with(".json"))
+        || (name.starts_with("review-pr") && name.ends_with(".md") && !name.ends_with("-findings.md"))
+}
+
+/// Renames one record, preserving the original cause and both paths on failure.
+fn move_record(from: &Path, to: &Path) -> Result<(), StoreError> {
+    std::fs::rename(from, to).map_err(|source| StoreError::MoveRecord {
+        from: from.to_owned(),
+        to: to.to_owned(),
+        source,
+    })
+}
+
+/// Syncs both sides before publishing the installation-wide migration marker.
+fn sync_dir(path: &Path) -> Result<(), StoreError> {
+    std::fs::File::open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(|source| StoreError::SyncDir {
+            path: path.to_owned(),
+            source,
+        })
+}
