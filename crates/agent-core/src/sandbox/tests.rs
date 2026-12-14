@@ -125,11 +125,15 @@ fn writes_mode_includes_all_writable_places_and_no_readable_list() {
                     ],
                     "shared caches",
                 );
-                "/home/dev/agents-home/tasks/task-a/cache/cargo"
+                for relative in ["cargo", "go", "go/pkg/mod", "go-build", "xdg"] {
+                    let cache = Path::new("/home/dev/agents-home/tasks/task-a/cache").join(relative);
+                    assert!(
+                        rules.writable().iter().any(|grant| cache.starts_with(grant.as_path())),
+                        "private cache {cache:?} must be writable"
+                    );
+                }
+                "/home/dev/agents-home/tasks/task-a"
             },
-            "/home/dev/agents-home/tasks/task-a/cache/go",
-            "/home/dev/agents-home/tasks/task-a/cache/go-build",
-            "/home/dev/agents-home/tasks/task-a/cache/xdg",
             "/home/dev/.claude",
             "/home/dev/.claude.json",
             "/home/dev/.serena",
