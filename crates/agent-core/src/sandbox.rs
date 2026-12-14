@@ -324,6 +324,8 @@ fn build_writable(
     if let Some(worktree) = &task.worktree {
         out.push_trusted(worktree.as_path());
     }
+    // This grant covers private caches. Separate cache grants would follow symlinks outside the
+    // task directory and could make shared build inputs writable.
     out.push_trusted(task.task_dir.as_path());
     if let Some(git_common) = &task.git_common_dir {
         for subdir in WRITABLE_GIT_SUBDIRS {
@@ -336,9 +338,6 @@ fn build_writable(
     out.push_trusted(task.bus_dir.as_path());
     out.push_trusted(env.temp_dir.as_path());
 
-    for (_, rel) in TASK_BUILD_CACHES {
-        out.push_trusted(&task.task_dir.as_path().join("cache").join(rel));
-    }
     add_cli_dirs(&mut out, agent, env, filter);
     let serena = env.home.as_path().join(".serena");
     if filter.allows_writable(&serena) {
