@@ -16,6 +16,10 @@ const MIGRATED: &str = ".daemon-records-migrated";
 /// Marker of the second category: the session prompt and the fix-pass findings, which the run reads through a copy.
 const MIGRATED_PROMPTS: &str = ".daemon-records-migrated-2";
 
+/// Marker of the run inputs: the startup intake has taken the description of every task that had one in its task
+/// directory, so a later start takes nothing from a task directory a run could have written since.
+const RUN_INPUTS_TAKEN: &str = ".daemon-run-inputs-taken";
+
 /// Selects the file names of one category of records.
 type NameFilter = fn(&str) -> bool;
 
@@ -51,6 +55,44 @@ pub(super) fn migrate(home: &Home) -> Result<Vec<(TaskId, Vec<String>)>, StoreEr
         files.sort();
     }
     Ok(moved)
+}
+
+/// Whether the startup intake of the run inputs still has to run: its marker is not there yet.
+pub(super) fn run_inputs_pending(home: &Home) -> Result<bool, StoreError> {
+    Ok(!marked(&home.root().join(RECORDS_DIR), RUN_INPUTS_TAKEN)?)
+}
+
+/// Writes the marker of the startup intake of the run inputs, durably, after the intake has run.
+pub(super) fn mark_run_inputs_taken(home: &Home) -> Result<(), StoreError> {
+    let root = home.root().join(RECORDS_DIR);
+    let published = write_temp(&root, b"1\n")?;
+    published
+        .persist(root.join(RUN_INPUTS_TAKEN))
+        .map_err(|error| StoreError::Replace {
+            path: root.join(RUN_INPUTS_TAKEN),
+            source: error.error,
+        })?;
+    sync_dir(&root)
+}
+
+/// Lists the tasks that have a task directory, in no particular order; a file in the tasks directory is not a task.
+pub(super) fn task_directories(home: &Home) -> Result<Vec<TaskId>, StoreError> {
+    let list_error = |source| StoreError::ListDir {
+        path: home.tasks_dir(),
+        source,
+    };
+    let mut tasks = Vec::new();
+    for entry in std::fs::read_dir(home.tasks_dir()).map_err(list_error)? {
+        let entry = entry.map_err(list_error)?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(task) = name.parse::<TaskId>() else { continue };
+        if entry.file_type().map_err(list_error)?.is_dir() {
+            tasks.push(task);
+        }
+    }
+    Ok(tasks)
 }
 
 /// Whether the once-only marker `marker` exists in `root`; a missing marker is the answer `false`, any other failure is an error.

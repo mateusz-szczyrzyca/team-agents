@@ -866,7 +866,26 @@ impl StateStore {
                 "legacy daemon records moved"
             );
         }
-        Ok(())
+        self.intake_baseline_run_inputs().await
+    }
+
+    /// Takes the run inputs of every task once, at the first start after the upgrade: a task whose run ended before the
+    /// copies existed has its description only in its task directory, and publication reads the copy.
+    ///
+    /// # Errors
+    /// [`StoreError`] when the tasks cannot be listed, an input cannot be copied, or the marker cannot be written.
+    async fn intake_baseline_run_inputs(&self) -> Result<(), StoreError> {
+        let home = self.home.clone();
+        if !blocking(move || records::run_inputs_pending(&home)).await? {
+            return Ok(());
+        }
+        let home = self.home.clone();
+        let tasks = blocking(move || records::task_directories(&home)).await?;
+        for task in &tasks {
+            self.intake_run_inputs(task).await?;
+        }
+        let home = self.home.clone();
+        blocking(move || records::mark_run_inputs_taken(&home)).await
     }
 
     /// The layout of the home.
