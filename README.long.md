@@ -1572,7 +1572,7 @@ corrections. Estimates are compared against `part_limit` in the configured `unit
 requests go to their coordinator. Pending input, corrections and existing questions survive restarts.
 Decisions appear in history as `split_decision` and, at debug log level, as `decision_taken` with decision
 `split_proposal`. A `SPLIT:` line the harness cannot take — the item is split already, the team has no item of that name, or the item
-has no open working round yet (it is pending, or between rounds: a split takes over the round that works on the item) —
+has no open working round yet (it is pending, or between rounds: a split takes over the round that works on the item) or its pull request is open (in review, in a fix pass or approved: the coordinator is told to fix the findings in the pull request and to ask the human about a finding that does not fit) —
 is answered, not dropped: it is recorded in the log and in the history as a correction with its reason, the coordinator is
 sent a text of the catalog on the bus that says what was refused, why and what to do instead (deliver the part of its round;
 what does not fit is described for a task of its own), and it is woken for it, with no question to you. If the bus cannot deliver the explanation to a

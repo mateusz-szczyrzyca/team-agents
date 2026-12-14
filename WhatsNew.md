@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.321.0 · agent-core 0.278.0 — 14.12.2026 — PR #851
+
+### Bug fixes
+- [agent] [agent-core] A SPLIT of an item whose pull request is in review or in a fix pass is now refused with that reason and what to do instead, not with "the item has no open round".
+
 ## agent 0.320.0 — 14.12.2026 — PR #843
 
 ### Bug fixes
