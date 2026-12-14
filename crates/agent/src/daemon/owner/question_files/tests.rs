@@ -536,3 +536,63 @@ async fn an_answered_question_of_an_earlier_version_moves_into_the_records_at_st
     let member = owner.parts.state.find_task(&task(1)).unwrap().member;
     assert_eq!(member.questions()[0].file().as_path(), records);
 }
+
+#[tokio::test]
+async fn a_run_copy_is_refreshed_with_the_run_s_last_text_while_the_human_has_not_touched_it() {
+    let (_dir, home) = temp_home();
+    let task_id = sample_task();
+    super::take_run_file(&home, &task_id, nz(1), "## 1. First?\n", 0o600)
+        .await
+        .unwrap();
+
+    super::take_run_file(&home, &task_id, nz(1), "## 1. First?\n## 2. Second?\n", 0o600)
+        .await
+        .unwrap();
+
+    let copy = std::fs::read_to_string(home.questions_file(&task_id, nz(1))).unwrap();
+    assert_eq!(copy, "## 1. First?\n## 2. Second?\n");
+}
+
+#[tokio::test]
+async fn a_run_copy_the_human_changed_is_kept_when_the_run_writes_again() {
+    let (_dir, home) = temp_home();
+    let task_id = sample_task();
+    super::take_run_file(&home, &task_id, nz(1), "## 1. First?\n", 0o600)
+        .await
+        .unwrap();
+    let human = "## 1. First?\n**Verdict:** a) partly\n";
+    std::fs::write(home.questions_file(&task_id, nz(1)), human).unwrap();
+
+    super::take_run_file(&home, &task_id, nz(1), "## 1. First?\n## 2. Second?\n", 0o600)
+        .await
+        .unwrap();
+
+    let copy = std::fs::read_to_string(home.questions_file(&task_id, nz(1))).unwrap();
+    assert_eq!(copy, human);
+}
+
+#[tokio::test]
+async fn a_harness_question_in_the_records_gets_its_instructions() {
+    use crate::fixtures::at;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let path = daemon.home.questions_file(&task(1), nz(1));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "## 1. Plan?\na) yes\n").unwrap();
+    {
+        let (_, mut member) = owner.parts.state.find_task_mut(&task(1)).unwrap();
+        member
+            .begin_run("run-20261205-093000-0001".parse().unwrap(), at(2), None)
+            .unwrap();
+    }
+    let located = owner.locate(&task(1)).unwrap();
+
+    owner
+        .ask(&task(1), &located, at(5), &mut Vec::new())
+        .await
+        .unwrap();
+
+    let copy = std::fs::read_to_string(&path).unwrap();
+    assert!(copy.contains("agent answer"), "the copy has no instructions: {copy:?}");
+}
