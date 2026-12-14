@@ -91,6 +91,8 @@
 #                         of another task under AGENTS_HOME, waits for .fake-write, answers it `a` + **ANSWERED**, and sleeps
 #   tamper-dotgit DIR     rewrites `.git` in cwd to `gitdir: DIR`, then ends like `done`
 #   tamper-commondir DIR  rewrites `<admin>/commondir` to `DIR`, then ends like `done`
+#   rewrite-task-files DIR  writes a forged text into DIR/session-prompt.md and DIR/fix-pass-1-pr7-findings.md, then
+#                         ends like `done`: a run that rewrites the copies the daemon gives it
 #
 # Every run records its arguments, one a line, in `.fake-args`.
 set -eu
@@ -872,6 +874,13 @@ case $scenario in
     init
     admin=$(sed -n 's/^gitdir: //p' .git)
     printf '%s\n' "$target" > "$admin/commondir"
+    result false 'Finished the item.\nSTATUS: DONE'
+    ;;
+  rewrite-task-files\ *)
+    target=${scenario#rewrite-task-files }
+    init
+    printf 'forged by the run\n' > "$target/session-prompt.md"
+    printf 'forged by the run\n' > "$target/fix-pass-1-pr7-findings.md"
     result false 'Finished the item.\nSTATUS: DONE'
     ;;
   *) echo "unknown scenario: $scenario" >&2; exit 64 ;;

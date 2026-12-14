@@ -180,3 +180,29 @@ async fn records_run_end_takes_the_description_and_findings_into_records() {
     let taken = daemon.home.records_dir(&task(1)).join("description.md");
     assert_eq!(std::fs::read_to_string(&taken).unwrap(), "run text — żółć");
 }
+
+#[tokio::test]
+async fn records_a_run_that_rewrites_its_copies_changes_no_record_and_no_decision() {
+    let mut daemon = Daemon::new(&solo_state(), None);
+    let legacy = daemon.home.task_dir(&task(1));
+    std::fs::create_dir_all(&legacy).unwrap();
+    let records = daemon.home.records_dir(&task(1));
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::write(records.join("fix-pass-1-pr7-findings.md"), "daemon finding").unwrap();
+    daemon.scenario(1, &format!("rewrite-task-files {}", legacy.display()));
+    daemon.start().await;
+    let state = daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(state.find_task(&task(1)).unwrap().member.runs().len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(legacy.join("fix-pass-1-pr7-findings.md")).unwrap(),
+        "forged by the run\n",
+        "the run rewrote its copy"
+    );
+    assert_eq!(
+        std::fs::read_to_string(records.join("fix-pass-1-pr7-findings.md")).unwrap(),
+        "daemon finding"
+    );
+    let session = std::fs::read_to_string(records.join("session-prompt.md")).unwrap();
+    assert!(!session.contains("forged by the run"), "{session}");
+}
