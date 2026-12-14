@@ -296,14 +296,13 @@ impl Home {
             .join(format!("review-pr{pull_request}-pass{pass}-findings.md"))
     }
 
-    /// The file with the last gate record of `task`, in the task's directory.
+    /// The file with the last gate record of `task`, in its protected records directory.
     #[must_use]
     pub fn gate_record_file(&self, task: &TaskId) -> PathBuf {
         self.records_dir(task).join(GATE_RECORD_FILE)
     }
 
-    /// The file with the record of the checks before a review that `task`, the lead of a team, keeps, in the task's
-    /// directory.
+    /// The protected file of checks before a review that `task`, the lead of a team, keeps.
     #[must_use]
     pub fn checks_file(&self, task: &TaskId) -> PathBuf {
         self.records_dir(task).join(CHECKS_RECORD_FILE)
@@ -349,7 +348,7 @@ impl Home {
         }
     }
 
-    /// The report of the review of pull request `pr` that `task` gave after `pass` fix passes, in the task's directory.
+    /// The protected review report of pull request `pr` that `task` gave after `pass` fix passes.
     #[must_use]
     pub fn review_report_file(&self, task: &TaskId, pr: PrNumber, pass: u32) -> PathBuf {
         self.records_dir(task).join(format!("review-pr{pr}-pass{pass}.md"))

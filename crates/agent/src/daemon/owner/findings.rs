@@ -65,7 +65,7 @@ enum FindingsError {
     /// The prompt catalog could not render the section.
     #[error("cannot render findings section")]
     Render(#[from] RenderTextError),
-    /// Filesystem metadata or task-directory creation failed.
+    /// Filesystem metadata or protected-record directory creation failed.
     #[error("cannot prepare findings path {path:?}")]
     Io {
         /// Path being prepared or inspected.
