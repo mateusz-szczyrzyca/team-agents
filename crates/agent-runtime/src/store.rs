@@ -325,14 +325,15 @@ impl Home {
     /// findings of the one before.
     #[must_use]
     pub fn fix_pass_findings_file_of(&self, task: &TaskId, pr: PrNumber, pass: usize) -> PathBuf {
-        self.task_dir(task).join(format!("fix-pass-{pass}-pr{pr}-findings.md"))
+        self.records_dir(task)
+            .join(format!("fix-pass-{pass}-pr{pr}-findings.md"))
     }
 
     /// The disposable copy of the findings of fix pass `pass` that the run of `task` reads, in the task's directory: written
     /// with the protected file and never read back by the daemon.
     #[must_use]
     pub fn fix_pass_findings_copy_of(&self, task: &TaskId, pr: PrNumber, pass: usize) -> PathBuf {
-        self.records_dir(task).join(format!("fix-pass-{pass}-pr{pr}-findings.md"))
+        self.task_dir(task).join(format!("fix-pass-{pass}-pr{pr}-findings.md"))
     }
 
     /// Reads findings of `pr` and its review `pass`, falling back to the older task-wide name.
@@ -350,7 +351,7 @@ impl Home {
         if let Some(file) = crate::text_file::read_text_file(&path, limit).await? {
             Ok(Some(file))
         } else {
-            let legacy = self.task_dir(task).join(format!("fix-pass-{pass}-findings.md"));
+            let legacy = self.records_dir(task).join(format!("fix-pass-{pass}-findings.md"));
             crate::text_file::read_text_file(&legacy, limit).await
         }
     }
@@ -400,14 +401,14 @@ impl Home {
     /// The complete first prompt of the task's current session, overwritten when a new session starts.
     #[must_use]
     pub fn session_prompt_file(&self, task: &TaskId) -> PathBuf {
-        self.task_dir(task).join("session-prompt.md")
+        self.records_dir(task).join("session-prompt.md")
     }
 
     /// The disposable copy of the session prompt that the run of `task` reads, in the task's directory: written at each run
     /// start and never read back by the daemon.
     #[must_use]
     pub fn session_prompt_copy_file(&self, task: &TaskId) -> PathBuf {
-        self.records_dir(task).join("session-prompt.md")
+        self.task_dir(task).join("session-prompt.md")
     }
 
     /// The file where measured free disk space in bytes is recorded.

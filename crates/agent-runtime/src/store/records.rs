@@ -9,19 +9,66 @@ use agent_core::ids::TaskId;
 
 use super::{Home, RECORDS_DIR, StoreError, create_dir, write_temp};
 
-/// Installation-wide marker: later restarts must never import files produced by a run.
+/// Marker of the first category: the gate, checks, context, worker ledgers and review reports. Its presence means that
+/// category has been moved, so a later restart never imports a file that a run has written since.
 const MIGRATED: &str = ".daemon-records-migrated";
 
-/// Moves only daemon-authored records; run-authored inputs remain in the task directory.
+/// Marker of the second category: the session prompt and the fix-pass findings, which the run reads through a copy.
+const MIGRATED_PROMPTS: &str = ".daemon-records-migrated-2";
+
+/// Selects the file names of one category of records.
+type NameFilter = fn(&str) -> bool;
+
+/// Moves each category of daemon records once, and returns the files moved per task.
 pub(super) fn migrate(home: &Home) -> Result<Vec<(TaskId, Vec<String>)>, StoreError> {
-    let mut moved = Vec::new();
     let root = home.root().join(RECORDS_DIR);
     create_dir(&root)?;
-    match std::fs::symlink_metadata(root.join(MIGRATED)) {
-        Ok(_) => return Ok(moved),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => return Err(StoreError::ListDir { path: root, source }),
+    let categories = [
+        (MIGRATED, is_record as NameFilter),
+        (MIGRATED_PROMPTS, is_prompt_record),
+    ];
+    let mut moved: Vec<(TaskId, Vec<String>)> = Vec::new();
+    for (marker, is_input) in categories {
+        if marked(&root, marker)? {
+            continue;
+        }
+        for (task, files) in move_category(home, is_input)? {
+            match moved.iter_mut().find(|(known, _)| *known == task) {
+                Some((_, known)) => known.extend(files),
+                None => moved.push((task, files)),
+            }
+        }
+        let published = write_temp(&root, b"1\n")?;
+        published
+            .persist(root.join(marker))
+            .map_err(|error| StoreError::Replace {
+                path: root.join(marker),
+                source: error.error,
+            })?;
+        sync_dir(&root)?;
     }
+    for (_, files) in &mut moved {
+        files.sort();
+    }
+    Ok(moved)
+}
+
+/// Whether the once-only marker `marker` exists in `root`; a missing marker is the answer `false`, any other failure is an error.
+fn marked(root: &Path, marker: &str) -> Result<bool, StoreError> {
+    match std::fs::symlink_metadata(root.join(marker)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(StoreError::ListDir {
+            path: root.join(marker),
+            source,
+        }),
+    }
+}
+
+/// Moves every file of `home`'s task directories that `is_input` accepts into its task's records directory, and returns
+/// the names moved per task. A file already in the records directory wins and the task directory's copy is set aside.
+fn move_category(home: &Home, is_input: NameFilter) -> Result<Vec<(TaskId, Vec<String>)>, StoreError> {
+    let mut moved = Vec::new();
     let source = home.tasks_dir();
     let list_error = |source| StoreError::ListDir {
         path: home.tasks_dir(),
@@ -45,7 +92,7 @@ pub(super) fn migrate(home: &Home) -> Result<Vec<(TaskId, Vec<String>)>, StoreEr
         };
         for file in std::fs::read_dir(entry.path()).map_err(list_error)? {
             let file = file.map_err(list_error)?;
-            if !file.file_name().to_str().is_some_and(is_record) {
+            if !file.file_name().to_str().is_some_and(is_input) {
                 continue;
             }
             let metadata = file.metadata().map_err(list_error)?;
@@ -89,15 +136,12 @@ pub(super) fn migrate(home: &Home) -> Result<Vec<(TaskId, Vec<String>)>, StoreEr
             moved.push((task, files));
         }
     }
-    let marker = write_temp(&root, b"1\n")?;
-    marker
-        .persist(root.join(MIGRATED))
-        .map_err(|error| StoreError::Replace {
-            path: root.join(MIGRATED),
-            source: error.error,
-        })?;
-    sync_dir(&root)?;
     Ok(moved)
+}
+
+/// Identifies the second category: the session prompt and the fix-pass findings, which a run reads through a copy.
+fn is_prompt_record(name: &str) -> bool {
+    name == "session-prompt.md" || (name.starts_with("fix-pass-") && name.ends_with("-findings.md"))
 }
 
 /// Identifies the baseline daemon-authored files without importing run-authored inputs.

@@ -459,7 +459,7 @@ pub(super) async fn plan(
     };
     let item = assigned_item(team, participant);
     let item_changed = assigned_item_changed(member, team, item);
-    let session_prompt = ctx.home.session_prompt_file(task);
+    let session_prompt = ctx.home.session_prompt_copy_file(task);
     let team_items = if role == Role::Coordinator {
         items_of_team(team)
     } else {

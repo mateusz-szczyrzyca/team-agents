@@ -23,9 +23,12 @@ const CHANGES_AGAIN: &str = "verify:VERDICT: REQUEST_CHANGES\\nFINDINGS\\n1. [MA
 async fn two_prs_of_one_task_have_findings_files_of_their_own() {
     let rig = Rig::new(&[normal("claude-1", "work")], 1, false).await;
     let task = "task-20261128-000000-ab12".parse().unwrap();
-    std::fs::create_dir_all(rig.home.task_dir(&task)).unwrap();
+    std::fs::create_dir_all(rig.home.records_dir(&task)).unwrap();
     for (pr, text) in [(1, "first PR: café"), (2, "second PR: résumé")] {
-        let path = rig.home.task_dir(&task).join(format!("fix-pass-1-pr{pr}-findings.md"));
+        let path = rig
+            .home
+            .records_dir(&task)
+            .join(format!("fix-pass-1-pr{pr}-findings.md"));
         std::fs::write(path, text).unwrap();
     }
     for (pr, text) in [(1, "first PR: café"), (2, "second PR: résumé")] {
@@ -47,14 +50,14 @@ async fn two_prs_of_one_task_have_findings_files_of_their_own() {
 async fn a_pass_begun_by_an_older_daemon_reads_the_old_file_name() {
     let rig = Rig::new(&[normal("claude-1", "work")], 1, false).await;
     let task = "task-20261128-000000-ab12".parse().unwrap();
-    std::fs::create_dir_all(rig.home.task_dir(&task)).unwrap();
-    let legacy = rig.home.task_dir(&task).join("fix-pass-2-findings.md");
+    std::fs::create_dir_all(rig.home.records_dir(&task)).unwrap();
+    let legacy = rig.home.records_dir(&task).join("fix-pass-2-findings.md");
     std::fs::write(legacy, "legacy café finding").unwrap();
     let pr = agent_core::state::PrNumber::new(std::num::NonZeroU32::new(7).unwrap());
     let read = rig.home.read_fix_pass_findings(&task, pr, 2, 4096).await.unwrap();
     assert_eq!(read.map(|file| file.text), Some("legacy café finding".to_owned()));
     std::fs::write(
-        rig.home.task_dir(&task).join("fix-pass-2-pr7-findings.md"),
+        rig.home.records_dir(&task).join("fix-pass-2-pr7-findings.md"),
         "current finding",
     )
     .unwrap();
