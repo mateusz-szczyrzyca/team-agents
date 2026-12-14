@@ -3149,8 +3149,8 @@ Integrate the guide.
         );
     }
 
-    /// Starts a team whose member delegates one step to a pool worker, with the global sandbox mode `sandbox_mode`
-    /// (`None`: the config has no `[sandbox]` table, so no run is sandboxed). Returns the first prompt the worker's
+    /// Starts a team whose member delegates one step to a pool worker, with the worker's sandbox mode `sandbox_mode`
+    /// (`None`: no run is sandboxed). Returns the first prompt the worker's
     /// CLI received, read from the worktree of the worker's task.
     fn first_prompt_of_a_pool_worker(sandbox_mode: Option<&str>) -> String {
         let mut world = World::new_custom(
@@ -3175,9 +3175,16 @@ Integrate the guide.
             None,
         );
         if let Some(mode) = sandbox_mode {
+            // Only the worker is sandboxed: the member's run must end for the test to read the worker's prompt.
             let config_path = world.home.join("agents.toml");
             let config = std::fs::read_to_string(&config_path).unwrap();
-            std::fs::write(config_path, format!("{config}\n[sandbox]\nmode = \"{mode}\"\n")).unwrap();
+            let worker_table = "[agents.glm-1]\n";
+            assert!(
+                config.contains(worker_table),
+                "the config has the worker's table: {config}"
+            );
+            let config = config.replacen(worker_table, &format!("{worker_table}sandbox = \"{mode}\"\n"), 1);
+            std::fs::write(config_path, config).unwrap();
         }
         world.asks("member", Some(MEMBER_PLAN), &[MEMBER_REQUEST]);
         world.start();
