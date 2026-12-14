@@ -16,8 +16,8 @@ use agent_runtime::store::Home;
 
 use super::super::fixture::{Daemon, PATIENCE, pair_state};
 use super::super::plan::PlanQuestion;
-use super::{SetAside, keep_as_asked, set_aside_stray};
 use super::RecordsError;
+use super::{SetAside, keep_as_asked, set_aside_stray};
 use crate::fixtures::{at, solo_state, task, team_id};
 
 /// Builds a temporary [`Home`] for unit tests.
@@ -457,6 +457,9 @@ async fn a_symbolic_link_in_the_task_directory_is_not_moved_into_the_records() {
 
     let result = super::move_to_records(&home, &task_id, nz(1)).await;
 
-    assert!(matches!(result, Err(RecordsError::NotPlainFile { ref path }) if *path == link), "{result:?}");
+    assert!(
+        matches!(result, Err(RecordsError::NotPlainFile { ref path }) if *path == link),
+        "{result:?}"
+    );
     assert!(!home.questions_file(&task_id, nz(1)).exists());
 }
