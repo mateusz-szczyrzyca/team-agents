@@ -320,6 +320,7 @@ mod sandbox_prepare_tests {
             agent: AgentName::from_str("claude-1").expect("agent"),
             teammate_places: Vec::new(),
             repo_checkout: None,
+            base_branch: None,
         };
         (parts, job, ctx)
     }

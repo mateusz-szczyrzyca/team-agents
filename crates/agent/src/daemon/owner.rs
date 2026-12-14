@@ -2038,6 +2038,7 @@ impl Owner {
             agent,
             teammate_places,
             repo_checkout: None,
+            base_branch: None,
         })
     }
 
@@ -2058,6 +2059,7 @@ impl Owner {
             agent: worker.clone(),
             teammate_places,
             repo_checkout: None,
+            base_branch: None,
         }
     }
 

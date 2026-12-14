@@ -36,7 +36,7 @@ use agent_core::decide::outcome::{
     Classified, ClassifyError, ExitStatus, LimitContext, RunFinish, StoppedBy, classify_outcome,
 };
 use agent_core::history::{Launch, Record, RunChanges, StepKind};
-use agent_core::ids::{AgentName, RunId, TaskId};
+use agent_core::ids::{AgentName, BranchName, RunId, TaskId};
 use agent_core::kinds::CliKind;
 use agent_core::limit_reading::LimitReading;
 use agent_core::prompt::VariablesError;
@@ -170,6 +170,10 @@ pub struct SandboxRunContext {
     pub teammate_places: Vec<TeammatePlaces>,
     /// The repository's main checkout outside its git directory, if any (never granted readable or writable).
     pub repo_checkout: Option<AbsolutePath>,
+    /// The base branch of the task's repository, whose `origin/<base>` the daemon fetches before a sandboxed start.
+    /// `None` when the caller does not know the repository: the run then takes it from `state.json`, if the task is
+    /// there.
+    pub base_branch: Option<BranchName>,
 }
 
 /// One run to carry out.
