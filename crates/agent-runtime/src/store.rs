@@ -34,6 +34,9 @@ const LOCK_FILE: &str = "daemon.lock";
 /// The directory of the tasks in the home; one directory per task.
 pub(crate) const TASKS_DIR: &str = "tasks";
 
+/// The daemon-owned task records, outside the writable directories of runs.
+pub(crate) const RECORDS_DIR: &str = "records";
+
 /// The directory of the runs inside a task's directory; one directory per run.
 pub(crate) const RUNS_DIR: &str = "runs";
 
@@ -201,7 +204,7 @@ impl Home {
     /// The daemon-owned records of `task`, outside its writable run directory.
     #[must_use]
     pub fn records_dir(&self, task: &TaskId) -> PathBuf {
-        self.task_dir(task)
+        self.root().join(RECORDS_DIR).join(task.as_str())
     }
 
     /// The activity log of `task`.
@@ -294,14 +297,14 @@ impl Home {
     /// The file with the last gate record of `task`, in the task's directory.
     #[must_use]
     pub fn gate_record_file(&self, task: &TaskId) -> PathBuf {
-        self.task_dir(task).join(GATE_RECORD_FILE)
+        self.records_dir(task).join(GATE_RECORD_FILE)
     }
 
     /// The file with the record of the checks before a review that `task`, the lead of a team, keeps, in the task's
     /// directory.
     #[must_use]
     pub fn checks_file(&self, task: &TaskId) -> PathBuf {
-        self.task_dir(task).join(CHECKS_RECORD_FILE)
+        self.records_dir(task).join(CHECKS_RECORD_FILE)
     }
 
     /// The file holding the Landlock rules (`sandbox-rules.json`) for `task`, in the task's directory.
@@ -347,7 +350,7 @@ impl Home {
     /// The report of the review of pull request `pr` that `task` gave after `pass` fix passes, in the task's directory.
     #[must_use]
     pub fn review_report_file(&self, task: &TaskId, pr: PrNumber, pass: u32) -> PathBuf {
-        self.task_dir(task).join(format!("review-pr{pr}-pass{pass}.md"))
+        self.records_dir(task).join(format!("review-pr{pr}-pass{pass}.md"))
     }
 
     /// The questions file number `number` of `task`, in the task's directory.
