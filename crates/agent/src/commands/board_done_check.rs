@@ -101,6 +101,8 @@ pub(crate) async fn run(
 pub(crate) enum Caller {
     /// The hosted bus of a sandboxed run.
     HostedBus,
+    /// An external check whose verdict is advisory and whose gate copy is untrusted.
+    Advisory,
     /// A daemon round limit, or an installation without the hosted bus.
     Other,
 }
@@ -152,7 +154,11 @@ pub(crate) async fn answer(home: &Home, task: &str, caller: Caller) -> Result<An
             )));
         }
     };
-    let record = read_gate_record(&home.gate_record_file(&task)).await?;
+    let path = match caller {
+        Caller::Advisory => home.task_dir(&task).join("gate.json"),
+        Caller::HostedBus | Caller::Other => home.gate_record_file(&task),
+    };
+    let record = read_gate_record(&path).await?;
     Ok(match board_done_verdict(&worktree, record.as_ref()) {
         Verdict::Yes => Answer::Yes,
         no @ Verdict::No { .. } => Answer::No(no.message()),

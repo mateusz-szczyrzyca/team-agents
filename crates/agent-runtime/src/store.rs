@@ -864,23 +864,25 @@ impl StateStore {
     /// [`StoreError::SyncDir`] and [`StoreError::Worker`].
     pub async fn save_gate_record(&self, task: &TaskId, record: &GateRecord) -> Result<(), StoreError> {
         if let Some(previous) = self.load_gate_record(task).await? {
-            self.write_gate_record(task, PREVIOUS_GATE_FILE, &previous).await?;
+            self.write_gate_record(self.home.records_dir(task), PREVIOUS_GATE_FILE, &previous)
+                .await?;
         }
-        self.write_gate_record(task, GATE_RECORD_FILE, record).await
+        self.write_gate_record(self.home.records_dir(task), GATE_RECORD_FILE, record)
+            .await
     }
 
     /// Writes the run-side completion check's untrusted gate copy.
     ///
     /// # Errors
     /// Returns the same filesystem and encoding errors as [`Self::save_gate_record`].
-    pub async fn save_gate_record_copy(&self, _task: &TaskId, _record: &GateRecord) -> Result<(), StoreError> {
-        Ok(())
+    pub async fn save_gate_record_copy(&self, task: &TaskId, record: &GateRecord) -> Result<(), StoreError> {
+        self.write_gate_record(self.home.task_dir(task), GATE_RECORD_FILE, record)
+            .await
     }
 
     /// Atomically replaces one gate record while the store holds the home lock.
-    async fn write_gate_record(&self, task: &TaskId, name: &str, record: &GateRecord) -> Result<(), StoreError> {
+    async fn write_gate_record(&self, dir: PathBuf, name: &str, record: &GateRecord) -> Result<(), StoreError> {
         let text = serde_json::to_vec_pretty(record).map_err(|source| StoreError::RenderGateRecord { source })?;
-        let dir = self.home.records_dir(task);
         let target = dir.join(name);
         let write_dir = dir.clone();
         let file = blocking(move || {

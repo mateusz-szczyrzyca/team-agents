@@ -66,12 +66,6 @@ pub enum ContextError {
 /// # Errors
 /// [`ContextError`] when the record cannot be encoded or the file cannot be written.
 pub async fn write_context(dir: &Path, record: &ContextRecord) -> Result<(), ContextError> {
-    tokio::fs::create_dir_all(dir)
-        .await
-        .map_err(|source| ContextError::Write {
-            path: dir.to_owned(),
-            source,
-        })?;
     let text = serde_json::to_string(record).map_err(ContextError::Encode)?;
     let temporary = dir.join(TEMPORARY_FILE);
     let path = dir.join(CONTEXT_FILE);

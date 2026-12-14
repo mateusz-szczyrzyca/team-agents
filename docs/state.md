@@ -674,7 +674,9 @@ An existing protected record wins; its old counterpart is renamed to `<name>.old
 The typed `records_moved` event lists the files for each migrated task. The durable marker
 `records/.daemon-records-migrated` prevents importing writable files at subsequent starts.
 The daemon refreshes an advisory `tasks/<task>/worker-steps.json` copy at run start and ledger updates
-for the run-side commit guard. The daemon never reads this untrusted copy back.
+for the run-side commit guard. After saving a gate it also writes an advisory `tasks/<task>/gate.json`
+for external completion checks. Runs may forge these copies; the daemon never reads them back, and
+publication, checks and round limits read only protected records.
 Removing a task removes its protected records too. Run-authored review findings, descriptions,
 session prompts and questions keep their existing locations in this part of the migration.
 

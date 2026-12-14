@@ -1611,7 +1611,17 @@ impl Follow<'_> {
             context,
         };
         let dir = self.engine.parts.store.home().records_dir(self.task);
-        match context::write_context(&dir, &record).await {
+        let written = async {
+            tokio::fs::create_dir_all(&dir)
+                .await
+                .map_err(|source| context::ContextError::Write {
+                    path: dir.clone(),
+                    source,
+                })?;
+            context::write_context(&dir, &record).await
+        }
+        .await;
+        match written {
             Ok(()) => self.written_context = Some(context),
             Err(error) => tracing::warn!(
                 event = agent_core::log::LogEvent::HistoryRecordIncomplete.as_str(),

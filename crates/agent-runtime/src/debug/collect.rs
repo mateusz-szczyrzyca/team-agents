@@ -441,8 +441,13 @@ impl Collection {
         });
         self.tree(home.task_dir(id), PathBuf::from("tasks").join(id.as_str()), member)
             .await;
-        self.tree(home.records_dir(id), PathBuf::from("tasks").join(id.as_str()), member)
-            .await;
+        self.tree_with_required_run(
+            home.records_dir(id),
+            PathBuf::from("tasks").join(id.as_str()),
+            member,
+            None,
+        )
+        .await;
         self.collect_sandbox_status(home, id).await;
         self.gate(home, id).await;
         Ok(())
@@ -474,6 +479,18 @@ impl Collection {
     }
 
     async fn tree(&mut self, root: PathBuf, destination: PathBuf, member: &Member) {
+        self.tree_with_required_run(root, destination, member, member.runs().last())
+            .await;
+    }
+
+    /// A missing optional records root is normal even after a task has run.
+    async fn tree_with_required_run(
+        &mut self,
+        root: PathBuf,
+        destination: PathBuf,
+        member: &Member,
+        required_by: Option<&agent_core::state::Run>,
+    ) {
         let task = member.task();
         let mut pending = vec![(root, destination, 0_usize)];
         let mut visited = 0_usize;
@@ -485,9 +502,7 @@ impl Collection {
             visited = visited.saturating_add(1);
             let metadata = match tokio::fs::symlink_metadata(&source).await {
                 Ok(value) => value,
-                Err(error)
-                    if depth == 0 && error.kind() == std::io::ErrorKind::NotFound && member.runs().is_empty() =>
-                {
+                Err(error) if depth == 0 && error.kind() == std::io::ErrorKind::NotFound && required_by.is_none() => {
                     continue;
                 }
                 Err(error) => {

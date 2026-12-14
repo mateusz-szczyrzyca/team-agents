@@ -3188,7 +3188,8 @@ this lets idle pool workers take requests while workers with unsettled workspace
 
 **A `board_done` needs a gate that passed at your last commit.** The bus asks the harness's hidden `agent
 _board_done_check <task>` when a member or a worker submits the result of a board item with `board_done`. The command
-reads the task's recorded gate (`records/<task>/gate.json`, written by `agent gate`) and what git says about the task's
+reads the task's recorded gate (`records/<task>/gate.json`, written by `agent gate`), or its untrusted
+`tasks/<task>/gate.json` copy for external run-side checks, and what git says about the task's
 worktree. It says yes (exit 0) when a gate passed at the commit the worktree has out and the tree is clean; it says no
 (exit 3, one line on standard output: `no gate passed at <short-sha>: run agent gate in your worktree, then board_done
 again`) when there is no gate, the gate failed or timed out, it passed at another commit, or the tree has changes. An
