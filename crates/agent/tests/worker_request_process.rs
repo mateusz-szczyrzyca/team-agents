@@ -3149,6 +3149,79 @@ Integrate the guide.
         );
     }
 
+    /// Starts a team whose member delegates one step to a pool worker, with the global sandbox mode `sandbox_mode`
+    /// (`None`: the config has no `[sandbox]` table, so no run is sandboxed). Returns the first prompt the worker's
+    /// CLI received, read from the worktree of the worker's task.
+    fn first_prompt_of_a_pool_worker(sandbox_mode: Option<&str>) -> String {
+        let mut world = World::new_custom(
+            &[
+                AgentDef {
+                    name: "claude-1",
+                    kind: "agent",
+                    scenario: "ask-worker:member,sleep",
+                    cli: "claude",
+                    model: None,
+                    capabilities: &[],
+                },
+                AgentDef {
+                    name: "glm-1",
+                    kind: "worker",
+                    scenario: "hold",
+                    cli: "claude",
+                    model: None,
+                    capabilities: &[],
+                },
+            ],
+            None,
+        );
+        if let Some(mode) = sandbox_mode {
+            let config_path = world.home.join("agents.toml");
+            let config = std::fs::read_to_string(&config_path).unwrap();
+            std::fs::write(config_path, format!("{config}\n[sandbox]\nmode = \"{mode}\"\n")).unwrap();
+        }
+        world.asks("member", Some(MEMBER_PLAN), &[MEMBER_REQUEST]);
+        world.start();
+
+        let tasks = world.run(&["claude-1", "inv-opus"]);
+        let member = task(&tasks, "claude-1");
+        world.ended(member, 1);
+
+        world.request_is("1", "running");
+        let worker_task = world.requests()["1"]["helper_task"].as_str().unwrap().to_owned();
+        let prompt_path = world
+            .home
+            .join("worktrees/example")
+            .join(&worker_task)
+            .join(".fake-prompt-1");
+        std::fs::read_to_string(&prompt_path).unwrap()
+    }
+
+    /// The pool dispatch gives a sandboxed pool worker the sandbox text of its first prompt: the one that says git
+    /// fetch fails in the sandbox. Needs Landlock with write support on the host, as the sandbox tests do.
+    #[test]
+    fn a_sandboxed_pool_worker_prompt_says_that_git_fetch_fails() {
+        use agent_runtime::sandbox::{KernelSupport, probe_kernel};
+
+        if !matches!(probe_kernel(), KernelSupport::Landlock(caps) if caps.fs_write) {
+            return;
+        }
+        let prompt = first_prompt_of_a_pool_worker(Some("writes"));
+        assert!(
+            prompt.contains("it fails in the sandbox"),
+            "the first prompt of a sandboxed pool worker must say that git fetch fails: {prompt}"
+        );
+    }
+
+    /// A pool worker of a config without a sandbox mode gets no sandbox text in its first prompt.
+    #[test]
+    fn a_pool_worker_prompt_without_a_sandbox_has_no_sandbox_text() {
+        let prompt = first_prompt_of_a_pool_worker(None);
+        assert!(
+            !prompt.contains("it fails in the sandbox"),
+            "the first prompt of an unsandboxed pool worker must not mention the sandbox: {prompt}"
+        );
+    }
+
     #[test]
     fn pool_worker_capabilities_matching() {
         let mut world = World::new_custom(
