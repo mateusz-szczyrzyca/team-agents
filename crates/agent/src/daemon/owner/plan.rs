@@ -315,8 +315,14 @@ pub(crate) enum PlanCheckCleanupError {
         #[source]
         source: std::io::Error,
     },
-    /// An entry of the `tasks` directory is not a valid task directory name.
+    /// An entry of the `tasks` directory is not a valid task directory name. Not built any more: such an entry is
+    /// skipped with a warning (see `end_leftover_checks_in`); the variant stays so that the error type of the scan keeps
+    /// naming this case.
     #[error("invalid task directory entry {}", path.display())]
+    #[expect(
+        dead_code,
+        reason = "no longer built: a stray entry of tasks/ is skipped with a warning"
+    )]
     InvalidTaskEntry {
         /// The invalid entry path.
         path: PathBuf,
@@ -2577,14 +2583,14 @@ fn render_correction(
     Ok(text)
 }
 
-/// Logs at `warn` that an entry of the tasks directory is skipped because it is not a task: `entry` names it and
-/// `reason` says why. It is not an error: the other scans of `tasks/` skip such entries too, and a stray entry must not
-/// stop the daemon at start.
-fn skip_task_entry(entry: &PlanCheckCleanupError, reason: &str) {
+/// Logs at `warn` that the entry `path` of the tasks directory is skipped because it is not a task; `reason` says why.
+/// It is not an error: the other scans of `tasks/` skip such entries too, and a stray entry must not stop the daemon at
+/// start.
+fn skip_task_entry(path: &Path, reason: &str) {
     // No `event` field: a new event name would change the catalog of log events. A warning without one goes to the
     // daemon's stderr, which is where a skipped entry is wanted.
     tracing::warn!(
-        error = %error_chain(entry),
+        path = %path.display(),
         reason,
         "an entry of the tasks directory that is not a task is skipped"
     );
@@ -2630,17 +2636,11 @@ fn end_leftover_checks_in(tasks_dir: &Path) -> Result<(), PlanCheckCleanupError>
         };
         let path = entry.path();
         let Ok(name) = entry.file_name().into_string() else {
-            skip_task_entry(
-                &PlanCheckCleanupError::InvalidTaskEntry { path },
-                "its name is not valid UTF-8",
-            );
+            skip_task_entry(&path, "its name is not valid UTF-8");
             continue;
         };
         let Ok(task) = TaskId::from_str(&name) else {
-            skip_task_entry(
-                &PlanCheckCleanupError::InvalidTaskEntry { path },
-                "its name is not a task ID",
-            );
+            skip_task_entry(&path, "its name is not a task ID");
             continue;
         };
         if let Err(source) = recover_checks(&tasks_dir.join(task.as_str())) {
