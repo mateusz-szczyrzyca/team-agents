@@ -683,7 +683,7 @@ older `fix-pass-<n>-findings.md`) are daemon records too. They are moved once by
 start; the daemon never reads that copy back.
 A run's PR description (`description.md`, `description-<item>.md`) stays in `tasks/<task>/`, where the run writes
 it. The daemon copies it into `records/<task>/` when the run ends, or when a lead's run is not live at a look at the
-description, and reads only the copy. An input whose text equals its copy keeps the copy file. A copy whose input the
+description, and takes its text only from the copy. With no copy, publication opens the live file only to report an input it refused (a symbolic link, a FIFO, a file that is not UTF-8 or too large), never to take its text. An input whose text equals its copy keeps the copy file. A copy whose input the
 run removed is removed, and an input that cannot be read (not UTF-8, larger than 1 MiB, or not a file) loses its copy
 alone. At the first start after the upgrade the descriptions of every task are copied once. The review findings
 (`review-pr<n>-pass<p>-findings.md`) are not copied: the checkpoints of a review read them in `tasks/<task>/`, to tell

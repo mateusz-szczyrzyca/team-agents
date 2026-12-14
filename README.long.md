@@ -232,7 +232,7 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   `full`, its readable places: gate results, checks, review reports, context snapshots, worker ledgers, the session
   prompt and the fix-pass findings. A run reads the session prompt and the fix-pass findings through disposable copies
   in its task directory, which the daemon never reads back. A run's PR description (`description.md`,
-  `description-<item>.md`) is copied into the records when the run ends, and the daemon reads it only from that copy.
+  `description-<item>.md`) is copied into the records when the run ends, and the daemon takes its text only from that copy. With no copy, publication opens the live file only to report a refusal.
   The review findings are not copied: the checkpoints of a review read them live, to tell that they changed, and no
   decision reads them. Extra places and teammate directories cannot grant access to `records/`. The first upgraded
   start moves existing records there before tasks resume; a protected record wins a collision and the old file is kept
