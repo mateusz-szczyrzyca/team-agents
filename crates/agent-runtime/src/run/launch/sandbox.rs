@@ -7,10 +7,13 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_core::config::{AbsolutePath, EnvName, Program, SandboxMode};
-use agent_core::ids::{AgentName, TaskId};
+use agent_core::ids::{AgentName, BranchName, TaskId};
 use agent_core::kinds::CliKind;
 use agent_core::log::LogEvent;
-use agent_core::sandbox::{AgentSandboxConfig, RunEnvironment, TaskPlaces, TeammatePlaces, sandbox_rules};
+use agent_core::sandbox::{
+    AGENT_BRANCH_LOG_DIR, AGENT_BRANCH_REF_DIR, AgentSandboxConfig, RunEnvironment, TaskPlaces, TeammatePlaces,
+    sandbox_rules,
+};
 use agent_core::state::Team;
 use tokio::io::AsyncWriteExt as _;
 
@@ -97,6 +100,7 @@ pub(super) async fn apply_sandbox_with_git(
         return Ok(());
     }
 
+    prepare_sandbox_refs(parts, job, git, context.agent.as_ref()).await?;
     let task_places = build_task_places(parts, job, git, &context).await?;
     let agent_config = AgentSandboxConfig {
         cli: job.cli,
@@ -461,6 +465,64 @@ fn collect_teammate_places(home: &Home, team: &Team, self_task: &TaskId) -> Resu
         });
     }
     Ok(places)
+}
+
+/// Makes the refs of a sandboxed run ready before its start, because the run cannot fetch or create them itself: the
+/// directories of the agent's own branches exist, and `origin/<base>` and the run's branch are fetched into
+/// `refs/remotes/`, which the run cannot write. A worktree without a git common directory has no refs to prepare.
+async fn prepare_sandbox_refs(
+    parts: &EngineParts,
+    job: &RunJob,
+    git: &crate::git::Git,
+    agent: Option<&AgentName>,
+) -> Result<(), RunError> {
+    let common = match git.common_dir().await {
+        Ok(path) => path,
+        Err(error) => {
+            // A non-code task has no ref store to prepare.
+            tracing::debug!(%error, dir = %job.working_dir.as_path().display(), "no git common dir: no refs to prepare");
+            return Ok(());
+        }
+    };
+    if let Some(agent) = agent {
+        for root in [AGENT_BRANCH_REF_DIR, AGENT_BRANCH_LOG_DIR] {
+            let path = common.join(root).join(agent.as_str());
+            tokio::fs::create_dir_all(&path)
+                .await
+                .map_err(|source| RunError::SandboxRefDir {
+                    task: job.task.clone(),
+                    path,
+                    source,
+                })?;
+        }
+    }
+    // A standalone run has no base in `state.json`: it has no base to fetch.
+    let base = base_branch_of(parts, job).await?;
+    let branch = git.current_branch().await.map_err(|source| RunError::SandboxBranch {
+        task: job.task.clone(),
+        source,
+    })?;
+    for target in base.into_iter().chain(branch) {
+        // A failed fetch does not stop the run: a repository without `origin` (a local-only task) or an offline host
+        // keeps the refs of its last fetch, and the run is told nothing it cannot check itself.
+        if let Err(error) = git.fetch(&target).await {
+            tracing::warn!(%error, task = %job.task, branch = %target, "fetch before a sandboxed start failed");
+        }
+    }
+    Ok(())
+}
+
+/// The base branch of the repository the task works on, from the configuration; `None` when `state.json` does not
+/// hold the task or its repository has no configuration entry.
+async fn base_branch_of(parts: &EngineParts, job: &RunJob) -> Result<Option<BranchName>, RunError> {
+    let state = parts.store.load().await.map_err(|source| RunError::State { source })?;
+    let Some(found) = state.find_task(&job.task) else {
+        return Ok(None);
+    };
+    Ok(parts
+        .config
+        .repo(found.team.repo())
+        .map(|repo| repo.base_branch.clone()))
 }
 
 /// Builds [`TaskPlaces`] for `job`, querying Git for the common and worktree admin directories when present.

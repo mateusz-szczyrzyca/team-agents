@@ -390,6 +390,82 @@ mod sandbox_prepare_tests {
         assert_eq!(status.trim(), "sandbox: writes (files, signals, abstract_sockets)");
     }
 
+    /// Runs `git` with the given arguments in `dir` and returns its trimmed standard output.
+    fn git_out(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("utf8 git output")
+            .trim()
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_sandboxed_start_fetches_the_branch_and_creates_the_agents_branch_directories() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let origin = dir.path().join("origin.git");
+        let worktree = dir.path().join("wt");
+        let other = dir.path().join("other");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &other, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+        let origin_str = origin.to_str().expect("utf8");
+        git_out(
+            dir.path(),
+            &["init", "--quiet", "--bare", "--initial-branch=master", origin_str],
+        );
+        git_out(&worktree, &["init", "--quiet", "--initial-branch=master"]);
+        git_out(
+            &worktree,
+            &identity
+                .iter()
+                .chain(["commit", "--allow-empty", "--quiet", "-m", "first"].iter())
+                .copied()
+                .collect::<Vec<_>>(),
+        );
+        git_out(&worktree, &["remote", "add", "origin", origin_str]);
+        git_out(&worktree, &["push", "--quiet", "origin", "master"]);
+        git_out(
+            dir.path(),
+            &["clone", "--quiet", origin_str, other.to_str().expect("utf8")],
+        );
+        git_out(
+            &other,
+            &identity
+                .iter()
+                .chain(["commit", "--allow-empty", "--quiet", "-m", "second"].iter())
+                .copied()
+                .collect::<Vec<_>>(),
+        );
+        git_out(&other, &["push", "--quiet", "origin", "master"]);
+        let remote_tip = git_out(&origin, &["rev-parse", "refs/heads/master"]);
+
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("writes mode prepares");
+
+        assert_eq!(
+            git_out(&worktree, &["rev-parse", "refs/remotes/origin/master"]),
+            remote_tip
+        );
+        for root in ["refs/heads/agents", "logs/refs/heads/agents"] {
+            let path = worktree.join(".git").join(root).join(ctx.agent.as_str());
+            assert!(path.is_dir(), "{} must exist before the start", path.display());
+        }
+    }
+
     #[tokio::test]
     async fn prepare_wraps_cli_with_teammates_in_full_mode() {
         let dir = outside_tmp_dir();

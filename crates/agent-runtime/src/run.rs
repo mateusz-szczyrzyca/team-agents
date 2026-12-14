@@ -408,6 +408,26 @@ pub enum RunError {
         #[source]
         source: crate::sandbox::RulesError,
     },
+    /// The directory of the agent's own branches could not be created before a sandboxed start.
+    #[error("cannot create the branch directory {path:?} for sandboxed task {task}")]
+    SandboxRefDir {
+        /// The task that could not start.
+        task: TaskId,
+        /// The directory that could not be created.
+        path: PathBuf,
+        /// What the operating system said.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The branch checked out in the worktree of a sandboxed task could not be read before its start.
+    #[error("cannot read the checked-out branch of sandboxed task {task}")]
+    SandboxBranch {
+        /// The task that could not start.
+        task: TaskId,
+        /// Why git failed.
+        #[source]
+        source: GitError,
+    },
     /// The path to the `agent` binary used as the `sandbox-exec` wrapper is not a valid program name.
     #[error("sandbox wrapper path {path:?} is not a valid program")]
     SandboxProgram {

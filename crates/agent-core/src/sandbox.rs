@@ -24,10 +24,10 @@ const WRITABLE_GIT_OBJECTS_SUBDIR: &str = "objects";
 
 /// The ref directory of the agents' own branches, relative to the git common directory: a run of agent `<agent>` may
 /// write `refs/heads/agents/<agent>/` only (its branches are `agents/<agent>/<task>`).
-const AGENT_BRANCH_REF_DIR: &str = "refs/heads/agents";
+pub const AGENT_BRANCH_REF_DIR: &str = "refs/heads/agents";
 
 /// The reflog directory matching [`AGENT_BRANCH_REF_DIR`], relative to the git common directory.
-const AGENT_BRANCH_LOG_DIR: &str = "logs/refs/heads/agents";
+pub const AGENT_BRANCH_LOG_DIR: &str = "logs/refs/heads/agents";
 
 /// Build tool cache directories under `HOME` that sandboxed runs may write.
 const BUILD_CACHE_DIRS: &[&str] = &[".cargo", ".rustup", "go", ".cache"];
