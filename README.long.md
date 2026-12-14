@@ -228,13 +228,15 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   the allowed places. Add the needed path to `[sandbox] extra_writable` or `[sandbox] extra_readable` (an absolute path
   or a path under `~`; the path must exist when the configuration is loaded).
 - **What is not sandboxed and known limits.** Gates and the checks of plans and workers' steps use their own verification sandbox and checkout (see "The gate" and the checks paragraph below it).
-  The daemon keeps gate results, checks, review reports, context snapshots and worker ledgers in
-  `AGENTS_HOME/records/<task>/`, outside a run's writable places and, in `full`, its readable places.
-  Extra places and teammate directories cannot grant access to this directory. The first upgraded start
-  moves existing records there before tasks resume; a protected record wins a collision and the old file
-  is kept as `<name>.old` in the task directory. `records_moved` logs each migrated task and its files.
-  Subsequent starts do not import new files from writable task directories. Removing a task removes
-  its records. Run-authored findings, descriptions, session prompts and questions retain their existing locations.
+  The daemon keeps its records of a task in `AGENTS_HOME/records/<task>/`, outside a run's writable places and, in
+  `full`, its readable places: gate results, checks, review reports, context snapshots, worker ledgers, the session
+  prompt and the fix-pass findings. A run reads the session prompt and the fix-pass findings through disposable copies
+  in its task directory, which the daemon never reads back. A run's PR description and review findings are copied
+  into the records when the run ends, and the daemon trusts only those copies. Extra places and teammate directories
+  cannot grant access to `records/`. The first upgraded start moves existing records there before tasks resume; a
+  protected record wins a collision and the old file is kept as `<name>.old` in the task directory. `records_moved`
+  logs each migrated task and its files. Each category has its own once-only marker, so later starts do not import
+  files that a run has written since. Removing a task removes its records. Questions files keep their location.
   The daemon hosts each sandboxed run's bus outside Landlock; the run cannot write the bus directory or read it
   in `full`. Workspace scanning remains enabled, so delegation refuses immediately when no worker is free.
   The daemon's git in a task's worktree or a verification checkout follows only the gitdir recorded at creation

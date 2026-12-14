@@ -1,0 +1,2 @@
+### Enhancements
+- [agent] [agent-runtime] The daemon keeps the session prompt, the fix-pass findings, the PR description and the review findings of a task in `AGENTS_HOME/records/`: a run reads its session prompt and findings from copies, and the daemon trusts the description and the review findings only once the run has ended and they are copied there. Existing tasks are moved at the first start.
