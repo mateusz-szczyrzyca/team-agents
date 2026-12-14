@@ -316,3 +316,48 @@ async fn records_intake_copies_run_inputs_and_later_writes_do_not_reach_the_copy
         "written after the run"
     );
 }
+
+#[tokio::test]
+async fn records_intake_refuses_an_unreadable_input_and_takes_the_rest() {
+    use agent_runtime::store::StateStore;
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&dir.path().to_str().unwrap().parse().unwrap());
+    let task: TaskId = "task-20261111-153601-k3x9".parse().unwrap();
+    let source = home.task_dir(&task);
+    let records = home.records_dir(&task);
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::write(source.join("description.md"), "readable run text").unwrap();
+    std::fs::write(source.join("description-bin.md"), [0xff_u8, 0xfe]).unwrap();
+    // One byte over the 1 MiB bound of a run input.
+    let too_large = vec![b'a'; (1 << 20) + 1];
+    std::fs::write(source.join("description-big.md"), too_large).unwrap();
+    std::fs::create_dir(source.join("description-dir.md")).unwrap();
+    std::fs::write(records.join("description-big.md"), "old copy").unwrap();
+    let store = StateStore::open(home.clone()).await.unwrap();
+    store.intake_run_inputs(&task).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(records.join("description.md")).unwrap(),
+        "readable run text"
+    );
+    for name in ["description-bin.md", "description-big.md", "description-dir.md"] {
+        assert!(!records.join(name).exists(), "{name} is refused, so it has no copy");
+    }
+}
+
+#[tokio::test]
+async fn records_intake_reports_a_copy_that_cannot_be_removed() {
+    use agent_runtime::store::{StateStore, StoreError};
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&dir.path().to_str().unwrap().parse().unwrap());
+    let task: TaskId = "task-20261111-153601-k3x9".parse().unwrap();
+    std::fs::create_dir_all(home.task_dir(&task)).unwrap();
+    let stale = home.records_dir(&task).join("description-gone.md");
+    std::fs::create_dir_all(&stale).unwrap();
+    let store = StateStore::open(home.clone()).await.unwrap();
+    let error = store
+        .intake_run_inputs(&task)
+        .await
+        .expect_err("a directory is no copy");
+    assert!(matches!(error, StoreError::RemoveCopy { path, .. } if path == stale));
+}
