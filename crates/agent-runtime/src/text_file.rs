@@ -6,16 +6,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::string::FromUtf8Error;
 
+use rustix::fs::OFlags;
 use tokio::io::AsyncReadExt;
-
-/// `O_NONBLOCK` of Linux (the home runs on Linux only, as its service units do): an open of a FIFO returns at once
-/// instead of waiting for a writer. The value is the same on x86-64 and aarch64; `libc` is not a dependency of this
-/// crate, so the constant is written here.
-const O_NONBLOCK: i32 = 0o4000;
-
-/// `O_NOFOLLOW` of Linux: an open of a symbolic link fails instead of opening its target. The value is the same on
-/// x86-64 and aarch64.
-const O_NOFOLLOW: i32 = 0o400_000;
 
 /// Why a text file could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -51,7 +43,7 @@ pub struct TextFile {
 /// # Errors
 /// [`TextFileError`].
 pub async fn read_text_file(path: &Path, limit: usize) -> Result<Option<TextFile>, TextFileError> {
-    read_with_flags(path, limit, O_NONBLOCK).await
+    read_with_flags(path, limit, OFlags::NONBLOCK).await
 }
 
 /// Reads a file that a run wrote, like [`read_text_file`], but never follows a symbolic link: the open fails when
@@ -60,13 +52,15 @@ pub async fn read_text_file(path: &Path, limit: usize) -> Result<Option<TextFile
 /// # Errors
 /// [`TextFileError`]; a symbolic link is a [`TextFileError::Read`].
 pub async fn read_run_input(path: &Path, limit: usize) -> Result<Option<TextFile>, TextFileError> {
-    read_with_flags(path, limit, O_NONBLOCK | O_NOFOLLOW).await
+    read_with_flags(path, limit, OFlags::NONBLOCK | OFlags::NOFOLLOW).await
 }
 
-/// Reads like [`read_text_file`] with the open flags `flags` on top of the read.
-async fn read_with_flags(path: &Path, limit: usize, flags: i32) -> Result<Option<TextFile>, TextFileError> {
+/// Reads like [`read_text_file`] with the open flags `flags` on top of the read. The flags are the Linux values of
+/// `rustix`, so they are right on every architecture the home runs on.
+async fn read_with_flags(path: &Path, limit: usize, flags: OFlags) -> Result<Option<TextFile>, TextFileError> {
     let mut options = tokio::fs::OpenOptions::new();
-    options.read(true).custom_flags(flags);
+    // `open(2)` takes the flags as a C int: the bits are the same, only the Rust type differs.
+    options.read(true).custom_flags(flags.bits().cast_signed());
     let file = match options.open(path).await {
         Ok(file) => file,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
