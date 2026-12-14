@@ -375,14 +375,16 @@ impl Home {
             .join(format!("questions-{number}.set-aside-{copy}.md"))
     }
 
-    /// The copy of the questions number `number` of `task` as the checks asked them, in the task's directory: the text
-    /// the questions file is restored to when a run of the team wrote the answers itself.
+    /// The copy of the questions number `number` of `task` as the harness asked them, in the task's records directory
+    /// (`records/<task>/`), not the run's directory: the text the questions file is restored to when a run of the team
+    /// wrote the answers itself.
     #[must_use]
     pub fn questions_asked_file(&self, task: &TaskId, number: NonZeroU32) -> PathBuf {
         self.records_dir(task).join(format!("questions-{number}.asked.md"))
     }
 
-    /// The set-aside copy number `copy` of a stray questions file number `number` of `task`, in the task's directory.
+    /// The set-aside copy number `copy` of a stray questions file number `number` of `task`, in the task's records directory
+    /// (`records/<task>/`), where the human's copy lies.
     #[must_use]
     pub fn questions_set_aside_file(&self, task: &TaskId, number: NonZeroU32, copy: NonZeroU32) -> PathBuf {
         self.records_dir(task)

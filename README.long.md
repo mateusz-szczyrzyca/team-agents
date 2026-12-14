@@ -2155,7 +2155,7 @@ Before the harness writes its own question, any different copy that already has 
 Only the human answers any question the harness asks (checks before a review, plan, tiers, split, last step, or publication). When the answers of such a file are found marked
 `**ANSWERED**` and a recorded step of a run of the team — an edit, a shell command or a tool call that names the file — wrote
 it after the harness asked, the answers are not taken: the task stays on the same questions, the copy is put back as the
-harness asked it (from `questions-<n>.asked.md` in the records of the task; a non-checks question asked by an earlier version has no copy and is adopted as before, while an earlier-version checks file is left as it is and the notification says so), `questions_self_answered` is logged as a warning with the `run`, the `at` and
+harness asked it (from `questions-<n>.asked.md` in the records of the task; every saved questions file is checked, also a question asked by an earlier version that has no copy; an earlier-version checks file is left as it is and the notification says so), `questions_self_answered` is logged as a warning with the `run`, the `at` and
 the `evidence`, and you are told which run wrote them. Answer the copy again or with `agent answer`, which is never
 checked. A one-line shell command that only reads the file does not count: one whose commands naming the file are
 `grep`, `head`, `tail`, `wc`, `rg` without `--pre`, or `sed -n` with scripts that only print lines by number or pattern

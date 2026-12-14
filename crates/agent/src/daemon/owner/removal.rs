@@ -904,7 +904,10 @@ impl Owner {
         self.holds.retain(|task, _| !gone(task));
         self.shift_tracking.gate_spans.retain(|task, _| !gone(task));
         self.incomplete.retain(|task, _| !gone(task));
-        self.watched.retain(|task| !gone(task));
+        let unwatched: Vec<TaskId> = self.watched.iter().filter(|task| gone(task)).cloned().collect();
+        for task in &unwatched {
+            self.release_watch(task);
+        }
         self.cancels.retain(|task, _| !gone(task));
         self.gate_stops.retain(|task, _| !gone(task));
         self.task_plans.retain(|task, _| !gone(task));

@@ -2594,6 +2594,7 @@ impl Owner {
         self.keep_plan_out_of_delivery(task, &located).await;
         if let Err(refusal) = self.task_git.check(task) {
             self.task_git.acknowledge(task);
+            self.release_watch(task);
             return self.failed(task, refusal.failure_reason()).await;
         }
         self.attach_session(task, run.session.clone())?;
@@ -2609,6 +2610,15 @@ impl Owner {
                 &task.as_str(),
                 &format!("number={number}, why={why:?}, reported={reported_end:?}"),
             );
+        }
+        if !matches!(
+            run.classified.end,
+            RunEnd::Reported {
+                outcome: RunOutcome::Questions
+            }
+        ) {
+            // Nothing waits for a save of the questions when the run ends without any: the watches go.
+            self.release_watch(task);
         }
         let settled = settle(
             located.role,

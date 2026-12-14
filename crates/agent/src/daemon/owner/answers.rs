@@ -178,27 +178,46 @@ impl Owner {
             return;
         }
         let home = self.parts.store.home();
-        match watcher
-            .watch(&home.records_dir(task))
-            .and_then(|()| watcher.watch(&home.task_dir(task)))
-        {
-            Ok(()) => {
-                self.watched.insert(task.clone());
-            }
-            Err(error) => {
+        let records = home.records_dir(task);
+        if let Err(error) = watcher.watch(&records) {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                error = %error_chain(&error),
+                "a save of the questions file is not noticed: answer with `agent answer`"
+            );
+            return;
+        }
+        if let Err(error) = watcher.watch(&home.task_dir(task)) {
+            // Roll back the first watch: a half-made pair would leak the records' watch, as nothing records it.
+            if let Err(unwatch) = watcher.unwatch(&records) {
                 tracing::warn!(
                     event = LogEvent::QuestionsFileInvalid.as_str(),
                     task = %task,
-                    error = %error_chain(&error),
-                    "a save of the questions file is not noticed: answer with `agent answer`"
+                    error = %error_chain(&unwatch),
+                    "the watch on the records of the questions cannot be let go after a failed watch"
                 );
             }
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                error = %error_chain(&error),
+                "a save of the questions file is not noticed: answer with `agent answer`"
+            );
+            return;
         }
+        self.watched.insert(task.clone());
     }
 
-    /// Stops watching the directories of `task`, whose questions are answered.
+    /// Stops watching the directories of `task`, whose questions are answered, and forgets the task's incomplete copy.
     fn unwatch_task(&mut self, task: &TaskId) {
         self.incomplete.remove(task);
+        self.release_watch(task);
+    }
+
+    /// Lets go of the watches on the records and the task's directory, if the task holds them. A run that ends without
+    /// questions calls it: nothing is waiting for a save then, and the watches would otherwise stay for the daemon's life.
+    pub(super) fn release_watch(&mut self, task: &TaskId) {
         if !self.watched.remove(task) {
             return;
         }
