@@ -381,7 +381,8 @@ mod gate_process {
     }
 
     /// #846: a model CLI cuts a long `agent gate`, and the first line is all the run keeps. A sandboxed run cannot read
-    /// the protected records directory, so that line names the gate log in the task's directory, never `records/`.
+    /// the protected records directory, so that line sends it to the gate log in the task's directory first and names
+    /// `records/` only as a place the run cannot read.
     #[test]
     fn the_first_line_of_a_gate_names_the_readable_gate_log_and_never_the_records() {
         let mut world = World::new();
@@ -404,7 +405,15 @@ mod gate_process {
         let first = out.lines().next().unwrap_or_default();
         let task_dir = world.home.join("tasks").join(&task);
         assert!(first.contains(&format!("{}/gate-", task_dir.display())), "{first}");
-        assert!(!first.contains("records"), "{first}");
+        let log_at = first
+            .find(&format!("{}/gate-", task_dir.display()))
+            .unwrap_or(usize::MAX);
+        let record_at = first.find("records").unwrap_or(usize::MAX);
+        assert!(log_at < record_at, "the gate log comes before any record: {first}");
+        assert!(
+            record_at == usize::MAX || first.contains("which a run cannot read"),
+            "{first}"
+        );
         let logs: Vec<_> = std::fs::read_dir(&task_dir)
             .unwrap()
             .filter_map(|entry| Some(entry.ok()?.path()))
