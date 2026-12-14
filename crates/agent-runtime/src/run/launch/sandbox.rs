@@ -46,6 +46,8 @@ struct ResolvedContext {
     teammate_places: Vec<TeammatePlaces>,
     /// Repository main checkout outside its git directory (never granted readable or writable).
     repo_checkout: Option<AbsolutePath>,
+    /// The base branch of the task's repository, whose `origin/<base>` is fetched before a sandboxed start.
+    base_branch: Option<BranchName>,
 }
 
 /// Applies the configured Landlock sandbox to `process` if the agent's effective mode is not [`SandboxMode::Off`].
@@ -100,7 +102,7 @@ pub(super) async fn apply_sandbox_with_git(
         return Ok(());
     }
 
-    prepare_sandbox_refs(parts, job, git, context.agent.as_ref()).await?;
+    prepare_sandbox_refs(job, git, context.agent.as_ref(), context.base_branch.as_ref()).await?;
     let task_places = build_task_places(parts, job, git, &context).await?;
     let agent_config = AgentSandboxConfig {
         cli: job.cli,
@@ -407,6 +409,7 @@ async fn resolve_context(
             agent_label: ctx.agent.as_str().to_owned(),
             teammate_places: ctx.teammate_places.clone(),
             repo_checkout: ctx.repo_checkout.clone(),
+            base_branch: ctx.base_branch.clone(),
         });
     }
 
@@ -427,6 +430,10 @@ async fn resolve_context(
             agent_label: name_str.to_owned(),
             teammate_places,
             repo_checkout: None,
+            base_branch: parts
+                .config
+                .repo(found.team.repo())
+                .map(|repo| repo.base_branch.clone()),
         });
     }
 
@@ -443,6 +450,7 @@ async fn resolve_context(
         agent_label: job.identity.name().to_owned(),
         teammate_places: Vec::new(),
         repo_checkout: None,
+        base_branch: None,
     })
 }
 
@@ -471,10 +479,10 @@ fn collect_teammate_places(home: &Home, team: &Team, self_task: &TaskId) -> Resu
 /// directories of the agent's own branches exist, and `origin/<base>` and the run's branch are fetched into
 /// `refs/remotes/`, which the run cannot write. A worktree without a git common directory has no refs to prepare.
 async fn prepare_sandbox_refs(
-    parts: &EngineParts,
     job: &RunJob,
     git: &crate::git::Git,
     agent: Option<&AgentName>,
+    base: Option<&BranchName>,
 ) -> Result<(), RunError> {
     let common = match git.common_dir().await {
         Ok(path) => path,
@@ -496,13 +504,11 @@ async fn prepare_sandbox_refs(
                 })?;
         }
     }
-    // A standalone run has no base in `state.json`: it has no base to fetch.
-    let base = base_branch_of(parts, job).await?;
     let branch = git.current_branch().await.map_err(|source| RunError::SandboxBranch {
         task: job.task.clone(),
         source,
     })?;
-    for target in base.into_iter().chain(branch) {
+    for target in base.cloned().into_iter().chain(branch) {
         // A failed fetch does not stop the run: a repository without `origin` (a local-only task) or an offline host
         // keeps the refs of its last fetch, and the run is told nothing it cannot check itself.
         if let Err(error) = git.fetch(&target).await {
@@ -510,19 +516,6 @@ async fn prepare_sandbox_refs(
         }
     }
     Ok(())
-}
-
-/// The base branch of the repository the task works on, from the configuration; `None` when `state.json` does not
-/// hold the task or its repository has no configuration entry.
-async fn base_branch_of(parts: &EngineParts, job: &RunJob) -> Result<Option<BranchName>, RunError> {
-    let state = parts.store.load().await.map_err(|source| RunError::State { source })?;
-    let Some(found) = state.find_task(&job.task) else {
-        return Ok(None);
-    };
-    Ok(parts
-        .config
-        .repo(found.team.repo())
-        .map(|repo| repo.base_branch.clone()))
 }
 
 /// Builds [`TaskPlaces`] for `job`, querying Git for the common and worktree admin directories when present.

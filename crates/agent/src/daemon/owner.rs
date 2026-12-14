@@ -2034,11 +2034,17 @@ impl Owner {
             }
             None => Vec::new(),
         };
+        let base_branch = self
+            .parts
+            .state
+            .team(&located.team)
+            .and_then(|team| self.parts.settings.config.repo(team.repo()))
+            .map(|repo| repo.base_branch.clone());
         Some(SandboxRunContext {
             agent,
             teammate_places,
             repo_checkout: None,
-            base_branch: None,
+            base_branch,
         })
     }
 
@@ -2059,7 +2065,12 @@ impl Owner {
             agent: worker.clone(),
             teammate_places,
             repo_checkout: None,
-            base_branch: None,
+            base_branch: self
+                .parts
+                .settings
+                .config
+                .repo(repo)
+                .map(|repo| repo.base_branch.clone()),
         }
     }
 
