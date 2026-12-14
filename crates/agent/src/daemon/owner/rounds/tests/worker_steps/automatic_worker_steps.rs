@@ -1054,8 +1054,8 @@ async fn records_worker_assignment_refreshes_an_untrusted_guard_copy() {
     owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
     let trusted = record(&daemon);
     assert_eq!(
-        std::fs::read_to_string(&copy).unwrap(),
-        serde_json::to_string(&trusted).unwrap()
+        serde_json::from_slice::<WorkerSteps>(&std::fs::read(&copy).unwrap()).unwrap(),
+        trusted
     );
     std::fs::write(&copy, "forged again").unwrap();
     owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
