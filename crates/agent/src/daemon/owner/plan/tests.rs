@@ -5153,3 +5153,72 @@ async fn a_save_failure_before_starting_plan_checks_removes_the_prepared_checkou
     );
     assert!(owner.checks.is_empty());
 }
+
+/// Starts a `sleep` in its own process group, as a command check of a dead daemon would run, and returns it with the
+/// start time its record must carry.
+fn leftover_check_process() -> (std::process::Child, u64) {
+    use std::os::unix::process::CommandExt;
+
+    let child = std::process::Command::new("sleep")
+        .arg("300")
+        .process_group(0)
+        .spawn()
+        .expect("spawn sleep");
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).expect("read stat");
+    // Fields after the command name, which is in parentheses: the state is the third field of the file, the start time
+    // the twenty-second.
+    let after_name = stat.rsplit_once(") ").expect("stat has a command name").1;
+    let ticks = after_name
+        .split_whitespace()
+        .nth(19)
+        .expect("stat has a start time")
+        .parse()
+        .expect("start time is a number");
+    (child, ticks)
+}
+
+#[test]
+fn a_directory_in_tasks_that_is_not_a_task_does_not_stop_the_recovery() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let tasks = dir.path();
+    let probe = tasks.join("workspace-probe");
+    std::fs::create_dir_all(&probe).expect("probe directory");
+    std::fs::write(probe.join("request-workspace-1.json"), "{}").expect("probe file");
+    let task_dir = tasks.join(task(1).as_str());
+    let checks = task_dir.join("checks");
+    std::fs::create_dir_all(&checks).expect("checks directory");
+    let (mut child, ticks) = leftover_check_process();
+    std::fs::write(checks.join("running"), format!("{} {ticks}\n", child.id())).expect("record");
+
+    let result = super::end_leftover_checks_in(tasks);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            break Some(status);
+        }
+        if std::time::Instant::now() >= deadline {
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    if status.is_none() {
+        child.kill().expect("cleanup kill");
+        child.wait().expect("cleanup wait");
+    }
+    assert!(result.is_ok(), "{result:?}");
+    assert!(status.is_some(), "the leftover check of the valid task is ended");
+    assert!(!checks.join("running").exists(), "its record is removed");
+}
+
+#[test]
+fn a_non_utf8_name_in_tasks_does_not_stop_the_recovery() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir(dir.path().join(std::ffi::OsStr::from_bytes(b"bad-\xff"))).expect("directory");
+
+    let result = super::end_leftover_checks_in(dir.path());
+
+    assert!(result.is_ok(), "{result:?}");
+}
