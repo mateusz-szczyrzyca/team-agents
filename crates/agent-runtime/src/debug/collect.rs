@@ -408,6 +408,18 @@ impl Collection {
         );
         for (role, member) in roster {
             self.task(home, member, role).await?;
+            let worktree = home.worktree_dir(team.repo(), member.task());
+            match super::toolchain::describe(&worktree, Path::new("rustup")).await {
+                Ok(Some(line)) => {
+                    let status = self.sandbox.entry(member.task().clone()).or_default();
+                    if !status.is_empty() {
+                        status.push('\n');
+                    }
+                    status.push_str(&line);
+                }
+                Ok(None) => {}
+                Err(error) => self.failed(format!("Rust toolchain ({})", member.task()), error_chain(&error)),
+            }
         }
         self.git(home, team).await;
         self.history(home, team).await?;
