@@ -242,6 +242,9 @@ fn first_sections(
     if let Some(section) = serena_section(input.kind, input.serena) {
         sections.push(texts.harness.render(section, &Variables::new())?);
     }
+    if input.sandboxed {
+        sections.push(texts.harness.render(HarnessPrompt::Sandbox, &Variables::new())?);
+    }
     sections.extend([
         texts
             .harness
