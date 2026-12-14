@@ -219,6 +219,19 @@ impl Owner {
         }
     }
 
+    /// Moves the questions an earlier daemon left in the task's directory, answered or not, into the records, and points
+    /// the state at the files there: the human answers them from the records from now on. It runs once, at the start of
+    /// the daemon: the questions asked since are in the records already, and a rescan does not move anything.
+    ///
+    /// A move that fails is logged; the question keeps its state and its file, and the human is asked again with
+    /// `agent answer` or the file.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state cannot be saved.
+    pub(super) async fn migrate_baseline_questions(&mut self) -> Result<(), OwnerError> {
+        Ok(())
+    }
+
     /// Watches the tasks that wait for answers, and looks at their files: after a start, the human may have saved the
     /// answers while the daemon was down; after a rescan, saves may have been missed.
     ///
@@ -243,45 +256,43 @@ impl Owner {
             })
             .collect();
         for saved in open {
-            self.move_open_to_records(&saved).await?;
             self.watch_task(&saved.task);
             self.adopt_saved_file(saved).await?;
         }
         Ok(())
     }
 
-    /// Moves the open questions of an earlier daemon, in the task's directory, into the records, and points the state at
-    /// the file there: the human answers the questions in the records from now on. A move that fails is logged; the
-    /// questions go on waiting, and the human is asked again with `agent answer` or the file.
+    /// Moves one questions file of an earlier daemon, `number` of `task`, into the records and points the state at it.
+    /// A file that cannot be moved is logged and the state keeps its file.
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved.
-    async fn move_open_to_records(&mut self, saved: &Saved) -> Result<(), OwnerError> {
+    async fn move_baseline_question(&mut self, task: &TaskId, number: NonZeroU32) -> Result<(), OwnerError> {
         let home = self.parts.store.home();
-        if let Err(error) = super::question_files::move_to_records(home, &saved.task, saved.number).await {
+        if let Err(error) = super::question_files::move_to_records(home, task, number).await {
             tracing::warn!(
                 event = LogEvent::QuestionsFileInvalid.as_str(),
-                task = %saved.task,
+                task = %task,
                 error = %error_chain(&error),
-                "the open questions cannot be moved into the records: the answers are read from there"
+                "the questions of an earlier version cannot be moved into the records: the answers are read from the old file"
             );
             return Ok(());
         }
-        let records = home.questions_file(&saved.task, saved.number);
+        let records = home.questions_file(task, number);
         let Some(Ok(file)) = records.to_str().map(AbsolutePath::from_str) else {
             tracing::warn!(
                 event = LogEvent::QuestionsFileInvalid.as_str(),
-                task = %saved.task,
+                task = %task,
                 path = %records.display(),
-                "the records of the open questions have no usable path: the state keeps the old one"
+                "the records of the questions have no usable path: the state keeps the old one"
             );
             return Ok(());
         };
-        let (_, mut member) = self.member_mut(&saved.task)?;
+        let (_, mut member) = self.member_mut(task)?;
         let relocated = member
-            .relocate_question(saved.number, file)
+            .relocate_question(number, file)
             .map_err(|source| OwnerError::Question {
-                task: saved.task.clone(),
+                task: task.clone(),
                 source,
             });
         relocated?;

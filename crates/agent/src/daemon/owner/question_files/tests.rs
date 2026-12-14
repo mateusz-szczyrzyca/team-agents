@@ -463,3 +463,76 @@ async fn a_symbolic_link_in_the_task_directory_is_not_moved_into_the_records() {
     );
     assert!(!home.questions_file(&task_id, nz(1)).exists());
 }
+
+/// A baseline question of task 1 in the task's directory, as an earlier version left it, with its file written.
+fn baseline_question_file(daemon: &Daemon) -> std::path::PathBuf {
+    let path = daemon.home.task_dir(&task(1)).join("questions-1.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "## 1. Split?\na) yes\n").unwrap();
+    path
+}
+
+#[tokio::test]
+async fn an_open_question_of_an_earlier_version_moves_into_the_records_at_start() {
+    use agent_core::config::AbsolutePath;
+    use agent_core::state::Question;
+    use std::str::FromStr;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let path = baseline_question_file(&daemon);
+    {
+        let (_, mut member) = owner.parts.state.find_task_mut(&task(1)).unwrap();
+        member
+            .begin_run("run-20261205-093000-0001".parse().unwrap(), at(2), None)
+            .unwrap();
+        member
+            .ask_question(Question::new(
+                nz(1),
+                AbsolutePath::from_str(path.to_str().unwrap()).unwrap(),
+                at(1),
+            ))
+            .unwrap();
+    }
+
+    owner.migrate_baseline_questions().await.unwrap();
+
+    let records = daemon.home.questions_file(&task(1), nz(1));
+    assert!(records.exists(), "the question is not in the records");
+    assert!(!path.exists(), "the question is still in the task's directory");
+    let member = owner.parts.state.find_task(&task(1)).unwrap().member;
+    assert_eq!(member.questions()[0].file().as_path(), records);
+}
+
+#[tokio::test]
+async fn an_answered_question_of_an_earlier_version_moves_into_the_records_at_start() {
+    use agent_core::config::AbsolutePath;
+    use agent_core::state::{AnsweredVia, Question};
+    use std::str::FromStr;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let path = baseline_question_file(&daemon);
+    {
+        let (_, mut member) = owner.parts.state.find_task_mut(&task(1)).unwrap();
+        member
+            .begin_run("run-20261205-093000-0001".parse().unwrap(), at(2), None)
+            .unwrap();
+        member
+            .ask_question(Question::new(
+                nz(1),
+                AbsolutePath::from_str(path.to_str().unwrap()).unwrap(),
+                at(1),
+            ))
+            .unwrap();
+        member.answer_question(nz(1), at(3), AnsweredVia::SavedFile).unwrap();
+    }
+
+    owner.migrate_baseline_questions().await.unwrap();
+
+    let records = daemon.home.questions_file(&task(1), nz(1));
+    assert!(records.exists(), "the answered question is not in the records");
+    assert!(!path.exists(), "the answered question is still in the task's directory");
+    let member = owner.parts.state.find_task(&task(1)).unwrap().member;
+    assert_eq!(member.questions()[0].file().as_path(), records);
+}

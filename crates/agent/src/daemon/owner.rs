@@ -1168,6 +1168,7 @@ impl Owner {
         let mut alive_at = None;
         self.write_heartbeat(now, &mut alive_at).await;
         self.recover().await?;
+        self.migrate_baseline_questions().await?;
         self.adopt_open_questions().await?;
         let mut retained_at = None;
         let mut idle_checked_at: Option<Timestamp> = None;
