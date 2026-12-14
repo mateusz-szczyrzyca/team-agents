@@ -969,11 +969,17 @@ async fn letting_go_of_the_watch_of_a_task_forgets_it() {
     std::fs::create_dir_all(daemon.home.records_dir(&task(1))).unwrap();
     std::fs::create_dir_all(daemon.home.task_dir(&task(1))).unwrap();
     owner.watch_task(&task(1));
-    assert!(owner.watched.contains(&task(1)), "the task's directories are watched after a watch is put");
+    assert!(
+        owner.watched.contains(&task(1)),
+        "the task's directories are watched after a watch is put"
+    );
     owner.release_watch(&task(1));
     assert!(!owner.watched.contains(&task(1)), "the released watch is forgotten");
     owner.release_watch(&task(1));
-    assert!(!owner.watched.contains(&task(1)), "releasing a task that is not watched changes nothing");
+    assert!(
+        !owner.watched.contains(&task(1)),
+        "releasing a task that is not watched changes nothing"
+    );
 }
 
 /// A watch whose second directory cannot be watched is not kept: the task is not marked as watched, so the next
@@ -984,5 +990,8 @@ async fn a_watch_whose_task_directory_is_missing_is_not_kept() {
     let (mut owner, _sinks) = daemon.bare_owner().await;
     std::fs::create_dir_all(daemon.home.records_dir(&task(1))).unwrap();
     owner.watch_task(&task(1));
-    assert!(!owner.watched.contains(&task(1)), "a half-made watch of the task is not kept");
+    assert!(
+        !owner.watched.contains(&task(1)),
+        "a half-made watch of the task is not kept"
+    );
 }

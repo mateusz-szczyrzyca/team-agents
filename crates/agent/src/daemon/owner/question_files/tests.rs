@@ -749,7 +749,11 @@ async fn a_moved_answered_baseline_question_is_read_from_the_records_at_start() 
     let recorded = member.questions()[0].file().as_path().to_path_buf();
     assert_eq!(recorded, records, "the state keeps the old file");
     let loaded = crate::daemon::questions::read(&recorded).await;
-    assert!(loaded.is_ok(), "the start reads the answers from {}", recorded.display());
+    assert!(
+        loaded.is_ok(),
+        "the start reads the answers from {}",
+        recorded.display()
+    );
 }
 
 /// A daemon whose task 1 waits for question 1 in the file an earlier version left in the task's directory: the state
@@ -781,7 +785,12 @@ fn daemon_with_a_baseline_question() -> Daemon {
             ))
             .unwrap();
         member
-            .end_run(at(0), RunEnd::Reported { outcome: RunOutcome::Questions })
+            .end_run(
+                at(0),
+                RunEnd::Reported {
+                    outcome: RunOutcome::Questions,
+                },
+            )
             .unwrap();
         member.transition(agent_core::status::TaskStatus::Questions).unwrap();
     }
