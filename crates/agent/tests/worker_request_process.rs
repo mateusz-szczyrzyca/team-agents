@@ -3201,7 +3201,19 @@ Integrate the guide.
             .join(&worker_task)
             .join(".fake-prompt-1");
         // A sandboxed run starts its CLI a moment after its request shows as running: wait for the prompt file.
-        eventually("the first prompt of the pool worker", || prompt_path.exists());
+        let runs_dir = world.home.join("tasks").join(&worker_task).join("runs");
+        let deadline = std::time::Instant::now() + PATIENCE;
+        while !prompt_path.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            prompt_path.exists(),
+            "no first prompt at {}; requests: {}; runs: {:?}",
+            prompt_path.display(),
+            serde_json::Value::Object(world.requests()),
+            std::fs::read_dir(&runs_dir)
+                .map(|dir| dir.filter_map(Result::ok).map(|e| e.file_name()).collect::<Vec<_>>()),
+        );
         std::fs::read_to_string(&prompt_path).unwrap()
     }
 
