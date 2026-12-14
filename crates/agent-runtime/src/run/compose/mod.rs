@@ -102,6 +102,9 @@ pub struct PromptInput<'a> {
     pub checkpoint: Option<&'a str>,
     /// Whether the run is given Serena, whose section a first prompt then has.
     pub serena: Serena,
+    /// Whether the run is sandboxed (its agent's sandbox mode is not `off`): its first prompt then says which refs the
+    /// harness fetched before the run and that `git fetch` fails in the sandbox.
+    pub sandboxed: bool,
 }
 
 /// An item of the team a coordinator leads, and who has it.

@@ -33,6 +33,7 @@ async fn an_ordinary_coordinators_reported_resume_does_not_repeat_the_role() {
         team_items: &[],
         checkpoint: None,
         serena: Serena::Given,
+        sandboxed: false,
     };
     let prompt = compose(&texts, &input).unwrap();
     assert!(!prompt.contains("# Your role: coordinator"), "{prompt}");
@@ -79,6 +80,7 @@ async fn reported_resumes_repeat_only_changed_items_and_the_coordinators_team() 
             team_items: if role == Role::Coordinator { &team_items } else { &[] },
             checkpoint: None,
             serena: Serena::Given,
+            sandboxed: false,
         };
         let prompt = compose(
             &PromptTexts {
@@ -140,6 +142,7 @@ async fn solo_prompt_of_item(kind: PromptKind, plan: PlanStart) -> String {
         team_items: &[],
         checkpoint: None,
         serena: Serena::Given,
+        sandboxed: false,
     };
     compose_with_plan(
         &PromptTexts {
@@ -215,6 +218,7 @@ async fn solo_prompt_of_item_with(kind: PromptKind, plan: PlanStart, item_change
         team_items: &[],
         checkpoint: None,
         serena: Serena::Given,
+        sandboxed: false,
     };
     compose_with_plan(
         &PromptTexts {

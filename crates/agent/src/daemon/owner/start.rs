@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_core::cli::{McpServerKind, RunMode, SessionId};
-use agent_core::config::{AbsolutePath, CliArgs, CommandLine, Config, InvalidValue, ModelName, PublicationMode};
+use agent_core::config::{
+    AbsolutePath, CliArgs, CommandLine, Config, InvalidValue, ModelName, PublicationMode, SandboxMode,
+};
 use agent_core::decide::outcome::{NO_STATUS_RETRIES, consecutive_no_status};
 use agent_core::history::RunWhy;
-use agent_core::ids::{BranchName, GenerateIdError, InvalidBranchName, InvalidName, RunId, TaskId};
+use agent_core::ids::{AgentName, BranchName, GenerateIdError, InvalidBranchName, InvalidName, RunId, TaskId};
 use agent_core::kinds::{CliKind, Role};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{HarnessPrompt, Variables};
@@ -179,6 +181,15 @@ struct AgentSetup {
     context: Option<u64>,
     /// The most tokens the model writes in one answer, from the agent's `output`.
     output: Option<u64>,
+}
+
+/// Whether the run of `participant` is sandboxed: its agent's effective sandbox mode is not `off`.
+fn sandboxed_run(config: &Config, participant: &Participant) -> bool {
+    let mode = match participant {
+        Participant::Normal(name) | Participant::Worker(name) => config.sandbox_mode_of(name),
+        Participant::Investigator(name) => config.sandbox_mode_of(&AgentName::from(name)),
+    };
+    mode != SandboxMode::Off
 }
 
 /// The CLI, model, arguments and window the configuration gives `participant`.
@@ -486,6 +497,7 @@ pub(super) async fn plan(
         // Checkpoints live on the agentbus, which a team's life (the next item) creates: none yet.
         checkpoint: None,
         serena: Serena::of(&mcp_servers),
+        sandboxed: sandboxed_run(config, participant),
     };
     let texts = PromptTexts {
         harness: ctx.texts,

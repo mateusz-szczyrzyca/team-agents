@@ -85,6 +85,7 @@ mod run_compose {
                 team_items: &[],
                 checkpoint: None,
                 serena: Serena::Without,
+                sandboxed: false,
             }
         }
 
