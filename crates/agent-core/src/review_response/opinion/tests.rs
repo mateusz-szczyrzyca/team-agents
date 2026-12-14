@@ -264,3 +264,80 @@ fn minor_answers_do_not_block_opinion_protocol() {
         assert_eq!(parse_lead(&text, &open, Permission::Enabled), Ok(expected));
     }
 }
+
+/// The human answers of one round that name `findings` as accepted, in the questions file `questions`.
+fn accepted_by(questions: u32, findings: &[u32]) -> HumanAcceptances {
+    let mut accepted = HumanAcceptances::default();
+    for &finding in findings {
+        accepted.insert(NonZeroU32::new(questions).unwrap(), NonZeroU32::new(finding).unwrap());
+    }
+    accepted
+}
+
+/// An open blocker numbered 21, the finding of the ACCEPTED tests.
+fn blocker_21() -> OpenFinding {
+    OpenFinding {
+        number: NonZeroU32::new(21).unwrap(),
+        ..finding(Severity::Blocker, false)
+    }
+}
+
+// Rule: a blocker is accepted as a known limitation only when the human's answer in questions-K names it (#842).
+#[test]
+fn an_accepted_line_named_by_a_human_answer_is_read() {
+    let result = parse_lead_accepting(
+        "FINDING 21: ACCEPTED — questions-8: known limitation",
+        &[blocker_21()],
+        Permission::Disabled,
+        &accepted_by(8, &[21]),
+    );
+
+    assert_eq!(
+        result,
+        Ok(vec![(
+            NonZeroU32::new(21).unwrap(),
+            LeadAnswer::Accepted {
+                questions: NonZeroU32::new(8).unwrap(),
+                why: "known limitation".to_owned(),
+            }
+        )])
+    );
+}
+
+#[test]
+fn an_accepted_line_without_a_human_answer_naming_the_finding_is_refused() {
+    for accepted in [accepted_by(8, &[20]), HumanAcceptances::default()] {
+        let result = parse_lead_accepting(
+            "FINDING 21: ACCEPTED — questions-8: known limitation",
+            &[blocker_21()],
+            Permission::Enabled,
+            &accepted,
+        );
+
+        assert!(
+            matches!(
+                result,
+                Err(OpinionError::Forbidden { number, reason: Refusal::NotAcceptedByHuman, .. })
+                    if number == NonZeroU32::new(21).unwrap()
+            ),
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn an_accepted_line_is_refused_by_parse_lead() {
+    let result = parse_lead(
+        "FINDING 21: ACCEPTED — questions-8: known limitation",
+        &[blocker_21()],
+        Permission::Enabled,
+    );
+
+    assert!(
+        matches!(
+            result,
+            Err(OpinionError::Forbidden { reason: Refusal::NotAcceptedByHuman, .. })
+        ),
+        "{result:?}"
+    );
+}

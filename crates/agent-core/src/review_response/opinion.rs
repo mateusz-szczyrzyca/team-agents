@@ -92,6 +92,8 @@ pub enum Refusal {
     NotBlocker,
     /// The finding already had its one second opinion.
     AlreadyAsked,
+    /// The lead asked to accept the finding, but no answer of the human names it.
+    NotAcceptedByHuman,
 }
 
 /// Configuration permission, kept explicit at the pure protocol boundary.
@@ -125,6 +127,49 @@ pub enum LeadAnswer {
     Explained(String),
     /// One investigator must check this blocker with the supplied reason.
     SecondOpinion(Evidence),
+    /// The human accepted the finding as a known limitation in their answer to the questions file number `questions`.
+    Accepted {
+        /// Number of the human-answered questions file that names the finding.
+        questions: NonZeroU32,
+        /// The lead's reason, as written after the questions reference.
+        why: String,
+    },
+}
+
+/// The findings that the human named as accepted, by the questions file (of this round) that names them.
+///
+/// Built by the daemon from the questions files the human answered after the round opened; an empty value accepts
+/// nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HumanAcceptances(std::collections::BTreeMap<NonZeroU32, std::collections::BTreeSet<NonZeroU32>>);
+
+impl HumanAcceptances {
+    /// Records that the questions file `questions` names the finding `finding` as accepted by the human.
+    pub fn insert(&mut self, questions: NonZeroU32, finding: NonZeroU32) {
+        self.0.entry(questions).or_default().insert(finding);
+    }
+
+    /// Whether the questions file `questions` names the finding `finding` as accepted by the human.
+    #[must_use]
+    pub fn names(&self, questions: NonZeroU32, finding: NonZeroU32) -> bool {
+        self.0
+            .get(&questions)
+            .is_some_and(|findings| findings.contains(&finding))
+    }
+}
+
+/// Reads the response like [`parse_lead`], and also an `ACCEPTED` line that `accepted` names.
+///
+/// # Errors
+/// Returns [`OpinionError`] for malformed, duplicated, missing or forbidden answers.
+pub fn parse_lead_accepting(
+    text: &str,
+    open: &[OpenFinding],
+    permission: Permission,
+    accepted: &HumanAcceptances,
+) -> Result<Vec<(NonZeroU32, LeadAnswer)>, OpinionError> {
+    let _ = (text, open, permission, accepted);
+    Ok(Vec::new())
 }
 
 /// The numbers of the findings that `text` answers on a line of its own outside a fenced block, in any form: the

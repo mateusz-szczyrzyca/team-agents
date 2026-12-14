@@ -129,6 +129,7 @@ impl Findings {
                 LeadAnswer::Fixed => {
                     self.fixed.entry(pass).or_default().insert(*number);
                 }
+                LeadAnswer::Accepted { .. } => {}
                 LeadAnswer::Explained(why) => {
                     self.unfix(pass, *number);
                     if let Some(disputes) = &mut self.disputes {

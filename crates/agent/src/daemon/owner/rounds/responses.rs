@@ -444,7 +444,7 @@ fn fix_answer(
                         LeadAnswer::Explained(why) => {
                             Some((number, agent_core::review_response::Response::Explained(why)))
                         }
-                        LeadAnswer::SecondOpinion(_) => None,
+                        LeadAnswer::SecondOpinion(_) | LeadAnswer::Accepted { .. } => None,
                     })
                     .collect()
             }),
