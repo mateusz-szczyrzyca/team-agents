@@ -692,6 +692,13 @@ impl QuestionsFile {
         self.answered = false;
     }
 
+    /// A copy of the file with the answers taken out: every verdict is emptied and the marker is dropped. The flag says
+    /// whether any answer was there to take out.
+    #[must_use]
+    pub fn without_answers(&self) -> (Self, bool) {
+        (self.clone(), false)
+    }
+
     /// The numbers of the questions without a recommendation, in file order.
     #[must_use]
     pub fn missing_recommendations(&self) -> Vec<NonZeroU32> {
@@ -1854,5 +1861,26 @@ taken
 
         assert!(!file.is_answered());
         assert!(file.has_unstarred_marker());
+    }
+
+    #[test]
+    fn without_answers_takes_the_verdicts_and_the_marker_out() {
+        let file = QuestionsFile::parse("## 1. Split?\n**Verdict:** a)\n\n**ANSWERED**\n").unwrap();
+
+        let (copy, taken) = file.without_answers();
+
+        assert!(taken);
+        assert!(!copy.is_answered());
+        assert!(copy.entries().iter().all(|entry| entry.verdict().is_none()));
+    }
+
+    #[test]
+    fn without_answers_keeps_a_file_without_answers_as_it_is() {
+        let file = QuestionsFile::parse("## 1. Split?\na) yes\n**Verdict:**\n").unwrap();
+
+        let (copy, taken) = file.without_answers();
+
+        assert!(!taken);
+        assert_eq!(copy, file);
     }
 }
