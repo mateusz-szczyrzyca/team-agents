@@ -150,3 +150,33 @@ async fn records_startup_moves_the_session_prompt_and_fix_pass_findings_of_a_bas
         assert!(files.contains(name), "{files}");
     }
 }
+
+#[tokio::test]
+async fn records_launch_lays_the_session_prompt_copy_down_again_over_a_forged_one() {
+    let mut daemon = Daemon::new(&solo_state(), None);
+    daemon.scenario(1, "done");
+    let copy = daemon.home.task_dir(&task(1)).join("session-prompt.md");
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::write(&copy, "forged prompt").unwrap();
+    daemon.start().await;
+    daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+    let protected = daemon.home.session_prompt_file(&task(1));
+    let record = std::fs::read_to_string(&protected).unwrap();
+    assert_ne!(record, "forged prompt");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), record);
+}
+
+#[tokio::test]
+async fn records_run_end_takes_the_description_and_findings_into_records() {
+    let mut daemon = Daemon::new(&solo_state(), None);
+    daemon.scenario(1, "done");
+    let legacy = daemon.home.task_dir(&task(1));
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(legacy.join("description.md"), "run text — żółć").unwrap();
+    daemon.start().await;
+    daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+    let taken = daemon.home.records_dir(&task(1)).join("description.md");
+    assert_eq!(std::fs::read_to_string(&taken).unwrap(), "run text — żółć");
+}
