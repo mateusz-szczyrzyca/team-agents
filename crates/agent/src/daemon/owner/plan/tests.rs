@@ -5177,20 +5177,19 @@ fn leftover_check_process() -> (std::process::Child, u64) {
     (child, ticks)
 }
 
-#[test]
-fn a_directory_in_tasks_that_is_not_a_task_does_not_stop_the_recovery() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let tasks = dir.path();
-    let probe = tasks.join("workspace-probe");
+#[tokio::test]
+async fn a_directory_in_tasks_that_is_not_a_task_does_not_stop_the_recovery() {
+    let daemon = with_bounces(&solo_state(), 0);
+    let probe = daemon.home.tasks_dir().join("workspace-probe");
     std::fs::create_dir_all(&probe).expect("probe directory");
     std::fs::write(probe.join("request-workspace-1.json"), "{}").expect("probe file");
-    let task_dir = tasks.join(task(1).as_str());
-    let checks = task_dir.join("checks");
+    let checks = daemon.home.task_dir(&task(1)).join("checks");
     std::fs::create_dir_all(&checks).expect("checks directory");
     let (mut child, ticks) = leftover_check_process();
     std::fs::write(checks.join("running"), format!("{} {ticks}\n", child.id())).expect("record");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
 
-    let result = super::end_leftover_checks_in(tasks);
+    let result = owner.end_leftover_checks();
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let status = loop {
