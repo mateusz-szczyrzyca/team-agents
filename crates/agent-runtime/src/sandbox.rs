@@ -401,6 +401,16 @@ pub enum SandboxApplyError {
         #[source]
         source: io::Error,
     },
+    /// A writable alias reaches shared build inputs excluded by the rules builder.
+    #[error("sandbox path {path:?} resolves to {target:?}, overlapping shared build cache {cache:?}")]
+    SharedCache {
+        /// Lexical grant from the rules file.
+        path: PathBuf,
+        /// Target of the descriptor that would receive writable rights.
+        target: PathBuf,
+        /// Shared cache overlapped by the opened target.
+        cache: PathBuf,
+    },
     /// A Landlock ruleset operation failed.
     #[cfg(target_os = "linux")]
     #[error("cannot apply Landlock ruleset")]

@@ -549,7 +549,7 @@ impl SafetyFilter {
         secrets.push(agents_home.join("records"));
         Self {
             secrets,
-            shared_build_caches: SHARED_BUILD_CACHE_DIRS.iter().map(|rel| home.join(rel)).collect(),
+            shared_build_caches: shared_build_caches(&home),
             agents_home,
             repo_checkout: task.repo_checkout.as_ref().map(|p| normalize_lexical(p.as_path())),
             git_common_dir: task.git_common_dir.as_ref().map(|p| normalize_lexical(p.as_path())),
@@ -639,6 +639,20 @@ impl SafetyFilter {
     fn overlaps_any_secret(&self, norm: &Path) -> bool {
         self.secrets.iter().any(|secret| overlaps(norm, secret))
     }
+}
+
+/// Returns the normalized shared build inputs beneath the run's home directory.
+#[must_use]
+pub fn shared_build_caches(home: &Path) -> Vec<PathBuf> {
+    let home = normalize_lexical(home);
+    SHARED_BUILD_CACHE_DIRS.iter().map(|rel| home.join(rel)).collect()
+}
+
+/// Whether a lexical grant overlaps shared build inputs, before resolving filesystem aliases.
+#[must_use]
+pub fn overlaps_shared_build_cache(home: &Path, path: &Path) -> bool {
+    let path = normalize_lexical(path);
+    shared_build_caches(home).iter().any(|cache| overlaps(&path, cache))
 }
 
 /// Returns `true` when `a` and `b` are equal or one is an ancestor of the other.
