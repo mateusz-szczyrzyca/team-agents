@@ -104,7 +104,8 @@ pub(crate) enum Caller {
     HostedBus,
     /// An external check whose verdict is advisory and whose gate copy is untrusted.
     Advisory,
-    /// A daemon round limit, or an installation without the hosted bus.
+    /// The daemon's own check, made by the round limit: it reads only the protected `records/<task>/gate.json` and never
+    /// falls back to the task directory's copy, which a run can write.
     Other,
 }
 
