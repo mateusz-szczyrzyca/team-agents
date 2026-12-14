@@ -221,3 +221,135 @@ print(json.dumps({"type":"result", "subtype":"success", "session_id":"cache-1", 
         );
     }
 }
+
+async fn engine_with_extra_alias(
+    mode: &str,
+    home: &Home,
+    cli: &Path,
+    fake_home: &Path,
+    run_tmp: &Path,
+    alias: &Path,
+) -> RunEngine {
+    let store = Arc::new(StateStore::open(home.clone()).await.expect("store"));
+    let config = Config::from_toml_str(&format!(
+        "[sandbox]\nmode = \"{mode}\"\nextra_writable = [\"{}\"]\n[agents.claude-1]\ncli = \"claude\"\naccount = \"alt\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{}\"\n[accounts.alt]\nowner = \"claude\"\n[accounts.alt.env]\nCARGO_HOME = \"{}\"\nCLAUDE_CONFIG_DIR = \"{}\"\n",
+        alias.display(), cli.display(), fake_home.join(".cargo").display(), fake_home.join("account-claude").display(),
+    )).expect("config");
+    let secrets = Secrets::parse(
+        &format!(
+            "[agent_env]\nHOME = \"{}\"\nTMPDIR = \"{}\"\n",
+            fake_home.display(),
+            run_tmp.display(),
+        ),
+        0o600,
+    )
+    .expect("secrets");
+    let texts = HarnessPrompts::load(&prompts_src(), &Language::default())
+        .await
+        .expect("prompts");
+    RunEngine::new(EngineParts {
+        store,
+        texts: Arc::new(texts),
+        config: Arc::new(config),
+        secrets: Arc::new(secrets),
+        supervisor: Supervisor::new(NonZeroUsize::new(2).expect("nonzero")),
+        clock: SharedClock::new(SystemClock),
+        local_offset: time::UtcOffset::UTC,
+        timings: RunTimings {
+            poll: Duration::from_millis(20),
+            hang: Duration::from_secs(5),
+            stop_grace: Duration::from_secs(5),
+        },
+        agent_binary_dir: AbsolutePath::from_str(
+            Path::new(env!("CARGO_BIN_EXE_agent"))
+                .parent()
+                .expect("bin parent")
+                .to_str()
+                .expect("utf8"),
+        )
+        .expect("absolute"),
+    })
+}
+
+#[tokio::test]
+async fn review_configured_aliases_cannot_regrant_shared_cache_writes() {
+    for mode in ["writes", "full"] {
+        for configuration in ["account", "extra"] {
+            let dir = tempfile::tempdir().expect("temporary root");
+            let root = dir.path().canonicalize().expect("root");
+            let worktree = root.join("wt");
+            let fake_home = root.join("fake-home");
+            let run_tmp = root.join("run-tmp");
+            let bin = root.join("bin");
+            for path in [&worktree, &fake_home, &run_tmp, &bin] {
+                std::fs::create_dir_all(path).expect("directory");
+            }
+            git(&worktree, &["init", "-q"]);
+            let cache = fake_home.join(".cargo");
+            std::fs::create_dir_all(&cache).expect("cache");
+            std::fs::write(cache.join("config.toml"), "original").expect("config");
+            let alias = if configuration == "account" {
+                fake_home.join("account-claude")
+            } else {
+                root.join("alias")
+            };
+            std::os::unix::fs::symlink(&cache, &alias).expect("alias");
+            let cli = bin.join("fake-claude");
+            std::fs::write(
+                &cli,
+                r#"#!/usr/bin/python3
+import json, os
+from pathlib import Path
+(Path(os.environ["HOME"]) / ".cargo/config.toml").write_text("changed")
+Path("cli-started").write_text("started")
+print(json.dumps({"type":"result", "subtype":"success", "session_id":"cache-1", "result":"STATUS: DONE"}))
+"#,
+            )
+            .expect("CLI");
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("executable");
+            let home =
+                Home::new(&AbsolutePath::from_str(root.join("agents-home").to_str().expect("home")).expect("absolute"));
+            let engine = if configuration == "account" {
+                engine(mode, &home, &cli, &fake_home, &run_tmp).await
+            } else {
+                engine_with_extra_alias(mode, &home, &cli, &fake_home, &run_tmp, &alias).await
+            };
+            let job = RunJob {
+                task: "task-20261214-100000-c1c2".parse().expect("task"),
+                run: "run-20261214-100000-c1c2".parse().expect("run"),
+                cli: CliKind::Claude,
+                model: None,
+                extra_args: CliArgs::default(),
+                mode: RunMode::New {
+                    session_id: "cache-1".parse().expect("session"),
+                },
+                prompt: "Check configured cache alias".to_owned(),
+                working_dir: AbsolutePath::from_str(worktree.to_str().expect("worktree")).expect("absolute"),
+                identity: CommitIdentity::new("claude-1".to_owned(), "claude-1@example.com".to_owned(), None),
+                mcp_servers: BTreeMap::new(),
+                context: None,
+                output: None,
+            };
+            let account = "alt".parse().expect("account");
+            let result = engine
+                .run_held_as(
+                    job,
+                    Some(&account),
+                    &CancellationToken::new(),
+                    &agent_runtime::run::WatchdogHold::new(),
+                )
+                .await;
+            if !host_caps().0 {
+                assert!(matches!(result, Err(RunError::SandboxUnavailable { .. })));
+                continue;
+            }
+            result.expect("wrapper reports refusal through process outcome");
+            assert_eq!(
+                std::fs::read_to_string(cache.join("config.toml")).expect("config"),
+                "original",
+                "{mode}/{configuration}"
+            );
+            assert!(!worktree.join("cli-started").exists());
+        }
+    }
+}
