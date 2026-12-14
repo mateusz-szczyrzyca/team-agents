@@ -389,6 +389,14 @@ impl Home {
         self.records_dir(task).join(format!("questions-{number}.checked-since"))
     }
 
+    /// The text the daemon last published as the copy of the questions number `number` of `task` while its run went on,
+    /// in the records. A copy the human has not changed still equals it, and the copy is then refreshed with the run's
+    /// last text; a copy that differs is the human's and is kept.
+    #[must_use]
+    pub fn questions_published_file(&self, task: &TaskId, number: NonZeroU32) -> PathBuf {
+        self.records_dir(task).join(format!("questions-{number}.published.md"))
+    }
+
     /// The note of `task` for the questions number `number` that exists once the run that put the checks to the human
     /// has been judged: a save found before it is judged from the ask, one found after it from the moment the human was
     /// asked, so that a crash between the end of that run and its judgement does not let the run's own answer through.

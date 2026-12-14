@@ -54,6 +54,14 @@ pub(crate) enum RecordsError {
         /// The file in the task's directory.
         path: PathBuf,
     },
+    /// A file of the records, the copy or its published marker, cannot be read.
+    #[error("cannot read the questions file {path:?} in the records")]
+    Read {
+        /// The file that could not be read.
+        path: PathBuf,
+        /// What the operating system said.
+        source: io::Error,
+    },
     /// The copy of the questions in the records cannot be written.
     #[error("cannot write the questions file {path:?} in the records")]
     Write {
@@ -70,15 +78,6 @@ pub(crate) enum RecordsError {
         /// What the operating system said.
         source: io::Error,
     },
-}
-
-/// What [`take_run_file`] found in the records: the copy is published by the first writer and never replaced.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Publication {
-    /// The copy did not exist; the text given is now the copy the human answers.
-    Created,
-    /// A copy already exists (published while the run went, or saved by the human): it is kept as it is.
-    Existing,
 }
 
 /// Why the copy of a run's questions that the human answers cannot be made from the run's text.
@@ -206,35 +205,88 @@ async fn move_one(from: &Path, to: &Path) -> Result<(), RecordsError> {
 pub(super) fn human_copy(run_text: &str, texts: &QuestionsPrompts, task: &TaskId) -> Result<String, CopyError> {
     let (copy, _) = without_run_answers(run_text);
     let file = QuestionsFile::parse(&copy).map_err(|source| CopyError::Parse { source })?;
+    harness_copy(&file, texts, task)
+}
+
+/// The text of a questions file the harness wrote itself, with the daemon's instructions in it.
+///
+/// # Errors
+/// [`CopyError::Instructions`] when the instructions cannot be rendered.
+pub(super) fn harness_copy(file: &QuestionsFile, texts: &QuestionsPrompts, task: &TaskId) -> Result<String, CopyError> {
     let prepared =
-        questions::with_instructions(&file, texts, task).map_err(|source| CopyError::Instructions { source })?;
+        questions::with_instructions(file, texts, task).map_err(|source| CopyError::Instructions { source })?;
     Ok(prepared.render())
 }
 
 /// Publishes the copy of the questions a run wrote, `text`, as the questions file number `number` of `task` in the
-/// records, unless a copy is there already. The copy is written whole and linked in without replacing a file, so a
-/// save of the human is never overwritten. The run's own file is left where the run wrote it.
+/// records. A copy that does not exist is written whole and linked in without replacing a file. A copy that exists is
+/// refreshed with `text` only while the human has not changed it: the daemon remembers the text it published last (in
+/// the published marker), and a copy still equal to it is the daemon's, so it follows the run's last text. A copy the
+/// human changed, or answered, is kept: a save of the human is never overwritten. The run's own file is left where the
+/// run wrote it.
 ///
 /// # Errors
-/// [`RecordsError`] when the records directory or the copy cannot be written.
+/// [`RecordsError`] when the records directory, the copy or the published marker cannot be read or written.
 pub(super) async fn take_run_file(
     home: &Home,
     task: &TaskId,
     number: NonZeroU32,
     text: &str,
     mode: u32,
-) -> Result<Publication, RecordsError> {
+) -> Result<(), RecordsError> {
     ensure_records(home, task)
         .await
         .map_err(|source| RecordsError::Directory { source })?;
     let path = home.questions_file(task, number);
-    match create_new_text_file(&path, text, mode).await {
-        Ok(()) => Ok(Publication::Created),
-        Err(ReplaceError::Write { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists => {
-            Ok(Publication::Existing)
+    let published = home.questions_published_file(task, number);
+    let current = match tokio::fs::read(&path).await {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(source) => return Err(RecordsError::Read { path, source }),
+    };
+    let Some(bytes) = current else {
+        match create_new_text_file(&path, text, mode).await {
+            Ok(()) => {}
+            // A copy made meanwhile is the one of that writer: it is kept as it is.
+            Err(ReplaceError::Write { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+            Err(source) => return Err(RecordsError::Write { path, source }),
         }
-        Err(source) => Err(RecordsError::Write { path, source }),
+        return replace_text_file(&published, text, mode)
+            .await
+            .map_err(|source| RecordsError::Write {
+                path: published,
+                source,
+            });
+    };
+    if bytes == text.as_bytes() {
+        return Ok(());
     }
+    let last_published = match tokio::fs::read(&published).await {
+        Ok(published_bytes) => published_bytes,
+        // No published marker: the copy is not the daemon's any more, so the human's copy is kept.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(RecordsError::Read {
+                path: published,
+                source,
+            });
+        }
+    };
+    if last_published != bytes {
+        return Ok(());
+    }
+    replace_text_file(&path, text, mode)
+        .await
+        .map_err(|source| RecordsError::Write {
+            path: path.clone(),
+            source,
+        })?;
+    replace_text_file(&published, text, mode)
+        .await
+        .map_err(|source| RecordsError::Write {
+            path: published,
+            source,
+        })
 }
 
 /// Removes the copy of the questions number `number` of `task` from the records when the harness did not write it and no

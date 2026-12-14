@@ -4117,14 +4117,25 @@ impl Owner {
         if self_answered {
             self.log_run_self_answer(task, number)?;
         }
-        let text = match question_files::human_copy(&loaded.text, &self.parts.question_texts, task) {
-            Ok(text) => text,
-            Err(problem) => return Ok(unusable(error_chain(&problem))),
-        };
-        if let Err(problem) =
-            question_files::take_run_file(self.parts.store.home(), task, number, &text, loaded.mode).await
-        {
-            return Ok(unusable(error_chain(&problem)));
+        if from_run {
+            let text = match question_files::human_copy(&loaded.text, &self.parts.question_texts, task) {
+                Ok(text) => text,
+                Err(problem) => return Ok(unusable(error_chain(&problem))),
+            };
+            if let Err(problem) =
+                question_files::take_run_file(self.parts.store.home(), task, number, &text, loaded.mode).await
+            {
+                return Ok(unusable(error_chain(&problem)));
+            }
+        } else if !loaded.file.is_answered() {
+            // The harness wrote this question into the records itself: the copy gets the daemon's instructions.
+            let prepared = match question_files::harness_copy(&loaded.file, &self.parts.question_texts, task) {
+                Ok(prepared) => prepared,
+                Err(problem) => return Ok(unusable(error_chain(&problem))),
+            };
+            if let Err(problem) = agent_runtime::text_file::replace_text_file(&path, &prepared, loaded.mode).await {
+                return Ok(unusable(error_chain(&problem)));
+            }
         }
         let loaded = match questions::read(&path).await {
             Ok(loaded) => loaded,
