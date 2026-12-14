@@ -6,6 +6,7 @@ use agent_core::state::CommitId;
 use agent_runtime::git::{CommitIdentity, Git, Revision};
 
 /// Runs isolated git while constructing the repository.
+#[expect(clippy::panic, reason = "Fixture setup failures must abort this test.")]
 fn raw(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .args(["-c", "commit.gpgsign=false"])
