@@ -181,8 +181,6 @@ impl Owner {
         pr: &PullRequest,
     ) -> Result<Option<AfterApproval>, PublishError> {
         let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent)?;
-        let base = self.base_branch(&publisher.repo)?;
-        git.fetch(&base).await?;
         let Some(reviewed) = git.reviewed_tip(&pr.branch).await? else {
             return Ok(None);
         };
@@ -200,9 +198,6 @@ impl Owner {
         pr: &PullRequest,
         reviewed: CommitId,
     ) -> Result<bool, PublishError> {
-        let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent)?;
-        let base = self.base_branch(&publisher.repo)?;
-        git.fetch(&base).await?;
         let after = self.read_after(publisher, pr, reviewed).await?;
         Ok(matches!(
             after_review_released(
@@ -239,6 +234,7 @@ impl Owner {
                 releases: BTreeSet::new(),
             });
         }
+        let base_tip = self.base_tip(&publisher.repo, &git, &base).await?;
         let commits = git.commits_after(&reviewed, &tip).await?;
         let releases = self
             .release_commits(publisher, pr.number, &git, &reviewed, &tip)
@@ -251,7 +247,7 @@ impl Owner {
         for commit in &commits {
             if let Some(second) = commit.parents.get(1)
                 && git
-                    .is_ancestor(&Revision::Commit(second.clone()), &Revision::RemoteBranch(base.clone()))
+                    .is_ancestor(&Revision::Commit(second.clone()), &Revision::Commit(base_tip.clone()))
                     .await?
             {
                 base_parents.insert(second.clone());
@@ -333,7 +329,7 @@ impl Owner {
     ) -> Result<BaseStep, PublishError> {
         let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent)?;
         let base = self.base_branch(&publisher.repo)?;
-        git.fetch(&base).await?;
+        let base_commit = self.base_tip(&publisher.repo, &git, &base).await?;
         let ItemTip { tip, checked_out } = self.item_tip(publisher, &pr.branch).await?;
         if !checked_out {
             // The merge and the gate run in the worktree: a branch that is not out there is the human's to see.
@@ -342,7 +338,6 @@ impl Owner {
                 head: tip,
             });
         }
-        let base_commit = git.rev_parse(&Revision::RemoteBranch(base.clone())).await?;
         let holds_base = git
             .is_ancestor(&Revision::Commit(base_commit.clone()), &Revision::Commit(tip.clone()))
             .await?;
@@ -399,7 +394,10 @@ impl Owner {
                 step: ConflictStep::MergeBase,
                 head: tip,
             }),
-            MergeStep::UpdateBase => self.merge_base(team, publisher, (pr, items), &git, tip).await,
+            MergeStep::UpdateBase => {
+                self.merge_base(team, publisher, (pr, items), &git, (tip, base_commit))
+                    .await
+            }
             MergeStep::StartGate => {
                 if self.release_repo(publisher).is_some() {
                     git.push_commit(&pr.branch, &tip).await?;
@@ -480,7 +478,7 @@ impl Owner {
         publisher: &Lead,
         (pr, items): (&PullRequest, &[ItemId]),
         git: &Git,
-        tip: CommitId,
+        (tip, base_commit): (CommitId, CommitId),
     ) -> Result<BaseStep, PublishError> {
         let base = self.base_branch(&publisher.repo)?;
         // The base merge adds only commits that are on the base, so the commits that could be foreign are the item's own:
@@ -491,7 +489,7 @@ impl Owner {
             published: None,
         };
         let foreign = git
-            .foreign_commits_of(&Revision::RemoteBranch(base.clone()), &checked, &others)
+            .foreign_commits_of(&Revision::Commit(base_commit.clone()), &checked, &others)
             .await?;
         if !foreign.is_empty() {
             tracing::warn!(
@@ -508,7 +506,10 @@ impl Owner {
             });
         }
         let message = format!("Merge {base} into {} before merging #{}", pr.branch, pr.number);
-        let head = match git.merge_remote_no_ff(&base, &message).await? {
+        let head = match git
+            .merge_revision_no_ff(&Revision::Commit(base_commit), &message)
+            .await?
+        {
             MergeOutcome::Conflicted => {
                 let resolved = self.resolve_release_conflicts(publisher, git).await;
                 match resolved {

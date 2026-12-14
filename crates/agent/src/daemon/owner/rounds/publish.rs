@@ -1170,10 +1170,7 @@ impl Owner {
         }
         let record = self.parts.store.load_gate_record(&lead.task).await?;
         let base = self.base_branch(&lead.repo)?;
-        if lead.done {
-            git.fetch(&base).await?;
-        }
-        let base = Revision::RemoteBranch(base);
+        let base = Revision::Commit(self.base_tip(&lead.repo, &git, &base).await?);
         let waiting = Waiting {
             tip: &tip,
             lead_done: lead.done,
@@ -1813,7 +1810,8 @@ impl Owner {
         if contribution.is_empty() {
             contribution = pulls.texts.render(AutopilotPrompt::PrNoLead, &Variables::new())?;
         }
-        let base = Revision::RemoteBranch(self.base_branch(repo)?);
+        let base = self.base_branch(repo)?;
+        let base = Revision::Commit(self.base_tip(repo, &git, &base).await?);
         let empty = PathPatterns::default();
         let tests = self
             .parts
@@ -2354,7 +2352,7 @@ impl Owner {
             return Ok(None);
         }
         let base_branch = self.base_branch(&site.lead.repo)?;
-        let base = Revision::RemoteBranch(base_branch.clone());
+        let base = Revision::Commit(self.base_tip(&site.lead.repo, &ready.git, &base_branch).await?);
         let others = self.other_item_branches(site.team, &site.lead.repo, ids, head_branch);
         let checked = CheckedTip {
             tip: ready.tip.clone(),

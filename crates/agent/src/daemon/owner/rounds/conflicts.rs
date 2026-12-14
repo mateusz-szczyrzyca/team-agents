@@ -1267,8 +1267,9 @@ impl Owner {
         let git: Git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
         git.branch_point_if_unheld(&pr.branch, tip).await?;
         let base = self.base_branch(&lead.repo)?;
+        let base_tip = self.base_tip(&lead.repo, &git, &base).await?;
         let merged_base = git
-            .merge_base(&Revision::Commit(tip.clone()), &Revision::RemoteBranch(base))
+            .merge_base(&Revision::Commit(tip.clone()), &Revision::Commit(base_tip))
             .await?;
         let since_point = git
             .merge_base(

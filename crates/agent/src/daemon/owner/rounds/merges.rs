@@ -923,8 +923,8 @@ impl Owner {
         named: &[ItemId],
     ) -> Result<Vec<(ItemId, RoundId)>, PublishError> {
         let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent)?;
-        let base = Revision::RemoteBranch(self.base_branch(&publisher.repo)?);
-        let base = Revision::Commit(git.rev_parse(&base).await?);
+        let base = self.base_branch(&publisher.repo)?;
+        let base = Revision::Commit(self.base_tip(&publisher.repo, &git, &base).await?);
         let team = self
             .parts
             .state
@@ -1161,13 +1161,12 @@ impl Owner {
         Ok(())
     }
 
-    /// Fetches the base branch of the repository of `lead` into the checkout. A fetch that fails leaves the next item to
-    /// start from the base the checkout had; that is logged.
+    /// Refreshes the base cache after a merge. A failed refresh is logged; the next item retries the server lookup.
     pub(super) async fn fetch_base(&self, lead: &Lead) {
         let result = async {
             let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
             let base = self.base_branch(&lead.repo)?;
-            git.fetch(&base).await?;
+            self.base_tip(&lead.repo, &git, &base).await?;
             Ok::<(), PublishError>(())
         }
         .await;
@@ -1176,7 +1175,7 @@ impl Owner {
                 event = LogEvent::GitCallFailed.as_str(),
                 repo = %lead.repo,
                 error = %error_chain(&error),
-                "the base branch cannot be fetched after a merge: the next item starts from the checkout's"
+                "the base branch cannot be fetched after a merge: the next item must retry the remote"
             );
         }
     }

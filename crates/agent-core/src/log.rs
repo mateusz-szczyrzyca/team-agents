@@ -373,6 +373,8 @@ pub enum LogEvent {
     /// the run proceeds anyway. Fields: `task`, `run`, `common`, `reason` (`busy`, `unexpected`, `io_error`,
     /// `task_failed`), and optionally `operation` and `error`.
     PackedRefsNotRelocated,
+    /// A base cache differed from the server and was repaired. Fields: `repo`, `base`, `found`, `remote`, `task`.
+    BaseRefMoved,
     /// The captured gate summary does not match the judged commit's runnable test count.
     TestCensusMismatch,
 }
@@ -455,7 +457,8 @@ impl LogEvent {
             | Self::WorkerStepsUnread
             | Self::ShareReturned
             | Self::SerenaReminderRefused
-            | Self::PackedRefsNotRelocated => LogLevel::Warn,
+            | Self::PackedRefsNotRelocated
+            | Self::BaseRefMoved => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
             | Self::MembersTraded

@@ -21,7 +21,7 @@ use agent_core::decide::pool::{
     LastServed, PoolWorker, Requires, next_pool_worker_in_turn, provider_of, second_try_pool_worker_in_turn,
 };
 use agent_core::history::{AgentIdentity, CheckpointCause, HistoryEvent, RunStart, RunWhy};
-use agent_core::ids::{AgentName, BranchName, RoundId, RunId, TaskId, TeamId};
+use agent_core::ids::{AgentName, RoundId, RunId, TaskId, TeamId};
 use agent_core::kinds::{Role, Tier};
 use agent_core::log::LogEvent;
 use agent_core::plan::PLAN_FILE;
@@ -1366,7 +1366,7 @@ impl Owner {
             ),
             PickCleared::Kept(kind) => return Ok(SwitchStep::Kept(kind)),
         }
-        let start = item_start(&git, base).await.map_err(SwitchError::Git)?;
+        let start = Revision::Commit(self.base_tip(repo, &git, &base).await.map_err(SwitchError::Git)?);
         git.switch_new_branch(&assigned.branch, &start)
             .await
             .map_err(SwitchError::Git)?;
@@ -2675,26 +2675,6 @@ fn pick_name(kind: PickKind) -> &'static str {
     match kind {
         PickKind::Revert => "revert",
         PickKind::CherryPick => "cherry-pick",
-    }
-}
-
-/// Where the branch of a new item starts: the base branch, or the commit the remote's base branch was at when it was last
-/// fetched, when that commit has the local base branch in its history. A pull request that was merged on GitHub moved the
-/// remote's branch and not the checkout's, and the next item builds on what was merged. A remote branch that is not
-/// there, or is not ahead, leaves the local one.
-async fn item_start(git: &Git, base: BranchName) -> Result<Revision, GitError> {
-    let local = Revision::Branch(base.clone());
-    let remote = match git.rev_parse(&Revision::RemoteBranch(base)).await {
-        Ok(tip) => tip,
-        // No fetch has brought the remote's branch: the local one is all there is.
-        Err(GitError::UnknownRevision { .. }) => return Ok(local),
-        Err(error) => return Err(error),
-    };
-    let remote = Revision::Commit(remote);
-    if git.is_ancestor(&local, &remote).await? {
-        Ok(remote)
-    } else {
-        Ok(local)
     }
 }
 

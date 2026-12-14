@@ -481,8 +481,8 @@ impl Owner {
         description: &str,
     ) -> Result<RoundOf, PublishError> {
         let base = self.base_branch(repo)?;
-        let base_tip = git.rev_parse(&Revision::RemoteBranch(base)).await?;
-        let pair = (repo.clone(), base_tip, head.clone());
+        let base_tip = self.base_tip(repo, git, &base).await?;
+        let pair = (repo.clone(), base_tip.clone(), head.clone());
         let merge_base = if let Some(found) = self.git_memo.merge_bases.get(&pair) {
             found
         } else {
@@ -503,6 +503,7 @@ impl Owner {
             computed
         };
         Ok(RoundOf {
+            base_tip,
             merge_base,
             facts: facts.with_description(description),
         })
@@ -517,9 +518,11 @@ impl Owner {
     ) -> Result<Option<Gathered>, PublishError> {
         let git = &reviewing.ready.git;
         let tip = &reviewing.ready.tip;
-        let base = self.base_branch(&lead.repo)?;
-        git.fetch(&base).await?;
-        let RoundOf { merge_base, mut facts } = self.round_facts_of(&lead.repo, git, tip, description).await?;
+        let RoundOf {
+            base_tip,
+            merge_base,
+            mut facts,
+        } = self.round_facts_of(&lead.repo, git, tip, description).await?;
         // The harness lists the `TEST-FIX:` commits in the description itself (see `disclosed`): the round is judged with
         // the description it is about to have, not the one an agent could not edit.
         facts.description = with_section(&facts.description, test_fix_section(&facts.commits).as_deref());
@@ -571,7 +574,7 @@ impl Owner {
             None => (versions::version_candidates(&versioned, &facts.files), None),
         };
         let versions = git.crate_versions(&merge_base, tip, &candidates).await?;
-        let target = git.target_versions(&Revision::RemoteBranch(base), &candidates).await?;
+        let target = git.target_versions(&Revision::Commit(base_tip), &candidates).await?;
         let Some(removed) = self.removed_tests_of(&lead.task, &lead.repo, &merge_base, tip)? else {
             return Ok(None);
         };
@@ -857,6 +860,8 @@ fn told_to_team(refused: &[Subject], issues: &[Issue]) -> Vec<Subject> {
 /// A round's facts with the merge base they start from.
 #[derive(Debug)]
 struct RoundOf {
+    /// The immutable base commit used for every part of this decision.
+    base_tip: CommitId,
     /// Where the round's branch left the base branch.
     merge_base: CommitId,
     /// The files, the commits, the added lines and the description of the round.
