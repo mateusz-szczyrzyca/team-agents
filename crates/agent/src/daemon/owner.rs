@@ -4130,24 +4130,24 @@ impl Owner {
         Ok(())
     }
 
-    /// Uses the run source when present or inaccessible; only an absent source permits a harness question.
+    /// Uses the protected asked marker to identify harness questions; a missing run source stays a run question.
     ///
     /// # Errors
     /// [`OwnerError::QuestionNumbers`] when the task has no number left for its questions.
     async fn questions_origin(&mut self, task: &TaskId) -> Result<QuestionOrigin, OwnerError> {
         let number =
             next_number(&self.member_mut(task)?.1).ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
-        let run_file = self.parts.store.home().run_questions_file(task, number);
-        match tokio::fs::try_exists(&run_file).await {
-            Ok(true) => Ok(QuestionOrigin::Run),
-            Ok(false) => Ok(QuestionOrigin::Harness),
+        let asked_file = self.parts.store.home().questions_asked_file(task, number);
+        match tokio::fs::try_exists(&asked_file).await {
+            Ok(true) => Ok(QuestionOrigin::Harness),
+            Ok(false) => Ok(QuestionOrigin::Run),
             Err(error) => {
                 tracing::warn!(
                     event = LogEvent::QuestionsFileInvalid.as_str(),
                     task = %task,
-                    path = %run_file.display(),
+                    path = %asked_file.display(),
                     error = %error,
-                    "the run's questions file cannot be looked at: its questions are read from it"
+                    "the asked marker cannot be looked at: the run must supply its questions"
                 );
                 Ok(QuestionOrigin::Run)
             }
