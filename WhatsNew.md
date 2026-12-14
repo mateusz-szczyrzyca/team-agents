@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.323.0 — 14.12.2026 — PR #855
+
+### Bug fixes
+- [agent] A member whose runs went bad is no longer handed to a lead that cannot write its worktree (a per-item team, or a lead with its sandbox on): the task fails and you are told, instead of the lead being told to commit where it cannot.
+
 ## agent 0.322.0 · agent-core 0.279.0 · agent-runtime 0.228.0 — 14.12.2026 — PR #845
 
 ### Bug fixes
