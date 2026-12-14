@@ -349,6 +349,38 @@ impl Daemon {
         dir
     }
 
+    /// Attaches an isolated origin to a worktree inside this fixture's temporary home.
+    #[cfg(test)]
+    pub(super) fn attach_origin(&self, worktree: &Path) {
+        let worktree = worktree.canonicalize().unwrap();
+        let home = self.home.root().canonicalize().unwrap();
+        assert!(worktree.starts_with(&home), "the origin belongs to this fixture only");
+        let origins = home.join("fixture-origins");
+        std::fs::create_dir_all(&origins).unwrap();
+        let origin = origins.join(worktree.file_name().unwrap());
+        let check = |command: &mut Process| {
+            let output = command.output().unwrap();
+            assert!(output.status.success(), "git setup failed: {command:?}: {output:?}");
+        };
+        check(
+            Process::new("git")
+                .current_dir(&home)
+                .args(["init", "-q", "--bare", "-b", "main"])
+                .arg(&origin),
+        );
+        check(
+            Process::new("git")
+                .current_dir(&worktree)
+                .args(["remote", "add", "origin"])
+                .arg(&origin),
+        );
+        check(
+            Process::new("git")
+                .current_dir(&worktree)
+                .args(["push", "-q", "origin", "main"]),
+        );
+    }
+
     /// The text of a file the fake CLI wrote in the worktree of task `n`.
     pub(super) fn recorded(&self, n: u32, name: &str) -> String {
         std::fs::read_to_string(self.home.worktree_dir(&repo(), &task(n)).join(name)).unwrap()

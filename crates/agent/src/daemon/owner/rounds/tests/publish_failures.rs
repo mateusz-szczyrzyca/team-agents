@@ -313,6 +313,15 @@ async fn conflict_changes_read_failure_routes_through_publish_failed_keeping_pas
     )
     .unwrap();
     std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::io::Write::write_all(
+        &mut std::fs::OpenOptions::new().append(true).open(&hook).unwrap(),
+        format!(
+            "git --git-dir='{}' update-ref -d refs/heads/main\n",
+            rig.origin.display()
+        )
+        .as_bytes(),
+    )
+    .unwrap();
 
     // Signal fake base ready in coordinator's worktree:
     std::fs::write(rig.worktree(&coordinator).join(".fake-base-ready"), "").unwrap();

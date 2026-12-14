@@ -159,6 +159,7 @@ impl Reporter for SilentReporter {
 fn leave_in_worktree(daemon: &Daemon, script: &str) -> PathBuf {
     let worktree = daemon.home.worktree_dir(&repo(), &task(1));
     crate::recorded_worktree::create(&daemon.home, &worktree, "fixture\n");
+    daemon.attach_origin(&worktree);
     run_script(&worktree, script);
     worktree
 }

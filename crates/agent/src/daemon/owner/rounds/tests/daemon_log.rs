@@ -323,6 +323,7 @@ async fn one_hundred_idle_team_looks_write_zero_rows_at_info() {
                 .success()
         );
     }
+    daemon.attach_origin(&worktree);
     // Assign the item before the measured looks, so that every measured look is idle.
     owner.look_at(&team_id(0));
     owner.team_life().await.unwrap();
