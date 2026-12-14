@@ -39,7 +39,6 @@ pub(super) fn migrate(home: &Home) -> Result<Vec<(TaskId, Vec<String>)>, StoreEr
         }
         let destination = home.records_dir(&task);
         let mut files = Vec::new();
-        create_dir(&destination)?;
         let list_error = |source| StoreError::ListDir {
             path: entry.path(),
             source,
@@ -53,6 +52,9 @@ pub(super) fn migrate(home: &Home) -> Result<Vec<(TaskId, Vec<String>)>, StoreEr
             // A second name for the inode would stay writable by the run after the rename: refuse it like a symlink.
             if !metadata.file_type().is_file() || metadata.nlink() != 1 {
                 return Err(StoreError::RecordType { path: file.path() });
+            }
+            if files.is_empty() {
+                create_dir(&destination)?;
             }
             files.push(file.file_name().into_string().map_err(|name| StoreError::RecordType {
                 path: entry.path().join(name),
@@ -81,11 +83,11 @@ pub(super) fn migrate(home: &Home) -> Result<Vec<(TaskId, Vec<String>)>, StoreEr
             }
         }
         if !files.is_empty() {
+            sync_dir(&destination)?;
+            sync_dir(&entry.path())?;
             files.sort();
             moved.push((task, files));
         }
-        sync_dir(&destination)?;
-        sync_dir(&entry.path())?;
     }
     let marker = write_temp(&root, b"1\n")?;
     marker
