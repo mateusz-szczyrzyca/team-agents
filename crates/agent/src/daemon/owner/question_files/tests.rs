@@ -1386,6 +1386,10 @@ fn record_entries(dir: &Path) -> Vec<String> {
 
 #[tokio::test]
 async fn a_human_rename_save_during_a_refresh_is_kept() {
+    use agent_core::log::LogEvent;
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
     let (_dir, home) = temp_home();
     let task_id = sample_task();
     let first = "## 1. First?\n";
@@ -1403,7 +1407,11 @@ async fn a_human_rename_save_during_a_refresh_is_kept() {
     std::fs::write(&human_tmp, human).unwrap();
     std::fs::rename(&human_tmp, &copy).unwrap();
 
-    let swap = super::swap_refresh(staged, &copy, &last_published).await.unwrap();
+    let logs = crate::daemon::owner::fixture::LogEvents::default();
+    let swap = super::swap_refresh(staged, &copy, &last_published)
+        .with_subscriber(tracing_subscriber::registry().with(logs.clone()))
+        .await
+        .unwrap();
 
     assert_eq!(swap, super::Swap::KeptHumanSave);
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), human);
@@ -1411,11 +1419,21 @@ async fn a_human_rename_save_during_a_refresh_is_kept() {
         record_entries(&home.records_dir(&task_id)),
         vec!["questions-1.md", "questions-1.published.md"]
     );
+    let warnings = logs.named(LogEvent::QuestionsFileInvalid.as_str());
+    assert_eq!(warnings.len(), 1, "expected one warning, got {warnings:?}");
+    assert_eq!(
+        warnings[0].get("path").map(String::as_str),
+        Some(copy.display().to_string().as_str())
+    );
 }
 
 #[tokio::test]
 async fn an_in_place_human_save_during_a_refresh_is_kept() {
     use std::io::Write;
+
+    use agent_core::log::LogEvent;
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
 
     let (_dir, home) = temp_home();
     let task_id = sample_task();
@@ -1438,13 +1456,23 @@ async fn an_in_place_human_save_during_a_refresh_is_kept() {
     file.write_all(human.as_bytes()).unwrap();
     drop(file);
 
-    let swap = super::swap_refresh(staged, &copy, &last_published).await.unwrap();
+    let logs = crate::daemon::owner::fixture::LogEvents::default();
+    let swap = super::swap_refresh(staged, &copy, &last_published)
+        .with_subscriber(tracing_subscriber::registry().with(logs.clone()))
+        .await
+        .unwrap();
 
     assert_eq!(swap, super::Swap::KeptHumanSave);
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), human);
     assert_eq!(
         record_entries(&home.records_dir(&task_id)),
         vec!["questions-1.md", "questions-1.published.md"]
+    );
+    let warnings = logs.named(LogEvent::QuestionsFileInvalid.as_str());
+    assert_eq!(warnings.len(), 1, "expected one warning, got {warnings:?}");
+    assert_eq!(
+        warnings[0].get("path").map(String::as_str),
+        Some(copy.display().to_string().as_str())
     );
 }
 
