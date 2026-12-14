@@ -346,6 +346,30 @@ async fn records_intake_refuses_an_unreadable_input_and_takes_the_rest() {
 }
 
 #[tokio::test]
+async fn records_intake_refuses_a_fifo_input_without_waiting_for_a_writer() {
+    use agent_runtime::store::StateStore;
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&dir.path().to_str().unwrap().parse().unwrap());
+    let task: TaskId = "task-20261111-153602-k3x9".parse().unwrap();
+    let source = home.task_dir(&task);
+    let records = home.records_dir(&task);
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&records).unwrap();
+    // A run can make a FIFO in its task directory; a read of it would wait for a writer that never comes.
+    let made = std::process::Command::new("mkfifo")
+        .arg(source.join("description.md"))
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo: {made}");
+    let store = StateStore::open(home.clone()).await.unwrap();
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(3), store.intake_run_inputs(&task))
+        .await
+        .expect("the intake of a FIFO input returned");
+    outcome.unwrap();
+    assert!(!records.join("description.md").exists(), "a refused FIFO has no copy");
+}
+
+#[tokio::test]
 async fn records_intake_reports_a_copy_that_cannot_be_removed() {
     use agent_runtime::store::{StateStore, StoreError};
     let dir = tempfile::tempdir().unwrap();
