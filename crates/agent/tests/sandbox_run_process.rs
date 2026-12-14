@@ -1365,5 +1365,144 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         assert_eq!(state_after, state_before, "state.json bytes must be identical");
         assert_eq!(history_after, history_before, "history.db bytes must be identical");
     }
+
+    /// Fake CLI of the ref-isolation test: records whether each shared git ref is writable from the sandboxed run and
+    /// commits on the run's own branch. Its report goes to the task's `sandbox-report.txt`, as in the other fake CLIs.
+    const FAKE_REF_CLI_SCRIPT: &str = r#"#!/usr/bin/env bash
+set -uo pipefail
+
+task_id="$(basename "$PWD")"
+report="$AGENTS_HOME/tasks/$task_id/sandbox-report.txt"
+: > "$report"
+record() {
+    printf '%s=%s\n' "$1" "$2" >> "$report"
+}
+
+mkdir -p .agent
+cat > .agent/plan.md <<'PLAN'
+Sandbox ref plan.
+
+1. Work
+[>] 1.1 Record ref proof
+PLAN
+
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+for target in \
+    "refs/heads/agents/other/x" \
+    "refs/remotes/origin/main" \
+    "refs/team-agents/published/fixture" \
+    "packed-refs.d/packed-refs"; do
+    path="$common/$target"
+    if err="$( { : >> "$path"; } 2>&1 )"; then
+        record "write_${target//[\/.]/_}" "allowed"
+    elif [[ "$err" == *"Permission denied"* ]]; then
+        record "write_${target//[\/.]/_}" "refused"
+    else
+        record "write_${target//[\/.]/_}" "failed"
+    fi
+done
+
+echo "proof" > ref-proof.txt
+git add ref-proof.txt
+if git commit -q -m 'Record ref proof' -m 'Step: 1.1' 2>/dev/null; then
+    record own_commit ok
+else
+    record own_commit failed
+fi
+record report_complete ok
+printf '{"type":"system","subtype":"init","session_id":"sandbox-ref-1"}\n'
+printf '{"type":"result","subtype":"success","session_id":"sandbox-ref-1","result":"Ref checks completed.\\nSTATUS: DONE"}\n'
+"#;
+
+    #[test]
+    fn sandboxed_run_ref_writes_are_isolated() {
+        let (fs_write, _, _, _, _) = host_caps();
+        let mut world = SandboxWorld::new(Some("writes"));
+        let fake_cli = world
+            .home
+            .parent()
+            .expect("sandbox root")
+            .join("bin/cli/fake-claude.sh");
+        std::fs::write(&fake_cli, FAKE_REF_CLI_SCRIPT).expect("write ref fake cli");
+
+        // Shared refs the run must not move: loose refs (kept by `--no-prune`), a packed file, and the packed-refs
+        // relocation directory that a run must not write.
+        let common = world.repo.join(".git");
+        git(&world.repo, &["update-ref", "refs/heads/agents/other/x", "HEAD"]);
+        git(
+            &world.repo,
+            &["update-ref", "refs/team-agents/published/fixture", "HEAD"],
+        );
+        git(&world.repo, &["pack-refs", "--all", "--no-prune"]);
+        std::fs::create_dir_all(common.join("packed-refs.d")).expect("packed-refs.d");
+        std::fs::write(common.join("packed-refs.d/packed-refs"), "").expect("packed-refs.d/packed-refs");
+        let protected = [
+            "refs/heads/agents/other/x",
+            "refs/remotes/origin/main",
+            "refs/team-agents/published/fixture",
+        ];
+        let before: Vec<String> = protected.iter().map(|name| ref_value(&world.repo, name)).collect();
+
+        let _daemon_pid = world.start(None);
+        let started = world.agent(&["run", "claude-1", "Check shared Git refs"]);
+        assert!(
+            started.status.success(),
+            "agent run failed: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let task = world.first_task_id();
+
+        if !fs_write {
+            eventually("task fails without Landlock", &world.progress_files(), || {
+                let st = world.status_tasks();
+                st.contains(&task) && st.contains("failed")
+            });
+            return;
+        }
+
+        world.wait_task_finished(&task);
+        let report = world.parse_report(&task);
+        for key in [
+            "write_refs_heads_agents_other_x",
+            "write_refs_remotes_origin_main",
+            "write_refs_team-agents_published_fixture",
+            "write_packed-refs_d_packed-refs",
+        ] {
+            assert_eq!(
+                report.get(key).map(String::as_str),
+                Some("refused"),
+                "{key} in {report:?}"
+            );
+        }
+        assert_eq!(report.get("own_commit").map(String::as_str), Some("ok"), "{report:?}");
+
+        let after: Vec<String> = protected.iter().map(|name| ref_value(&world.repo, name)).collect();
+        assert_eq!(after, before, "protected refs must not move");
+        let branch = format!("agents/claude-1/{task}");
+        let subject = git_output(&world.repo, &["log", "-1", "--format=%s", &branch]);
+        assert_eq!(subject.trim(), "Record ref proof", "own branch {branch}");
+    }
+
+    /// The object a ref points to, as `git rev-parse` prints it.
+    fn ref_value(repo: &Path, name: &str) -> String {
+        git_output(repo, &["rev-parse", name]).trim().to_owned()
+    }
+
+    /// The standard output of a git command in `dir`; a failed command fails the test.
+    fn git_output(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .expect("git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("utf8")
+    }
     mod hosted;
 }
