@@ -524,7 +524,8 @@ retry is only the retry of a run that ended without one. Schema 15 adds it; a sc
 with every run read as having called no tool step, and the pre-change fixture is
 [state-before-no-tool-call.json](../crates/agent-core/tests/fixtures/state-before-no-tool-call.json).
 
-A `Question` is `{number, file, asked_at, state}`: the questions file `questions-<number>.md` of the task, and
+A `Question` is `{number, file, asked_at, state}`: the questions file `questions-<number>.md` of the task's records
+(`records/<task>/`, which no run can write; the run's own file `tasks/<task>/questions-<number>.md` is never an answer), and
 `open` or `answered` with the time and the channel (`command` = `agent answer`, `saved_file` = the file was saved with
 the `**ANSWERED**` marker, `dashboard`). **The questions and the answers are in the file, not in the state.**
 
@@ -667,7 +668,9 @@ Each is derived or lives elsewhere, so that there is one place for it:
 
 - **The configuration** — read from `agents.toml`; the state refers to it by name (`repo`, the names of agents). A
   name that the configuration no longer has is the daemon's problem to report, not a reason to refuse the state.
-- **The text of questions and answers** — in `questions-<number>.md`.
+- **The text of questions and answers** — in `records/<task>/questions-<number>.md` (the copy the human answers). A run's own
+  file in `tasks/<task>/` is not read for answers. Questions files from before this layout are moved to the records when the
+  daemon starts.
 - **The first prompt of the current session** — `tasks/<task>/session-prompt.md`, written before every new session starts and overwritten by the next new session. Resumed runs leave it unchanged; older tasks may not have it until a new session starts.
 - **Activity** — what a run did, in its activity log, and what the human did to the task (`{"kind":"control","action":"pause","by":{"kind":"cli"}}`, and an `info` line for an answer); the state keeps only how a run began and ended.
 - **Review reports, gate output** — in files; the state keeps their verdicts and paths. A gate run is in
@@ -926,8 +929,10 @@ refused as an unsupported version.
 
 ## Questions files
 
-An agent (or the harness) asks the human by writing `questions-<number>.md` and ending its run with `STATUS: QUESTIONS`.
-The human answers in the file or in the dashboard.
+An agent (or the harness) asks the human by writing `tasks/<task>/questions-<number>.md` and ending its run with `STATUS: QUESTIONS`.
+The daemon takes the questions into `records/<task>/questions-<number>.md`, the copy the human answers in the file or in the
+dashboard; the sidecar files (`.asked.md`, `.checked-since`, `.run-judged`, `.set-aside-<k>.md`) are kept beside that copy.
+Schema unchanged: the move happens at the daemon's start.
 
 ```markdown
 # Questions — task-20261111-153601-k3x9
