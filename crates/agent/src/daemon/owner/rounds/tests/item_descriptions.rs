@@ -112,7 +112,7 @@ async fn an_empty_item_description_does_not_publish_the_legacy_file() {
 
 #[tokio::test]
 async fn a_live_run_rewriting_its_description_reaches_no_publication() {
-    let mut daemon = crate::daemon::owner::fixture::Daemon::new(&crate::fixtures::solo_state(), None);
+    let daemon = crate::daemon::owner::fixture::Daemon::new(&crate::fixtures::solo_state(), None);
     let (owner, _sinks) = daemon.bare_owner().await;
     let records = daemon.home.records_dir(&crate::fixtures::task(1));
     std::fs::create_dir_all(&records).unwrap();
@@ -130,7 +130,7 @@ async fn a_live_run_rewriting_its_description_reaches_no_publication() {
 
 #[tokio::test]
 async fn an_unreadable_description_without_a_copy_is_reported_by_publication() {
-    let mut daemon = crate::daemon::owner::fixture::Daemon::new(&crate::fixtures::solo_state(), None);
+    let daemon = crate::daemon::owner::fixture::Daemon::new(&crate::fixtures::solo_state(), None);
     let (owner, _sinks) = daemon.bare_owner().await;
     let live = daemon.home.task_dir(&crate::fixtures::task(1));
     std::fs::create_dir_all(&live).unwrap();
