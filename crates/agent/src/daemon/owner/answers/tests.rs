@@ -960,3 +960,29 @@ async fn settle_plan_answer_done_logs_item_in_flight_cause_on_task_status_change
     assert_eq!(waiting.get("to").map(String::as_str), Some("waiting"));
     assert_eq!(waiting.get("cause").map(String::as_str), Some("item_in_flight"));
 }
+
+/// A watch put on a task that waits is kept for it, and letting it go forgets it, so the next run watches it again.
+#[tokio::test]
+async fn letting_go_of_the_watch_of_a_task_forgets_it() {
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    std::fs::create_dir_all(daemon.home.records_dir(&task(1))).unwrap();
+    std::fs::create_dir_all(daemon.home.task_dir(&task(1))).unwrap();
+    owner.watch_task(&task(1));
+    assert!(owner.watched.contains(&task(1)), "the task's directories are watched after a watch is put");
+    owner.release_watch(&task(1));
+    assert!(!owner.watched.contains(&task(1)), "the released watch is forgotten");
+    owner.release_watch(&task(1));
+    assert!(!owner.watched.contains(&task(1)), "releasing a task that is not watched changes nothing");
+}
+
+/// A watch whose second directory cannot be watched is not kept: the task is not marked as watched, so the next
+/// attempt starts again from the first directory.
+#[tokio::test]
+async fn a_watch_whose_task_directory_is_missing_is_not_kept() {
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    std::fs::create_dir_all(daemon.home.records_dir(&task(1))).unwrap();
+    owner.watch_task(&task(1));
+    assert!(!owner.watched.contains(&task(1)), "a half-made watch of the task is not kept");
+}
