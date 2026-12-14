@@ -167,4 +167,21 @@ mod board_done_check {
             "the message names the worktree: {message}"
         );
     }
+
+    #[test]
+    fn board_done_check_reads_the_gate_record_that_was_moved_to_records() {
+        let home = Home::new();
+        std::fs::create_dir_all(home.root.join("records").join(TASK)).unwrap();
+        let record = format!(
+            "{{\"tree\":\"clean\",\"result\":{{\"head\":\"{}\",\"finished_at\":\"2026-11-29T09:30:00Z\",\
+             \"outcome\":{{\"kind\":\"passed\"}},\"log\":\"{}/tasks/{TASK}/gate-1.log\"}}}}",
+            home.head,
+            home.root.display()
+        );
+        std::fs::write(home.root.join("records").join(TASK).join("gate.json"), record).unwrap();
+
+        let output = home.check(TASK);
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+    }
 }
