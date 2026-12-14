@@ -1408,6 +1408,9 @@ async fn a_human_rename_save_during_a_refresh_is_kept() {
     std::fs::rename(&human_tmp, &copy).unwrap();
 
     let logs = crate::daemon::owner::fixture::LogEvents::default();
+    // Keep tracing-core out of its single-dispatcher fast path so a parallel test without a subscriber cannot cache
+    // Interest::never() on swap_refresh's warning callsite while spawn_blocking is pending.
+    let _multi_dispatch = tracing::Dispatch::new(tracing_subscriber::registry());
     let swap = super::swap_refresh(staged, &copy, &last_published)
         .with_subscriber(tracing_subscriber::registry().with(logs.clone()))
         .await
@@ -1457,6 +1460,9 @@ async fn an_in_place_human_save_during_a_refresh_is_kept() {
     drop(file);
 
     let logs = crate::daemon::owner::fixture::LogEvents::default();
+    // Keep tracing-core out of its single-dispatcher fast path so a parallel test without a subscriber cannot cache
+    // Interest::never() on swap_refresh's warning callsite while spawn_blocking is pending.
+    let _multi_dispatch = tracing::Dispatch::new(tracing_subscriber::registry());
     let swap = super::swap_refresh(staged, &copy, &last_published)
         .with_subscriber(tracing_subscriber::registry().with(logs.clone()))
         .await
