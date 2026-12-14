@@ -1610,7 +1610,7 @@ impl Follow<'_> {
             session: self.known_session.clone(),
             context,
         };
-        let dir = self.engine.parts.store.home().task_dir(self.task);
+        let dir = self.engine.parts.store.home().records_dir(self.task);
         match context::write_context(&dir, &record).await {
             Ok(()) => self.written_context = Some(context),
             Err(error) => tracing::warn!(

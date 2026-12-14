@@ -1,4 +1,4 @@
-//! The context of a run's session while the run goes on: `tasks/<task>/context.json`, rewritten each time the context of
+//! The context of a run's session while the run goes on: `records/<task>/context.json`, rewritten each time the context of
 //! the run's latest model call changes. The daemon reads it to remind a session that is near the bound of its context; the
 //! outcome file of the run (`outcome.rs`) tells the same only once the run is over.
 
@@ -8,7 +8,7 @@ use agent_core::cli::SessionId;
 use agent_core::ids::RunId;
 use serde::{Deserialize, Serialize};
 
-/// The name of the context file in the task's directory.
+/// The name of the context file in the task's records directory.
 pub const CONTEXT_FILE: &str = "context.json";
 
 /// The name of the temporary file the record is written to before it takes its name, so a reader never sees half of it.
@@ -61,11 +61,17 @@ pub enum ContextError {
     },
 }
 
-/// Writes `record` to the context file in `dir`, the directory of the task, through a temporary file renamed over it.
+/// Writes `record` to the context file in `dir`, the records directory of the task, through a temporary file renamed over it.
 ///
 /// # Errors
 /// [`ContextError`] when the record cannot be encoded or the file cannot be written.
 pub async fn write_context(dir: &Path, record: &ContextRecord) -> Result<(), ContextError> {
+    tokio::fs::create_dir_all(dir)
+        .await
+        .map_err(|source| ContextError::Write {
+            path: dir.to_owned(),
+            source,
+        })?;
     let text = serde_json::to_string(record).map_err(ContextError::Encode)?;
     let temporary = dir.join(TEMPORARY_FILE);
     let path = dir.join(CONTEXT_FILE);
@@ -80,7 +86,7 @@ pub async fn write_context(dir: &Path, record: &ContextRecord) -> Result<(), Con
         .map_err(|source| ContextError::Write { path, source })
 }
 
-/// Reads the context file in `dir`, the directory of the task; `None` when no run wrote one (a task that has run no CLI
+/// Reads the context file in `dir`, the records directory of the task; `None` when no run wrote one (a task that has run no CLI
 /// with a context, or none yet).
 ///
 /// # Errors

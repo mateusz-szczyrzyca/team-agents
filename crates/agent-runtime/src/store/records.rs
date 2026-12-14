@@ -11,11 +11,12 @@ use super::{Home, RECORDS_DIR, StoreError, create_dir, write_temp};
 const MIGRATED: &str = ".daemon-records-migrated";
 
 /// Moves only daemon-authored records; run-authored inputs remain in the task directory.
-pub(super) fn migrate(home: &Home) -> Result<(), StoreError> {
+pub(super) fn migrate(home: &Home) -> Result<Vec<(TaskId, Vec<String>)>, StoreError> {
+    let mut moved = Vec::new();
     let root = home.root().join(RECORDS_DIR);
     create_dir(&root)?;
     match std::fs::symlink_metadata(root.join(MIGRATED)) {
-        Ok(_) => return Ok(()),
+        Ok(_) => return Ok(moved),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(source) => return Err(StoreError::ListDir { path: root, source }),
     }
@@ -30,7 +31,12 @@ pub(super) fn migrate(home: &Home) -> Result<(), StoreError> {
             continue;
         };
         let Ok(task) = name.parse::<TaskId>() else { continue };
+        let kind = entry.file_type().map_err(list_error)?;
+        if !kind.is_dir() {
+            return Err(StoreError::RecordType { path: entry.path() });
+        }
         let destination = home.records_dir(&task);
+        let mut files = Vec::new();
         create_dir(&destination)?;
         let list_error = |source| StoreError::ListDir {
             path: entry.path(),
@@ -41,6 +47,13 @@ pub(super) fn migrate(home: &Home) -> Result<(), StoreError> {
             if !file.file_name().to_str().is_some_and(is_record) {
                 continue;
             }
+            let kind = file.file_type().map_err(list_error)?;
+            if !kind.is_file() {
+                return Err(StoreError::RecordType { path: file.path() });
+            }
+            files.push(file.file_name().into_string().map_err(|name| StoreError::RecordType {
+                path: entry.path().join(name),
+            })?);
             let target = destination.join(file.file_name());
             match rustix::fs::renameat_with(
                 rustix::fs::CWD,
@@ -64,6 +77,10 @@ pub(super) fn migrate(home: &Home) -> Result<(), StoreError> {
                 }
             }
         }
+        if !files.is_empty() {
+            files.sort();
+            moved.push((task, files));
+        }
         sync_dir(&destination)?;
         sync_dir(&entry.path())?;
     }
@@ -74,7 +91,8 @@ pub(super) fn migrate(home: &Home) -> Result<(), StoreError> {
             path: root.join(MIGRATED),
             source: error.error,
         })?;
-    sync_dir(&root)
+    sync_dir(&root)?;
+    Ok(moved)
 }
 
 /// Identifies the baseline daemon-authored files without importing run-authored inputs.

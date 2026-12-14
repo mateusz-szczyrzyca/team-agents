@@ -786,7 +786,16 @@ impl StateStore {
     /// Returns [`StoreError`] when records cannot be listed, moved or durably marked migrated.
     pub async fn migrate_records(&self) -> Result<(), StoreError> {
         let home = self.home.clone();
-        blocking(move || records::migrate(&home)).await
+        let moved = blocking(move || records::migrate(&home)).await?;
+        for (task, files) in moved {
+            tracing::info!(
+                event = agent_core::log::LogEvent::RecordsMoved.as_str(),
+                task = %task,
+                files = ?files,
+                "legacy daemon records moved"
+            );
+        }
+        Ok(())
     }
 
     /// The layout of the home.

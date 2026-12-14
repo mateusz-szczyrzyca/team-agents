@@ -1151,6 +1151,7 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved or is found inconsistent.
     pub(super) async fn run(mut self, mut inbox: mpsc::Receiver<Message>) -> Result<(), OwnerError> {
+        self.parts.store.migrate_records().await?;
         let now = Timestamp::now(&self.parts.clock)?;
         if let Some(from) = self.parts.store.home().read_alive().await
             && from < now
