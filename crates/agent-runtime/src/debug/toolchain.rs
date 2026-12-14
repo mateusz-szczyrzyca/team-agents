@@ -19,22 +19,22 @@ pub(super) enum ToolchainError {
     #[error("invalid rust-toolchain.toml")]
     Parse(#[source] agent_core::sandbox::ToolchainParseError),
     /// Rustup could not be queried.
-    #[error("cannot list installed Rust toolchains")]
+    #[error("cannot query installed Rust toolchains")]
     Capture(#[source] crate::process::CaptureError),
     /// Rustup did not return a successful complete listing.
-    #[error("rustup toolchain list failed: {exit:?}")]
+    #[error("rustup query failed: {exit:?}")]
     Listing {
         /// The observed process termination.
         exit: crate::process::ExitReport,
     },
     /// The bounded listing was truncated.
-    #[error("rustup toolchain list exceeded the output limit")]
+    #[error("rustup query exceeded the output limit")]
     TooLarge,
     /// Rustup did not report its configured default host.
     #[error("rustup did not report its default host")]
     HostMissing,
     /// The listing is not text.
-    #[error("rustup toolchain list is not UTF-8")]
+    #[error("rustup query is not UTF-8")]
     Utf8(#[source] std::string::FromUtf8Error),
 }
 
@@ -47,8 +47,39 @@ pub(super) async fn describe(worktree: &Path, rustup: &Path) -> Result<Option<St
         return Ok(None);
     };
     let channel = agent_core::sandbox::requested_rust_toolchain(&file.text).map_err(ToolchainError::Parse)?;
+    let listing = query(rustup, &["toolchain", "list"]).await?;
+    let installed = installed_channel(&listing, &channel, rustup).await?;
+    Ok(Some(format!("Rust toolchain: {channel}; installed: {installed}")))
+}
+
+/// Exact custom names are meaningful; only rustup's actual host may qualify a requested channel.
+async fn installed_channel(listing: &str, channel: &str, rustup: &Path) -> Result<bool, ToolchainError> {
+    let names = || listing.lines().filter_map(|line| line.split_whitespace().next());
+    if names().any(|name| name == channel) {
+        return Ok(true);
+    }
+    let prefix = format!("{channel}-");
+    if !names().any(|name| name.starts_with(&prefix)) {
+        return Ok(false);
+    }
+    let report = query(rustup, &["show"]).await?;
+    let host = report
+        .lines()
+        .find_map(|line| line.strip_prefix("Default host: "))
+        .filter(|host| !host.is_empty())
+        .ok_or(ToolchainError::HostMissing)?;
+    let qualified = format!("{channel}-{host}");
+    Ok(names().any(|name| name == qualified))
+}
+
+/// Queries rustup outside repository overrides without installing missing toolchains.
+async fn query(rustup: &Path, args: &[&str]) -> Result<String, ToolchainError> {
     let mut command = tokio::process::Command::new(rustup);
-    command.args(["toolchain", "list"]);
+    command
+        .args(args)
+        .current_dir("/")
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .env_remove("RUSTUP_TOOLCHAIN");
     let result = capture(
         command,
         CaptureLimits {
@@ -64,24 +95,7 @@ pub(super) async fn describe(worktree: &Path, rustup: &Path) -> Result<Option<St
     if result.exit != (ExitReport::Exited { code: 0 }) {
         return Err(ToolchainError::Listing { exit: result.exit });
     }
-    let listing = String::from_utf8(result.stdout.bytes).map_err(ToolchainError::Utf8)?;
-    let installed = listing.lines().any(|line| {
-        line.split_whitespace()
-            .next()
-            .is_some_and(|name| installed_channel(name, &channel))
-    });
-    Ok(Some(format!("Rust toolchain: {channel}; installed: {installed}")))
-}
-
-/// Rustup qualifies official channels with a host triple; a dated nightly is a distinct channel.
-fn installed_channel(name: &str, channel: &str) -> bool {
-    name == channel
-        || name
-            .strip_prefix(channel)
-            .and_then(|tail| tail.strip_prefix('-'))
-            .is_some_and(|target| {
-                target.chars().next().is_some_and(|first| first.is_ascii_alphabetic()) && target.split('-').count() >= 3
-            })
+    String::from_utf8(result.stdout.bytes).map_err(ToolchainError::Utf8)
 }
 
 #[cfg(test)]
