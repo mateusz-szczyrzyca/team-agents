@@ -2577,6 +2577,19 @@ fn render_correction(
     Ok(text)
 }
 
+/// Logs at `warn` that an entry of the tasks directory is skipped because it is not a task: `entry` names it and
+/// `reason` says why. It is not an error: the other scans of `tasks/` skip such entries too, and a stray entry must not
+/// stop the daemon at start.
+fn skip_task_entry(entry: &PlanCheckCleanupError, reason: &str) {
+    // No `event` field: a new event name would change the catalog of log events. A warning without one goes to the
+    // daemon's stderr, which is where a skipped entry is wanted.
+    tracing::warn!(
+        error = %error_chain(entry),
+        reason,
+        "an entry of the tasks directory that is not a task is skipped"
+    );
+}
+
 /// Scans `tasks_dir` on a blocking thread and ends any command check process groups left running by a dead daemon.
 fn end_leftover_checks_in(tasks_dir: &Path) -> Result<(), PlanCheckCleanupError> {
     let entries = match std::fs::read_dir(tasks_dir) {
@@ -2617,27 +2630,17 @@ fn end_leftover_checks_in(tasks_dir: &Path) -> Result<(), PlanCheckCleanupError>
         };
         let path = entry.path();
         let Ok(name) = entry.file_name().into_string() else {
-            let error = PlanCheckCleanupError::InvalidTaskEntry { path };
-            tracing::error!(
-                event = LogEvent::DaemonTaskFailed.as_str(),
-                error = %error_chain(&error),
-                "a task directory name is not valid UTF-8"
+            skip_task_entry(
+                &PlanCheckCleanupError::InvalidTaskEntry { path },
+                "its name is not valid UTF-8",
             );
-            if first_error.is_none() {
-                first_error = Some(error);
-            }
             continue;
         };
         let Ok(task) = TaskId::from_str(&name) else {
-            let error = PlanCheckCleanupError::InvalidTaskEntry { path };
-            tracing::error!(
-                event = LogEvent::DaemonTaskFailed.as_str(),
-                error = %error_chain(&error),
-                "a directory in tasks/ does not have a valid task ID"
+            skip_task_entry(
+                &PlanCheckCleanupError::InvalidTaskEntry { path },
+                "its name is not a task ID",
             );
-            if first_error.is_none() {
-                first_error = Some(error);
-            }
             continue;
         };
         if let Err(source) = recover_checks(&tasks_dir.join(task.as_str())) {
