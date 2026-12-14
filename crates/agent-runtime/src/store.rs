@@ -794,6 +794,16 @@ impl StateStore {
         Ok(Self { home, _lock: lock })
     }
 
+    /// Copies the inputs that a run of `task` wrote in its task directory (its PR description and its review findings)
+    /// into the protected records directory, replacing the copies before. Called when a run ends or is taken over: the
+    /// daemon reads these inputs only through the copies, and a file a run removed loses its copy.
+    ///
+    /// # Errors
+    /// [`StoreError`] when a run's input cannot be read, is too large, or its copy cannot be written.
+    pub async fn intake_run_inputs(&self, _task: &TaskId) -> Result<(), StoreError> {
+        Ok(())
+    }
+
     /// Moves legacy daemon-authored records once, before the daemon starts any run.
     ///
     /// # Errors

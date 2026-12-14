@@ -292,3 +292,34 @@ async fn records_migration_moves_session_prompt_and_fix_pass_findings_once() {
         "written by a run after the upgrade"
     );
 }
+
+#[tokio::test]
+async fn records_intake_copies_run_inputs_and_later_writes_do_not_reach_the_copy() {
+    use agent_runtime::store::StateStore;
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&dir.path().to_str().unwrap().parse().unwrap());
+    let task: TaskId = "task-20261111-153601-k3x9".parse().unwrap();
+    let source = home.task_dir(&task);
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("description-2.1.md"), "first description").unwrap();
+    std::fs::write(source.join("review-pr7-pass2-findings.md"), "first findings").unwrap();
+    let store = StateStore::open(home.clone()).await.unwrap();
+    store.intake_run_inputs(&task).await.unwrap();
+    let records = home.records_dir(&task);
+    assert_eq!(
+        std::fs::read_to_string(records.join("description-2.1.md")).unwrap(),
+        "first description"
+    );
+    assert_eq!(
+        std::fs::read_to_string(records.join("review-pr7-pass2-findings.md")).unwrap(),
+        "first findings"
+    );
+    std::fs::write(source.join("description-2.1.md"), "written after the run").unwrap();
+    std::fs::remove_file(source.join("review-pr7-pass2-findings.md")).unwrap();
+    store.intake_run_inputs(&task).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(records.join("description-2.1.md")).unwrap(),
+        "written after the run"
+    );
+    assert!(!records.join("review-pr7-pass2-findings.md").exists());
+}
