@@ -184,4 +184,21 @@ mod board_done_check {
 
         assert_eq!(output.status.code(), Some(0), "{output:?}");
     }
+
+    #[test]
+    fn board_done_check_falls_back_to_the_task_copy_when_the_records_directory_is_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = Home::new();
+        let head = home.head.clone();
+        home.record_gate(&head, "clean", "passed");
+        let records = home.root.join("records").join(TASK);
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::write(records.join("gate.json"), "{}").unwrap();
+        std::fs::set_permissions(&records, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let output = home.check(TASK);
+
+        std::fs::set_permissions(&records, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+    }
 }
