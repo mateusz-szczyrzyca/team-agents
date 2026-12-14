@@ -945,7 +945,7 @@ fn answer_fixture(server: &ServedAuth, source: &str) {
     let state =
         include_str!("../../tests/fixtures/state-teams.json").replace("/home/dev/agents-test", root.to_str().unwrap());
     std::fs::write(root.join("state.json"), state).unwrap();
-    let dir = root.join("tasks/task-20261111-193011-k3x9");
+    let dir = root.join("records/task-20261111-193011-k3x9");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("questions-1.md"), source).unwrap();
 }
@@ -1198,7 +1198,7 @@ async fn answer_without_options_sends_unicode_text_and_multiple_questions_in_ord
         ]
     );
     assert_eq!(
-        std::fs::read_to_string(answer_home(&server).join(format!("tasks/{ANSWER_TASK}/questions-1.md"))).unwrap(),
+        std::fs::read_to_string(answer_home(&server).join(format!("records/{ANSWER_TASK}/questions-1.md"))).unwrap(),
         source
     );
     server.finish().await;
