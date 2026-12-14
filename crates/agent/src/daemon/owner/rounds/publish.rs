@@ -1691,6 +1691,11 @@ impl Owner {
                 tip: remote.head.clone(),
                 record: record.clone(),
             };
+            // A lead's file is taken over only once its run has ended: while the run is live the copy keeps the text of the
+            // last intake, and the next look after the run takes the change.
+            if self.running_task_of(&publisher.agent).as_ref() != Some(&publisher.task) {
+                self.parts.store.intake_run_inputs(&publisher.task).await?;
+            }
             let text = self.pull_text_of(pulls, team, &publisher, &ids, &record).await?;
             let body = self.disclosed(&publisher, &ready, &text.body).await?;
             let body = refresh_harness_files(&self.origin_url_of(&publisher.repo, &git).await, &body, &text.body);
@@ -1735,7 +1740,8 @@ impl Owner {
     ) -> Result<String, PublishError> {
         use crate::daemon::pr::description::{LEAD_DESCRIPTION_FILE, MAX_DESCRIPTION_BYTES, lead_description_file};
 
-        let directory = self.parts.store.home().task_dir(task);
+        // The run's description is read through its copy in the records directory, taken when the run ended.
+        let directory = self.parts.store.home().records_dir(task);
         let file = lead_description_file(item);
         let fallback = (file != LEAD_DESCRIPTION_FILE).then_some(LEAD_DESCRIPTION_FILE);
         for name in std::iter::once(file.as_str()).chain(fallback) {

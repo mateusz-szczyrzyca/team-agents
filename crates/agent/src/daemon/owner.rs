@@ -2587,6 +2587,8 @@ impl Owner {
         }
         self.attach_session(task, run.session.clone())?;
         self.remember_fix_message(task, &located, run.final_message.as_deref())?;
+        // The run's description and review findings are trusted only through their copies, taken now that the run ended.
+        self.parts.store.intake_run_inputs(task).await?;
         let reported_end = run.classified.end.clone();
         run.classified.end = self.verify_excluded(task, &located, &reported_end).await;
         if let Some((number, why)) = self.unasked_question(task, &located, &run.classified.end).await {
