@@ -188,3 +188,23 @@ async fn records_gate_copy_is_advisory_and_cannot_replace_the_protected_record()
         record
     );
 }
+
+#[tokio::test]
+async fn records_migration_rejects_hard_linked_records() {
+    use agent_runtime::store::{StateStore, StoreError};
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&dir.path().to_str().unwrap().parse().unwrap());
+    let store = StateStore::open(home.clone()).await.unwrap();
+    let task: TaskId = "task-20261111-153601-k3x9".parse().unwrap();
+    let writable = home.root().join("writable");
+    std::fs::create_dir(&writable).unwrap();
+    std::fs::write(writable.join("gate.json"), "{}").unwrap();
+    std::fs::create_dir_all(home.task_dir(&task)).unwrap();
+    let legacy = home.task_dir(&task).join("gate.json");
+    std::fs::hard_link(writable.join("gate.json"), &legacy).unwrap();
+
+    let result = store.migrate_records().await;
+
+    assert!(matches!(result, Err(StoreError::RecordType { path: rejected }) if rejected == legacy));
+    assert!(!home.gate_record_file(&task).exists());
+}
