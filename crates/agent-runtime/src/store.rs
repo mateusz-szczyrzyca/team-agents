@@ -320,17 +320,17 @@ impl Home {
         self.task_dir(task).join(SANDBOX_STATUS_FILE)
     }
 
-    /// The file with the full text of the findings of fix pass number `pass` that `task`, a lead, is answering, in the
-    /// task's directory. Each pass has a file of its own, so that a pass whose file could not be written never points to the
-    /// findings of the one before.
+    /// The protected file with the full text of the findings of fix pass number `pass` that `task`, a lead, is answering,
+    /// in the task's records directory, which a run cannot write. Each pass has a file of its own, so that a pass whose
+    /// file could not be written never points to the findings of the one before.
     #[must_use]
     pub fn fix_pass_findings_file_of(&self, task: &TaskId, pr: PrNumber, pass: usize) -> PathBuf {
         self.records_dir(task)
             .join(format!("fix-pass-{pass}-pr{pr}-findings.md"))
     }
 
-    /// The disposable copy of the findings of fix pass `pass` that the run of `task` reads, in the task's directory: written
-    /// with the protected file and never read back by the daemon.
+    /// The disposable copy of the findings of fix pass `pass` that the run of `task` reads, in the task's directory, which
+    /// a run can write: written from the protected file and never read back by the daemon.
     #[must_use]
     pub fn fix_pass_findings_copy_of(&self, task: &TaskId, pr: PrNumber, pass: usize) -> PathBuf {
         self.task_dir(task).join(format!("fix-pass-{pass}-pr{pr}-findings.md"))
