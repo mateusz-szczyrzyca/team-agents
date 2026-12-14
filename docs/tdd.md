@@ -81,7 +81,8 @@ The developer rules each role is given say it in full (TDD-1 to TDD-14). What di
 
 The gate (`make rust`, `agent gate`) runs them with [cargo-nextest](https://nexte.st), which `make tools` installs:
 every test of every binary in one pool, **one process per test**, configured in `.config/nextest.toml` (no retries,
-every failure reported, a slow test only flagged). Doctests run afterwards with `cargo test --doc`, because nextest
+every failure reported, a test slower than a minute flagged, and one still running after eight minutes stopped as
+failed, so that one test that never ends cannot hold the machine's test lock). Doctests run afterwards with `cargo test --doc`, because nextest
 does not run them. A test must therefore not rely on state shared with other tests of its binary — a `static`
 filled by an earlier test, a `Mutex` that serialises tests, a counter. A `static` that only caches something
 expensive (like the `agentbus` binary) is fine: each process builds its own copy, or, under the gate, uses the one named
