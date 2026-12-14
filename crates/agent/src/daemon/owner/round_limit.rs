@@ -8,7 +8,6 @@
 //! What the daemon keeps between the cut and the end of the run is in memory only: a restart of the daemon resumes the cut
 //! run as any interrupted run, and the next look cuts it again when the round is still overdue.
 
-use agent_core::config::{PublicationMode, SandboxMode};
 use agent_core::decide::commit_reminder::is_reminded;
 use agent_core::decide::ladder::Trouble;
 use agent_core::decide::round_limit::{HumanWait, Overdue, RoundClock, RunMark, round_overdue_with_waits};
@@ -340,13 +339,9 @@ impl Owner {
             .state
             .find_task(task)
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
-        let per_item = found.team.publication() == PublicationMode::PerItem;
-        // The sandbox that counts is the lead's: the member's own mode decides what the member may write, not what its lead
-        // may write in the member's worktree.
-        let lead_sandboxed = found.team.crew().coordinator().is_some_and(|lead| {
-            self.parts.settings.config.sandbox_mode_of(&lead.agent().agent_name()) != SandboxMode::Off
-        });
-        Ok((per_item || lead_sandboxed) && self.lead_or_nobody(task, role)?)
+        // The sandbox that counts is the lead's, as in `lead_can_use_work`.
+        let lead_cannot_use = !self.lead_can_use_work(found.team);
+        Ok(lead_cannot_use && self.lead_or_nobody(task, role)?)
     }
 
     /// Whether `task` already had its one new session for `round`: an overdue cut of it in `round` again is the second one.

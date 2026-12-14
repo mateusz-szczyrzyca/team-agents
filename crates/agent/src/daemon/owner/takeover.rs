@@ -2,6 +2,7 @@
 //! task from now on and starts it briefed in a new session, in its worktree and on its branch; or, with nobody fitting,
 //! the team's lead, which is given a member's work; or, as before, nobody, and the human decides.
 
+use agent_core::config::{PublicationMode, SandboxMode};
 use agent_core::decide::busy::{self, Availability, Decision, Offer, TaskWait, Waiting};
 use agent_core::decide::ladder::Trouble;
 use agent_core::decide::replacement::{Activity, Candidate, Handover, ReplacementMode, choose};
@@ -252,9 +253,24 @@ impl Owner {
         Ok(chosen)
     }
 
+    /// Whether the team's lead can use a member's work: it can write the member's worktree and publish the item only in an
+    /// integration team whose lead runs without a sandbox. A lead that cannot is never given the work (#756). A team with
+    /// no lead has nothing to be sandboxed, so only the publication decides there.
+    pub(super) fn lead_can_use_work(&self, team: &Team) -> bool {
+        if team.publication() == PublicationMode::PerItem {
+            return false;
+        }
+        team.crew().coordinator().is_none_or(|lead| {
+            self.parts.settings.config.sandbox_mode_of(&lead.agent().agent_name()) == SandboxMode::Off
+        })
+    }
+
     /// The lead's taking of `member`'s work at `now`: `Chosen::Lead`, `Chosen::Wait` while the lead's account is paused
     /// (the member's task waits for the reset, not failed), or `None` when the lead cannot take it.
     fn lead_for(&self, team: &Team, member: &Member, now: Timestamp) -> Option<Chosen> {
+        if !self.lead_can_use_work(team) {
+            return None;
+        }
         if !agent_core::decide::assign::dispatch::coordinator_can_take_over(team, member) {
             return None;
         }
