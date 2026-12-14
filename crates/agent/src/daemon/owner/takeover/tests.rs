@@ -2,14 +2,15 @@
 //! past the cap of a later one. Past the cap a member's work goes to its lead (#630); a solo task fails and the human is
 //! asked.
 
+use agent_core::config::PublicationMode;
 use agent_core::decide::ladder::Trouble;
 use agent_core::ids::RoundId;
 use agent_core::kinds::Role;
-use agent_core::state::{NewRun, RoundEnd, RunEnd, State};
+use agent_core::state::{Crew, Member, MergeMode, NewRun, RoundEnd, RunEnd, State, TaskListText, Team, TeamMembers};
 
 use super::Takeover;
 use crate::daemon::owner::fixture::{Daemon, pair_state};
-use crate::fixtures::{at, normal, run, solo_state, task, team_id};
+use crate::fixtures::{at, member, normal, repo, run, solo_state, task, team_id};
 
 /// The round the member of [`pair_state`] works for.
 fn round() -> RoundId {
@@ -110,4 +111,93 @@ async fn a_solo_task_past_the_cap_still_fails() {
     let takeover = owner.take_over(&task(1), Role::Solo, Trouble::RoundOverdue).unwrap();
 
     assert_eq!(takeover, Takeover::Nobody);
+}
+
+/// [`taken_over_for_round`] of a per-item team: the team of [`pair_state`] with its publication set before it is inserted,
+/// as a team is made by its daemon.
+fn per_item_taken_over_for_round(handed: u32, opened: u32) -> State {
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, normal("claude-1")),
+        members: vec![Member::new(task(2), normal("claude-2"))],
+        workers: vec![],
+    })
+    .unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new("Fix the typo in the README.\n".to_owned()).unwrap(),
+        crew,
+    );
+    team.record_publication(PublicationMode::PerItem);
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    state.hand_over_task(&task(2), normal("claude-9"), at(handed)).unwrap();
+    state.open_round(&team_id(0), round(), None, at(opened)).unwrap();
+    state
+        .begin_run(
+            &task(2),
+            NewRun {
+                id: run(2),
+                at: at(10),
+                session: None,
+                rounds: vec![round()],
+            },
+        )
+        .unwrap();
+    state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .end_run(at(20), RunEnd::Stopped)
+        .unwrap();
+    state
+}
+
+/// [`daemon_for`] in which the lead, `claude-1`, runs with the sandbox `writes`, as `[agents.claude-1] sandbox`.
+fn daemon_with_sandboxed_lead(state: &State) -> Daemon {
+    let daemon = daemon_for(state);
+    let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+    let table = "[agents.claude-1]\ncli = \"claude\"\n";
+    assert!(config.contains(table), "{config}");
+    let edited = config.replacen(table, &format!("{table}sandbox = \"writes\"\n"), 1);
+    std::fs::write(daemon.home.config_file(), edited).unwrap();
+    daemon
+}
+
+// Rule: a member past the cap of a per-item team is not given to its lead: the lead cannot write the member's worktree
+// or publish its item there, so the task fails as a task with no lead does (#756).
+#[tokio::test]
+async fn a_member_past_the_cap_of_a_per_item_team_is_not_given_to_its_lead() {
+    let daemon = daemon_for(&per_item_taken_over_for_round(2, 1));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let takeover = owner.take_over(&task(2), Role::Member, Trouble::RoundOverdue).unwrap();
+
+    assert_eq!(takeover, Takeover::Nobody);
+}
+
+// Rule: a member past the cap whose lead runs with a sandbox is not given to that lead, which cannot write the member's
+// worktree from it (#756).
+#[tokio::test]
+async fn a_member_past_the_cap_whose_lead_is_sandboxed_is_not_given_to_its_lead() {
+    let daemon = daemon_with_sandboxed_lead(&taken_over_for_round(2, 1));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let takeover = owner.take_over(&task(2), Role::Member, Trouble::RoundOverdue).unwrap();
+
+    assert_eq!(takeover, Takeover::Nobody);
+}
+
+// Rule: a member past the cap of an integration team whose lead runs without a sandbox still goes to its lead, which can
+// take the work (#630, #756).
+#[tokio::test]
+async fn a_member_past_the_cap_of_an_integration_team_with_an_unsandboxed_lead_still_goes_to_its_lead() {
+    let daemon = daemon_for(&taken_over_for_round(2, 1));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let takeover = owner.take_over(&task(2), Role::Member, Trouble::RoundOverdue).unwrap();
+
+    assert_eq!(takeover, Takeover::Lead);
 }
