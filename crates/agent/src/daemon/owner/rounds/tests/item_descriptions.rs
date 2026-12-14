@@ -164,3 +164,21 @@ async fn a_baseline_description_taken_at_startup_is_the_one_publication_reads() 
         .unwrap();
     assert!(text.contains("baseline run text"), "{text}");
 }
+
+#[tokio::test]
+async fn a_symlinked_description_without_a_copy_is_reported_by_publication() {
+    let daemon = crate::daemon::owner::fixture::Daemon::new(&crate::fixtures::solo_state(), None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let live = daemon.home.task_dir(&crate::fixtures::task(1));
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::write(live.join("elsewhere.md"), "readable target").unwrap();
+    std::os::unix::fs::symlink(live.join("elsewhere.md"), live.join("description.md")).unwrap();
+    let error = owner
+        .lead_description_of(&crate::fixtures::task(1), None)
+        .await
+        .expect_err("a symbolic link is refused, so the PR is not published with an empty description");
+    assert!(matches!(
+        error,
+        crate::daemon::owner::rounds::PublishError::Description { .. }
+    ));
+}
