@@ -1,11 +1,12 @@
 //! Setting aside stray questions files before the harness writes its own question at the same number.
 
-use std::io;
+use std::io::{self, Write};
 use std::num::NonZeroU32;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use agent_core::ids::TaskId;
+use agent_core::log::LogEvent;
 use agent_core::questions::{ParseError, QuestionsFile};
 use agent_core::state::Timestamp;
 use agent_runtime::history::log_decision;
@@ -202,7 +203,6 @@ pub(super) fn harness_copy(file: &QuestionsFile, texts: &QuestionsPrompts, task:
 #[derive(Debug)]
 struct Staged {
     /// Temporary file path in the same directory as the copy.
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired in the GREEN commit for #841"))]
     path: PathBuf,
 }
 
@@ -212,7 +212,6 @@ enum Swap {
     /// The copy still held the daemon's last publication and now holds the run's new text.
     Refreshed,
     /// The human saved the copy meanwhile, so the human's file was swapped back into place.
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired in the GREEN commit for #841"))]
     KeptHumanSave,
 }
 
@@ -220,21 +219,109 @@ enum Swap {
 ///
 /// # Errors
 /// [`RecordsError::Write`] when the temporary file cannot be created, written, synced or kept.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired in the GREEN commit for #841"))]
-async fn stage_refresh(path: &Path, _text: &str, _mode: u32) -> Result<Staged, RecordsError> {
-    Ok(Staged {
+async fn stage_refresh(path: &Path, text: &str, mode: u32) -> Result<Staged, RecordsError> {
+    let target = path.to_path_buf();
+    let text = text.to_owned();
+    let staged = tokio::task::spawn_blocking(move || {
+        let directory = target
+            .parent()
+            .ok_or_else(|| ReplaceError::NoDirectory { path: target.clone() })?;
+        let write_error = |source| ReplaceError::Write {
+            path: target.clone(),
+            source,
+        };
+        let mut file = tempfile::NamedTempFile::new_in(directory).map_err(write_error)?;
+        file.write_all(text.as_bytes()).map_err(write_error)?;
+        file.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(mode))
+            .map_err(write_error)?;
+        file.as_file().sync_all().map_err(write_error)?;
+        let (_, temp_path) = file.keep().map_err(|failed| write_error(failed.error))?;
+        Ok(Staged { path: temp_path })
+    })
+    .await
+    .map_err(|source| RecordsError::Write {
         path: path.to_path_buf(),
+        source: ReplaceError::Worker {
+            path: path.to_path_buf(),
+            source,
+        },
+    })?;
+    staged.map_err(|source| RecordsError::Write {
+        path: path.to_path_buf(),
+        source,
     })
 }
 
 /// Exchanges `staged` with `path` atomically and swaps back if the copy no longer matches `last_published`.
 ///
+/// Remaining limit: a write through a file descriptor opened before the first exchange and made after the read of the
+/// swapped-out file lands in the removed file.
+///
 /// # Errors
 /// [`RecordsError::Write`] when an exchange fails, [`RecordsError::Read`] when the swapped-out file cannot be read,
 /// or [`RecordsError::Remove`] when the temporary file cannot be removed.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired in the GREEN commit for #841"))]
-async fn swap_refresh(_staged: Staged, _path: &Path, _last_published: &[u8]) -> Result<Swap, RecordsError> {
-    Ok(Swap::Refreshed)
+async fn swap_refresh(staged: Staged, path: &Path, last_published: &[u8]) -> Result<Swap, RecordsError> {
+    let exchange_error = |source: rustix::io::Errno| RecordsError::Write {
+        path: path.to_path_buf(),
+        source: ReplaceError::Write {
+            path: path.to_path_buf(),
+            source: source.into(),
+        },
+    };
+    if let Err(source) = rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        &staged.path,
+        rustix::fs::CWD,
+        path,
+        rustix::fs::RenameFlags::EXCHANGE,
+    ) {
+        // Best-effort cleanup of the staged temporary file while returning the exchange failure.
+        if let Err(remove_error) = tokio::fs::remove_file(&staged.path).await {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                path = %staged.path.display(),
+                error = %remove_error,
+                "staged questions refresh file could not be removed after exchange failure"
+            );
+        }
+        return Err(exchange_error(source));
+    }
+    let previous = tokio::fs::read(&staged.path)
+        .await
+        .map_err(|source| RecordsError::Read {
+            path: staged.path.clone(),
+            source,
+        })?;
+    if previous == last_published {
+        tokio::fs::remove_file(&staged.path)
+            .await
+            .map_err(|source| RecordsError::Remove {
+                path: staged.path,
+                source,
+            })?;
+        return Ok(Swap::Refreshed);
+    }
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        &staged.path,
+        rustix::fs::CWD,
+        path,
+        rustix::fs::RenameFlags::EXCHANGE,
+    )
+    .map_err(exchange_error)?;
+    tokio::fs::remove_file(&staged.path)
+        .await
+        .map_err(|source| RecordsError::Remove {
+            path: staged.path,
+            source,
+        })?;
+    tracing::warn!(
+        event = LogEvent::QuestionsFileInvalid.as_str(),
+        path = %path.display(),
+        "the human saved the questions copy during a refresh; kept the human's file"
+    );
+    Ok(Swap::KeptHumanSave)
 }
 
 /// Publishes run questions without replacing human edits. An existing copy follows the run only while its bytes match
@@ -291,18 +378,16 @@ pub(super) async fn take_run_file(
     if last_published != bytes {
         return Ok(());
     }
-    replace_text_file(&path, text, mode)
-        .await
-        .map_err(|source| RecordsError::Write {
-            path: path.clone(),
-            source,
-        })?;
-    replace_text_file(&published, text, mode)
-        .await
-        .map_err(|source| RecordsError::Write {
-            path: published,
-            source,
-        })
+    let staged = stage_refresh(&path, text, mode).await?;
+    match swap_refresh(staged, &path, &last_published).await? {
+        Swap::Refreshed => replace_text_file(&published, text, mode)
+            .await
+            .map_err(|source| RecordsError::Write {
+                path: published,
+                source,
+            }),
+        Swap::KeptHumanSave => Ok(()),
+    }
 }
 
 /// Renames a published run source to the first free set-aside name in its task directory. Absence is harmless.
