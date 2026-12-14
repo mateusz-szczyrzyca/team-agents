@@ -673,6 +673,8 @@ At the first upgraded daemon start, these files are renamed from `tasks/<task>/`
 An existing protected record wins; its old counterpart is renamed to `<name>.old` in the task directory.
 The typed `records_moved` event lists the files for each migrated task. The durable marker
 `records/.daemon-records-migrated` prevents importing writable files at subsequent starts.
+The daemon refreshes an advisory `tasks/<task>/worker-steps.json` copy at run start and ledger updates
+for the run-side commit guard. The daemon never reads this untrusted copy back.
 Removing a task removes its protected records too. Run-authored review findings, descriptions,
 session prompts and questions keep their existing locations in this part of the migration.
 

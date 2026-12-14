@@ -441,6 +441,8 @@ impl Collection {
         });
         self.tree(home.task_dir(id), PathBuf::from("tasks").join(id.as_str()), member)
             .await;
+        self.tree(home.records_dir(id), PathBuf::from("tasks").join(id.as_str()), member)
+            .await;
         self.collect_sandbox_status(home, id).await;
         self.gate(home, id).await;
         Ok(())

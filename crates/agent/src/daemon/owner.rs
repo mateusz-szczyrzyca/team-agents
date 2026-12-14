@@ -1887,6 +1887,7 @@ impl Owner {
         let mut events = Vec::new();
         self.rearm_outside_round_notice(task, &plan.run, &rounds).await?;
         self.forget_worker_steps_of_another_item(task, &rounds).await?;
+        self.copy_worker_ledger(task).await?;
         let seeded = self.seed_worker_plan(task, &rounds, &mut plan).await?;
         self.parts
             .state

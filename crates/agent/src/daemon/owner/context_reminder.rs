@@ -1,7 +1,7 @@
 //! The reminder of a full context: a session whose context reached `[commit_reminder] context_percent` of its bound is told
 //! once, on the bus, to commit what is finished and to write down where it is, before the next run may start a new session.
 //!
-//! The engine writes the context of the run's latest model call to `tasks/<task>/context.json` while the run goes on
+//! The engine writes the context of the run's latest model call to `records/<task>/context.json` while the run goes on
 //! (`agent_runtime::run::context`); the daemon reads it at each look at the team. What it keeps between two looks is in
 //! memory only: a restart of the daemon re-arms the reminder.
 
@@ -148,7 +148,7 @@ impl Owner {
         else {
             return Ok(());
         };
-        let dir = self.parts.store.home().task_dir(&target.task);
+        let dir = self.parts.store.home().records_dir(&target.task);
         let Some(record) = read_context(&dir)
             .await
             .map_err(|source| ContextLookError::Read { source })?

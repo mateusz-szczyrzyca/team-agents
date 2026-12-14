@@ -116,7 +116,7 @@ impl Owner {
         if now.is_empty() || last.iter().any(|old| now.iter().any(|scope| old.item == scope.item)) {
             return Ok(());
         }
-        let directory = self.parts.store.home().task_dir(task);
+        let directory = self.parts.store.home().records_dir(task);
         let worktree = self.parts.store.home().worktree_dir(found.team.repo(), task);
         // The pin is durable before the records go: a crash in between leaves the old plan refused, not re-given.
         let refusals = directory.join("worker-step-refusals.json");
@@ -149,6 +149,36 @@ impl Owner {
             remove_record(directory.join(name)).await?;
         }
         Ok(())
+    }
+
+    /// Refreshes the run-side guard's advisory copy; daemon decisions never read that copy.
+    pub(super) async fn copy_worker_ledger(&self, task: &TaskId) -> Result<(), WorkerStepsError> {
+        let home = self.parts.store.home();
+        let copy = home.task_dir(task).join("worker-steps.json");
+        match read(&home.records_dir(task).join("worker-steps.json")).await? {
+            Some(text) => {
+                let directory = home.task_dir(task);
+                tokio::fs::create_dir_all(&directory)
+                    .await
+                    .map_err(|source| WorkerStepsError::Directory {
+                        path: directory,
+                        source,
+                    })?;
+                replace_text_file(&copy, &text, 0o600).await?;
+            }
+            None => remove_record(copy).await?,
+        }
+        Ok(())
+    }
+
+    /// Commits the trusted ledger before publishing its untrusted advisory copy.
+    async fn save_worker_ledger(&self, task: &TaskId, record: &WorkerSteps) -> Result<(), WorkerStepsError> {
+        save(
+            &self.parts.store.home().records_dir(task).join("worker-steps.json"),
+            serde_json::to_value(record),
+        )
+        .await?;
+        self.copy_worker_ledger(task).await
     }
 
     /// Runs automatic assignment from the normal owner look.
@@ -224,7 +254,7 @@ impl Owner {
                 return Ok(());
             }
         };
-        let directory = self.parts.store.home().task_dir(&holder.task);
+        let directory = self.parts.store.home().records_dir(&holder.task);
         let record_path = directory.join("worker-steps.json");
         let mut record: WorkerSteps = load(&record_path, |text| serde_json::from_str(text)).await?;
         let claims_path = directory.join("worker-step-claims.json");
@@ -233,7 +263,7 @@ impl Owner {
         let facts: Vec<_> = requests.iter().map(request_fact).collect();
         let now = Timestamp::now(&self.parts.clock)?;
         if worker_steps::recover_claimed_assignments(&mut record, &claims, &facts, now) {
-            save(&record_path, serde_json::to_value(&record)).await?;
+            self.save_worker_ledger(&holder.task, &record).await?;
         }
         // Out is durable before retiring an interrupted submission's claim.
         let pending = claims.len();
@@ -277,7 +307,7 @@ impl Owner {
                         given: now,
                     },
                 );
-                save(&record_path, serde_json::to_value(&record)).await?;
+                self.save_worker_ledger(&holder.task, &record).await?;
                 claims.remove(&id);
                 save(&claims_path, serde_json::to_value(&claims)).await?;
                 self.notify_worker_assignments(holder, &plan, &record).await?;
@@ -304,7 +334,7 @@ impl Owner {
                     }
                 };
                 if worker_steps::record_waiting(&mut record, id, &cause, now) {
-                    save(&record_path, serde_json::to_value(&record)).await?;
+                    self.save_worker_ledger(&holder.task, &record).await?;
                     tracing::info!(event = LogEvent::WorkerStepWaiting.as_str(), task = %holder.task, step = %id, cause, "the marked step waits for a worker or result feedback");
                 }
             }
@@ -320,7 +350,7 @@ impl Owner {
         requests: &[worker_steps::TaskRequest],
         now: Timestamp,
     ) -> Result<(), OwnerError> {
-        let directory = self.parts.store.home().task_dir(&holder.task);
+        let directory = self.parts.store.home().records_dir(&holder.task);
         let path = directory.join("worker-step-returns.json");
         let mut returns: WorkerStepReturns = load(&path, |text| serde_json::from_str(text)).await?;
         if worker_steps::prepare_returns(
@@ -333,7 +363,7 @@ impl Owner {
         ) {
             // Retain the reason first: recovery can replay a pending notice's decision after an interrupted save.
             save(&path, serde_json::to_value(&returns)).await?;
-            save(&directory.join("worker-steps.json"), serde_json::to_value(&record)).await?;
+            self.save_worker_ledger(&holder.task, record).await?;
         }
         let pending: Vec<_> = returns
             .notices
@@ -370,7 +400,7 @@ impl Owner {
             .parts
             .store
             .home()
-            .task_dir(&holder.task)
+            .records_dir(&holder.task)
             .join("worker-step-notices.json");
         let mut notices: WorkerStepNotices = load(&path, |text| serde_json::from_str(text)).await?;
         for (id, request) in worker_steps::pending_notices(record, &notices) {
@@ -510,6 +540,14 @@ async fn save(path: &Path, value: Result<serde_json::Value, serde_json::Error>) 
         path: path.to_path_buf(),
         source,
     })?;
+    if let Some(directory) = path.parent() {
+        tokio::fs::create_dir_all(directory)
+            .await
+            .map_err(|source| WorkerStepsError::Directory {
+                path: directory.to_path_buf(),
+                source,
+            })?;
+    }
     replace_text_file(path, &value.to_string(), 0o600).await?;
     Ok(())
 }

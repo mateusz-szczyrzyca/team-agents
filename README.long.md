@@ -3142,7 +3142,7 @@ fresh enough to be considered (default 30 days, range 0-365 days), `max_shown` l
 range 500-10000). The selection algorithm prioritizes path relevance, then recency and numeric finding ID.
 
 The selected findings are shown only once per task, even across daemon restarts. The harness records which findings
-were shown in a task file (`findings-shown.json`) so that they won't be repeated in subsequent runs of the same task.
+were shown in a protected task record (`records/<task>/findings-shown.json`) so that they won't be repeated in subsequent runs of the same task.
 This ensures that agents get helpful context at the start of their work without being repeatedly reminded of the same
 information.
 
@@ -3334,6 +3334,8 @@ A fix pass, a resume or another split part of the same item keeps the records.
 Return notices are marked sent after the bus accepts them. An interruption between bus acceptance and
 saving the notice status can repeat the notice; the step remains returned and is never assigned again.
 
+At each run start and ledger update, the daemon writes an advisory copy of `worker-steps.json` into
+`tasks/<task>/`. The run-side commit guard reads that copy; the daemon never reads it back.
 While an open step is out with a worker, the holder's commit guard refuses staged paths equal to its `Files:`
 entries. Steps marked done (`[x]`) or given up (`[-]`) do not protect files or trigger a bus query.
 An amend checks the complete replacement commit, including changes already in `HEAD`.

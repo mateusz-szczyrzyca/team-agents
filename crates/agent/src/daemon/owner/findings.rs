@@ -127,7 +127,7 @@ impl Delivery<'_> {
         findings: &[Finding],
         paths: &[RepoPath],
     ) -> Result<Option<String>, FindingsError> {
-        let directory = self.home.task_dir(task);
+        let directory = self.home.records_dir(task);
         let record = directory.join("findings-shown.json");
         let mut shown = ShownFindings::read(&record).await?;
         let limits = self.config.findings();
