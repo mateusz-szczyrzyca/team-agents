@@ -37,6 +37,12 @@ pub enum Refusal {
         /// The item.
         item: ItemId,
     },
+    /// The item has an open pull request (`InReview`, `Fixing` or `Approved`): a split takes over the round before its
+    /// pull request, so it is not taken now.
+    InPullRequest {
+        /// The item.
+        item: ItemId,
+    },
     /// No item of the team has the name that follows `SPLIT:`.
     UnknownItem {
         /// What follows `SPLIT:`, trimmed.
