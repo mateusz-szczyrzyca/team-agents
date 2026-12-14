@@ -866,7 +866,7 @@ mod history_process {
         world.end(Signal::TERM);
 
         assert_eq!(world.runs(&task), 4);
-        let questions = std::fs::read_to_string(world.home.join("tasks").join(&task).join("questions-1.md")).unwrap();
+        let questions = std::fs::read_to_string(world.home.join("records").join(&task).join("questions-1.md")).unwrap();
         assert!(questions.contains("> ## Your plan is missing"), "{questions}");
         let member = world.state();
         let keeping = member
