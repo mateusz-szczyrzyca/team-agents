@@ -855,7 +855,8 @@ impl StateStore {
     }
 
     /// Saves `record` as the last gate record of `task`, replacing the one before: written to a temporary file in the
-    /// task's directory and renamed over [`Home::gate_record_file`], so that a reader sees a whole record or none.
+    /// protected records directory ([`Home::records_dir`]) and renamed over [`Home::gate_record_file`], so that a
+    /// reader sees a whole record or none.
     /// The preceding record is retained in the optional sidecar before replacing the latest record.
     ///
     /// # Errors
@@ -910,9 +911,9 @@ impl StateStore {
         read_gate_record(&self.home.gate_record_file(task)).await
     }
 
-    /// Saves `record`, the record of the checks before a review of `task`, in the task's directory, replacing the one
-    /// before: written to a temporary file and renamed over [`Home::checks_file`], so that a reader sees a whole record
-    /// or none.
+    /// Saves `record`, the record of the checks before a review of `task`, in the protected records directory
+    /// ([`Home::records_dir`]), replacing the one before: written to a temporary file and renamed over
+    /// [`Home::checks_file`], so that a reader sees a whole record or none.
     ///
     /// # Errors
     /// [`StoreError::RenderChecksRecord`], [`StoreError::CreateDir`], [`StoreError::WriteTemp`],
@@ -939,8 +940,8 @@ impl StateStore {
         load_checks_record(&self.home, task).await
     }
 
-    /// Saves `report`, the report of a review of pull request `pr` after `pass` fix passes, in the directory of
-    /// `task`, replacing the one before: written to a temporary file and renamed, so that a reader sees a whole report
+    /// Saves `report`, the report of a review of pull request `pr` after `pass` fix passes, in the protected records
+    /// directory of `task` ([`Home::records_dir`]), replacing the one before: written to a temporary file and renamed, so that a reader sees a whole report
     /// or none.
     ///
     /// # Errors
