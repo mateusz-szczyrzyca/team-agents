@@ -3200,6 +3200,8 @@ Integrate the guide.
             .join("worktrees/example")
             .join(&worker_task)
             .join(".fake-prompt-1");
+        // A sandboxed run starts its CLI a moment after its request shows as running: wait for the prompt file.
+        eventually("the first prompt of the pool worker", || prompt_path.exists());
         std::fs::read_to_string(&prompt_path).unwrap()
     }
 
