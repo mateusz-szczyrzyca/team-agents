@@ -5212,3 +5212,47 @@ fn a_non_utf8_name_in_tasks_does_not_stop_the_recovery() {
 
     assert!(result.is_ok(), "{result:?}");
 }
+
+/// The bytes that a tracing subscriber wrote, shared with the test that reads them.
+#[derive(Clone, Default)]
+struct WarningBuffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for WarningBuffer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("warning buffer lock").extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_skipped_entry_is_named_with_its_path_in_a_warning() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let probe = dir.path().join("workspace-probe");
+    std::fs::create_dir(&probe).expect("probe directory");
+    let buffer = WarningBuffer::default();
+    let writer = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_max_level(tracing::Level::WARN)
+        .without_time()
+        .with_ansi(false)
+        .finish();
+
+    let result = tracing::subscriber::with_default(subscriber, || super::end_leftover_checks_in(dir.path()));
+
+    assert!(result.is_ok(), "{result:?}");
+    let text = String::from_utf8(buffer.0.lock().expect("warning buffer lock").clone()).expect("utf-8 log");
+    assert!(
+        text.contains("an entry of the tasks directory that is not a task is skipped"),
+        "the warning names the skip: {text}"
+    );
+    assert!(
+        text.contains(&format!("path={}", probe.display())),
+        "the warning carries the path of the entry: {text}"
+    );
+    assert!(!text.contains("error="), "the warning carries no error field: {text}");
+}
