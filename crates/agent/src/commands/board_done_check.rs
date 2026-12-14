@@ -166,7 +166,11 @@ pub(crate) async fn answer(home: &Home, task: &str, caller: Caller) -> Result<An
             Err(StoreError::ReadTaskFile {
                 source: TextFileError::Read(source),
                 ..
-            }) if matches!(source.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied) => {
+            }) if matches!(
+                source.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            ) =>
+            {
                 read_gate_record(&home.task_dir(&task).join("gate.json")).await?
             }
             Err(error) => return Err(BoardDoneCheckError::GateRecord(error)),
