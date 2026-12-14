@@ -104,7 +104,10 @@ pub(super) async fn ensure_records(home: &Home, task: &TaskId) -> Result<(), Rec
     let directory = home.records_dir(task);
     tokio::fs::create_dir_all(&directory)
         .await
-        .map_err(|source| RecordsDirectoryError::Create { path: directory, source })
+        .map_err(|source| RecordsDirectoryError::Create {
+            path: directory,
+            source,
+        })
 }
 
 /// Moves the open questions number `number` of `task` that an earlier daemon left in the task's directory, with their
@@ -148,7 +151,8 @@ pub(super) async fn move_to_records(home: &Home, task: &TaskId, number: NonZeroU
 pub(super) fn human_copy(run_text: &str, texts: &QuestionsPrompts, task: &TaskId) -> Result<String, CopyError> {
     let (copy, _) = without_run_answers(run_text);
     let file = QuestionsFile::parse(&copy).map_err(|source| CopyError::Parse { source })?;
-    let prepared = questions::with_instructions(&file, texts, task).map_err(|source| CopyError::Instructions { source })?;
+    let prepared =
+        questions::with_instructions(&file, texts, task).map_err(|source| CopyError::Instructions { source })?;
     Ok(prepared.render())
 }
 
@@ -187,10 +191,9 @@ pub(super) async fn take_run_file(
 /// [`RecordsError`] when the copy or the asked copy cannot be looked at, or the copy exists and cannot be removed.
 pub(super) async fn clear_unasked_copy(home: &Home, task: &TaskId, number: NonZeroU32) -> Result<(), RecordsError> {
     let asked = home.questions_asked_file(task, number);
-    let kept = tokio::fs::try_exists(&asked).await.map_err(|source| RecordsError::Remove {
-        path: asked,
-        source,
-    })?;
+    let kept = tokio::fs::try_exists(&asked)
+        .await
+        .map_err(|source| RecordsError::Remove { path: asked, source })?;
     if kept {
         return Ok(());
     }
@@ -212,8 +215,12 @@ pub(super) fn without_run_answers(text: &str) -> (String, bool) {
     // Whether the lines being read are the body of a verdict, which runs until a blank line or the next label.
     let mut in_verdict = false;
     for piece in text.split_inclusive('\n') {
-        let body = piece.trim_end_matches(['\n', '\r']);
-        let ending = &piece[body.len()..];
+        let body_len = piece.trim_end_matches(['\n', '\r']).len();
+        // `\n` and `\r` are one byte each, so the cut is on a character boundary and the else arm is not reached.
+        let Some((body, ending)) = piece.split_at_checked(body_len) else {
+            copy.push_str(piece);
+            continue;
+        };
         let trimmed = body.trim();
         if trimmed == ANSWERED_MARKER {
             taken = true;

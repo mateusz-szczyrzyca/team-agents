@@ -278,10 +278,12 @@ impl Owner {
             return Ok(());
         };
         let (_, mut member) = self.member_mut(&saved.task)?;
-        let relocated = member.relocate_question(saved.number, file).map_err(|source| OwnerError::Question {
-            task: saved.task.clone(),
-            source,
-        });
+        let relocated = member
+            .relocate_question(saved.number, file)
+            .map_err(|source| OwnerError::Question {
+                task: saved.task.clone(),
+                source,
+            });
         relocated?;
         self.save().await
     }

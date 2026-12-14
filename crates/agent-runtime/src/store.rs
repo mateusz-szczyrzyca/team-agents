@@ -1478,7 +1478,10 @@ mod tests {
         let cases = [
             (home.questions_file(&task, number), records.join("questions-2.md")),
             (home.run_questions_file(&task, number), run_dir.join("questions-2.md")),
-            (home.questions_asked_file(&task, number), records.join("questions-2.asked.md")),
+            (
+                home.questions_asked_file(&task, number),
+                records.join("questions-2.asked.md"),
+            ),
             (
                 home.questions_set_aside_file(&task, number, copy),
                 records.join("questions-2.set-aside-1.md"),
