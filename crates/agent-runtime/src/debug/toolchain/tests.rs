@@ -102,3 +102,69 @@ async fn review_symlinked_toolchain_is_refused_without_reading_its_target() {
     assert!(matches!(error, ToolchainError::Read(_)));
     assert!(!crate::process::error_chain(&error).contains("private-sentinel-not-a-toolchain"));
 }
+
+#[tokio::test]
+async fn review_custom_prefix_and_other_host_do_not_count_as_the_requested_toolchain() {
+    for listed in ["stable-custom-a-b", "stable-aarch64-unknown-linux-gnu"] {
+        let (dir, program) = fixture(&format!(
+            "case \"$*\" in 'toolchain list') printf '%s\\n' '{listed}' ;; show) printf 'Default host: x86_64-unknown-linux-gnu\\n' ;; *) exit 2 ;; esac"
+        ));
+        std::fs::write(
+            dir.path().join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = 'stable'\n",
+        )
+        .expect("toolchain");
+
+        assert_eq!(
+            describe(dir.path(), &program).await.expect("diagnostic"),
+            Some("Rust toolchain: stable; installed: false".to_owned()),
+            "{listed}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn review_host_query_checks_exit_output_bounds_encoding_and_report() {
+    for (answer, expected) in [
+        ("exit 3", "exit"),
+        ("head -c 70000 /dev/zero", "large"),
+        ("printf '\\377'", "encoding"),
+        ("printf 'no host\\n'", "missing"),
+    ] {
+        let (dir, program) = fixture(&format!(
+            "case \"$*\" in 'toolchain list') printf 'stable-custom-a-b\\n' ;; show) {answer} ;; *) exit 2 ;; esac"
+        ));
+        std::fs::write(
+            dir.path().join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = 'stable'\n",
+        )
+        .expect("toolchain");
+        let error = describe(dir.path(), &program).await.expect_err("host query fails");
+        match expected {
+            "exit" => assert!(matches!(
+                error,
+                ToolchainError::Listing {
+                    exit: ExitReport::Exited { code: 3 }
+                }
+            )),
+            "large" => assert!(matches!(error, ToolchainError::TooLarge)),
+            "encoding" => assert!(matches!(error, ToolchainError::Utf8(_))),
+            "missing" => assert!(matches!(error, ToolchainError::HostMissing)),
+            _ => panic!("unknown test case"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn review_exact_custom_toolchain_does_not_query_default_host() {
+    let (dir, program) = fixture("[ \"$*\" = 'toolchain list' ] || exit 2\nprintf 'custom-name\\n'");
+    std::fs::write(
+        dir.path().join("rust-toolchain.toml"),
+        "[toolchain]\nchannel = 'custom-name'\n",
+    )
+    .expect("toolchain");
+    assert_eq!(
+        describe(dir.path(), &program).await.expect("diagnostic"),
+        Some("Rust toolchain: custom-name; installed: true".to_owned())
+    );
+}

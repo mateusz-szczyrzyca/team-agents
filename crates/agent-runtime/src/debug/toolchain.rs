@@ -30,6 +30,9 @@ pub(super) enum ToolchainError {
     /// The bounded listing was truncated.
     #[error("rustup toolchain list exceeded the output limit")]
     TooLarge,
+    /// Rustup did not report its configured default host.
+    #[error("rustup did not report its default host")]
+    HostMissing,
     /// The listing is not text.
     #[error("rustup toolchain list is not UTF-8")]
     Utf8(#[source] std::string::FromUtf8Error),
