@@ -2756,6 +2756,20 @@ impl Owner {
         path: &std::path::Path,
         reason: &str,
     ) -> Result<(), PublishQuestionError> {
+        super::super::question_files::ensure_records(self.parts.store.home(), &site.lead.task)
+            .await
+            .map_err(|error| match error {
+                super::super::question_files::RecordsDirectoryError::Create { path: directory, source } => {
+                    PublishQuestionError::Write {
+                        task: site.lead.task.clone(),
+                        path: path.to_path_buf(),
+                        source: agent_runtime::text_file::ReplaceError::Write {
+                            path: directory,
+                            source,
+                        },
+                    }
+                }
+            })?;
         let items_text = items_of(publication).join(", ");
         let vars = Variables::new()
             .with("task", site.lead.task.as_str())

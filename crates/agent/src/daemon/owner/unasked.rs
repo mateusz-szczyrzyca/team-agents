@@ -52,7 +52,7 @@ impl Owner {
             self.questions_at_start.remove(task);
             return;
         };
-        let path = self.parts.store.home().questions_file(task, next);
+        let path = self.parts.store.home().run_questions_file(task, next);
         let at_start = match read_text_file(&path, MAX_QUESTIONS_BYTES).await {
             Ok(None) => AtStart::Absent,
             Ok(Some(file)) => AtStart::Text(file.text),
@@ -123,7 +123,7 @@ impl Owner {
             }
         }
 
-        let path = self.parts.store.home().questions_file(task, next);
+        let path = self.parts.store.home().run_questions_file(task, next);
         let loaded = match questions::read(&path).await {
             Ok(loaded) => loaded,
             Err(QuestionsProblem::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => {

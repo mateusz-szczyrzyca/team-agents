@@ -854,7 +854,7 @@ pub(super) async fn ask_human(
         let kept = count(progress.completed_review_passes());
         findings.extend(reports_of(ctx, texts, reviews, waits.pr.number, kept).await?);
     }
-    let file = ctx.home.questions_file(found.member.task(), number);
+    let file = ctx.home.run_questions_file(found.member.task(), number);
     let values = Variables::new()
         .with("pr", waits.pr.number.to_string())?
         .with("passes", waits.passes.to_string())?

@@ -1907,7 +1907,7 @@ impl Owner {
             let setup_context = agent_conf.context;
             let setup_output = agent_conf.output;
 
-            let questions_file = self.parts.store.home().questions_file(&worker_task, NonZeroU32::MIN);
+            let questions_file = self.parts.store.home().run_questions_file(&worker_task, NonZeroU32::MIN);
             let session_id = super::start::new_session_id(&mut self.parts.rng)?;
             let mode = RunMode::New { session_id };
 

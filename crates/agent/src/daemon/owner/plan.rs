@@ -2566,7 +2566,7 @@ fn render_correction(
         PlanReason::QuestionsUnreadable { number, detail } => {
             let file = target.map_or_else(
                 || format!("questions-{number}.md"),
-                |(home, task)| home.questions_file(task, *number).display().to_string(),
+                |(home, task)| home.run_questions_file(task, *number).display().to_string(),
             );
             texts.render(
                 HarnessPrompt::QuestionsUnreadable,

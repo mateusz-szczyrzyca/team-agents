@@ -4052,27 +4052,49 @@ impl Owner {
     ) -> Result<Asked, OwnerError> {
         let number =
             next_number(&self.member_mut(task)?.1).ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
+        // The run's own file is read once, here; the human answers its copy in the records, which the run cannot write.
+        let run_path = self.parts.store.home().run_questions_file(task, number);
         let path = self.parts.store.home().questions_file(task, number);
         let unusable = |reason: String| Asked::Unusable {
             number,
             detail: reason.clone(),
             notice: Notice::QuestionsMissing {
-                file: path.clone(),
+                file: run_path.clone(),
                 reason,
             },
         };
-        let loaded = match questions::read(&path).await {
+        let loaded = match questions::read(&run_path).await {
             Ok(loaded) => loaded,
             Err(problem) => {
                 let reason = error_chain(&problem);
                 tracing::warn!(
                     event = LogEvent::QuestionsFileInvalid.as_str(),
-                    path = %path.display(),
+                    path = %run_path.display(),
                     %reason,
                     "a questions file cannot be read or is invalid"
                 );
                 return Ok(unusable(reason));
             }
+        };
+        // The human answers a copy in the records: the run's answers, if it wrote any, are left out of it, and it is
+        // logged, since the run tried to answer its own questions.
+        let (copy, self_answered) = question_files::without_run_answers(&loaded.text);
+        if self_answered {
+            tracing::warn!(
+                event = LogEvent::QuestionsSelfAnswered.as_str(),
+                task = %task,
+                number = %number,
+                "the run wrote answers in its questions file: they are not taken, the human answers the copy"
+            );
+        }
+        if let Err(problem) =
+            question_files::take_run_file(self.parts.store.home(), task, number, &copy, loaded.mode).await
+        {
+            return Ok(unusable(error_chain(&problem)));
+        }
+        let loaded = match questions::read(&path).await {
+            Ok(loaded) => loaded,
+            Err(problem) => return Ok(unusable(error_chain(&problem))),
         };
         let file = match path.to_str().map(AbsolutePath::from_str) {
             Some(Ok(file)) => file,
@@ -4091,7 +4113,6 @@ impl Owner {
             task: task.clone(),
             number,
         });
-        // A recovered answer is already the human's completed document; preserve its exact contents.
         if !loaded.file.is_answered() {
             self.prepare_questions(task, &path, &loaded).await;
         }

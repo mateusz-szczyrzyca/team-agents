@@ -16,14 +16,35 @@ const VERDICT_LABEL: &str = "**Verdict:**";
 /// The marker that says a questions file is answered, as the human writes it on its last line.
 const ANSWERED_MARKER: &str = "**ANSWERED**";
 
+/// Why the records directory of a task, where the questions the human answers are kept, could not be made.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RecordsDirectoryError {
+    /// The records directory of the task cannot be created.
+    #[error("cannot create the records directory {path:?}")]
+    Create {
+        /// The directory that could not be created.
+        path: PathBuf,
+        /// What the operating system said.
+        source: io::Error,
+    },
+}
+
 /// Why the records of a task, where the questions the human answers are kept, could not be written.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RecordsError {
-    /// The records directory of the task cannot be created.
-    #[error("cannot create the records directory {path:?}")]
+    /// The records directory of the task cannot be made.
+    #[error("cannot prepare the records of the questions")]
     Directory {
-        /// The directory that could not be created.
-        path: PathBuf,
+        /// Why the directory could not be made.
+        source: RecordsDirectoryError,
+    },
+    /// A questions file left by an earlier daemon in the task's directory cannot be moved into the records.
+    #[error("cannot move the questions file {from:?} to {to:?}")]
+    Move {
+        /// The file in the task's directory.
+        from: PathBuf,
+        /// The file in the records.
+        to: PathBuf,
         /// What the operating system said.
         source: io::Error,
     },
@@ -40,12 +61,44 @@ pub(crate) enum RecordsError {
 /// Makes the records directory of `task`, which keeps the questions the human answers out of the runs' reach.
 ///
 /// # Errors
-/// [`RecordsError::Directory`] when the directory cannot be created.
-pub(super) async fn ensure_records(home: &Home, task: &TaskId) -> Result<(), RecordsError> {
+/// [`RecordsDirectoryError::Create`] when the directory cannot be created.
+pub(super) async fn ensure_records(home: &Home, task: &TaskId) -> Result<(), RecordsDirectoryError> {
     let directory = home.records_dir(task);
     tokio::fs::create_dir_all(&directory)
         .await
-        .map_err(|source| RecordsError::Directory { path: directory, source })
+        .map_err(|source| RecordsDirectoryError::Create { path: directory, source })
+}
+
+/// Moves the open questions number `number` of `task` that an earlier daemon left in the task's directory, with their
+/// markers, into the records, where the human answers them from now on. A file that is not there, or whose target
+/// already exists, is left as it is: a link that is made only when the target is free never replaces a file.
+///
+/// # Errors
+/// [`RecordsError`] when the records directory cannot be made or a file cannot be moved.
+pub(super) async fn move_to_records(home: &Home, task: &TaskId, number: NonZeroU32) -> Result<(), RecordsError> {
+    ensure_records(home, task)
+        .await
+        .map_err(|source| RecordsError::Directory { source })?;
+    let names = [
+        format!("questions-{number}.md"),
+        format!("questions-{number}.asked.md"),
+        format!("questions-{number}.checked-since"),
+        format!("questions-{number}.run-judged"),
+    ];
+    for name in names {
+        let from = home.task_dir(task).join(&name);
+        let to = home.records_dir(task).join(&name);
+        match tokio::fs::hard_link(&from, &to).await {
+            Ok(()) => {}
+            // Nothing to move, or the records already hold the file: the file in the task's directory is not touched.
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists) => continue,
+            Err(source) => return Err(RecordsError::Move { from, to, source }),
+        }
+        tokio::fs::remove_file(&from)
+            .await
+            .map_err(|source| RecordsError::Move { from, to, source })?;
+    }
+    Ok(())
 }
 
 /// Puts the questions a run wrote, with the text `text` of its file, into the records of `task` as the questions file
@@ -60,16 +113,45 @@ pub(super) async fn take_run_file(
     text: &str,
     mode: u32,
 ) -> Result<(), RecordsError> {
-    ensure_records(home, task).await?;
+    ensure_records(home, task)
+        .await
+        .map_err(|source| RecordsError::Directory { source })?;
     let path = home.questions_file(task, number);
     replace_text_file(&path, text, mode)
         .await
         .map_err(|source| RecordsError::Write { path, source })
 }
 
-/// Stub: keeps the text as it is.
+/// The text of a questions file as a run wrote it, without the answers the run put in it, and whether any were taken
+/// out. A run's `**Verdict:**` is emptied with the lines that continue it, and its `**ANSWERED**` marker is dropped: the
+/// copy the human answers starts unanswered, whatever the run wrote.
 pub(super) fn without_run_answers(text: &str) -> (String, bool) {
-    (text.to_owned(), false)
+    let mut copy = String::with_capacity(text.len());
+    let mut taken = false;
+    // Whether the lines being read are the body of a verdict, which runs until a blank line or the next label.
+    let mut in_verdict = false;
+    for piece in text.split_inclusive('\n') {
+        let body = piece.trim_end_matches(['\n', '\r']);
+        let ending = &piece[body.len()..];
+        let trimmed = body.trim();
+        if trimmed == ANSWERED_MARKER {
+            taken = true;
+            in_verdict = false;
+        } else if trimmed.starts_with(VERDICT_LABEL) {
+            // A label with an answer on its line, or with the answer under it: the copy keeps the empty label only.
+            taken |= trimmed != VERDICT_LABEL;
+            copy.push_str(VERDICT_LABEL);
+            copy.push_str(ending);
+            in_verdict = true;
+        } else if in_verdict && !trimmed.is_empty() && !trimmed.starts_with("**") && !trimmed.starts_with('#') {
+            taken = true;
+        } else {
+            // A blank line, a label or a heading ends the verdict's body.
+            in_verdict = false;
+            copy.push_str(piece);
+        }
+    }
+    (copy, taken)
 }
 
 /// What [`set_aside_stray`] did with any file already at the target questions path.
@@ -114,7 +196,7 @@ pub(crate) enum SetAsideError {
     #[error("cannot prepare the records of the questions")]
     Records {
         /// Why the records directory could not be made.
-        source: RecordsError,
+        source: RecordsDirectoryError,
     },
     /// All `u32` set-aside copy numbers are already taken.
     #[error("no set-aside copy number left for {path:?}")]
@@ -194,8 +276,7 @@ pub(super) async fn keep_as_asked(
 ) -> Result<(), ReplaceError> {
     // The text as asked, kept apart: a questions file that a run of the team answered itself is put back from it.
     ensure_records(home, task).await.map_err(|error| match error {
-        RecordsError::Directory { path, source } => ReplaceError::Write { path, source },
-        RecordsError::Write { source, .. } => source,
+        RecordsDirectoryError::Create { path, source } => ReplaceError::Write { path, source },
     })?;
     let asked_copy = home.questions_asked_file(task, number);
     replace_text_file(&asked_copy, text, mode).await?;

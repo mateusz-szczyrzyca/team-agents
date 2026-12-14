@@ -425,7 +425,7 @@ pub(super) async fn plan(
     check_directory(&working).await?;
     let working_dir = absolute(&working)?;
     let number = next_number(member).ok_or(StartProblem::NumbersExhausted)?;
-    let questions_file = ctx.home.questions_file(task, number);
+    let questions_file = ctx.home.run_questions_file(task, number);
     // A deliberate review retry gets a fresh session even when a signal left no exit code. Ordinary daemon-cut
     // recovery keeps its restart session, and neither case records a ladder renewal.
     let session = if role == Role::Reviewer
@@ -641,7 +641,7 @@ async fn answers_text(ctx: &Context<'_>, member: &Member, plan: PlanStart) -> Re
     else {
         return Ok(None);
     };
-    let loaded = questions::read(question.file().as_path()).await?;
+    let loaded = questions::read(&ctx.home.questions_file(member.task(), question.number())).await?;
     let answers = questions::answers_prompt(&loaded.file, question.number(), ctx.question_texts)?;
     Ok(Some(answers))
 }
