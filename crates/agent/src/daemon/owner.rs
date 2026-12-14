@@ -1982,6 +1982,8 @@ impl Owner {
         }
         Box::pin(self.start_owned_team_request(task, &plan.run)).await?;
         let sandbox = self.sandbox_context_for_task(task, &located);
+        // The questions of the run are watched before it starts: a copy the human saves while it goes is then noticed.
+        self.prepare_run_questions(task).await;
         self.spawn_job(task.clone(), plan.job, account, sandbox, run_span);
         Ok(())
     }
@@ -4078,7 +4080,7 @@ impl Owner {
         };
         // The human answers a copy in the records: the run's answers, if it wrote any, are left out of it, and it is
         // logged, since the run tried to answer its own questions.
-        let (copy, self_answered) = question_files::without_run_answers(&loaded.text);
+        let (_, self_answered) = question_files::without_run_answers(&loaded.text);
         if self_answered {
             tracing::warn!(
                 event = LogEvent::QuestionsSelfAnswered.as_str(),
@@ -4087,9 +4089,11 @@ impl Owner {
                 "the run wrote answers in its questions file: they are not taken, the human answers the copy"
             );
         }
-        if let Err(problem) =
-            question_files::take_run_file(self.parts.store.home(), task, number, &copy, loaded.mode).await
-        {
+        let text = match question_files::human_copy(&loaded.text, &self.parts.question_texts, task) {
+            Ok(text) => text,
+            Err(problem) => return Ok(unusable(error_chain(&problem))),
+        };
+        if let Err(problem) = question_files::take_run_file(self.parts.store.home(), task, number, &text, loaded.mode).await {
             return Ok(unusable(error_chain(&problem)));
         }
         let loaded = match questions::read(&path).await {
@@ -4114,7 +4118,7 @@ impl Owner {
             number,
         });
         if !loaded.file.is_answered() {
-            self.prepare_questions(task, &path, &loaded).await;
+            self.watch_questions(task, &path);
         }
         // What the human sees is the file with the daemon's instructions in it.
         if let Some(text) = self

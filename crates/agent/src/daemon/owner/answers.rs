@@ -9,6 +9,7 @@
 mod self_answer;
 mod splits;
 
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::str::FromStr;
 
@@ -28,7 +29,7 @@ use super::plan::PlanApplied;
 use super::{Located, Owner, OwnerError};
 use crate::daemon::notice::Notice;
 use crate::daemon::questions::watch::{Report, Saved};
-use crate::daemon::questions::{self, Judgement, Loaded};
+use crate::daemon::questions::{self, Judgement};
 use crate::daemon::settle::{Settled, after_done};
 
 /// The questions a task waits for answers to.
@@ -63,33 +64,92 @@ fn not_waiting_message(task: &TaskId, status: TaskStatus) -> String {
 impl Owner {
     // ---- the file of new questions --------------------------------------------------------------------------
 
-    /// Gives the file of the questions that were just asked its instructions and starts watching for the human's save.
+    /// Watches the questions of `task` for the human's save and asks for the file to be opened in the editor. The file
+    /// itself is not written here: its copy was published with its instructions, and a copy the human saved is kept.
+    pub(super) fn watch_questions(&mut self, task: &TaskId, path: &Path) {
+        self.watch_task(task);
+        self.open_in_editor(task, path);
+    }
+
+    /// Publishes the copy of the questions of the next number of a task that runs, once its run wrote the questions:
+    /// the human may save the copy while the run goes. The copy is created only where none exists, and only for the
+    /// number the next question will have, so a save or an earlier copy is never replaced.
     ///
-    /// What cannot be done is told in the log and does not stop the questions: they are recorded and the human is
-    /// notified, and can answer with `agent answer` whatever the file looks like.
-    pub(super) async fn prepare_questions(&mut self, task: &TaskId, path: &Path, loaded: &Loaded) {
-        match questions::with_instructions(&loaded.file, &self.parts.question_texts, task) {
-            Ok(prepared) => {
-                if let Err(error) = replace_text_file(path, &prepared.render(), loaded.mode).await {
-                    tracing::warn!(
-                        event = LogEvent::QuestionsFileInvalid.as_str(),
-                        task = %task,
-                        error = %error_chain(&error),
-                        "the instructions cannot be put in the questions file"
-                    );
-                }
-            }
+    /// A copy that cannot be made yet (the run's file is not whole) is left for the next event of the watch; the copy
+    /// is made again when the run ends with questions.
+    pub(super) async fn publish_running_question(&self, task: &TaskId, number: NonZeroU32) {
+        let Some(found) = self.parts.state.find_task(task) else {
+            return;
+        };
+        if super::start::next_number(found.member) != Some(number) {
+            return;
+        }
+        let home = self.parts.store.home();
+        let run_file = home.run_questions_file(task, number);
+        let Ok(loaded) = questions::read(&run_file).await else {
+            return;
+        };
+        let text = match super::question_files::human_copy(&loaded.text, &self.parts.question_texts, task) {
+            Ok(text) => text,
             Err(error) => {
                 tracing::warn!(
                     event = LogEvent::QuestionsFileInvalid.as_str(),
                     task = %task,
                     error = %error_chain(&error),
-                    "the instructions of the questions file cannot be made"
+                    "the questions of the run cannot be copied for the human yet"
                 );
+                return;
             }
+        };
+        if let Err(error) = super::question_files::take_run_file(home, task, number, &text, loaded.mode).await {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                error = %error_chain(&error),
+                "the copy of the questions for the human cannot be written"
+            );
+        }
+    }
+
+    /// Prepares the questions of a task that starts a run: a copy of a question that no run asked is removed from the
+    /// records, and the task's directory and its records are watched, so that the questions the run writes are copied
+    /// while it goes.
+    pub(super) async fn prepare_run_questions(&mut self, task: &TaskId) {
+        let Ok((_, member)) = self.member_mut(task) else {
+            return;
+        };
+        let Some(number) = super::start::next_number(&member) else {
+            return;
+        };
+        let home = self.parts.store.home();
+        if let Err(error) = super::question_files::clear_unasked_copy(home, task, number).await {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                error = %error_chain(&error),
+                "a stale copy of the questions cannot be removed from the records"
+            );
+        }
+        // The task's directory is made here too: a watch cannot be put on a directory that does not exist yet.
+        let directory = home.task_dir(task);
+        if let Err(source) = tokio::fs::create_dir_all(&directory).await {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                path = %directory.display(),
+                error = %source,
+                "the directory of the task cannot be made: the questions of the run are copied when it ends"
+            );
+        }
+        if let Err(error) = super::question_files::ensure_records(home, task).await {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                error = %error_chain(&error),
+                "the records of the questions cannot be made: the questions of the run are copied when it ends"
+            );
         }
         self.watch_task(task);
-        self.open_in_editor(task, path);
     }
 
     /// Asks for the questions file to be opened in the editor of the human, when the configuration asks for it.
@@ -352,6 +412,11 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved.
     pub(super) async fn adopt_saved_file(&mut self, saved: Saved) -> Result<(), OwnerError> {
+        if self.waiting_questions(&saved.task).is_err() {
+            // A task that runs: its run wrote a file, or the file was saved in the records of a copy already there.
+            self.publish_running_question(&saved.task, saved.number).await;
+            return Ok(());
+        }
         self.note_run_self_answer(&saved).await;
         let window = self.window_of_a_save(&saved).await;
         self.adopt_file(saved, window).await.map(drop)

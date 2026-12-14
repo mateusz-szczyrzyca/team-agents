@@ -5,10 +5,14 @@ use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use agent_core::ids::TaskId;
+use agent_core::questions::{ParseError, QuestionsFile};
 use agent_core::state::Timestamp;
 use agent_runtime::history::log_decision;
+use agent_runtime::questions_prompts::QuestionsPrompts;
 use agent_runtime::store::Home;
-use agent_runtime::text_file::{ReplaceError, replace_text_file};
+use agent_runtime::text_file::{ReplaceError, create_new_text_file, replace_text_file};
+
+use crate::daemon::questions::{self, TextError};
 
 /// The label of a verdict, as the questions file writes it; the copy of a run's questions keeps it empty.
 const VERDICT_LABEL: &str = "**Verdict:**";
@@ -56,6 +60,40 @@ pub(crate) enum RecordsError {
         /// Why the text could not be put in place of the file.
         source: ReplaceError,
     },
+    /// A copy of the questions in the records that no question was asked for cannot be removed.
+    #[error("cannot remove the unasked questions file {path:?} from the records")]
+    Remove {
+        /// The questions file in the records.
+        path: PathBuf,
+        /// What the operating system said.
+        source: io::Error,
+    },
+}
+
+/// What [`take_run_file`] found in the records: the copy is published by the first writer and never replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Publication {
+    /// The copy did not exist; the text given is now the copy the human answers.
+    Created,
+    /// A copy already exists (published while the run went, or saved by the human): it is kept as it is.
+    Existing,
+}
+
+/// Why the copy of a run's questions that the human answers cannot be made from the run's text.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CopyError {
+    /// The text the run wrote is not a questions file.
+    #[error("the questions file is not valid")]
+    Parse {
+        /// Why the text is not a questions file.
+        source: ParseError,
+    },
+    /// The instructions of the questions file cannot be written.
+    #[error("the instructions of the questions file cannot be made")]
+    Instructions {
+        /// Why the instructions cannot be rendered.
+        source: TextError,
+    },
 }
 
 /// Makes the records directory of `task`, which keeps the questions the human answers out of the runs' reach.
@@ -101,8 +139,22 @@ pub(super) async fn move_to_records(home: &Home, task: &TaskId, number: NonZeroU
     Ok(())
 }
 
-/// Puts the questions a run wrote, with the text `text` of its file, into the records of `task` as the questions file
-/// number `number`. The run's own file is left where the run wrote it.
+/// The text of the copy the human answers, made from the text `run_text` of a run's questions file: the run's answers
+/// are left out and the daemon's instructions are in it. It is what is published as the first copy of the questions.
+///
+/// # Errors
+/// [`CopyError::Parse`] when the text is not a questions file, [`CopyError::Instructions`] when the instructions cannot
+/// be rendered.
+pub(super) fn human_copy(run_text: &str, texts: &QuestionsPrompts, task: &TaskId) -> Result<String, CopyError> {
+    let (copy, _) = without_run_answers(run_text);
+    let file = QuestionsFile::parse(&copy).map_err(|source| CopyError::Parse { source })?;
+    let prepared = questions::with_instructions(&file, texts, task).map_err(|source| CopyError::Instructions { source })?;
+    Ok(prepared.render())
+}
+
+/// Publishes the copy of the questions a run wrote, `text`, as the questions file number `number` of `task` in the
+/// records, unless a copy is there already. The copy is written whole and linked in without replacing a file, so a
+/// save of the human is never overwritten. The run's own file is left where the run wrote it.
 ///
 /// # Errors
 /// [`RecordsError`] when the records directory or the copy cannot be written.
@@ -112,14 +164,33 @@ pub(super) async fn take_run_file(
     number: NonZeroU32,
     text: &str,
     mode: u32,
-) -> Result<(), RecordsError> {
+) -> Result<Publication, RecordsError> {
     ensure_records(home, task)
         .await
         .map_err(|source| RecordsError::Directory { source })?;
     let path = home.questions_file(task, number);
-    replace_text_file(&path, text, mode)
-        .await
-        .map_err(|source| RecordsError::Write { path, source })
+    match create_new_text_file(&path, text, mode).await {
+        Ok(()) => Ok(Publication::Created),
+        Err(ReplaceError::Write { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists => {
+            Ok(Publication::Existing)
+        }
+        Err(source) => Err(RecordsError::Write { path, source }),
+    }
+}
+
+/// Removes the copy of the questions number `number` of `task` from the records when no question was asked for it: a
+/// copy published by a run that did not ask is stale and must not answer the question the next run asks.
+///
+/// # Errors
+/// [`RecordsError::Remove`] when the copy exists and cannot be removed.
+pub(super) async fn clear_unasked_copy(home: &Home, task: &TaskId, number: NonZeroU32) -> Result<(), RecordsError> {
+    let path = home.questions_file(task, number);
+    match tokio::fs::remove_file(&path).await {
+        Ok(()) => Ok(()),
+        // Nothing was published for the question: nothing to clear.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(RecordsError::Remove { path, source }),
+    }
 }
 
 /// The text of a questions file as a run wrote it, without the answers the run put in it, and whether any were taken
