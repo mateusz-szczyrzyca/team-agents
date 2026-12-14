@@ -302,7 +302,8 @@ async fn a_task_that_asks_again_gets_its_next_round_in_the_next_file() {
         })
         .await;
     daemon.status_is(1, TaskStatus::Questions).await;
-    assert!(second.exists());
+    assert!(daemon.questions_file(1, 2).exists());
+    assert!(!second.exists());
     let (kind, _) = refusal(daemon.ask(answer(1, 1, &[(1, "ok")])).await);
     assert_eq!(
         kind,
