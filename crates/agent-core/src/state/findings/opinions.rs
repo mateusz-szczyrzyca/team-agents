@@ -270,6 +270,12 @@ impl Findings {
         &self.opinions
     }
 
+    /// The human's acceptance recorded for a finding, if the lead answered `ACCEPTED`; `None` otherwise.
+    #[must_use]
+    pub fn acceptance(&self, number: NonZeroU32) -> Option<&super::Acceptance> {
+        self.accepted.get(&number)
+    }
+
     /// Requests one opinion for an open blocker, before selecting an investigator.
     ///
     /// # Errors

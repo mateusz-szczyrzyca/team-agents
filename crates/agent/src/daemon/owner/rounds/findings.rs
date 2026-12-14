@@ -1,5 +1,7 @@
 //! Numbered findings in prompts and the single editable GitHub comment.
 
+use std::num::NonZeroU32;
+
 use agent_core::ids::TeamId;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables, VariablesError};
@@ -185,6 +187,18 @@ fn is_closed(entry: &agent_core::state::RecordedFinding, ledger: &Findings) -> b
 
 /// One finding of the comment: its first line, its text and, when there is one, its explanation and second opinion
 /// on a third line.
+/// How the ledger shows a finding the human accepted: the questions file that names it and the lead's reason.
+fn accepted_text(ledger: &Findings, number: NonZeroU32) -> String {
+    match ledger.acceptance(number) {
+        Some(acceptance) => format!(
+            "accepted by the human (questions-{}): {}",
+            acceptance.questions,
+            collapse(&acceptance.why)
+        ),
+        None => "accepted by the human".to_owned(),
+    }
+}
+
 fn entry_text(
     texts: &AutopilotPrompts,
     ledger: &Findings,
@@ -197,10 +211,10 @@ fn entry_text(
     };
     let severity = texts.render(severity, &Variables::new())?;
     let state = match entry.status {
-        FindingStatus::Open => "open",
-        FindingStatus::Resolved => "resolved",
-        FindingStatus::NotConfirmed => "not confirmed",
-        FindingStatus::AcceptedByHuman => "accepted by the human",
+        FindingStatus::Open => "open".to_owned(),
+        FindingStatus::Resolved => "resolved".to_owned(),
+        FindingStatus::NotConfirmed => "not confirmed".to_owned(),
+        FindingStatus::AcceptedByHuman => accepted_text(ledger, entry.number),
     };
     let mut notes = Vec::new();
     for note in [
@@ -221,7 +235,7 @@ fn entry_text(
         .with("severity", severity.trim())?
         .with("rule", escape(&collapse(&entry.finding.rule)))?
         .with("place", escape(&collapse(&entry.finding.place)))?
-        .with("state", state)?
+        .with("state", state.as_str())?
         .with("reporter", escape(&collapse(entry.reporter.as_str())))?
         .with(
             "text",
