@@ -79,7 +79,7 @@ async fn protected_round(moved: bool) {
         assert_eq!(row.fields()["remote"], remote);
         assert_eq!(row.fields()["repo"], "example");
         assert_eq!(row.fields()["base"], "main");
-        assert_eq!(row.fields()["task"], tasks[0].as_str());
+        assert_eq!(row.task(), Some(&tasks[0]));
     }
 }
 
