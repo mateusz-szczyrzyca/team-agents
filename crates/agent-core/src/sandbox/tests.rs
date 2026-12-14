@@ -666,7 +666,10 @@ fn sandbox_rules_exclude_packed_refs_dir_from_writable() {
         let rules = sandbox_rules(&base_task(), &base_agent(CliKind::Claude, mode), &base_env())
             .expect("sandboxed mode yields rules");
         assert!(
-            !grants_access_to(rules.writable(), Path::new("/home/dev/repos/team-agents/.git/packed-refs.d/packed-refs")),
+            !grants_access_to(
+                rules.writable(),
+                Path::new("/home/dev/repos/team-agents/.git/packed-refs.d/packed-refs")
+            ),
             "mode {mode:?} must not grant <common>/packed-refs.d writable: a run could rewrite every packed ref; got: {:?}",
             rules.writable()
         );
@@ -736,14 +739,21 @@ fn records_are_never_granted_through_extras_or_teammate_places() {
 
 #[test]
 fn writes_grant_only_the_agents_own_branch_directories() {
-    let rules = sandbox_rules(&base_task(), &base_agent(CliKind::Claude, SandboxMode::Writes), &base_env())
-        .expect("writes mode yields rules");
+    let rules = sandbox_rules(
+        &base_task(),
+        &base_agent(CliKind::Claude, SandboxMode::Writes),
+        &base_env(),
+    )
+    .expect("writes mode yields rules");
     let writable = rules.writable();
     for own in [
         "/home/dev/repos/team-agents/.git/refs/heads/agents/agent-a/task-a",
         "/home/dev/repos/team-agents/.git/logs/refs/heads/agents/agent-a/task-a",
     ] {
-        assert!(grants_access_to(writable, Path::new(own)), "{own} must be writable; got: {writable:?}");
+        assert!(
+            grants_access_to(writable, Path::new(own)),
+            "{own} must be writable; got: {writable:?}"
+        );
     }
     for foreign in [
         "/home/dev/repos/team-agents/.git/refs/heads/agents/agent-b/task-b",
@@ -754,7 +764,10 @@ fn writes_grant_only_the_agents_own_branch_directories() {
         "/home/dev/repos/team-agents/.git/logs/refs/remotes/origin/main",
         "/home/dev/repos/team-agents/.git/packed-refs.d/packed-refs",
     ] {
-        assert!(!grants_access_to(writable, Path::new(foreign)), "{foreign} must not be writable");
+        assert!(
+            !grants_access_to(writable, Path::new(foreign)),
+            "{foreign} must not be writable"
+        );
     }
 }
 
@@ -768,6 +781,9 @@ fn an_agent_without_a_name_gets_no_ref_directory() {
         "/home/dev/repos/team-agents/.git/refs/heads/agents/agent-a/task-a",
         "/home/dev/repos/team-agents/.git/logs/refs/heads/agents/agent-a/task-a",
     ] {
-        assert!(!grants_access_to(rules.writable(), Path::new(path)), "{path} must not be writable without a name");
+        assert!(
+            !grants_access_to(rules.writable(), Path::new(path)),
+            "{path} must not be writable without a name"
+        );
     }
 }
