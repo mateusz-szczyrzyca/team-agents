@@ -144,7 +144,6 @@ cat '{}'
         }
 
         fn record(&self, state: &str) {
-            std::fs::create_dir_all(self.home.task_dir(&self.task)).unwrap();
             std::fs::write(
                 self.home.task_dir(&self.task).join("worker-steps.json"),
                 format!("{{\"steps\":{{\"1.1\":{state}}}}}"),
@@ -255,7 +254,7 @@ cat '{}'
             git(&trial.holder, &["commit", "-q", "-m", "Change file\n\nStep: 1.1"]);
         }
         let trial = Trial::new();
-        std::fs::create_dir_all(trial.home.task_dir(&trial.task).join("worker-steps.json")).unwrap();
+        std::fs::create_dir(trial.home.task_dir(&trial.task).join("worker-steps.json")).unwrap();
         trial.stage();
         git(&trial.holder, &["commit", "-q", "-m", "Change file\n\nStep: 1.1"]);
     }
