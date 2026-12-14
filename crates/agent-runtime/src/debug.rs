@@ -14,6 +14,7 @@ mod notifications;
 mod process_facts;
 #[cfg(test)]
 mod tests;
+mod toolchain;
 mod untracked;
 
 use std::io::Write;
@@ -270,8 +271,11 @@ pub async fn execute_debug_at(
         args,
         status,
         location,
-        std::path::Path::new("/proc"),
-        &std::env::temp_dir(),
+        DebugPaths {
+            procfs: std::path::Path::new("/proc"),
+            temporary: &std::env::temp_dir(),
+            rustup: std::path::Path::new("rustup"),
+        },
         &|| {},
     )
     .await
@@ -288,7 +292,19 @@ pub(super) async fn execute_debug_with_procfs(
         zone: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
         checkout: None,
     };
-    execute_debug_internal(home, args, None, location, procfs, temp_dir, &|| {}).await
+    execute_debug_internal(
+        home,
+        args,
+        None,
+        location,
+        DebugPaths {
+            procfs,
+            temporary: temp_dir,
+            rustup: std::path::Path::new("rustup"),
+        },
+        &|| {},
+    )
+    .await
 }
 
 /// Runs the collection as [`execute_debug`] does, but calls `paused` once the token snapshot is taken, while the lock is held.
@@ -307,8 +323,11 @@ pub(super) async fn execute_debug_paused_after_snapshot(
         args,
         None,
         location,
-        std::path::Path::new("/proc"),
-        &std::env::temp_dir(),
+        DebugPaths {
+            procfs: std::path::Path::new("/proc"),
+            temporary: &std::env::temp_dir(),
+            rustup: std::path::Path::new("rustup"),
+        },
         paused,
     )
     .await
@@ -317,13 +336,23 @@ pub(super) async fn execute_debug_paused_after_snapshot(
 /// Maximum owner credential input, matching the socket clients' bounded read.
 const MAX_CONTROL_TOKEN_BYTES: usize = 4096;
 
+/// Process and filesystem dependencies used during diagnostic collection.
+#[derive(Debug, Clone, Copy)]
+struct DebugPaths<'a> {
+    /// Process observations supplied by the operating system.
+    procfs: &'a std::path::Path,
+    /// Filesystem used to report temporary-space capacity.
+    temporary: &'a std::path::Path,
+    /// Rustup executable used to inspect installed toolchains.
+    rustup: &'a std::path::Path,
+}
+
 async fn execute_debug_internal(
     home: &Home,
     args: DebugArgs,
     status: Option<Result<String, String>>,
     location: DebugLocation,
-    procfs: &std::path::Path,
-    temp_dir: &std::path::Path,
+    paths: DebugPaths<'_>,
     after_token_snapshot: &dyn Fn(),
 ) -> Result<DebugResult, DebugRuntimeError> {
     let secrets = load_debug_secrets(home).await?;
@@ -370,15 +399,16 @@ async fn execute_debug_internal(
     collection.cut = cut.clone();
     collection.checkout = location.checkout;
     collection.zone = location.zone;
+    collection.rustup_program = paths.rustup.to_owned();
     collection.observe(home, team, status).await?;
-    observe_daemon(&mut collection, home, args.daemon_log.as_deref(), team, procfs).await;
+    observe_daemon(&mut collection, home, args.daemon_log.as_deref(), team, paths.procfs).await;
     observe_bus(&mut collection, home, team).await;
     observe_notifications(&mut collection, home, team).await;
     observe_config(&mut collection, home, &secrets).await;
     if let DebugTarget::Task(task) = &args.target {
         collection.calls(home, task).await;
     }
-    observe_machine(&mut collection, home, procfs, temp_dir).await;
+    observe_machine(&mut collection, home, paths.procfs, paths.temporary).await;
     let findings = assess(&collection.assessment);
     collection.summary.anomalies = findings
         .iter()

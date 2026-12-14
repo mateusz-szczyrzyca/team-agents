@@ -185,11 +185,21 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   behind a relative symlink so ref updates work while the top level stays read-only (`git fsck` then reports
   `badRefFiletype` for that symlink; `git config fsck.badRefFiletype ignore` silences it), and git in a sandboxed run
   gets `maintenance.auto=false` because automatic maintenance would write `packed-refs` at that top level (run
-  `git maintenance` or `git gc` outside the sandbox if you want it). Also writable: the temporary directory; build tool
-  caches (`~/.cargo`,
-  `~/.rustup`, `~/go`, `~/.cache`); the CLI's own session/login directories (following account environment overrides
+  `git maintenance` or `git gc` outside the sandbox if you want it). Also writable: the temporary directory; private
+  build caches under `tasks/<task>/cache/`; the CLI's own session/login directories (following account environment overrides
   such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, plus `~/.serena`); `/dev/null`, `/dev/tty`, and terminal devices; and
   `[sandbox] extra_writable`.
+- **Private build caches.** Before each sandboxed start the daemon creates `cache/cargo`, `cache/go`,
+  `cache/go/pkg/mod`, `cache/go-build` and `cache/xdg` in the task's directory and sets `CARGO_HOME`, `GOPATH`,
+  `GOMODCACHE`, `GOCACHE` and `XDG_CACHE_HOME` to those paths, overriding both account and secret environment values.
+  The shared `~/.cargo`, `~/.rustup`, `~/go` and `~/.cache` cannot be made writable through `extra_writable` or CLI
+  directory overrides. In `full`, `~/.cargo` and `~/.rustup` stay readable for rustup's proxies and installed
+  toolchains. A missing toolchain cannot be installed by a sandboxed run: cargo fails with rustup's error. Install
+  it outside the sandbox; `agent debug` reports the channel requested by `rust-toolchain.toml` and whether it is
+  installed. Mode `off` keeps its existing environment and shared caches. Gate and plan checks retain their own
+  verification caches. Debug bundles omit task build caches so cached dependencies cannot crowd out run logs
+  and questions; task removal also handles read-only Go module-cache directories. A writable path that reaches a
+  shared cache through an alias makes sandbox setup fail.
 - **Readable places (`full` only, besides writable places).** System directories (`/usr`, `/bin`, `/sbin`, `/lib*`,
   `/etc`, `/opt`, `/proc`, `/sys`, `/dev`, `/var`, `/snap` where present) and the useful subdirectories of `/run`
   (`/run/systemd`, `/run/resolvconf`, `/run/NetworkManager`, `/run/dbus`, `/run/lock`; `/run` as a whole and

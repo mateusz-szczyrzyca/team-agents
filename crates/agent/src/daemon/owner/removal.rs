@@ -142,6 +142,37 @@ async fn remove_tree(path: PathBuf) -> std::io::Result<()> {
         .map_err(std::io::Error::other)?
 }
 
+/// Removes a stopped task, making Go's read-only cache directories removable first.
+async fn remove_task_tree(path: PathBuf) -> std::io::Result<()> {
+    tokio::task::spawn_blocking(move || {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut pending = vec![path.join("cache")];
+        while let Some(directory) = pending.pop() {
+            let metadata = match std::fs::symlink_metadata(&directory) {
+                Ok(metadata) => metadata,
+                Err(source) if source.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(source) => return Err(source),
+            };
+            if !metadata.is_dir() {
+                continue;
+            }
+            // Go module directories are read-only; make removable without following cache symlinks.
+            let permissions = std::fs::Permissions::from_mode(metadata.permissions().mode() | 0o700);
+            std::fs::set_permissions(&directory, permissions)?;
+            for entry in std::fs::read_dir(&directory)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    pending.push(entry.path());
+                }
+            }
+        }
+        std::fs::remove_dir_all(&path)
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
 /// Whether `path` exists. Only "not found" is an answer; any other failure to look is a failure of the removal.
 pub(super) async fn exists(path: &Path) -> Result<bool, Failure> {
     match tokio::fs::metadata(path).await {
@@ -976,7 +1007,7 @@ impl Owner {
                 .push("branches not deleted: no worktree of the repository is left to reach them".to_owned());
         }
         for (task, dir, bytes) in &plan.task_dirs {
-            match remove_tree(dir.clone()).await {
+            match remove_task_tree(dir.clone()).await {
                 Ok(()) => removal.freed_bytes = removal.freed_bytes.saturating_add(*bytes),
                 Err(error) => removal.left_behind.push(format!(
                     "task directory of {task} at {}: {}",
