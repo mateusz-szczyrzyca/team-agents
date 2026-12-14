@@ -262,3 +262,60 @@ fn only_an_item_in_progress_in_its_open_round_takes_a_split() {
     assert!(!closed.takes_split(item), "the item's round is closed");
     assert!(!working().takes_split("9.9".parse().unwrap()), "no such item");
 }
+
+// Rule (#840): an item in InReview, Fixing or Approved in an open round is split_in_pull_request and takes no split;
+// InProgress, Pending, a closed round, and an unknown item are not split_in_pull_request.
+#[test]
+fn an_item_with_its_pull_request_open_is_split_in_pull_request_and_takes_no_split() {
+    use crate::state::ReviewOutcome;
+    use crate::state::fixtures::{agent, branch, review, task};
+    use crate::status::ReviewVerdict;
+
+    let item: ItemId = "1.2".parse().unwrap();
+
+    // InReview in an open round.
+    let mut in_review = team(1);
+    in_review.open_round(round_id(1), Some(item), at(1)).unwrap();
+    drive(&mut in_review, "1.2", PhaseKind::InReview);
+    assert!(in_review.split_in_pull_request(item), "InReview in open round");
+    assert!(!in_review.takes_split(item), "InReview takes no split");
+
+    // Fixing in an open round.
+    let mut fixing = in_review.clone();
+    {
+        let mut handle = fixing.item_mut(item).unwrap();
+        handle
+            .ask_reviews(vec![review("inv-codex", 21, ReviewOutcome::Pending)])
+            .unwrap();
+        handle
+            .submit_review(&task(21), ReviewVerdict::RequestChanges, at(40))
+            .unwrap();
+        handle
+            .advance(ItemPhase::Fixing {
+                assignee: agent("codex-1"),
+                branch: branch("agents/codex-1/item-1-2"),
+                pr: pr(7),
+            })
+            .unwrap();
+    }
+    assert!(fixing.split_in_pull_request(item), "Fixing in open round");
+    assert!(!fixing.takes_split(item), "Fixing takes no split");
+
+    // Approved in an open round.
+    let mut approved = team(1);
+    approved.open_round(round_id(1), Some(item), at(1)).unwrap();
+    drive(&mut approved, "1.2", PhaseKind::Approved);
+    assert!(approved.split_in_pull_request(item), "Approved in open round");
+    assert!(!approved.takes_split(item), "Approved takes no split");
+
+    // InProgress, pending (with or without open round), closed round, and unknown item are false.
+    assert!(!working().split_in_pull_request(item), "InProgress in open round");
+    assert!(!team(1).split_in_pull_request(item), "pending without a round");
+    let mut pending_open = team(1);
+    pending_open.open_round(round_id(1), Some(item), at(1)).unwrap();
+    assert!(!pending_open.split_in_pull_request(item), "pending in open round");
+    let mut closed = in_review;
+    closed.close_round(&round_id(1), at(50), RoundEnd::Abandoned).unwrap();
+    assert!(!closed.split_in_pull_request(item), "closed round");
+    assert!(!working().split_in_pull_request("9.9".parse().unwrap()), "unknown item");
+}

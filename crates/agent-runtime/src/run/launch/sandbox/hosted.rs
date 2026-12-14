@@ -1,6 +1,8 @@
 //! Rejects writable ancestors of the daemon's protected bus inputs.
 use agent_core::config::AbsolutePath;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use crate::sandbox::resolved;
 
 /// Refuses grants that would reintroduce direct access through a parent directory.
 pub(super) fn check_writable(writable: &[AbsolutePath], home: &Path) -> std::io::Result<()> {
@@ -18,32 +20,6 @@ pub(super) fn check_writable(writable: &[AbsolutePath], home: &Path) -> std::io:
         }
     }
     Ok(())
-}
-
-/// Canonicalizes existing ancestors without assuming that a future writable leaf exists.
-fn resolved(path: &Path) -> std::io::Result<PathBuf> {
-    let mut prefix = path.to_owned();
-    let mut suffix = Vec::new();
-    loop {
-        match std::fs::canonicalize(&prefix) {
-            Ok(mut parent) => {
-                parent.extend(suffix.into_iter().rev());
-                return Ok(parent);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                match std::fs::symlink_metadata(&prefix) {
-                    Ok(_) => return Err(error),
-                    Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(other) => return Err(other),
-                }
-                suffix.push(prefix.file_name().ok_or(error)?.to_owned());
-                if !prefix.pop() {
-                    return Err(std::io::Error::other("place has no existing ancestor"));
-                }
-            }
-            Err(error) => return Err(error),
-        }
-    }
 }
 
 #[cfg(test)]

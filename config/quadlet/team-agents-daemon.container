@@ -40,9 +40,8 @@ Environment=HOME=%h
 # the host home whole: only the state, the repositories and the login directories below come from
 # the host. `%h` is the mount point, `:U` chowns the volume to the user.
 Volume=team-agents-home.volume:%h:U
-# The crate registry and git caches, shared through a volume so a rebuild does not download them
-# again. It sits under HOME because the sandbox grants only HOME-relative build caches writable
-# (`~/.cargo` in crates/agent-core/src/sandbox.rs, BUILD_CACHE_DIRS).
+# The daemon's crate registry and git caches survive rebuilds in this volume. Sandboxed runs
+# can only read it (including rustup proxies); their writable CARGO_HOME is under tasks/<task>/cache/cargo.
 Environment=CARGO_HOME=%h/.cargo
 Volume=team-agents-cargo.volume:%h/.cargo
 # The state, the history and the bus.
