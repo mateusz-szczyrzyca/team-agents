@@ -336,7 +336,10 @@ fn an_accepted_line_is_refused_by_parse_lead() {
     assert!(
         matches!(
             result,
-            Err(OpinionError::Forbidden { reason: Refusal::NotAcceptedByHuman, .. })
+            Err(OpinionError::Forbidden {
+                reason: Refusal::NotAcceptedByHuman,
+                ..
+            })
         ),
         "{result:?}"
     );
