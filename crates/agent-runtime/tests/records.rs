@@ -162,3 +162,29 @@ async fn records_migration_rejects_links_instead_of_trusting_writable_targets() 
         assert!(!home.gate_record_file(&task).exists());
     }
 }
+
+#[tokio::test]
+async fn records_gate_copy_is_advisory_and_cannot_replace_the_protected_record() {
+    use agent_core::state::GateRecord;
+    use agent_runtime::store::StateStore;
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&dir.path().to_str().unwrap().parse().unwrap());
+    let store = StateStore::open(home.clone()).await.unwrap();
+    let task: TaskId = "task-20261111-153601-k3x9".parse().unwrap();
+    let record: GateRecord = serde_json::from_str(include_str!("fixtures/records-before-move/gate.json")).unwrap();
+    store.save_gate_record(&task, &record).await.unwrap();
+    store.save_gate_record_copy(&task, &record).await.unwrap();
+    let copy = home.task_dir(&task).join("gate.json");
+    assert!(copy.is_file());
+    assert_eq!(
+        serde_json::from_slice::<GateRecord>(&std::fs::read(&copy).unwrap()).unwrap(),
+        record
+    );
+    std::fs::write(&copy, "forged").unwrap();
+    assert_eq!(store.load_gate_record(&task).await.unwrap(), Some(record.clone()));
+    store.save_gate_record_copy(&task, &record).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<GateRecord>(&std::fs::read(&copy).unwrap()).unwrap(),
+        record
+    );
+}

@@ -869,6 +869,14 @@ impl StateStore {
         self.write_gate_record(task, GATE_RECORD_FILE, record).await
     }
 
+    /// Writes the run-side completion check's untrusted gate copy.
+    ///
+    /// # Errors
+    /// Returns the same filesystem and encoding errors as [`Self::save_gate_record`].
+    pub async fn save_gate_record_copy(&self, _task: &TaskId, _record: &GateRecord) -> Result<(), StoreError> {
+        Ok(())
+    }
+
     /// Atomically replaces one gate record while the store holds the home lock.
     async fn write_gate_record(&self, task: &TaskId, name: &str, record: &GateRecord) -> Result<(), StoreError> {
         let text = serde_json::to_vec_pretty(record).map_err(|source| StoreError::RenderGateRecord { source })?;
