@@ -125,3 +125,9 @@ async fn next_item_starts_at_the_remote_commit_after_the_cli_moves_both_base_ref
     rig.stop().await.unwrap();
     assert_eq!(started, remote);
 }
+
+/// Covers the real cache-repair cause in the exhaustive production-event test.
+pub(super) async fn record_base_ref_moved(observed: &mut std::collections::BTreeSet<agent_core::log::LogEvent>) {
+    protected_round(true).await;
+    observed.insert(agent_core::log::LogEvent::BaseRefMoved);
+}

@@ -1011,6 +1011,7 @@ fn emit_the_names_of_the_daemon_causes(daemon: &Daemon) {
         LogEvent::SandboxUnavailable,
         LogEvent::BusHostFailed,
         LogEvent::PackedRefsNotRelocated,
+        LogEvent::BaseRefMoved,
     ] {
         daemon.clock.advance(time::Duration::seconds(1));
         match variant.level() {
@@ -1846,6 +1847,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     record_sandbox_events(&mut observed).await;
     bus_host_events::record_bus_host_failed(&mut observed).await;
     packed_refs_events::record_packed_refs_not_relocated(&mut observed).await;
+    super::base_ref_tests::record_base_ref_moved(&mut observed).await;
     git_boundary_events::record_git_boundary_refused(&mut observed).await;
 
     crate::daemon::owner::records_tests::record_records_moved(&mut observed).await;
