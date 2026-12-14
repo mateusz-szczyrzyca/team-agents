@@ -136,8 +136,8 @@ async fn the_notice_of_a_finished_member_follows_the_mode_of_the_team() {
     );
 }
 
-// Rule: the lead that is given the work of a member that is gone is briefed with the per-item text in a per-item team
-// and with the old one in an integration team.
+// Rule: in a per-item team the lead of a member that is gone is not given its work, and the member's task fails; in an
+// integration team the lead is given the work with the old text.
 #[tokio::test]
 async fn the_briefing_of_a_lead_that_takes_a_gone_members_work_follows_the_mode_of_the_team() {
     let mut briefings = Vec::new();
