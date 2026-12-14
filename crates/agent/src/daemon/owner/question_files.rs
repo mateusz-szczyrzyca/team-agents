@@ -198,6 +198,45 @@ pub(super) fn harness_copy(file: &QuestionsFile, texts: &QuestionsPrompts, task:
     Ok(prepared.render())
 }
 
+/// A refreshed questions text written to a temporary file in the records directory, ready to exchange with the copy.
+#[derive(Debug)]
+struct Staged {
+    /// Temporary file path in the same directory as the copy.
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired in the GREEN commit for #841"))]
+    path: PathBuf,
+}
+
+/// Outcome of exchanging a staged refresh file with the human's questions copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Swap {
+    /// The copy still held the daemon's last publication and now holds the run's new text.
+    Refreshed,
+    /// The human saved the copy meanwhile, so the human's file was swapped back into place.
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired in the GREEN commit for #841"))]
+    KeptHumanSave,
+}
+
+/// Writes `text` to a new temporary file in the same directory as `path`, sets `mode`, syncs it and keeps it.
+///
+/// # Errors
+/// [`RecordsError::Write`] when the temporary file cannot be created, written, synced or kept.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired in the GREEN commit for #841"))]
+async fn stage_refresh(path: &Path, _text: &str, _mode: u32) -> Result<Staged, RecordsError> {
+    Ok(Staged {
+        path: path.to_path_buf(),
+    })
+}
+
+/// Exchanges `staged` with `path` atomically and swaps back if the copy no longer matches `last_published`.
+///
+/// # Errors
+/// [`RecordsError::Write`] when an exchange fails, [`RecordsError::Read`] when the swapped-out file cannot be read,
+/// or [`RecordsError::Remove`] when the temporary file cannot be removed.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired in the GREEN commit for #841"))]
+async fn swap_refresh(_staged: Staged, _path: &Path, _last_published: &[u8]) -> Result<Swap, RecordsError> {
+    Ok(Swap::Refreshed)
+}
+
 /// Publishes run questions without replacing human edits. An existing copy follows the run only while its bytes match
 /// the last publication marker. First publication never replaces a file; the run's source remains in place.
 ///
