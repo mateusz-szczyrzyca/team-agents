@@ -334,9 +334,15 @@ impl Collection {
         })
     }
 
-    /// Adds an artifact to the bundle.
+    /// Adds an artifact; a later artifact with the same path replaces the earlier one. The protected records are
+    /// collected after the task directory, so their gate.json and checks.json replace the advisory copies of the
+    /// same names, which the bundle would otherwise hold twice.
     pub(super) fn add(&mut self, path: impl Into<PathBuf>, bytes: Vec<u8>) {
-        self.artifacts.push((path.into(), bytes));
+        let path = path.into();
+        match self.artifacts.iter_mut().find(|(existing, _)| *existing == path) {
+            Some(entry) => entry.1 = bytes,
+            None => self.artifacts.push((path, bytes)),
+        }
     }
 
     /// Adds the daemon artifact and its structured summary facts.
