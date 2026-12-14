@@ -1533,15 +1533,9 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-fetch-1","res
         // The remote gets a branch that the daemon's pre-start fetch (origin/<base> and the task's branch) does not
         // fetch. The run's bare `git fetch origin` then has to write a new remote-tracking ref, which the sandbox
         // does not grant, so the fetch is refused whatever else the remote holds.
-        git(
-            &world.repo,
-            &["push", "-q", "origin", "HEAD:refs/heads/agents/other/y"],
-        );
+        git(&world.repo, &["push", "-q", "origin", "HEAD:refs/heads/agents/other/y"]);
         // The push also wrote the local remote-tracking ref; the run must be the one that creates it.
-        git(
-            &world.repo,
-            &["update-ref", "-d", "refs/remotes/origin/agents/other/y"],
-        );
+        git(&world.repo, &["update-ref", "-d", "refs/remotes/origin/agents/other/y"]);
 
         let _daemon_pid = world.start(None);
         let started = world.agent(&["run", "claude-1", "Fetch the remote"]);
@@ -1575,9 +1569,16 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-fetch-1","res
         );
         let new_remote_ref = git_output(
             &world.repo,
-            &["for-each-ref", "--format=%(refname)", "refs/remotes/origin/agents/other"],
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/remotes/origin/agents/other",
+            ],
         );
-        assert_eq!(new_remote_ref, "", "the refused fetch must not create the remote-tracking ref");
+        assert_eq!(
+            new_remote_ref, "",
+            "the refused fetch must not create the remote-tracking ref"
+        );
     }
 
     /// The object a ref points to, as `git rev-parse` prints it.
