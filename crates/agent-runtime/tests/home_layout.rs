@@ -45,15 +45,38 @@ mod home_layout {
 
         assert_eq!(
             home().questions_file(&task(), number),
-            PathBuf::from("/srv/agents-home/tasks/task-20261111-153601-k3x9/questions-3.md")
+            PathBuf::from("/srv/agents-home/records/task-20261111-153601-k3x9/questions-3.md")
         );
     }
 
+    // The human's copy of a round's questions now lies in `records/<task>/`, not in the task's directory.
     #[test]
     fn the_questions_file_of_a_round_lies_in_the_task_directory() {
         let home = home();
         let file = home.questions_file(&task(), NonZeroU32::new(1).unwrap());
 
-        assert_eq!(file.parent(), Some(home.task_dir(&task()).as_path()));
+        assert_eq!(file.parent(), Some(home.records_dir(&task()).as_path()));
+    }
+
+    #[test]
+    fn the_questions_files_of_a_task_are_paths_by_place_and_number() {
+        let home = home();
+        let number = NonZeroU32::new(2).unwrap();
+        let cases = [
+            (
+                "the copy the human answers",
+                home.questions_file(&task(), number),
+                "/srv/agents-home/records/task-20261111-153601-k3x9/questions-2.md",
+            ),
+            (
+                "the run's own file",
+                home.run_questions_file(&task(), number),
+                "/srv/agents-home/tasks/task-20261111-153601-k3x9/questions-2.md",
+            ),
+        ];
+
+        for (what, actual, expected) in cases {
+            assert_eq!(actual, PathBuf::from(expected), "{what}");
+        }
     }
 }
