@@ -526,7 +526,9 @@ impl Owner {
         }
     }
 
-    /// Whether a saved questions file belongs to the harness and must pass the self-answer check before adoption.
+    /// Whether a saved questions file must pass the self-answer check before adoption. Every saved file does (K1): a run
+    /// of the team may write the copy whether or not the harness kept an asked copy, so the asked copy is no longer a
+    /// reason to skip the check. The asked copy is still probed, and a failed probe is logged as before.
     async fn needs_self_answer_check(
         &self,
         task: &TaskId,
@@ -537,20 +539,16 @@ impl Owner {
             return true;
         }
         let asked = self.parts.store.home().questions_asked_file(task, number);
-        match tokio::fs::try_exists(&asked).await {
-            Ok(exists) => exists,
-            Err(error) => {
-                // Probing the asked copy failed: judge on the safe side rather than adopting an unchecked save.
-                tracing::warn!(
-                    event = LogEvent::QuestionsFileInvalid.as_str(),
-                    task = %task,
-                    path = %asked.display(),
-                    error = %error,
-                    "cannot check whether the questions file has an asked copy; running the self-answer check"
-                );
-                true
-            }
+        if let Err(error) = tokio::fs::try_exists(&asked).await {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %task,
+                path = %asked.display(),
+                error = %error,
+                "cannot check whether the questions file has an asked copy; running the self-answer check"
+            );
         }
+        true
     }
 
     /// Tells the human what keeps the answers saved for `task` from being taken, unless the last save said the same.
