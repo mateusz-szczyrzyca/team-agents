@@ -3,7 +3,7 @@
 use std::ffi::OsStr;
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use agent_core::ids::TaskId;
 
@@ -137,6 +137,56 @@ fn move_category(home: &Home, is_input: NameFilter) -> Result<Vec<(TaskId, Vec<S
         }
     }
     Ok(moved)
+}
+
+/// The largest run input the intake copies: the bound of a PR description, so a copy never holds more than the daemon reads.
+pub(super) const RUN_INPUT_BYTES: usize = 1 << 20;
+
+/// Names of the run inputs in `dir`; a missing directory has none. A name that is not UTF-8 is not an input the daemon
+/// names, so it is not listed.
+pub(super) fn run_input_names(dir: &Path) -> Result<Vec<String>, StoreError> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(StoreError::ListDir {
+                path: dir.to_owned(),
+                source,
+            });
+        }
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| StoreError::ListDir {
+            path: dir.to_owned(),
+            source,
+        })?;
+        if let Some(name) = entry.file_name().to_str().filter(|name| is_run_input(name)) {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
+/// Removes a copy of a run's input; a copy that is already gone is the wanted state.
+pub(super) fn remove_copy(path: PathBuf) -> Result<(), StoreError> {
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(StoreError::RemoveCopy { path, source }),
+    }
+}
+
+/// Identifies a file that a run writes and the daemon takes over at the run's end: the PR description and the review findings.
+fn is_run_input(name: &str) -> bool {
+    let path = Path::new(name);
+    let Some(stem) = path.file_stem().and_then(OsStr::to_str) else {
+        return false;
+    };
+    let markdown = path.extension() == Some(OsStr::new("md"));
+    name == "description.md"
+        || (markdown && stem.starts_with("description-"))
+        || (markdown && stem.starts_with("review-pr") && stem.ends_with("-findings"))
 }
 
 /// Identifies the second category: the session prompt and the fix-pass findings, which a run reads through a copy.

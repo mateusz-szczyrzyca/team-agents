@@ -515,6 +515,14 @@ pub enum StoreError {
         /// What the operating system said.
         source: io::Error,
     },
+    /// A copy of a run's input cannot be removed, so the daemon would keep reading a file the run deleted.
+    #[error("cannot remove the copy {path:?} of a run's input")]
+    RemoveCopy {
+        /// The copy.
+        path: PathBuf,
+        /// What the operating system said.
+        source: io::Error,
+    },
     /// The home directory cannot be listed to look for leftovers.
     #[error("cannot list the directory {path:?}")]
     ListDir {
@@ -800,7 +808,42 @@ impl StateStore {
     ///
     /// # Errors
     /// [`StoreError`] when a run's input cannot be read, is too large, or its copy cannot be written.
-    pub async fn intake_run_inputs(&self, _task: &TaskId) -> Result<(), StoreError> {
+    pub async fn intake_run_inputs(&self, task: &TaskId) -> Result<(), StoreError> {
+        let directory = self.home.task_dir(task);
+        let destination = self.home.records_dir(task);
+        let inputs = records::run_input_names(&directory)?;
+        let copies = records::run_input_names(&destination)?;
+        for name in copies.into_iter().filter(|name| !inputs.contains(name)) {
+            let path = destination.join(name);
+            blocking(move || records::remove_copy(path)).await?;
+        }
+        for name in inputs {
+            let source = directory.join(&name);
+            let target = destination.join(&name);
+            let read = crate::text_file::read_text_file(&source, records::RUN_INPUT_BYTES)
+                .await
+                .map_err(|source_error| StoreError::ReadTaskFile {
+                    path: source.clone(),
+                    source: source_error,
+                })?;
+            match read {
+                Some(file) => {
+                    let directory = destination.clone();
+                    blocking(move || {
+                        create_dir(&directory)?;
+                        let temp = write_temp(&directory, file.text.as_bytes())?;
+                        temp.persist(&target).map_err(|error| StoreError::Replace {
+                            path: target,
+                            source: error.error,
+                        })?;
+                        Ok(())
+                    })
+                    .await?;
+                }
+                // The run removed its input after the listing: its copy goes too.
+                None => blocking(move || records::remove_copy(target)).await?,
+            }
+        }
         Ok(())
     }
 
