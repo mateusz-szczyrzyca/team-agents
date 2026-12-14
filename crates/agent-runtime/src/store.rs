@@ -820,12 +820,16 @@ impl StateStore {
         for name in inputs {
             let source = directory.join(&name);
             let target = destination.join(&name);
-            let read = crate::text_file::read_text_file(&source, records::RUN_INPUT_BYTES)
-                .await
-                .map_err(|source_error| StoreError::ReadTaskFile {
-                    path: source.clone(),
-                    source: source_error,
-                })?;
+            let read = match read_text_file(&source, records::RUN_INPUT_BYTES).await {
+                Ok(read) => read,
+                // A refused input is that input's failure only: its copy goes, the run's end goes on, and publication
+                // reports the description when it has no copy (`lead_description_of`). No event is logged here: the
+                // refusal is reported by the publication that needs the input.
+                Err(_refusal) => {
+                    blocking(move || records::remove_copy(target)).await?;
+                    continue;
+                }
+            };
             match read {
                 Some(file) => {
                     let directory = destination.clone();
