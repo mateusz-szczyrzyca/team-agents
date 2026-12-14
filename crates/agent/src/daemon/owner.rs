@@ -4067,16 +4067,21 @@ impl Owner {
         };
         let loaded = match questions::read(&run_path).await {
             Ok(loaded) => loaded,
-            Err(problem) => {
-                let reason = error_chain(&problem);
-                tracing::warn!(
-                    event = LogEvent::QuestionsFileInvalid.as_str(),
-                    path = %run_path.display(),
-                    %reason,
-                    "a questions file cannot be read or is invalid"
-                );
-                return Ok(unusable(reason));
-            }
+            Err(problem) => match questions::read(&path).await {
+                // A question the harness wrote itself (about a plan, a round, a check) has no file of the run: its copy in
+                // the records is the question.
+                Ok(loaded) => loaded,
+                Err(_) => {
+                    let reason = error_chain(&problem);
+                    tracing::warn!(
+                        event = LogEvent::QuestionsFileInvalid.as_str(),
+                        path = %run_path.display(),
+                        %reason,
+                        "a questions file cannot be read or is invalid"
+                    );
+                    return Ok(unusable(reason));
+                }
+            },
         };
         // The human answers a copy in the records: the run's answers, if it wrote any, are left out of it, and it is
         // logged, since the run tried to answer its own questions.

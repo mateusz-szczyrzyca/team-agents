@@ -178,12 +178,22 @@ pub(super) async fn take_run_file(
     }
 }
 
-/// Removes the copy of the questions number `number` of `task` from the records when no question was asked for it: a
-/// copy published by a run that did not ask is stale and must not answer the question the next run asks.
+/// Removes the copy of the questions number `number` of `task` from the records when the harness did not write it and no
+/// question was asked for it: a copy published by a run that did not ask is stale and must not answer the question the
+/// next run asks. A question the harness wrote keeps its copy: the harness keeps the text it asked (its asked copy) right
+/// after it writes the file.
 ///
 /// # Errors
-/// [`RecordsError::Remove`] when the copy exists and cannot be removed.
+/// [`RecordsError`] when the copy or the asked copy cannot be looked at, or the copy exists and cannot be removed.
 pub(super) async fn clear_unasked_copy(home: &Home, task: &TaskId, number: NonZeroU32) -> Result<(), RecordsError> {
+    let asked = home.questions_asked_file(task, number);
+    let kept = tokio::fs::try_exists(&asked).await.map_err(|source| RecordsError::Remove {
+        path: asked,
+        source,
+    })?;
+    if kept {
+        return Ok(());
+    }
     let path = home.questions_file(task, number);
     match tokio::fs::remove_file(&path).await {
         Ok(()) => Ok(()),
