@@ -111,8 +111,8 @@ fn writes_mode_includes_all_writable_places_and_no_readable_list() {
             "/home/dev/agents-home/worktrees/team-agents/task-a",
             "/home/dev/agents-home/tasks/task-a",
             "/home/dev/repos/team-agents/.git/objects",
-            "/home/dev/repos/team-agents/.git/refs",
-            "/home/dev/repos/team-agents/.git/logs",
+            "/home/dev/repos/team-agents/.git/refs/heads/agents/agent-a",
+            "/home/dev/repos/team-agents/.git/logs/refs/heads/agents/agent-a",
             "/home/dev/repos/team-agents/.git/worktrees/task-a",
             "/home/dev/agents-home/bus",
             "/tmp",
@@ -133,10 +133,14 @@ fn writes_mode_includes_all_writable_places_and_no_readable_list() {
         "writes.writable",
     );
 
-    // Git common dir top level, config, hooks, and info must never be writable.
+    // Git common dir top level, config, hooks, and info must never be writable; refs, logs and packed-refs.d are
+    // writable only for the agent's own branches (see `writes_grant_only_the_agents_own_branch_directories`).
     assert_none_present(
         rules.writable(),
         &[
+            "/home/dev/repos/team-agents/.git/refs",
+            "/home/dev/repos/team-agents/.git/logs",
+            "/home/dev/repos/team-agents/.git/packed-refs.d",
             "/home/dev/repos/team-agents/.git",
             "/home/dev/repos/team-agents/.git/config",
             "/home/dev/repos/team-agents/.git/hooks",
@@ -560,8 +564,8 @@ fn allows_writable_refuses_git_common_dir_parent_and_internals_without_repo_chec
         rules.writable(),
         &[
             "/srv/repos/bare.git/objects",
-            "/srv/repos/bare.git/refs",
-            "/srv/repos/bare.git/logs",
+            "/srv/repos/bare.git/refs/heads/agents/agent-a",
+            "/srv/repos/bare.git/logs/refs/heads/agents/agent-a",
             "/srv/repos/bare.git/worktrees/task-1",
         ],
         "allowed git subdirs",
@@ -657,13 +661,13 @@ fn connectable_accessor_returns_the_configured_socket_places() {
 }
 
 #[test]
-fn sandbox_rules_include_packed_refs_dir_as_writable() {
+fn sandbox_rules_exclude_packed_refs_dir_from_writable() {
     for mode in [SandboxMode::Writes, SandboxMode::Full] {
         let rules = sandbox_rules(&base_task(), &base_agent(CliKind::Claude, mode), &base_env())
             .expect("sandboxed mode yields rules");
         assert!(
-            contains_path(rules.writable(), "/home/dev/repos/team-agents/.git/packed-refs.d"),
-            "mode {mode:?} must grant <common>/packed-refs.d writable; got: {:?}",
+            !grants_access_to(rules.writable(), Path::new("/home/dev/repos/team-agents/.git/packed-refs.d/packed-refs")),
+            "mode {mode:?} must not grant <common>/packed-refs.d writable: a run could rewrite every packed ref; got: {:?}",
             rules.writable()
         );
         assert!(
