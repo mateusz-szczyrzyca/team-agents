@@ -218,6 +218,28 @@ mod daemon_process {
     }
 
     #[test]
+    fn a_daemon_started_with_a_stray_directory_in_tasks_answers_status() {
+        let (_dir, home) = home();
+        // A directory whose name is not a task ID, as an operator or an earlier version might leave in `tasks/`.
+        std::fs::create_dir_all(home.tasks_dir().join("workspace-probe")).unwrap();
+        let mut daemon = start_daemon(&home);
+        let socket = home.socket_file();
+        eventually("the daemon to answer or to end", || {
+            socket.exists() || daemon.try_wait().unwrap().is_some()
+        });
+        assert!(socket.exists(), "the daemon ended at start instead of answering");
+
+        let status = agent().arg("status").env("AGENTS_HOME", home.root()).output().unwrap();
+        let still_running = daemon.try_wait().unwrap().is_none();
+        terminate(&daemon);
+        let ended = finish(&home, daemon);
+
+        assert!(status.status.success(), "{status:?}");
+        assert!(still_running, "the daemon must still run after it answered");
+        assert!(ended.status.success(), "{ended:?}");
+    }
+
+    #[test]
     fn a_home_without_a_configuration_is_refused_by_the_daemon_with_the_file_named() {
         let dir = tempfile::tempdir().unwrap();
 

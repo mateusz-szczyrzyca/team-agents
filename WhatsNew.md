@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.320.0 — 14.12.2026 — PR #843
+
+### Bug fixes
+- [agent] The daemon no longer exits at start when the tasks directory holds a directory whose name is not a task; it skips it and logs a warning.
+
 ## agent 0.319.0 — 14.12.2026 — PR #848
 
 ### Bug fixes
