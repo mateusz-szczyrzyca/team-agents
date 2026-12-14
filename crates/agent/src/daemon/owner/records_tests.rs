@@ -216,7 +216,10 @@ async fn records_an_unreadable_run_input_does_not_stop_the_daemon() {
     std::fs::write(legacy.join("description.md"), [0xff_u8, 0xfe]).unwrap();
     daemon.start().await;
     let state = daemon.status_is(1, TaskStatus::Done).await;
-    daemon.stop().await.expect("a refused run input is not a failure of the daemon");
+    daemon
+        .stop()
+        .await
+        .expect("a refused run input is not a failure of the daemon");
     assert_eq!(state.find_task(&task(1)).unwrap().member.runs().len(), 1);
     assert!(!daemon.home.records_dir(&task(1)).join("description.md").exists());
 }
