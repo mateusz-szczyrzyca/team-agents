@@ -4065,12 +4065,12 @@ impl Owner {
                 reason,
             },
         };
-        let loaded = match questions::read(&run_path).await {
-            Ok(loaded) => loaded,
+        let (loaded, from_run) = match questions::read(&run_path).await {
+            Ok(loaded) => (loaded, true),
             Err(problem) => match questions::read(&path).await {
                 // A question the harness wrote itself (about a plan, a round, a check) has no file of the run: its copy in
                 // the records is the question.
-                Ok(loaded) => loaded,
+                Ok(loaded) => (loaded, false),
                 Err(_) => {
                     let reason = error_chain(&problem);
                     tracing::warn!(
@@ -4084,8 +4084,9 @@ impl Owner {
             },
         };
         // The human answers a copy in the records: the run's answers, if it wrote any, are left out of it, and it is
-        // logged, since the run tried to answer its own questions.
-        let (_, self_answered) = question_files::without_run_answers(&loaded.text);
+        // logged, since the run tried to answer its own questions. A copy in the records read in place of the run's
+        // file holds the human's answers, which are not the run's: it is not judged.
+        let self_answered = from_run && question_files::without_run_answers(&loaded.text).1;
         if self_answered {
             tracing::warn!(
                 event = LogEvent::QuestionsSelfAnswered.as_str(),
