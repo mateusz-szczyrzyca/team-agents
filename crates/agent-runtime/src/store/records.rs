@@ -219,16 +219,15 @@ pub(super) fn remove_copy(path: PathBuf) -> Result<(), StoreError> {
     }
 }
 
-/// Identifies a file that a run writes and the daemon takes over at the run's end: the PR description and the review findings.
+/// Identifies a file that a run writes and the daemon takes over at the run's end: the PR description of the run or of
+/// its item. The review findings are not one: the checkpoint reads them live, and no decision reads them.
 fn is_run_input(name: &str) -> bool {
     let path = Path::new(name);
     let Some(stem) = path.file_stem().and_then(OsStr::to_str) else {
         return false;
     };
     let markdown = path.extension() == Some(OsStr::new("md"));
-    name == "description.md"
-        || (markdown && stem.starts_with("description-"))
-        || (markdown && stem.starts_with("review-pr") && stem.ends_with("-findings"))
+    name == "description.md" || (markdown && stem.starts_with("description-"))
 }
 
 /// Identifies the second category: the session prompt and the fix-pass findings, which a run reads through a copy.
