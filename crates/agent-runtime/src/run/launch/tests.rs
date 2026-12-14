@@ -523,6 +523,53 @@ mod sandbox_prepare_tests {
     }
 
     #[tokio::test]
+    async fn a_sandboxed_start_refuses_a_branch_directory_that_is_a_file() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        let refs_dir = worktree.join(".git").join("refs").join("heads").join("agents");
+        std::fs::create_dir_all(&refs_dir).expect("refs dir");
+        std::fs::write(
+            refs_dir.join(ctx.agent.as_str()),
+            "a file where the agent's directory goes",
+        )
+        .expect("file");
+
+        let result = prepare(&parts, &job, None, Some(&ctx), Some(full_kernel())).await;
+
+        assert!(
+            matches!(&result, Err(RunError::SandboxRefDir { task, path, .. })
+                if *task == job.task && path.ends_with(Path::new("refs/heads/agents/claude-1"))),
+            "a file in place of the agent's branch directory must refuse the start with SandboxRefDir"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sandboxed_start_refuses_a_head_that_names_no_valid_branch() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        std::fs::write(worktree.join(".git").join("HEAD"), "ref: refs/heads/a..b\n").expect("HEAD");
+
+        let result = prepare(&parts, &job, None, Some(&ctx), Some(full_kernel())).await;
+
+        assert!(
+            matches!(&result, Err(RunError::SandboxBranch { task, .. }) if *task == job.task),
+            "a HEAD that names no valid branch must refuse the start with SandboxBranch"
+        );
+    }
+
+    #[tokio::test]
     async fn prepare_wraps_cli_with_teammates_in_full_mode() {
         let dir = outside_tmp_dir();
         let home_root = dir.path().join("agents-home");
