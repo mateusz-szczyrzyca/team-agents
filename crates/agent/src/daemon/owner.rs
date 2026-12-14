@@ -4044,6 +4044,32 @@ impl Owner {
             .unwrap_or(now))
     }
 
+    /// Logs that the run that ended with `number` wrote answers in its own questions file: they are not taken.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTask`] when the task has no run to name.
+    fn log_run_self_answer(&self, task: &TaskId, number: NonZeroU32) -> Result<(), OwnerError> {
+        let lost = || OwnerError::LostTask { task: task.clone() };
+        let run = self
+            .parts
+            .state
+            .find_task(task)
+            .ok_or_else(lost)?
+            .member
+            .runs()
+            .last()
+            .map(|run| run.id().clone())
+            .ok_or_else(lost)?;
+        tracing::warn!(
+            event = LogEvent::QuestionsSelfAnswered.as_str(),
+            task = %task,
+            run = %run,
+            number = %number,
+            "the run wrote answers in its questions file: they are not taken, the human answers the copy"
+        );
+        Ok(())
+    }
+
     /// Records the questions the agent asked, when their file is usable.
     async fn ask(
         &mut self,
@@ -4088,12 +4114,7 @@ impl Owner {
         // file holds the human's answers, which are not the run's: it is not judged.
         let self_answered = from_run && question_files::without_run_answers(&loaded.text).1;
         if self_answered {
-            tracing::warn!(
-                event = LogEvent::QuestionsSelfAnswered.as_str(),
-                task = %task,
-                number = %number,
-                "the run wrote answers in its questions file: they are not taken, the human answers the copy"
-            );
+            self.log_run_self_answer(task, number)?;
         }
         let text = match question_files::human_copy(&loaded.text, &self.parts.question_texts, task) {
             Ok(text) => text,
