@@ -1293,3 +1293,58 @@ async fn unusable_questions_release_watches_for_failure_and_send_back() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_missing_run_source_is_still_a_run_question_without_a_harness_marker() {
+    use crate::daemon::owner::QuestionOrigin;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    write_copy(&daemon.home, &task(1), 1, false);
+
+    assert_eq!(owner.questions_origin(&task(1)).await.unwrap(), QuestionOrigin::Run);
+}
+
+#[tokio::test]
+async fn a_harness_marker_identifies_the_origin_despite_a_corrupt_run_file() {
+    use crate::daemon::owner::QuestionOrigin;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    write_copy(&daemon.home, &task(1), 1, true);
+    let run_file = daemon.run_questions_file(1, 1);
+    std::fs::create_dir_all(run_file.parent().unwrap()).unwrap();
+    std::fs::write(&run_file, [0xff_u8, 0xfe]).unwrap();
+
+    let origin = owner.questions_origin(&task(1)).await.unwrap();
+    assert_eq!(origin, QuestionOrigin::Harness);
+    assert!(ask_task_one(&mut owner, origin).await);
+    let text = std::fs::read_to_string(daemon.questions_file(1, 1)).unwrap();
+    assert!(text.contains("agent answer"), "{text}");
+    assert_eq!(std::fs::read(run_file).unwrap(), [0xff_u8, 0xfe]);
+}
+
+#[tokio::test]
+async fn a_deleted_run_file_after_publication_fails_without_an_open_question() {
+    let mut daemon = Daemon::new(&solo_state(), None);
+    let run_file = daemon.run_questions_file(1, 1);
+    let worktree = daemon.scenario(1, &format!("questions-hold {}", run_file.display()));
+    daemon.start().await;
+    let copy = daemon.questions_file(1, 1);
+    wait_for("the published copy", || copy.exists()).await;
+    std::fs::remove_file(&run_file).unwrap();
+    std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+
+    let state = daemon
+        .state_where("task 1 to leave its run", |state| {
+            state
+                .find_task(&task(1))
+                .is_some_and(|found| found.member.status() != TaskStatus::Running)
+        })
+        .await;
+    daemon.stop().await.unwrap();
+
+    let member = state.find_task(&task(1)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Failed);
+    assert!(member.open_question().is_none());
+}
