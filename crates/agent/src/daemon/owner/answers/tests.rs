@@ -486,7 +486,7 @@ async fn a_new_questions_file_is_opened_in_the_window_of_vscode_when_that_is_con
     // Stopping ends the task that opens files after it has done what was queued.
     daemon.stop().await.unwrap();
 
-    assert_eq!(opened_in(&opened), [file.display().to_string()]);
+    assert_eq!(opened_in(&opened), [daemon.questions_file(1, 1).display().to_string()]);
 }
 
 #[tokio::test]
@@ -503,7 +503,7 @@ async fn the_servers_are_looked_for_in_the_home_of_the_user_when_the_configurati
     daemon.status_is(1, TaskStatus::Questions).await;
     daemon.stop().await.unwrap();
 
-    assert_eq!(opened_in(&opened), [file.display().to_string()]);
+    assert_eq!(opened_in(&opened), [daemon.questions_file(1, 1).display().to_string()]);
 }
 
 #[tokio::test]
@@ -792,7 +792,7 @@ async fn an_unreadable_asked_copy_probe_warns_and_requires_the_self_answer_check
 
     let daemon = Daemon::new(&solo_state(), None);
     let (owner, _sinks) = daemon.bare_owner().await;
-    let directory = daemon.home.task_dir(&task(1));
+    let directory = daemon.home.records_dir(&task(1));
     if directory.exists() {
         std::fs::remove_dir_all(&directory).unwrap();
     }
