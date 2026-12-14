@@ -1360,3 +1360,54 @@ async fn removal_deletes_protected_records_even_without_a_task_directory() {
     }
     assert!(daemon.home.records_dir(&task(3)).join("gate.json").is_file());
 }
+
+#[tokio::test]
+async fn removing_a_team_removes_read_only_go_cache_without_following_cache_links() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let state = pair_state();
+    let daemon = Daemon::new(&state, None);
+    let checkout = checkout();
+    make_team_files(&daemon, checkout.path(), &state, 1);
+    let module = daemon
+        .home
+        .task_dir(&task(1))
+        .join("cache/go/pkg/mod/example.com/module@v1");
+    std::fs::create_dir_all(&module).expect("module cache");
+    std::fs::write(module.join("go.mod"), "module example.com/module\n").expect("module");
+    std::fs::set_permissions(&module, std::fs::Permissions::from_mode(0o555)).expect("read-only cache");
+    let external = tempfile::tempdir().expect("external cache");
+    std::fs::write(external.path().join("keep"), "untouched").expect("external file");
+    std::fs::set_permissions(external.path(), std::fs::Permissions::from_mode(0o555)).expect("read-only external");
+    symlink(external.path(), module.parent().expect("cache parent").join("alias")).expect("cache link");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .expect("removal request")
+        .expect("idle team");
+
+    let external_mode = std::fs::metadata(external.path())
+        .expect("external metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    std::fs::set_permissions(external.path(), std::fs::Permissions::from_mode(0o755)).expect("external cleanup");
+    if module.try_exists().expect("remaining cache") {
+        std::fs::set_permissions(&module, std::fs::Permissions::from_mode(0o755)).expect("cache cleanup");
+    }
+    assert!(!daemon.home.task_dir(&task(1)).exists());
+    assert!(!daemon.home.task_dir(&task(2)).exists());
+    assert_eq!(external_mode, 0o555);
+    assert_eq!(
+        std::fs::read_to_string(external.path().join("keep")).expect("external file remains"),
+        "untouched"
+    );
+}
