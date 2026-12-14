@@ -125,6 +125,41 @@ impl Owner {
         Ok(())
     }
 
+    /// The findings of `ledger` that the human accepted as known limitations in the questions that the members of
+    /// `round` answered at or after it opened (#842). A copy that cannot be read names nothing and is logged.
+    fn human_acceptances(
+        &self,
+        team: &agent_core::state::Team,
+        round: &agent_core::state::Round,
+        ledger: &agent_core::state::Findings,
+    ) -> agent_core::review_response::opinion::HumanAcceptances {
+        let mut acceptances = agent_core::review_response::opinion::HumanAcceptances::default();
+        for (_, member) in team.members_in(round.id()) {
+            for question in member.questions() {
+                if !matches!(question.state(), agent_core::state::QuestionState::Answered { at, .. } if *at >= round.opened_at())
+                {
+                    continue;
+                }
+                let path = self.parts.store.home().questions_file(member.task(), question.number());
+                match read_copy(&path) {
+                    Ok(text) => {
+                        for number in findings_named_in(&text, ledger) {
+                            acceptances.insert(question.number(), number);
+                        }
+                    }
+                    Err(error) => tracing::warn!(
+                        event = LogEvent::AcceptanceCopyUnread.as_str(),
+                        task = %member.task(),
+                        path = %path.display(),
+                        %error,
+                        "the human's copy of a questions file cannot be read: it names no accepted finding"
+                    ),
+                }
+            }
+        }
+        acceptances
+    }
+
     /// Validates the latest completed fix response once, without consuming another fix pass.
     fn check_responses(
         &mut self,
@@ -164,6 +199,15 @@ impl Owner {
                 .and_then(|v| v.lead_message.as_deref())
                 .unwrap_or_default()
                 .to_owned();
+            let acceptances = self
+                .parts
+                .state
+                .team(team_id)
+                .and_then(|team| {
+                    team.round_of(id.clone())
+                        .map(|round| self.human_acceptances(team, round, &ledger))
+                })
+                .unwrap_or_default();
             let answer = fix_answer(
                 pulls,
                 &mut ledger,
@@ -171,7 +215,7 @@ impl Owner {
                 pass,
                 head,
                 self.parts.settings.config.review().second_opinion(),
-                &agent_core::review_response::opinion::HumanAcceptances::default(),
+                &acceptances,
             )?;
             let correction = match answer {
                 FixAnswer::Accepted(responses) => {
@@ -426,8 +470,39 @@ fn findings_named_in(
     text: &str,
     ledger: &agent_core::state::Findings,
 ) -> std::collections::BTreeSet<std::num::NonZeroU32> {
-    let _ = (text, ledger);
-    std::collections::BTreeSet::new()
+    let lowered = text.to_ascii_lowercase();
+    let mut candidates: Vec<&str> = Vec::new();
+    for (index, _) in lowered.match_indices("finding") {
+        let rest = &lowered[index + "finding".len()..];
+        if rest.starts_with(char::is_whitespace) {
+            candidates.push(rest.trim_start());
+        }
+    }
+    for (index, _) in lowered.match_indices('#') {
+        candidates.push(&lowered[index + 1..]);
+    }
+    // A candidate without digits, or a number too large for a finding, names no finding of the ledger.
+    candidates
+        .into_iter()
+        .filter_map(|rest| {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse::<std::num::NonZeroU32>().ok()
+        })
+        .filter(|number| ledger.entries().iter().any(|entry| entry.number == *number))
+        .collect()
+}
+
+/// The most bytes read from the human's copy of a questions file to find the findings it accepts.
+const HUMAN_COPY_LIMIT: u64 = 1024 * 1024;
+
+/// Reads at most [`HUMAN_COPY_LIMIT`] bytes of the human's copy of a questions file.
+fn read_copy(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(path)?
+        .take(HUMAN_COPY_LIMIT)
+        .read_to_string(&mut text)?;
+    Ok(text)
 }
 
 /// Validates a complete message and selects its precise correction text.
@@ -483,13 +558,17 @@ fn fix_answer(
                 };
             (correction, problem.detail)
         }
-        Err(OpinionError::Forbidden { number, line, .. }) => {
+        Err(OpinionError::Forbidden { number, line, reason }) => {
             let correction = match ledger
                 .entries()
                 .iter()
                 .find(|entry| entry.number == number)
                 .map(|entry| entry.finding.severity)
             {
+                // An acceptance that no human answer names is corrected as a code fix: only the human accepts.
+                _ if reason == agent_core::review_response::opinion::Refusal::NotAcceptedByHuman => {
+                    agent_core::review_response::Correction::FixedOnly
+                }
                 Some(agent_core::review_findings::Severity::Major)
                     if !ledger.disputes().is_some_and(|d| d.explanations.contains_key(&number)) =>
                 {
@@ -615,7 +694,9 @@ fn lead_forms(
             }
             Severity::Blocker | Severity::Major | Severity::Minor => AutopilotPrompt::ReviewResponseFixed,
         };
-        let allowed = texts.render(instruction, &Variables::new())?;
+        let fixed = texts.render(instruction, &Variables::new())?;
+        let accepted = texts.render(AutopilotPrompt::ReviewResponseAccepted, &Variables::new())?;
+        let allowed = format!("{}\n{}", fixed.trim_end(), accepted.trim_end());
         forms.push_str(
             &texts.render(
                 AutopilotPrompt::ReviewResponseForm,
