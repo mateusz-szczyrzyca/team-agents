@@ -1236,7 +1236,14 @@ fn a_run_that_starts_while_the_collection_is_paused_leaves_no_token_in_the_bundl
 
 #[tokio::test]
 async fn debug_summary_names_a_requested_toolchain_that_is_not_installed() {
-    let (_dir, home, args) = fixture();
+    let (dir, home, args) = fixture();
+    let rustup = dir.path().join("rustup");
+    std::fs::write(
+        &rustup,
+        "#!/bin/sh\n[ \"$*\" = 'toolchain list' ] || exit 2\nprintf ''\n",
+    )
+    .expect("fake rustup");
+    std::fs::set_permissions(&rustup, std::fs::Permissions::from_mode(0o700)).expect("executable");
     let task = "task-20261117-120000-a1b2".parse().expect("task");
     let repo = "example".parse().expect("repository");
     let worktree = home.worktree_dir(&repo, &task);
@@ -1246,9 +1253,23 @@ async fn debug_summary_names_a_requested_toolchain_that_is_not_installed() {
         "[toolchain]\nchannel = '0.0.0-test-cache-isolation'\n",
     )
     .expect("toolchain");
-    let result = execute_debug(&home, args, None, &mut Vec::new())
-        .await
-        .expect("debug bundle");
+    let result = execute_debug_internal(
+        &home,
+        args,
+        None,
+        DebugLocation {
+            zone: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
+            checkout: None,
+        },
+        DebugPaths {
+            procfs: std::path::Path::new("/proc"),
+            temporary: dir.path(),
+            rustup: &rustup,
+        },
+        &|| {},
+    )
+    .await
+    .expect("debug bundle");
     let summary = std::fs::read_to_string(result.summary_path).expect("summary");
     assert!(
         summary.contains("Rust toolchain: 0.0.0-test-cache-isolation; installed: false"),

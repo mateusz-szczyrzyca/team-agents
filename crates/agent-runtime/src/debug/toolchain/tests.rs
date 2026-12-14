@@ -13,7 +13,7 @@ fn fixture(script: &str) -> (tempfile::TempDir, std::path::PathBuf) {
 #[tokio::test]
 async fn toolchain_diagnostic_reports_requested_channel_and_installation() {
     let (dir, program) = fixture(
-        "[ \"$*\" = 'toolchain list' ] || exit 2\nprintf 'stable-x86_64-unknown-linux-gnu (default)\\n1.99.1-x86_64-unknown-linux-gnu\\nnightly-2026-12-01-x86_64-unknown-linux-gnu\\n'",
+        "case \"$*\" in 'toolchain list') printf 'stable-x86_64-unknown-linux-gnu (default)\\n1.99.1-x86_64-unknown-linux-gnu\\nnightly-2026-12-01-x86_64-unknown-linux-gnu\\n' ;; show) printf 'Default host: x86_64-unknown-linux-gnu\\n' ;; *) exit 2 ;; esac",
     );
     for (channel, installed) in [
         ("1.99.1", true),
