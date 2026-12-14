@@ -19,6 +19,8 @@
 #   questions-nofile      ends with STATUS: QUESTIONS without writing the file
 #   questions-hold PATH   writes a questions file to PATH, waits for .fake-continue to appear and ends with STATUS: QUESTIONS:
 #                         the human answers the file while the run still goes
+#   questions-then-answer-own PATH  writes a questions file to PATH, waits for .fake-continue, writes the answer
+#                         `**Verdict:** a)` and **ANSWERED** into PATH itself, and ends with STATUS: QUESTIONS
 #   busy                  says something every 0.2 s until it is stopped: a run that is going and not hung
 #   hang                  prints its first line and then nothing; leaves a child behind (pid in .fake-child)
 #   hang-slow-stop        hangs; when it is told to stop it writes .fake-term and takes two seconds to end
@@ -392,6 +394,16 @@ case $scenario in
     mkdir -p "$(dirname "$path")"
     printf '# Questions — fake\n\n## 1. Which store?\na) memory\nb) disk\n\n**Recommended:** a) — simpler (fake)\n\n**Verdict:**\n' > "$path"
     hold_until .fake-continue
+    result false 'I need answers.\nSTATUS: QUESTIONS'
+    ;;
+  questions-then-answer-own\ *)
+    # The run asks, then writes the answer into its own questions file while it goes: K1 says that save is not an answer.
+    init
+    path=${scenario#questions-then-answer-own }
+    mkdir -p "$(dirname "$path")"
+    printf '# Questions — fake\n\n## 1. Which store?\na) memory\nb) disk\n\n**Recommended:** a) — simpler (fake)\n\n**Verdict:**\n' > "$path"
+    hold_until .fake-continue
+    printf '# Questions — fake\n\n## 1. Which store?\na) memory\nb) disk\n\n**Recommended:** a) — simpler (fake)\n\n**Verdict:** a)\n\n**ANSWERED**\n' > "$path"
     result false 'I need answers.\nSTATUS: QUESTIONS'
     ;;
   busy)

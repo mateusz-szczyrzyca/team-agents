@@ -715,3 +715,148 @@ async fn a_save_of_the_copy_after_a_run_answered_its_own_questions_does_not_take
     );
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), asked);
 }
+
+/// An answered question of an earlier version is moved at start, and the file the answers are read from is the one in
+/// the records, as the start of the next run reads it.
+#[tokio::test]
+async fn a_moved_answered_baseline_question_is_read_from_the_records_at_start() {
+    use agent_core::config::AbsolutePath;
+    use agent_core::state::{AnsweredVia, Question};
+    use std::str::FromStr;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let path = baseline_question_file(&daemon);
+    {
+        let (_, mut member) = owner.parts.state.find_task_mut(&task(1)).unwrap();
+        member
+            .begin_run("run-20261205-093000-0001".parse().unwrap(), at(2), None)
+            .unwrap();
+        member
+            .ask_question(Question::new(
+                nz(1),
+                AbsolutePath::from_str(path.to_str().unwrap()).unwrap(),
+                at(1),
+            ))
+            .unwrap();
+        member.answer_question(nz(1), at(3), AnsweredVia::SavedFile).unwrap();
+    }
+
+    owner.migrate_baseline_questions().await.unwrap();
+
+    let records = daemon.home.questions_file(&task(1), nz(1));
+    let member = owner.parts.state.find_task(&task(1)).unwrap().member;
+    let recorded = member.questions()[0].file().as_path().to_path_buf();
+    assert_eq!(recorded, records, "the state keeps the old file");
+    let loaded = crate::daemon::questions::read(&recorded).await;
+    assert!(loaded.is_ok(), "the start reads the answers from {}", recorded.display());
+}
+
+/// A daemon whose task 1 waits for question 1 in the file an earlier version left in the task's directory: the state
+/// names that file, and the file holds the question as the earlier version wrote it.
+fn daemon_with_a_baseline_question() -> Daemon {
+    use agent_core::config::AbsolutePath;
+    use agent_core::state::Question;
+    use std::str::FromStr;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let legacy = daemon.home.task_dir(&task(1)).join("questions-1.md");
+    std::fs::create_dir_all(daemon.home.task_dir(&task(1))).unwrap();
+    std::fs::write(&legacy, "## 1. Which store?\na) disk\nb) memory\n").unwrap();
+    let mut state = solo_state();
+    {
+        use agent_core::state::RunEnd;
+        use agent_core::status::RunOutcome;
+
+        let (_, mut member) = state.find_task_mut(&task(1)).unwrap();
+        member
+            .begin_run("run-20261205-093000-0001".parse().unwrap(), at(0), None)
+            .unwrap();
+        member.transition(agent_core::status::TaskStatus::Running).unwrap();
+        member
+            .ask_question(Question::new(
+                nz(1),
+                AbsolutePath::from_str(legacy.to_str().unwrap()).unwrap(),
+                at(0),
+            ))
+            .unwrap();
+        member
+            .end_run(at(0), RunEnd::Reported { outcome: RunOutcome::Questions })
+            .unwrap();
+        member.transition(agent_core::status::TaskStatus::Questions).unwrap();
+    }
+    std::fs::write(daemon.home.state_file(), state.to_json().unwrap()).unwrap();
+    daemon.scenario(1, "done");
+    daemon
+}
+
+/// The human answered the question of an earlier version in its file before the upgrade: the daemon moves the file into
+/// the records when it starts, takes the answer from there, and the next run starts with it; the file in the task's
+/// directory is gone.
+#[tokio::test]
+async fn a_baseline_question_answered_before_the_upgrade_starts_the_next_run_with_the_answer() {
+    use agent_core::questions::Verdict;
+
+    let mut daemon = daemon_with_a_baseline_question();
+    let legacy = daemon.home.task_dir(&task(1)).join("questions-1.md");
+    let mut file = QuestionsFile::parse(&std::fs::read_to_string(&legacy).unwrap()).unwrap();
+    file.set_verdict(nz(1), Some(Verdict::from_text("memory").unwrap().unwrap()))
+        .unwrap();
+    file.mark_answered();
+    std::fs::write(&legacy, file.render()).unwrap();
+
+    daemon.start().await;
+    let records = daemon.home.questions_file(&task(1), nz(1));
+    daemon.status_is(1, TaskStatus::Done).await;
+    assert!(records.exists(), "the question is not in the records");
+    assert!(!legacy.exists(), "the question is still in the task's directory");
+    let prompt = daemon.recorded(1, ".fake-args");
+    assert!(prompt.contains("memory"), "{prompt}");
+    daemon.stop().await.unwrap();
+}
+
+/// A run that asks and then writes the answer into its own questions file while it goes does not answer its question:
+/// the task waits, every row that logs the self-answer names the task and the run, and the answer the human saves in the
+/// records is the one the next run is told.
+#[tokio::test]
+async fn a_run_answer_written_while_it_goes_is_logged_with_its_run_and_the_humans_save_is_taken() {
+    use agent_core::questions::Verdict;
+
+    let mut daemon = Daemon::new(&solo_state(), None);
+    let run_file = daemon.run_questions_file(1, 1);
+    let worktree = daemon.scenario(1, &format!("questions-then-answer-own {}", run_file.display()));
+    daemon.start().await;
+    wait_for("the run's questions file", || run_file.exists()).await;
+    std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+    wait_for("the self-answer row", || has_self_answered_log(&daemon)).await;
+    daemon.status_is(1, TaskStatus::Questions).await;
+
+    let copy = daemon.questions_file(1, 1);
+    assert!(
+        !copy_holds_an_answer(&std::fs::read_to_string(&copy).unwrap()),
+        "the copy in the records holds the run's answer"
+    );
+    let rows = Reader::open(&daemon.home.history_file())
+        .and_then(|reader| reader.daemon_logs())
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.event() == LogEvent::QuestionsSelfAnswered)
+        .collect::<Vec<_>>();
+    assert!(!rows.is_empty(), "no self-answer row was logged");
+    for row in &rows {
+        assert_eq!(row.task(), Some(&task(1)), "a self-answer row names no task");
+        assert!(row.run().is_some(), "a self-answer row names no run");
+    }
+
+    daemon.scenario(1, "done");
+    let mut file = QuestionsFile::parse(&std::fs::read_to_string(&copy).unwrap()).unwrap();
+    file.set_verdict(nz(1), Some(Verdict::from_text("memory").unwrap().unwrap()))
+        .unwrap();
+    file.mark_answered();
+    std::fs::write(&copy, file.render()).unwrap();
+
+    daemon.status_is(1, TaskStatus::Done).await;
+    let prompt = daemon.recorded(1, ".fake-args");
+    assert!(prompt.contains("memory"), "{prompt}");
+    daemon.stop().await.unwrap();
+}
