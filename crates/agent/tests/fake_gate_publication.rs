@@ -6,11 +6,12 @@ use std::process::Command;
 fn the_fake_cli_keeps_the_previous_gate_record_until_the_replacement_is_complete() {
     let directory = tempfile::tempdir().unwrap();
     let worktree = directory.path().join("fixture-task");
-    let task = directory.path().join("records/fixture-task");
+    let task = directory.path().join("tasks/fixture-task");
+    let records = directory.path().join("records/fixture-task");
     std::fs::create_dir(&worktree).unwrap();
-    std::fs::create_dir_all(&task).unwrap();
+    std::fs::create_dir_all(&records).unwrap();
     let previous = serde_json::json!({"tree": "clean", "previous": "complete record"});
-    std::fs::write(task.join("gate.json"), serde_json::to_vec(&previous).unwrap()).unwrap();
+    std::fs::write(records.join("gate.json"), serde_json::to_vec(&previous).unwrap()).unwrap();
 
     let fixture = include_str!("fixtures/team-cli.sh");
     let (_, body) = fixture.split_once("record_gate() {\n").unwrap();
@@ -42,7 +43,7 @@ record_gate
 
     let observed = std::fs::read(directory.path().join("observed.json")).unwrap();
     assert_eq!(observed, serde_json::to_vec(&previous).unwrap());
-    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(task.join("gate.json")).unwrap()).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(records.join("gate.json")).unwrap()).unwrap();
     assert_eq!(
         saved,
         serde_json::json!({
@@ -55,7 +56,7 @@ record_gate
             }
         })
     );
-    let remaining: Vec<_> = std::fs::read_dir(&task)
+    let remaining: Vec<_> = std::fs::read_dir(&records)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();

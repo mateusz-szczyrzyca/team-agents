@@ -50,9 +50,9 @@ async fn a_forged_passing_gate_in_the_task_directory_does_not_open_a_pull_reques
     let store = StateStore::open(rig.home.clone()).await.unwrap();
     let trusted = store.load_gate_record(&tasks[0]).await.unwrap().unwrap();
     assert!(matches!(trusted.result.outcome, GateOutcome::Failed { exit_code } if exit_code.get() == 1));
-    let forged: GateRecord =
+    let copy: GateRecord =
         serde_json::from_slice(&std::fs::read(rig.home.task_dir(&tasks[0]).join("gate.json")).unwrap()).unwrap();
-    assert_eq!(forged.result.outcome, GateOutcome::Passed);
+    assert_eq!(copy.result.outcome, trusted.result.outcome);
     assert_eq!(rig.github.calls("POST", &format!("/repos/{SLUG}/pulls")), []);
 }
 
