@@ -1523,3 +1523,94 @@ async fn a_refresh_with_no_save_meanwhile_puts_the_run_s_text_in_the_copy() {
         vec!["questions-1.md", "questions-1.published.md"]
     );
 }
+
+#[tokio::test]
+async fn swap_refresh_restores_copy_and_removes_temp_file_when_read_fails() {
+    let (_dir, home) = temp_home();
+    let task_id = sample_task();
+    let first = "## 1. First?\n";
+    let second = "## 1. First?\n## 2. Second?\n";
+    super::take_run_file(&home, &task_id, nz(1), first, 0o600)
+        .await
+        .unwrap();
+    let copy = home.questions_file(&task_id, nz(1));
+    let marker = home.questions_published_file(&task_id, nz(1));
+    let last_published = std::fs::read(&marker).unwrap();
+
+    let staged = super::stage_refresh(&copy, second, 0o600).await.unwrap();
+    // Replacing the copy with a directory makes `RENAME_EXCHANGE` succeed and the following read fail with EISDIR.
+    std::fs::remove_file(&copy).unwrap();
+    std::fs::create_dir(&copy).unwrap();
+
+    let err = super::swap_refresh(staged, &copy, &last_published).await.unwrap_err();
+
+    assert!(matches!(err, RecordsError::Read { .. }), "got {err:?}");
+    assert!(
+        copy.is_dir(),
+        "original entry at copy path must be restored after read failure"
+    );
+    assert_eq!(
+        record_entries(&home.records_dir(&task_id)),
+        vec!["questions-1.md", "questions-1.published.md"]
+    );
+}
+
+#[tokio::test]
+async fn swap_refresh_exchange_failure_reports_write_error_and_removes_temp_file() {
+    let (_dir, home) = temp_home();
+    let task_id = sample_task();
+    let first = "## 1. First?\n";
+    let second = "## 1. First?\n## 2. Second?\n";
+    super::take_run_file(&home, &task_id, nz(1), first, 0o600)
+        .await
+        .unwrap();
+    let copy = home.questions_file(&task_id, nz(1));
+    let marker = home.questions_published_file(&task_id, nz(1));
+    let last_published = std::fs::read(&marker).unwrap();
+
+    let staged = super::stage_refresh(&copy, second, 0o600).await.unwrap();
+    std::fs::remove_file(&copy).unwrap();
+
+    let err = super::swap_refresh(staged, &copy, &last_published).await.unwrap_err();
+
+    assert!(
+        matches!(&err, RecordsError::Write { path, .. } if *path == copy),
+        "expected RecordsError::Write for {copy:?}, got {err:?}"
+    );
+    assert_eq!(
+        record_entries(&home.records_dir(&task_id)),
+        vec!["questions-1.published.md"]
+    );
+}
+
+#[tokio::test]
+async fn a_human_save_during_refresh_leaves_the_published_marker_unchanged() {
+    let (_dir, home) = temp_home();
+    let task_id = sample_task();
+    let first = "## 1. First?\n";
+    let second = "## 1. First?\n## 2. Second?\n";
+    let human = "## 1. First?\n**Verdict:** a) yes\n";
+    super::take_run_file(&home, &task_id, nz(1), first, 0o600)
+        .await
+        .unwrap();
+    let copy = home.questions_file(&task_id, nz(1));
+    let marker = home.questions_published_file(&task_id, nz(1));
+    let last_published = std::fs::read(&marker).unwrap();
+
+    let staged = super::stage_refresh(&copy, second, 0o600).await.unwrap();
+    let human_tmp = home.records_dir(&task_id).join("human-save.tmp");
+    std::fs::write(&human_tmp, human).unwrap();
+    std::fs::rename(&human_tmp, &copy).unwrap();
+
+    let swap = super::finish_refresh(staged, &copy, &marker, &last_published, second, 0o600)
+        .await
+        .unwrap();
+
+    assert_eq!(swap, super::Swap::KeptHumanSave);
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), human);
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), first);
+    assert_eq!(
+        record_entries(&home.records_dir(&task_id)),
+        vec!["questions-1.md", "questions-1.published.md"]
+    );
+}

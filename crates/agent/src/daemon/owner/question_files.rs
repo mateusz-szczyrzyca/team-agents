@@ -324,6 +324,32 @@ async fn swap_refresh(staged: Staged, path: &Path, last_published: &[u8]) -> Res
     Ok(Swap::KeptHumanSave)
 }
 
+/// Completes a staged refresh by exchanging the copy and advancing the published marker only when refreshed.
+///
+/// # Errors
+/// [`RecordsError`] when the exchange, read, cleanup or marker write fails.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired in the GREEN commit for PR #854 fix pass 1")
+)]
+async fn finish_refresh(
+    staged: Staged,
+    path: &Path,
+    published: &Path,
+    last_published: &[u8],
+    text: &str,
+    mode: u32,
+) -> Result<Swap, RecordsError> {
+    let outcome = swap_refresh(staged, path, last_published).await?;
+    replace_text_file(published, text, mode)
+        .await
+        .map_err(|source| RecordsError::Write {
+            path: published.to_path_buf(),
+            source,
+        })?;
+    Ok(outcome)
+}
+
 /// Publishes run questions without replacing human edits. An existing copy follows the run only while its bytes match
 /// the last publication marker. First publication never replaces a file; the run's source remains in place.
 ///
