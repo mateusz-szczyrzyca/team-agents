@@ -229,6 +229,30 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved.
     pub(super) async fn migrate_baseline_questions(&mut self) -> Result<(), OwnerError> {
+        let home = self.parts.store.home();
+        let baseline: Vec<(TaskId, NonZeroU32)> = self
+            .parts
+            .state
+            .teams()
+            .iter()
+            .flat_map(|team| {
+                let crew = team.crew().roster().into_iter().map(|(_, member)| member);
+                crew.chain(team.reviewers().iter())
+                    .flat_map(|member| {
+                        let task_dir = home.task_dir(member.task());
+                        member
+                            .questions()
+                            .iter()
+                            .filter(|question| question.file().as_path().starts_with(&task_dir))
+                            .map(|question| (member.task().clone(), question.number()))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for (task, number) in baseline {
+            self.move_baseline_question(&task, number).await?;
+        }
         Ok(())
     }
 
