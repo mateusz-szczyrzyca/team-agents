@@ -305,7 +305,8 @@ async fn a_run_that_asks_questions_records_the_round_and_tells_the_human() {
     assert_eq!(question.number().get(), 1);
     let records = f.home.questions_file(&task(1), std::num::NonZeroU32::MIN);
     assert_eq!(question.file().as_path(), records);
-    assert!(file.is_file());
+    assert!(records.is_file());
+    assert!(!file.is_file());
     let notes = f.notifications();
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].starts_with("❓ "), "{}", notes[0]);
