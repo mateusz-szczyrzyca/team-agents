@@ -116,7 +116,7 @@ async fn a_run_that_writes_already_answered_questions_and_ends_done_stays_done()
 #[tokio::test]
 async fn a_stale_open_questions_file_from_before_the_run_is_not_asked_and_stays_unchanged() {
     let mut daemon = solo_daemon("done");
-    let path = daemon.questions_file(1, 1);
+    let path = daemon.run_questions_file(1, 1);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, STALE_QUESTIONS).unwrap();
     daemon.start().await;
@@ -211,7 +211,7 @@ async fn a_changed_existing_questions_file_triggers_file() {
     use super::Unasked;
 
     let daemon = Daemon::new(&solo_state(), None);
-    let path = daemon.questions_file(1, 1);
+    let path = daemon.run_questions_file(1, 1);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, STALE_QUESTIONS).unwrap();
 
@@ -239,7 +239,7 @@ async fn an_unreadable_start_snapshot_never_triggers_file() {
     use agent_core::status::RunOutcome;
 
     let daemon = Daemon::new(&solo_state(), None);
-    let path = daemon.questions_file(1, 1);
+    let path = daemon.run_questions_file(1, 1);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, [0xff_u8, 0xfe]).unwrap();
 
@@ -271,7 +271,7 @@ async fn a_mismatched_snapshot_number_never_triggers_file() {
     use super::AtStart;
 
     let daemon = Daemon::new(&solo_state(), None);
-    let path = daemon.questions_file(1, 1);
+    let path = daemon.run_questions_file(1, 1);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, UPDATED_QUESTIONS).unwrap();
 
@@ -304,7 +304,7 @@ async fn a_missing_start_snapshot_counts_as_absent_and_triggers_file() {
     use super::Unasked;
 
     let daemon = Daemon::new(&solo_state(), None);
-    let path = daemon.questions_file(1, 1);
+    let path = daemon.run_questions_file(1, 1);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, UPDATED_QUESTIONS).unwrap();
 
@@ -330,7 +330,7 @@ async fn a_non_done_non_sleeping_end_returns_none() {
     use agent_core::status::RunOutcome;
 
     let daemon = Daemon::new(&solo_state(), None);
-    let path = daemon.questions_file(1, 1);
+    let path = daemon.run_questions_file(1, 1);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
 
     let (mut owner, _sinks) = daemon.bare_owner().await;

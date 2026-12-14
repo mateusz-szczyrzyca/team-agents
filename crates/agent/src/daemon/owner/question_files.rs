@@ -2,13 +2,376 @@
 
 use std::io;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 use agent_core::ids::TaskId;
+use agent_core::questions::{ParseError, QuestionsFile};
 use agent_core::state::Timestamp;
 use agent_runtime::history::log_decision;
+use agent_runtime::questions_prompts::QuestionsPrompts;
 use agent_runtime::store::Home;
-use agent_runtime::text_file::{ReplaceError, replace_text_file};
+use agent_runtime::text_file::{ReplaceError, create_new_text_file, replace_text_file};
+
+use crate::daemon::questions::{self, TextError};
+
+/// Failure to create a task's human-answer records directory.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RecordsDirectoryError {
+    /// The records directory of the task cannot be created.
+    #[error("cannot create the records directory {path:?}")]
+    Create {
+        /// The directory that could not be created.
+        path: PathBuf,
+        /// What the operating system said.
+        source: io::Error,
+    },
+}
+
+/// Failure to migrate, publish or remove a task's human questions.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RecordsError {
+    /// The records directory of the task cannot be made.
+    #[error("cannot prepare the records of the questions")]
+    Directory {
+        /// Why the directory could not be made.
+        source: RecordsDirectoryError,
+    },
+    /// A questions file left by an earlier daemon in the task's directory cannot be moved into the records.
+    #[error("cannot move the questions file {from:?} to {to:?}")]
+    Move {
+        /// The file in the task's directory.
+        from: PathBuf,
+        /// The file in the records.
+        to: PathBuf,
+        /// What the operating system said.
+        source: io::Error,
+    },
+    /// Refuses a non-regular legacy file, which could retain a writable path into the records.
+    #[error("the questions file {path:?} is not a plain file: it is not moved into the records")]
+    NotPlainFile {
+        /// The file in the task's directory.
+        path: PathBuf,
+    },
+    /// A file of the records, the copy or its published marker, cannot be read.
+    #[error("cannot read the questions file {path:?} in the records")]
+    Read {
+        /// The file that could not be read.
+        path: PathBuf,
+        /// What the operating system said.
+        source: io::Error,
+    },
+    /// The copy of the questions in the records cannot be written.
+    #[error("cannot write the questions file {path:?} in the records")]
+    Write {
+        /// The questions file in the records.
+        path: PathBuf,
+        /// Why the text could not be put in place of the file.
+        source: ReplaceError,
+    },
+    /// A copy of the questions in the records that no question was asked for cannot be removed.
+    #[error("cannot remove the unasked questions file {path:?} from the records")]
+    Remove {
+        /// The questions file in the records.
+        path: PathBuf,
+        /// What the operating system said.
+        source: io::Error,
+    },
+}
+
+/// Why the copy of a run's questions that the human answers cannot be made from the run's text.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CopyError {
+    /// The text the run wrote is not a questions file.
+    #[error("the questions file is not valid")]
+    Parse {
+        /// Why the text is not a questions file.
+        source: ParseError,
+    },
+    /// The instructions of the questions file cannot be written.
+    #[error("the instructions of the questions file cannot be made")]
+    Instructions {
+        /// Why the instructions cannot be rendered.
+        source: TextError,
+    },
+}
+
+/// Makes the records directory of `task`, which keeps the questions the human answers out of the runs' reach.
+///
+/// # Errors
+/// [`RecordsDirectoryError::Create`] when the directory cannot be created.
+pub(super) async fn ensure_records(home: &Home, task: &TaskId) -> Result<(), RecordsDirectoryError> {
+    let directory = home.records_dir(task);
+    tokio::fs::create_dir_all(&directory)
+        .await
+        .map_err(|source| RecordsDirectoryError::Create {
+            path: directory,
+            source,
+        })
+}
+
+/// Migrates legacy questions and their markers into the records; absent files and existing targets are left alone.
+///
+/// # Errors
+/// [`RecordsError`] when the records directory cannot be made or a file cannot be moved.
+pub(super) async fn move_to_records(home: &Home, task: &TaskId, number: NonZeroU32) -> Result<(), RecordsError> {
+    ensure_records(home, task)
+        .await
+        .map_err(|source| RecordsError::Directory { source })?;
+    let names = [
+        format!("questions-{number}.md"),
+        format!("questions-{number}.asked.md"),
+        format!("questions-{number}.checked-since"),
+        format!("questions-{number}.run-judged"),
+    ];
+    for name in names {
+        move_one(&home.task_dir(task).join(&name), &home.records_dir(task).join(&name)).await?;
+    }
+    Ok(())
+}
+
+/// Migrates one plain file without replacing a target; hard-linked sources get fresh inodes, unshared ones a rename.
+///
+/// # Errors
+/// [`RecordsError`] when the file cannot be looked at, copied, renamed or removed, or is not a plain file.
+async fn move_one(from: &Path, to: &Path) -> Result<(), RecordsError> {
+    let move_error = |source| RecordsError::Move {
+        from: from.to_path_buf(),
+        to: to.to_path_buf(),
+        source,
+    };
+    let metadata = match tokio::fs::symlink_metadata(from).await {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(move_error(source)),
+    };
+    if !metadata.is_file() {
+        return Err(RecordsError::NotPlainFile {
+            path: from.to_path_buf(),
+        });
+    }
+    if metadata.nlink() == 1 {
+        return match rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            from,
+            rustix::fs::CWD,
+            to,
+            rustix::fs::RenameFlags::NOREPLACE,
+        ) {
+            Ok(()) => Ok(()),
+            // A human's existing record wins, including when it appeared after the metadata check.
+            Err(error) if error == rustix::io::Errno::EXIST => Ok(()),
+            Err(source) => Err(move_error(source.into())),
+        };
+    }
+    let text = tokio::fs::read_to_string(from).await.map_err(move_error)?;
+    match create_new_text_file(to, &text, metadata.permissions().mode() & 0o777).await {
+        Ok(()) => {}
+        Err(ReplaceError::Write { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(source) => {
+            return Err(RecordsError::Write {
+                path: to.to_path_buf(),
+                source,
+            });
+        }
+    }
+    tokio::fs::remove_file(from).await.map_err(move_error)
+}
+
+/// Makes the first human copy from run text, removing run answers and adding daemon instructions.
+///
+/// # Errors
+/// [`CopyError`] when questions cannot be parsed or instructions rendered.
+pub(super) fn human_copy(run_text: &str, texts: &QuestionsPrompts, task: &TaskId) -> Result<String, CopyError> {
+    let (copy, _) = without_run_answers(run_text);
+    let file = QuestionsFile::parse(&copy).map_err(|source| CopyError::Parse { source })?;
+    harness_copy(&file, texts, task)
+}
+
+/// The text of a questions file the harness wrote itself, with the daemon's instructions in it.
+///
+/// # Errors
+/// [`CopyError::Instructions`] when the instructions cannot be rendered.
+pub(super) fn harness_copy(file: &QuestionsFile, texts: &QuestionsPrompts, task: &TaskId) -> Result<String, CopyError> {
+    let prepared =
+        questions::with_instructions(file, texts, task).map_err(|source| CopyError::Instructions { source })?;
+    Ok(prepared.render())
+}
+
+/// Publishes run questions without replacing human edits. An existing copy follows the run only while its bytes match
+/// the last publication marker. First publication never replaces a file; the run's source remains in place.
+///
+/// # Errors
+/// [`RecordsError`] when the records directory, the copy or the published marker cannot be read or written.
+pub(super) async fn take_run_file(
+    home: &Home,
+    task: &TaskId,
+    number: NonZeroU32,
+    text: &str,
+    mode: u32,
+) -> Result<(), RecordsError> {
+    ensure_records(home, task)
+        .await
+        .map_err(|source| RecordsError::Directory { source })?;
+    let path = home.questions_file(task, number);
+    let published = home.questions_published_file(task, number);
+    let current = match tokio::fs::read(&path).await {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(source) => return Err(RecordsError::Read { path, source }),
+    };
+    let Some(bytes) = current else {
+        replace_text_file(&published, text, mode)
+            .await
+            .map_err(|source| RecordsError::Write {
+                path: published,
+                source,
+            })?;
+        match create_new_text_file(&path, text, mode).await {
+            Ok(()) => {}
+            // A copy made meanwhile is the one of that writer: it is kept as it is.
+            Err(ReplaceError::Write { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+            Err(source) => return Err(RecordsError::Write { path, source }),
+        }
+        return Ok(());
+    };
+    if bytes == text.as_bytes() {
+        return Ok(());
+    }
+    let last_published = match tokio::fs::read(&published).await {
+        Ok(published_bytes) => published_bytes,
+        // No published marker: the copy is not the daemon's any more, so the human's copy is kept.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(RecordsError::Read {
+                path: published,
+                source,
+            });
+        }
+    };
+    if last_published != bytes {
+        return Ok(());
+    }
+    replace_text_file(&path, text, mode)
+        .await
+        .map_err(|source| RecordsError::Write {
+            path: path.clone(),
+            source,
+        })?;
+    replace_text_file(&published, text, mode)
+        .await
+        .map_err(|source| RecordsError::Write {
+            path: published,
+            source,
+        })
+}
+
+/// Renames a published run source to the first free set-aside name in its task directory. Absence is harmless.
+///
+/// # Errors
+/// [`RecordsError`] when the names cannot be looked at or the file cannot be renamed.
+pub(super) async fn set_aside_run_file(home: &Home, task: &TaskId, number: NonZeroU32) -> Result<(), RecordsError> {
+    let from = home.run_questions_file(task, number);
+    let mut copy = NonZeroU32::MIN;
+    loop {
+        let to = home.run_questions_set_aside_file(task, number, copy);
+        match tokio::fs::try_exists(&to).await {
+            Ok(false) => break,
+            Ok(true) => {
+                copy = copy.checked_add(1).ok_or_else(|| RecordsError::Move {
+                    from: from.clone(),
+                    to: to.clone(),
+                    source: io::Error::other("no set-aside name left"),
+                })?;
+            }
+            Err(source) => return Err(RecordsError::Move { from, to, source }),
+        }
+    }
+    let to = home.run_questions_set_aside_file(task, number, copy);
+    match tokio::fs::rename(&from, &to).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(RecordsError::Move { from, to, source }),
+    }
+}
+
+/// Removes a stale publication before the next run. An asked marker preserves harness questions at the same number.
+///
+/// # Errors
+/// [`RecordsError`] when the copy or the asked copy cannot be looked at, or the copy exists and cannot be removed.
+pub(super) async fn clear_unasked_copy(home: &Home, task: &TaskId, number: NonZeroU32) -> Result<(), RecordsError> {
+    let asked = home.questions_asked_file(task, number);
+    let kept = tokio::fs::try_exists(&asked)
+        .await
+        .map_err(|source| RecordsError::Remove { path: asked, source })?;
+    if kept {
+        return Ok(());
+    }
+    let path = home.questions_file(task, number);
+    match tokio::fs::remove_file(&path).await {
+        Ok(()) => Ok(()),
+        // Nothing was published for the question: nothing to clear.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(RecordsError::Remove { path, source }),
+    }
+}
+
+/// The label of a verdict, as the questions file writes it; the copy of a run's questions keeps it empty.
+const VERDICT_LABEL: &str = "**Verdict:**";
+
+/// The marker that says a questions file is answered, as the human writes it on its last line.
+const ANSWERED_MARKER: &str = "**ANSWERED**";
+
+/// Removes parser-recognized answers and reports whether any existed. Preserves source formatting when safe, otherwise
+/// renders the cleared parsed file. Invalid text remains unchanged for [`human_copy`] to reject.
+pub(super) fn without_run_answers(text: &str) -> (String, bool) {
+    let Ok(file) = QuestionsFile::parse(text) else {
+        return (text.to_owned(), false);
+    };
+    let (cleared, taken) = file.without_answers();
+    if !taken {
+        return (text.to_owned(), false);
+    }
+    let kept = strip_answer_lines(text);
+    let holds_answer = !QuestionsFile::parse(&kept)
+        .is_ok_and(|copy| !copy.is_answered() && copy.entries().iter().all(|entry| entry.verdict().is_none()));
+    if holds_answer {
+        (cleared.render(), true)
+    } else {
+        (kept, true)
+    }
+}
+
+/// Strips canonical verdict bodies and answered markers while retaining the other source lines.
+fn strip_answer_lines(text: &str) -> String {
+    let mut copy = String::with_capacity(text.len());
+    // Whether the lines being read are the body of a verdict, which runs until a blank line or the next label.
+    let mut in_verdict = false;
+    for piece in text.split_inclusive('\n') {
+        let body_len = piece.trim_end_matches(['\n', '\r']).len();
+        // `\n` and `\r` are one byte each, so the cut is on a character boundary and the else arm is not reached.
+        let Some((body, ending)) = piece.split_at_checked(body_len) else {
+            copy.push_str(piece);
+            continue;
+        };
+        let trimmed = body.trim();
+        if trimmed == ANSWERED_MARKER {
+            in_verdict = false;
+        } else if trimmed.starts_with(VERDICT_LABEL) {
+            // The copy keeps the empty label only; an answer under it or on its line is left out.
+            copy.push_str(VERDICT_LABEL);
+            copy.push_str(ending);
+            in_verdict = true;
+        } else if in_verdict && !trimmed.is_empty() && !trimmed.starts_with("**") && !trimmed.starts_with('#') {
+            // The body of the verdict: left out.
+        } else {
+            // A blank line, a label or a heading ends the verdict's body.
+            in_verdict = false;
+            copy.push_str(piece);
+        }
+    }
+    copy
+}
 
 /// What [`set_aside_stray`] did with any file already at the target questions path.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +411,12 @@ pub(crate) enum SetAsideError {
         /// What the operating system said.
         source: io::Error,
     },
+    /// The records directory of the task, where the stray file is moved, cannot be made.
+    #[error("cannot prepare the records of the questions")]
+    Records {
+        /// Why the records directory could not be made.
+        source: RecordsDirectoryError,
+    },
     /// All `u32` set-aside copy numbers are already taken.
     #[error("no set-aside copy number left for {path:?}")]
     Exhausted {
@@ -67,6 +436,9 @@ pub(super) async fn set_aside_stray(
     number: NonZeroU32,
     text: &str,
 ) -> Result<SetAside, SetAsideError> {
+    ensure_records(home, task)
+        .await
+        .map_err(|source| SetAsideError::Records { source })?;
     let path = home.questions_file(task, number);
     let existing = match tokio::fs::read(&path).await {
         Ok(bytes) => bytes,
@@ -122,6 +494,9 @@ pub(super) async fn keep_as_asked(
     mode: u32,
 ) -> Result<(), ReplaceError> {
     // The text as asked, kept apart: a questions file that a run of the team answered itself is put back from it.
+    ensure_records(home, task).await.map_err(|error| match error {
+        RecordsDirectoryError::Create { path, source } => ReplaceError::Write { path, source },
+    })?;
     let asked_copy = home.questions_asked_file(task, number);
     replace_text_file(&asked_copy, text, mode).await?;
     // From this time on the steps of the runs count against an answer saved in the file.

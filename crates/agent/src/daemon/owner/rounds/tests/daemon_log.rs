@@ -1236,15 +1236,17 @@ async fn record_owner_and_runtime_failure_events(dir: &Path, base_daemon: &Daemo
     let joined = owner.runs.join_next_with_id().await.unwrap();
     owner.settle_joined(joined).await.unwrap();
 
-    let qfile = base_daemon.questions_file(1, 1);
+    let qfile = base_daemon.run_questions_file(1, 1);
     base_daemon.scenario(1, &format!("questions {}", qfile.display()));
     send_task_control(&mut owner, false).await;
     owner.start_queued().await.unwrap();
     let joined = owner.runs.join_next_with_id().await.unwrap();
     owner.settle_joined(joined).await.unwrap();
-    let mut parsed_q = agent_core::questions::QuestionsFile::parse(&std::fs::read_to_string(&qfile).unwrap()).unwrap();
-    parsed_q.mark_answered();
-    std::fs::write(&qfile, parsed_q.render()).unwrap();
+    // The human saves the copy the human answers, in the records, with the marker and no verdict: an incomplete save.
+    let copy = base_daemon.home.questions_file(&task(1), std::num::NonZeroU32::MIN);
+    let mut text = std::fs::read_to_string(&copy).unwrap();
+    text.push_str("\n**ANSWERED**\n");
+    std::fs::write(&copy, text).unwrap();
     owner
         .reported(crate::daemon::questions::watch::Report::Rescan)
         .await

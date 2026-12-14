@@ -209,7 +209,13 @@ mod steering_process {
     #[test]
     fn a_task_that_asks_leaves_its_file_and_a_notification_and_goes_on_with_the_answers_of_agent_answer_file() {
         let (_dir, home) = seeded("busy");
-        scenario(&home, &format!("questions {}", questions_file(&home).display()));
+        scenario(
+            &home,
+            &format!(
+                "questions {}",
+                home.run_questions_file(&task(), NonZeroU32::new(1).unwrap()).display()
+            ),
+        );
         let daemon = start_daemon(&home);
 
         eventually("the questions to be asked", || {

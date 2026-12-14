@@ -2143,10 +2143,15 @@ only across an upgrade, since the CLI and the daemon are the same binary.
 
 ### Questions
 
-A run that ends with questions leaves `questions-<n>.md` in the task's directory and a notification file; with
-`[questions] open = "vscode"` the file is also opened in the VS Code window connected to the host. Saving that file with the
-`**ANSWERED**` marker on its last line sends the answers as well (the daemon watches the file; a file saved while it was
-down is found when it starts). Only `**ANSWERED**` with both pairs of stars is the marker: a file whose last line is the
+A run that ends with questions writes `questions-<n>.md` in the task's directory, as before, and the daemon takes it from
+there: the file the human answers is a copy in `AGENTS_HOME/records/<task>/questions-<n>.md`, which no run can write. The
+notification names that copy, and with `[questions] open = "vscode"` the copy is also opened in the VS Code window connected
+to the host. Saving that copy with the `**ANSWERED**` marker on its last line sends the answers as well (the daemon watches
+the copy; a copy saved while it was down is found when it starts). The run's own file is never read as an answer: a
+`**Verdict:**` or an `**ANSWERED**` that the run wrote into it is not taken, the question waits for you, and the daemon logs
+`questions_self_answered` with the task and the run. `agent answer` and the dashboard answer the copy and need the owner's
+token when `[control] require_token = true`. The questions files of an installation that is upgraded are moved from the
+task's directory to `records/<task>/` when the daemon starts; an open question keeps waiting there. Only `**ANSWERED**` with both pairs of stars is the marker: a file whose last line is the
 word without them (`ANSWERED`, `*ANSWERED*`) stays unanswered, and the daemon sends a notification that names the file and
 the right form, once for each saved version. Answers saved in the file while the run that asked is still going — the file is there from the
 moment the agent wrote it — are taken up when that run ends with its questions; `agent answer` refuses a task that is still
@@ -2155,14 +2160,14 @@ written or changed during that run, is taken as `QUESTIONS` (a stale open file l
 and stays untouched). Likewise, a lead woken to put the checks question has it put to you when that run ends `DONE` or
 `SLEEPING`, so any answers saved during the run are adopted too. Answering `a)` to a plan question settles the `DONE` the asked run reported directly — no new run starts, except for a coordinator. An answer such as `ok — a) go on as it is` or `OK, a` counts as option `a)` too, while `ok — b)` still sends the run back once more. A task that waits for answers is not stopped, paused or resumed: answer it first. Every
 control is written to the activity log of each task it reached, with who did it, and `agent status` shows the new status.
-Before the harness writes its own question, any different file that already has its number is renamed to
-`questions-<n>.set-aside-<k>.md` in the task's directory; nothing in it is read again. A questions file the daemon cannot read is sent back to the agent with the reason, as often as `[plan] bounces` allows (counted together with the plan's send-backs); only then does the task fail and you are told.
+Before the harness writes its own question, any different copy that already has its number is renamed to
+`questions-<n>.set-aside-<k>.md` in the records of the task; nothing in it is read again. A questions file the daemon cannot read is sent back to the agent with the reason, as often as `[plan] bounces` allows (counted together with the plan's send-backs); only then does the task fail and you are told.
 
 Only the human answers any question the harness asks (checks before a review, plan, tiers, split, last step, or publication). When the answers of such a file are found marked
 `**ANSWERED**` and a recorded step of a run of the team — an edit, a shell command or a tool call that names the file — wrote
-it after the harness asked, the answers are not taken: the task stays on the same questions, the file is put back as the
-harness asked it (from `questions-<n>.asked.md` in the task's directory; a non-checks question asked by an earlier version has no copy and is adopted as before, while an earlier-version checks file is left as it is and the notification says so), `questions_self_answered` is logged as a warning with the `run`, the `at` and
-the `evidence`, and you are told which run wrote them. Answer in the file again or with `agent answer`, which is never
+it after the harness asked, the answers are not taken: the task stays on the same questions, the copy is put back as the
+harness asked it (from `questions-<n>.asked.md` in the records of the task; every saved questions file is checked, also a question asked by an earlier version that has no copy; an earlier-version checks file is left as it is and the notification says so), `questions_self_answered` is logged as a warning with the `run`, the `at` and
+the `evidence`, and you are told which run wrote them. Answer the copy again or with `agent answer`, which is never
 checked. A one-line shell command that only reads the file does not count: one whose commands naming the file are
 `grep`, `head`, `tail`, `wc`, `rg` without `--pre`, or `sed -n` with scripts that only print lines by number or pattern
 (`sed -n '1,20p'`, `sed -n '/Verdict/p'`), called by their bare names and each piped only into such readers. Every other
@@ -2174,7 +2179,7 @@ other builtin or keyword that could change what the reader runs count), a `test`
 `test -v a[PATH=1]` sets `PATH`), a `sed` script with any other command (such as `w` or `s`) or a `sed` option other than `-n`, `-E`, `-r`, `-s`,
 `-u`, `-z` and `-e`: the daemon cannot always tell a read from a write, and a wrong refusal only asks you again. A history that
 cannot be read refuses the save the same way, without a notification. The harness keeps the time of the ask in
-`questions-<n>.checked-since`, and `questions-<n>.run-judged` once the run that put the questions has been looked at, so
+`questions-<n>.checked-since` in the records, and `questions-<n>.run-judged` once the run that put the questions has been looked at, so
 that a daemon that went down in between still judges a save from the ask.
 
 VS Code server discovery skips plain files beside builds (such as `cli/servers/lru.json`) and in place of a build's

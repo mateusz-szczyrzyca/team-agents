@@ -244,7 +244,13 @@ mod gate_after_answer {
         let runs_file = runs_file_dir.path().join("gate-runs");
         let (_dir, home, worktree) = seeded("", &runs_file);
         let questions = home.questions_file(&task(), NonZeroU32::new(1).unwrap());
-        scenario(&worktree, &format!("questions {}", questions.display()));
+        scenario(
+            &worktree,
+            &format!(
+                "questions {}",
+                home.run_questions_file(&task(), NonZeroU32::new(1).unwrap()).display()
+            ),
+        );
         let daemon = start_daemon(&home);
         eventually("the questions to be asked", || {
             task_line(&home).contains("questions number 1 wait for answers")

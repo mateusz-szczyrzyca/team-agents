@@ -362,23 +362,40 @@ impl Home {
         self.records_dir(task).join(format!("review-pr{pr}-pass{pass}.md"))
     }
 
-    /// The questions file number `number` of `task`, in the task's directory.
+    /// The questions file number `number` of `task` that the human answers, in the task's records.
     #[must_use]
     pub fn questions_file(&self, task: &TaskId, number: NonZeroU32) -> PathBuf {
+        self.records_dir(task).join(format!("questions-{number}.md"))
+    }
+
+    /// The questions file number `number` of `task` as its run wrote it, in the task's directory. The daemon takes the
+    /// questions from it when the run ends; its answers are never read from it.
+    #[must_use]
+    pub fn run_questions_file(&self, task: &TaskId, number: NonZeroU32) -> PathBuf {
         self.task_dir(task).join(format!("questions-{number}.md"))
     }
 
-    /// The copy of the questions number `number` of `task` as the checks asked them, in the task's directory: the text
-    /// the questions file is restored to when a run of the team wrote the answers itself.
+    /// The name a run's questions file takes when it is set aside, number `copy`, in the task's directory: the daemon has
+    /// taken its questions into the records, and the file the run wrote is out of the way of the next questions.
     #[must_use]
-    pub fn questions_asked_file(&self, task: &TaskId, number: NonZeroU32) -> PathBuf {
-        self.task_dir(task).join(format!("questions-{number}.asked.md"))
+    pub fn run_questions_set_aside_file(&self, task: &TaskId, number: NonZeroU32, copy: NonZeroU32) -> PathBuf {
+        self.task_dir(task)
+            .join(format!("questions-{number}.set-aside-{copy}.md"))
     }
 
-    /// The set-aside copy number `copy` of a stray questions file number `number` of `task`, in the task's directory.
+    /// The copy of the questions number `number` of `task` as the harness asked them, in the task's records directory
+    /// (`records/<task>/`), not the run's directory: the text the questions file is restored to when a run of the team
+    /// wrote the answers itself.
+    #[must_use]
+    pub fn questions_asked_file(&self, task: &TaskId, number: NonZeroU32) -> PathBuf {
+        self.records_dir(task).join(format!("questions-{number}.asked.md"))
+    }
+
+    /// The set-aside copy number `copy` of a stray questions file number `number` of `task`, in the task's records directory
+    /// (`records/<task>/`), where the human's copy lies.
     #[must_use]
     pub fn questions_set_aside_file(&self, task: &TaskId, number: NonZeroU32, copy: NonZeroU32) -> PathBuf {
-        self.task_dir(task)
+        self.records_dir(task)
             .join(format!("questions-{number}.set-aside-{copy}.md"))
     }
 
@@ -387,7 +404,15 @@ impl Home {
     /// answer saved in the questions file.
     #[must_use]
     pub fn questions_checked_since_file(&self, task: &TaskId, number: NonZeroU32) -> PathBuf {
-        self.task_dir(task).join(format!("questions-{number}.checked-since"))
+        self.records_dir(task).join(format!("questions-{number}.checked-since"))
+    }
+
+    /// The text the daemon last published as the copy of the questions number `number` of `task` while its run went on,
+    /// in the records. A copy the human has not changed still equals it, and the copy is then refreshed with the run's
+    /// last text; a copy that differs is the human's and is kept.
+    #[must_use]
+    pub fn questions_published_file(&self, task: &TaskId, number: NonZeroU32) -> PathBuf {
+        self.records_dir(task).join(format!("questions-{number}.published.md"))
     }
 
     /// The note of `task` for the questions number `number` that exists once the run that put the checks to the human
@@ -395,7 +420,7 @@ impl Home {
     /// asked, so that a crash between the end of that run and its judgement does not let the run's own answer through.
     #[must_use]
     pub fn questions_run_judged_file(&self, task: &TaskId, number: NonZeroU32) -> PathBuf {
-        self.task_dir(task).join(format!("questions-{number}.run-judged"))
+        self.records_dir(task).join(format!("questions-{number}.run-judged"))
     }
 
     /// The complete first prompt of the task's current session, overwritten when a new session starts.
@@ -1609,6 +1634,42 @@ mod tests {
         let found = home.worktree_of(&home.worktrees_dir());
 
         assert_eq!(found, None);
+    }
+
+    #[test]
+    fn questions_the_human_answers_are_in_the_records_and_the_run_file_in_the_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let task: TaskId = "task-20261205-090000-abcd".parse().unwrap();
+        let number = NonZeroU32::new(2).unwrap();
+        let copy = NonZeroU32::new(1).unwrap();
+        let records = home.root().join("records").join(task.as_str());
+        let run_dir = home.root().join("tasks").join(task.as_str());
+
+        let cases = [
+            (home.questions_file(&task, number), records.join("questions-2.md")),
+            (home.run_questions_file(&task, number), run_dir.join("questions-2.md")),
+            (
+                home.questions_asked_file(&task, number),
+                records.join("questions-2.asked.md"),
+            ),
+            (
+                home.questions_set_aside_file(&task, number, copy),
+                records.join("questions-2.set-aside-1.md"),
+            ),
+            (
+                home.questions_checked_since_file(&task, number),
+                records.join("questions-2.checked-since"),
+            ),
+            (
+                home.questions_run_judged_file(&task, number),
+                records.join("questions-2.run-judged"),
+            ),
+        ];
+
+        for (found, expected) in cases {
+            assert_eq!(found, expected);
+        }
     }
 
     #[test]

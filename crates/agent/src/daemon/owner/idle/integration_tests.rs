@@ -123,7 +123,7 @@ async fn startup_keeps_the_stalled_split_until_the_daemon_idle_window_passes() {
 async fn periodic_rule_removes_a_team_waiting_for_human_questions() {
     let mut daemon = Daemon::new(&crate::fixtures::solo_state(), None);
     daemon.configure("[limits]\nidle_team_restarts = 0\n");
-    let question = daemon.questions_file(1, 1);
+    let question = daemon.run_questions_file(1, 1);
     let path = daemon.scenario(1, &format!("questions {}", question.display()));
     daemon.start().await;
     let waiting = daemon.status_is(1, TaskStatus::Questions).await;

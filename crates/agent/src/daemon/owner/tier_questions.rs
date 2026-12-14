@@ -66,7 +66,10 @@ impl Owner {
             .map_err(TierQuestionError::Write)?;
         let located = self.locate(&task)?;
         let mut events = Vec::new();
-        let (status, notice) = match self.ask(&task, &located, now, &mut events).await? {
+        let (status, notice) = match self
+            .ask(&task, &located, now, &mut events, super::QuestionOrigin::Harness)
+            .await?
+        {
             Asked::Recorded(notice) => {
                 self.parts
                     .state
