@@ -518,6 +518,11 @@ async fn prepare_sandbox_refs(
     Ok(())
 }
 
+/// The branches a sandboxed start fetches, each once: the base and the run's branch, which may be the same branch.
+pub(super) fn fetch_targets(_base: Option<&BranchName>, _branch: Option<BranchName>) -> Vec<BranchName> {
+    Vec::new()
+}
+
 /// Builds [`TaskPlaces`] for `job`, querying Git for the common and worktree admin directories when present.
 async fn build_task_places(
     parts: &EngineParts,

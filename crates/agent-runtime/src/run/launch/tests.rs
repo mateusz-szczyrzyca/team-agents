@@ -569,6 +569,28 @@ mod sandbox_prepare_tests {
         );
     }
 
+    #[test]
+    fn a_sandboxed_start_fetches_the_base_and_the_branch_once_each() {
+        use agent_core::ids::BranchName;
+        let main = BranchName::from_str("main").expect("branch");
+        let feature = BranchName::from_str("feature").expect("branch");
+        let fetch_targets = super::super::sandbox::fetch_targets;
+
+        assert_eq!(
+            fetch_targets(Some(&main), Some(main.clone())),
+            vec![main.clone()],
+            "a run on the base fetches the base once"
+        );
+        assert_eq!(
+            fetch_targets(Some(&main), Some(feature.clone())),
+            vec![main.clone(), feature.clone()],
+            "the base and the run's branch are both fetched"
+        );
+        assert_eq!(fetch_targets(None, Some(feature.clone())), vec![feature.clone()]);
+        assert_eq!(fetch_targets(Some(&main), None), vec![main.clone()]);
+        assert_eq!(fetch_targets(None, None), Vec::<BranchName>::new());
+    }
+
     #[tokio::test]
     async fn prepare_wraps_cli_with_teammates_in_full_mode() {
         let dir = outside_tmp_dir();
