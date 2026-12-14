@@ -23,8 +23,18 @@ pub const SANDBOX_RULES_VERSION: u32 = 1;
 /// holds the relocated `packed-refs` target and its lockfile while the top level stays read-only (#760).
 const WRITABLE_GIT_SUBDIRS: &[&str] = &["objects", "refs", "logs", "packed-refs.d"];
 
-/// Build tool cache directories under `HOME` that sandboxed runs may write.
-const BUILD_CACHE_DIRS: &[&str] = &[".cargo", ".rustup", "go", ".cache"];
+/// Shared build caches and toolchains that no sandboxed run may modify.
+const SHARED_BUILD_CACHE_DIRS: &[&str] = &[".cargo", ".rustup", "go", ".cache"];
+
+/// Environment names and task-relative cache paths, shared with the launcher's directory preparation.
+/// Each path is relative to the task's `cache` directory; account and secret variables cannot override it.
+pub const TASK_BUILD_CACHES: &[(&str, &str)] = &[
+    ("CARGO_HOME", "cargo"),
+    ("GOPATH", "go"),
+    ("GOMODCACHE", "go/pkg/mod"),
+    ("GOCACHE", "go-build"),
+    ("XDG_CACHE_HOME", "xdg"),
+];
 
 /// Terminal and null device paths writable in every sandboxed mode.
 const TERMINAL_DEVICES: &[&str] = &["/dev/null", "/dev/tty", "/dev/pts", "/dev/ptmx"];
@@ -326,11 +336,8 @@ fn build_writable(
     out.push_trusted(task.bus_dir.as_path());
     out.push_trusted(env.temp_dir.as_path());
 
-    for rel in BUILD_CACHE_DIRS {
-        let candidate = env.home.as_path().join(rel);
-        if filter.allows_writable(&candidate) {
-            out.push_trusted(&candidate);
-        }
+    for (_, rel) in TASK_BUILD_CACHES {
+        out.push_trusted(&task.task_dir.as_path().join("cache").join(rel));
     }
     add_cli_dirs(&mut out, agent, env, filter);
     let serena = env.home.as_path().join(".serena");
@@ -418,6 +425,12 @@ fn build_readable(
     }
     if let Some(git_common) = &task.git_common_dir {
         out.push_trusted(git_common.as_path());
+    }
+    for rel in [".cargo", ".rustup"] {
+        let path = env.home.as_path().join(rel);
+        if filter.allows_general(&path) {
+            out.push_trusted(&path);
+        }
     }
     for dir in &env.path_dirs {
         if filter.allows_general(dir.as_path()) {
@@ -516,6 +529,8 @@ impl PathList {
 struct SafetyFilter {
     /// Secret paths that must never be overlapped (neither themselves, descendants, nor ancestors).
     secrets: Vec<PathBuf>,
+    /// Shared build inputs that remain readable but must never overlap a writable grant.
+    shared_build_caches: Vec<PathBuf>,
     /// Normalized `AGENTS_HOME`.
     agents_home: PathBuf,
     /// Normalized repository checkout outside its git directory, if any.
@@ -535,6 +550,7 @@ impl SafetyFilter {
         secrets.push(agents_home.join("records"));
         Self {
             secrets,
+            shared_build_caches: SHARED_BUILD_CACHE_DIRS.iter().map(|rel| home.join(rel)).collect(),
             agents_home,
             repo_checkout: task.repo_checkout.as_ref().map(|p| normalize_lexical(p.as_path())),
             git_common_dir: task.git_common_dir.as_ref().map(|p| normalize_lexical(p.as_path())),
@@ -568,6 +584,9 @@ impl SafetyFilter {
             return false;
         }
         let norm = normalize_lexical(path);
+        if self.shared_build_caches.iter().any(|cache| overlaps(&norm, cache)) {
+            return false;
+        }
         if let Some(git_dir) = &self.git_common_dir {
             if norm == *git_dir || git_dir.starts_with(&norm) {
                 return false;
