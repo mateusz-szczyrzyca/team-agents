@@ -206,3 +206,17 @@ async fn records_a_run_that_rewrites_its_copies_changes_no_record_and_no_decisio
     let session = std::fs::read_to_string(records.join("session-prompt.md")).unwrap();
     assert!(!session.contains("forged by the run"), "{session}");
 }
+
+#[tokio::test]
+async fn records_an_unreadable_run_input_does_not_stop_the_daemon() {
+    let mut daemon = Daemon::new(&solo_state(), None);
+    daemon.scenario(1, "done");
+    let legacy = daemon.home.task_dir(&task(1));
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(legacy.join("description.md"), [0xff_u8, 0xfe]).unwrap();
+    daemon.start().await;
+    let state = daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.expect("a refused run input is not a failure of the daemon");
+    assert_eq!(state.find_task(&task(1)).unwrap().member.runs().len(), 1);
+    assert!(!daemon.home.records_dir(&task(1)).join("description.md").exists());
+}
