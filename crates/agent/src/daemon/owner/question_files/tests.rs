@@ -1348,3 +1348,28 @@ async fn a_deleted_run_file_after_publication_fails_without_an_open_question() {
     assert_eq!(member.status(), TaskStatus::Failed);
     assert!(member.open_question().is_none());
 }
+
+#[tokio::test]
+async fn publication_retries_recover_after_a_marker_write_failure() {
+    for final_text in ["## 1. First?\n", "## 1. Final?\n"] {
+        let (_dir, home) = temp_home();
+        let task = sample_task();
+        super::ensure_records(&home, &task).await.unwrap();
+        let marker = home.questions_published_file(&task, nz(1));
+        std::fs::create_dir(&marker).unwrap();
+        let first = super::take_run_file(&home, &task, nz(1), "## 1. First?\n", 0o600).await;
+        assert!(matches!(first, Err(super::RecordsError::Write { path, .. }) if path == marker));
+        assert!(!home.questions_file(&task, nz(1)).exists());
+        std::fs::remove_dir(&marker).unwrap();
+
+        super::take_run_file(&home, &task, nz(1), final_text, 0o600)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(home.questions_file(&task, nz(1))).unwrap(),
+            final_text
+        );
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), final_text);
+    }
+}
