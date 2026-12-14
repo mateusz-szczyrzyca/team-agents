@@ -179,7 +179,11 @@ async fn the_briefing_of_a_lead_that_takes_a_gone_members_work_follows_the_mode_
         briefings.push(prompt);
     }
 
-    assert!(!briefings[0].contains("WORK OF A MEMBER THAT IS GONE"), "{}", briefings[0]);
+    assert!(
+        !briefings[0].contains("WORK OF A MEMBER THAT IS GONE"),
+        "{}",
+        briefings[0]
+    );
     assert!(!briefings[0].contains("are yours to use"), "{}", briefings[0]);
     assert!(briefings[1].contains("are yours to use"), "{}", briefings[1]);
 }
