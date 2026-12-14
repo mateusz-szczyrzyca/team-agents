@@ -238,3 +238,40 @@ async fn a_resumed_run_of_the_next_part_of_the_same_item_is_told_to_write_a_new_
     assert!(prompt.contains(NEW_PLAN), "{prompt}");
     assert!(!prompt.contains("## Your item: 2.3"), "{prompt}");
 }
+
+#[tokio::test]
+async fn a_sandboxed_first_prompt_tells_the_run_that_git_fetch_fails_in_the_sandbox() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = Language::default();
+    let harness = HarnessPrompts::load(&directory, &language).await.unwrap();
+    let rules = PromptLoader::load(&directory, &language).await.unwrap();
+    let texts = PromptTexts {
+        harness: &harness,
+        rules: &rules,
+    };
+    let task = "task-20261111-153601-k3x9".parse().unwrap();
+    let repo = "team-agents".parse().unwrap();
+    let input = |sandboxed: bool| PromptInput {
+        kind: PromptKind::First,
+        agent: "claude-1",
+        tier: Tier::Normal,
+        role: Role::Solo,
+        task: &task,
+        repo: &repo,
+        worktree: Path::new("/w/task"),
+        questions_file: Path::new("/h/questions-1.md"),
+        number: NonZeroU32::new(1).unwrap(),
+        brief: "",
+        item: None,
+        item_changed: false,
+        session_prompt: None,
+        team_items: &[],
+        checkpoint: None,
+        serena: Serena::Without,
+        sandboxed,
+    };
+    let sandboxed = compose(&texts, &input(true)).unwrap();
+    assert!(sandboxed.contains("it fails in the sandbox"), "{sandboxed}");
+    let not_sandboxed = compose(&texts, &input(false)).unwrap();
+    assert!(!not_sandboxed.contains("it fails in the sandbox"), "{not_sandboxed}");
+}
