@@ -4259,7 +4259,7 @@ fi
         assert_eq!(std::fs::read_to_string(executions).unwrap(), "execution\n");
         assert_eq!(world.file(member, "docs/guide.md"), "the walkthrough\n");
         assert_eq!(world.count_told("claude-1", "did step 1.1 of your plan"), 1);
-        let journal_path = world.home.join("tasks").join(member).join("worker-recovery-1.json");
+        let journal_path = world.home.join("records").join(member).join("worker-recovery-1.json");
         let journal: serde_json::Value = serde_json::from_slice(&std::fs::read(journal_path).unwrap()).unwrap();
         assert_eq!(
             journal["events"]
@@ -4324,7 +4324,7 @@ git commit -qm 'Complete retained work'
         assert_eq!(world.file(member, "docs/partial.txt"), "retained partial work\n");
         assert_eq!(world.count_told("claude-1", "did step 1.1 of your plan"), 1);
         let journal: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(world.home.join("tasks").join(member).join("worker-recovery-1.json")).unwrap(),
+            &std::fs::read(world.home.join("records").join(member).join("worker-recovery-1.json")).unwrap(),
         )
         .unwrap();
         let events = journal["events"].as_array().unwrap();
@@ -4384,7 +4384,7 @@ git commit -qm 'Complete retained work'
         assert_eq!(world.count_told("claude-1", "did step 1.1 of your plan"), 1);
         assert_eq!(world.count_told("claude-1", "w-or"), 1);
         let journal: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(world.home.join("tasks").join(member).join("worker-recovery-1.json")).unwrap(),
+            &std::fs::read(world.home.join("records").join(member).join("worker-recovery-1.json")).unwrap(),
         )
         .unwrap();
         let events = journal["events"].as_array().unwrap();
@@ -4437,7 +4437,7 @@ git commit -qm 'Complete retained work'
         world.ended(member, 1);
         world.request_is("1", "failed");
         let journal: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(world.home.join("tasks").join(member).join("worker-recovery-1.json")).unwrap(),
+            &std::fs::read(world.home.join("records").join(member).join("worker-recovery-1.json")).unwrap(),
         )
         .unwrap();
         let events = journal["events"].as_array().unwrap();
@@ -4527,7 +4527,7 @@ git commit -qm 'Finish after restart'
         world.request_is("1", "done");
         assert_eq!(world.count_told("claude-1", "did step 1.1 of your plan"), 1);
         let journal: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(world.home.join("tasks").join(member).join("worker-recovery-1.json")).unwrap(),
+            &std::fs::read(world.home.join("records").join(member).join("worker-recovery-1.json")).unwrap(),
         )
         .unwrap();
         let events = journal["events"].as_array().unwrap();
@@ -4585,7 +4585,7 @@ git commit -qm 'Complete retained work'
                     .is_some_and(|t| world.worktree(t).join(".fake-started").exists())
             });
             let worker = world.requests()["1"]["helper_task"].as_str().unwrap().to_owned();
-            let journal_path = world.home.join("tasks").join(member).join("worker-recovery-1.json");
+            let journal_path = world.home.join("records").join(member).join("worker-recovery-1.json");
             let running_journal = std::fs::read(&journal_path).unwrap();
             let running_bus = std::fs::read(world.home.join("bus/state.json")).unwrap();
             world.stop();
@@ -4656,7 +4656,7 @@ git commit -qm 'Complete retained work'
                     .is_some_and(|t| world.worktree(t).join(".fake-started").exists())
             });
             let worker = world.requests()["1"]["helper_task"].as_str().unwrap().to_owned();
-            let journal_path = world.home.join("tasks").join(member).join("worker-recovery-1.json");
+            let journal_path = world.home.join("records").join(member).join("worker-recovery-1.json");
             let running_bus = std::fs::read(world.home.join("bus/state.json")).unwrap();
             world.stop();
             let mut journal: serde_json::Value =
@@ -4728,7 +4728,7 @@ git commit -qm 'Complete retained work'
         let worker = world.requests()["1"]["helper_task"].as_str().unwrap().to_owned();
         let bus = std::fs::read(world.home.join("bus/state.json")).unwrap();
         world.stop();
-        let path = world.home.join("tasks").join(member).join("worker-recovery-1.json");
+        let path = world.home.join("records").join(member).join("worker-recovery-1.json");
         let mut journal: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         journal["events"] = serde_json::json!([]);
         std::fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
@@ -4791,7 +4791,7 @@ git commit -qm 'Complete retained work'
                 .is_some_and(|t| world.worktree(t).join(".fake-started").exists())
         });
         world.stop();
-        let path = world.home.join("tasks").join(member).join("worker-recovery-1.json");
+        let path = world.home.join("records").join(member).join("worker-recovery-1.json");
         let mut journal: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         // Restore the durable queue left by a quota failure before the daemon stopped.
         journal["events"].as_array_mut().unwrap().last_mut().unwrap()["cause"] = serde_json::json!("quota");
@@ -4856,7 +4856,7 @@ while test ! -f \"$AGENTS_HOME/release-worker\"; do sleep 0.05; done
                 .is_some_and(|t| world.worktree(t).join(".fake-started").exists())
         });
         let original = world.requests()["1"].clone();
-        let path = world.home.join("tasks").join(member).join("worker-recovery-1.json");
+        let path = world.home.join("records").join(member).join("worker-recovery-1.json");
         assert!(
             path.exists(),
             "capability-constrained requests retain a recovery journal"
@@ -4866,7 +4866,7 @@ while test ! -f \"$AGENTS_HOME/release-worker\"; do sleep 0.05; done
         assert_ne!(unavailable, config);
         std::fs::write(&config_path, unavailable).unwrap();
         world.start();
-        let path = world.home.join("tasks").join(member).join("worker-recovery-1.json");
+        let path = world.home.join("records").join(member).join("worker-recovery-1.json");
         eventually("queued restart with no available worker", || {
             let journal: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             journal["events"]
@@ -4975,7 +4975,7 @@ while test ! -f \"$AGENTS_HOME/release-worker\"; do sleep 0.05; done
             assert_eq!(world.count_told("claude-1", "did step 1.1 of your plan"), 1);
             assert_eq!(world.count_told("claude-1", serving), 1);
             let journal: serde_json::Value = serde_json::from_slice(
-                &std::fs::read(world.home.join("tasks").join(member).join("worker-recovery-1.json")).unwrap(),
+                &std::fs::read(world.home.join("records").join(member).join("worker-recovery-1.json")).unwrap(),
             )
             .unwrap();
             let events = journal["events"].as_array().unwrap();
@@ -5024,7 +5024,7 @@ while test ! -f \"$AGENTS_HOME/release-worker\"; do sleep 0.05; done
                     .is_some_and(|t| world.worktree(t).join(".fake-committed").exists())
             });
             let worker = world.requests()["1"]["helper_task"].as_str().unwrap().to_owned();
-            let path = world.home.join("tasks").join(member).join("worker-recovery-1.json");
+            let path = world.home.join("records").join(member).join("worker-recovery-1.json");
             let mut journal: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             let bus = std::fs::read(world.home.join("bus/state.json")).unwrap();
             world.stop();

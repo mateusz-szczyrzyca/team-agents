@@ -830,8 +830,9 @@ fn write_worker_history(home: &Home, team: &TeamId, runs: u32, last_ended: bool)
 fn write_worker_files(home: &Home, runs: u32, output: &str) {
     let task = worker_task();
     std::fs::create_dir_all(home.task_dir(&task)).unwrap();
+    std::fs::create_dir_all(home.records_dir(&task)).unwrap();
     std::fs::write(
-        home.task_dir(&task).join("context.json"),
+        home.records_dir(&task).join("context.json"),
         r#"{"run":"run-20261117-130001-w0rk","session":null,"context":1234}"#,
     )
     .unwrap();
@@ -1027,7 +1028,8 @@ fn in_team_worker_is_collected_once() {
     .unwrap();
     let member: TaskId = "task-20261117-120000-a1b2".parse().unwrap();
     std::fs::create_dir_all(home.task_dir(&member)).unwrap();
-    std::fs::write(home.task_dir(&member).join("context.json"), r#"{"context":1}"#).unwrap();
+    std::fs::create_dir_all(home.records_dir(&member)).unwrap();
+    std::fs::write(home.records_dir(&member).join("context.json"), r#"{"context":1}"#).unwrap();
     let mut database = crate::history::HistoryDb::open(&home.history_file(), MaxTextBytes::default()).unwrap();
     database
         .write(&[Record::Run(Box::new(RunStart {

@@ -1411,7 +1411,7 @@ mod tests {
                 log: "/tmp/task/gate-1.log".parse().unwrap(),
             },
         };
-        tokio::fs::create_dir_all(home.task_dir(&task())).await.unwrap();
+        tokio::fs::create_dir_all(home.records_dir(&task())).await.unwrap();
         tokio::fs::write(home.gate_record_file(&task()), serde_json::to_vec(&first).unwrap())
             .await
             .unwrap();

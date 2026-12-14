@@ -30,7 +30,7 @@ fn setup(pool: bool, limit: u32) -> (Daemon, Program) {
     std::fs::create_dir_all(worktree.join(".agent")).unwrap();
     super::super::rig::git(&worktree, &["commit", "-q", "--allow-empty", "-m", "Base"]);
     std::fs::write(worktree.join(".agent/plan.md"), PLAN).unwrap();
-    std::fs::create_dir_all(daemon.home.task_dir(&task(2))).unwrap();
+    std::fs::create_dir_all(daemon.home.records_dir(&task(2))).unwrap();
     let dispatcher = daemon.home.root().join("agent");
     std::fs::write(&dispatcher, "#!/bin/sh\ncase \"$1\" in\n_delegation-check) printf 'ACCEPTED\\nThe marked step.\\n';;\n_dispatch-helpers) exit 0;;\nesac\n").unwrap();
     std::fs::set_permissions(&dispatcher, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -72,10 +72,11 @@ async fn register(owner: &Owner, daemon: &Daemon) {
 /// Reads the persisted protocol, rather than private daemon state.
 fn record(daemon: &Daemon) -> WorkerSteps {
     assert!(
-        daemon.home.task_dir(&task(2)).join("worker-steps.json").exists(),
+        daemon.home.records_dir(&task(2)).join("worker-steps.json").exists(),
         "the harness must persist the worker-step record"
     );
-    serde_json::from_slice(&std::fs::read(daemon.home.task_dir(&task(2)).join("worker-steps.json")).unwrap()).unwrap()
+    serde_json::from_slice(&std::fs::read(daemon.home.records_dir(&task(2)).join("worker-steps.json")).unwrap())
+        .unwrap()
 }
 
 /// All bus messages, retained for assertions on the holder's notice.
@@ -150,7 +151,7 @@ async fn zero_limit_does_not_read_or_submit_worker_steps() {
     register(&owner, &daemon).await;
     owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
     assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
-    assert!(!daemon.home.task_dir(&task(2)).join("worker-steps.json").exists());
+    assert!(!daemon.home.records_dir(&task(2)).join("worker-steps.json").exists());
 }
 
 #[tokio::test]
@@ -160,7 +161,7 @@ async fn missing_worker_tier_does_not_submit_steps() {
     register(&owner, &daemon).await;
     owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
     assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
-    assert!(!daemon.home.task_dir(&task(2)).join("worker-steps.json").exists());
+    assert!(!daemon.home.records_dir(&task(2)).join("worker-steps.json").exists());
 }
 
 #[tokio::test]
@@ -195,11 +196,11 @@ async fn restart_after_bus_acceptance_recovers_out_without_a_second_request() {
     assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
     // Recreate a crash after bus acceptance, before the Out record and submission claim are settled.
     std::fs::write(
-        daemon.home.task_dir(&task(2)).join("worker-step-claims.json"),
+        daemon.home.records_dir(&task(2)).join("worker-step-claims.json"),
         r#"["1.1"]"#,
     )
     .unwrap();
-    std::fs::remove_file(daemon.home.task_dir(&task(2)).join("worker-steps.json")).unwrap();
+    std::fs::remove_file(daemon.home.records_dir(&task(2)).join("worker-steps.json")).unwrap();
     drop(owner);
     drop(sinks);
     let (mut restarted, _sinks) = daemon.bare_owner().await;
@@ -330,12 +331,12 @@ async fn recovery_delivers_a_missing_holder_notice_before_another_assignment() {
     owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
     // Recreate a crash after bus acceptance, before the Out record and submission claim are settled.
     std::fs::write(
-        daemon.home.task_dir(&task(2)).join("worker-step-claims.json"),
+        daemon.home.records_dir(&task(2)).join("worker-step-claims.json"),
         r#"["1.1"]"#,
     )
     .unwrap();
     for name in ["worker-steps.json", "worker-step-notices.json"] {
-        let path = daemon.home.task_dir(&task(2)).join(name);
+        let path = daemon.home.records_dir(&task(2)).join(name);
         if path.exists() {
             std::fs::remove_file(path).unwrap();
         }
@@ -396,7 +397,7 @@ async fn explicit_delegation_is_not_adopted_or_announced_by_automatic_recovery()
 
     owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
 
-    assert!(!daemon.home.task_dir(&task(2)).join("worker-steps.json").exists());
+    assert!(!daemon.home.records_dir(&task(2)).join("worker-steps.json").exists());
     assert_eq!(messages(&daemon), before);
     assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
 }
@@ -465,7 +466,7 @@ async fn unreadable_or_invalid_sidecars_are_skipped_and_retried_after_repair() {
             let (daemon, dispatcher) = setup(true, 2);
             let (mut owner, _sinks) = daemon.bare_owner().await;
             register(&owner, &daemon).await;
-            let path = daemon.home.task_dir(&task(2)).join(name);
+            let path = daemon.home.records_dir(&task(2)).join(name);
             if invalid_json {
                 std::fs::write(&path, "{").unwrap();
             } else {
@@ -515,7 +516,11 @@ async fn inactive_holders_do_not_receive_worker_steps() {
             "{status}"
         );
         assert!(
-            !daemon.home.task_dir(&task(2)).join("worker-step-claims.json").exists(),
+            !daemon
+                .home
+                .records_dir(&task(2))
+                .join("worker-step-claims.json")
+                .exists(),
             "{status}"
         );
     }
@@ -545,7 +550,13 @@ async fn stopped_teams_do_not_receive_worker_steps() {
     owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
 
     assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
-    assert!(!daemon.home.task_dir(&task(2)).join("worker-step-claims.json").exists());
+    assert!(
+        !daemon
+            .home
+            .records_dir(&task(2))
+            .join("worker-step-claims.json")
+            .exists()
+    );
 }
 
 #[tokio::test]
@@ -554,7 +565,7 @@ async fn successful_assignment_retires_submission_claims_including_after_restart
     let (mut owner, sinks) = daemon.bare_owner().await;
     register(&owner, &daemon).await;
     owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
-    let path = daemon.home.task_dir(&task(2)).join("worker-step-claims.json");
+    let path = daemon.home.records_dir(&task(2)).join("worker-step-claims.json");
     assert_eq!(
         serde_json::from_slice::<std::collections::BTreeSet<agent_core::ids::ItemId>>(&std::fs::read(&path).unwrap())
             .unwrap(),
@@ -589,7 +600,7 @@ async fn permanent_refusal_retires_the_submission_claim() {
 
     owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
 
-    let path = daemon.home.task_dir(&task(2)).join("worker-step-claims.json");
+    let path = daemon.home.records_dir(&task(2)).join("worker-step-claims.json");
     assert_eq!(
         serde_json::from_slice::<std::collections::BTreeSet<agent_core::ids::ItemId>>(&std::fs::read(path).unwrap())
             .unwrap(),
@@ -611,7 +622,7 @@ async fn waiting_refusal_does_not_adopt_a_later_explicit_delegation() {
     std::fs::write(&fence, r#"{"worker":"glm-1","stage":"working"}"#).unwrap();
     owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
     let before = record(&daemon);
-    let claims = daemon.home.task_dir(&task(2)).join("worker-step-claims.json");
+    let claims = daemon.home.records_dir(&task(2)).join("worker-step-claims.json");
     assert_eq!(
         serde_json::from_slice::<std::collections::BTreeSet<agent_core::ids::ItemId>>(&std::fs::read(claims).unwrap())
             .unwrap(),
@@ -946,7 +957,13 @@ async fn automatic_worker_steps_explicit_non_failed_request_survives_waiting_dea
             requests,
             "{status:?}"
         );
-        assert!(!daemon.home.task_dir(&task(2)).join("worker-step-returns.json").exists());
+        assert!(
+            !daemon
+                .home
+                .records_dir(&task(2))
+                .join("worker-step-returns.json")
+                .exists()
+        );
         drop(owner);
         drop(sinks);
         let (mut restarted, _sinks) = daemon.bare_owner().await;
@@ -1008,7 +1025,13 @@ async fn automatic_worker_steps_do_not_return_steps_no_longer_todo_in_the_plan()
             assert_eq!(record(&daemon), before, "{changed_plan} failed={failed_request}");
             assert_eq!(messages(&daemon), notices, "{changed_plan} failed={failed_request}");
             assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap(), requests);
-            assert!(!daemon.home.task_dir(&task(2)).join("worker-step-returns.json").exists());
+            assert!(
+                !daemon
+                    .home
+                    .records_dir(&task(2))
+                    .join("worker-step-returns.json")
+                    .exists()
+            );
             drop(owner);
             drop(sinks);
             let (mut restarted, _sinks) = daemon.bare_owner().await;

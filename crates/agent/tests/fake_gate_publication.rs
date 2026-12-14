@@ -6,7 +6,7 @@ use std::process::Command;
 fn the_fake_cli_keeps_the_previous_gate_record_until_the_replacement_is_complete() {
     let directory = tempfile::tempdir().unwrap();
     let worktree = directory.path().join("fixture-task");
-    let task = directory.path().join("tasks/fixture-task");
+    let task = directory.path().join("records/fixture-task");
     std::fs::create_dir(&worktree).unwrap();
     std::fs::create_dir_all(&task).unwrap();
     let previous = serde_json::json!({"tree": "clean", "previous": "complete record"});
@@ -23,7 +23,7 @@ set -euo pipefail
 home=$FIXTURE_HOME
 git() {{ builtin printf 'fixture-head\n'; }}
 printf() {{
-  cp "$home/tasks/fixture-task/gate.json" "$home/observed.json"
+  cp "$home/records/fixture-task/gate.json" "$home/observed.json"
   builtin printf "$@"
 }}
 record_gate() {{

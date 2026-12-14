@@ -290,7 +290,7 @@ record_gate() {
   local task head dir temporary
   task=$(basename "$PWD")
   head=$(git rev-parse HEAD)
-  dir="$home/tasks/$task"
+  dir="$home/records/$task"
   mkdir -p "$dir"
   temporary=$(mktemp "$dir/.gate.XXXXXXXXXX")
   printf '{"tree":"clean","result":{"head":"%s","finished_at":"2026-11-13T10:00:00Z","outcome":{"kind":"passed"},"log":"%s/gate-1.log"}}\n' \

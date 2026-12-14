@@ -39,7 +39,7 @@ mod gate_files {
         );
         assert_eq!(
             home.gate_record_file(&task()),
-            PathBuf::from("/srv/agents-home/tasks/task-20261111-153601-k3x9/gate.json")
+            PathBuf::from("/srv/agents-home/records/task-20261111-153601-k3x9/gate.json")
         );
     }
 
@@ -69,12 +69,13 @@ mod gate_files {
 
         assert_eq!(after_first, first);
         assert_eq!(after_second, second);
-        let mut names: Vec<String> = std::fs::read_dir(home.task_dir(&task()))
+        let mut names: Vec<String> = std::fs::read_dir(home.records_dir(&task()))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
         let previous: GateRecord =
-            serde_json::from_slice(&std::fs::read(home.task_dir(&task()).join("gate-previous.json")).unwrap()).unwrap();
+            serde_json::from_slice(&std::fs::read(home.records_dir(&task()).join("gate-previous.json")).unwrap())
+                .unwrap();
         assert_eq!(previous, first);
         names.sort();
         assert_eq!(
