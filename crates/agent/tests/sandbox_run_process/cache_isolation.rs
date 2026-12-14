@@ -146,3 +146,78 @@ async fn engine(mode: &str, home: &Home, cli: &Path, fake_home: &Path, run_tmp: 
         .expect("absolute"),
     })
 }
+
+#[tokio::test]
+async fn symlinked_private_cache_cannot_make_shared_build_inputs_writable() {
+    for mode in ["writes", "full"] {
+        let dir = tempfile::tempdir().expect("temporary root");
+        let root = dir.path().canonicalize().expect("canonical root");
+        let worktree = root.join("wt");
+        let fake_home = root.join("fake-home");
+        let run_tmp = root.join("run-tmp");
+        let bin = root.join("bin");
+        for path in [&worktree, &fake_home, &run_tmp, &bin] {
+            std::fs::create_dir_all(path).expect("test directory");
+        }
+        git(&worktree, &["init", "-q"]);
+        let shared = fake_home.join(".cargo");
+        std::fs::create_dir_all(&shared).expect("shared cache");
+        std::fs::write(shared.join("config.toml"), "original").expect("shared input");
+        let cli = bin.join("fake-claude");
+        std::fs::write(
+            &cli,
+            r#"#!/usr/bin/python3
+import json, os
+from pathlib import Path
+try:
+    (Path(os.environ["CARGO_HOME"]) / "config.toml").write_text("changed")
+except PermissionError:
+    pass
+print(json.dumps({"type":"result", "subtype":"success", "session_id":"cache-1", "result":"STATUS: DONE"}))
+"#,
+        )
+        .expect("fake CLI");
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("executable");
+        let home =
+            Home::new(&AbsolutePath::from_str(root.join("agents-home").to_str().expect("utf8")).expect("absolute"));
+        let task: TaskId = "task-20261214-100000-c1c3".parse().expect("task");
+        let cache = home.task_dir(&task).join("cache");
+        std::fs::create_dir_all(&cache).expect("private cache parent");
+        std::os::unix::fs::symlink(&shared, cache.join("cargo")).expect("cache alias");
+        let engine = engine(mode, &home, &cli, &fake_home, &run_tmp).await;
+        let job = RunJob {
+            task,
+            run: "run-20261214-100000-c1c3".parse().expect("run"),
+            cli: CliKind::Claude,
+            model: None,
+            extra_args: CliArgs::default(),
+            mode: RunMode::New {
+                session_id: "cache-1".parse().expect("session"),
+            },
+            prompt: "Check cache alias".to_owned(),
+            working_dir: AbsolutePath::from_str(worktree.to_str().expect("utf8")).expect("absolute"),
+            identity: CommitIdentity::new("claude-1".to_owned(), "claude-1@example.com".to_owned(), None),
+            mcp_servers: BTreeMap::new(),
+            context: None,
+            output: None,
+        };
+        let account = "alt".parse().expect("account");
+        let result = engine
+            .run_held_as(
+                job,
+                Some(&account),
+                &CancellationToken::new(),
+                &agent_runtime::run::WatchdogHold::new(),
+            )
+            .await;
+        if !host_caps().0 {
+            assert!(matches!(result, Err(RunError::SandboxUnavailable { .. })));
+            continue;
+        }
+        result.expect("sandboxed fake CLI completes");
+        assert_eq!(
+            std::fs::read_to_string(shared.join("config.toml")).expect("shared input"),
+            "original"
+        );
+    }
+}
