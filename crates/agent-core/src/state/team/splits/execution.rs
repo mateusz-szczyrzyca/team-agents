@@ -55,8 +55,12 @@ impl Team {
     /// Whether `item` is in an open round whose pull request is already open (`InReview`, `Fixing` or `Approved`).
     /// A `SPLIT:` of such an item is refused with its own reason rather than as having no open round.
     #[must_use]
-    pub fn split_in_pull_request(&self, _item: ItemId) -> bool {
-        false
+    pub fn split_in_pull_request(&self, item: ItemId) -> bool {
+        self.round_of(item).is_some_and(crate::state::Round::is_open)
+            && matches!(
+                self.item(item).map(crate::state::ItemProgress::phase),
+                Some(ItemPhase::InReview { .. } | ItemPhase::Fixing { .. } | ItemPhase::Approved { .. })
+            )
     }
 
     /// Records a whole plan and binds the working round to its first part.
