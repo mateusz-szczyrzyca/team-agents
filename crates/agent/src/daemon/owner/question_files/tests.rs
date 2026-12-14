@@ -869,3 +869,399 @@ async fn a_run_answer_written_while_it_goes_is_logged_with_its_run_and_the_human
     assert!(prompt.contains("memory"), "{prompt}");
     daemon.stop().await.unwrap();
 }
+
+/// A save of the run's own questions file after the run ended is not an answer either: the task keeps waiting, and the row
+/// that logs it names the task and the run.
+#[tokio::test]
+async fn a_self_answer_saved_after_the_run_ended_names_the_task_and_the_run() {
+    let mut daemon = Daemon::new(&solo_state(), None);
+    let run_file = daemon.run_questions_file(1, 1);
+    daemon.scenario(1, &format!("questions {}", run_file.display()));
+    daemon.start().await;
+    daemon.status_is(1, TaskStatus::Questions).await;
+    let copy = daemon.questions_file(1, 1);
+    let asked = std::fs::read_to_string(&copy).unwrap();
+
+    std::fs::create_dir_all(run_file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &run_file,
+        "## 1. Which store?\na) memory\n\n**Verdict:** a)\n\n**ANSWERED**\n",
+    )
+    .unwrap();
+
+    wait_for("the self-answer row", || has_self_answered_log(&daemon)).await;
+    let state = daemon.state();
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), asked, "the copy changed");
+    let member = state.find_task(&task(1)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Questions);
+    let rows = Reader::open(&daemon.home.history_file())
+        .and_then(|reader| reader.daemon_logs())
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.event() == LogEvent::QuestionsSelfAnswered)
+        .collect::<Vec<_>>();
+    assert!(!rows.is_empty());
+    for row in &rows {
+        assert_eq!(row.task(), Some(&task(1)), "a self-answer row names no task");
+        assert!(row.run().is_some(), "a self-answer row names no run");
+    }
+    daemon.stop().await.unwrap();
+}
+
+/// The human's answer saved in the records copy is an answer: the task goes on with it, and no self-answer row is logged
+/// for the save.
+#[tokio::test]
+async fn a_human_save_in_the_records_logs_no_self_answer_row() {
+    use agent_core::questions::Verdict;
+
+    let mut daemon = Daemon::new(&solo_state(), None);
+    let run_file = daemon.run_questions_file(1, 1);
+    daemon.scenario(1, &format!("questions {}", run_file.display()));
+    daemon.start().await;
+    daemon.status_is(1, TaskStatus::Questions).await;
+    daemon.scenario(1, "done");
+    let copy = daemon.questions_file(1, 1);
+    let mut file = QuestionsFile::parse(&std::fs::read_to_string(&copy).unwrap()).unwrap();
+    file.set_verdict(nz(1), Some(Verdict::from_text("memory").unwrap().unwrap()))
+        .unwrap();
+    file.mark_answered();
+    std::fs::write(&copy, file.render()).unwrap();
+
+    daemon.status_is(1, TaskStatus::Done).await;
+    assert!(
+        !has_self_answered_log(&daemon),
+        "the human's save was logged as a run's answer"
+    );
+    daemon.stop().await.unwrap();
+}
+
+/// A marker a run plants in the task's directory after the upgrade is not promoted into the records when the open
+/// questions are looked at again: the files move once, at the start, and only the questions the state still names in
+/// the task's directory.
+#[tokio::test]
+async fn a_marker_planted_after_the_move_is_not_promoted_by_a_rescan() {
+    use agent_core::config::AbsolutePath;
+    use agent_core::state::Question;
+    use std::str::FromStr;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let path = baseline_question_file(&daemon);
+    {
+        let (_, mut member) = owner.parts.state.find_task_mut(&task(1)).unwrap();
+        member
+            .begin_run("run-20261205-093000-0001".parse().unwrap(), at(2), None)
+            .unwrap();
+        member
+            .ask_question(Question::new(
+                nz(1),
+                AbsolutePath::from_str(path.to_str().unwrap()).unwrap(),
+                at(1),
+            ))
+            .unwrap();
+    }
+    owner.migrate_baseline_questions().await.unwrap();
+
+    let planted = daemon.home.task_dir(&task(1)).join("questions-1.checked-since");
+    std::fs::write(&planted, "2999-01-01T00:00:00Z").unwrap();
+    owner.adopt_open_questions().await.unwrap();
+
+    assert!(
+        planted.exists(),
+        "the planted marker was moved out of the task's directory"
+    );
+    assert!(
+        !daemon
+            .home
+            .records_dir(&task(1))
+            .join("questions-1.checked-since")
+            .exists(),
+        "the planted marker was promoted into the records"
+    );
+}
+
+/// Writes the copy of question `number` of `task` into the records, as a run's copy is written before the run ends.
+fn write_copy(home: &Home, task: &TaskId, number: u32, asked: bool) {
+    std::fs::create_dir_all(home.records_dir(task)).unwrap();
+    std::fs::write(home.questions_file(task, nz(number)), "## 1. Split?\na) yes\n").unwrap();
+    if asked {
+        std::fs::write(home.questions_asked_file(task, nz(number)), "## 1. Split?\na) yes\n").unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_copy_no_question_asked_for_is_cleared_from_the_records() {
+    let (_dir, home) = temp_home();
+    let task = sample_task();
+    write_copy(&home, &task, 1, false);
+
+    super::clear_unasked_copy(&home, &task, nz(1)).await.unwrap();
+
+    assert!(
+        !home.questions_file(&task, nz(1)).exists(),
+        "a stale copy is still in the records"
+    );
+}
+
+#[tokio::test]
+async fn a_copy_with_an_asked_copy_is_kept_in_the_records() {
+    let (_dir, home) = temp_home();
+    let task = sample_task();
+    write_copy(&home, &task, 1, true);
+
+    super::clear_unasked_copy(&home, &task, nz(1)).await.unwrap();
+
+    assert!(
+        home.questions_file(&task, nz(1)).exists(),
+        "the harness's own copy was cleared"
+    );
+}
+
+#[tokio::test]
+async fn clearing_with_no_copy_in_the_records_changes_nothing() {
+    let (_dir, home) = temp_home();
+    let task = sample_task();
+
+    super::clear_unasked_copy(&home, &task, nz(1)).await.unwrap();
+
+    assert!(!home.questions_file(&task, nz(1)).exists());
+}
+
+#[tokio::test]
+async fn a_records_directory_that_cannot_be_made_is_a_directory_error() {
+    let (_dir, home) = temp_home();
+    let task = sample_task();
+    std::fs::create_dir_all(home.records_dir(&task).parent().unwrap()).unwrap();
+    std::fs::write(home.records_dir(&task), "not a directory").unwrap();
+
+    let error = super::ensure_records(&home, &task)
+        .await
+        .expect_err("a file is in the way of the records");
+
+    assert!(
+        matches!(error, super::RecordsDirectoryError::Create { .. }),
+        "the records directory failed with {error:?}"
+    );
+}
+
+/// A run whose questions file is corrupted after the daemon published its copy does not hand the copy's questions to the
+/// human: the run's own file is what it said, and an unreadable one is an error, not the published copy.
+#[tokio::test]
+async fn a_corrupt_run_file_after_a_publication_is_not_replaced_by_the_copy() {
+    let mut daemon = Daemon::new(&solo_state(), None);
+    let run_file = daemon.run_questions_file(1, 1);
+    let worktree = daemon.scenario(1, &format!("questions-hold {}", run_file.display()));
+    daemon.start().await;
+    let copy = daemon.questions_file(1, 1);
+    wait_for("the published copy", || copy.exists()).await;
+
+    std::fs::write(&run_file, [0xff_u8, 0xfe, 0x00]).unwrap();
+    std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+
+    let state = daemon
+        .state_where("task 1 to leave its run", |s| {
+            s.find_task(&task(1))
+                .is_some_and(|f| f.member.status() != TaskStatus::Running)
+        })
+        .await;
+    daemon.stop().await.unwrap();
+    let member = state.find_task(&task(1)).unwrap().member;
+    assert_eq!(
+        member.status(),
+        TaskStatus::Failed,
+        "the corrupt file did not fail the task"
+    );
+    assert!(
+        member.open_question().is_none(),
+        "a question was asked from the copy of an unreadable file"
+    );
+}
+
+/// A run that rewrites its questions after the daemon published them: the human gets the final questions, not the first
+/// publication, because a copy the human has not touched follows the run's last text.
+#[tokio::test]
+async fn a_publication_is_refreshed_with_the_final_run_questions() {
+    let mut daemon = Daemon::new(&solo_state(), None);
+    let run_file = daemon.run_questions_file(1, 1);
+    let worktree = daemon.scenario(1, &format!("questions-hold {}", run_file.display()));
+    daemon.start().await;
+    let copy = daemon.questions_file(1, 1);
+    wait_for("the published copy", || copy.exists()).await;
+
+    std::fs::write(&run_file, "## 1. Which cache?\na) lru\nb) none\n").unwrap();
+    std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+    daemon.status_is(1, TaskStatus::Questions).await;
+
+    let text = std::fs::read_to_string(&copy).unwrap();
+    daemon.stop().await.unwrap();
+    assert!(
+        text.contains("Which cache?"),
+        "the copy is the first publication: {text}"
+    );
+    assert!(
+        !text.contains("Which store?"),
+        "the copy is the first publication: {text}"
+    );
+}
+
+/// An open question left by the old daemon moves with its sidecars before the human saves an answer in records.
+#[tokio::test]
+async fn a_baseline_question_moves_at_start_and_a_later_human_save_resumes_the_task() {
+    use agent_core::questions::Verdict;
+
+    let mut daemon = daemon_with_a_baseline_question();
+    let legacy = daemon.home.task_dir(&task(1));
+    let original = std::fs::read_to_string(legacy.join("questions-1.md")).unwrap();
+    let markers = [
+        ("questions-1.asked.md", original.as_str()),
+        ("questions-1.checked-since", "2026-01-01T00:00:00Z"),
+        ("questions-1.run-judged", "2026-01-01T00:00:00Z"),
+    ];
+    for (name, text) in markers {
+        std::fs::write(legacy.join(name), text).unwrap();
+    }
+
+    daemon.start().await;
+    let records = daemon.home.records_dir(&task(1));
+    let state = daemon
+        .state_where("the baseline question path to move", |state| {
+            state
+                .find_task(&task(1))
+                .is_some_and(|found| found.member.questions()[0].file().as_path() == records.join("questions-1.md"))
+        })
+        .await;
+    assert_eq!(
+        state.find_task(&task(1)).unwrap().member.status(),
+        TaskStatus::Questions
+    );
+    for (name, text) in markers {
+        assert_eq!(std::fs::read_to_string(records.join(name)).unwrap(), text);
+        assert!(!legacy.join(name).exists(), "legacy sidecar {name} remains writable");
+    }
+    assert!(!legacy.join("questions-1.md").exists());
+    let copy = records.join("questions-1.md");
+    let mut file = QuestionsFile::parse(&std::fs::read_to_string(&copy).unwrap()).unwrap();
+    file.set_verdict(nz(1), Some(Verdict::from_text("memory").unwrap().unwrap()))
+        .unwrap();
+    file.mark_answered();
+    std::fs::write(&copy, file.render()).unwrap();
+
+    daemon.status_is(1, TaskStatus::Done).await;
+    assert!(daemon.recorded(1, ".fake-args").contains("memory"));
+    daemon.stop().await.unwrap();
+}
+
+/// The old daemon already recorded the answer and queued the task: migration must run before the next prompt reads it.
+#[tokio::test]
+async fn a_queued_answered_baseline_question_is_migrated_before_the_next_run_starts() {
+    use agent_core::questions::Verdict;
+    use agent_core::state::AnsweredVia;
+
+    let mut daemon = daemon_with_a_baseline_question();
+    let legacy = daemon.home.task_dir(&task(1)).join("questions-1.md");
+    let mut file = QuestionsFile::parse(&std::fs::read_to_string(&legacy).unwrap()).unwrap();
+    file.set_verdict(nz(1), Some(Verdict::from_text("memory").unwrap().unwrap()))
+        .unwrap();
+    file.mark_answered();
+    std::fs::write(&legacy, file.render()).unwrap();
+    let mut state = daemon.state();
+    let (_, mut member) = state.find_task_mut(&task(1)).unwrap();
+    member.answer_question(nz(1), at(1), AnsweredVia::SavedFile).unwrap();
+    member.transition(TaskStatus::Queued).unwrap();
+    std::fs::write(daemon.home.state_file(), state.to_json().unwrap()).unwrap();
+
+    daemon.start().await;
+    daemon.status_is(1, TaskStatus::Done).await;
+    let state = daemon.state();
+    let found = state.find_task(&task(1)).unwrap();
+    assert_eq!(
+        found.member.questions()[0].file().as_path(),
+        daemon.questions_file(1, 1)
+    );
+    assert!(!legacy.exists());
+    assert!(daemon.recorded(1, ".fake-args").contains("memory"));
+    daemon.stop().await.unwrap();
+}
+
+/// Publication reports the exact storage operation that failed, rather than silently losing a question.
+#[tokio::test]
+async fn publication_reports_directory_read_and_marker_write_errors() {
+    let (_dir, home) = temp_home();
+    let task_id = sample_task();
+    let records = home.records_dir(&task_id);
+    std::fs::create_dir_all(records.parent().unwrap()).unwrap();
+    std::fs::write(&records, "blocked").unwrap();
+    let error = super::take_run_file(&home, &task_id, nz(1), "## 1. Q?\n", 0o600)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, RecordsError::Directory { .. }));
+
+    std::fs::remove_file(&records).unwrap();
+    std::fs::create_dir_all(home.questions_file(&task_id, nz(1))).unwrap();
+    let error = super::take_run_file(&home, &task_id, nz(1), "## 1. Q?\n", 0o600)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, RecordsError::Read { path, .. } if path == home.questions_file(&task_id, nz(1))));
+
+    std::fs::remove_dir(home.questions_file(&task_id, nz(1))).unwrap();
+    let marker = home.questions_published_file(&task_id, nz(1));
+    std::fs::create_dir(&marker).unwrap();
+    let error = super::take_run_file(&home, &task_id, nz(1), "## 1. Q?\n", 0o600)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, RecordsError::Write { path, .. } if path == marker));
+}
+
+/// Cleanup refuses to hide an I/O failure: a directory masquerading as an unasked copy remains an explicit error.
+#[tokio::test]
+async fn clearing_a_directory_instead_of_an_unasked_copy_reports_remove_failure() {
+    let (_dir, home) = temp_home();
+    let task_id = sample_task();
+    let path = home.questions_file(&task_id, nz(1));
+    std::fs::create_dir_all(&path).unwrap();
+    let error = super::clear_unasked_copy(&home, &task_id, nz(1)).await.unwrap_err();
+    assert!(matches!(error, RecordsError::Remove { path: failed, .. } if failed == path));
+}
+
+/// A pre-existing protected copy wins over the legacy file, including its answer, when migration is retried.
+#[tokio::test]
+async fn baseline_migration_keeps_an_existing_record_and_the_legacy_source() {
+    let (_dir, home) = temp_home();
+    let task_id = sample_task();
+    let source = home.run_questions_file(&task_id, nz(1));
+    let record = home.questions_file(&task_id, nz(1));
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&source, "legacy").unwrap();
+    std::fs::write(&record, "human answer").unwrap();
+    super::move_to_records(&home, &task_id, nz(1)).await.unwrap();
+    assert_eq!(std::fs::read_to_string(record).unwrap(), "human answer");
+    assert_eq!(std::fs::read_to_string(source).unwrap(), "legacy");
+}
+
+/// Invalid run text produces the parser cause and cannot create an apparently valid human copy.
+#[tokio::test]
+async fn an_invalid_human_copy_reports_its_parser_cause() {
+    let daemon = Daemon::new(&solo_state(), None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let error = super::human_copy("no question", &owner.parts.question_texts, &task(1)).unwrap_err();
+    assert!(matches!(
+        error,
+        super::CopyError::Parse {
+            source: agent_core::questions::ParseError::NoQuestions
+        }
+    ));
+}
+
+/// Relocation cannot invent a question number in the persisted state.
+#[test]
+fn relocating_a_missing_question_reports_the_question_number() {
+    use agent_core::state::QuestionError;
+
+    let mut state = solo_state();
+    let (_, mut member) = state.find_task_mut(&task(1)).unwrap();
+    let path = AbsolutePath::try_from("/tmp/example-record/questions-1.md".to_owned()).unwrap();
+    assert!(
+        matches!(member.relocate_question(nz(1), path), Err(QuestionError::NoSuchQuestions { number }) if number == nz(1))
+    );
+}
