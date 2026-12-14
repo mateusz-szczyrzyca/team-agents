@@ -209,12 +209,17 @@ async fn guard_hooks(parts: &EngineParts, job: &RunJob, git: &Git, run_dir: &Pat
 async fn lay_down_session_prompt_copy(parts: &EngineParts, job: &RunJob) -> Result<(), RunError> {
     let home = parts.store.home();
     let protected = home.session_prompt_file(&job.task);
-    let text = tokio::fs::read_to_string(&protected)
-        .await
-        .map_err(|source| RunError::LayDown {
-            path: protected.clone(),
-            source,
-        })?;
+    let text = match tokio::fs::read_to_string(&protected).await {
+        Ok(text) => text,
+        // A task started before the prompt was kept has no record: there is no prompt to copy, as there was none to read.
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(RunError::LayDown {
+                path: protected,
+                source,
+            });
+        }
+    };
     write_file(&home.session_prompt_copy_file(&job.task), &text).await
 }
 
