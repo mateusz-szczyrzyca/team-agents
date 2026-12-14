@@ -5,6 +5,7 @@
 use std::fmt::Write as _;
 
 use agent_core::state::{ItemPhase, MergeMode};
+use agent_core::status::TaskStatus;
 
 use super::rig::{ONE, Rig, investigator, normal};
 
@@ -157,8 +158,18 @@ async fn the_briefing_of_a_lead_that_takes_a_gone_members_work_follows_the_mode_
         }
         configure(&rig, "[replacement]\nagents = [\"inv-lead\"]");
         rig.start().await;
-        rig.run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+        let (_, tasks) = rig
+            .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
             .await;
+        if per_item {
+            // A per-item lead cannot write the member's worktree or publish its item, so the lead is not given the work
+            // and the task fails as a task with no lead does (#756).
+            rig.status_is(&tasks[1], TaskStatus::Failed).await;
+            let prompt = bus_texts(&rig);
+            rig.stop().await.unwrap();
+            briefings.push(prompt);
+            continue;
+        }
         rig.wait_for("the lead was given the member's work", || {
             bus_texts(&rig).contains("WORK OF A MEMBER THAT IS GONE")
         })
@@ -168,7 +179,7 @@ async fn the_briefing_of_a_lead_that_takes_a_gone_members_work_follows_the_mode_
         briefings.push(prompt);
     }
 
-    assert!(briefings[0].contains("are not yours to use"), "{}", briefings[0]);
+    assert!(!briefings[0].contains("WORK OF A MEMBER THAT IS GONE"), "{}", briefings[0]);
     assert!(!briefings[0].contains("are yours to use"), "{}", briefings[0]);
     assert!(briefings[1].contains("are yours to use"), "{}", briefings[1]);
 }
