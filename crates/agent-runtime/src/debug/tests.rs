@@ -1276,3 +1276,37 @@ async fn debug_summary_names_a_requested_toolchain_that_is_not_installed() {
         "{summary}"
     );
 }
+
+#[tokio::test]
+async fn review_large_task_cache_does_not_hide_run_logs_or_questions() {
+    let (_dir, home, args) = fixture();
+    let task = "task-20261117-120000-a1b2".parse().expect("task");
+    let root = home.task_dir(&task);
+    let cache = root.join("cache");
+    let run = root.join("runs/run-1");
+    std::fs::create_dir_all(&cache).expect("cache");
+    std::fs::create_dir_all(run.join("cache")).expect("run artifacts");
+    for number in 0..4100 {
+        std::fs::write(cache.join(number.to_string()), "cached").expect("cached file");
+    }
+    std::fs::write(root.join("questions-1.md"), "question").expect("question");
+    std::fs::write(run.join("out.jsonl"), "run output").expect("run output");
+    std::fs::write(run.join("cache/diagnostic"), "nested artifact").expect("nested artifact");
+
+    let result = execute_debug(&home, args, None, &mut Vec::new()).await.expect("bundle");
+    let bundled = result.bundle_dir.join("tasks").join(task.as_str());
+
+    assert_eq!(
+        std::fs::read_to_string(bundled.join("runs/run-1/out.jsonl")).expect("bundled run"),
+        "run output"
+    );
+    assert_eq!(
+        std::fs::read_to_string(bundled.join("questions-1.md")).expect("bundled question"),
+        "question"
+    );
+    assert_eq!(
+        std::fs::read_to_string(bundled.join("runs/run-1/cache/diagnostic")).expect("nested diagnostic"),
+        "nested artifact"
+    );
+    assert!(!bundled.join("cache").exists());
+}
