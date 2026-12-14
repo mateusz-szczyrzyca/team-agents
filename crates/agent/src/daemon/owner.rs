@@ -2613,14 +2613,12 @@ impl Owner {
                 &format!("number={number}, why={why:?}, reported={reported_end:?}"),
             );
         }
-        if !matches!(
-            run.classified.end,
+        match run.classified.end {
             RunEnd::Reported {
-                outcome: RunOutcome::Questions
-            }
-        ) {
-            // Nothing waits for a save of the questions when the run ends without any: the watches go.
-            self.release_watch(task);
+                outcome: RunOutcome::Questions,
+            } => {}
+            // No question waits for a save after other outcomes.
+            _ => self.release_watch(task),
         }
         let settled = settle(
             located.role,
@@ -4094,9 +4092,7 @@ impl Owner {
         Ok(())
     }
 
-    /// Puts the questions in the records. A run's questions are copied there from its file, which is then set aside; a
-    /// question the harness wrote gets the daemon's instructions in its copy, unless the human answered it. The reason is
-    /// returned when the copy cannot be made.
+    /// Publishes and sets aside run questions, or adds instructions to unanswered harness questions.
     ///
     /// # Errors
     /// The reason, as text, when the copy or the instructions cannot be written.
@@ -4109,15 +4105,11 @@ impl Owner {
         path: &std::path::Path,
     ) -> Result<(), String> {
         if origin == QuestionOrigin::Run {
-            let text = match question_files::human_copy(&loaded.text, &self.parts.question_texts, task) {
-                Ok(text) => text,
-                Err(problem) => return Err(error_chain(&problem)),
-            };
-            if let Err(problem) =
-                question_files::take_run_file(self.parts.store.home(), task, number, &text, loaded.mode).await
-            {
-                return Err(error_chain(&problem));
-            }
+            let text = question_files::human_copy(&loaded.text, &self.parts.question_texts, task)
+                .map_err(|problem| error_chain(&problem))?;
+            question_files::take_run_file(self.parts.store.home(), task, number, &text, loaded.mode)
+                .await
+                .map_err(|problem| error_chain(&problem))?;
             // The run's own file is set aside: its questions are the records' copy from now on.
             if let Err(problem) = question_files::set_aside_run_file(self.parts.store.home(), task, number).await {
                 tracing::warn!(
@@ -4129,20 +4121,16 @@ impl Owner {
             }
         } else if !loaded.file.is_answered() {
             // The harness wrote this question into the records itself: the copy gets the daemon's instructions.
-            let prepared = match question_files::harness_copy(&loaded.file, &self.parts.question_texts, task) {
-                Ok(prepared) => prepared,
-                Err(problem) => return Err(error_chain(&problem)),
-            };
-            if let Err(problem) = agent_runtime::text_file::replace_text_file(path, &prepared, loaded.mode).await {
-                return Err(error_chain(&problem));
-            }
+            let prepared = question_files::harness_copy(&loaded.file, &self.parts.question_texts, task)
+                .map_err(|problem| error_chain(&problem))?;
+            agent_runtime::text_file::replace_text_file(path, &prepared, loaded.mode)
+                .await
+                .map_err(|problem| error_chain(&problem))?;
         }
         Ok(())
     }
 
-    /// Where the questions of a run that ended with `STATUS: QUESTIONS` are: in the run's own file, or, when the run wrote
-    /// no file, in the copy the harness made (a question about a plan, a round or a check). A file that cannot be looked
-    /// at is read as the run's own: the read reports why it cannot be used.
+    /// Uses the run source when present or inaccessible; only an absent source permits a harness question.
     ///
     /// # Errors
     /// [`OwnerError::QuestionNumbers`] when the task has no number left for its questions.
@@ -4188,8 +4176,7 @@ impl Owner {
                 reason,
             },
         };
-        // The questions of a run are read from its own file only: a copy in the records is never read in its place, so a
-        // run's file that is unreadable is an error, and a file the harness wrote is read where it is.
+        // A bad run source must fail rather than fall back to an older publication.
         let from_run = origin == QuestionOrigin::Run;
         let source = if from_run { &run_path } else { &path };
         let loaded = match questions::read(source).await {
@@ -4205,9 +4192,7 @@ impl Owner {
                 return Ok(unusable(reason));
             }
         };
-        // The human answers a copy in the records: the run's answers, if it wrote any, are left out of it, and it is
-        // logged, since the run tried to answer its own questions. A copy in the records read in place of the run's
-        // file holds the human's answers, which are not the run's: it is not judged.
+        // Judge only the run source; a harness question may already contain the human's answers.
         let self_answered = from_run && question_files::without_run_answers(&loaded.text).1;
         if self_answered {
             self.log_run_self_answer(task, number)?;

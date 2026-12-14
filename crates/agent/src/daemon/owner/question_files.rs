@@ -15,7 +15,7 @@ use agent_runtime::text_file::{ReplaceError, create_new_text_file, replace_text_
 
 use crate::daemon::questions::{self, TextError};
 
-/// Why the records directory of a task, where the questions the human answers are kept, could not be made.
+/// Failure to create a task's human-answer records directory.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RecordsDirectoryError {
     /// The records directory of the task cannot be created.
@@ -28,7 +28,7 @@ pub(crate) enum RecordsDirectoryError {
     },
 }
 
-/// Why the records of a task, where the questions the human answers are kept, could not be written.
+/// Failure to migrate, publish or remove a task's human questions.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RecordsError {
     /// The records directory of the task cannot be made.
@@ -47,8 +47,7 @@ pub(crate) enum RecordsError {
         /// What the operating system said.
         source: io::Error,
     },
-    /// A questions file of the task's directory is not a plain file (a link or a directory): it is not moved, since the
-    /// records would keep a name that a run can write.
+    /// Refuses a non-regular legacy file, which could retain a writable path into the records.
     #[error("the questions file {path:?} is not a plain file: it is not moved into the records")]
     NotPlainFile {
         /// The file in the task's directory.
@@ -111,9 +110,7 @@ pub(super) async fn ensure_records(home: &Home, task: &TaskId) -> Result<(), Rec
         })
 }
 
-/// Moves the open questions number `number` of `task` that an earlier daemon left in the task's directory, with their
-/// markers, into the records, where the human answers them from now on. A file that is not there, or whose target
-/// already exists, is left as it is: the move never replaces a file.
+/// Migrates legacy questions and their markers into the records; absent files and existing targets are left alone.
 ///
 /// # Errors
 /// [`RecordsError`] when the records directory cannot be made or a file cannot be moved.
@@ -133,24 +130,20 @@ pub(super) async fn move_to_records(home: &Home, task: &TaskId, number: NonZeroU
     Ok(())
 }
 
-/// Moves one file of a task's directory to its target in the records. A file with one name is renamed atomically,
-/// without replacing a target. A file with another name too is copied into a file of its own, which
-/// the records own: the other name keeps the old file, which no longer answers for the record. A link or a directory is
-/// refused. A file that is absent, or whose target exists, is left as it is.
+/// Migrates one plain file without replacing a target; hard-linked sources get fresh inodes, unshared ones a rename.
 ///
 /// # Errors
 /// [`RecordsError`] when the file cannot be looked at, copied, renamed or removed, or is not a plain file.
 async fn move_one(from: &Path, to: &Path) -> Result<(), RecordsError> {
+    let move_error = |source| RecordsError::Move {
+        from: from.to_path_buf(),
+        to: to.to_path_buf(),
+        source,
+    };
     let metadata = match tokio::fs::symlink_metadata(from).await {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(source) => {
-            return Err(RecordsError::Move {
-                from: from.to_path_buf(),
-                to: to.to_path_buf(),
-                source,
-            });
-        }
+        Err(source) => return Err(move_error(source)),
     };
     if !metadata.is_file() {
         return Err(RecordsError::NotPlainFile {
@@ -168,20 +161,10 @@ async fn move_one(from: &Path, to: &Path) -> Result<(), RecordsError> {
             Ok(()) => Ok(()),
             // A human's existing record wins, including when it appeared after the metadata check.
             Err(error) if error == rustix::io::Errno::EXIST => Ok(()),
-            Err(source) => Err(RecordsError::Move {
-                from: from.to_path_buf(),
-                to: to.to_path_buf(),
-                source: source.into(),
-            }),
+            Err(source) => Err(move_error(source.into())),
         };
     }
-    let text = tokio::fs::read_to_string(from)
-        .await
-        .map_err(|source| RecordsError::Move {
-            from: from.to_path_buf(),
-            to: to.to_path_buf(),
-            source,
-        })?;
+    let text = tokio::fs::read_to_string(from).await.map_err(move_error)?;
     match create_new_text_file(to, &text, metadata.permissions().mode() & 0o777).await {
         Ok(()) => {}
         Err(ReplaceError::Write { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
@@ -192,19 +175,13 @@ async fn move_one(from: &Path, to: &Path) -> Result<(), RecordsError> {
             });
         }
     }
-    tokio::fs::remove_file(from).await.map_err(|source| RecordsError::Move {
-        from: from.to_path_buf(),
-        to: to.to_path_buf(),
-        source,
-    })
+    tokio::fs::remove_file(from).await.map_err(move_error)
 }
 
-/// The text of the copy the human answers, made from the text `run_text` of a run's questions file: the run's answers
-/// are left out and the daemon's instructions are in it. It is what is published as the first copy of the questions.
+/// Makes the first human copy from run text, removing run answers and adding daemon instructions.
 ///
 /// # Errors
-/// [`CopyError::Parse`] when the text is not a questions file, [`CopyError::Instructions`] when the instructions cannot
-/// be rendered.
+/// [`CopyError`] when questions cannot be parsed or instructions rendered.
 pub(super) fn human_copy(run_text: &str, texts: &QuestionsPrompts, task: &TaskId) -> Result<String, CopyError> {
     let (copy, _) = without_run_answers(run_text);
     let file = QuestionsFile::parse(&copy).map_err(|source| CopyError::Parse { source })?;
@@ -221,12 +198,8 @@ pub(super) fn harness_copy(file: &QuestionsFile, texts: &QuestionsPrompts, task:
     Ok(prepared.render())
 }
 
-/// Publishes the copy of the questions a run wrote, `text`, as the questions file number `number` of `task` in the
-/// records. A copy that does not exist is written whole and linked in without replacing a file. A copy that exists is
-/// refreshed with `text` only while the human has not changed it: the daemon remembers the text it published last (in
-/// the published marker), and a copy still equal to it is the daemon's, so it follows the run's last text. A copy the
-/// human changed, or answered, is kept: a save of the human is never overwritten. The run's own file is left where the
-/// run wrote it.
+/// Publishes run questions without replacing human edits. An existing copy follows the run only while its bytes match
+/// the last publication marker. First publication never replaces a file; the run's source remains in place.
 ///
 /// # Errors
 /// [`RecordsError`] when the records directory, the copy or the published marker cannot be read or written.
@@ -292,9 +265,7 @@ pub(super) async fn take_run_file(
         })
 }
 
-/// Sets aside the run's own questions file, `number` of `task`, once its questions are in the records: the file is
-/// renamed to the first free set-aside name in the task's directory, so the next question of the task starts from the
-/// records. An absent file is nothing to set aside.
+/// Renames a published run source to the first free set-aside name in its task directory. Absence is harmless.
 ///
 /// # Errors
 /// [`RecordsError`] when the names cannot be looked at or the file cannot be renamed.
@@ -323,10 +294,7 @@ pub(super) async fn set_aside_run_file(home: &Home, task: &TaskId, number: NonZe
     }
 }
 
-/// Removes the copy of the questions number `number` of `task` from the records when the harness did not write it and no
-/// question was asked for it: a copy published by a run that did not ask is stale and must not answer the question the
-/// next run asks. A question the harness wrote keeps its copy: the harness keeps the text it asked (its asked copy) right
-/// after it writes the file.
+/// Removes a stale publication before the next run. An asked marker preserves harness questions at the same number.
 ///
 /// # Errors
 /// [`RecordsError`] when the copy or the asked copy cannot be looked at, or the copy exists and cannot be removed.
@@ -353,11 +321,8 @@ const VERDICT_LABEL: &str = "**Verdict:**";
 /// The marker that says a questions file is answered, as the human writes it on its last line.
 const ANSWERED_MARKER: &str = "**ANSWERED**";
 
-/// The text of a questions file as a run wrote it, without the answers the run put in it, and whether any were taken
-/// out. The answer is found by the parser, so every spelling it accepts is taken: the copy the human answers starts
-/// unanswered, whatever the run wrote. The lines of the run's text are kept where they are; when a line-wise removal
-/// would leave an answer the parser still reads, the copy is the parsed file with its answers cleared. A text that is
-/// not a questions file has nothing taken out of it here; [`human_copy`] refuses it and says why.
+/// Removes parser-recognized answers and reports whether any existed. Preserves source formatting when safe, otherwise
+/// renders the cleared parsed file. Invalid text remains unchanged for [`human_copy`] to reject.
 pub(super) fn without_run_answers(text: &str) -> (String, bool) {
     let Ok(file) = QuestionsFile::parse(text) else {
         return (text.to_owned(), false);
@@ -376,8 +341,7 @@ pub(super) fn without_run_answers(text: &str) -> (String, bool) {
     }
 }
 
-/// The lines of a run's questions text with its answers taken out, line by line: a `**Verdict:**`'s answer, and the lines
-/// that continue it, are removed, and the `**ANSWERED**` marker is dropped. The other lines are kept as written.
+/// Strips canonical verdict bodies and answered markers while retaining the other source lines.
 fn strip_answer_lines(text: &str) -> String {
     let mut copy = String::with_capacity(text.len());
     // Whether the lines being read are the body of a verdict, which runs until a blank line or the next label.

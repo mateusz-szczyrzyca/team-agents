@@ -71,12 +71,8 @@ impl Owner {
         self.open_in_editor(task, path);
     }
 
-    /// Publishes the copy of the questions of the next number of a task that runs, once its run wrote the questions:
-    /// the human may save the copy while the run goes. The copy is created only where none exists, and only for the
-    /// number the next question will have, so a save or an earlier copy is never replaced.
-    ///
-    /// A copy that cannot be made yet (the run's file is not whole) is left for the next event of the watch; the copy
-    /// is made again when the run ends with questions.
+    /// Publishes the running task's next question for human edits. Incomplete run text waits for another watcher event
+    /// or run completion; existing human edits are preserved.
     pub(super) async fn publish_running_question(&self, task: &TaskId, number: NonZeroU32) {
         let Some(found) = self.parts.state.find_task(task) else {
             return;
@@ -111,9 +107,7 @@ impl Owner {
         }
     }
 
-    /// Prepares the questions of a task that starts a run: a copy of a question that no run asked is removed from the
-    /// records, and the task's directory and its records are watched, so that the questions the run writes are copied
-    /// while it goes.
+    /// Clears unasked publications and watches both directories before a run starts, allowing publication during it.
     pub(super) async fn prepare_run_questions(&mut self, task: &TaskId) {
         let Ok((_, member)) = self.member_mut(task) else {
             return;
@@ -238,12 +232,8 @@ impl Owner {
         }
     }
 
-    /// Moves the questions an earlier daemon left in the task's directory, answered or not, into the records, and points
-    /// the state at the files there: the human answers them from the records from now on. It runs once, at the start of
-    /// the daemon: the questions asked since are in the records already, and a rescan does not move anything.
-    ///
-    /// A move that fails is logged; the question keeps its state and its file, and the human is asked again with
-    /// `agent answer` or the file.
+    /// Migrates all recorded legacy questions once at startup, including answered questions of queued tasks.
+    /// Failed moves are logged and retain the original state path; rescans never migrate files.
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved.
