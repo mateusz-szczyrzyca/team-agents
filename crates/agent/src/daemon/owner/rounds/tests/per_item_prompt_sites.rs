@@ -5,6 +5,7 @@
 use std::fmt::Write as _;
 
 use agent_core::state::{ItemPhase, MergeMode};
+use agent_core::status::TaskStatus;
 
 use super::rig::{ONE, Rig, investigator, normal};
 
@@ -135,8 +136,8 @@ async fn the_notice_of_a_finished_member_follows_the_mode_of_the_team() {
     );
 }
 
-// Rule: the lead that is given the work of a member that is gone is briefed with the per-item text in a per-item team
-// and with the old one in an integration team.
+// Rule: in a per-item team the lead of a member that is gone is not given its work, and the member's task fails; in an
+// integration team the lead is given the work with the old text.
 #[tokio::test]
 async fn the_briefing_of_a_lead_that_takes_a_gone_members_work_follows_the_mode_of_the_team() {
     let mut briefings = Vec::new();
@@ -157,8 +158,21 @@ async fn the_briefing_of_a_lead_that_takes_a_gone_members_work_follows_the_mode_
         }
         configure(&rig, "[replacement]\nagents = [\"inv-lead\"]");
         rig.start().await;
-        rig.run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+        let (_, tasks) = rig
+            .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
             .await;
+        if per_item {
+            // A per-item lead cannot write the member's worktree or publish its item, so the lead is not given the work
+            // and the task fails as a task with no lead does (#756).
+            rig.status_is(&tasks[1], TaskStatus::Failed).await;
+            // The human is told that the member's task failed, with the task's name in the notice.
+            let told = rig.notification_with("ended without a status").await;
+            assert!(told.contains(&tasks[1].to_string()), "{told}");
+            let prompt = bus_texts(&rig);
+            rig.stop().await.unwrap();
+            briefings.push(prompt);
+            continue;
+        }
         rig.wait_for("the lead was given the member's work", || {
             bus_texts(&rig).contains("WORK OF A MEMBER THAT IS GONE")
         })
@@ -168,7 +182,11 @@ async fn the_briefing_of_a_lead_that_takes_a_gone_members_work_follows_the_mode_
         briefings.push(prompt);
     }
 
-    assert!(briefings[0].contains("are not yours to use"), "{}", briefings[0]);
+    assert!(
+        !briefings[0].contains("WORK OF A MEMBER THAT IS GONE"),
+        "{}",
+        briefings[0]
+    );
     assert!(!briefings[0].contains("are yours to use"), "{}", briefings[0]);
     assert!(briefings[1].contains("are yours to use"), "{}", briefings[1]);
 }
