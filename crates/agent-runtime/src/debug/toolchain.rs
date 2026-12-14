@@ -40,7 +40,7 @@ pub(super) enum ToolchainError {
 
 /// Describes the requested channel and whether rustup has it, without installing anything.
 pub(super) async fn describe(worktree: &Path, rustup: &Path) -> Result<Option<String>, ToolchainError> {
-    let Some(file) = crate::text_file::read_text_file(&worktree.join("rust-toolchain.toml"), TOOLCHAIN_BYTES)
+    let Some(file) = crate::text_file::read_run_input(&worktree.join("rust-toolchain.toml"), TOOLCHAIN_BYTES)
         .await
         .map_err(ToolchainError::Read)?
     else {
