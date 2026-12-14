@@ -733,3 +733,41 @@ fn records_are_never_granted_through_extras_or_teammate_places() {
         }
     }
 }
+
+#[test]
+fn writes_grant_only_the_agents_own_branch_directories() {
+    let rules = sandbox_rules(&base_task(), &base_agent(CliKind::Claude, SandboxMode::Writes), &base_env())
+        .expect("writes mode yields rules");
+    let writable = rules.writable();
+    for own in [
+        "/home/dev/repos/team-agents/.git/refs/heads/agents/agent-a/task-a",
+        "/home/dev/repos/team-agents/.git/logs/refs/heads/agents/agent-a/task-a",
+    ] {
+        assert!(grants_access_to(writable, Path::new(own)), "{own} must be writable; got: {writable:?}");
+    }
+    for foreign in [
+        "/home/dev/repos/team-agents/.git/refs/heads/agents/agent-b/task-b",
+        "/home/dev/repos/team-agents/.git/refs/heads/main",
+        "/home/dev/repos/team-agents/.git/refs/remotes/origin/main",
+        "/home/dev/repos/team-agents/.git/refs/team-agents/published/agents/agent-a/task-a",
+        "/home/dev/repos/team-agents/.git/refs/team-agents/reviewed/agents/agent-a/task-a",
+        "/home/dev/repos/team-agents/.git/logs/refs/remotes/origin/main",
+        "/home/dev/repos/team-agents/.git/packed-refs.d/packed-refs",
+    ] {
+        assert!(!grants_access_to(writable, Path::new(foreign)), "{foreign} must not be writable");
+    }
+}
+
+#[test]
+fn an_agent_without_a_name_gets_no_ref_directory() {
+    let mut task = base_task();
+    task.agent = None;
+    let rules = sandbox_rules(&task, &base_agent(CliKind::Claude, SandboxMode::Writes), &base_env())
+        .expect("writes mode yields rules");
+    for path in [
+        "/home/dev/repos/team-agents/.git/refs/heads/agents/agent-a/task-a",
+        "/home/dev/repos/team-agents/.git/logs/refs/heads/agents/agent-a/task-a",
+    ] {
+        assert!(!grants_access_to(rules.writable(), Path::new(path)), "{path} must not be writable without a name");
+    }
+}
