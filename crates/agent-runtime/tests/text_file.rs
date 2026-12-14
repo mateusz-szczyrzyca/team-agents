@@ -56,4 +56,31 @@ mod text_file {
         assert!(matches!(binary, TextFileError::NotUtf8(_)), "{binary:?}");
         assert!(matches!(directory, TextFileError::Read(_)), "{directory:?}");
     }
+
+    /// Reads a named pipe on a thread of its own, so that a read that waits for a writer fails the test instead of hanging it.
+    #[test]
+    fn a_fifo_is_refused_without_waiting_for_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("description.md");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(made.success(), "mkfifo {fifo:?}: {made}");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let outcome = runtime.block_on(read_text_file(&fifo, 100));
+            sender.send(outcome).unwrap();
+        });
+
+        let outcome = receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("reading a FIFO returned without a writer");
+
+        assert!(
+            matches!(&outcome, Err(TextFileError::Read(source)) if source.kind() == std::io::ErrorKind::InvalidInput),
+            "{outcome:?}"
+        );
+    }
 }
