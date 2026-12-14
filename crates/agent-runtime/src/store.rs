@@ -802,12 +802,17 @@ impl StateStore {
         Ok(Self { home, _lock: lock })
     }
 
-    /// Copies the inputs that a run of `task` wrote in its task directory (its PR description and its review findings)
-    /// into the protected records directory, replacing the copies before. Called when a run ends or is taken over: the
-    /// daemon reads these inputs only through the copies, and a file a run removed loses its copy.
+    /// Copies the description files that a run of `task` wrote in its task directory into the protected records
+    /// directory. Review findings are not copied: the checkpoint reads them live from the task directory. Called when a
+    /// run ends, is taken over, or at startup for baseline tasks. The daemon reads the descriptions only through these
+    /// copies, and a description the run removed loses its copy.
+    ///
+    /// An input that cannot be read (not UTF-8, over 1 MiB, or not a file) is refused alone:
+    /// its copy is removed, no error is returned, and the other inputs are still taken. Publication reports a
+    /// description that has no copy.
     ///
     /// # Errors
-    /// [`StoreError`] when a run's input cannot be read, is too large, or its copy cannot be written.
+    /// [`StoreError`] when a directory cannot be listed, or a copy cannot be removed or written.
     pub async fn intake_run_inputs(&self, task: &TaskId) -> Result<(), StoreError> {
         let directory = self.home.task_dir(task);
         let destination = self.home.records_dir(task);
