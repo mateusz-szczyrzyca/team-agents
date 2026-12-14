@@ -5164,16 +5164,7 @@ fn leftover_check_process() -> (std::process::Child, u64) {
         .process_group(0)
         .spawn()
         .expect("spawn sleep");
-    let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).expect("read stat");
-    // Fields after the command name, which is in parentheses: the state is the third field of the file, the start time
-    // the twenty-second.
-    let after_name = stat.rsplit_once(") ").expect("stat has a command name").1;
-    let ticks = after_name
-        .split_whitespace()
-        .nth(19)
-        .expect("stat has a start time")
-        .parse()
-        .expect("start time is a number");
+    let ticks = process_start_ticks(child.id());
     (child, ticks)
 }
 
