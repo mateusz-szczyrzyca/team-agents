@@ -148,8 +148,10 @@ async fn record_daemon_life(observed: &mut BTreeSet<LogEvent>) {
     assert_eq!(field(started, "home"), daemon.home.root().display().to_string());
     proved(observed, started, LogEvent::DaemonStarted);
 
+    // The editor opens the copy the human answers, in the records: the run's own file is not what the human sees.
+    let copy = daemon.home.questions_file(&task(1), std::num::NonZeroU32::MIN);
     let opened = row(&logs, LogEvent::QuestionsFileOpened, |entry| {
-        entry.fields().get("file").and_then(serde_json::Value::as_str) == Some(&*file.display().to_string())
+        entry.fields().get("file").and_then(serde_json::Value::as_str) == Some(&*copy.display().to_string())
     });
     assert_eq!(field(opened, "outcome"), "window");
     proved(observed, opened, LogEvent::QuestionsFileOpened);
