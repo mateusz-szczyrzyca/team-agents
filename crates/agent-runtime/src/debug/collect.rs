@@ -208,6 +208,8 @@ pub(super) struct Collection {
     copied_bytes: usize,
     /// Executable used for git operations (defaults to `"git"`).
     pub(super) git_program: PathBuf,
+    /// Executable used for read-only Rust toolchain diagnostics.
+    pub(super) rustup_program: PathBuf,
     /// Per-task sandbox status lines (`tasks/<task>/sandbox-status`), omitted for tasks without one.
     pub(super) sandbox: std::collections::BTreeMap<TaskId, String>,
 }
@@ -330,6 +332,7 @@ impl Collection {
             copied_bytes: 0,
             cut: SecretsCut::new(&agent_core::config::Secrets::default(), []),
             git_program: PathBuf::from("git"),
+            rustup_program: PathBuf::from("rustup"),
             sandbox: std::collections::BTreeMap::new(),
         })
     }
@@ -409,7 +412,7 @@ impl Collection {
         for (role, member) in roster {
             self.task(home, member, role).await?;
             let worktree = home.worktree_dir(team.repo(), member.task());
-            match super::toolchain::describe(&worktree, Path::new("rustup")).await {
+            match super::toolchain::describe(&worktree, &self.rustup_program).await {
                 Ok(Some(line)) => {
                     let status = self.sandbox.entry(member.task().clone()).or_default();
                     if !status.is_empty() {
