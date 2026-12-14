@@ -171,6 +171,7 @@ impl Owner {
                 pass,
                 head,
                 self.parts.settings.config.review().second_opinion(),
+                &agent_core::review_response::opinion::HumanAcceptances::default(),
             )?;
             let correction = match answer {
                 FixAnswer::Accepted(responses) => {
@@ -419,6 +420,16 @@ fn opinion_correction(pulls: &Pulls, line: usize, number: std::num::NonZeroU32) 
     )?)
 }
 
+/// The numbers of the findings of `ledger` that the text of a questions file names: `finding N`, `FINDING N` or `#N`.
+/// A number that the ledger does not have is not a finding and is left out.
+fn findings_named_in(
+    text: &str,
+    ledger: &agent_core::state::Findings,
+) -> std::collections::BTreeSet<std::num::NonZeroU32> {
+    let _ = (text, ledger);
+    std::collections::BTreeSet::new()
+}
+
 /// Validates a complete message and selects its precise correction text.
 fn fix_answer(
     pulls: &Pulls,
@@ -427,14 +438,16 @@ fn fix_answer(
     pass: u32,
     head: Option<&agent_core::state::CommitId>,
     permission: Permission,
+    acceptances: &agent_core::review_response::opinion::HumanAcceptances,
 ) -> Result<FixAnswer, OwnerError> {
     let response = match head {
         Some(head) => ledger
-            .answer_opinions(
+            .answer_opinions_accepting(
                 message,
                 std::num::NonZeroU32::new(pass).ok_or(agent_core::state::FindingNumbersExhausted::Exhausted)?,
                 head,
                 permission,
+                acceptances,
             )
             .map(|answers| {
                 answers

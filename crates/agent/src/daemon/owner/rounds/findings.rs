@@ -200,6 +200,7 @@ fn entry_text(
         FindingStatus::Open => "open",
         FindingStatus::Resolved => "resolved",
         FindingStatus::NotConfirmed => "not confirmed",
+        FindingStatus::AcceptedByHuman => "accepted by the human",
     };
     let mut notes = Vec::new();
     for note in [

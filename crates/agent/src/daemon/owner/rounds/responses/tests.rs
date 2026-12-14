@@ -143,3 +143,120 @@ async fn lead_forms_omit_findings_awaiting_an_explanation_verdict_or_opinion() {
             .unwrap()
     );
 }
+
+/// The pull request's texts, with no GitHub behind them: the answers of a fix pass are read without a call.
+async fn pulls_without_github() -> Pulls {
+    let prompts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = agent_core::config::Language::default();
+    Pulls {
+        texts: std::sync::Arc::new(
+            agent_runtime::autopilot_prompts::AutopilotPrompts::load(&prompts, &language)
+                .await
+                .unwrap(),
+        ),
+        checks: std::sync::Arc::new(
+            agent_runtime::checks_prompts::ChecksPrompts::load(&prompts, &language)
+                .await
+                .unwrap(),
+        ),
+        settings: agent_runtime::github::GitHubSettings::default(),
+        token: serde_json::from_value(serde_json::json!("test-token")).unwrap(),
+        trusted: Vec::new(),
+    }
+}
+
+/// A ledger of 21 findings from pass 1, of which the last is a blocker.
+fn ledger_ending_with_a_blocker() -> agent_core::state::Findings {
+    let entries = (1..=21_u32)
+        .map(|number| agent_core::state::RecordedFinding {
+            number: std::num::NonZeroU32::new(number).unwrap(),
+            finding: agent_core::review_findings::Finding {
+                severity: if number == 21 {
+                    agent_core::review_findings::Severity::Blocker
+                } else {
+                    agent_core::review_findings::Severity::Minor
+                },
+                rule: "ERR-3".into(),
+                place: "src/lib.rs:1".into(),
+                text: "text".into(),
+                check: "read src/lib.rs:1".into(),
+            },
+            reporter: "inv-codex".parse().unwrap(),
+            pass: std::num::NonZeroU32::MIN,
+            status: agent_core::state::FindingStatus::Open,
+        })
+        .collect();
+    agent_core::state::Findings::new(entries).unwrap()
+}
+
+#[tokio::test]
+async fn a_fix_response_accepting_a_finding_the_human_named_is_taken() {
+    let pulls = pulls_without_github().await;
+    let head = "0123456789abcdef0123456789abcdef01234567"
+        .parse::<agent_core::state::CommitId>()
+        .unwrap();
+    let mut accepted = agent_core::review_response::opinion::HumanAcceptances::default();
+    accepted.insert(
+        std::num::NonZeroU32::new(8).unwrap(),
+        std::num::NonZeroU32::new(21).unwrap(),
+    );
+    let mut ledger = ledger_ending_with_a_blocker();
+
+    let answer = fix_answer(
+        &pulls,
+        &mut ledger,
+        "FINDING 21: ACCEPTED — questions-8: known limitation",
+        1,
+        Some(&head),
+        Permission::Enabled,
+        &accepted,
+    )
+    .unwrap();
+
+    assert!(matches!(answer, FixAnswer::Accepted(_)), "{answer:?}");
+    assert_eq!(
+        ledger.entries()[20].status,
+        agent_core::state::FindingStatus::AcceptedByHuman
+    );
+}
+
+#[tokio::test]
+async fn a_fix_response_accepting_a_finding_without_a_human_answer_is_corrected() {
+    let pulls = pulls_without_github().await;
+    let head = "0123456789abcdef0123456789abcdef01234567"
+        .parse::<agent_core::state::CommitId>()
+        .unwrap();
+    let mut ledger = ledger_ending_with_a_blocker();
+
+    let answer = fix_answer(
+        &pulls,
+        &mut ledger,
+        "FINDING 21: ACCEPTED — questions-8: known limitation",
+        1,
+        Some(&head),
+        Permission::Enabled,
+        &agent_core::review_response::opinion::HumanAcceptances::default(),
+    )
+    .unwrap();
+
+    assert!(matches!(answer, FixAnswer::Correction(_)), "{answer:?}");
+    assert_eq!(ledger.entries()[20].status, agent_core::state::FindingStatus::Open);
+}
+
+#[test]
+fn a_questions_copy_names_the_findings_of_the_ledger_it_mentions() {
+    let ledger = ledger_ending_with_a_blocker();
+
+    let named = findings_named_in(
+        "Accept finding 21 as a known limitation, see #3 and FINDING 99.",
+        &ledger,
+    );
+
+    assert_eq!(
+        named,
+        std::collections::BTreeSet::from([
+            std::num::NonZeroU32::new(3).unwrap(),
+            std::num::NonZeroU32::new(21).unwrap(),
+        ])
+    );
+}

@@ -182,6 +182,7 @@ const fn status_word(status: FindingStatus) -> &'static str {
         FindingStatus::Open => "open",
         FindingStatus::Resolved => "resolved",
         FindingStatus::NotConfirmed => "not confirmed",
+        FindingStatus::AcceptedByHuman => "accepted by the human",
     }
 }
 
