@@ -900,7 +900,7 @@ async fn a_self_answer_saved_after_the_run_ended_names_the_task_and_the_run() {
         .into_iter()
         .filter(|row| row.event() == LogEvent::QuestionsSelfAnswered)
         .collect::<Vec<_>>();
-    assert!(!rows.is_empty());
+    assert_ne!(rows.len(), 0);
     for row in &rows {
         assert_eq!(row.task(), Some(&task(1)), "a self-answer row names no task");
         assert!(row.run().is_some(), "a self-answer row names no run");
