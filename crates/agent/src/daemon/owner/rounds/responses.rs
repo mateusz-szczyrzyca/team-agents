@@ -133,31 +133,16 @@ impl Owner {
         round: &agent_core::state::Round,
         ledger: &agent_core::state::Findings,
     ) -> agent_core::review_response::opinion::HumanAcceptances {
-        let mut acceptances = agent_core::review_response::opinion::HumanAcceptances::default();
+        let mut questions = Vec::new();
         for (_, member) in team.members_in(round.id()) {
             for question in member.questions() {
-                if !matches!(question.state(), agent_core::state::QuestionState::Answered { at, .. } if *at >= round.opened_at())
+                if matches!(question.state(), agent_core::state::QuestionState::Answered { at, .. } if *at >= round.opened_at())
                 {
-                    continue;
-                }
-                let path = self.parts.store.home().questions_file(member.task(), question.number());
-                match read_copy(&path) {
-                    Ok(text) => {
-                        for number in findings_named_in(&text, ledger) {
-                            acceptances.insert(question.number(), number);
-                        }
-                    }
-                    Err(error) => tracing::warn!(
-                        event = LogEvent::AcceptanceCopyUnread.as_str(),
-                        task = %member.task(),
-                        path = %path.display(),
-                        %error,
-                        "the human's copy of a questions file cannot be read: it names no accepted finding"
-                    ),
+                    questions.push((member.task().clone(), question.number()));
                 }
             }
         }
-        acceptances
+        read_human_acceptances(self.parts.store.home(), &questions, ledger)
     }
 
     /// Validates the latest completed fix response once, without consuming another fix pass.
@@ -495,6 +480,34 @@ fn findings_named_in(
 
 /// The most bytes read from the human's copy of a questions file to find the findings it accepts.
 const HUMAN_COPY_LIMIT: u64 = 1024 * 1024;
+
+/// Reads the human's copies of the questions `(task, number)` and returns, for each question, the findings of
+/// `ledger` that its copy names as accepted (#842). A copy that cannot be read names nothing and is logged.
+pub(super) fn read_human_acceptances(
+    home: &agent_runtime::store::Home,
+    questions: &[(agent_core::ids::TaskId, std::num::NonZeroU32)],
+    ledger: &agent_core::state::Findings,
+) -> agent_core::review_response::opinion::HumanAcceptances {
+    let mut acceptances = agent_core::review_response::opinion::HumanAcceptances::default();
+    for (task, number) in questions {
+        let path = home.questions_file(task, *number);
+        match read_copy(&path) {
+            Ok(text) => {
+                for finding in findings_named_in(&text, ledger) {
+                    acceptances.insert(*number, finding);
+                }
+            }
+            Err(error) => tracing::warn!(
+                event = LogEvent::AcceptanceCopyUnread.as_str(),
+                task = %task,
+                path = %path.display(),
+                %error,
+                "the human's copy of a questions file cannot be read: it names no accepted finding"
+            ),
+        }
+    }
+    acceptances
+}
 
 /// Reads at most [`HUMAN_COPY_LIMIT`] bytes of the human's copy of a questions file.
 fn read_copy(path: &std::path::Path) -> std::io::Result<String> {
