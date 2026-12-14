@@ -549,6 +549,11 @@ impl Daemon {
         self.home.questions_file(&task(n), self::n(number))
     }
 
+    /// The questions file number `number` of task `n` as its run writes it, in the task's directory.
+    pub(super) fn run_questions_file(&self, n: u32, number: u32) -> PathBuf {
+        self.home.run_questions_file(&task(n), self::n(number))
+    }
+
     /// Subscribes to the events of every team.
     pub(super) async fn subscribe(&self) -> Events {
         let (read, mut writer) = tokio::net::UnixStream::connect(self.home.socket_file())

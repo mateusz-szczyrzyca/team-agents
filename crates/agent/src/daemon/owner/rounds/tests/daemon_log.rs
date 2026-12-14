@@ -1235,7 +1235,7 @@ async fn record_owner_and_runtime_failure_events(dir: &Path, base_daemon: &Daemo
     let joined = owner.runs.join_next_with_id().await.unwrap();
     owner.settle_joined(joined).await.unwrap();
 
-    let qfile = base_daemon.questions_file(1, 1);
+    let qfile = base_daemon.run_questions_file(1, 1);
     base_daemon.scenario(1, &format!("questions {}", qfile.display()));
     send_task_control(&mut owner, false).await;
     owner.start_queued().await.unwrap();

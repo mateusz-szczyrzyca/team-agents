@@ -294,7 +294,7 @@ async fn the_activity_of_the_run_is_in_the_task_directory() {
 #[tokio::test]
 async fn a_run_that_asks_questions_records_the_round_and_tells_the_human() {
     let mut f = Fixture::new(&solo_state(), 3, "done");
-    let file = f.home.questions_file(&task(1), std::num::NonZeroU32::MIN);
+    let file = f.home.run_questions_file(&task(1), std::num::NonZeroU32::MIN);
     f.worktree(1, &format!("questions {}", file.display()));
 
     f.start().await;

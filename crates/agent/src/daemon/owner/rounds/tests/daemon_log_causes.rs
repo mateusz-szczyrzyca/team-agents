@@ -130,7 +130,7 @@ async fn record_daemon_life(observed: &mut BTreeSet<LogEvent>) {
         "[questions]\nopen = \"vscode\"\nvscode_server_dirs = [\"{}\"]",
         servers.display()
     ));
-    let file = daemon.questions_file(1, 1);
+    let file = daemon.run_questions_file(1, 1);
     daemon.scenario(1, &format!("questions {}", file.display()));
     daemon.start().await;
     daemon.status_is(1, TaskStatus::Questions).await;
