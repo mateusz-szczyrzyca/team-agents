@@ -138,6 +138,7 @@ fn collects_runs_questions_gates_and_checks_and_names_unreadable_parts() {
     }
     let question = "# Questions\n\n## 1. Proceed?\na) yes\n\n**Recommended:** a)\n\n**Verdict:**\n";
     std::fs::write(home.task_dir(&task).join("questions-2.md"), question).unwrap();
+    std::fs::create_dir_all(home.records_dir(&task)).unwrap();
     std::fs::write(home.checks_file(&task), b"checks record").unwrap();
     std::fs::write(home.gate_record_file(&task), b"invalid gate record").unwrap();
     std::fs::write(home.gate_log(&task, std::num::NonZeroU32::MIN), b"gate output").unwrap();
