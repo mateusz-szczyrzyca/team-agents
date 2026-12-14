@@ -2,6 +2,7 @@
 
 use std::ffi::OsStr;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use agent_core::ids::TaskId;
@@ -48,8 +49,9 @@ pub(super) fn migrate(home: &Home) -> Result<Vec<(TaskId, Vec<String>)>, StoreEr
             if !file.file_name().to_str().is_some_and(is_record) {
                 continue;
             }
-            let kind = file.file_type().map_err(list_error)?;
-            if !kind.is_file() {
+            let metadata = file.metadata().map_err(list_error)?;
+            // A second name for the inode would stay writable by the run after the rename: refuse it like a symlink.
+            if !metadata.file_type().is_file() || metadata.nlink() != 1 {
                 return Err(StoreError::RecordType { path: file.path() });
             }
             files.push(file.file_name().into_string().map_err(|name| StoreError::RecordType {
