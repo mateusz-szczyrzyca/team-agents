@@ -5153,3 +5153,106 @@ async fn a_save_failure_before_starting_plan_checks_removes_the_prepared_checkou
     );
     assert!(owner.checks.is_empty());
 }
+
+/// Starts a `sleep` in its own process group, as a command check of a dead daemon would run, and returns it with the
+/// start time its record must carry.
+fn leftover_check_process() -> (std::process::Child, u64) {
+    use std::os::unix::process::CommandExt;
+
+    let child = std::process::Command::new("sleep")
+        .arg("300")
+        .process_group(0)
+        .spawn()
+        .expect("spawn sleep");
+    let ticks = process_start_ticks(child.id());
+    (child, ticks)
+}
+
+#[tokio::test]
+async fn a_directory_in_tasks_that_is_not_a_task_does_not_stop_the_recovery() {
+    let daemon = with_bounces(&solo_state(), 0);
+    let probe = daemon.home.tasks_dir().join("workspace-probe");
+    std::fs::create_dir_all(&probe).expect("probe directory");
+    std::fs::write(probe.join("request-workspace-1.json"), "{}").expect("probe file");
+    let checks = daemon.home.task_dir(&task(1)).join("checks");
+    std::fs::create_dir_all(&checks).expect("checks directory");
+    let (mut child, ticks) = leftover_check_process();
+    std::fs::write(checks.join("running"), format!("{} {ticks}\n", child.id())).expect("record");
+    let (owner, _sinks) = daemon.bare_owner().await;
+
+    let result = owner.end_leftover_checks();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            break Some(status);
+        }
+        if std::time::Instant::now() >= deadline {
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    if status.is_none() {
+        child.kill().expect("cleanup kill");
+        child.wait().expect("cleanup wait");
+    }
+    assert!(result.is_ok(), "{result:?}");
+    assert!(status.is_some(), "the leftover check of the valid task is ended");
+    assert!(!checks.join("running").exists(), "its record is removed");
+}
+
+#[test]
+fn a_non_utf8_name_in_tasks_does_not_stop_the_recovery() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir(dir.path().join(std::ffi::OsStr::from_bytes(b"bad-\xff"))).expect("directory");
+
+    let result = super::end_leftover_checks_in(dir.path());
+
+    assert!(result.is_ok(), "{result:?}");
+}
+
+/// The bytes that a tracing subscriber wrote, shared with the test that reads them.
+#[derive(Clone, Default)]
+struct WarningBuffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for WarningBuffer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("warning buffer lock").extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_skipped_entry_is_named_with_its_path_in_a_warning() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let probe = dir.path().join("workspace-probe");
+    std::fs::create_dir(&probe).expect("probe directory");
+    let buffer = WarningBuffer::default();
+    let writer = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_max_level(tracing::Level::WARN)
+        .without_time()
+        .with_ansi(false)
+        .finish();
+
+    let result = tracing::subscriber::with_default(subscriber, || super::end_leftover_checks_in(dir.path()));
+
+    assert!(result.is_ok(), "{result:?}");
+    let text = String::from_utf8(buffer.0.lock().expect("warning buffer lock").clone()).expect("utf-8 log");
+    assert!(
+        text.contains("an entry of the tasks directory that is not a task is skipped"),
+        "the warning names the skip: {text}"
+    );
+    assert!(
+        text.contains(&format!("path={}", probe.display())),
+        "the warning carries the path of the entry: {text}"
+    );
+    assert!(!text.contains("error="), "the warning carries no error field: {text}");
+}
