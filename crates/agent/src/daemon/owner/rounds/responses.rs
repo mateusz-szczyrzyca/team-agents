@@ -204,7 +204,7 @@ impl Owner {
                 .state
                 .team(team_id)
                 .and_then(|team| {
-                    team.round_of(id.clone())
+                    team.round_of(id)
                         .map(|round| self.human_acceptances(team, round, &ledger))
                 })
                 .unwrap_or_default();
@@ -472,14 +472,15 @@ fn findings_named_in(
 ) -> std::collections::BTreeSet<std::num::NonZeroU32> {
     let lowered = text.to_ascii_lowercase();
     let mut candidates: Vec<&str> = Vec::new();
+    // The needles are ASCII, so the text after each one starts on a character boundary.
     for (index, _) in lowered.match_indices("finding") {
-        let rest = &lowered[index + "finding".len()..];
+        let rest = lowered.get(index + "finding".len()..).unwrap_or_default();
         if rest.starts_with(char::is_whitespace) {
             candidates.push(rest.trim_start());
         }
     }
     for (index, _) in lowered.match_indices('#') {
-        candidates.push(&lowered[index + 1..]);
+        candidates.push(lowered.get(index + 1..).unwrap_or_default());
     }
     // A candidate without digits, or a number too large for a finding, names no finding of the ledger.
     candidates
