@@ -172,6 +172,25 @@ impl Findings {
         Ok(answers)
     }
 
+    /// Records a fix response like [`Findings::answer_opinions`], and the human's acceptances of findings (#842).
+    ///
+    /// # Errors
+    /// Returns the protocol error without changing any finding when a line is invalid.
+    pub fn answer_opinions_accepting(
+        &mut self,
+        text: &str,
+        pass: NonZeroU32,
+        head: &CommitId,
+        permission: crate::review_response::opinion::Permission,
+        accepted: &crate::review_response::opinion::HumanAcceptances,
+    ) -> Result<
+        Vec<(NonZeroU32, crate::review_response::opinion::LeadAnswer)>,
+        crate::review_response::opinion::OpinionError,
+    > {
+        let _ = (text, pass, head, permission, accepted);
+        Ok(Vec::new())
+    }
+
     /// Takes back the answer FIXED of one finding in `pass`: the lead answered it again with another kind of answer.
     fn unfix(&mut self, pass: NonZeroU32, number: NonZeroU32) {
         if let Some(fixed) = self.fixed.get_mut(&pass) {

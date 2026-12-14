@@ -97,7 +97,7 @@ impl Record {
         let status = match self.status {
             FindingStatus::Open => 0,
             FindingStatus::NotConfirmed => 1,
-            FindingStatus::Resolved => 2,
+            FindingStatus::Resolved | FindingStatus::AcceptedByHuman => 2,
         };
         let severity = match self.severity {
             Severity::Minor => 0,

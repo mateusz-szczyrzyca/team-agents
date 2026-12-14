@@ -163,3 +163,54 @@ fn a_ledger_of_entries_numbered_in_order_keeps_them() {
         assert_eq!(ledger.comment, None);
     }
 }
+
+/// A ledger of one blocker, numbered 1, reported in pass 1.
+fn ledger_with_a_blocker() -> Findings {
+    let mut entry = recorded(1);
+    entry.finding.severity = Severity::Blocker;
+    Findings::new(vec![entry]).unwrap()
+}
+
+#[test]
+fn an_accepted_finding_is_settled_and_kept_across_a_save() {
+    let mut ledger = ledger_with_a_blocker();
+    let head = "0123456789abcdef0123456789abcdef01234567"
+        .parse::<crate::state::CommitId>()
+        .unwrap();
+    let mut accepted = crate::review_response::opinion::HumanAcceptances::default();
+    accepted.insert(NonZeroU32::new(8).unwrap(), NonZeroU32::MIN);
+
+    let answers = ledger.answer_opinions_accepting(
+        "FINDING 1: ACCEPTED — questions-8: known limitation",
+        NonZeroU32::MIN,
+        &head,
+        crate::review_response::opinion::Permission::Disabled,
+        &accepted,
+    );
+
+    assert!(answers.is_ok(), "{answers:?}");
+    assert_eq!(ledger.entries()[0].status, FindingStatus::AcceptedByHuman);
+    assert_eq!(ledger.open(), Vec::new());
+    let saved = serde_json::to_string(&ledger).unwrap();
+    let restored: Findings = serde_json::from_str(&saved).unwrap();
+    assert_eq!(restored, ledger);
+    assert_eq!(
+        restored.accepted.get(&NonZeroU32::MIN),
+        Some(&Acceptance {
+            questions: NonZeroU32::new(8).unwrap(),
+            why: "known limitation".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn a_ledger_without_accepted_reads_as_before() {
+    let saved = include_str!("../../../tests/fixtures/findings-before-accepted.json");
+
+    let ledger: Findings = serde_json::from_str(saved).unwrap();
+
+    assert_eq!(ledger.entries().len(), 1);
+    assert_eq!(ledger.entries()[0].status, FindingStatus::Open);
+    assert!(ledger.accepted.is_empty());
+    assert!(!serde_json::to_string(&ledger).unwrap().contains("accepted"));
+}
