@@ -144,3 +144,23 @@ async fn an_unreadable_description_without_a_copy_is_reported_by_publication() {
         crate::daemon::owner::rounds::PublishError::Description { .. }
     ));
 }
+
+#[tokio::test]
+async fn a_baseline_description_taken_at_startup_is_the_one_publication_reads() {
+    let daemon = crate::daemon::owner::fixture::Daemon::new(&crate::fixtures::solo_state(), None);
+    let live = daemon.home.task_dir(&crate::fixtures::task(1));
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::write(live.join("description.md"), "baseline run text").unwrap();
+    {
+        let store = agent_runtime::store::StateStore::open(daemon.home.clone())
+            .await
+            .unwrap();
+        store.migrate_records().await.unwrap();
+    }
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let text = owner
+        .lead_description_of(&crate::fixtures::task(1), None)
+        .await
+        .unwrap();
+    assert!(text.contains("baseline run text"), "{text}");
+}
