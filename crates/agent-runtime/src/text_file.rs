@@ -8,6 +8,11 @@ use std::string::FromUtf8Error;
 
 use tokio::io::AsyncReadExt;
 
+/// `O_NONBLOCK` of Linux (the home runs on Linux only, as its service units do): an open of a FIFO returns at once
+/// instead of waiting for a writer. The value is the same on x86-64 and aarch64; `libc` is not a dependency of this
+/// crate, so the constant is written here.
+const O_NONBLOCK: i32 = 0o4000;
+
 /// Why a text file could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum TextFileError {
@@ -42,12 +47,23 @@ pub struct TextFile {
 /// # Errors
 /// [`TextFileError`].
 pub async fn read_text_file(path: &Path, limit: usize) -> Result<Option<TextFile>, TextFileError> {
-    let file = match tokio::fs::File::open(path).await {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.read(true).custom_flags(O_NONBLOCK);
+    let file = match options.open(path).await {
         Ok(file) => file,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(TextFileError::Read(source)),
     };
-    let mode = file.metadata().await.map_err(TextFileError::Read)?.mode();
+    let metadata = file.metadata().await.map_err(TextFileError::Read)?;
+    // A FIFO, a socket or a device is not text the home holds: a read of it waits for a writer, or never ends. It is
+    // refused as a read error whose source says why (a new variant would change every match on this error).
+    if !metadata.file_type().is_file() {
+        return Err(TextFileError::Read(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file: a FIFO, a socket or a device is refused",
+        )));
+    }
+    let mode = metadata.mode();
     // One byte more than the limit tells a file that is too long from one that has exactly the limit.
     let bound = u64::try_from(limit).map_or(u64::MAX, |limit| limit.saturating_add(1));
     let mut bytes = Vec::new();
