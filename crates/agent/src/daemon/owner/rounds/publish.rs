@@ -1147,6 +1147,24 @@ impl Owner {
         Ok(split)
     }
 
+    /// Reads the authoritative base only when publication needs the finished lead's ancestry.
+    async fn publication_ancestry(
+        &mut self,
+        lead: &Lead,
+        git: &Git,
+        tip: &CommitId,
+    ) -> Result<(Option<Revision>, bool), PublishError> {
+        if lead.done {
+            let base = self.base_branch(&lead.repo)?;
+            let base = Revision::Commit(self.base_tip(&lead.repo, git, &base).await?);
+            let own_work = !git.is_ancestor(&Revision::Commit(tip.clone()), &base).await?;
+            Ok((Some(base), own_work))
+        } else {
+            // The waiting decision uses ancestry only after the lead finishes.
+            Ok((None, false))
+        }
+    }
+
     /// Pushes the branch of `publication` and opens or updates its pull request when the lead's gate passed at its tip and
     /// the checks before the review let the round go to it.
     pub(super) async fn try_publish(
@@ -1169,15 +1187,7 @@ impl Owner {
             return Ok(Attempt::Nothing);
         }
         let record = self.parts.store.load_gate_record(&lead.task).await?;
-        let (base, own_work) = if lead.done {
-            let base = self.base_branch(&lead.repo)?;
-            let base = Revision::Commit(self.base_tip(&lead.repo, &git, &base).await?);
-            let own_work = !git.is_ancestor(&Revision::Commit(tip.clone()), &base).await?;
-            (Some(base), own_work)
-        } else {
-            // The waiting decision uses ancestry only after the lead finishes.
-            (None, false)
-        };
+        let (base, own_work) = self.publication_ancestry(lead, &git, &tip).await?;
         let waiting = Waiting {
             tip: &tip,
             lead_done: lead.done,
