@@ -227,3 +227,48 @@ async fn removal_records_its_own_event_with_reason_team_bundle_and_bytes() {
     record_team_removed(&mut observed).await;
     assert_eq!(observed.len(), 1);
 }
+
+#[tokio::test]
+async fn removal_takes_the_records_of_its_tasks_with_their_directories() {
+    let mut rig = removal_rig().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+    let task = tasks.first().unwrap();
+    rig.status_is(task, TaskStatus::Waiting).await;
+    Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Stop(ControlRequest {
+                target: Target::Team(team.clone()),
+            }),
+        )
+        .await
+        .unwrap();
+    rig.stop().await.unwrap();
+    let records = rig.home.records_dir(task);
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::write(records.join("gate.json"), "{}").unwrap();
+    std::fs::create_dir_all(rig.home.task_dir(task)).unwrap();
+    rig.start().await;
+    let reply = Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Remove(RemoveRequest {
+                team: team.clone(),
+                force: false,
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(reply, Reply::Removed { .. }),
+        "expected removal, got {reply:?}"
+    );
+    assert!(!records.exists(), "the records of a removed task stay: {records:?}");
+    assert!(!rig.home.task_dir(task).exists());
+    assert_removed_after_restart(&mut rig, task).await.unwrap();
+    rig.stop().await.unwrap();
+}
