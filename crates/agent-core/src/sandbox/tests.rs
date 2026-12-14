@@ -114,10 +114,22 @@ fn writes_mode_includes_all_writable_places_and_no_readable_list() {
             "/home/dev/repos/team-agents/.git/worktrees/task-a",
             "/home/dev/agents-home/bus",
             "/tmp",
-            "/home/dev/.cargo",
-            "/home/dev/.rustup",
-            "/home/dev/go",
-            "/home/dev/.cache",
+            {
+                assert_none_present(
+                    rules.writable(),
+                    &[
+                        "/home/dev/.cargo",
+                        "/home/dev/.rustup",
+                        "/home/dev/go",
+                        "/home/dev/.cache",
+                    ],
+                    "shared caches",
+                );
+                "/home/dev/agents-home/tasks/task-a/cache/cargo"
+            },
+            "/home/dev/agents-home/tasks/task-a/cache/go",
+            "/home/dev/agents-home/tasks/task-a/cache/go-build",
+            "/home/dev/agents-home/tasks/task-a/cache/xdg",
             "/home/dev/.claude",
             "/home/dev/.claude.json",
             "/home/dev/.serena",
