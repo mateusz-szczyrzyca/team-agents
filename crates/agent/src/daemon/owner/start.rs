@@ -184,7 +184,7 @@ struct AgentSetup {
 }
 
 /// Whether the run of `participant` is sandboxed: its agent's effective sandbox mode is not `off`.
-fn sandboxed_run(config: &Config, participant: &Participant) -> bool {
+pub(super) fn sandboxed_run(config: &Config, participant: &Participant) -> bool {
     let mode = match participant {
         Participant::Normal(name) | Participant::Worker(name) => config.sandbox_mode_of(name),
         Participant::Investigator(name) => config.sandbox_mode_of(&AgentName::from(name)),

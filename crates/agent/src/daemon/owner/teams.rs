@@ -14,7 +14,7 @@ use std::num::NonZeroU32;
 use std::str::FromStr;
 
 use agent_core::cli::{McpServerKind, RunMode};
-use agent_core::config::{AbsolutePath, CommandLine, Config, PublicationMode, SandboxMode};
+use agent_core::config::{AbsolutePath, CommandLine, Config, PublicationMode};
 use agent_core::decide::account_slot::{AccountSlot, slot_of};
 use agent_core::decide::assign::first_free_worker;
 use agent_core::decide::pool::{
@@ -1934,7 +1934,10 @@ impl Owner {
                 team_items: &[],
                 checkpoint: None,
                 serena: Serena::Without,
-                sandboxed: self.parts.settings.config.sandbox_mode_of(worker_name) != SandboxMode::Off,
+                sandboxed: super::start::sandboxed_run(
+                    &self.parts.settings.config,
+                    &agent_core::state::Participant::Worker(worker_name.clone()),
+                ),
             };
             let texts = PromptTexts {
                 harness: &self.parts.texts,
