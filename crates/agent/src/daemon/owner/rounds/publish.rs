@@ -1169,13 +1169,20 @@ impl Owner {
             return Ok(Attempt::Nothing);
         }
         let record = self.parts.store.load_gate_record(&lead.task).await?;
-        let base = self.base_branch(&lead.repo)?;
-        let base = Revision::Commit(self.base_tip(&lead.repo, &git, &base).await?);
+        let (base, own_work) = if lead.done {
+            let base = self.base_branch(&lead.repo)?;
+            let base = Revision::Commit(self.base_tip(&lead.repo, &git, &base).await?);
+            let own_work = !git.is_ancestor(&Revision::Commit(tip.clone()), &base).await?;
+            (Some(base), own_work)
+        } else {
+            // The waiting decision uses ancestry only after the lead finishes.
+            (None, false)
+        };
         let waiting = Waiting {
             tip: &tip,
             lead_done: lead.done,
             // A tip contained in the fetched remote base carries no work of the lead's own.
-            own_work: !git.is_ancestor(&Revision::Commit(tip.clone()), &base).await?,
+            own_work,
             record: record.as_ref(),
             harness_gate: match own {
                 Own::NotRun | Own::Running => HarnessGate::NotRun,
@@ -1183,11 +1190,11 @@ impl Owner {
                 Own::Ran { retry: true } => HarnessGate::Retried,
             },
         };
-        let record = match (gate_step(&waiting), record) {
-            (GateStep::Publish, Some(record)) => record,
-            (GateStep::Publish | GateStep::Wait, _) => return Ok(Attempt::Nothing),
+        let record = match (gate_step(&waiting), record, base) {
+            (GateStep::Publish, Some(record), _) => record,
+            (GateStep::Publish | GateStep::Wait, _, _) => return Ok(Attempt::Nothing),
             // The gate of the harness runs in the worktree: it sees the tip of the item's branch only when the worktree has it out.
-            (GateStep::Run | GateStep::Retry, _) if !checked_out => {
+            (GateStep::Run | GateStep::Retry, _, _) if !checked_out => {
                 let checked_out = super::super::item_branch::named(git.current_branch().await?.as_ref());
                 return Ok(Attempt::OffBranch {
                     tip,
@@ -1195,15 +1202,15 @@ impl Owner {
                     checked_out,
                 });
             }
-            (GateStep::Run, _) => {
+            (GateStep::Run, _, _) => {
                 self.start_own_gate(&lead.task, &tip, false);
                 return Ok(Attempt::Nothing);
             }
-            (GateStep::Retry, _) => {
+            (GateStep::Retry, _, _) => {
                 self.start_own_gate(&lead.task, &tip, true);
                 return Ok(Attempt::Nothing);
             }
-            (GateStep::SendBack(GateHold::NoCommit), _) if lead.done => {
+            (GateStep::SendBack(GateHold::NoCommit), _, Some(base)) => {
                 if let Publish::Open { items } = &publication.publish
                     && let Some(team) = self.parts.state.team(site.team)
                 {
@@ -1241,7 +1248,7 @@ impl Owner {
                     hold: GateHold::NoCommit,
                 });
             }
-            (GateStep::SendBack(hold), _) => return Ok(Attempt::SentBack { tip, hold }),
+            (GateStep::SendBack(hold), _, _) => return Ok(Attempt::SentBack { tip, hold }),
         };
         let ready = Ready { git, tip, record };
         // The checkpoints of the steps so far are in the history before the branch is pushed.
