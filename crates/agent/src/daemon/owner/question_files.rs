@@ -221,18 +221,19 @@ pub(super) async fn take_run_file(
         Err(source) => return Err(RecordsError::Read { path, source }),
     };
     let Some(bytes) = current else {
+        replace_text_file(&published, text, mode)
+            .await
+            .map_err(|source| RecordsError::Write {
+                path: published,
+                source,
+            })?;
         match create_new_text_file(&path, text, mode).await {
             Ok(()) => {}
             // A copy made meanwhile is the one of that writer: it is kept as it is.
             Err(ReplaceError::Write { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
             Err(source) => return Err(RecordsError::Write { path, source }),
         }
-        return replace_text_file(&published, text, mode)
-            .await
-            .map_err(|source| RecordsError::Write {
-                path: published,
-                source,
-            });
+        return Ok(());
     };
     if bytes == text.as_bytes() {
         return Ok(());
