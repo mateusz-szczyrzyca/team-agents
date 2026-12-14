@@ -665,18 +665,29 @@ no round (it had none to open). Version 1 is read only through this migration; t
 
 Each is derived or lives elsewhere, so that there is one place for it:
 
+Daemon-authored task records live in `AGENTS_HOME/records/<task>/`: current and previous gate results,
+`checks.json`, `review-pr<n>-pass<p>.md` reports, `context.json`, `findings-shown.json`,
+`worker-steps.json`, `worker-step-{claims,refusals,returns,notices}.json` and `worker-recovery-<n>.json`.
+They are outside a run's writable places and outside its readable places in full sandbox mode.
+At the first upgraded daemon start, these files are renamed from `tasks/<task>/` before any task resumes.
+An existing protected record wins; its old counterpart is renamed to `<name>.old` in the task directory.
+The typed `records_moved` event lists the files for each migrated task. The durable marker
+`records/.daemon-records-migrated` prevents importing writable files at subsequent starts.
+Removing a task removes its protected records too. Run-authored review findings, descriptions,
+session prompts and questions keep their existing locations in this part of the migration.
+
 - **The configuration** — read from `agents.toml`; the state refers to it by name (`repo`, the names of agents). A
   name that the configuration no longer has is the daemon's problem to report, not a reason to refuse the state.
 - **The text of questions and answers** — in `questions-<number>.md`.
 - **The first prompt of the current session** — `tasks/<task>/session-prompt.md`, written before every new session starts and overwritten by the next new session. Resumed runs leave it unchanged; older tasks may not have it until a new session starts.
 - **Activity** — what a run did, in its activity log, and what the human did to the task (`{"kind":"control","action":"pause","by":{"kind":"cli"}}`, and an `info` line for an answer); the state keeps only how a run began and ended.
 - **Review reports, gate output** — in files; the state keeps their verdicts and paths. A gate run is in
-  `tasks/<task>/gate-<n>.log` (its output) and `tasks/<task>/gate.json`, the task's last **gate record**
+  `tasks/<task>/gate-<n>.log` (its output) and `records/<task>/gate.json`, the task's last **gate record**
   `{"tree":"clean"|"not_clean","result":{head, finished_at, outcome, log}}`: the daemon's own record of the run, which says
   whether the tree was clean at the start and at the end of the command (a changed or untracked file, a moved `HEAD`, or a
   merge waiting to be committed, is not). Only a `passed` on
   a `clean` tree is a pass of `head`. The previous record, in the same format, is retained in optional
-  `tasks/<task>/gate-previous.json` before replacing the latest record. This lets descriptions disclose a pass
+  `records/<task>/gate-previous.json` before replacing the latest record. This lets descriptions disclose a pass
   after a failure at the same commit. An older task directory without it reads as before.
 - **The try of a request** — optional `tasks/<worker task>/worker-try-<n>.json`, `{"number": 2, "earlier": ["why the first result did not serve"]}`, written when a request is given to a worker for the second time and removed when the request is answered; a request without it is on its first try. An unknown field is refused. The settlement `again` of a request's file (`{"settled": "again", "reasons": [...]}`) keeps the first worker's file until the bus has the request with another worker.
 - **The request of a worker whose run has ended** — optional `tasks/<worker task>/worker-request-<n>.json`, written by the
@@ -690,7 +701,7 @@ Each is derived or lives elsewhere, so that there is one place for it:
   stages; an unknown field is refused, and a file that is refused, cut short or cannot be read is set aside as
   `worker-request-<n>.json.damaged` (kept, never read again), logged (`worker_request_damaged`, with its name) and its request is
   answered as a wrong result, while the other files are read. `base` is the commit the worker's worktree was at when the request was given to it. A task directory without such files reads as before.
-- **An opt-in recovery journal** — optional `tasks/<requester task>/worker-recovery-<n>.json`.
+- **An opt-in recovery journal** — optional `records/<requester task>/worker-recovery-<n>.json`.
   New local requests carry an optional bus `recovery` marker; the daemon prepares their journal before launching.
   Older requests lack that marker and retain their previous handling. An optional bus `attempt_run` binds the current execution.
   Absence means legacy handling, including for open requests from an older version. Loading never creates a journal.
@@ -727,7 +738,7 @@ Each is derived or lives elsewhere, so that there is one place for it:
 - **Lead contribution to the PR description** — optional `tasks/<lead>/description.md`, outside the repository,
   read as UTF-8 with a 1 MiB limit. The harness combines it with its own header, measured Size, recorded Gate
   and TEST-FIX disclosure. Missing or empty text does not block a round. It is not part of `state.json`.
-- **The checks before a review** — `tasks/<lead>/checks.json`, the **checks record** of a team's lead, written by the daemon only:
+- **The checks before a review** — `records/<lead>/checks.json`, the **checks record** of a team's lead, written by the daemon only:
   `{"items": {"<item id>": {"passes": N, "allowed": [<subject>, ...]}}, "asked": {...}, "sent": {...}}`. For each item the passes the
   checks sent its round back and what the human allowed (a subject is `{"path": "tests/a.rs"}`, `"no_tests"`, `"code_before_red"` (since 0.249.0: the round committed production code before its `RED:` commit; an older state has none and loads unchanged) or, since 0.54.0, a commit — see `refused`). Five optional
   keys, left out when empty and absent from a record an earlier daemon wrote (it loads, and its allowances hold as before):
@@ -1125,7 +1136,7 @@ waits for its agent's run in another task, omitted when absent.
 
 ### Durable findings delivery
 
-Each task directory may contain a `findings-shown.json` file that records which findings from other tasks were already
+Each task records directory (`records/<task>/`) may contain a `findings-shown.json` file that records which findings from other tasks were already
 shown at the start of a run. The file contains a JSON object with a `shown` field listing the finding IDs that were
 displayed, such as `{"shown":["F-3","F-8"]}`. When absent, the list of shown findings is considered empty. Selected IDs are added and the file is written before the run starts. Each finding
 is shown at most once per task, even across daemon restarts, when it matches files the task touches. Own findings and
