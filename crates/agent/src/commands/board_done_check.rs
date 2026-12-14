@@ -19,6 +19,7 @@ use agent_runtime::git::{CommitIdentity, Git, GitError, MergeState, Revision, Tr
 use agent_runtime::process::error_chain;
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::{Home, StoreError, read_gate_record};
+use agent_runtime::text_file::TextFileError;
 use clap::Args;
 
 /// The exit status of a no: the bus shows the line on standard output to the submitter.
@@ -158,9 +159,17 @@ pub(crate) async fn answer(home: &Home, task: &str, caller: Caller) -> Result<An
         Caller::HostedBus | Caller::Other => read_gate_record(&home.gate_record_file(&task)).await?,
         // The protected record is what the daemon wrote; the task directory's copy only stands in for a task
         // whose record has not been written or moved yet.
-        Caller::Advisory => match read_gate_record(&home.gate_record_file(&task)).await? {
-            Some(record) => Some(record),
-            None => read_gate_record(&home.task_dir(&task).join("gate.json")).await?,
+        Caller::Advisory => match read_gate_record(&home.gate_record_file(&task)).await {
+            Ok(Some(record)) => Some(record),
+            // No protected record yet, or a sandbox that denies the records directory: the task directory's copy answers.
+            Ok(None) => read_gate_record(&home.task_dir(&task).join("gate.json")).await?,
+            Err(StoreError::ReadTaskFile {
+                source: TextFileError::Read(source),
+                ..
+            }) if matches!(source.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied) => {
+                read_gate_record(&home.task_dir(&task).join("gate.json")).await?
+            }
+            Err(error) => return Err(BoardDoneCheckError::GateRecord(error)),
         },
     };
     Ok(match board_done_verdict(&worktree, record.as_ref()) {
