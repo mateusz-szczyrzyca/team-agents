@@ -154,11 +154,15 @@ pub(crate) async fn answer(home: &Home, task: &str, caller: Caller) -> Result<An
             )));
         }
     };
-    let path = match caller {
-        Caller::Advisory => home.task_dir(&task).join("gate.json"),
-        Caller::HostedBus | Caller::Other => home.gate_record_file(&task),
+    let record = match caller {
+        Caller::HostedBus | Caller::Other => read_gate_record(&home.gate_record_file(&task)).await?,
+        // The protected record is what the daemon wrote; the task directory's copy only stands in for a task
+        // whose record has not been written or moved yet.
+        Caller::Advisory => match read_gate_record(&home.gate_record_file(&task)).await? {
+            Some(record) => Some(record),
+            None => read_gate_record(&home.task_dir(&task).join("gate.json")).await?,
+        },
     };
-    let record = read_gate_record(&path).await?;
     Ok(match board_done_verdict(&worktree, record.as_ref()) {
         Verdict::Yes => Answer::Yes,
         no @ Verdict::No { .. } => Answer::No(no.message()),
