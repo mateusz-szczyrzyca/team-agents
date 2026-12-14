@@ -468,6 +468,61 @@ mod sandbox_prepare_tests {
     }
 
     #[tokio::test]
+    async fn a_sandboxed_start_fetches_the_base_branch_the_context_names() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let origin = dir.path().join("origin.git");
+        let worktree = dir.path().join("wt");
+        let other = dir.path().join("other");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &other, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+        let commit = |message: &str| -> Vec<String> {
+            identity
+                .iter()
+                .chain(["commit", "--allow-empty", "--quiet", "-m", message].iter())
+                .map(|arg| (*arg).to_owned())
+                .collect()
+        };
+        let origin_str = origin.to_str().expect("utf8");
+        git_out(
+            dir.path(),
+            &["init", "--quiet", "--bare", "--initial-branch=master", origin_str],
+        );
+        // The worktree is on `feature`, which origin does not have: only the base can bring `origin/master`.
+        git_out(&worktree, &["init", "--quiet", "--initial-branch=feature"]);
+        let first = commit("first");
+        let first: Vec<&str> = first.iter().map(String::as_str).collect();
+        git_out(&worktree, &first);
+        git_out(&worktree, &["remote", "add", "origin", origin_str]);
+        git_out(&worktree, &["push", "--quiet", "origin", "feature:master"]);
+        git_out(
+            dir.path(),
+            &["clone", "--quiet", origin_str, other.to_str().expect("utf8")],
+        );
+        let second = commit("second");
+        let second: Vec<&str> = second.iter().map(String::as_str).collect();
+        git_out(&other, &second);
+        git_out(&other, &["push", "--quiet", "origin", "master"]);
+        let remote_tip = git_out(&origin, &["rev-parse", "refs/heads/master"]);
+
+        let (parts, job, mut ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        ctx.base_branch = Some(agent_core::ids::BranchName::from_str("master").expect("branch"));
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("writes mode prepares");
+
+        assert_eq!(
+            git_out(&worktree, &["rev-parse", "refs/remotes/origin/master"]),
+            remote_tip,
+            "the base named by the context must be fetched before the start"
+        );
+    }
+
+    #[tokio::test]
     async fn prepare_wraps_cli_with_teammates_in_full_mode() {
         let dir = outside_tmp_dir();
         let home_root = dir.path().join("agents-home");
