@@ -129,6 +129,8 @@
 #                   exists: the test works on the daemon while the run's write is recorded and the run is live
 #   checks-lead-greps  like `checks-lead-holds`, and after `.fake-continue` appears it streams a `Bash` tool_use that
 #                   greps the questions file and ends with STATUS: QUESTIONS
+#   answer-path:RELPATH  waits for .fake-continue, streams a Write for RELPATH under the home, waits for .fake-write, writes
+#                   `**Verdict:** a` + **ANSWERED** into it, and sleeps
 #   answer-other-questions-held  waits for `.fake-continue`, streams a `Write` for every unanswered questions-<digits>.md
 #                   of another task, waits for `.fake-write`, answers it `a` with **ANSWERED**, and ends STATUS: SLEEPING
 #   ask-answered    writes questions-1.md in this task's directory with its own verdict and the marker **ANSWERED**, as an agent
@@ -1543,6 +1545,20 @@ case $action in
       printf '\n**ANSWERED**\n' >> "$qfile"
     done
     result 'Answered the other questions.\nSTATUS: SLEEPING'
+    ;;
+  # `answer-path:RELPATH`: waits for .fake-continue, streams a Write tool_use for RELPATH under the home, waits for .fake-write, then writes
+  # `**Verdict:** a` and **ANSWERED** into it and sleeps. A run that writes a copy of the human's questions this way is what K1 refuses.
+  answer-path:*)
+    relpath=${action#answer-path:}
+    while [[ ! -f .fake-continue ]]; do
+      sleep 0.05
+    done
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"w1","name":"Write","input":{"file_path":"%s"}}]}}\n' "$home/$relpath"
+    while [[ ! -f .fake-write ]]; do
+      sleep 0.05
+    done
+    printf '## 1. Answered by the run?\n**Verdict:** a\n\n**ANSWERED**\n' > "$home/$relpath"
+    result 'Answered the copy.\nSTATUS: SLEEPING'
     ;;
   ask-worker:*)
     # Asks for workers as the agent of this run does, through the agentbus server of the MCP configuration the daemon

@@ -236,7 +236,7 @@ async fn keep_as_asked_writes_asked_copy_and_checked_since_marker() {
 #[tokio::test]
 async fn a_team_run_answering_a_plan_question_is_refused_and_the_file_restored() {
     let mut daemon = with_bounces(&pair_state(), 1);
-    let coord_dir = daemon.scenario(1, "answer-other-questions-held");
+    let coord_dir = daemon.scenario(1, &format!("answer-path:records/{}/questions-1.md", task(2)));
     let member_dir = daemon.scenario(2, "done");
     std::fs::create_dir_all(member_dir.join(".agent")).unwrap();
     std::fs::write(member_dir.join(".agent/plan.md"), UNREADABLE_PLAN).unwrap();
@@ -308,10 +308,11 @@ async fn the_humans_save_of_a_plan_question_is_taken() {
     assert!(!has_self_answered_log(&daemon));
 }
 
+// Predates K1: the run's answer to the copy used to be taken; now it is refused, as in the test above.
 #[tokio::test]
 async fn an_earlier_version_plan_question_without_asked_copy_takes_a_team_run_answer() {
     let mut daemon = with_bounces(&pair_state(), 1);
-    let coord_dir = daemon.scenario(1, "answer-other-questions-held");
+    let coord_dir = daemon.scenario(1, &format!("answer-path:records/{}/questions-1.md", task(2)));
     let member_dir = daemon.scenario(2, "done");
     std::fs::create_dir_all(member_dir.join(".agent")).unwrap();
     std::fs::write(member_dir.join(".agent/plan.md"), UNREADABLE_PLAN).unwrap();
@@ -337,16 +338,17 @@ async fn an_earlier_version_plan_question_without_asked_copy_takes_a_team_run_an
     .await;
 
     std::fs::write(coord_dir.join(".fake-write"), "").unwrap();
-    daemon
-        .state_where("task 2 plan stage to leave Asked without asked copy", |s| {
-            s.find_task(&task(2))
-                .and_then(|f| f.member.plan())
-                .is_some_and(|plan| !matches!(plan.stage(), PlanStage::Asked { .. }))
-        })
-        .await;
+    wait_for("QuestionsSelfAnswered log row", || has_self_answered_log(&daemon)).await;
+    let state = daemon.state();
     daemon.stop().await.unwrap();
 
-    assert!(!has_self_answered_log(&daemon));
+    assert!(has_self_answered_log(&daemon));
+    let member = state.find_task(&task(2)).unwrap().member;
+    assert_eq!(member.status(), TaskStatus::Questions);
+    assert_eq!(
+        member.open_question().map(agent_core::state::Question::number),
+        Some(nz(1))
+    );
 }
 
 #[tokio::test]

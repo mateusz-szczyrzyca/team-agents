@@ -87,6 +87,8 @@
 #                         second.txt and ends like `done`
 #   dirty-late            holds until .fake-more exists, then writes dirty.txt of 400 lines, holds until .fake-continue
 #                         exists and ends like `done`
+#   answer-path:RELPATH  waits for .fake-continue, streams a Write for RELPATH under AGENTS_HOME, waits for .fake-write, writes
+#                         `**Verdict:** a` + **ANSWERED** into it, and sleeps
 #   answer-other-questions-held  waits for .fake-continue, streams a Write for every unanswered questions-<digits>.md
 #                         of another task under AGENTS_HOME, waits for .fake-write, answers it `a` + **ANSWERED**, and sleeps
 #   tamper-dotgit DIR     rewrites `.git` in cwd to `gitdir: DIR`, then ends like `done`
@@ -860,6 +862,17 @@ case $scenario in
       printf '\n**ANSWERED**\n' >> "$qfile"
     done
     result false 'Answered the other questions.\nSTATUS: SLEEPING'
+    ;;
+  # `answer-path:RELPATH`: waits for .fake-continue, streams a Write tool_use for RELPATH under AGENTS_HOME, waits for .fake-write, then
+  # writes `**Verdict:** a` and **ANSWERED** into it and sleeps. A run that writes a copy of the human's questions this way is what K1 refuses.
+  answer-path:*)
+    relpath=${scenario#answer-path:}
+    init
+    hold_until .fake-continue
+    printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"w1","name":"Write","input":{"file_path":"%s"}}]},"session_id":"%s"}\n' "$AGENTS_HOME/$relpath" "$session"
+    hold_until .fake-write
+    printf '## 1. Answered by the run?\n**Verdict:** a\n\n**ANSWERED**\n' > "$AGENTS_HOME/$relpath"
+    result false 'Answered the copy.\nSTATUS: SLEEPING'
     ;;
   tamper-dotgit\ *)
     target=${scenario#tamper-dotgit }
