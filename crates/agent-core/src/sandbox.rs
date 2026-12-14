@@ -529,6 +529,7 @@ impl SafetyFilter {
         let mut secrets: Vec<PathBuf> = HOME_SECRET_DIRS.iter().map(|rel| home.join(rel)).collect();
         secrets.extend(ABSOLUTE_SECRET_DIRS.iter().copied().map(PathBuf::from));
         secrets.push(agents_home.join("secrets.toml"));
+        secrets.push(agents_home.join("records"));
         Self {
             secrets,
             agents_home,
