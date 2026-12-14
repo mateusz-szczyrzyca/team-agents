@@ -46,6 +46,13 @@ pub(crate) enum RecordsError {
         /// What the operating system said.
         source: io::Error,
     },
+    /// A questions file of the task's directory is not a plain file (a link or a directory): it is not moved, since the
+    /// records would keep a name that a run can write.
+    #[error("the questions file {path:?} is not a plain file: it is not moved into the records")]
+    NotPlainFile {
+        /// The file in the task's directory.
+        path: PathBuf,
+    },
     /// The copy of the questions in the records cannot be written.
     #[error("cannot write the questions file {path:?} in the records")]
     Write {

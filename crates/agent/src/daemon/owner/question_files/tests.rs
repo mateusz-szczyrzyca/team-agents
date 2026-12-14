@@ -17,6 +17,7 @@ use agent_runtime::store::Home;
 use super::super::fixture::{Daemon, PATIENCE, pair_state};
 use super::super::plan::PlanQuestion;
 use super::{SetAside, keep_as_asked, set_aside_stray};
+use super::RecordsError;
 use crate::fixtures::{at, solo_state, task, team_id};
 
 /// Builds a temporary [`Home`] for unit tests.
@@ -422,4 +423,40 @@ fn a_verdict_answered_under_a_blank_line_is_taken_out_of_the_copy() {
 
     assert!(taken);
     assert!(!copy_holds_an_answer(&copy), "the copy still holds an answer: {copy:?}");
+}
+
+#[tokio::test]
+async fn a_moved_question_keeps_no_name_in_the_task_directory_that_can_change_the_record() {
+    let (_dir, home) = temp_home();
+    let task_id = sample_task();
+    let task_dir = home.task_dir(&task_id);
+    std::fs::create_dir_all(&task_dir).unwrap();
+    let from = home.task_dir(&task_id).join("questions-1.md");
+    std::fs::write(&from, "## 1. Split?\n").unwrap();
+    // A second name of the same file in the task's directory: a run that wrote it before the upgrade keeps it.
+    let alias = task_dir.join("alias.md");
+    std::fs::hard_link(&from, &alias).unwrap();
+
+    super::move_to_records(&home, &task_id, nz(1)).await.unwrap();
+    std::fs::write(&alias, "**Verdict:** a)\n**ANSWERED**\n").unwrap();
+
+    let record = std::fs::read_to_string(home.questions_file(&task_id, nz(1))).unwrap();
+    assert_eq!(record, "## 1. Split?\n");
+}
+
+#[tokio::test]
+async fn a_symbolic_link_in_the_task_directory_is_not_moved_into_the_records() {
+    let (dir, home) = temp_home();
+    let task_id = sample_task();
+    let task_dir = home.task_dir(&task_id);
+    std::fs::create_dir_all(&task_dir).unwrap();
+    let target = dir.path().join("elsewhere.md");
+    std::fs::write(&target, "## 1. Split?\n").unwrap();
+    let link = task_dir.join("questions-1.md");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let result = super::move_to_records(&home, &task_id, nz(1)).await;
+
+    assert!(matches!(result, Err(RecordsError::NotPlainFile { ref path }) if *path == link), "{result:?}");
+    assert!(!home.questions_file(&task_id, nz(1)).exists());
 }
