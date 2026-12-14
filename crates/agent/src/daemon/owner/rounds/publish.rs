@@ -1755,7 +1755,7 @@ impl Owner {
             // No copy: the intake refused the run's file, or the run wrote none. The run's own file is read only to report
             // a refusal, so that an unreadable description is not published as empty; its text is never taken from it.
             let live = self.parts.store.home().task_dir(task).join(name);
-            agent_runtime::text_file::read_text_file(&live, MAX_DESCRIPTION_BYTES)
+            agent_runtime::text_file::read_run_input(&live, MAX_DESCRIPTION_BYTES)
                 .await
                 .map_err(|source| PublishError::Description { path: live, source })?;
         }
