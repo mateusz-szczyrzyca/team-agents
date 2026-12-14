@@ -766,8 +766,6 @@ async fn findings_block(
     Ok(findings.join("\n\n"))
 }
 
-/// Writes `findings` to `file`. The findings are in the prompt either way: a file that cannot be written is a warning, and
-/// a prompt names only a file that is there.
 /// Keeps the findings of a fix pass in its protected record, which the daemon reads, and in the copy the run reads; the
 /// copy is never read back. A failed write is logged for each file, as before the records moved.
 async fn keep_findings_file(protected: &std::path::Path, copy: &std::path::Path, findings: &str) {

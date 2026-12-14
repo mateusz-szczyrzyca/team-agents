@@ -681,10 +681,13 @@ The session prompt (`session-prompt.md`) and the fix-pass findings (`fix-pass-<n
 older `fix-pass-<n>-findings.md`) are daemon records too. They are moved once by a second marker,
 `records/.daemon-records-migrated-2`. A run reads a disposable copy of each in `tasks/<task>/`, written at the run's
 start; the daemon never reads that copy back.
-A run's PR description (`description.md`, `description-<item>.md`) and its review findings
-(`review-pr<n>-pass<p>-findings.md`) stay in `tasks/<task>/`, where the run writes them. The daemon copies them into
-`records/<task>/` when the run ends, or when a lead's run is not live at a look at the description, and reads only
-the copies. A copy whose input the run removed is removed. Questions files stay in the task directory.
+A run's PR description (`description.md`, `description-<item>.md`) stays in `tasks/<task>/`, where the run writes
+it. The daemon copies it into `records/<task>/` when the run ends, or when a lead's run is not live at a look at the
+description, and reads only the copy. An input whose text equals its copy keeps the copy file. A copy whose input the
+run removed is removed, and an input that cannot be read (not UTF-8, larger than 1 MiB, or not a file) loses its copy
+alone. At the first start after the upgrade the descriptions of every task are copied once. The review findings
+(`review-pr<n>-pass<p>-findings.md`) are not copied: the checkpoints of a review read them in `tasks/<task>/`, to tell
+that they changed, and no decision reads them. Questions files stay in the task directory.
 Removing a task removes its protected records too.
 
 - **The configuration** — read from `agents.toml`; the state refers to it by name (`repo`, the names of agents). A
