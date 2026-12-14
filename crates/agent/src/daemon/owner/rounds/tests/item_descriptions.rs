@@ -109,3 +109,38 @@ async fn an_empty_item_description_does_not_publish_the_legacy_file() {
     assert!(body.contains("The lead supplied no description."), "{body}");
     assert!(!body.contains("Old contribution"), "{body}");
 }
+
+#[tokio::test]
+async fn a_live_run_rewriting_its_description_reaches_no_publication() {
+    let mut daemon = crate::daemon::owner::fixture::Daemon::new(&crate::fixtures::solo_state(), None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let records = daemon.home.records_dir(&crate::fixtures::task(1));
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::write(records.join("description.md"), "taken at the last run end").unwrap();
+    let live = daemon.home.task_dir(&crate::fixtures::task(1));
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::write(live.join("description.md"), "rewritten by the live run").unwrap();
+    let text = owner
+        .lead_description_of(&crate::fixtures::task(1), None)
+        .await
+        .unwrap();
+    assert!(text.contains("taken at the last run end"), "{text}");
+    assert!(!text.contains("rewritten by the live run"), "{text}");
+}
+
+#[tokio::test]
+async fn an_unreadable_description_without_a_copy_is_reported_by_publication() {
+    let mut daemon = crate::daemon::owner::fixture::Daemon::new(&crate::fixtures::solo_state(), None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let live = daemon.home.task_dir(&crate::fixtures::task(1));
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::write(live.join("description.md"), [0xff_u8, 0xfe]).unwrap();
+    let error = owner
+        .lead_description_of(&crate::fixtures::task(1), None)
+        .await
+        .expect_err("a refused description is reported, not published as empty");
+    assert!(matches!(
+        error,
+        crate::daemon::owner::rounds::PublishError::Description { .. }
+    ));
+}
