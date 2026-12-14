@@ -20,7 +20,7 @@ use tempfile::NamedTempFile;
 use tokio::io::AsyncReadExt;
 use tokio::task::JoinError;
 
-use crate::text_file::{TextFileError, read_text_file};
+use crate::text_file::{TextFileError, read_run_input, read_text_file};
 
 mod records;
 
@@ -831,7 +831,7 @@ impl StateStore {
         for name in inputs {
             let source = directory.join(&name);
             let target = destination.join(&name);
-            let read = match read_text_file(&source, records::RUN_INPUT_BYTES).await {
+            let read = match read_run_input(&source, records::RUN_INPUT_BYTES).await {
                 Ok(read) => read,
                 // A refused input is that input's failure only: its copy goes, the run's end goes on, and publication
                 // reports the description when it has no copy (`lead_description_of`). No event is logged here: the

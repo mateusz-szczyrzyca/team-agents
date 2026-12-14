@@ -13,6 +13,10 @@ use tokio::io::AsyncReadExt;
 /// crate, so the constant is written here.
 const O_NONBLOCK: i32 = 0o4000;
 
+/// `O_NOFOLLOW` of Linux: an open of a symbolic link fails instead of opening its target. The value is the same on
+/// x86-64 and aarch64.
+const O_NOFOLLOW: i32 = 0o400_000;
+
 /// Why a text file could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum TextFileError {
@@ -47,8 +51,22 @@ pub struct TextFile {
 /// # Errors
 /// [`TextFileError`].
 pub async fn read_text_file(path: &Path, limit: usize) -> Result<Option<TextFile>, TextFileError> {
+    read_with_flags(path, limit, O_NONBLOCK).await
+}
+
+/// Reads a file that a run wrote, like [`read_text_file`], but never follows a symbolic link: the open fails when
+/// `path` is one, so a run cannot make the daemon read a file outside its task directory by pointing a name at it.
+///
+/// # Errors
+/// [`TextFileError`]; a symbolic link is a [`TextFileError::Read`].
+pub async fn read_run_input(path: &Path, limit: usize) -> Result<Option<TextFile>, TextFileError> {
+    read_with_flags(path, limit, O_NONBLOCK | O_NOFOLLOW).await
+}
+
+/// Reads like [`read_text_file`] with the open flags `flags` on top of the read.
+async fn read_with_flags(path: &Path, limit: usize, flags: i32) -> Result<Option<TextFile>, TextFileError> {
     let mut options = tokio::fs::OpenOptions::new();
-    options.read(true).custom_flags(O_NONBLOCK);
+    options.read(true).custom_flags(flags);
     let file = match options.open(path).await {
         Ok(file) => file,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
