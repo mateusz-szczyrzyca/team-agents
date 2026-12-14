@@ -109,3 +109,44 @@ pub(super) async fn record_records_moved(observed: &mut std::collections::BTreeS
     assert_eq!(moved.task(), Some(&task(1)));
     observed.insert(moved.event());
 }
+
+#[tokio::test]
+async fn records_startup_moves_the_session_prompt_and_fix_pass_findings_of_a_baseline_task() {
+    let mut daemon = Daemon::new(&solo_state(), None);
+    daemon.scenario(1, "done");
+    let legacy = daemon.home.task_dir(&task(1));
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(legacy.join("session-prompt.md"), "baseline session prompt").unwrap();
+    std::fs::write(legacy.join("fix-pass-1-pr7-findings.md"), "baseline finding").unwrap();
+    std::fs::write(legacy.join("description.md"), "run input").unwrap();
+    daemon.start().await;
+    let state = daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+    assert_eq!(state.find_task(&task(1)).unwrap().member.runs().len(), 1);
+    let records = daemon.home.records_dir(&task(1));
+    assert!(!legacy.join("fix-pass-1-pr7-findings.md").exists());
+    assert!(records.join("fix-pass-1-pr7-findings.md").is_file());
+    // The run start lays down the copy the run reads: it matches the protected record.
+    assert_eq!(
+        std::fs::read_to_string(legacy.join("session-prompt.md")).unwrap(),
+        std::fs::read_to_string(records.join("session-prompt.md")).unwrap()
+    );
+    assert_eq!(
+        std::fs::read_to_string(records.join("description.md")).unwrap(),
+        "run input",
+        "the run's description is taken over when the run ends"
+    );
+    let logs = Reader::open(&daemon.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap();
+    let moved: Vec<_> = logs
+        .iter()
+        .filter(|log| log.event() == LogEvent::RecordsMoved)
+        .collect();
+    assert_eq!(moved.len(), 1);
+    let files = moved[0].fields().get("files").unwrap().as_str().unwrap();
+    for name in ["session-prompt.md", "fix-pass-1-pr7-findings.md"] {
+        assert!(files.contains(name), "{files}");
+    }
+}
