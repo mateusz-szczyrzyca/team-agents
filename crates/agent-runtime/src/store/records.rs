@@ -3,25 +3,114 @@
 use std::ffi::OsStr;
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use agent_core::ids::TaskId;
 
 use super::{Home, RECORDS_DIR, StoreError, create_dir, write_temp};
 
-/// Installation-wide marker: later restarts must never import files produced by a run.
+/// Marker of the first category: the gate, checks, context, worker ledgers and review reports. Its presence means that
+/// category has been moved, so a later restart never imports a file that a run has written since.
 const MIGRATED: &str = ".daemon-records-migrated";
 
-/// Moves only daemon-authored records; run-authored inputs remain in the task directory.
+/// Marker of the second category: the session prompt and the fix-pass findings, which the run reads through a copy.
+const MIGRATED_PROMPTS: &str = ".daemon-records-migrated-2";
+
+/// Marker of the run inputs: the startup intake has taken the description of every task that had one in its task
+/// directory, so a later start takes nothing from a task directory a run could have written since.
+const RUN_INPUTS_TAKEN: &str = ".daemon-run-inputs-taken";
+
+/// Selects the file names of one category of records.
+type NameFilter = fn(&str) -> bool;
+
+/// Moves each category of daemon records once, and returns the files moved per task.
 pub(super) fn migrate(home: &Home) -> Result<Vec<(TaskId, Vec<String>)>, StoreError> {
-    let mut moved = Vec::new();
     let root = home.root().join(RECORDS_DIR);
     create_dir(&root)?;
-    match std::fs::symlink_metadata(root.join(MIGRATED)) {
-        Ok(_) => return Ok(moved),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => return Err(StoreError::ListDir { path: root, source }),
+    let categories = [
+        (MIGRATED, is_record as NameFilter),
+        (MIGRATED_PROMPTS, is_prompt_record),
+    ];
+    let mut moved: Vec<(TaskId, Vec<String>)> = Vec::new();
+    for (marker, is_input) in categories {
+        if marked(&root, marker)? {
+            continue;
+        }
+        for (task, files) in move_category(home, is_input)? {
+            match moved.iter_mut().find(|(known, _)| *known == task) {
+                Some((_, known)) => known.extend(files),
+                None => moved.push((task, files)),
+            }
+        }
+        let published = write_temp(&root, b"1\n")?;
+        published
+            .persist(root.join(marker))
+            .map_err(|error| StoreError::Replace {
+                path: root.join(marker),
+                source: error.error,
+            })?;
+        sync_dir(&root)?;
     }
+    for (_, files) in &mut moved {
+        files.sort();
+    }
+    Ok(moved)
+}
+
+/// Whether the startup intake of the run inputs still has to run: its marker is not there yet.
+pub(super) fn run_inputs_pending(home: &Home) -> Result<bool, StoreError> {
+    Ok(!marked(&home.root().join(RECORDS_DIR), RUN_INPUTS_TAKEN)?)
+}
+
+/// Writes the marker of the startup intake of the run inputs, durably, after the intake has run.
+pub(super) fn mark_run_inputs_taken(home: &Home) -> Result<(), StoreError> {
+    let root = home.root().join(RECORDS_DIR);
+    let published = write_temp(&root, b"1\n")?;
+    published
+        .persist(root.join(RUN_INPUTS_TAKEN))
+        .map_err(|error| StoreError::Replace {
+            path: root.join(RUN_INPUTS_TAKEN),
+            source: error.error,
+        })?;
+    sync_dir(&root)
+}
+
+/// Lists the tasks that have a task directory, in no particular order; a file in the tasks directory is not a task.
+pub(super) fn task_directories(home: &Home) -> Result<Vec<TaskId>, StoreError> {
+    let list_error = |source| StoreError::ListDir {
+        path: home.tasks_dir(),
+        source,
+    };
+    let mut tasks = Vec::new();
+    for entry in std::fs::read_dir(home.tasks_dir()).map_err(list_error)? {
+        let entry = entry.map_err(list_error)?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(task) = name.parse::<TaskId>() else { continue };
+        if entry.file_type().map_err(list_error)?.is_dir() {
+            tasks.push(task);
+        }
+    }
+    Ok(tasks)
+}
+
+/// Whether the once-only marker `marker` exists in `root`; a missing marker is the answer `false`, any other failure is an error.
+fn marked(root: &Path, marker: &str) -> Result<bool, StoreError> {
+    match std::fs::symlink_metadata(root.join(marker)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(StoreError::ListDir {
+            path: root.join(marker),
+            source,
+        }),
+    }
+}
+
+/// Moves every file of `home`'s task directories that `is_input` accepts into its task's records directory, and returns
+/// the names moved per task. A file already in the records directory wins and the task directory's copy is set aside.
+fn move_category(home: &Home, is_input: NameFilter) -> Result<Vec<(TaskId, Vec<String>)>, StoreError> {
+    let mut moved = Vec::new();
     let source = home.tasks_dir();
     let list_error = |source| StoreError::ListDir {
         path: home.tasks_dir(),
@@ -45,7 +134,7 @@ pub(super) fn migrate(home: &Home) -> Result<Vec<(TaskId, Vec<String>)>, StoreEr
         };
         for file in std::fs::read_dir(entry.path()).map_err(list_error)? {
             let file = file.map_err(list_error)?;
-            if !file.file_name().to_str().is_some_and(is_record) {
+            if !file.file_name().to_str().is_some_and(is_input) {
                 continue;
             }
             let metadata = file.metadata().map_err(list_error)?;
@@ -89,15 +178,61 @@ pub(super) fn migrate(home: &Home) -> Result<Vec<(TaskId, Vec<String>)>, StoreEr
             moved.push((task, files));
         }
     }
-    let marker = write_temp(&root, b"1\n")?;
-    marker
-        .persist(root.join(MIGRATED))
-        .map_err(|error| StoreError::Replace {
-            path: root.join(MIGRATED),
-            source: error.error,
-        })?;
-    sync_dir(&root)?;
     Ok(moved)
+}
+
+/// The largest run input the intake copies: the bound of a PR description, so a copy never holds more than the daemon reads.
+pub(super) const RUN_INPUT_BYTES: usize = 1 << 20;
+
+/// Names of the run inputs in `dir`; a missing directory has none. A name that is not UTF-8 is not an input the daemon
+/// names, so it is not listed.
+pub(super) fn run_input_names(dir: &Path) -> Result<Vec<String>, StoreError> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(StoreError::ListDir {
+                path: dir.to_owned(),
+                source,
+            });
+        }
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| StoreError::ListDir {
+            path: dir.to_owned(),
+            source,
+        })?;
+        if let Some(name) = entry.file_name().to_str().filter(|name| is_run_input(name)) {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
+/// Removes a copy of a run's input; a copy that is already gone is the wanted state.
+pub(super) fn remove_copy(path: PathBuf) -> Result<(), StoreError> {
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(StoreError::RemoveCopy { path, source }),
+    }
+}
+
+/// Identifies a file that a run writes and the daemon takes over at the run's end: the PR description of the run or of
+/// its item. The review findings are not one: the checkpoint reads them live, and no decision reads them.
+fn is_run_input(name: &str) -> bool {
+    let path = Path::new(name);
+    let Some(stem) = path.file_stem().and_then(OsStr::to_str) else {
+        return false;
+    };
+    let markdown = path.extension() == Some(OsStr::new("md"));
+    name == "description.md" || (markdown && stem.starts_with("description-"))
+}
+
+/// Identifies the second category: the session prompt and the fix-pass findings, which a run reads through a copy.
+fn is_prompt_record(name: &str) -> bool {
+    name == "session-prompt.md" || (name.starts_with("fix-pass-") && name.ends_with("-findings.md"))
 }
 
 /// Identifies the baseline daemon-authored files without importing run-authored inputs.

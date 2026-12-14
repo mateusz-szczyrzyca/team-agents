@@ -6,6 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::string::FromUtf8Error;
 
+use rustix::fs::OFlags;
 use tokio::io::AsyncReadExt;
 
 /// Why a text file could not be read.
@@ -42,12 +43,39 @@ pub struct TextFile {
 /// # Errors
 /// [`TextFileError`].
 pub async fn read_text_file(path: &Path, limit: usize) -> Result<Option<TextFile>, TextFileError> {
-    let file = match tokio::fs::File::open(path).await {
+    read_with_flags(path, limit, OFlags::NONBLOCK).await
+}
+
+/// Reads a file that a run wrote, like [`read_text_file`], but never follows a symbolic link: the open fails when
+/// `path` is one, so a run cannot make the daemon read a file outside its task directory by pointing a name at it.
+///
+/// # Errors
+/// [`TextFileError`]; a symbolic link is a [`TextFileError::Read`].
+pub async fn read_run_input(path: &Path, limit: usize) -> Result<Option<TextFile>, TextFileError> {
+    read_with_flags(path, limit, OFlags::NONBLOCK | OFlags::NOFOLLOW).await
+}
+
+/// Reads like [`read_text_file`] with the open flags `flags` on top of the read. The flags are the Linux values of
+/// `rustix`, so they are right on every architecture the home runs on.
+async fn read_with_flags(path: &Path, limit: usize, flags: OFlags) -> Result<Option<TextFile>, TextFileError> {
+    let mut options = tokio::fs::OpenOptions::new();
+    // `open(2)` takes the flags as a C int: the bits are the same, only the Rust type differs.
+    options.read(true).custom_flags(flags.bits().cast_signed());
+    let file = match options.open(path).await {
         Ok(file) => file,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(TextFileError::Read(source)),
     };
-    let mode = file.metadata().await.map_err(TextFileError::Read)?.mode();
+    let metadata = file.metadata().await.map_err(TextFileError::Read)?;
+    // A FIFO, a socket or a device is not text the home holds: a read of it waits for a writer, or never ends. It is
+    // refused as a read error whose source says why (a new variant would change every match on this error).
+    if !metadata.file_type().is_file() {
+        return Err(TextFileError::Read(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file: a FIFO, a socket or a device is refused",
+        )));
+    }
+    let mode = metadata.mode();
     // One byte more than the limit tells a file that is too long from one that has exactly the limit.
     let bound = u64::try_from(limit).map_or(u64::MAX, |limit| limit.saturating_add(1));
     let mut bytes = Vec::new();

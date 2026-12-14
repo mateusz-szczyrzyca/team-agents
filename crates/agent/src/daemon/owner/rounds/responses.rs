@@ -253,7 +253,7 @@ impl Owner {
             let ItemPhase::Fixing { pr, .. } = item.phase() else {
                 return Ok(());
             };
-            let file = self.parts.store.home().fix_pass_findings_file_of(
+            let file = self.parts.store.home().fix_pass_findings_copy_of(
                 &lead.task,
                 pr.number,
                 item.completed_review_passes(),

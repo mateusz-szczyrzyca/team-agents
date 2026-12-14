@@ -667,14 +667,17 @@ async fn fix_pass_text(
         ));
     }
     let passes = progress.completed_review_passes();
-    let findings_file = ctx
+    let protected = ctx
         .home
         .fix_pass_findings_file_of(found.member.task(), pr.number, passes);
+    let findings_file = ctx
+        .home
+        .fix_pass_findings_copy_of(found.member.task(), pr.number, passes);
     let Some(asked) = progress.fix_passes().last() else {
         return Ok(None);
     };
     let findings = findings_block(ctx, texts, progress, asked, pr.number).await?;
-    keep_findings_file(&findings_file, &findings).await;
+    keep_findings_file(&protected, &findings_file, &findings).await;
     if let Some(correction) = progress
         .findings()
         .and_then(|l| l.disputes())
@@ -763,11 +766,13 @@ async fn findings_block(
     Ok(findings.join("\n\n"))
 }
 
-/// Writes `findings` to `file`. The findings are in the prompt either way: a file that cannot be written is a warning, and
-/// a prompt names only a file that is there.
-async fn keep_findings_file(file: &std::path::Path, findings: &str) {
-    if let Err(error) = replace_text_file(file, findings, 0o600).await {
-        tracing::warn!(path = %file.display(), error = %agent_runtime::process::error_chain(&error), "cannot write the findings of the fix pass to a file");
+/// Keeps the findings of a fix pass in its protected record, which the daemon reads, and in the copy the run reads; the
+/// copy is never read back. A failed write is logged for each file, as before the records moved.
+async fn keep_findings_file(protected: &std::path::Path, copy: &std::path::Path, findings: &str) {
+    for file in [protected, copy] {
+        if let Err(error) = replace_text_file(file, findings, 0o600).await {
+            tracing::warn!(path = %file.display(), error = %agent_runtime::process::error_chain(&error), "cannot write the findings of the fix pass to a file");
+        }
     }
 }
 
@@ -781,10 +786,14 @@ pub(super) async fn keep_response_findings(
         && let Some(asked) = progress.fix_passes().last()
     {
         let findings = findings_block(ctx, texts, progress, asked, pr.number).await?;
-        let file =
-            ctx.home
-                .fix_pass_findings_file_of(found.member.task(), pr.number, progress.completed_review_passes());
-        keep_findings_file(&file, &findings).await;
+        let passes = progress.completed_review_passes();
+        let protected = ctx
+            .home
+            .fix_pass_findings_file_of(found.member.task(), pr.number, passes);
+        let copy = ctx
+            .home
+            .fix_pass_findings_copy_of(found.member.task(), pr.number, passes);
+        keep_findings_file(&protected, &copy, &findings).await;
     }
     Ok(())
 }

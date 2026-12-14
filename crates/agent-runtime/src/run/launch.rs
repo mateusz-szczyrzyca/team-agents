@@ -201,6 +201,25 @@ async fn guard_hooks(parts: &EngineParts, job: &RunJob, git: &Git, run_dir: &Pat
     installed
 }
 
+/// Lays down the copy of the session prompt that the run reads, from the protected record the daemon keeps: the run's
+/// writable directory gets the copy, which is never read back.
+async fn lay_down_session_prompt_copy(parts: &EngineParts, job: &RunJob) -> Result<(), RunError> {
+    let home = parts.store.home();
+    let protected = home.session_prompt_file(&job.task);
+    let text = match tokio::fs::read_to_string(&protected).await {
+        Ok(text) => text,
+        // A task started before the prompt was kept has no record: there is no prompt to copy, as there was none to read.
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(RunError::LayDown {
+                path: protected,
+                source,
+            });
+        }
+    };
+    write_file(&home.session_prompt_copy_file(&job.task), &text).await
+}
+
 /// Writes `content` to `path` (creating parent directories as needed) through a temporary file in the same directory
 /// with mode `0o600` and renames it into place, so a reader — the CLI or a test — that opens the file early sees the
 /// old file or the whole new one, never an empty or half-written one.
@@ -418,6 +437,7 @@ async fn prepare_unsandboxed_with_git(
     if matches!(job.mode, RunMode::New { .. }) {
         write_file(&parts.store.home().session_prompt_file(&job.task), &job.prompt).await?;
     }
+    lay_down_session_prompt_copy(parts, job).await?;
     let run_dir = parts.store.home().run_dir(&job.task, &job.run);
     let (prompt, prompt_in_file) = argument_prompt(parts, job, &run_dir).await?;
     let request = RunRequest {

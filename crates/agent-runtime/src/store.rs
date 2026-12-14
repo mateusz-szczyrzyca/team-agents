@@ -20,7 +20,7 @@ use tempfile::NamedTempFile;
 use tokio::io::AsyncReadExt;
 use tokio::task::JoinError;
 
-use crate::text_file::{TextFileError, read_text_file};
+use crate::text_file::{TextFileError, read_run_input, read_text_file};
 
 mod records;
 
@@ -320,11 +320,19 @@ impl Home {
         self.task_dir(task).join(SANDBOX_STATUS_FILE)
     }
 
-    /// The file with the full text of the findings of fix pass number `pass` that `task`, a lead, is answering, in the
-    /// task's directory. Each pass has a file of its own, so that a pass whose file could not be written never points to the
-    /// findings of the one before.
+    /// The protected file with the full text of the findings of fix pass number `pass` that `task`, a lead, is answering,
+    /// in the task's records directory, which a run cannot write. Each pass has a file of its own, so that a pass whose
+    /// file could not be written never points to the findings of the one before.
     #[must_use]
     pub fn fix_pass_findings_file_of(&self, task: &TaskId, pr: PrNumber, pass: usize) -> PathBuf {
+        self.records_dir(task)
+            .join(format!("fix-pass-{pass}-pr{pr}-findings.md"))
+    }
+
+    /// The disposable copy of the findings of fix pass `pass` that the run of `task` reads, in the task's directory, which
+    /// a run can write: written from the protected file and never read back by the daemon.
+    #[must_use]
+    pub fn fix_pass_findings_copy_of(&self, task: &TaskId, pr: PrNumber, pass: usize) -> PathBuf {
         self.task_dir(task).join(format!("fix-pass-{pass}-pr{pr}-findings.md"))
     }
 
@@ -343,7 +351,7 @@ impl Home {
         if let Some(file) = crate::text_file::read_text_file(&path, limit).await? {
             Ok(Some(file))
         } else {
-            let legacy = self.task_dir(task).join(format!("fix-pass-{pass}-findings.md"));
+            let legacy = self.records_dir(task).join(format!("fix-pass-{pass}-findings.md"));
             crate::text_file::read_text_file(&legacy, limit).await
         }
     }
@@ -418,6 +426,13 @@ impl Home {
     /// The complete first prompt of the task's current session, overwritten when a new session starts.
     #[must_use]
     pub fn session_prompt_file(&self, task: &TaskId) -> PathBuf {
+        self.records_dir(task).join("session-prompt.md")
+    }
+
+    /// The disposable copy of the session prompt that the run of `task` reads, in the task's directory: written at each run
+    /// start and never read back by the daemon.
+    #[must_use]
+    pub fn session_prompt_copy_file(&self, task: &TaskId) -> PathBuf {
         self.task_dir(task).join("session-prompt.md")
     }
 
@@ -521,6 +536,14 @@ pub enum StoreError {
     #[error("cannot remove the leftover temporary file {path:?}")]
     RemoveTemp {
         /// The temporary file.
+        path: PathBuf,
+        /// What the operating system said.
+        source: io::Error,
+    },
+    /// A copy of a run's input cannot be removed, so the daemon would keep reading a file the run deleted.
+    #[error("cannot remove the copy {path:?} of a run's input")]
+    RemoveCopy {
+        /// The copy.
         path: PathBuf,
         /// What the operating system said.
         source: io::Error,
@@ -804,6 +827,72 @@ impl StateStore {
         Ok(Self { home, _lock: lock })
     }
 
+    /// Copies the description files that a run of `task` wrote in its task directory into the protected records
+    /// directory. Review findings are not copied: the checkpoint reads them live from the task directory. Called when a
+    /// run ends, is taken over, or at startup for baseline tasks. The daemon reads the descriptions only through these
+    /// copies, and a description the run removed loses its copy.
+    ///
+    /// An input that cannot be read (not UTF-8, over 1 MiB, or not a file) is refused alone:
+    /// its copy is removed, no error is returned, and the other inputs are still taken. Publication reports a
+    /// description that has no copy.
+    ///
+    /// # Errors
+    /// [`StoreError`] when a directory cannot be listed, or a copy cannot be removed or written.
+    pub async fn intake_run_inputs(&self, task: &TaskId) -> Result<(), StoreError> {
+        let directory = self.home.task_dir(task);
+        let destination = self.home.records_dir(task);
+        let listed = (directory.clone(), destination.clone());
+        let (inputs, copies) = blocking(move || {
+            Ok((
+                records::run_input_names(&listed.0)?,
+                records::run_input_names(&listed.1)?,
+            ))
+        })
+        .await?;
+        for name in copies.into_iter().filter(|name| !inputs.contains(name)) {
+            let path = destination.join(name);
+            blocking(move || records::remove_copy(path)).await?;
+        }
+        for name in inputs {
+            let source = directory.join(&name);
+            let target = destination.join(&name);
+            let read = match read_run_input(&source, records::RUN_INPUT_BYTES).await {
+                Ok(read) => read,
+                // A refused input is that input's failure only: its copy goes, the run's end goes on, and publication
+                // reports the description when it has no copy (`lead_description_of`). No event is logged here: the
+                // refusal is reported by the publication that needs the input.
+                Err(_refusal) => {
+                    blocking(move || records::remove_copy(target)).await?;
+                    continue;
+                }
+            };
+            match read {
+                Some(file) => {
+                    // An input with the copy's text keeps the copy file: every look at an open PR would rewrite it otherwise.
+                    // A copy that cannot be read is replaced, which is the fallback for a copy damaged by someone else.
+                    let current = read_text_file(&target, records::RUN_INPUT_BYTES).await;
+                    if matches!(&current, Ok(Some(copy)) if copy.text == file.text) {
+                        continue;
+                    }
+                    let directory = destination.clone();
+                    blocking(move || {
+                        create_dir(&directory)?;
+                        let temp = write_temp(&directory, file.text.as_bytes())?;
+                        temp.persist(&target).map_err(|error| StoreError::Replace {
+                            path: target,
+                            source: error.error,
+                        })?;
+                        Ok(())
+                    })
+                    .await?;
+                }
+                // The run removed its input after the listing: its copy goes too.
+                None => blocking(move || records::remove_copy(target)).await?,
+            }
+        }
+        Ok(())
+    }
+
     /// Moves legacy daemon-authored records once, before the daemon starts any run.
     ///
     /// # Errors
@@ -819,7 +908,26 @@ impl StateStore {
                 "legacy daemon records moved"
             );
         }
-        Ok(())
+        self.intake_baseline_run_inputs().await
+    }
+
+    /// Takes the run inputs of every task once, at the first start after the upgrade: a task whose run ended before the
+    /// copies existed has its description only in its task directory, and publication reads the copy.
+    ///
+    /// # Errors
+    /// [`StoreError`] when the tasks cannot be listed, an input cannot be copied, or the marker cannot be written.
+    async fn intake_baseline_run_inputs(&self) -> Result<(), StoreError> {
+        let home = self.home.clone();
+        if !blocking(move || records::run_inputs_pending(&home)).await? {
+            return Ok(());
+        }
+        let home = self.home.clone();
+        let tasks = blocking(move || records::task_directories(&home)).await?;
+        for task in &tasks {
+            self.intake_run_inputs(task).await?;
+        }
+        let home = self.home.clone();
+        blocking(move || records::mark_run_inputs_taken(&home)).await
     }
 
     /// The layout of the home.

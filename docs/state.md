@@ -678,8 +678,18 @@ The daemon refreshes an advisory `tasks/<task>/worker-steps.json` copy at run st
 for the run-side commit guard. After saving a gate it also writes an advisory `tasks/<task>/gate.json`
 for external completion checks. Runs may forge these copies; the daemon never reads them back, and
 publication, checks and round limits read only protected records.
-Removing a task removes its protected records too. Run-authored review findings, descriptions,
-session prompts and questions keep their existing locations in this part of the migration.
+The session prompt (`session-prompt.md`) and the fix-pass findings (`fix-pass-<n>-pr<p>-findings.md`, and the
+older `fix-pass-<n>-findings.md`) are daemon records too. They are moved once by a second marker,
+`records/.daemon-records-migrated-2`. A run reads a disposable copy of each in `tasks/<task>/`, written at the run's
+start; the daemon never reads that copy back.
+A run's PR description (`description.md`, `description-<item>.md`) stays in `tasks/<task>/`, where the run writes
+it. The daemon copies it into `records/<task>/` when the run ends, or when a lead's run is not live at a look at the
+description, and takes its text only from the copy. With no copy, publication opens the live file only to report an input it refused (a symbolic link, a FIFO, a file that is not UTF-8 or too large), never to take its text. An input whose text equals its copy keeps the copy file. A copy whose input the
+run removed is removed, and an input that cannot be read (not UTF-8, larger than 1 MiB, or not a file) loses its copy
+alone. At the first start after the upgrade the descriptions of every task are copied once. The review findings
+(`review-pr<n>-pass<p>-findings.md`) are not copied: the checkpoints of a review read them in `tasks/<task>/`, to tell
+that they changed, and no decision reads them. Questions files stay in the task directory.
+Removing a task removes its protected records too.
 
 - **The configuration** — read from `agents.toml`; the state refers to it by name (`repo`, the names of agents). A
   name that the configuration no longer has is the daemon's problem to report, not a reason to refuse the state.
