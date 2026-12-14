@@ -1483,3 +1483,7 @@ mod fix_pass_between_verdicts_tests;
 #[cfg(test)]
 #[path = "rounds/tests/protected_records.rs"]
 mod protected_records_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/base_ref.rs"]
+mod base_ref_tests;

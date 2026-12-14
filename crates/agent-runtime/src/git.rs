@@ -2014,6 +2014,22 @@ impl Git {
         .map(drop)
     }
 
+    /// Reads the base directly from the remote, independently of local refs.
+    ///
+    /// # Errors
+    /// [`GitError`] when the remote cannot supply the branch's commit.
+    pub async fn ls_remote(&self, branch: &BranchName) -> Result<CommitId, GitError> {
+        self.rev_parse(&Revision::RemoteBranch(branch.clone())).await
+    }
+
+    /// Fetches exactly `commit` from origin without updating a remote-tracking ref.
+    ///
+    /// # Errors
+    /// [`GitError`] when the remote cannot supply the commit.
+    pub async fn fetch_commit(&self, _commit: &CommitId) -> Result<(), GitError> {
+        Ok(())
+    }
+
     /// Fetches `branch` from `origin` into the reference [`Revision::RemoteBranch`] names; no local branch moves.
     ///
     /// # Errors

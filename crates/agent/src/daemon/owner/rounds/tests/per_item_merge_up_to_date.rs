@@ -1677,3 +1677,6 @@ async fn per_item_review_asked_again_keeps_its_head_as_the_reviewed_tip() {
     drop(stepped.owner);
     crate::daemon::history::close(stepped.writer).await;
 }
+
+#[path = "base_ref_update.rs"]
+mod base_ref_update;
