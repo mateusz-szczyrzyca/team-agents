@@ -360,3 +360,48 @@ async fn a_refused_split_whose_bus_send_fails_is_recorded_and_explained_in_the_n
     assert!(prompt.contains("Your SPLIT: line was not taken"), "{prompt}");
     assert!(prompt.contains(reason), "{prompt}");
 }
+
+// Rule (#840): a coordinator that ends with `SPLIT: 1.1` while item 1.1 is `Fixing` in its open round is told that the
+// item has its pull request open (and not that it has no open round), and no split plan is recorded.
+#[tokio::test]
+async fn a_split_of_an_item_in_fixing_is_refused_with_open_pull_request_reason() {
+    use agent_core::state::ItemPhase;
+
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "work,split-line:1.1@SLEEPING,sleep"),
+            normal("claude-1", "sleep"),
+            investigator("inv-r1", "review-reasons"),
+            investigator("inv-r2", "review-reasons"),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.start().await;
+    let (id, tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, None)
+        .await;
+
+    rig.item_where("1.1", "fixing", |phase| matches!(phase, ItemPhase::Fixing { .. }))
+        .await;
+    // The third run of the coordinator exists only because the refusal of its second run woke it.
+    rig.prompt(&tasks[0], 3).await;
+    let state = rig.state();
+    rig.stop().await.unwrap();
+
+    let team = state.team(&id).unwrap();
+    let item: agent_core::ids::ItemId = "1.1".parse().unwrap();
+    assert!(matches!(team.item(item).unwrap().phase(), ItemPhase::Fixing { .. }));
+    assert!(team.split_proposal(item).is_none(), "no proposal is saved");
+    assert!(team.splits().is_empty(), "no split plan is recorded");
+    let bus_messages = messages(&rig);
+    assert!(
+        bus_messages.contains("has its pull request open"),
+        "expected open-PR refusal message:\n{bus_messages}"
+    );
+    assert!(
+        !bus_messages.contains("has no open round"),
+        "must not claim the item has no open round:\n{bus_messages}"
+    );
+}
