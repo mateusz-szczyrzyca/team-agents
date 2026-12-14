@@ -72,3 +72,22 @@ async fn records_context_is_written_outside_a_new_runs_writable_task_directory()
     assert_eq!(context.map(|record| record.context), Some(130_000));
     assert!(!daemon.home.task_dir(&task(1)).join("context.json").exists());
 }
+
+#[tokio::test]
+async fn records_launch_refreshes_only_the_advisory_worker_ledger_copy() {
+    let mut daemon = Daemon::new(&solo_state(), None);
+    daemon.scenario(1, "done");
+    let protected = daemon.home.records_dir(&task(1)).join("worker-steps.json");
+    let copy = daemon.home.task_dir(&task(1)).join("worker-steps.json");
+    std::fs::create_dir_all(protected.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    let record = serde_json::to_string(&agent_core::decide::worker_steps::WorkerSteps::default()).unwrap();
+    std::fs::write(&protected, &record).unwrap();
+    std::fs::write(&copy, "forged copy").unwrap();
+    daemon.start().await;
+    daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+    assert!(copy.is_file(), "the run receives an advisory ledger copy");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), record);
+    assert_eq!(std::fs::read_to_string(&protected).unwrap(), record);
+}

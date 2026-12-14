@@ -1042,3 +1042,23 @@ async fn automatic_worker_steps_do_not_return_steps_no_longer_todo_in_the_plan()
         }
     }
 }
+
+#[tokio::test]
+async fn records_worker_assignment_refreshes_an_untrusted_guard_copy() {
+    let (daemon, dispatcher) = setup(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    std::fs::create_dir_all(daemon.home.task_dir(&task(2))).unwrap();
+    let copy = daemon.home.task_dir(&task(2)).join("worker-steps.json");
+    std::fs::write(&copy, "forged copy").unwrap();
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    let trusted = record(&daemon);
+    assert_eq!(
+        std::fs::read_to_string(&copy).unwrap(),
+        serde_json::to_string(&trusted).unwrap()
+    );
+    std::fs::write(&copy, "forged again").unwrap();
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    assert_eq!(record(&daemon), trusted);
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
+}
