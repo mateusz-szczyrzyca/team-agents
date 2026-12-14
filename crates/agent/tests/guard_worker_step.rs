@@ -144,9 +144,9 @@ cat '{}'
         }
 
         fn record(&self, state: &str) {
-            std::fs::create_dir_all(self.home.records_dir(&self.task)).unwrap();
+            std::fs::create_dir_all(self.home.task_dir(&self.task)).unwrap();
             std::fs::write(
-                self.home.records_dir(&self.task).join("worker-steps.json"),
+                self.home.task_dir(&self.task).join("worker-steps.json"),
                 format!("{{\"steps\":{{\"1.1\":{state}}}}}"),
             )
             .unwrap();
@@ -233,7 +233,7 @@ cat '{}'
             "worker result\n"
         );
         let record: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(trial.home.records_dir(&trial.task).join("worker-steps.json")).unwrap(),
+            &std::fs::read_to_string(trial.home.task_dir(&trial.task).join("worker-steps.json")).unwrap(),
         )
         .unwrap();
         assert_eq!(record["steps"]["1.1"]["state"], "out");
@@ -255,7 +255,7 @@ cat '{}'
             git(&trial.holder, &["commit", "-q", "-m", "Change file\n\nStep: 1.1"]);
         }
         let trial = Trial::new();
-        std::fs::create_dir_all(trial.home.records_dir(&trial.task).join("worker-steps.json")).unwrap();
+        std::fs::create_dir_all(trial.home.task_dir(&trial.task).join("worker-steps.json")).unwrap();
         trial.stage();
         git(&trial.holder, &["commit", "-q", "-m", "Change file\n\nStep: 1.1"]);
     }
@@ -303,7 +303,7 @@ cat '{}'
             "holder\n"
         );
         let record: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(trial.home.records_dir(&trial.task).join("worker-steps.json")).unwrap(),
+            &std::fs::read_to_string(trial.home.task_dir(&trial.task).join("worker-steps.json")).unwrap(),
         )
         .unwrap();
         assert_eq!(record["steps"]["1.1"]["state"], "out");
