@@ -18,9 +18,12 @@ fn raw(dir: &Path, args: &[&str]) -> String {
         .env("GIT_COMMITTER_NAME", "Fake")
         .env("GIT_COMMITTER_EMAIL", "fake@example.com")
         .output()
-        .unwrap();
+        .unwrap_or_else(|error| panic!("run fixture git: {error}"));
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    String::from_utf8(output.stdout)
+        .unwrap_or_else(|error| panic!("decode fixture git output: {error}"))
+        .trim()
+        .to_owned()
 }
 
 #[tokio::test]
@@ -51,7 +54,7 @@ async fn remote_lookup_ignores_poisoned_refs_and_refuses_missing_or_unreachable_
     );
     let base = "main".parse().unwrap();
     assert_eq!(git.ls_remote(&base).await.unwrap(), remote);
-    assert!(git.ls_remote(&"missing".parse().unwrap()).await.is_err());
+    git.ls_remote(&"missing".parse().unwrap()).await.unwrap_err();
     let elsewhere = dir.path().join("elsewhere");
     raw(
         dir.path(),
@@ -61,10 +64,10 @@ async fn remote_lookup_ignores_poisoned_refs_and_refuses_missing_or_unreachable_
     raw(&elsewhere, &["push", "-q", "origin", "main"]);
     let next = git.ls_remote(&base).await.unwrap();
     assert_ne!(next, remote);
-    assert!(git.rev_parse(&Revision::Commit(next.clone())).await.is_err());
+    git.rev_parse(&Revision::Commit(next.clone())).await.unwrap_err();
     git.fetch_commit(&next).await.unwrap();
     assert_eq!(git.rev_parse(&Revision::Commit(next.clone())).await.unwrap(), next);
     raw(&repo, &["remote", "set-url", "origin", "/nonexistent/example.git"]);
-    assert!(git.ls_remote(&base).await.is_err());
-    assert!(git.rev_parse(&Revision::RemoteBranch(base)).await.is_ok());
+    git.ls_remote(&base).await.unwrap_err();
+    git.rev_parse(&Revision::RemoteBranch(base)).await.unwrap();
 }
