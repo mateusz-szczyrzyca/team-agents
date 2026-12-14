@@ -1760,8 +1760,12 @@ async fn debug_history_keeps_an_explicit_human_stop_cause_human() {
 #[test]
 fn a_later_artifact_with_the_same_path_replaces_the_earlier_one() {
     let team = team();
-    let mut collection = Collection::new(&team, "2026-11-17T12:00:00Z".parse().unwrap(), Duration::from_secs(120)).unwrap();
+    let mut collection =
+        Collection::new(&team, "2026-11-17T12:00:00Z".parse().unwrap(), Duration::from_secs(120)).unwrap();
     collection.add("gate.json", b"advisory copy".to_vec());
     collection.add("gate.json", b"protected record".to_vec());
-    assert_eq!(collection.artifacts, vec![(std::path::PathBuf::from("gate.json"), b"protected record".to_vec())]);
+    assert_eq!(
+        collection.artifacts,
+        vec![(std::path::PathBuf::from("gate.json"), b"protected record".to_vec())]
+    );
 }
