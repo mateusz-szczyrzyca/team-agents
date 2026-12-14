@@ -2,7 +2,8 @@
 
 use std::io;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 use agent_core::ids::TaskId;
 use agent_core::questions::{ParseError, QuestionsFile};
@@ -128,19 +129,72 @@ pub(super) async fn move_to_records(home: &Home, task: &TaskId, number: NonZeroU
         format!("questions-{number}.run-judged"),
     ];
     for name in names {
-        let from = home.task_dir(task).join(&name);
-        let to = home.records_dir(task).join(&name);
-        match tokio::fs::hard_link(&from, &to).await {
-            Ok(()) => {}
-            // Nothing to move, or the records already hold the file: the file in the task's directory is not touched.
-            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists) => continue,
-            Err(source) => return Err(RecordsError::Move { from, to, source }),
-        }
-        tokio::fs::remove_file(&from)
-            .await
-            .map_err(|source| RecordsError::Move { from, to, source })?;
+        move_one(&home.task_dir(task).join(&name), &home.records_dir(task).join(&name)).await?;
     }
     Ok(())
+}
+
+/// Moves one file of a task's directory to its target in the records. A file with one name is linked into place and
+/// its old name removed, so nothing else names it. A file with another name too is copied into a file of its own, which
+/// the records own: the other name keeps the old file, which no longer answers for the record. A link or a directory is
+/// refused. A file that is absent, or whose target exists, is left as it is.
+///
+/// # Errors
+/// [`RecordsError`] when the file cannot be looked at, copied, linked or removed, or is not a plain file.
+async fn move_one(from: &Path, to: &Path) -> Result<(), RecordsError> {
+    let metadata = match tokio::fs::symlink_metadata(from).await {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(RecordsError::Move {
+                from: from.to_path_buf(),
+                to: to.to_path_buf(),
+                source,
+            });
+        }
+    };
+    if !metadata.is_file() {
+        return Err(RecordsError::NotPlainFile {
+            path: from.to_path_buf(),
+        });
+    }
+    if metadata.nlink() == 1 {
+        match tokio::fs::hard_link(from, to).await {
+            Ok(()) => {}
+            // The records already hold a file of that name: the file in the task's directory is not touched.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+            Err(source) => {
+                return Err(RecordsError::Move {
+                    from: from.to_path_buf(),
+                    to: to.to_path_buf(),
+                    source,
+                });
+            }
+        }
+    } else {
+        let text = tokio::fs::read_to_string(from)
+            .await
+            .map_err(|source| RecordsError::Move {
+                from: from.to_path_buf(),
+                to: to.to_path_buf(),
+                source,
+            })?;
+        match create_new_text_file(to, &text, metadata.permissions().mode() & 0o777).await {
+            Ok(()) => {}
+            Err(ReplaceError::Write { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+            Err(source) => {
+                return Err(RecordsError::Write {
+                    path: to.to_path_buf(),
+                    source,
+                });
+            }
+        }
+    }
+    tokio::fs::remove_file(from).await.map_err(|source| RecordsError::Move {
+        from: from.to_path_buf(),
+        to: to.to_path_buf(),
+        source,
+    })
 }
 
 /// The text of the copy the human answers, made from the text `run_text` of a run's questions file: the run's answers
