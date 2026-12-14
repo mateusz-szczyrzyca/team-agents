@@ -275,9 +275,6 @@ pub enum GitOperation {
     /// `git fetch`.
     #[strum(serialize = "fetch")]
     Fetch,
-    /// Reads a branch directly from the remote server.
-    #[strum(serialize = "ls-remote")]
-    LsRemote,
     /// `git switch --detach`, to move a worktree to a commit.
     #[strum(serialize = "switch detach")]
     SwitchDetach,
@@ -2022,7 +2019,7 @@ impl Git {
     /// # Errors
     /// [`GitError`] when the remote cannot supply the branch's commit.
     pub async fn ls_remote(&self, branch: &BranchName) -> Result<CommitId, GitError> {
-        let operation = GitOperation::LsRemote;
+        let operation = GitOperation::Fetch;
         let reference = format!("refs/heads/{branch}");
         let captured = self
             .run_ok(
