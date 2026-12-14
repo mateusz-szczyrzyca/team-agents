@@ -16,10 +16,18 @@ use crate::kinds::CliKind;
 /// Schema version written into `sandbox-rules.json` (shared contract with `agent-runtime::sandbox`).
 pub const SANDBOX_RULES_VERSION: u32 = 1;
 
-/// Subdirectories of the repository's git common directory that a sandboxed run may write; `config`, `hooks`, `info`,
-/// and the top-level directory itself stay read-only so a run cannot plant hooks or `core.fsmonitor`. `packed-refs.d`
-/// holds the relocated `packed-refs` target and its lockfile while the top level stays read-only (#760).
-const WRITABLE_GIT_SUBDIRS: &[&str] = &["objects", "refs", "logs", "packed-refs.d"];
+/// Subdirectory of the repository's git common directory that a sandboxed run may write, for new objects. Refs and
+/// reflogs are not granted as a whole: all worktrees share one ref store, so a run could move any branch, the base's
+/// remote ref or the harness's refs (see [`AGENT_BRANCH_REF_DIR`]). `config`, `hooks`, `info`, `packed-refs.d` and the
+/// top-level directory itself stay read-only: a run cannot plant hooks, `core.fsmonitor` or rewrite every packed ref.
+const WRITABLE_GIT_OBJECTS_SUBDIR: &str = "objects";
+
+/// The ref directory of the agents' own branches, relative to the git common directory: a run of agent `<agent>` may
+/// write `refs/heads/agents/<agent>/` only (its branches are `agents/<agent>/<task>`).
+const AGENT_BRANCH_REF_DIR: &str = "refs/heads/agents";
+
+/// The reflog directory matching [`AGENT_BRANCH_REF_DIR`], relative to the git common directory.
+const AGENT_BRANCH_LOG_DIR: &str = "logs/refs/heads/agents";
 
 /// Build tool cache directories under `HOME` that sandboxed runs may write.
 const BUILD_CACHE_DIRS: &[&str] = &[".cargo", ".rustup", "go", ".cache"];
@@ -317,8 +325,10 @@ fn build_writable(
     }
     out.push_trusted(task.task_dir.as_path());
     if let Some(git_common) = &task.git_common_dir {
-        for subdir in WRITABLE_GIT_SUBDIRS {
-            out.push_trusted(&git_common.as_path().join(subdir));
+        out.push_trusted(&git_common.as_path().join(WRITABLE_GIT_OBJECTS_SUBDIR));
+        if let Some(agent) = &task.agent {
+            out.push_trusted(&git_common.as_path().join(AGENT_BRANCH_REF_DIR).join(agent.as_str()));
+            out.push_trusted(&git_common.as_path().join(AGENT_BRANCH_LOG_DIR).join(agent.as_str()));
         }
     }
     if let Some(git_worktree) = &task.git_worktree_dir {
