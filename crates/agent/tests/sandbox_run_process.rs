@@ -1482,6 +1482,104 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-ref-1","resul
         assert_eq!(subject.trim(), "Record ref proof", "own branch {branch}");
     }
 
+    /// Fake CLI of the fetch test: runs a bare `git fetch origin` in the sandbox and records its outcome and whether the
+    /// remote-tracking refs moved during it. Its report goes to the task's `sandbox-report.txt`, as in the other fakes.
+    const FAKE_FETCH_CLI_SCRIPT: &str = r#"#!/usr/bin/env bash
+set -uo pipefail
+
+task_id="$(basename "$PWD")"
+report="$AGENTS_HOME/tasks/$task_id/sandbox-report.txt"
+: > "$report"
+record() {
+    printf '%s=%s\n' "$1" "$2" >> "$report"
+}
+
+mkdir -p .agent
+cat > .agent/plan.md <<'PLAN'
+Sandbox fetch plan.
+
+1. Work
+[>] 1.1 Record fetch proof
+PLAN
+
+remotes_before="$(git for-each-ref --format='%(refname) %(objectname)' refs/remotes)"
+if out=$(git fetch origin 2>&1); then
+    record fetch ok
+else
+    record fetch "fetch_failed:$(printf '%s' "$out" | tr '\n' ' ')"
+fi
+remotes_after="$(git for-each-ref --format='%(refname) %(objectname)' refs/remotes)"
+if [[ "$remotes_before" == "$remotes_after" ]]; then
+    record remotes_unchanged ok
+else
+    record remotes_unchanged moved
+fi
+record report_complete ok
+printf '{"type":"system","subtype":"init","session_id":"sandbox-fetch-1"}\n'
+printf '{"type":"result","subtype":"success","session_id":"sandbox-fetch-1","result":"Fetch checks completed.\\nSTATUS: DONE"}\n'
+"#;
+
+    #[test]
+    fn sandboxed_run_fetch_of_a_remote_branch_it_has_not_got_is_refused() {
+        let (fs_write, _, _, _, _) = host_caps();
+        let mut world = SandboxWorld::new(Some("writes"));
+        let fake_cli = world
+            .home
+            .parent()
+            .expect("sandbox root")
+            .join("bin/cli/fake-claude.sh");
+        std::fs::write(&fake_cli, FAKE_FETCH_CLI_SCRIPT).expect("write fetch fake cli");
+
+        // The remote gets a branch that the daemon's pre-start fetch (origin/<base> and the task's branch) does not
+        // fetch. The run's bare `git fetch origin` then has to write a new remote-tracking ref, which the sandbox
+        // does not grant, so the fetch is refused whatever else the remote holds.
+        git(
+            &world.repo,
+            &["push", "-q", "origin", "HEAD:refs/heads/agents/other/y"],
+        );
+        // The push also wrote the local remote-tracking ref; the run must be the one that creates it.
+        git(
+            &world.repo,
+            &["update-ref", "-d", "refs/remotes/origin/agents/other/y"],
+        );
+
+        let _daemon_pid = world.start(None);
+        let started = world.agent(&["run", "claude-1", "Fetch the remote"]);
+        assert!(
+            started.status.success(),
+            "agent run failed: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let task = world.first_task_id();
+
+        if !fs_write {
+            eventually("task fails without Landlock", &world.progress_files(), || {
+                let st = world.status_tasks();
+                st.contains(&task) && st.contains("failed")
+            });
+            return;
+        }
+
+        world.wait_task_finished(&task);
+        let report = world.parse_report(&task);
+        assert!(
+            report
+                .get("fetch")
+                .is_some_and(|outcome| outcome.starts_with("fetch_failed:")),
+            "a sandboxed fetch of a new remote branch must be refused: {report:?}"
+        );
+        assert_eq!(
+            report.get("remotes_unchanged").map(String::as_str),
+            Some("ok"),
+            "{report:?}"
+        );
+        let new_remote_ref = git_output(
+            &world.repo,
+            &["for-each-ref", "--format=%(refname)", "refs/remotes/origin/agents/other"],
+        );
+        assert_eq!(new_remote_ref, "", "the refused fetch must not create the remote-tracking ref");
+    }
+
     /// The object a ref points to, as `git rev-parse` prints it.
     fn ref_value(repo: &Path, name: &str) -> String {
         git_output(repo, &["rev-parse", name]).trim().to_owned()
