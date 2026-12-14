@@ -1482,6 +1482,40 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-ref-1","resul
         assert_eq!(subject.trim(), "Record ref proof", "own branch {branch}");
     }
 
+    /// Fake CLI of the merge test: commits its own work, then merges `origin/main` as the base the daemon fetched
+    /// before the start, and records the base's tip and the merge's outcome.
+    const FAKE_MERGE_CLI_SCRIPT: &str = r#"#!/usr/bin/env bash
+set -uo pipefail
+
+task_id="$(basename "$PWD")"
+report="$AGENTS_HOME/tasks/$task_id/sandbox-report.txt"
+: > "$report"
+record() {
+    printf '%s=%s\n' "$1" "$2" >> "$report"
+}
+
+mkdir -p .agent
+cat > .agent/plan.md <<'PLAN'
+Sandbox merge plan.
+
+1. Work
+[>] 1.1 Record merge proof
+PLAN
+
+record base_tip "$(git rev-parse refs/remotes/origin/main)"
+echo "proof" > merge-proof.txt
+git add merge-proof.txt
+git commit -q -m 'Record merge proof' -m 'Step: 1.1' 2>/dev/null
+if git merge -q --no-edit origin/main 2>/dev/null; then
+    record merge ok
+else
+    record merge failed
+fi
+record report_complete ok
+printf '{"type":"system","subtype":"init","session_id":"sandbox-merge-1"}\n'
+printf '{"type":"result","subtype":"success","session_id":"sandbox-merge-1","result":"Merge checks completed.\\nSTATUS: DONE"}\n'
+"#;
+
     /// Fake CLI of the fetch test: runs a bare `git fetch origin` in the sandbox and records its outcome and whether the
     /// remote-tracking refs moved during it. Its report goes to the task's `sandbox-report.txt`, as in the other fakes.
     const FAKE_FETCH_CLI_SCRIPT: &str = r#"#!/usr/bin/env bash
@@ -1578,6 +1612,64 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-fetch-1","res
         assert_eq!(
             new_remote_ref, "",
             "the refused fetch must not create the remote-tracking ref"
+        );
+    }
+
+    #[test]
+    fn sandboxed_run_merges_the_base_the_daemon_fetched_before_its_start() {
+        let (fs_write, _, _, _, _) = host_caps();
+        let mut world = SandboxWorld::new(Some("writes"));
+        let fake_cli = world
+            .home
+            .parent()
+            .expect("sandbox root")
+            .join("bin/cli/fake-claude.sh");
+        std::fs::write(&fake_cli, FAKE_MERGE_CLI_SCRIPT).expect("write merge fake cli");
+
+        // The remote's main moves on after the repository's last fetch: only the daemon's pre-start fetch of the base
+        // brings `origin/main` to the new tip, which the run then merges.
+        let advance = world.origin.with_file_name("advance");
+        git(
+            world.origin.parent().expect("remote dir"),
+            &["clone", "-q", world.origin.to_str().expect("utf8"), "advance"],
+        );
+        std::fs::write(advance.join("MAIN.md"), "moved on\n").expect("write MAIN.md");
+        git(&advance, &["add", "MAIN.md"]);
+        git(&advance, &["commit", "-q", "-m", "Move main on"]);
+        git(&advance, &["push", "-q", "origin", "HEAD:main"]);
+        let remote_tip = git_output(&world.origin, &["rev-parse", "refs/heads/main"])
+            .trim()
+            .to_owned();
+
+        let _daemon_pid = world.start(None);
+        let started = world.agent(&["run", "claude-1", "Merge the base"]);
+        assert!(
+            started.status.success(),
+            "agent run failed: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let task = world.first_task_id();
+
+        if !fs_write {
+            eventually("task fails without Landlock", &world.progress_files(), || {
+                let st = world.status_tasks();
+                st.contains(&task) && st.contains("failed")
+            });
+            return;
+        }
+
+        world.wait_task_finished(&task);
+        let report = world.parse_report(&task);
+        assert_eq!(
+            report.get("base_tip").map(String::as_str),
+            Some(remote_tip.as_str()),
+            "the run must find origin/main at the remote's tip: {report:?}"
+        );
+        assert_eq!(report.get("merge").map(String::as_str), Some("ok"), "{report:?}");
+        let branch = format!("agents/claude-1/{task}");
+        git_output(
+            &world.repo,
+            &["merge-base", "--is-ancestor", remote_tip.as_str(), branch.as_str()],
         );
     }
 
