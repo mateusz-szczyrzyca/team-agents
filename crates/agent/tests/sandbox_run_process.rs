@@ -882,6 +882,12 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             names.into_iter().next().expect("at least one task")
         }
 
+        /// The arguments the fake CLI of a task got, one per line, as the daemon passed them.
+        fn cli_args(&self, task: &str) -> String {
+            let path = self.home.join("tasks").join(task).join("cli-args.txt");
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"))
+        }
+
         fn parse_report(&self, task: &str) -> BTreeMap<String, String> {
             let path = self.home.join("tasks").join(task).join("sandbox-report.txt");
             let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
@@ -1672,6 +1678,89 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-fetch-1","res
             &["merge-base", "--is-ancestor", remote_tip.as_str(), branch.as_str()],
         );
     }
+
+    #[test]
+    fn sandboxed_first_prompt_says_that_git_fetch_fails_in_the_sandbox() {
+        let (fs_write, _, _, _, _) = host_caps();
+        let mut world = SandboxWorld::new(Some("writes"));
+        let fake_cli = world
+            .home
+            .parent()
+            .expect("sandbox root")
+            .join("bin/cli/fake-claude.sh");
+        std::fs::write(&fake_cli, FAKE_ARGS_CLI_SCRIPT).expect("write args fake cli");
+
+        let _daemon_pid = world.start(None);
+        let started = world.agent(&["run", "claude-1", "Say what the sandbox does"]);
+        assert!(
+            started.status.success(),
+            "agent run failed: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let task = world.first_task_id();
+
+        if !fs_write {
+            eventually("task fails without Landlock", &world.progress_files(), || {
+                let st = world.status_tasks();
+                st.contains(&task) && st.contains("failed")
+            });
+            return;
+        }
+
+        world.wait_task_finished(&task);
+        let args = world.cli_args(&task);
+        assert!(
+            args.contains("it fails in the sandbox"),
+            "the first prompt of a sandboxed run must say that git fetch fails: {args}"
+        );
+    }
+
+    #[test]
+    fn run_without_a_sandbox_has_no_sandbox_git_text_in_its_first_prompt() {
+        let mut world = SandboxWorld::new(None);
+        let fake_cli = world
+            .home
+            .parent()
+            .expect("sandbox root")
+            .join("bin/cli/fake-claude.sh");
+        std::fs::write(&fake_cli, FAKE_ARGS_CLI_SCRIPT).expect("write args fake cli");
+
+        let _daemon_pid = world.start(None);
+        let started = world.agent(&["run", "claude-1", "Say what the sandbox does"]);
+        assert!(
+            started.status.success(),
+            "agent run failed: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let task = world.first_task_id();
+        world.wait_task_finished(&task);
+
+        let args = world.cli_args(&task);
+        assert!(
+            !args.contains("it fails in the sandbox"),
+            "a run in mode off must not be told about the sandbox: {args}"
+        );
+    }
+
+    /// Fake CLI of the prompt tests: writes every argument it gets, the prompt among them, to the task's
+    /// `cli-args.txt`, and finishes its plan.
+    const FAKE_ARGS_CLI_SCRIPT: &str = r#"#!/usr/bin/env bash
+set -uo pipefail
+
+task_id="$(basename "$PWD")"
+printf '%s\n' "$@" > "$AGENTS_HOME/tasks/$task_id/cli-args.txt"
+
+mkdir -p .agent
+cat > .agent/plan.md <<'PLAN'
+Sandbox prompt plan.
+
+1. Work
+[>] 1.1 Record prompt proof
+PLAN
+
+printf '{"type":"system","subtype":"init","session_id":"sandbox-args-1"}\n'
+printf '{"type":"result","subtype":"success","session_id":"sandbox-args-1","result":"Prompt checks completed.\\nSTATUS: DONE"}\n'
+"#;
 
     /// The object a ref points to, as `git rev-parse` prints it.
     fn ref_value(repo: &Path, name: &str) -> String {
