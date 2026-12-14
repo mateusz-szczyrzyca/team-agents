@@ -361,3 +361,46 @@ async fn records_intake_reports_a_copy_that_cannot_be_removed() {
         .expect_err("a directory is no copy");
     assert!(matches!(error, StoreError::RemoveCopy { path, .. } if path == stale));
 }
+
+#[tokio::test]
+async fn records_startup_takes_run_inputs_of_every_baseline_task_once() {
+    use agent_runtime::store::StateStore;
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&dir.path().to_str().unwrap().parse().unwrap());
+    let task: TaskId = "task-20261111-153601-k3x9".parse().unwrap();
+    let source = home.task_dir(&task);
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("description.md"), "baseline text").unwrap();
+    let store = StateStore::open(home.clone()).await.unwrap();
+    store.migrate_records().await.unwrap();
+    let records = home.records_dir(&task);
+    assert_eq!(
+        std::fs::read_to_string(records.join("description.md")).unwrap(),
+        "baseline text",
+        "the run's description of the baseline is taken at the first start"
+    );
+    std::fs::write(source.join("description.md"), "written after the upgrade").unwrap();
+    store.migrate_records().await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(records.join("description.md")).unwrap(),
+        "baseline text",
+        "the startup intake runs once: a later start takes no input of a task"
+    );
+}
+
+#[tokio::test]
+async fn records_intake_does_not_take_review_findings() {
+    use agent_runtime::store::StateStore;
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&dir.path().to_str().unwrap().parse().unwrap());
+    let task: TaskId = "task-20261111-153601-k3x9".parse().unwrap();
+    let source = home.task_dir(&task);
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("review-pr7-pass2-findings.md"), "findings").unwrap();
+    let store = StateStore::open(home.clone()).await.unwrap();
+    store.intake_run_inputs(&task).await.unwrap();
+    assert!(
+        !home.records_dir(&task).join("review-pr7-pass2-findings.md").exists(),
+        "the checkpoint reads the live findings, so no copy of them is kept"
+    );
+}
