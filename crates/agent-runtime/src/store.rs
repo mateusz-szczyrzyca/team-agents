@@ -557,6 +557,12 @@ pub enum StoreError {
         /// The filesystem refusal.
         source: io::Error,
     },
+    /// A legacy record or task directory is a link or has an unexpected file type.
+    #[error("cannot migrate linked or nonregular task record {path:?}")]
+    RecordType {
+        /// The entry that cannot be trusted as a standalone record or directory.
+        path: PathBuf,
+    },
     /// The temporary file cannot be renamed over the state file; the old state is untouched.
     #[error("cannot replace the state file {path:?}")]
     Replace {
