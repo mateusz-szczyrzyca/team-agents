@@ -165,6 +165,9 @@ async fn the_briefing_of_a_lead_that_takes_a_gone_members_work_follows_the_mode_
             // A per-item lead cannot write the member's worktree or publish its item, so the lead is not given the work
             // and the task fails as a task with no lead does (#756).
             rig.status_is(&tasks[1], TaskStatus::Failed).await;
+            // The human is told that the member's task failed, with the task's name in the notice.
+            let told = rig.notification_with("ended without a status").await;
+            assert!(told.contains(&tasks[1].to_string()), "{told}");
             let prompt = bus_texts(&rig);
             rig.stop().await.unwrap();
             briefings.push(prompt);
