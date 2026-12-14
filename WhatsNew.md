@@ -9,11 +9,6 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.315.0 · agent-core 0.276.0 · agent-runtime 0.225.0 — 14.12.2026 — PR #835
-
-### Enhancements
-- [agent] [agent-core] [agent-runtime] The daemon keeps gate results, checks, review reports, context snapshots and worker records in `AGENTS_HOME/records/`, outside an agent run's writable places; existing records move there at the first upgraded start.
-
 ## agent 0.314.0 · agent-core 0.275.0 — 13.12.2026 — PR #827
 
 ### New features
