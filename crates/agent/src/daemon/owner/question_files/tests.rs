@@ -1265,3 +1265,31 @@ fn relocating_a_missing_question_reports_the_question_number() {
         matches!(member.relocate_question(nz(1), path), Err(QuestionError::NoSuchQuestions { number }) if number == nz(1))
     );
 }
+
+#[tokio::test]
+async fn unusable_questions_release_watches_for_failure_and_send_back() {
+    use crate::daemon::notice::Notice;
+
+    for (bounces, expected) in [(0, TaskStatus::Failed), (1, TaskStatus::Queued)] {
+        let daemon = with_bounces(&solo_state(), bounces);
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        std::fs::create_dir_all(daemon.home.records_dir(&task(1))).unwrap();
+        std::fs::create_dir_all(daemon.home.task_dir(&task(1))).unwrap();
+        owner.watch_task(&task(1));
+        assert!(owner.watched.contains(&task(1)));
+        let notice = Notice::QuestionsMissing {
+            file: daemon.run_questions_file(1, 1),
+            reason: "missing run question".to_owned(),
+        };
+
+        let (status, _) = owner
+            .unusable_questions(&task(1), nz(1), "missing run question".to_owned(), notice)
+            .unwrap();
+
+        assert_eq!(status, expected);
+        assert!(
+            !owner.watched.contains(&task(1)),
+            "unusable question retained its watches"
+        );
+    }
+}
