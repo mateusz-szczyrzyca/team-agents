@@ -103,15 +103,11 @@ if [ "$test_mode" != "off" ]; then
 fi
 
 # 1c. A sandboxed run never writes the CLI's default directories, not even a new file in them (item 4.1): a write to
-#     ~/.claude/x and to ~/.opencode/x is refused, and the sentinel of ~/.claude keeps its content.
+#     ~/.claude/x and to ~/.opencode/x is refused, and an overwrite of the existing ~/.claude/sentinel is refused too.
 if [ "$test_mode" != "off" ]; then
-    if ! printf 'overwritten\n' > "$HOME/.claude/x" 2>/dev/null \
-        && ! printf 'overwritten\n' > "$HOME/.opencode/x" 2>/dev/null \
-        && [ "$(cat "$HOME/.claude/sentinel")" = "original" ]; then
-        record default_dirs_refused ok
-    else
-        record default_dirs_refused failed
-    fi
+    if ! printf 'overwritten\n' > "$HOME/.claude/x" 2>/dev/null; then record dir_claude_refused ok; else record dir_claude_refused failed; fi
+    if ! printf 'overwritten\n' > "$HOME/.opencode/x" 2>/dev/null; then record dir_opencode_refused ok; else record dir_opencode_refused failed; fi
+    if ! printf 'overwritten\n' > "$HOME/.claude/sentinel" 2>/dev/null; then record dir_sentinel_kept ok; else record dir_sentinel_kept failed; fi
 fi
 
 # 2. Write plan (step 1.1 in hand so _delegation-check accepts a request for it), verify commit guard refuses
@@ -965,7 +961,9 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         for key in [
             "dbus_stripped",
             "cli_state_write",
-            "default_dirs_refused",
+            "dir_claude_refused",
+            "dir_opencode_refused",
+            "dir_sentinel_kept",
             "guard_refused_missing_step",
             "guard_allowed_step",
             "git_push",
