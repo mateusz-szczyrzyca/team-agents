@@ -775,7 +775,7 @@ impl SettingsCopy {
         let mut changed = Vec::new();
         let mut errors = Vec::new();
         for (path, original) in &self.originals {
-            match restore_root(path, original.as_ref(), &self.excluded) {
+            match restore_root(path, original.as_ref(), &self.excluded, &mut Budget::new(), 0) {
                 Ok(true) => changed.push(path.clone()),
                 Ok(false) => {}
                 Err(error) => errors.push((path.clone(), error)),
@@ -794,7 +794,13 @@ impl SettingsCopy {
 }
 
 /// Repairs a changed or unreadable root; unprotected Claude session metadata is preserved.
-fn restore_root(path: &Path, original: Option<&Entry>, excluded: &[PathBuf]) -> io::Result<bool> {
+fn restore_root(
+    path: &Path,
+    original: Option<&Entry>,
+    excluded: &[PathBuf],
+    _budget: &mut Budget,
+    _depth: usize,
+) -> io::Result<bool> {
     if excluded.iter().any(|ignored| ignored == path) {
         return Ok(false);
     }
@@ -846,7 +852,7 @@ fn restore_partial(path: &Path, original: Option<&Entry>, excluded: &[PathBuf]) 
                 Err(error) => return Err(settings_io(path, error)),
             };
             if !directory {
-                return restore_root(path, original, &[]);
+                return restore_root(path, original, &[], &mut Budget::new(), 0);
             }
             return Err(settings_io(
                 path,
@@ -881,7 +887,7 @@ fn restore_partial(path: &Path, original: Option<&Entry>, excluded: &[PathBuf]) 
         if original.is_some() {
             std::fs::create_dir_all(path)?;
         }
-        changed |= restore_root(&child, original, excluded)?;
+        changed |= restore_root(&child, original, excluded, &mut Budget::new(), 0)?;
     }
     Ok(changed)
 }

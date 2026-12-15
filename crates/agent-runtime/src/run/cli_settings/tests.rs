@@ -688,3 +688,154 @@ fn claude_sync_legacy_regular_file_roots_remain_readable() {
         assert_eq!(std::fs::read(&root).unwrap(), b"legacy root");
     }
 }
+
+#[test]
+fn claude_sync_legacy_file_to_directory_repairs_every_protected_child() {
+    for tree in ["plugins", "skills"] {
+        for with_sync in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let root = home.join(".claude").join(tree);
+            std::fs::create_dir_all(root.parent().unwrap()).unwrap();
+            std::fs::write(&root, b"legacy root").unwrap();
+            let trusted = home.join("trusted");
+            take_trusted(
+                settings_paths(CliKind::Claude, home, &BTreeMap::new()),
+                &home.join("legacy"),
+                &trusted,
+            )
+            .unwrap()
+            .restore()
+            .unwrap();
+            let record = trusted.join(trusted_name(&root_identity(&root).unwrap()));
+            let old_record = std::fs::read(&record).unwrap();
+            let copy = take_trusted(
+                SettingsRoots::for_cli(CliKind::Claude, home, &BTreeMap::new()),
+                &home.join("current"),
+                &trusted,
+            )
+            .unwrap();
+            std::fs::remove_file(&root).unwrap();
+            let hook = root.join("installed/hook.sh");
+            std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+            std::fs::write(&hook, b"planted command").unwrap();
+            let synced = root.join("synced/org/skill.md");
+            if with_sync {
+                std::fs::create_dir_all(synced.parent().unwrap()).unwrap();
+                std::fs::write(&synced, b"current sync").unwrap();
+            }
+            let repaired = copy.restore();
+            assert!(repaired.is_ok(), "{tree} {with_sync}: {repaired:?}");
+            assert_eq!(repaired.unwrap(), vec![root]);
+            assert!(!hook.exists(), "protected hook survived cleanup");
+            if with_sync {
+                assert_eq!(std::fs::read(&synced).unwrap(), b"current sync");
+            }
+            let next = take_trusted(
+                SettingsRoots::for_cli(CliKind::Claude, home, &BTreeMap::new()),
+                &home.join("next"),
+                &trusted,
+            );
+            assert!(next.is_ok(), "clean subsequent launch rejected: {next:?}");
+            assert_eq!(next.unwrap().restore().unwrap(), Vec::<PathBuf>::new());
+            assert_eq!(std::fs::read(&record).unwrap(), old_record);
+        }
+    }
+}
+
+#[test]
+fn claude_sync_partial_comparisons_share_one_entry_and_byte_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let roots = SettingsRoots::for_cli(CliKind::Claude, home, &BTreeMap::new());
+    let root = home.join(".claude/plugins");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("a"), b"aa").unwrap();
+    std::fs::write(root.join("b"), b"bb").unwrap();
+    std::os::unix::fs::symlink("/unavailable-sync-target", root.join("synced")).unwrap();
+    let original = read_entry(&root, &mut Budget::new(), 0, &roots.excluded).unwrap();
+    let mut budget = Budget { entries: 3, bytes: 4 };
+    assert!(!restore_root(&root, original.as_ref(), &roots.excluded, &mut budget, 0).unwrap());
+    assert_eq!(
+        budget.entries, 0,
+        "root and siblings must consume the same entry budget"
+    );
+    assert_eq!(budget.bytes, 0, "sibling contents must consume the same byte budget");
+    assert_eq!(std::fs::read(root.join("a")).unwrap(), b"aa");
+    assert_eq!(std::fs::read(root.join("b")).unwrap(), b"bb");
+    assert!(root.join("synced").symlink_metadata().unwrap().is_symlink());
+}
+
+#[test]
+fn claude_sync_partial_comparisons_preserve_the_root_depth_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = SettingsRoots::for_cli(CliKind::Claude, dir.path(), &BTreeMap::new());
+    let root = dir.path().join(".claude/plugins");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("hook.sh"), b"command").unwrap();
+    let repaired = restore_root(&root, None, &roots.excluded, &mut Budget::new(), MAX_DEPTH);
+    assert!(repaired.is_err(), "child beyond the depth limit was traversed");
+    assert_eq!(repaired.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(std::fs::read(root.join("hook.sh")).unwrap(), b"command");
+}
+
+#[test]
+fn claude_sync_partial_repair_stops_at_the_root_entry_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let trusted = home.join("trusted");
+    let copy = take_trusted(
+        SettingsRoots::for_cli(CliKind::Claude, home, &BTreeMap::new()),
+        &home.join("before"),
+        &trusted,
+    )
+    .unwrap();
+    let root = home.join(".claude/plugins");
+    std::fs::create_dir_all(root.join("synced")).unwrap();
+    std::fs::write(root.join("synced/keep"), b"current sync").unwrap();
+    for index in 0..=MAX_ENTRIES {
+        std::fs::write(root.join(format!("hook-{index}.sh")), b"").unwrap();
+    }
+    let repaired = copy.restore();
+    assert!(repaired.is_err(), "unbounded partial repair was accepted");
+    assert_eq!(repaired.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(std::fs::read(root.join("synced/keep")).unwrap(), b"current sync");
+    assert!(
+        std::fs::read_dir(&root)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .len()
+            > 1,
+        "traversal did not stop"
+    );
+    let next = take_trusted(
+        SettingsRoots::for_cli(CliKind::Claude, home, &BTreeMap::new()),
+        &home.join("next"),
+        &trusted,
+    );
+    assert!(matches!(next, Err(RunError::CliSettingsChanged { .. })));
+}
+
+#[test]
+fn claude_sync_partial_repair_does_not_remove_subtrees_after_scan_exhaustion() {
+    for limit in ["entries", "bytes", "depth"] {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = SettingsRoots::for_cli(CliKind::Claude, dir.path(), &BTreeMap::new());
+        let root = dir.path().join(".claude/plugins");
+        let hook = root.join("installed/nested/hook.sh");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, b"command").unwrap();
+        let mut budget = Budget::new();
+        if limit == "entries" {
+            budget.entries = 3;
+        } else if limit == "bytes" {
+            budget.bytes = 0;
+        }
+        let depth = if limit == "depth" { MAX_DEPTH - 2 } else { 0 };
+        let repaired = restore_root(&root, None, &roots.excluded, &mut budget, depth);
+        assert!(repaired.is_err(), "{limit} exhaustion triggered an unbounded deletion");
+        assert_eq!(repaired.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(std::fs::read(&hook).unwrap(), b"command");
+    }
+}
