@@ -55,6 +55,7 @@ async fn write_file_replaces_the_target_atomically_with_mode_600() {
     let seen_new = std::fs::read_to_string(&path).expect("read new path");
     assert_eq!(seen_new, "new");
 
+    let mode = std::fs::metadata(&path).expect("metadata").permissions();
     let mode = std::fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
 }
@@ -1957,5 +1958,132 @@ claude = \"/usr/bin/true\"
         assert_eq!(env_value(&launch.env, "SERENA_HOME"), None);
         assert_eq!(env_value(&launch.env, "TMP"), None);
         assert_eq!(env_value(&launch.env, "TEMP"), None);
+    }
+
+    /// Removes the socket directory a test launch creates under `/tmp`, when the test ends.
+    struct SocketDirGuard(std::path::PathBuf);
+
+    impl Drop for SocketDirGuard {
+        fn drop(&mut self) {
+            // Only a leftover of a failed test is removed here; a missing directory is the expected state.
+            match std::fs::remove_dir_all(&self.0) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => eprintln!("cannot remove the test socket directory {}: {error}", self.0.display()),
+            }
+        }
+    }
+
+    /// Launches `cli` (named `cli_name` in the configuration) for the task `task` in `mode`, with the account's
+    /// variables given as TOML lines after the account's own table.
+    async fn launch_cli_for_task(
+        cli: CliKind,
+        cli_name: &str,
+        task: &str,
+        mode: &str,
+        account_env: &str,
+    ) -> (TaskLaunch, SocketDirGuard) {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        std::fs::create_dir_all(&fake_home).expect("home");
+        let (mut parts, mut job, mut ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
+        job.task = TaskId::from_str(task).expect("task id");
+        job.cli = cli;
+        ctx.agent = AgentName::from_str(&format!("{cli_name}-1")).expect("agent name");
+        parts.config = Arc::new(
+            Config::from_toml_str(&format!(
+                "[sandbox]\nmode = \"{mode}\"\n[agents.{cli_name}-1]\ncli = \"{cli_name}\"\naccount = \"fixture\"\n[tiers]\nnormal = [\"{cli_name}-1\"]\n[binaries]\n{cli_name} = \"/usr/bin/true\"\n[accounts.fixture]\nowner = \"{cli_name}\"\n[accounts.fixture.env]\nCLAUDE_CONFIG_DIR = \"{}\"\nCODEX_HOME = \"{}\"\nXDG_CONFIG_HOME = \"{}\"\nXDG_DATA_HOME = \"{}\"\nXDG_STATE_HOME = \"{}\"\n{account_env}",
+                fake_home.join(".claude-agent").display(),
+                fake_home.join(".codex-agent").display(),
+                fake_home.join("xdg-config").display(),
+                fake_home.join("xdg-data").display(),
+                fake_home.join("xdg-state").display(),
+            ))
+            .expect("config"),
+        );
+        let account = "fixture".parse().expect("account");
+        let env = prepare(&parts, &job, Some(&account), Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("launch")
+            .process
+            .env;
+        let task_dir = parts.store.home().task_dir(&job.task);
+        let socket_dir = std::path::PathBuf::from(format!("/tmp/tam-{task}"));
+        (
+            TaskLaunch {
+                env,
+                task_dir,
+                fake_home,
+                _dir: dir,
+            },
+            SocketDirGuard(socket_dir),
+        )
+    }
+
+    // K1: claude binds its sockets under `/tmp` unless its runtime directory is short and its own: the run names
+    // its task's socket directory in XDG_RUNTIME_DIR, which the rules grant and which is created before the start.
+    #[tokio::test]
+    async fn a_sandboxed_claude_launch_names_its_socket_dir_in_xdg_runtime_dir() {
+        for (mode, task) in [
+            ("writes", "task-20261209-100010-c1a1"),
+            ("full", "task-20261209-100011-c1a2"),
+        ] {
+            let (launch, guard) = launch_cli_for_task(CliKind::Claude, "claude", task, mode, "").await;
+            let socket_dir = guard.0.clone();
+            assert_eq!(
+                env_value(&launch.env, "XDG_RUNTIME_DIR"),
+                socket_dir.to_str(),
+                "XDG_RUNTIME_DIR in mode {mode}"
+            );
+            assert!(
+                socket_dir.is_dir(),
+                "the socket directory must exist before the start in mode {mode}"
+            );
+            let mode_bits = std::fs::metadata(&socket_dir)
+                .expect("socket dir metadata")
+                .permissions();
+            let mode_bits = std::os::unix::fs::PermissionsExt::mode(&mode_bits) & 0o777;
+            assert_eq!(mode_bits, 0o700, "the socket directory is private in mode {mode}");
+        }
+    }
+
+    // K1: opencode's pty helper binds under `/tmp` whatever TMPDIR says; its socket directory is the task's own.
+    #[tokio::test]
+    async fn a_sandboxed_opencode_launch_names_its_socket_dir_for_the_pty_helper() {
+        let (launch, guard) =
+            launch_cli_for_task(CliKind::Opencode, "opencode", "task-20261209-100012-o1a1", "writes", "").await;
+        assert_eq!(
+            env_value(&launch.env, "OPENCODE_PTY_SOCKET_DIR"),
+            guard.0.to_str(),
+            "OPENCODE_PTY_SOCKET_DIR"
+        );
+        assert!(guard.0.is_dir(), "the socket directory must exist before the start");
+    }
+
+    // K1: codex keeps its files in its own directories and gets no socket directory in `/tmp`.
+    #[tokio::test]
+    async fn a_sandboxed_codex_launch_names_no_socket_dir() {
+        let (launch, guard) =
+            launch_cli_for_task(CliKind::Codex, "codex", "task-20261209-100013-x1a1", "writes", "").await;
+        assert_eq!(env_value(&launch.env, "XDG_RUNTIME_DIR"), None);
+        assert_eq!(env_value(&launch.env, "OPENCODE_PTY_SOCKET_DIR"), None);
+        assert!(!guard.0.exists(), "codex must not get a socket directory");
+    }
+
+    // K1: an XDG_RUNTIME_DIR the account names does not win over the task's socket directory.
+    #[tokio::test]
+    async fn an_account_xdg_runtime_dir_does_not_win_for_claude() {
+        let (launch, guard) = launch_cli_for_task(
+            CliKind::Claude,
+            "claude",
+            "task-20261209-100014-a1a1",
+            "writes",
+            "XDG_RUNTIME_DIR = \"/account/run\"\n",
+        )
+        .await;
+        assert_eq!(env_value(&launch.env, "XDG_RUNTIME_DIR"), guard.0.to_str());
     }
 }
