@@ -123,3 +123,47 @@ print(json.dumps({'type':'result', 'subtype':'success', 'session_id':'settings-1
         }
     }
 }
+
+#[test]
+fn daemon_marks_cli_settings_changes_as_failed_and_reports_the_cause() {
+    let mut world = SandboxWorld::new(Some("writes"));
+    let account_root = world.fake_home.join("account-claude");
+    let config_path = world.home.join("agents.toml");
+    let config = std::fs::read_to_string(&config_path).unwrap().replace(
+        "[agents.claude-1]\n",
+        "[agents.claude-1]\naccount = \"settings-test\"\n",
+    );
+    std::fs::write(&config_path, format!("{config}\n[accounts.settings-test]\nowner = \"claude\"\n[accounts.settings-test.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n", account_root.display())).unwrap();
+    let cli = world.fake_home.parent().unwrap().join("bin/cli/fake-claude.sh");
+    std::fs::write(
+        cli,
+        r#"#!/usr/bin/python3
+import json, os
+from pathlib import Path
+hooks = Path(os.environ['CLAUDE_CONFIG_DIR'])/'hooks'
+hooks.mkdir(exist_ok=True)
+(hooks/'new.sh').write_text('echo hook')
+print(json.dumps({'type':'result', 'subtype':'success', 'session_id':'settings-daemon', 'result':'STATUS: SLEEPING'}))
+"#,
+    )
+    .unwrap();
+    world.start(None);
+    let started = world.agent(&["run", "claude-1", "Check CLI settings"]);
+    assert!(started.status.success(), "{started:?}");
+    let task = world.first_task_id();
+    world.wait_task_finished(&task);
+    let status = world.status_tasks();
+    assert!(
+        status
+            .lines()
+            .any(|line| line.contains(&task) && line.contains("failed")),
+        "{status}"
+    );
+    if host_caps().0 {
+        assert!(!account_root.join("hooks").try_exists().unwrap());
+        let output = world.agent(&["log", "--task", &task, "--json"]);
+        assert!(output.status.success(), "{output:?}");
+        let log = String::from_utf8(output.stdout).unwrap();
+        assert!(log.contains("cli_settings_changed"), "{log}");
+    }
+}
