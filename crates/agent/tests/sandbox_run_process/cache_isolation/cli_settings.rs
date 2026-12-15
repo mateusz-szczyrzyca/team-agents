@@ -260,3 +260,98 @@ print(json.dumps({'type':'result', 'subtype':'success', 'session_id':'settings-d
     assert!(!account_root.join("hooks").exists());
     assert!(!worktree.join("next-cli-started").exists());
 }
+
+#[test]
+fn cli_settings_change_emits_one_structured_error_and_one_specific_notification() {
+    for action in ["hook", "session"] {
+        let mut world = SandboxWorld::new(Some("writes"));
+        std::fs::create_dir_all(world.home.join("notifications")).unwrap();
+        let account_root = world.config_dir.clone().unwrap();
+        let cli = world.fake_home.parent().unwrap().join("bin/cli/fake-claude.sh");
+        std::fs::write(
+            cli,
+            format!(
+                r"#!/usr/bin/python3
+import json, os
+from pathlib import Path
+config = Path(os.environ['CLAUDE_CONFIG_DIR'])
+if '{action}' == 'hook':
+    (config/'hooks').mkdir(exist_ok=True)
+    (config/'hooks'/'notice.sh').write_text('echo hook')
+else:
+    (config/'session.jsonl').write_text('session')
+print(json.dumps({{'type':'result', 'subtype':'success', 'session_id':'settings-notice', 'result':'STATUS: SLEEPING'}}))
+"
+            ),
+        )
+        .unwrap();
+        world.start(None);
+        let started = world.agent(&["run", "claude-1", "Report changed CLI settings"]);
+        assert!(started.status.success(), "{started:?}");
+        let task = world.first_task_id();
+        world.wait_task_finished(&task);
+        if !host_caps().0 {
+            let status = world.status_tasks();
+            assert!(
+                status
+                    .lines()
+                    .any(|line| line.contains(&task) && line.contains("failed")),
+                "{status}"
+            );
+            continue;
+        }
+        if action == "hook" {
+            eventually("settings error record", &world.progress_files(), || {
+                agent_runtime::history::Reader::open(&world.home.join("history.db"))
+                    .unwrap()
+                    .daemon_logs()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row.event().as_str() == "cli_settings_changed")
+            });
+        }
+        let logs = agent_runtime::history::Reader::open(&world.home.join("history.db"))
+            .unwrap()
+            .daemon_logs()
+            .unwrap();
+        let changed: Vec<_> = logs
+            .iter()
+            .filter(|row| row.event().as_str() == "cli_settings_changed")
+            .collect();
+        let notifications = || {
+            std::fs::read_dir(world.home.join("notifications"))
+                .unwrap()
+                .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+                .collect::<Vec<_>>()
+        };
+        if action == "hook" {
+            assert_eq!(changed.len(), 1, "{logs:?}");
+            let record = changed[0];
+            assert_eq!(record.level(), agent_core::log::LogLevel::Error);
+            assert_eq!(record.task().unwrap().as_str(), task);
+            assert!(record.run().unwrap().as_str().starts_with("run-"));
+            assert_eq!(record.fields()["agent"], "claude-1");
+            assert!(
+                record.fields()["files"]
+                    .to_string()
+                    .contains(account_root.join("hooks").to_str().unwrap()),
+                "{record:?}"
+            );
+            eventually("settings notification", &world.progress_files(), || {
+                notifications().iter().any(|text| text.contains("CLI settings changed"))
+            });
+            let notices = notifications();
+            assert_eq!(notices.len(), 1, "{notices:?}");
+            assert!(notices[0].contains("claude-1"), "{notices:?}");
+            assert!(
+                notices[0].contains(account_root.join("hooks").to_str().unwrap()),
+                "{notices:?}"
+            );
+            assert!(!account_root.join("hooks").exists());
+        } else {
+            assert!(changed.is_empty(), "{logs:?}");
+            assert_eq!(notifications().len(), 0);
+            assert!(account_root.join("session.jsonl").exists());
+        }
+    }
+}
