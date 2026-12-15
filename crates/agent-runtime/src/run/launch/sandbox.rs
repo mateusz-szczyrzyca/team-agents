@@ -12,7 +12,7 @@ use agent_core::kinds::CliKind;
 use agent_core::log::LogEvent;
 use agent_core::sandbox::{
     AGENT_BRANCH_LOG_DIR, AGENT_BRANCH_REF_DIR, AgentSandboxConfig, RunEnvironment, TASK_BUILD_CACHES, TaskPlaces,
-    TeammatePlaces, sandbox_rules,
+    TeammatePlaces, cli_default_directory, missing_cli_variable, sandbox_rules,
 };
 use agent_core::state::Team;
 use tokio::io::AsyncWriteExt as _;
@@ -102,6 +102,8 @@ pub(super) async fn apply_sandbox_with_git(
         return Ok(());
     }
 
+    let run_env = build_run_environment(parts, job, process).await?;
+    refuse_without_cli_variable(parts, job, &context, process, &run_env)?;
     let git_common_dir = common_dir_of(job, git).await?;
     prepare_sandbox_refs(
         job,
@@ -120,8 +122,6 @@ pub(super) async fn apply_sandbox_with_git(
         account_env: process.env.clone(),
         signing_key: parts.config.git().signing_key.clone(),
     };
-    let run_env = build_run_environment(parts, job, process).await?;
-
     let Some(core_rules) = sandbox_rules(&task_places, &agent_config, &run_env) else {
         return Ok(());
     };
@@ -333,6 +333,34 @@ fn initial_sandbox_mode(parts: &EngineParts, job: &RunJob, sandbox: Option<&Sand
             (global == SandboxMode::Off && !any_override_active).then_some(SandboxMode::Off)
         }
     }
+}
+
+/// Refuses a sandboxed start whose account lacks the variable that moves the CLI's state out of its default directory.
+///
+/// Without the variable the CLI would write its default directory (`~/.claude`, ...), which holds the human's own
+/// sessions and settings, so the run must not start. The account is named from the configuration of the agent; a run
+/// without an account names a placeholder instead.
+fn refuse_without_cli_variable(
+    parts: &EngineParts,
+    job: &RunJob,
+    context: &ResolvedContext,
+    process: &ProcessSpec,
+    run_env: &RunEnvironment,
+) -> Result<(), RunError> {
+    let Some(variable) = missing_cli_variable(job.cli, &process.env) else {
+        return Ok(());
+    };
+    let account = context
+        .agent
+        .as_ref()
+        .and_then(|name| parts.config.account_of(name))
+        .map_or_else(|| "NAME".to_owned(), ToString::to_string);
+    Err(RunError::SandboxCliVariableMissing {
+        agent: context.agent_label.clone(),
+        account,
+        variable,
+        path: cli_default_directory(job.cli, run_env.home.as_path()),
+    })
 }
 
 /// Creates missing CLI state directories and files that are granted in `writable` so Landlock can attach rules to

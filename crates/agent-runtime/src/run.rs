@@ -272,6 +272,21 @@ pub enum RunError {
         /// The account.
         account: agent_core::config::AccountName,
     },
+    /// A sandboxed run would write its CLI's default directory, because its account does not set the variable that
+    /// moves the CLI's state out of it. The run is refused before its CLI starts.
+    #[error(
+        "the sandboxed agent {agent} would write the CLI's default directory {path:?}: set {variable} in [accounts.{account}.env] and log in there once"
+    )]
+    SandboxCliVariableMissing {
+        /// The agent that would start, for the message.
+        agent: String,
+        /// The account whose environment lacks the variable (a placeholder when the run has no account).
+        account: String,
+        /// The variable that the account must set, as the CLI reads it.
+        variable: &'static str,
+        /// The default directory the CLI would write without the variable.
+        path: PathBuf,
+    },
     /// A path is not UTF-8 text, which the adapters need.
     #[error("the path {path:?} is not UTF-8 text")]
     PathNotUtf8 {
