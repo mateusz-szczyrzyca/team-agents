@@ -53,13 +53,15 @@ struct ResolvedContext {
 
 /// Applies the configured Landlock sandbox to `process` if the agent's effective mode is not [`SandboxMode::Off`].
 ///
-/// Clears any stale `sandbox-status` and `sandbox-rules.json` from an earlier run before checking the effective mode
-/// or host kernel support. When the effective mode is `Off`, `process` is left untouched and no sandbox files remain.
+/// Leaves any previous `sandbox-status` and `sandbox-rules.json` intact until a sandboxed run atomically replaces
+/// them, so `agent status` never loses a task's `sandbox:` line while its next run is prepared. When the effective
+/// mode is `Off`, `process` is left untouched and any stale sandbox files are removed; when preparation fails or is
+/// refused, stale sandbox files are cleared on a best-effort basis and the original error is returned.
 ///
 /// # Errors
-/// [`RunError`] if stale sandbox files cannot be removed, `state.json` cannot be read, `HOME` is missing, CLI state
-/// paths cannot be prepared, rules cannot be serialized or validated, the host lacks the required Landlock support
-/// ([`RunError::SandboxUnavailable`]), or files cannot be written.
+/// [`RunError`] if stale sandbox files cannot be removed on an unsandboxed run, `state.json` cannot be read, `HOME`
+/// is missing, CLI state paths cannot be prepared, rules cannot be serialized or validated, the host lacks the
+/// required Landlock support ([`RunError::SandboxUnavailable`]), or files cannot be written.
 #[cfg(test)]
 pub(super) async fn apply_sandbox(
     parts: &EngineParts,
@@ -81,6 +83,9 @@ pub(super) async fn apply_sandbox(
 }
 
 /// Applies the Landlock sandbox wrapper using `git` for worktree metadata lookups.
+///
+/// Any previous `sandbox-status` and `sandbox-rules.json` stay in place until a sandboxed run replaces them
+/// atomically, and are cleared only when the run is unsandboxed or preparation fails (#889).
 pub(super) async fn apply_sandbox_with_git(
     parts: &EngineParts,
     job: &RunJob,
@@ -89,8 +94,35 @@ pub(super) async fn apply_sandbox_with_git(
     kernel_support: Option<KernelSupport>,
     process: &mut ProcessSpec,
 ) -> Result<Option<super::super::cli_settings::SettingsPlan>, RunError> {
-    clear_sandbox_files(parts.store.home(), &job.task).await?;
+    match prepare_sandbox(parts, job, git, sandbox, kernel_support, process).await {
+        Ok(Some(plan)) => Ok(Some(plan)),
+        Ok(None) => {
+            clear_sandbox_files(parts.store.home(), &job.task).await?;
+            Ok(None)
+        }
+        Err(error) => {
+            if let Err(cleanup_error) = clear_sandbox_files(parts.store.home(), &job.task).await {
+                // Cleanup is best-effort while another error is already being returned; preserve the original refusal.
+                tracing::warn!(
+                    error = %cleanup_error,
+                    task = %job.task,
+                    "failed to clear stale sandbox files after a refused run"
+                );
+            }
+            Err(error)
+        }
+    }
+}
 
+/// Computes the sandbox rules, writes `sandbox-rules.json` and `sandbox-status`, and wraps `process`.
+async fn prepare_sandbox(
+    parts: &EngineParts,
+    job: &RunJob,
+    git: &crate::git::Git,
+    sandbox: Option<&SandboxRunContext>,
+    kernel_support: Option<KernelSupport>,
+    process: &mut ProcessSpec,
+) -> Result<Option<super::super::cli_settings::SettingsPlan>, RunError> {
     if initial_sandbox_mode(parts, job, sandbox) == Some(SandboxMode::Off) {
         return Ok(None);
     }

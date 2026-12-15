@@ -12,7 +12,10 @@ use agent_core::config::{PublicationMode, RepoName};
 use agent_core::ids::{AgentName, BranchName, InvalidBranchName, InvalidName, ItemId, TaskId};
 use agent_core::kinds::Role;
 use agent_core::prompt::{AutopilotPrompt, Variables, VariablesError};
-use agent_core::state::{GateRecord, ItemPhase, ItemProgress, Member, PrNumber, PullRequest, RunEnd, RunState, Team};
+use agent_core::state::{
+    GateRecord, ItemPhase, ItemProgress, Member, PrNumber, PullRequest, Rejection, ReviewOutcome, Run, RunEnd,
+    RunState, Team, Timestamp,
+};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_core::task_list::Item;
 use agent_runtime::autopilot_prompts::{AutopilotPrompts, RenderAutopilotTextError};
@@ -136,7 +139,7 @@ pub(super) fn plan_publications(team: &Team) -> Result<Vec<Publication>, PlanErr
             .find(|(_, member)| member.agent().name() == assignee.as_str());
         !holder.is_some_and(|(_, member)| {
             member.status() == TaskStatus::Waiting
-                && reported_done(member)
+                && holder_reported_done(team, item, member)
                 && member.runs().last().is_some_and(|run| {
                     item.fix_passes().last().is_some_and(|pass| {
                         pass.requested_by
@@ -241,7 +244,7 @@ fn plan_per_item(team: &Team, roster: &[(Role, &Member)]) -> Vec<Publication> {
                     continue;
                 };
                 let finished = match holder.status() {
-                    TaskStatus::Waiting => reported_done(holder),
+                    TaskStatus::Waiting => holder_reported_done(team, progress, holder),
                     TaskStatus::Stopped => lead.is_some_and(reported_done),
                     TaskStatus::Queued
                     | TaskStatus::Running
@@ -433,6 +436,66 @@ fn joins(roster: &[(Role, &Member)], name: &str, lead: &Member) -> bool {
             | TaskStatus::Done
             | TaskStatus::Failed,
         ) => false,
+    }
+}
+
+/// When `progress` was last sent back to its member: the later of its last fix pass's requests and its last rejection by
+/// the lead. `None` when it was never sent back, so every run of its round counts.
+pub(in crate::daemon) fn sent_back_at(progress: &ItemProgress) -> Option<Timestamp> {
+    let fix_pass = progress
+        .fix_passes()
+        .last()
+        .into_iter()
+        .flat_map(|pass| &pass.requested_by)
+        .map(|review| match review.outcome {
+            ReviewOutcome::Submitted { at, .. } => at,
+            ReviewOutcome::Pending => review.requested_at,
+        });
+    let returned = progress.rejections().and_then(<[Rejection]>::last).map(Rejection::at);
+    fix_pass.chain(returned).max()
+}
+
+/// Whether the member that ran `runs` finished the item `progress` since the item was last sent back: the newest of its
+/// runs in the item's round since then that did not end sleeping ended with `STATUS: DONE`. A wake-up run that only reads
+/// a message and sleeps leaves the DONE standing; a run that failed, asked questions or gave no status does not.
+pub(in crate::daemon) fn finished_since_sent_back(team: &Team, progress: &ItemProgress, runs: &[Run]) -> bool {
+    let Some(round) = team.round_of(progress.id()) else {
+        return false;
+    };
+    let sent_back = sent_back_at(progress);
+    let newest = runs.iter().rfind(|run| {
+        run.rounds().contains(round.id())
+            && sent_back.is_none_or(|at| run.started_at() >= at)
+            && !matches!(
+                run.state(),
+                RunState::Ended {
+                    end: RunEnd::Reported {
+                        outcome: RunOutcome::Sleeping
+                    },
+                    ..
+                }
+            )
+    });
+    newest.is_some_and(|run| {
+        matches!(
+            run.state(),
+            RunState::Ended {
+                end: RunEnd::Reported {
+                    outcome: RunOutcome::Done
+                },
+                ..
+            }
+        )
+    })
+}
+
+/// Whether `member`, the holder of `progress`, finished that item: when the item's round is open, its DONE since the
+/// item was last sent back ([`finished_since_sent_back`]); otherwise its last run reported `STATUS: DONE`
+/// ([`reported_done`]). Every caller has the item the member holds, so a member's other items do not decide the answer.
+pub(in crate::daemon) fn holder_reported_done(team: &Team, progress: &ItemProgress, member: &Member) -> bool {
+    match team.round_of(progress.id()) {
+        Some(round) if round.is_open() => finished_since_sent_back(team, progress, member.runs()),
+        Some(_) | None => reported_done(member),
     }
 }
 
