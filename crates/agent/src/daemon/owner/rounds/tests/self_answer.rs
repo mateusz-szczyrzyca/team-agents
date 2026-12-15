@@ -591,10 +591,8 @@ async fn a_save_of_another_question_does_not_stop_the_judgement_of_the_refused_a
     })
     .await;
     set_history_version(&history, version);
-    rig.wait_for("the answers to be taken", || {
-        waiting_number(&rig, &tasks[0]).is_none()
-    })
-    .await;
+    rig.wait_for("the answers to be taken", || waiting_number(&rig, &tasks[0]).is_none())
+        .await;
     rig.stop().await.unwrap();
 }
 
@@ -627,10 +625,7 @@ async fn a_malformed_answered_file_is_not_announced_as_not_taken_while_the_histo
     rig.wait_for("the saved file to be found unreadable", || {
         Reader::open(&rig.home.history_file())
             .and_then(|reader| reader.daemon_logs())
-            .is_ok_and(|logs| {
-                logs.iter()
-                    .any(|row| row.event() == LogEvent::QuestionsFileInvalid)
-            })
+            .is_ok_and(|logs| logs.iter().any(|row| row.event() == LogEvent::QuestionsFileInvalid))
     })
     .await;
     // Time goes on in the test's clock while the owner ticks: a refused save would be told about after a minute.
