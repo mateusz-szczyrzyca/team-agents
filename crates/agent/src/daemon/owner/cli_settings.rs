@@ -1,5 +1,8 @@
 //! Reports repaired CLI settings before normal and pooled run completion paths diverge.
 
+#[cfg(test)]
+mod tests;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
