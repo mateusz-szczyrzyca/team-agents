@@ -135,6 +135,11 @@ impl Owner {
         now: Timestamp,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
+        if matches!(&step, ConflictStep::AskHuman)
+            && let Some(pr) = self.pull_request_of_items(team, items)
+        {
+            self.forget_conflict_base(team, pr.number);
+        }
         match step {
             ConflictStep::AskInvestigator { url } => {
                 return self.file_conflict_investigations(team, items, head, &url).await;
@@ -188,14 +193,14 @@ impl Owner {
         self.lead_of(team)
     }
 
-    /// The pull request that the first of `items` of `team` is approved or fixed for.
-    fn pull_request_of_items(&self, team: &TeamId, items: &[ItemId]) -> Option<PullRequest> {
+    /// The pull request that the first published item of `team` is reviewed or fixed for.
+    pub(super) fn pull_request_of_items(&self, team: &TeamId, items: &[ItemId]) -> Option<PullRequest> {
         let found = self.parts.state.team(team)?;
         items.iter().find_map(|id| match found.item(*id)?.phase() {
-            ItemPhase::Approved { pr, .. } | ItemPhase::Fixing { pr, .. } => Some(pr.clone()),
-            ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::InReview { .. } | ItemPhase::Done { .. } => {
-                None
+            ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. } | ItemPhase::Fixing { pr, .. } => {
+                Some(pr.clone())
             }
+            ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::Done { .. } => None,
         })
     }
 
@@ -544,7 +549,7 @@ impl Owner {
         {
             return Ok(());
         }
-        let changed = match self.read_conflict_changes(&lead, &pr, &approved_head, &tip).await {
+        let changed = match self.read_conflict_changes(site, &pr, &approved_head, &tip).await {
             Ok(changed) => changed,
             Err(error) => {
                 return self.publish_failed(site, &publication, &error, now, look).await;
@@ -1259,15 +1264,17 @@ impl Owner {
     /// Reads the files changed by the lead beyond the merge of the base.
     async fn read_conflict_changes(
         &mut self,
-        lead: &Lead,
+        site: Site<'_>,
         pr: &PullRequest,
         approved_head: &CommitId,
         tip: &CommitId,
     ) -> Result<Vec<RepoPath>, PublishError> {
+        let lead = site.lead;
         let git: Git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
         git.branch_point_if_unheld(&pr.branch, tip).await?;
-        let base = self.base_branch(&lead.repo)?;
-        let base_tip = self.base_tip(&lead.repo, &git, &base).await?;
+        let base_tip = self
+            .conflict_base_tip((site.team.clone(), pr.number), &lead.repo, &git)
+            .await?;
         let merged_base = git
             .merge_base(&Revision::Commit(tip.clone()), &Revision::Commit(base_tip))
             .await?;
@@ -1352,18 +1359,25 @@ mod tests;
 
 impl Owner {
     /// Resolves the immutable remote base used throughout one pull request's conflict cycle.
-    async fn conflict_base_tip(
+    pub(super) async fn conflict_base_tip(
         &mut self,
-        _cycle: (TeamId, agent_core::state::PrNumber),
+        cycle: (TeamId, agent_core::state::PrNumber),
         repo: &agent_core::config::RepoName,
         git: &Git,
     ) -> Result<CommitId, PublishError> {
+        if let Some(base) = self.watch.conflict_bases.get(&cycle) {
+            return Ok(base.clone());
+        }
         let base = self.base_branch(repo)?;
-        Ok(self.base_tip(repo, git, &base).await?)
+        let commit = self.base_tip(repo, git, &base).await?;
+        self.watch.conflict_bases.insert(cycle, commit.clone());
+        Ok(commit)
     }
 
     /// Ends the retained base snapshot when the conflict cycle finishes.
-    fn forget_conflict_base(&mut self, _team: &TeamId, _pr: agent_core::state::PrNumber) {}
+    pub(super) fn forget_conflict_base(&mut self, team: &TeamId, pr: agent_core::state::PrNumber) {
+        self.watch.conflict_bases.remove(&(team.clone(), pr));
+    }
 }
 
 #[cfg(test)]

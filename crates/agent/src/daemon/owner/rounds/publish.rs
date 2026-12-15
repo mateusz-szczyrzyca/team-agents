@@ -1150,13 +1150,26 @@ impl Owner {
     /// Reads the authoritative base only when publication needs the finished lead's ancestry.
     async fn publication_ancestry(
         &mut self,
-        lead: &Lead,
+        site: Site<'_>,
+        publication: &Publication,
         git: &Git,
         tip: &CommitId,
     ) -> Result<(Option<Revision>, bool), PublishError> {
+        let lead = site.lead;
         if lead.done {
-            let base = self.base_branch(&lead.repo)?;
-            let base = Revision::Commit(self.base_tip(&lead.repo, git, &base).await?);
+            let ids = item_ids_of(publication);
+            let conflict = self.pull_request_of_items(site.team, &ids).filter(|pr| {
+                self.in_merge_conflict(site.team, &ids)
+                    || self.watch.conflict_bases.contains_key(&(site.team.clone(), pr.number))
+            });
+            let commit = if let Some(pr) = conflict {
+                self.conflict_base_tip((site.team.clone(), pr.number), &lead.repo, git)
+                    .await?
+            } else {
+                let base = self.base_branch(&lead.repo)?;
+                self.base_tip(&lead.repo, git, &base).await?
+            };
+            let base = Revision::Commit(commit);
             let own_work = !git.is_ancestor(&Revision::Commit(tip.clone()), &base).await?;
             Ok((Some(base), own_work))
         } else {
@@ -1187,7 +1200,7 @@ impl Owner {
             return Ok(Attempt::Nothing);
         }
         let record = self.parts.store.load_gate_record(&lead.task).await?;
-        let (base, own_work) = self.publication_ancestry(lead, &git, &tip).await?;
+        let (base, own_work) = self.publication_ancestry(site, publication, &git, &tip).await?;
         let waiting = Waiting {
             tip: &tip,
             lead_done: lead.done,
@@ -1337,7 +1350,7 @@ impl Owner {
     ) -> Result<(), PublishError> {
         let Site { pulls, team, lead } = site;
         let text = self.pull_text_of(pulls, team, lead, ids, &ready.record).await?;
-        let body = self.disclosed(lead, ready, &text.body).await?;
+        let body = self.disclosed(lead, ready, &text.body, None).await?;
         let body = if body == remote.body {
             body
         } else {
@@ -1531,7 +1544,7 @@ impl Owner {
         if text.title != before.title {
             update.title = Some(text.title);
         }
-        let body = self.disclosed(lead, ready, &text.body).await?;
+        let body = self.disclosed(lead, ready, &text.body, None).await?;
         let body = refresh_harness_files(&self.origin_url_of(&lead.repo, &ready.git).await, &body, &text.body);
         let body = self.link_commits(&lead.repo, &ready.git, &ready.tip, &body).await;
         if body != before.body {
@@ -1710,8 +1723,18 @@ impl Owner {
             if self.running_task_of(&publisher.agent).as_ref() != Some(&publisher.task) {
                 self.parts.store.intake_run_inputs(&publisher.task).await?;
             }
+            let base = if self.in_merge_conflict(team, &ids)
+                || self.watch.conflict_bases.contains_key(&(team.clone(), number))
+            {
+                Some(
+                    self.conflict_base_tip((team.clone(), number), &publisher.repo, &git)
+                        .await?,
+                )
+            } else {
+                None
+            };
             let text = self.pull_text_of(pulls, team, &publisher, &ids, &record).await?;
-            let body = self.disclosed(&publisher, &ready, &text.body).await?;
+            let body = self.disclosed(&publisher, &ready, &text.body, base).await?;
             let body = refresh_harness_files(&self.origin_url_of(&publisher.repo, &git).await, &body, &text.body);
             let body = self.link_commits(&publisher.repo, &git, &remote.head, &body).await;
             if body != remote.body {
@@ -1827,8 +1850,15 @@ impl Owner {
         if contribution.is_empty() {
             contribution = pulls.texts.render(AutopilotPrompt::PrNoLead, &Variables::new())?;
         }
-        let base = self.base_branch(repo)?;
-        let base = Revision::Commit(self.base_tip(repo, &git, &base).await?);
+        let cached = self
+            .pull_request_of_items(team_id, ids)
+            .and_then(|pr| self.watch.conflict_bases.get(&(team_id.clone(), pr.number)));
+        let base = if let Some(commit) = cached {
+            Revision::Commit(commit.clone())
+        } else {
+            let base = self.base_branch(repo)?;
+            Revision::Commit(self.base_tip(repo, &git, &base).await?)
+        };
         let empty = PathPatterns::default();
         let tests = self
             .parts

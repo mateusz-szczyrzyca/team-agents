@@ -298,6 +298,7 @@ impl Owner {
                 Ok(Merge::Merged { commit, url }) => {
                     self.save().await?;
                     self.watch.polled.remove(&(team_id.clone(), pr.number));
+                    self.forget_conflict_base(team_id, pr.number);
                     self.record_event_at(
                         now,
                         team_id,
@@ -412,6 +413,7 @@ impl Owner {
                 continue;
             }
             self.watch.merged_polled.remove(&(team_id.clone(), pr.number));
+            self.forget_conflict_base(team_id, pr.number);
             self.record_event_at(
                 now,
                 team_id,

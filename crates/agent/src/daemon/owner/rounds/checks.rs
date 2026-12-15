@@ -460,10 +460,15 @@ impl Owner {
         lead: &Lead,
         ready: &Ready,
         description: &str,
+        base: Option<CommitId>,
     ) -> Result<String, PublishError> {
-        let round = self
-            .round_facts_of(&lead.repo, &ready.git, &ready.tip, description)
-            .await?;
+        let round = if let Some(base) = base {
+            self.round_facts_at((&lead.repo, base), &ready.git, &ready.tip, description)
+                .await?
+        } else {
+            self.round_facts_of(&lead.repo, &ready.git, &ready.tip, description)
+                .await?
+        };
         Ok(with_section(
             description,
             test_fix_section(&round.facts.commits).as_deref(),
@@ -482,6 +487,17 @@ impl Owner {
     ) -> Result<RoundOf, PublishError> {
         let base = self.base_branch(repo)?;
         let base_tip = self.base_tip(repo, git, &base).await?;
+        self.round_facts_at((repo, base_tip), git, head, description).await
+    }
+
+    /// Measures disclosures against the immutable remote base already resolved for this decision.
+    async fn round_facts_at(
+        &self,
+        (repo, base_tip): (&RepoName, CommitId),
+        git: &Git,
+        head: &CommitId,
+        description: &str,
+    ) -> Result<RoundOf, PublishError> {
         let pair = (repo.clone(), base_tip.clone(), head.clone());
         let merge_base = if let Some(found) = self.git_memo.merge_bases.get(&pair) {
             found
