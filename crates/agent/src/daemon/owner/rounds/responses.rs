@@ -437,9 +437,17 @@ fn response_correction(
 
 /// Renders the alternative available for an unused enabled blocker.
 fn opinion_correction(pulls: &Pulls, line: usize, number: std::num::NonZeroU32) -> Result<String, ResponseTextError> {
-    let allowed = pulls
-        .texts
-        .render(AutopilotPrompt::ReviewResponseOpinion, &Variables::new())?;
+    reason_correction(pulls, AutopilotPrompt::ReviewResponseOpinion, line, number)
+}
+
+/// Returns the response for correction, with the form `form` that gives the reason a finding needs.
+fn reason_correction(
+    pulls: &Pulls,
+    form: AutopilotPrompt,
+    line: usize,
+    number: std::num::NonZeroU32,
+) -> Result<String, ResponseTextError> {
+    let allowed = pulls.texts.render(form, &Variables::new())?;
     Ok(pulls.texts.render(
         AutopilotPrompt::ReviewResponseInvalid,
         &Variables::new()
@@ -613,6 +621,14 @@ fn fix_answer(
         }
         Err(OpinionError::MissingReason { number, line }) => (
             opinion_correction(pulls, line, number)?,
+            agent_core::review_findings::AnswerDiagnostic {
+                source_line: message.lines().nth(line.saturating_sub(1)).map(str::to_owned),
+                number: Some(number),
+                mistake: agent_core::review_findings::AnswerMistake::NotAllowed,
+            },
+        ),
+        Err(OpinionError::MissingAcceptanceReason { number, line }) => (
+            reason_correction(pulls, AutopilotPrompt::ReviewResponseAccepted, line, number)?,
             agent_core::review_findings::AnswerDiagnostic {
                 source_line: message.lines().nth(line.saturating_sub(1)).map(str::to_owned),
                 number: Some(number),

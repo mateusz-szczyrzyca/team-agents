@@ -68,6 +68,14 @@ pub enum OpinionError {
         /// One-based response line needing correction.
         line: usize,
     },
+    /// The lead accepted a finding without the reason written after the questions reference.
+    #[error("finding {number} is accepted without a reason at line {line}")]
+    MissingAcceptanceReason {
+        /// Permanent finding number whose acceptance has no reason.
+        number: NonZeroU32,
+        /// One-based response line needing correction.
+        line: usize,
+    },
     /// The lead's message violates the existing response protocol.
     #[error(transparent)]
     Response(#[from] super::ResponseError),
@@ -217,7 +225,9 @@ fn without_missing_reason(
     result: Result<Vec<(NonZeroU32, LeadAnswer)>, OpinionError>,
 ) -> Result<Vec<(NonZeroU32, LeadAnswer)>, OpinionError> {
     match result {
-        Err(OpinionError::MissingReason { .. }) => Err(OpinionError::MissingEvidence),
+        Err(OpinionError::MissingReason { .. } | OpinionError::MissingAcceptanceReason { .. }) => {
+            Err(OpinionError::MissingEvidence)
+        }
         result => result,
     }
 }
@@ -326,7 +336,7 @@ pub(crate) fn parse_lead_located_accepting(
             }
             Request::Accepted { questions, why } => {
                 if why.is_empty() {
-                    return Err(OpinionError::MissingReason { number, line: *line });
+                    return Err(OpinionError::MissingAcceptanceReason { number, line: *line });
                 }
                 if !accepted.names(*questions, number) {
                     return Err(OpinionError::Forbidden {
