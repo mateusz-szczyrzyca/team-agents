@@ -819,8 +819,12 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             for owner in ["claude", "worker", "inv"] {
                 writeln!(accounts, "[accounts.{owner}]\nowner = \"{owner}\"").expect("write account");
                 if let Some(dir) = &self.config_dir {
-                    writeln!(accounts, "[accounts.{owner}.env]\nCLAUDE_CONFIG_DIR = \"{}\"", dir.display())
-                        .expect("write account env");
+                    writeln!(
+                        accounts,
+                        "[accounts.{owner}.env]\nCLAUDE_CONFIG_DIR = \"{}\"",
+                        dir.display()
+                    )
+                    .expect("write account env");
                 }
             }
             let config = config.replacen("# ACCOUNTS\n", &accounts, 1);
@@ -1239,11 +1243,8 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             cli.display()
         ))
         .expect("config");
-        let secrets = Secrets::parse(
-            &format!("[agent_env]\nHOME = \"{}\"\n", fake_home.display()),
-            0o600,
-        )
-        .expect("secrets");
+        let secrets =
+            Secrets::parse(&format!("[agent_env]\nHOME = \"{}\"\n", fake_home.display()), 0o600).expect("secrets");
         let texts = HarnessPrompts::load(&prompts_src(), &Language::default())
             .await
             .expect("prompts");

@@ -1029,7 +1029,8 @@ mod sandbox_prepare_tests {
         std::fs::create_dir_all(&fake_home).expect("home");
 
         let (mut parts, mut job, _ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
-        let config_toml = format!("\
+        let config_toml = format!(
+            "\
 [sandbox]
 mode = \"off\"
 [agents.claude-1]
@@ -1044,7 +1045,9 @@ CLAUDE_CONFIG_DIR = \"{}\"
 normal = [\"claude-1\"]
 [binaries]
 claude = \"/usr/bin/true\"
-", fake_home.join(".claude-agent").display());
+",
+            fake_home.join(".claude-agent").display()
+        );
         parts.config = Arc::new(Config::from_toml_str(&config_toml).expect("parse config"));
         job.identity = CommitIdentity::new(
             "claude-1 (team-agents)".to_owned(),
@@ -1128,7 +1131,8 @@ claude = \"/usr/bin/true\"
         std::fs::create_dir_all(&fake_home).expect("home");
 
         let (mut parts, mut job, _ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
-        let config_toml = format!("\
+        let config_toml = format!(
+            "\
 [sandbox]
 mode = \"off\"
 [agents.claude-1]
@@ -1145,7 +1149,9 @@ CLAUDE_CONFIG_DIR = \"{}\"
 normal = [\"claude-1\"]
 [binaries]
 claude = \"/usr/bin/true\"
-", fake_home.join(".claude-agent").display());
+",
+            fake_home.join(".claude-agent").display()
+        );
         parts.config = Arc::new(Config::from_toml_str(&config_toml).expect("parse config"));
         job.identity = CommitIdentity::new(
             "inv-claude (team-agents)".to_owned(),
@@ -1561,7 +1567,10 @@ claude = \"/usr/bin/true\"
         let result = prepare(&parts, &job, None, Some(&ctx), Some(full_kernel())).await;
         assert!(matches!(
             result,
-            Err(RunError::SandboxCliVariableMissing { variable: "CLAUDE_CONFIG_DIR", .. })
+            Err(RunError::SandboxCliVariableMissing {
+                variable: "CLAUDE_CONFIG_DIR",
+                ..
+            })
         ));
     }
 
@@ -1581,7 +1590,10 @@ claude = \"/usr/bin/true\"
         let result = prepare(&parts, &job, None, Some(&ctx), Some(full_kernel())).await;
         assert!(matches!(
             result,
-            Err(RunError::SandboxCliVariableOverlaps { variable: "CLAUDE_CONFIG_DIR", .. })
+            Err(RunError::SandboxCliVariableOverlaps {
+                variable: "CLAUDE_CONFIG_DIR",
+                ..
+            })
         ));
     }
 
@@ -1604,7 +1616,10 @@ claude = \"/usr/bin/true\"
         let result = prepare(&parts, &job, None, Some(&ctx), Some(full_kernel())).await;
         assert!(matches!(
             result,
-            Err(RunError::SandboxCliVariableOverlaps { variable: "CLAUDE_CONFIG_DIR", .. })
+            Err(RunError::SandboxCliVariableOverlaps {
+                variable: "CLAUDE_CONFIG_DIR",
+                ..
+            })
         ));
     }
 }

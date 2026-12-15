@@ -3183,7 +3183,11 @@ Integrate the guide.
                 config.contains(worker_table),
                 "the config has the worker's table: {config}"
             );
-            let config = config.replacen(worker_table, &format!("{worker_table}sandbox = \"{mode}\"\naccount = \"glm\"\n"), 1);
+            let config = config.replacen(
+                worker_table,
+                &format!("{worker_table}sandbox = \"{mode}\"\naccount = \"glm\"\n"),
+                1,
+            );
             std::fs::write(config_path, config).unwrap();
             // The world's root is a temporary directory under TMPDIR, so AGENTS_HOME sits inside TMPDIR. A sandboxed
             // run may not make an ancestor of its bus writable (the daemon refuses to start it), so the run's HOME and

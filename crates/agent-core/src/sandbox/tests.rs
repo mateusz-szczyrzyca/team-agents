@@ -955,22 +955,66 @@ fn a_variable_or_extra_path_naming_a_protected_cli_directory_is_never_granted() 
     type Case<'a> = (CliKind, &'a [(&'a str, &'a str)], &'a [&'a str], &'a str);
     // Each case grants a protected directory in one way: as the variable itself, below it, above it, or by an extra path.
     let cases: &[Case<'_>] = &[
-        (CliKind::Claude, &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude")], &[], "/home/dev/.claude"),
-        (CliKind::Claude, &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude/sub")], &[], "/home/dev/.claude/sub"),
+        (
+            CliKind::Claude,
+            &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude")],
+            &[],
+            "/home/dev/.claude",
+        ),
+        (
+            CliKind::Claude,
+            &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude/sub")],
+            &[],
+            "/home/dev/.claude/sub",
+        ),
         (CliKind::Claude, &[("CLAUDE_CONFIG_DIR", "/home/dev")], &[], "/home/dev"),
-        (CliKind::Claude, &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude-comp")], &["~/.claude"], "/home/dev/.claude"),
-        (CliKind::Codex, &[("CODEX_HOME", "/home/dev/.codex")], &[], "/home/dev/.codex"),
-        (CliKind::Opencode, &[("OPENCODE_CONFIG_DIR", "/home/dev/.opencode")], &[], "/home/dev/.opencode"),
-        (CliKind::Opencode, &[("XDG_DATA_HOME", "/home/dev/.local/share")], &[], "/home/dev/.local/share/opencode"),
-        (CliKind::Opencode, &[("XDG_STATE_HOME", "/home/dev/.local/state")], &[], "/home/dev/.local/state/opencode"),
-        (CliKind::Opencode, &[("XDG_CONFIG_HOME", "/home/dev/.config")], &["~/.opencode"], "/home/dev/.config/opencode"),
+        (
+            CliKind::Claude,
+            &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude-comp")],
+            &["~/.claude"],
+            "/home/dev/.claude",
+        ),
+        (
+            CliKind::Codex,
+            &[("CODEX_HOME", "/home/dev/.codex")],
+            &[],
+            "/home/dev/.codex",
+        ),
+        (
+            CliKind::Opencode,
+            &[("OPENCODE_CONFIG_DIR", "/home/dev/.opencode")],
+            &[],
+            "/home/dev/.opencode",
+        ),
+        (
+            CliKind::Opencode,
+            &[("XDG_DATA_HOME", "/home/dev/.local/share")],
+            &[],
+            "/home/dev/.local/share/opencode",
+        ),
+        (
+            CliKind::Opencode,
+            &[("XDG_STATE_HOME", "/home/dev/.local/state")],
+            &[],
+            "/home/dev/.local/state/opencode",
+        ),
+        (
+            CliKind::Opencode,
+            &[("XDG_CONFIG_HOME", "/home/dev/.config")],
+            &["~/.opencode"],
+            "/home/dev/.config/opencode",
+        ),
     ];
     for (cli, env_pairs, extra, forbidden) in cases {
         let mut agent = base_agent(*cli, SandboxMode::Writes);
         agent.account_env = env_pairs.iter().map(|(k, v)| (env_key(k), (*v).to_owned())).collect();
         agent.extra_writable = extra.iter().map(|p| spath(p)).collect();
         let rules = sandbox_rules(&base_task(), &agent, &base_env()).expect("writes rules");
-        assert_none_present(rules.writable(), &[forbidden], &format!("{cli:?} {env_pairs:?} {extra:?}"));
+        assert_none_present(
+            rules.writable(),
+            &[forbidden],
+            &format!("{cli:?} {env_pairs:?} {extra:?}"),
+        );
     }
 }
 
@@ -981,7 +1025,11 @@ fn a_missing_cli_variable_names_its_own_default_directory() {
         (CliKind::Claude, &[], Some(("CLAUDE_CONFIG_DIR", "/home/dev/.claude"))),
         (CliKind::Codex, &[], Some(("CODEX_HOME", "/home/dev/.codex"))),
         (CliKind::Gemini, &[], Some(("GEMINI_CLI_HOME", "/home/dev/.gemini"))),
-        (CliKind::Opencode, &[], Some(("XDG_CONFIG_HOME", "/home/dev/.config/opencode"))),
+        (
+            CliKind::Opencode,
+            &[],
+            Some(("XDG_CONFIG_HOME", "/home/dev/.config/opencode")),
+        ),
         (
             CliKind::Opencode,
             &[("XDG_CONFIG_HOME", "/home/dev/.alt-cfg")],
@@ -989,7 +1037,10 @@ fn a_missing_cli_variable_names_its_own_default_directory() {
         ),
         (
             CliKind::Opencode,
-            &[("XDG_CONFIG_HOME", "/home/dev/.alt-cfg"), ("XDG_DATA_HOME", "/home/dev/.alt-data")],
+            &[
+                ("XDG_CONFIG_HOME", "/home/dev/.alt-cfg"),
+                ("XDG_DATA_HOME", "/home/dev/.alt-data"),
+            ],
             Some(("XDG_STATE_HOME", "/home/dev/.local/state/opencode")),
         ),
         (
