@@ -1112,3 +1112,27 @@ fn a_trusted_writable_place_is_added_once() {
         );
     }
 }
+
+// A run's temporary files live in its task, and no mode grants `/tmp` or `~/.serena`: another agent's files there
+// would be readable and writable by this run.
+#[test]
+fn temporary_files_and_serena_data_are_not_granted_outside_the_task() {
+    let mut env = base_env();
+    env.temp_dir = abs("/home/dev/agents-home/tasks/task-a/tmp");
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        let rules = sandbox_rules(&base_task(), &base_agent(CliKind::Claude, mode), &env).expect("sandboxed");
+        for outside in ["/tmp/shared-x", "/tmp/.make.command.lck", "/home/dev/.serena/x"] {
+            let path = Path::new(outside);
+            assert!(
+                !rules.writable().iter().any(|grant| path.starts_with(grant.as_path())),
+                "{outside} must not be writable in {mode:?}"
+            );
+        }
+        let own = Path::new("/home/dev/agents-home/tasks/task-a/tmp/x");
+        assert!(
+            rules.writable().iter().any(|grant| own.starts_with(grant.as_path())),
+            "the task's temporary directory must be writable in {mode:?}"
+        );
+    }
+    assert!(sandbox_rules(&base_task(), &base_agent(CliKind::Claude, SandboxMode::Off), &env).is_none());
+}
