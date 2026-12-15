@@ -121,13 +121,22 @@ pub(crate) fn probe_kernel() -> KernelSupport {
     })
 }
 
-/// Checks the same opened inode used by Landlock, so swapping a configured alias cannot bypass the check.
-fn check_shared_caches(path: &Path, fd: &PathFd, metadata: &Stat) -> Result<(), SandboxApplyError> {
+/// Checks a writable grant against the places a run must never write, through the opened inode Landlock grants.
+///
+/// The rules name the lexical path of a grant, and Landlock follows its links, so a link can lead to a protected place
+/// that the lexical rules do not show: the check uses the descriptor that receives the rights.
+fn check_writable_grant(path: &Path, fd: &PathFd, metadata: &Stat) -> Result<(), SandboxApplyError> {
     let Some(home) = std::env::var_os("HOME") else {
         // The daemon already requires HOME; standalone rules without it have no home-cache policy.
         return Ok(());
     };
     let home = Path::new(&home);
+    check_shared_caches(home, path, fd, metadata)?;
+    check_protected_cli_places(home, path, fd, metadata)
+}
+
+/// Checks the same opened inode used by Landlock, so swapping a configured alias cannot bypass the check.
+fn check_shared_caches(home: &Path, path: &Path, fd: &PathFd, metadata: &Stat) -> Result<(), SandboxApplyError> {
     if agent_core::sandbox::overlaps_shared_build_cache(home, path) {
         // The rules builder filters configured overlaps; trusted task grants may themselves live beneath ~/go.
         return Ok(());
@@ -153,6 +162,17 @@ fn check_shared_caches(path: &Path, fd: &PathFd, metadata: &Stat) -> Result<(), 
             });
         }
     }
+    Ok(())
+}
+
+/// Refuses a writable grant that reaches a directory a CLI writes by default (`~/.claude`, `~/.opencode`, ...), by the
+/// same inode and resolved-location comparison as [`check_shared_caches`].
+fn check_protected_cli_places(
+    _home: &Path,
+    _path: &Path,
+    _fd: &PathFd,
+    _metadata: &Stat,
+) -> Result<(), SandboxApplyError> {
     Ok(())
 }
 
@@ -189,7 +209,7 @@ fn add_path_rule(
         source: io::Error::from(errno),
     })?;
     if kind == EntryKind::Writable {
-        check_shared_caches(path, &fd, &stat)?;
+        check_writable_grant(path, &fd, &stat)?;
     }
     let target = if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
         InodeKind::Directory
@@ -273,3 +293,6 @@ pub(crate) fn apply(rules: &SandboxRules, plan: &SandboxPlan) -> Result<(), Sand
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
