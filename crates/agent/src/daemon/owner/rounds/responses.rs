@@ -498,7 +498,7 @@ struct HumanCopy {
     /// The path the copy was read from, for the log.
     path: std::path::PathBuf,
     /// The text of the copy, or the error that stopped the read: a copy that cannot be read names nothing.
-    text: std::io::Result<String>,
+    text: Result<String, agent_runtime::text_file::TextFileError>,
 }
 
 /// The questions that the members of `team` answered at or after the opening of one of its rounds, each once.
@@ -514,8 +514,8 @@ fn answered_questions(team: &agent_core::state::Team) -> Vec<(agent_core::ids::T
     questions
 }
 
-/// Reads the human's copies of `questions` off the owner's loop, one per question, in a blocking task: the reads of
-/// a copy wait on the file system, which the owner's async loop must not do (CON-1).
+/// Reads the human's copies of `questions`, one per question, with the runtime's async reader, so the owner's loop
+/// does not wait on the file system (CON-1). A copy that cannot be read is kept with its error and names nothing.
 async fn read_human_copies(
     home: &agent_runtime::store::Home,
     questions: &[(agent_core::ids::TaskId, std::num::NonZeroU32)],
@@ -523,11 +523,13 @@ async fn read_human_copies(
     let mut copies = Vec::with_capacity(questions.len());
     for (task, number) in questions {
         let path = home.questions_file(task, *number);
-        let read_path = path.clone();
-        let text = match tokio::task::spawn_blocking(move || read_copy(&read_path)).await {
-            Ok(text) => text,
-            // The read panicked or was cancelled: the copy is unreadable, so it names nothing and is logged.
-            Err(join) => Err(std::io::Error::other(join)),
+        let text = match agent_runtime::text_file::read_run_input(&path, HUMAN_COPY_LIMIT).await {
+            Ok(Some(file)) => Ok(file.text),
+            // A copy that is not there is unreadable as well: it names nothing, as it did before.
+            Ok(None) => Err(agent_runtime::text_file::TextFileError::Read(std::io::Error::from(
+                std::io::ErrorKind::NotFound,
+            ))),
+            Err(error) => Err(error),
         };
         copies.push(HumanCopy {
             task: task.clone(),
@@ -583,70 +585,27 @@ fn names_in_copies<'copy>(
     acceptances
 }
 
-/// The most bytes read from the human's copy of a questions file to find the findings it accepts.
-const HUMAN_COPY_LIMIT: u64 = 1024 * 1024;
+/// The most bytes read from the human's copy of a questions file to find the findings it accepts. A copy that is
+/// longer names nothing: a cut text could name a finding the human did not write.
+const HUMAN_COPY_LIMIT: usize = 1024 * 1024;
 
 /// Reads the human's copies of the questions `(task, number)` and returns, for each question, the findings of
 /// `ledger` that its copy names as accepted (#842). A copy that cannot be read names nothing and is logged.
-/// The owner reads the copies with [`read_human_copies`]; this blocking reader is the one the tests of the copies use.
+/// The owner reads its copies with [`read_human_copies`]; the tests of the copies use this reader.
 #[cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "the owner reads the copies off its loop with read_human_copies; only the tests read them here"
+        reason = "the owner reads the copies with read_human_copies; only the tests read them through this reader"
     )
 )]
-pub(super) fn read_human_acceptances(
+pub(super) async fn read_human_acceptances(
     home: &agent_runtime::store::Home,
     questions: &[(agent_core::ids::TaskId, std::num::NonZeroU32)],
     ledger: &agent_core::state::Findings,
 ) -> agent_core::review_response::opinion::HumanAcceptances {
-    let copies: Vec<HumanCopy> = questions
-        .iter()
-        .map(|(task, number)| {
-            let path = home.questions_file(task, *number);
-            HumanCopy {
-                task: task.clone(),
-                number: *number,
-                text: read_copy(&path),
-                path,
-            }
-        })
-        .collect();
+    let copies = read_human_copies(home, questions).await;
     names_in_copies(copies.iter(), ledger)
-}
-
-/// Reads the human's copy of a questions file, whole and at most [`HUMAN_COPY_LIMIT`] bytes long. The open does not
-/// follow a link and does not wait for a FIFO, and only a regular file is read, as the step logs are read: a copy that
-/// is longer than the limit is an error, not a cut text that could name a finding the human did not write.
-fn read_copy(path: &std::path::Path) -> std::io::Result<String> {
-    use std::io::Read;
-    let fd = rustix::fs::open(
-        path,
-        rustix::fs::OFlags::RDONLY
-            | rustix::fs::OFlags::NOFOLLOW
-            | rustix::fs::OFlags::NONBLOCK
-            | rustix::fs::OFlags::CLOEXEC,
-        rustix::fs::Mode::empty(),
-    )?;
-    let file = std::fs::File::from(fd);
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "a questions copy must be a regular file",
-        ));
-    }
-    // One byte more than the limit tells a copy that is too long from one that has exactly the limit.
-    let mut text = String::new();
-    file.take(HUMAN_COPY_LIMIT.saturating_add(1))
-        .read_to_string(&mut text)?;
-    if u64::try_from(text.len()).is_ok_and(|length| length > HUMAN_COPY_LIMIT) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "a questions copy is longer than its limit",
-        ));
-    }
-    Ok(text)
 }
 
 /// Validates a complete message and selects its precise correction text.
