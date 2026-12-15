@@ -477,14 +477,15 @@ fn findings_named_in(
         .collect()
 }
 
-/// The questions of `round`'s members that the human answered at or after the round opened, as their task and number.
+/// The questions of the tasks of `round` (see [`super::waiting::round_tasks`]) that the human answered at or after the round
+/// opened, as their task and number.
 fn answered_since(
     team: &agent_core::state::Team,
     round: &agent_core::state::Round,
 ) -> Vec<(agent_core::ids::TaskId, std::num::NonZeroU32)> {
-    team.members_in(round.id())
+    super::waiting::round_tasks(team, round)
         .into_iter()
-        .flat_map(|(_, member)| {
+        .flat_map(|member| {
             member
                 .questions()
                 .iter()
