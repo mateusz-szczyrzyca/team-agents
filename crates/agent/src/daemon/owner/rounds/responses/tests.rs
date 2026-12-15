@@ -250,6 +250,38 @@ async fn a_fix_response_accepting_a_finding_without_a_human_answer_is_corrected(
     assert_eq!(ledger.entries()[20].status, agent_core::state::FindingStatus::Open);
 }
 
+#[tokio::test]
+async fn an_acceptance_without_its_reason_is_corrected_with_the_acceptance_form_for_each_severity() {
+    let pulls = pulls_without_github().await;
+    let head = "0123456789abcdef0123456789abcdef01234567"
+        .parse::<agent_core::state::CommitId>()
+        .unwrap();
+    for severity in ["BLOCKER", "MAJOR"] {
+        let mut value = serde_json::to_value(ledger_ending_with_a_blocker()).unwrap();
+        value["entries"][20]["finding"]["severity"] = serde_json::json!(severity);
+        let mut ledger: agent_core::state::Findings = serde_json::from_value(value).unwrap();
+
+        let answer = fix_answer(
+            &pulls,
+            &mut ledger,
+            "FINDING 21: ACCEPTED — questions-8:",
+            1,
+            Some(&head),
+            Permission::Enabled,
+            &agent_core::review_response::opinion::HumanAcceptances::default(),
+        )
+        .unwrap();
+
+        let FixAnswer::Correction(text) = answer else {
+            panic!("an acceptance without a reason is returned for correction, for {severity}");
+        };
+        assert!(text.contains("ACCEPTED — questions-8: why"), "{severity}: {text}");
+        if severity == "MAJOR" {
+            assert!(!text.contains("SECOND OPINION"), "{text}");
+        }
+    }
+}
+
 #[test]
 fn a_questions_copy_names_the_findings_of_the_ledger_it_mentions() {
     let ledger = ledger_ending_with_a_blocker();
