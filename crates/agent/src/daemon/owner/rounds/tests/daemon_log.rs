@@ -943,6 +943,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::RecordsMoved,
             LogEvent::GateFinished,
             LogEvent::GateDropped,
+            LogEvent::MemberFinishedRepeat,
         ] {
             daemon.clock.advance(time::Duration::seconds(1));
             tracing::info!(event = variant.as_str(), variant_name = variant.as_str(), "info event");
@@ -1862,6 +1863,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
 
     crate::daemon::owner::records_tests::record_records_moved(&mut observed).await;
     record_gate_dropped(&mut observed).await;
+    record_member_finished_repeat(&mut observed).await;
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
     assert_eq!(
@@ -2666,6 +2668,64 @@ async fn record_gate_dropped(observed: &mut BTreeSet<LogEvent>) {
     assert_eq!(row.task(), Some(&task(4)));
     assert_eq!(row.team(), Some(&team_id(0)));
     observed.insert(LogEvent::GateDropped);
+}
+
+/// Provokes [`LogEvent::MemberFinishedRepeat`] by running a member that reports DONE twice at the same branch tip.
+async fn record_member_finished_repeat(observed: &mut BTreeSet<LogEvent>) {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "sleep"),
+            normal("claude-1", "done,done"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.wake_sleeping_teams();
+    rig.start().await;
+    let (team, tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+        .await;
+
+    rig.state_where("first DONE to finish and wake the coordinator", |state| {
+        let coordinator = state.find_task(&tasks[0]).unwrap().member;
+        let member = state.find_task(&tasks[1]).unwrap().member;
+        member.status() == agent_core::status::TaskStatus::Waiting
+            && member.runs().len() == 1
+            && coordinator.status() == agent_core::status::TaskStatus::Waiting
+            && coordinator.runs().len() == 2
+    })
+    .await;
+
+    let request = agent_core::protocol::SayRequest {
+        target: Target::Task(tasks[1].clone()),
+        text: agent_core::protocol::SayText::try_from("Please check once more.".to_owned()).unwrap(),
+    };
+    crate::Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(Client::Cli, Command::Say(request))
+        .await
+        .unwrap();
+
+    rig.state_where("member to finish its second DONE at the same tip", |state| {
+        let member = state.find_task(&tasks[1]).unwrap().member;
+        member.status() == agent_core::status::TaskStatus::Waiting && member.runs().len() == 2
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let row = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::MemberFinishedRepeat)
+        .expect("a repeat DONE at the same tip must be recorded as member_finished_repeat");
+    assert_eq!(row.level(), LogLevel::Info);
+    assert_eq!(row.team(), Some(&team));
+    assert_eq!(row.task(), Some(&tasks[1]));
+    observed.insert(LogEvent::MemberFinishedRepeat);
 }
 
 /// Records the names of the events that reach the subscriber, for the test of a warning that has no daemon history.
