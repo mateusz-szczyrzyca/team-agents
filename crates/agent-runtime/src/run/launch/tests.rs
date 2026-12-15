@@ -606,6 +606,7 @@ mod sandbox_prepare_tests {
         std::fs::create_dir_all(&fake_home).expect("home");
         std::fs::create_dir_all(&mate_task_dir).expect("mate task");
         std::fs::create_dir_all(&mate_wt).expect("mate wt");
+        std::fs::write(mate_task_dir.join("split-proposal-1.json"), "{}").expect("mate proposal");
 
         let (parts, job, mut ctx) =
             setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"full\"\n").await;
@@ -623,8 +624,18 @@ mod sandbox_prepare_tests {
         let rules_json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&rules_file).expect("read rules")).expect("json");
         let readable = rules_json["readable"].as_array().expect("readable list in full mode");
-        assert!(readable.iter().any(|v| v.as_str() == mate_task_dir.to_str()));
+        assert!(
+            readable
+                .iter()
+                .any(|v| v.as_str() == mate_task_dir.join("split-proposal-1.json").to_str())
+        );
         assert!(readable.iter().any(|v| v.as_str() == mate_wt.to_str()));
+        assert!(!readable.iter().any(|v| {
+            v.as_str()
+                .is_some_and(|grant| mate_task_dir.join("tmp").starts_with(grant))
+        }));
+        let writable = rules_json["writable"].as_array().expect("writable list");
+        assert!(!writable.iter().any(|v| v.as_str() == mate_task_dir.to_str()));
 
         let status = std::fs::read_to_string(parts.store.home().sandbox_status_file(&job.task)).expect("status");
         assert_eq!(
