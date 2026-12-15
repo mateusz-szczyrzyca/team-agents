@@ -1622,4 +1622,32 @@ claude = \"/usr/bin/true\"
             })
         ));
     }
+
+    // Item 4.1, review fix pass 2, finding 13: a variable whose path cannot be resolved refuses the start with the path
+    // and the operating system's cause; the run never reaches its CLI.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cli_variable_through_a_regular_file_refuses_the_start_as_unresolved() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, b"not a directory").expect("regular file");
+        let unresolvable = blocker.join("config");
+        let (mut parts, job, ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        parts.config = Arc::new(claude_account_config(&unresolvable.display().to_string()));
+
+        let result = prepare(&parts, &job, None, Some(&ctx), Some(full_kernel())).await;
+        let (path, source) = match result {
+            Err(RunError::SandboxPathUnresolved { path, source }) => (path, source),
+            Err(other) => panic!("expected SandboxPathUnresolved, got {other:?}"),
+            Ok(_) => panic!("a variable through a regular file must refuse the start"),
+        };
+        assert_eq!(path, unresolvable);
+        assert_eq!(source.kind(), std::io::ErrorKind::NotADirectory);
+    }
 }
