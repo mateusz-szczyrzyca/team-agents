@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.330.0 — 15.12.2026 — PR #872
+
+### Bug fixes
+- [agent] A task started in a fresh session is told again every answer the human gave to its earlier questions. Before, the list was always empty, and agents asked again about what had been decided.
+
 ## agent-core 0.285.0 · agent-runtime 0.235.0 — 15.12.2026 — PR #859
 
 ### Enhancements
