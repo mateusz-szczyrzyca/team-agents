@@ -1171,3 +1171,20 @@ fn cli_socket_directory_is_named_after_the_task_and_fits_opencode_socket_paths()
     );
     assert_eq!(cli_socket_dir(&abs("/")), None);
 }
+
+// Item 7.1, K1: a run is granted its own socket directory, never the directory that holds the socket directories of
+// all tasks, and never another task's directory.
+#[test]
+fn a_run_is_granted_its_own_socket_directory_and_not_the_root_of_all() {
+    let task = base_task();
+    let own = cli_socket_dir(&task.task_dir).expect("a task directory has a name");
+    assert!(own.starts_with("/tmp/tam"), "the own directory {own:?} lies under the root");
+    let other = Path::new("/tmp/tam/task-other");
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        let rules = sandbox_rules(&task, &base_agent(CliKind::Claude, mode), &base_env()).expect("sandboxed");
+        let writable = rules.writable();
+        assert!(!writable.iter().any(|grant| grant.as_path() == Path::new("/tmp/tam")), "root in {mode:?}");
+        assert!(!writable.iter().any(|grant| grant.as_path() == other), "another task in {mode:?}");
+        assert!(writable.iter().any(|grant| grant.as_path() == own), "own directory in {mode:?}");
+    }
+}
