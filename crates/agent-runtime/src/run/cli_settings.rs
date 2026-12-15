@@ -65,7 +65,7 @@ fn gemini_paths(root: &Path) -> Vec<PathBuf> {
     .collect()
 }
 
-/// OpenCode's configuration directory contains executable plugins, tools, agents and commands.
+/// `OpenCode`'s configuration directory contains executable plugins, tools, agents and commands.
 /// Its data and state directories contain sessions and credentials and are not settings roots.
 fn opencode_paths(home: &Path, env: &BTreeMap<String, String>) -> Vec<PathBuf> {
     let mut paths = vec![cli_home(home, env, "XDG_CONFIG_HOME", ".config").join("opencode")];
@@ -331,7 +331,7 @@ fn repaired_json(before: Option<&Entry>, after: Option<&Entry>) -> Option<Entry>
 }
 
 /// Borrows the contents of a regular file; missing entries and links have no file contents.
-fn entry_bytes(entry: &Option<Entry>) -> Option<&[u8]> {
+fn entry_bytes(entry: Option<&Entry>) -> Option<&[u8]> {
     match entry {
         Some(Entry::File { bytes, .. }) => Some(bytes),
         _ => None,
@@ -429,13 +429,25 @@ impl SettingsCopy {
     pub(super) fn restore(self) -> io::Result<Vec<PathBuf>> {
         let mut changed = Vec::new();
         for (path, original) in self.originals {
-            let current = read_entry(&path, &mut Budget::new(), 0)?;
+            let current = match read_entry(&path, &mut Budget::new(), 0) {
+                Ok(current) => current,
+                Err(error) => {
+                    // An unreadable or oversized replacement is repaired from the original, never accepted.
+                    tracing::warn!(path = ?path, %error, "cannot compare changed CLI settings; restoring original");
+                    remove_entry(&path)?;
+                    if let Some(entry) = &original {
+                        write_entry(&path, entry, WriteMode::Restore)?;
+                    }
+                    changed.push(path);
+                    continue;
+                }
+            };
             let is_json = path.file_name().is_some_and(|name| name == ".claude.json");
 
             if original == current
                 || (is_json
                     && matches!(&current, None | Some(Entry::File { .. }))
-                    && !differs(&path, entry_bytes(&original), entry_bytes(&current)))
+                    && !differs(&path, entry_bytes(original.as_ref()), entry_bytes(current.as_ref())))
             {
                 continue;
             }
