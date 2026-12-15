@@ -115,7 +115,20 @@ impl SettingsRoots {
     fn for_cli(cli: CliKind, home: &Path, env: &BTreeMap<String, String>) -> Self {
         Self {
             paths: settings_paths(cli, home, env),
-            excluded: Vec::new(),
+            excluded: if cli == CliKind::Claude {
+                [
+                    "plugins/synced",
+                    "plugins/store",
+                    "plugins/.last_inuse_sweep",
+                    "plugins/plugin-directory-cache-v2.json",
+                    "skills/synced",
+                ]
+                .iter()
+                .map(|path| cli_home(home, env, "CLAUDE_CONFIG_DIR", ".claude").join(path))
+                .collect()
+            } else {
+                Vec::new()
+            },
         }
     }
 }
@@ -238,8 +251,11 @@ impl Budget {
 }
 
 /// Reads a tree without following leaf symlinks; missing roots are legitimate settings states.
-fn read_entry(path: &Path, budget: &mut Budget, depth: usize) -> io::Result<Option<Entry>> {
-    read_entry_inner(path, budget, depth).map_err(|error| settings_io(path, error))
+fn read_entry(path: &Path, budget: &mut Budget, depth: usize, excluded: &[PathBuf]) -> io::Result<Option<Entry>> {
+    if excluded.iter().any(|ignored| ignored == path) {
+        return Ok(None);
+    }
+    read_entry_inner(path, budget, depth, excluded).map_err(|error| settings_io(path, error))
 }
 
 /// Attaches the deepest failing path while retaining the original IO error kind.
@@ -292,7 +308,7 @@ fn run_settings_io(fallback: &Path, source: io::Error) -> RunError {
 }
 
 /// Reads one filesystem node; recursive calls preserve the offending child's path.
-fn read_entry_inner(path: &Path, budget: &mut Budget, depth: usize) -> io::Result<Option<Entry>> {
+fn read_entry_inner(path: &Path, budget: &mut Budget, depth: usize, excluded: &[PathBuf]) -> io::Result<Option<Entry>> {
     if depth > MAX_DEPTH || budget.entries == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -312,7 +328,7 @@ fn read_entry_inner(path: &Path, budget: &mut Budget, depth: usize) -> io::Resul
         let mut children = BTreeMap::new();
         for child in std::fs::read_dir(path)? {
             let child = child?;
-            if let Some(entry) = read_entry(&child.path(), budget, depth + 1)? {
+            if let Some(entry) = read_entry(&child.path(), budget, depth + 1, excluded)? {
                 children.insert(child.file_name(), entry);
             }
         }
@@ -514,6 +530,8 @@ fn entry_bytes(entry: Option<&Entry>) -> Option<&[u8]> {
 pub(super) struct SettingsCopy {
     /// Original roots, including absent roots, retained outside the child process.
     originals: Vec<(PathBuf, Option<Entry>)>,
+    /// CLI-maintained paths are never scanned or repaired.
+    excluded: Vec<PathBuf>,
     /// Protected directory used in contextual copy and restoration failures.
     destination: PathBuf,
     /// Protected lock acquired only while checking or repairing shared roots.
@@ -627,9 +645,10 @@ fn take_trusted(roots: impl Into<SettingsRoots>, destination: &Path, trusted: &P
         .map_err(|error| run_settings_io(trusted, error))?;
     let transaction_path = trusted.join(".transaction.lock");
     let transaction = lock_transaction(&transaction_path).map_err(|error| run_settings_io(trusted, error))?;
+    let SettingsRoots { paths, excluded } = roots.into();
     let mut selected = Vec::new();
     let mut records = Vec::new();
-    for path in roots.into().paths {
+    for path in paths {
         let identity = root_identity(&path).map_err(|error| run_settings_io(&path, error))?;
         if records.iter().any(|(prior, _)| prior == &identity) {
             continue; // Repeated optional OpenCode roots share one authoritative record.
@@ -650,7 +669,14 @@ fn take_trusted(roots: impl Into<SettingsRoots>, destination: &Path, trusted: &P
         records.push((identity, file));
         selected.push(path);
     }
-    let mut copy = SettingsCopy::take(selected, destination).map_err(|error| run_settings_io(destination, error))?;
+    let mut copy = SettingsCopy::take(
+        SettingsRoots {
+            paths: selected,
+            excluded,
+        },
+        destination,
+    )
+    .map_err(|error| run_settings_io(destination, error))?;
     for ((_, original), (identity, file)) in copy.originals.iter_mut().zip(&mut records) {
         let record = trusted.join(trusted_name(identity));
         let mut bytes = Vec::new();
@@ -712,10 +738,11 @@ impl SettingsCopy {
             .recursive(true)
             .mode(0o700)
             .create(destination)?;
+        let SettingsRoots { paths, excluded } = roots.into();
         let mut originals = Vec::new();
         let mut budget = Budget::new();
-        for (index, path) in roots.into().paths.into_iter().enumerate() {
-            let original = read_entry(&path, &mut budget, 0)?;
+        for (index, path) in paths.into_iter().enumerate() {
+            let original = read_entry(&path, &mut budget, 0, &excluded)?;
             if let Some(entry) = &original {
                 if let Some(link) = linked_path(&path, entry) {
                     return Err(settings_io(
@@ -729,6 +756,7 @@ impl SettingsCopy {
         }
         Ok(Self {
             originals,
+            excluded,
             destination: destination.to_owned(),
             transaction: None,
         })
@@ -747,7 +775,7 @@ impl SettingsCopy {
         let mut changed = Vec::new();
         let mut errors = Vec::new();
         for (path, original) in &self.originals {
-            match restore_root(path, original.as_ref()) {
+            match restore_root(path, original.as_ref(), &self.excluded) {
                 Ok(true) => changed.push(path.clone()),
                 Ok(false) => {}
                 Err(error) => errors.push((path.clone(), error)),
@@ -766,8 +794,14 @@ impl SettingsCopy {
 }
 
 /// Repairs a changed or unreadable root; unprotected Claude session metadata is preserved.
-fn restore_root(path: &Path, original: Option<&Entry>) -> io::Result<bool> {
-    let current = match read_entry(path, &mut Budget::new(), 0) {
+fn restore_root(path: &Path, original: Option<&Entry>, excluded: &[PathBuf]) -> io::Result<bool> {
+    if excluded.iter().any(|ignored| ignored == path) {
+        return Ok(false);
+    }
+    if excluded.iter().any(|ignored| ignored.parent() == Some(path)) {
+        return restore_partial(path, original, excluded);
+    }
+    let current = match read_entry(path, &mut Budget::new(), 0, excluded) {
         Ok(current) => current,
         Err(error) => {
             // An unreadable or oversized replacement is repaired from the original, never accepted.
@@ -797,6 +831,59 @@ fn restore_root(path: &Path, original: Option<&Entry>) -> io::Result<bool> {
         write_entry(path, entry, WriteMode::Restore)?;
     }
     Ok(true)
+}
+
+/// Repairs children separately so excluded subtrees are never removed with their parent.
+fn restore_partial(path: &Path, original: Option<&Entry>, excluded: &[PathBuf]) -> io::Result<bool> {
+    let mut names = std::collections::BTreeSet::new();
+    let original_children = match original {
+        Some(Entry::Directory(children)) => Some(children),
+        None => None,
+        Some(Entry::File { .. } | Entry::Link) => {
+            let directory = match std::fs::symlink_metadata(path) {
+                Ok(meta) => meta.is_dir(),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => return Err(settings_io(path, error)),
+            };
+            if !directory {
+                return restore_root(path, original, &[]);
+            }
+            return Err(settings_io(
+                path,
+                io::Error::new(io::ErrorKind::InvalidData, "partial settings root is not a directory"),
+            ));
+        }
+    };
+    if let Some(children) = original_children {
+        names.extend(children.keys().cloned());
+    }
+    let mut changed = false;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => {
+            directory_access(path)?;
+            for child in std::fs::read_dir(path)? {
+                names.insert(child?.file_name());
+            }
+        }
+        Ok(_) => {
+            remove_entry(path)?;
+            changed = true;
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(settings_io(path, error)),
+    }
+    for name in names {
+        let child = path.join(&name);
+        if excluded.contains(&child) {
+            continue;
+        }
+        let original = original_children.and_then(|children| children.get(&name));
+        if original.is_some() {
+            std::fs::create_dir_all(path)?;
+        }
+        changed |= restore_root(&child, original, excluded)?;
+    }
+    Ok(changed)
 }
 
 #[cfg(test)]

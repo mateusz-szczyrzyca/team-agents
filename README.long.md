@@ -221,6 +221,13 @@ Also writable: the temporary directory; private build caches under `tasks/<task>
   are removed, and the run fails with `cli_settings_changed` and the affected paths in its failure reason.
   Claude protects `settings.json`, `settings.local.json`, `CLAUDE.md`, hooks, commands, agents, plugins and skills;
   `.claude.json` protects only `mcpServers` and `projects.*.mcpServers`, retaining other session metadata.
+  Exactly five paths relative to the effective Claude configuration directory are excluded:
+  `plugins/synced`, `plugins/store`, `plugins/.last_inuse_sweep`,
+  `plugins/plugin-directory-cache-v2.json` and `skills/synced`. Files under these paths are neither compared
+  nor repaired, including when neighboring protected files are repaired. A run can leave content there;
+  `skills/synced` holds skills the CLI loads. This accepted gap allows ordinary Claude synchronization;
+  separating synced state from trusted inputs belongs to a later item. Every other plugin and skill path
+  remains protected. Existing retained baseline records remain readable without rewriting them.
   Codex protects `config.toml`, `AGENTS.md`, rules, skills, prompts, hooks and plugins. Gemini protects
   `settings.json`, `GEMINI.md`, extensions, commands, hooks, policies, skills and agents. OpenCode protects
   its XDG configuration directory, plus `OPENCODE_CONFIG_DIR` and `OPENCODE_CONFIG` when set.
