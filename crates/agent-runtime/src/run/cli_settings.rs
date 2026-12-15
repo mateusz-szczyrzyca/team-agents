@@ -100,6 +100,13 @@ fn settings_paths(cli: CliKind, home: &Path, env: &BTreeMap<String, String>) -> 
     }
 }
 
+/// Empty server maps carry no executable settings and are equivalent to an absent key.
+fn protected_mcp_servers(value: &serde_json::Value) -> Option<&serde_json::Value> {
+    value
+        .get("mcpServers")
+        .filter(|servers| !servers.as_object().is_some_and(serde_json::Map::is_empty))
+}
+
 /// Extracts only command-bearing values, leaving session metadata out of the comparison.
 fn mcp_values(bytes: Option<&[u8]>) -> Result<serde_json::Value, serde_json::Error> {
     let value: serde_json::Value = match bytes {
@@ -111,9 +118,9 @@ fn mcp_values(bytes: Option<&[u8]>) -> Result<serde_json::Value, serde_json::Err
         .and_then(serde_json::Value::as_object)
         .into_iter()
         .flatten()
-        .filter_map(|(name, project)| project.get("mcpServers").map(|servers| (name, servers)))
+        .filter_map(|(name, project)| protected_mcp_servers(project).map(|servers| (name, servers)))
         .collect();
-    Ok(serde_json::json!({"mcpServers": value.get("mcpServers"), "projects": projects}))
+    Ok(serde_json::json!({"mcpServers": protected_mcp_servers(&value), "projects": projects}))
 }
 
 /// Whether a file changed, comparing only MCP server keys for Claude's state JSON.
@@ -297,7 +304,7 @@ fn remove_entry(path: &Path) -> io::Result<()> {
 
 /// Reinstates a single command-bearing key without replacing unrelated metadata.
 fn restore_key(target: &mut serde_json::Map<String, serde_json::Value>, original: &serde_json::Value) {
-    if let Some(servers) = original.get("mcpServers") {
+    if let Some(servers) = protected_mcp_servers(original) {
         target.insert("mcpServers".to_owned(), servers.clone());
     } else {
         target.remove("mcpServers");
@@ -336,7 +343,7 @@ fn repaired_json(before: Option<&Entry>, after: Option<&Entry>) -> Option<Entry>
     }
     if let Some(projects) = original.get("projects").and_then(serde_json::Value::as_object) {
         for (name, project) in projects {
-            if project.get("mcpServers").is_some() {
+            if protected_mcp_servers(project).is_some() {
                 let projects = target.entry("projects").or_insert_with(|| serde_json::json!({}));
                 if !projects.is_object() {
                     *projects = serde_json::json!({});

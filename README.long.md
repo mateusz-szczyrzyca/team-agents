@@ -216,7 +216,8 @@ Also writable: the temporary directory; private build caches under `tasks/<task>
   its XDG configuration directory, plus `OPENCODE_CONFIG_DIR` and `OPENCODE_CONFIG` when set.
   Account directory overrides use trimmed, non-empty absolute paths, matching the sandbox. Invalid optional
   OpenCode overrides are ignored. With `CLAUDE_CONFIG_DIR` set to an absolute path, only that directory's
-  `.claude.json` is protected; the human's `~/.claude.json` is left alone.
+  `.claude.json` is protected; the human's `~/.claude.json` is left alone. Empty Claude MCP server maps
+  are equivalent to absent maps, including within project entries.
   Session files outside these roots are retained, and `off` does not
   copy, compare or restore settings. Baseline settings containing symlinks or exceeding 64 MiB, 8192 entries or
   32 directory levels refuse launch; oversized or unreadable additions are restored from the original copy.
