@@ -471,8 +471,32 @@ impl Collection {
         )
         .await;
         self.collect_sandbox_status(home, id).await;
+        self.collect_task_tmp(home, id).await;
         self.gate(home, id).await;
         Ok(())
+    }
+
+    /// Measures `tasks/<id>/tmp`, the run's private temporary directory, and records its size as a line of the task's
+    /// sandbox lines. A task without the directory has zero bytes; a directory that cannot be read is reported as
+    /// unreadable without aborting collection.
+    async fn collect_task_tmp(&mut self, home: &Home, id: &TaskId) {
+        let tmp = home.task_dir(id).join("tmp");
+        match super::machine::directory_size(&tmp).await {
+            Ok(bytes) => {
+                let status = self.sandbox.entry(id.clone()).or_default();
+                if !status.is_empty() {
+                    status.push('\n');
+                }
+                status.push_str(&format!("Task temporary directory size: {bytes} bytes"));
+            }
+            Err(error) => {
+                self.assessment.unreadable.push(ReadFailure {
+                    section: agent_core::debug_summary::SummarySection::TaskDetails,
+                    part: format!("temporary directory of {id}"),
+                    reason: error_chain(&error),
+                });
+            }
+        }
     }
 
     /// Reads `tasks/<id>/sandbox-status` up to the diagnostic bound and records its trimmed line for the debug
