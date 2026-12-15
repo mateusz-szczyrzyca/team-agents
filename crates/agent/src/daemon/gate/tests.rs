@@ -4105,3 +4105,27 @@ async fn a_pass_of_another_task_does_not_answer_a_gate_on_a_tree_that_is_not_cle
     assert_eq!(runs(&count), 2);
     assert_eq!(other.tree, GateTree::NotClean);
 }
+
+#[tokio::test]
+async fn a_pass_of_a_task_of_another_team_on_the_same_commit_does_not_answer_the_gate() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    same_commit_worktrees(&rig, &[1, 2]);
+    rig.start();
+    let count = rig.home.root().join("count");
+    let script = counted(&count, "echo all passed");
+    recorded(rig.ask(1, &script, LONG)).await;
+    let (mut job, answer) = rig.job(2, &script, LONG);
+    job.team = team_id(2);
+    rig.queue.enqueue(job).unwrap();
+
+    let other = recorded(answer).await;
+
+    assert_eq!(
+        runs(&count),
+        2,
+        "a pass is shared only within the team: separate agents gate for themselves"
+    );
+    assert!(!told(&other).contains("not run again"), "{}", told(&other));
+}
