@@ -1411,6 +1411,10 @@ mod per_item_open_tip_tests;
 mod per_item_checks_notice_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/review_gate_of_item_task.rs"]
+mod review_gate_of_item_task_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/per_item_unowned.rs"]
 mod per_item_unowned_tests;
 

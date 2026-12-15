@@ -2410,7 +2410,8 @@ repository's `[checks] test_paths`. For sibling Rust test modules, add `"*_tests
 `[checks]`, or with an empty list, the count uses the PR-1 defaults. Gate names that commit, finish time, outcome and log;
 a pass following a failed gate at the same commit is identified as a second run.
 
-Review and verification requests carry the lead's gate record when it belongs to the reviewed commit. Reviewers
+Review and verification requests carry the gate record of the reviewed commit: the one that a task of the team (the
+item's own task in a per-item team, the lead's in an integration team) recorded at that commit, a pass first. Reviewers
 use that record and run single tests to investigate findings; they do not repeat the gate. Without a matching
 record, the request asks for `agent gate`. A reported red gate must identify the failed step and log line.
 

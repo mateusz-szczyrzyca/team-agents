@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.328.0 — 15.12.2026 — PR #870
+
+### Bug fixes
+- [agent] Reviewers of a pull request in a per-item team no longer run the whole gate again: their request now shows the gate the member already passed at the reviewed commit. Before, both reviewers of every such pull request queued a full gate of their own, about a third of the gate queue's time.
+
 ## agent 0.327.0 · agent-core 0.283.0 · agent-runtime 0.233.0 — 15.12.2026 — PR #857
 
 ### Bug fixes
