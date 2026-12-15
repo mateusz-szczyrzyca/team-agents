@@ -2123,6 +2123,7 @@ async fn a_free_member_is_given_the_next_item_when_the_daemon_looks_at_the_team_
         investigator("inv-gemini", "sleep"),
         normal("claude-1", "done"),
     ]);
+    base_origin(&f);
     f.start().await;
     let (team, tasks) = f.start_team(&["inv-opus", "claude-1"], PARALLEL).await;
     f.status_is(&tasks[1], TaskStatus::Waiting).await;
@@ -2351,6 +2352,7 @@ async fn an_item_whose_branch_could_not_be_started_is_given_out_when_the_branch_
         investigator("inv-gemini", "sleep"),
         normal("claude-1", "done"),
     ]);
+    base_origin(&f);
     f.start().await;
     let (team, tasks) = f.start_team(&["inv-opus", "claude-1"], PARALLEL).await;
     f.status_is(&tasks[1], TaskStatus::Waiting).await;

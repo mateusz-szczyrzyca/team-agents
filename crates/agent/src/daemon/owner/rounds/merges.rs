@@ -298,6 +298,7 @@ impl Owner {
                 Ok(Merge::Merged { commit, url }) => {
                     self.save().await?;
                     self.watch.polled.remove(&(team_id.clone(), pr.number));
+                    self.forget_conflict_base(team_id, pr.number);
                     self.record_event_at(
                         now,
                         team_id,
@@ -392,11 +393,7 @@ impl Owner {
                     continue;
                 }
             };
-            let seen = match remote.state {
-                PullState::Open => PullSeen::Open,
-                PullState::Merged => PullSeen::Merged,
-                PullState::Closed => PullSeen::Closed,
-            };
+            let seen = self.observe_pull_state(team_id, pr.number, remote.state);
             let to_complete: Vec<ItemId> = items
                 .iter()
                 .copied()
@@ -412,6 +409,7 @@ impl Owner {
                 continue;
             }
             self.watch.merged_polled.remove(&(team_id.clone(), pr.number));
+            self.forget_conflict_base(team_id, pr.number);
             self.record_event_at(
                 now,
                 team_id,
@@ -440,6 +438,18 @@ impl Owner {
             .await?;
         }
         Ok(())
+    }
+
+    /// Classifies a remote observation and ends a closed PR's retained conflict cycle.
+    fn observe_pull_state(&mut self, team: &TeamId, pr: PrNumber, state: PullState) -> PullSeen {
+        match state {
+            PullState::Open => PullSeen::Open,
+            PullState::Merged => PullSeen::Merged,
+            PullState::Closed => {
+                self.forget_conflict_base(team, pr);
+                PullSeen::Closed
+            }
+        }
     }
 
     /// Pull requests of `team` whose items are in review or fixing, with their items.
@@ -558,6 +568,7 @@ impl Owner {
             }),
             PullState::Closed => {
                 let team = site.team;
+                self.forget_conflict_base(team, pr.number);
                 let items = self
                     .parts
                     .state
@@ -923,8 +934,8 @@ impl Owner {
         named: &[ItemId],
     ) -> Result<Vec<(ItemId, RoundId)>, PublishError> {
         let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent)?;
-        let base = Revision::RemoteBranch(self.base_branch(&publisher.repo)?);
-        let base = Revision::Commit(git.rev_parse(&base).await?);
+        let base = self.base_branch(&publisher.repo)?;
+        let base = Revision::Commit(self.base_tip(&publisher.repo, &git, &base).await?);
         let team = self
             .parts
             .state
@@ -1161,13 +1172,12 @@ impl Owner {
         Ok(())
     }
 
-    /// Fetches the base branch of the repository of `lead` into the checkout. A fetch that fails leaves the next item to
-    /// start from the base the checkout had; that is logged.
+    /// Refreshes the base cache after a merge. A failed refresh is logged; the next item retries the server lookup.
     pub(super) async fn fetch_base(&self, lead: &Lead) {
         let result = async {
             let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
             let base = self.base_branch(&lead.repo)?;
-            git.fetch(&base).await?;
+            self.base_tip(&lead.repo, &git, &base).await?;
             Ok::<(), PublishError>(())
         }
         .await;
@@ -1176,7 +1186,7 @@ impl Owner {
                 event = LogEvent::GitCallFailed.as_str(),
                 repo = %lead.repo,
                 error = %error_chain(&error),
-                "the base branch cannot be fetched after a merge: the next item starts from the checkout's"
+                "the base branch cannot be fetched after a merge: the next item must retry the remote"
             );
         }
     }

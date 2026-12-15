@@ -236,11 +236,14 @@ impl Owner {
             number,
         )?;
 
-        git.fetch(&base).await.map_err(|source| DeliveryGitError::Read {
-            read: DeliveryRead::Base,
-            source,
-        })?;
-        let base = Revision::RemoteBranch(base);
+        let base_tip = self
+            .base_tip(&repo, &git, &base)
+            .await
+            .map_err(|source| DeliveryGitError::Read {
+                read: DeliveryRead::Base,
+                source,
+            })?;
+        let base = Revision::Commit(base_tip);
         git.verify_delivery(&item, &remote.head_branch, &base).await?;
         verify_published_tip(&git, &item, &base, &remote.head).await?;
         if parent_branch != item && remote.head_branch == parent_branch {
