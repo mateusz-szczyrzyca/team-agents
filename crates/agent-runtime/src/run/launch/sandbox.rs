@@ -103,7 +103,7 @@ pub(super) async fn apply_sandbox_with_git(
     }
 
     let run_env = build_run_environment(parts, job, process).await?;
-    refuse_without_cli_variable(parts, job, &context, &run_env)?;
+    refuse_without_cli_variable(parts, job, &context, &run_env).await?;
     // The account's own variables win over the global ones: a grant follows the value the account names, and the
     // refusal above already required that value to be set in the account.
     let mut grant_env = process.env.clone();
@@ -347,7 +347,7 @@ fn initial_sandbox_mode(parts: &EngineParts, job: &RunJob, sandbox: Option<&Sand
 /// `[agent_env]` does not satisfy the account. A granted directory is refused when it overlaps a protected CLI directory,
 /// both as written and through its symbolic links, because Landlock grants the inode the path leads to. The account is
 /// named from the configuration of the agent; a run without an account names a placeholder instead.
-fn refuse_without_cli_variable(
+async fn refuse_without_cli_variable(
     parts: &EngineParts,
     job: &RunJob,
     context: &ResolvedContext,
@@ -369,12 +369,12 @@ fn refuse_without_cli_variable(
         });
     }
     let protected = protected_cli_directories(run_env.home.as_path());
-    let protected_resolved = protected
-        .iter()
-        .map(|dir| resolve_through_links(dir))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut protected_resolved = Vec::with_capacity(protected.len());
+    for dir in &protected {
+        protected_resolved.push(resolve_through_links(dir).await?);
+    }
     for (variable, granted) in cli_granted_paths(job.cli, &account_env) {
-        let resolved = resolve_through_links(&granted)?;
+        let resolved = resolve_through_links(&granted).await?;
         let hits_protected = overlaps_any(&granted, &protected)
             || overlaps_any(&resolved, &protected)
             || overlaps_any(&resolved, &protected_resolved);
@@ -416,11 +416,11 @@ fn account_variables(parts: &EngineParts, context: &ResolvedContext) -> BTreeMap
 ///
 /// # Errors
 /// [`RunError::Io`] when an existing part of the path cannot be inspected, or the path has no existing ancestor.
-fn resolve_through_links(path: &Path) -> Result<PathBuf, RunError> {
+async fn resolve_through_links(path: &Path) -> Result<PathBuf, RunError> {
     let mut existing = path.to_path_buf();
     let mut missing: Vec<std::ffi::OsString> = Vec::new();
     loop {
-        match std::fs::canonicalize(&existing) {
+        match tokio::fs::canonicalize(&existing).await {
             Ok(canonical) => return Ok(missing.iter().rev().fold(canonical, |acc, part| acc.join(part))),
             Err(source) if source.kind() == io::ErrorKind::NotFound => {
                 let (Some(name), Some(parent)) = (existing.file_name(), existing.parent()) else {
