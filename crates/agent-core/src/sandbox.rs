@@ -391,10 +391,8 @@ fn build_writable(
     out.push_trusted(task.bus_dir.as_path());
 
     add_cli_dirs(&mut out, agent, filter);
-    if cli_uses_socket_dir(agent.cli) {
-        if let Some(dir) = cli_socket_dir(&task.task_dir) {
-            out.push_trusted(&dir);
-        }
+    if let Some(dir) = cli_socket_dir(&task.task_dir).filter(|_| cli_uses_socket_dir(agent.cli)) {
+        out.push_trusted(&dir);
     }
     for dev in TERMINAL_DEVICES {
         out.push_trusted(Path::new(dev));
