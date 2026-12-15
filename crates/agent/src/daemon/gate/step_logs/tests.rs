@@ -192,8 +192,8 @@ async fn step_logs_without_a_refusal_name_no_step() {
 // Rule (#876): the refusal is looked for in the whole kept copy, not only in its first part.
 #[tokio::test]
 async fn a_refusal_at_the_end_of_a_long_step_log_is_found() {
-    let long = format!("{}Permission denied (os error 13)\n", "ok\n".repeat(MIB));
-    let (_root, checkout, log) = checkout_with_step_logs(&[("rust-tests", &long)]);
+    let text = format!("{}Permission denied (os error 13)\n", "ok\n".repeat(MIB));
+    let (_root, checkout, log) = checkout_with_step_logs(&[("rust-tests", &text)]);
 
     let refused = keep(&checkout, &log, &task(1)).await;
 
