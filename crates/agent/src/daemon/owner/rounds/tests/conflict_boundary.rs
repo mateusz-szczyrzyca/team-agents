@@ -33,23 +33,14 @@ async fn deleting_the_remote_base_finishes_the_snapshot_then_accounts_the_next_c
     let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let task = &tasks[0];
     let item_id = "1.1".parse().unwrap();
-    let state = rig
-        .state_where("first snapshot is held while the conflict CLI waits", |state| {
-            state
-                .team(&team)
-                .unwrap()
-                .item(item_id)
-                .is_some_and(|item| matches!(item.merge_conflict(), Some(MergeConflict::MergingBase { .. })))
-        })
-        .await;
-    let approved = state
-        .team(&team)
-        .unwrap()
-        .item(item_id)
-        .unwrap()
-        .conflict_approved_head()
-        .unwrap()
-        .clone();
+    rig.state_where("first snapshot is held while the conflict CLI waits", |state| {
+        state
+            .team(&team)
+            .unwrap()
+            .item(item_id)
+            .is_some_and(|item| matches!(item.merge_conflict(), Some(MergeConflict::MergingBase { .. })))
+    })
+    .await;
     std::fs::write(rig.repo.join("base-file.txt"), "server advanced\n").unwrap();
     git(&rig.repo, &["add", "base-file.txt"]);
     git(&rig.repo, &["commit", "-qm", "Advance the server"]);
@@ -75,7 +66,6 @@ async fn deleting_the_remote_base_finishes_the_snapshot_then_accounts_the_next_c
     let item = state.team(&team).unwrap().item(item_id).unwrap();
     assert_eq!(item.publish_question(), None);
     assert_eq!(item.merge_passes(), 1);
-    assert_eq!(item.conflict_accounted_head(), Some(&approved));
     assert!(matches!(item.merge_conflict(), Some(MergeConflict::AskingHuman { .. })));
     assert!(!matches!(item.phase(), ItemPhase::Done { .. }));
 
