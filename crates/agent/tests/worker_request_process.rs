@@ -3185,6 +3185,20 @@ Integrate the guide.
             );
             let config = config.replacen(worker_table, &format!("{worker_table}sandbox = \"{mode}\"\n"), 1);
             std::fs::write(config_path, config).unwrap();
+            // The world's root is a temporary directory under TMPDIR, so AGENTS_HOME sits inside TMPDIR. A sandboxed
+            // run may not make an ancestor of its bus writable (the daemon refuses to start it), so the run's HOME and
+            // TMPDIR are placed beside AGENTS_HOME, as in the sandbox tests.
+            let root = world.home.parent().unwrap();
+            let secrets = format!(
+                "[agent_env]\nHOME = \"{}\"\nTMPDIR = \"{}\"\n",
+                root.join("fake-home").display(),
+                root.join("run-tmp").display(),
+            );
+            std::fs::create_dir_all(root.join("run-tmp")).unwrap();
+            std::fs::create_dir_all(root.join("fake-home")).unwrap();
+            let secrets_path = world.home.join("secrets.toml");
+            std::fs::write(&secrets_path, secrets).unwrap();
+            std::fs::set_permissions(&secrets_path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         }
         world.asks("member", Some(MEMBER_PLAN), &[MEMBER_REQUEST]);
         world.start();
