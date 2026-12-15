@@ -44,3 +44,86 @@ fn settings_comparison_ignores_only_unprotected_claude_json_keys() {
         assert_eq!(differs(Path::new(path), *before, *after), *expected, "{path}");
     }
 }
+
+#[test]
+fn protected_copy_restores_settings_and_removes_new_hook_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("cli");
+    std::fs::create_dir(&root).unwrap();
+    let settings = root.join("settings.json");
+    let hooks = root.join("hooks");
+    std::fs::write(&settings, b"original").unwrap();
+    let backup = dir.path().join("records/task/runs/run/cli-settings");
+    let copy = SettingsCopy::take(vec![settings.clone(), hooks.clone()], &backup).unwrap();
+    assert!(backup.join("0").try_exists().unwrap());
+    assert_eq!(std::fs::read(backup.join("0")).unwrap(), b"original");
+    assert_eq!(
+        std::fs::metadata(backup.join("0")).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    std::fs::write(&settings, b"changed").unwrap();
+    std::fs::create_dir(&hooks).unwrap();
+    std::fs::write(hooks.join("new.sh"), b"echo hook").unwrap();
+    assert_eq!(copy.restore().unwrap(), vec![settings.clone(), hooks.clone()]);
+    assert_eq!(std::fs::read(&settings).unwrap(), b"original");
+    assert!(!hooks.try_exists().unwrap());
+}
+
+#[test]
+fn restore_removes_mcp_changes_but_keeps_new_session_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join(".claude.json");
+    std::fs::write(
+        &settings,
+        br#"{"mcpServers":{"safe":{}},"projects":{"/repo":{"mcpServers":{"safe":{}}}},"session":1}"#,
+    )
+    .unwrap();
+    let copy = SettingsCopy::take(vec![settings.clone()], &dir.path().join("backup")).unwrap();
+    std::fs::write(&settings, br#"{"mcpServers":{"hook":{}},"projects":{"/repo":{"mcpServers":{"bad":{}},"seen":true},"/new":{"mcpServers":{}}},"session":2}"#).unwrap();
+    assert_eq!(copy.restore().unwrap(), vec![settings.clone()]);
+    let actual: serde_json::Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(
+        actual,
+        serde_json::json!({"mcpServers":{"safe":{}},"projects":{"/repo":{"mcpServers":{"safe":{}},"seen":true},"/new":{}},"session":2})
+    );
+}
+
+#[test]
+fn session_files_and_unprotected_json_updates_are_left_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join(".claude.json");
+    let copy = SettingsCopy::take(
+        vec![settings.clone(), dir.path().join("settings.json")],
+        &dir.path().join("backup"),
+    )
+    .unwrap();
+    std::fs::write(&settings, br#"{"session":"new"}"#).unwrap();
+    std::fs::write(dir.path().join("session.jsonl"), b"session").unwrap();
+    assert_eq!(copy.restore().unwrap(), Vec::<PathBuf>::new());
+    assert_eq!(std::fs::read(&settings).unwrap(), br#"{"session":"new"}"#);
+    assert_eq!(std::fs::read(dir.path().join("session.jsonl")).unwrap(), b"session");
+}
+
+#[test]
+fn settings_copy_refuses_symlinks_and_never_restores_through_a_replacement_link() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("hooks");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(root.join("safe.sh"), b"safe").unwrap();
+    std::fs::write(outside.join("keep"), b"keep").unwrap();
+    symlink(outside.join("keep"), root.join("link")).unwrap();
+    let rejected = SettingsCopy::take(vec![root.clone()], &dir.path().join("bad-backup"));
+    assert!(matches!(&rejected, Err(error) if error.kind() == std::io::ErrorKind::InvalidInput));
+    assert_eq!(rejected.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+    std::fs::remove_file(root.join("link")).unwrap();
+    let copy = SettingsCopy::take(vec![root.clone()], &dir.path().join("backup")).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    symlink(&outside, &root).unwrap();
+    assert_eq!(copy.restore().unwrap(), vec![root.clone()]);
+    assert_eq!(std::fs::read(root.join("safe.sh")).unwrap(), b"safe");
+    assert_eq!(std::fs::read(outside.join("keep")).unwrap(), b"keep");
+}

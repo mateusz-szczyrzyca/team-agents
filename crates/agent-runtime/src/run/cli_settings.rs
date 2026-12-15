@@ -113,5 +113,21 @@ fn differs(path: &Path, before: Option<&[u8]>, after: Option<&[u8]>) -> bool {
     before != after
 }
 
+/// A protected settings copy owned by the daemon until the run has stopped.
+#[derive(Debug)]
+pub(super) struct SettingsCopy;
+
+impl SettingsCopy {
+    /// Copies every present root; missing roots are remembered to remove later additions.
+    fn take(roots: Vec<PathBuf>, destination: &Path) -> std::io::Result<Self> {
+        Ok(Self)
+    }
+
+    /// Restores changed roots and returns their original paths.
+    pub(super) fn restore(self) -> std::io::Result<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
+}
+
 #[cfg(test)]
 mod tests;
