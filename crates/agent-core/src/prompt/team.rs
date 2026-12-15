@@ -545,7 +545,11 @@ impl TeamPrompt {
                 Audience::Model,
                 &["task", "team", "ahead", "items"],
             ),
-            Self::GateEndedAfterRun => PromptSpec::new("harness/team/gate-ended-after-run.md", Audience::Model, &[]),
+            Self::GateEndedAfterRun => PromptSpec::new(
+                "harness/team/gate-ended-after-run.md",
+                Audience::Model,
+                &["outcome", "head", "log"],
+            ),
         }
     }
 }

@@ -429,7 +429,6 @@ impl LogEvent {
             | Self::GateLockWaitExpired
             | Self::GateDirtyTree
             | Self::GateLogCopyFailed
-            | Self::GateFinished
             | Self::QuestionsFileInvalid
             | Self::RestartCorrected
             | Self::WorkerRequestDamaged
@@ -471,6 +470,7 @@ impl LogEvent {
             | Self::RoundChanged
             | Self::ItemPhaseChanged
             | Self::TaskStatusChanged
+            | Self::GateFinished
             | Self::RunStarted
             | Self::RunEnded
             | Self::TaskWaitsForAgent
