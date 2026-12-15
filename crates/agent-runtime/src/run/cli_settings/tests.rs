@@ -485,6 +485,8 @@ fn claude_sync_exclusions_follow_only_the_effective_claude_home() {
                 .iter()
                 .map(|path| Path::new(expected_home).join(path))
                 .collect()
+        } else if cli == CliKind::Opencode {
+            vec![PathBuf::from("/fake/home/.config/opencode/node_modules")]
         } else {
             Vec::<PathBuf>::new()
         };
