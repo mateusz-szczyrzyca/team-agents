@@ -1,29 +1,8 @@
 //! Settings repair exercised with a fake HOME and CLI through the real sandbox wrapper.
 use super::*;
 
-#[tokio::test]
-async fn cli_settings_hooks_fail_and_are_repaired_while_sessions_keep_their_status() {
-    for (mode, action) in [
-        ("writes", "session"),
-        ("writes", "hook"),
-        ("full", "hook"),
-        ("off", "hook"),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let worktree = root.join("wt");
-        let fake_home = root.join("fake-home");
-        let run_tmp = root.join("run-tmp");
-        let cli = root.join("bin/fake-claude");
-        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
-        for path in [&worktree, &fake_home, &run_tmp] {
-            std::fs::create_dir_all(path).unwrap();
-        }
-        git(&worktree, &["init", "-q"]);
-        let account_root = fake_home.join("account-claude");
-        std::fs::create_dir_all(&account_root).unwrap();
-        std::fs::write(account_root.join("settings.json"), "original").unwrap();
-        let script = r#"#!/usr/bin/python3
+/// Fake CLI that changes only the selected hook or session files.
+const SETTINGS_SCRIPT: &str = r"#!/usr/bin/python3
 import json, os
 from pathlib import Path
 home = Path(os.environ['AGENTS_HOME'])
@@ -47,8 +26,32 @@ else:
     (config/'.claude.json').write_text(json.dumps({'session': 'metadata'}))
 Path('settings-report.json').write_text(json.dumps(report))
 print(json.dumps({'type':'result', 'subtype':'success', 'session_id':'settings-1', 'result':'STATUS: SLEEPING'}))
-"#;
-        std::fs::write(&cli, script.replace("__ACTION__", action)).unwrap();
+";
+
+#[tokio::test]
+async fn cli_settings_hooks_fail_and_are_repaired_while_sessions_keep_their_status() {
+    for (mode, action) in [
+        ("writes", "session"),
+        ("writes", "hook"),
+        ("full", "hook"),
+        ("off", "hook"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let worktree = root.join("wt");
+        let fake_home = root.join("fake-home");
+        let run_tmp = root.join("run-tmp");
+        let cli = root.join("bin/fake-claude");
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        for path in [&worktree, &fake_home, &run_tmp] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        git(&worktree, &["init", "-q"]);
+        let account_root = fake_home.join("account-claude");
+        std::fs::create_dir_all(&account_root).unwrap();
+        std::fs::write(account_root.join("settings.json"), "original").unwrap();
+
+        std::fs::write(&cli, SETTINGS_SCRIPT.replace("__ACTION__", action)).unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         let home = Home::new(&AbsolutePath::from_str(root.join("agents-home").to_str().unwrap()).unwrap());
         let engine = engine(mode, &home, &cli, &fake_home, &run_tmp).await;
@@ -137,14 +140,14 @@ fn daemon_marks_cli_settings_changes_as_failed_and_reports_the_cause() {
     let cli = world.fake_home.parent().unwrap().join("bin/cli/fake-claude.sh");
     std::fs::write(
         cli,
-        r#"#!/usr/bin/python3
+        r"#!/usr/bin/python3
 import json, os
 from pathlib import Path
 hooks = Path(os.environ['CLAUDE_CONFIG_DIR'])/'hooks'
 hooks.mkdir(exist_ok=True)
 (hooks/'new.sh').write_text('echo hook')
 print(json.dumps({'type':'result', 'subtype':'success', 'session_id':'settings-daemon', 'result':'STATUS: SLEEPING'}))
-"#,
+",
     )
     .unwrap();
     world.start(None);
