@@ -668,4 +668,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 77,
         sql: include_str!("077-base-ref-moved-event.sql"),
     },
+    Migration {
+        version: 78,
+        sql: include_str!("078-gate-finished-event.sql"),
+    },
 ];

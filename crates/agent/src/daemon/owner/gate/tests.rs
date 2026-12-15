@@ -536,3 +536,352 @@ async fn a_gate_job_carries_the_newest_answered_question_timestamp() {
     let job = waiting.try_recv().unwrap();
     assert_eq!(job.answered_at, Some(answer_time));
 }
+
+/// Records one ended run on `task_id` in `state` with `outcome` and leaves the task in `status`.
+fn record_ended_run(
+    state: &mut agent_core::state::State,
+    task_id: &agent_core::ids::TaskId,
+    outcome: agent_core::status::RunOutcome,
+    status: TaskStatus,
+) {
+    let mut team = state.team_mut(&team_id(0)).unwrap();
+    team.begin_run(
+        task_id,
+        agent_core::state::NewRun {
+            id: crate::fixtures::run(1),
+            at: crate::fixtures::at(10),
+            session: None,
+            rounds: Vec::new(),
+        },
+    )
+    .unwrap();
+    let (_, mut member) = team.find_mut(task_id).unwrap();
+    member.transition(TaskStatus::Running).unwrap();
+    member
+        .end_run(crate::fixtures::at(20), RunEnd::Reported { outcome })
+        .unwrap();
+    member.transition(status).unwrap();
+}
+
+/// Builds a `GateRecord` with `outcome` and `log` at a fixed commit.
+fn gate_record(outcome: GateOutcome, log: &str) -> agent_core::state::GateRecord {
+    use std::str::FromStr;
+
+    agent_core::state::GateRecord {
+        tree: GateTree::Clean,
+        result: agent_core::state::GateResult {
+            head: "1111111111111111111111111111111111111111".parse().unwrap(),
+            finished_at: crate::fixtures::at(30),
+            outcome,
+            log: agent_core::config::AbsolutePath::from_str(log).unwrap(),
+        },
+    }
+}
+
+#[tokio::test]
+async fn a_failed_gate_that_ends_after_its_member_slept_wakes_the_member_with_the_result() {
+    let mut state = pair_state();
+    record_ended_run(
+        &mut state,
+        &task(2),
+        agent_core::status::RunOutcome::Sleeping,
+        TaskStatus::Waiting,
+    );
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, mut waiting) = queued_owner(&daemon).await;
+
+    let _answer = ask(&mut owner, 2).await;
+    let job = waiting.try_recv().unwrap();
+    let log_path = "/tmp/task-2/gate-1.log";
+    let record = gate_record(
+        GateOutcome::Failed {
+            exit_code: std::num::NonZeroI32::new(1).unwrap(),
+        },
+        log_path,
+    );
+    job.reply.send(Ok(Reply::GateRecorded { record })).unwrap();
+    let joined = owner.gate_answers.join_next_with_id().await.unwrap();
+    owner.gate_answer_done(joined).unwrap();
+
+    assert_eq!(owner.outbox.len(), 1, "{:?}", owner.outbox);
+    let outbound = owner.outbox.pop_front().unwrap();
+    assert_eq!(outbound.team, team_id(0));
+    match outbound.job {
+        crate::daemon::team::BusJob::Chat { to, text } => {
+            assert_eq!(to.as_str(), "claude-2");
+            assert!(text.contains("ended after your run did"), "{text}");
+            assert!(text.contains("failed"), "{text}");
+            assert!(text.contains(log_path), "{text}");
+        }
+        other => panic!("expected BusJob::Chat, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_passed_gate_that_ends_after_its_member_slept_wakes_it_to_report_done() {
+    let mut state = pair_state();
+    record_ended_run(
+        &mut state,
+        &task(2),
+        agent_core::status::RunOutcome::Sleeping,
+        TaskStatus::Waiting,
+    );
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, mut waiting) = queued_owner(&daemon).await;
+
+    let _answer = ask(&mut owner, 2).await;
+    let job = waiting.try_recv().unwrap();
+    let record = gate_record(GateOutcome::Passed, "/tmp/task-2/gate-1.log");
+    job.reply.send(Ok(Reply::GateRecorded { record })).unwrap();
+    let joined = owner.gate_answers.join_next_with_id().await.unwrap();
+    owner.gate_answer_done(joined).unwrap();
+
+    assert_eq!(owner.outbox.len(), 1, "{:?}", owner.outbox);
+    let outbound = owner.outbox.pop_front().unwrap();
+    assert_eq!(outbound.team, team_id(0));
+    match outbound.job {
+        crate::daemon::team::BusJob::Chat { to, text } => {
+            assert_eq!(to.as_str(), "claude-2");
+            assert!(text.contains("passed"), "{text}");
+        }
+        other => panic!("expected BusJob::Chat, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_passed_gate_of_a_member_whose_run_ended_done_wakes_nobody() {
+    let mut state = pair_state();
+    record_ended_run(
+        &mut state,
+        &task(2),
+        agent_core::status::RunOutcome::Done,
+        TaskStatus::Waiting,
+    );
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, mut waiting) = queued_owner(&daemon).await;
+
+    let _answer = ask(&mut owner, 2).await;
+    let job = waiting.try_recv().unwrap();
+    let record = gate_record(GateOutcome::Passed, "/tmp/task-2/gate-1.log");
+    job.reply.send(Ok(Reply::GateRecorded { record })).unwrap();
+    let joined = owner.gate_answers.join_next_with_id().await.unwrap();
+    owner.gate_answer_done(joined).unwrap();
+
+    assert!(owner.outbox.is_empty(), "{:?}", owner.outbox);
+}
+
+#[tokio::test]
+async fn a_gate_of_a_reviewer_wakes_nobody() {
+    let mut state = super::super::fixture::reviewed_pair_state();
+    record_ended_run(
+        &mut state,
+        &task(3),
+        agent_core::status::RunOutcome::Sleeping,
+        TaskStatus::Waiting,
+    );
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, mut waiting) = queued_owner(&daemon).await;
+
+    let _answer = ask(&mut owner, 3).await;
+    let job = waiting.try_recv().unwrap();
+    let record = gate_record(
+        GateOutcome::Failed {
+            exit_code: std::num::NonZeroI32::new(1).unwrap(),
+        },
+        "/tmp/task-3/gate-1.log",
+    );
+    job.reply.send(Ok(Reply::GateRecorded { record })).unwrap();
+    let joined = owner.gate_answers.join_next_with_id().await.unwrap();
+    owner.gate_answer_done(joined).unwrap();
+
+    assert!(owner.outbox.is_empty(), "{:?}", owner.outbox);
+}
+
+#[tokio::test]
+async fn a_failed_gate_of_a_member_with_a_live_run_wakes_nobody() {
+    let mut state = pair_state();
+    record_ended_run(
+        &mut state,
+        &task(2),
+        agent_core::status::RunOutcome::Sleeping,
+        TaskStatus::Waiting,
+    );
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, mut waiting) = queued_owner(&daemon).await;
+    owner.cancels.insert(task(2), CancellationToken::new());
+
+    let _answer = ask(&mut owner, 2).await;
+    let job = waiting.try_recv().unwrap();
+    let record = gate_record(
+        GateOutcome::Failed {
+            exit_code: std::num::NonZeroI32::new(1).unwrap(),
+        },
+        "/tmp/task-2/gate-1.log",
+    );
+    job.reply.send(Ok(Reply::GateRecorded { record })).unwrap();
+    let joined = owner.gate_answers.join_next_with_id().await.unwrap();
+    owner.gate_answer_done(joined).unwrap();
+
+    assert!(owner.outbox.is_empty(), "{:?}", owner.outbox);
+}
+
+#[tokio::test]
+async fn a_failed_gate_of_a_member_with_an_open_question_wakes_nobody() {
+    use std::str::FromStr as _;
+
+    let mut state = pair_state();
+    record_ended_run(
+        &mut state,
+        &task(2),
+        agent_core::status::RunOutcome::Sleeping,
+        TaskStatus::Waiting,
+    );
+    let (_, mut member) = state.find_task_mut(&task(2)).unwrap();
+    member
+        .ask_question(agent_core::state::Question::new(
+            std::num::NonZeroU32::new(1).unwrap(),
+            agent_core::config::AbsolutePath::from_str("/tmp/task-2/questions-1.md").unwrap(),
+            crate::fixtures::at(100),
+        ))
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, mut waiting) = queued_owner(&daemon).await;
+
+    let _answer = ask(&mut owner, 2).await;
+    let job = waiting.try_recv().unwrap();
+    let record = gate_record(
+        GateOutcome::Failed {
+            exit_code: std::num::NonZeroI32::new(1).unwrap(),
+        },
+        "/tmp/task-2/gate-1.log",
+    );
+    job.reply.send(Ok(Reply::GateRecorded { record })).unwrap();
+    let joined = owner.gate_answers.join_next_with_id().await.unwrap();
+    owner.gate_answer_done(joined).unwrap();
+
+    assert!(owner.outbox.is_empty(), "{:?}", owner.outbox);
+}
+
+#[tokio::test]
+async fn a_failed_gate_of_a_stopped_or_paused_member_wakes_nobody() {
+    for status in [TaskStatus::Stopped, TaskStatus::Paused] {
+        let mut state = pair_state();
+        record_ended_run(&mut state, &task(2), agent_core::status::RunOutcome::Sleeping, status);
+        let daemon = Daemon::new(&state, None);
+        let (mut owner, mut waiting) = queued_owner(&daemon).await;
+
+        let _answer = ask(&mut owner, 2).await;
+        let job = waiting.try_recv().unwrap();
+        let record = gate_record(
+            GateOutcome::Failed {
+                exit_code: std::num::NonZeroI32::new(1).unwrap(),
+            },
+            "/tmp/task-2/gate-1.log",
+        );
+        job.reply.send(Ok(Reply::GateRecorded { record })).unwrap();
+        let joined = owner.gate_answers.join_next_with_id().await.unwrap();
+        owner.gate_answer_done(joined).unwrap();
+
+        assert!(owner.outbox.is_empty(), "status {status:?}: {:?}", owner.outbox);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_gate_that_ends_after_its_coordinator_slept_wakes_the_coordinator() {
+    let mut state = pair_state();
+    record_ended_run(
+        &mut state,
+        &task(1),
+        agent_core::status::RunOutcome::Sleeping,
+        TaskStatus::Waiting,
+    );
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, mut waiting) = queued_owner(&daemon).await;
+
+    let _answer = ask(&mut owner, 1).await;
+    let job = waiting.try_recv().unwrap();
+    let log_path = "/tmp/task-1/gate-1.log";
+    let record = gate_record(
+        GateOutcome::Failed {
+            exit_code: std::num::NonZeroI32::new(1).unwrap(),
+        },
+        log_path,
+    );
+    job.reply.send(Ok(Reply::GateRecorded { record })).unwrap();
+    let joined = owner.gate_answers.join_next_with_id().await.unwrap();
+    owner.gate_answer_done(joined).unwrap();
+
+    assert_eq!(owner.outbox.len(), 1, "{:?}", owner.outbox);
+    let outbound = owner.outbox.pop_front().unwrap();
+    assert_eq!(outbound.team, team_id(0));
+    match outbound.job {
+        crate::daemon::team::BusJob::Chat { to, text } => {
+            assert_eq!(to.as_str(), "claude-1");
+            assert!(text.contains("ended after your run did"), "{text}");
+            assert!(text.contains("failed"), "{text}");
+            assert!(text.contains(log_path), "{text}");
+        }
+        other => panic!("expected BusJob::Chat, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_failed_gate_of_an_investigator_wakes_nobody() {
+    let mut state = pair_state();
+    state
+        .add_reviewer(
+            &team_id(0),
+            crate::fixtures::member(3, crate::fixtures::investigator("inv-1"))
+                .with_role(agent_core::kinds::Role::Investigator),
+        )
+        .unwrap();
+    record_ended_run(
+        &mut state,
+        &task(3),
+        agent_core::status::RunOutcome::Sleeping,
+        TaskStatus::Waiting,
+    );
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, mut waiting) = queued_owner(&daemon).await;
+
+    let _answer = ask(&mut owner, 3).await;
+    let job = waiting.try_recv().unwrap();
+    let record = gate_record(
+        GateOutcome::Failed {
+            exit_code: std::num::NonZeroI32::new(1).unwrap(),
+        },
+        "/tmp/task-3/gate-1.log",
+    );
+    job.reply.send(Ok(Reply::GateRecorded { record })).unwrap();
+    let joined = owner.gate_answers.join_next_with_id().await.unwrap();
+    owner.gate_answer_done(joined).unwrap();
+
+    assert!(owner.outbox.is_empty(), "{:?}", owner.outbox);
+}
+
+#[tokio::test]
+async fn a_harness_own_gate_that_fails_wakes_nobody() {
+    let mut state = pair_state();
+    record_ended_run(
+        &mut state,
+        &task(2),
+        agent_core::status::RunOutcome::Sleeping,
+        TaskStatus::Waiting,
+    );
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, mut waiting) = queued_owner(&daemon).await;
+
+    let _answer = owner.own_gate(&task(2)).unwrap();
+    let job = waiting.try_recv().unwrap();
+    let record = gate_record(
+        GateOutcome::Failed {
+            exit_code: std::num::NonZeroI32::new(1).unwrap(),
+        },
+        "/tmp/task-2/gate-1.log",
+    );
+    job.reply.send(Ok(Reply::GateRecorded { record })).unwrap();
+    let joined = owner.gate_answers.join_next_with_id().await.unwrap();
+    owner.gate_answer_done(joined).unwrap();
+
+    assert!(owner.outbox.is_empty(), "{:?}", owner.outbox);
+}

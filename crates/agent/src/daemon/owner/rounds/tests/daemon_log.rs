@@ -941,6 +941,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::InvestigationFailed,
             LogEvent::FindingsShown,
             LogEvent::RecordsMoved,
+            LogEvent::GateFinished,
         ] {
             daemon.clock.advance(time::Duration::seconds(1));
             tracing::info!(event = variant.as_str(), variant_name = variant.as_str(), "info event");
@@ -2529,6 +2530,14 @@ fn assert_gate_log_copy_failure(logs: &[agent_core::log::LogEntry], observed: &m
         "the field error gives the reason: {error:?}"
     );
     observed.insert(LogEvent::GateLogCopyFailed);
+    let finished = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::GateFinished)
+        .expect("a finished gate must be recorded as gate_finished");
+    assert_eq!(finished.level(), LogLevel::Info);
+    assert_eq!(finished.task(), Some(&task(1)));
+    assert_eq!(finished.team(), Some(&team_id(0)));
+    observed.insert(LogEvent::GateFinished);
 }
 
 /// Records the names of the events that reach the subscriber, for the test of a warning that has no daemon history.

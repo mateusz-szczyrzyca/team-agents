@@ -137,6 +137,7 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::GateLockWaitExpired, "gate_lock_wait_expired", LogLevel::Warn),
         (LogEvent::GateDirtyTree, "gate_dirty_tree", LogLevel::Warn),
         (LogEvent::GateLogCopyFailed, "gate_log_copy_failed", LogLevel::Warn),
+        (LogEvent::GateFinished, "gate_finished", LogLevel::Info),
         (LogEvent::StateSaveFailed, "state_save_failed", LogLevel::Error),
         (LogEvent::QuestionsFileInvalid, "questions_file_invalid", LogLevel::Warn),
         (
@@ -607,6 +608,15 @@ fn task_git_boundary_refusal_has_its_stable_warning_event() {
     let event = "git_boundary_refused".parse::<LogEvent>();
     assert!(
         matches!(&event, Ok(event) if event.as_str() == "git_boundary_refused" && event.level() == LogLevel::Warn),
+        "{event:?}"
+    );
+}
+
+#[test]
+fn gate_finished_event_has_snake_case_name_and_info_level() {
+    let event = "gate_finished".parse::<LogEvent>();
+    assert!(
+        matches!(&event, Ok(LogEvent::GateFinished) if LogEvent::GateFinished.as_str() == "gate_finished" && LogEvent::GateFinished.level() == LogLevel::Info),
         "{event:?}"
     );
 }
