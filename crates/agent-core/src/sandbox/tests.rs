@@ -1112,3 +1112,96 @@ fn a_trusted_writable_place_is_added_once() {
         );
     }
 }
+
+// #875: agy (the `gemini` CLI) keeps its state in `~/.gemini` and no variable moves it, so a gemini run is granted that
+// directory whatever its account sets, and needs no variable at all.
+#[test]
+fn a_gemini_run_writes_its_fixed_home_whatever_its_account_names() {
+    let envs: [&[(&str, &str)]; 2] = [&[], &[("GEMINI_CLI_HOME", "/home/dev/cli-state/gemini")]];
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        for env_pairs in envs {
+            let mut agent = base_agent(CliKind::Gemini, mode);
+            agent.account_env = env_pairs.iter().map(|(k, v)| (env_key(k), (*v).to_owned())).collect();
+            let rules = sandbox_rules(&base_task(), &agent, &base_env()).expect("sandboxed mode yields rules");
+            let label = format!("{mode:?} {env_pairs:?}");
+            assert_all_present(rules.writable(), &["/home/dev/.gemini"], &label);
+            assert_none_present(
+                rules.writable(),
+                &["/home/dev/cli-state/gemini", "/home/dev/.claude", "/home/dev/.codex"],
+                &label,
+            );
+        }
+    }
+}
+
+// #875: the fixed home of one CLI is never granted to the runs of another, not even when their account names it.
+#[test]
+fn only_a_gemini_run_gets_the_gemini_home() {
+    let cases: &[(CliKind, &[(&str, &str)])] = &[
+        (
+            CliKind::Claude,
+            &[
+                ("CLAUDE_CONFIG_DIR", "/home/dev/cli-state/claude"),
+                ("GEMINI_CLI_HOME", "/home/dev/.gemini"),
+            ],
+        ),
+        (
+            CliKind::Codex,
+            &[
+                ("CODEX_HOME", "/home/dev/cli-state/codex"),
+                ("GEMINI_CLI_HOME", "/home/dev/.gemini"),
+            ],
+        ),
+        (
+            CliKind::Opencode,
+            &[
+                ("XDG_CONFIG_HOME", "/home/dev/cli-state/opencode/config"),
+                ("XDG_DATA_HOME", "/home/dev/cli-state/opencode/data"),
+                ("XDG_STATE_HOME", "/home/dev/cli-state/opencode/state"),
+                ("GEMINI_CLI_HOME", "/home/dev/.gemini"),
+            ],
+        ),
+    ];
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        for (cli, env_pairs) in cases {
+            let mut agent = base_agent(*cli, mode);
+            agent.account_env = env_pairs.iter().map(|(k, v)| (env_key(k), (*v).to_owned())).collect();
+            let rules = sandbox_rules(&base_task(), &agent, &base_env()).expect("sandboxed mode yields rules");
+            assert_none_present(
+                rules.writable(),
+                &["/home/dev/.gemini", "/home/dev/.gemini/antigravity-cli"],
+                &format!("{mode:?} {cli:?}"),
+            );
+        }
+    }
+}
+
+// #875: a sandboxed gemini run is not refused for a missing variable, and the variable it used to need grants nothing.
+#[test]
+fn a_gemini_account_needs_no_cli_variable() {
+    let empty = BTreeMap::new();
+    assert_eq!(crate::sandbox::missing_cli_variable(CliKind::Gemini, &empty), None);
+    assert_eq!(
+        crate::sandbox::missing_cli_state(CliKind::Gemini, &empty, Path::new("/home/dev")),
+        None
+    );
+    let named = BTreeMap::from([(env_key("GEMINI_CLI_HOME"), "/home/dev/cli-state/gemini".to_owned())]);
+    assert_eq!(crate::sandbox::cli_granted_paths(CliKind::Gemini, &named), Vec::new());
+}
+
+// #875: the fixed state of a CLI is `~/.gemini` for gemini and nothing for the CLIs whose state a variable moves.
+#[test]
+fn only_gemini_has_a_fixed_cli_state() {
+    let home = Path::new("/home/dev");
+    assert_eq!(
+        crate::sandbox::cli_fixed_state(CliKind::Gemini, home),
+        vec![home.join(".gemini")]
+    );
+    for cli in [CliKind::Claude, CliKind::Codex, CliKind::Opencode] {
+        assert_eq!(
+            crate::sandbox::cli_fixed_state(cli, home),
+            Vec::<std::path::PathBuf>::new(),
+            "{cli:?}"
+        );
+    }
+}

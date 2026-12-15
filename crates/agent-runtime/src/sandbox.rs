@@ -148,6 +148,12 @@ impl SandboxRules {
         &self.connectable
     }
 
+    /// The protected CLI directories that this run may write because they are its own CLI's fixed state (#875).
+    #[must_use]
+    pub fn cli_state(&self) -> &[AbsolutePath] {
+        &[]
+    }
+
     /// Parses and validates a JSON rules document.
     ///
     /// # Errors

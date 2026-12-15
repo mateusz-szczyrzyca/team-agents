@@ -4,6 +4,7 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
 
+use agent_core::config::AbsolutePath;
 use landlock::{
     ABI, AccessFs, BitFlags, CompatLevel, Compatible, PathBeneath, PathFd, PathFdError, Ruleset, RulesetAttr,
     RulesetCreated, RulesetCreatedAttr, RulesetStatus, Scope,
@@ -204,6 +205,18 @@ fn check_protected_cli_places(home: &Path, path: &Path, fd: &PathFd, metadata: &
             directory: hit.place,
         }),
     }
+}
+
+/// Like [`check_protected_cli_places`], but `own` names the protected directories that are the run's own CLI state.
+#[cfg_attr(not(test), expect(dead_code, reason = "RED stub"))]
+fn check_protected_cli_places_except(
+    home: &Path,
+    path: &Path,
+    fd: &PathFd,
+    metadata: &Stat,
+    _own: &[AbsolutePath],
+) -> Result<(), SandboxApplyError> {
+    check_protected_cli_places(home, path, fd, metadata)
 }
 
 /// Adds a single `PathBeneath` rule to `created`, skipping paths that do not exist and narrowing directory-only rights

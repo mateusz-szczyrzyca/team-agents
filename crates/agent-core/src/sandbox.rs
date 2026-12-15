@@ -408,6 +408,14 @@ const CLI_STATE_VARIABLES: &[(CliKind, &str, &str)] = &[
     (CliKind::Opencode, "XDG_STATE_HOME", ".local/state/opencode"),
 ];
 
+/// The directories under `HOME` that a CLI always uses for its session and login state, which no variable moves.
+///
+/// Granted writable to the runs of that CLI only (#875).
+#[must_use]
+pub fn cli_fixed_state(_cli: CliKind, _home: &Path) -> Vec<PathBuf> {
+    Vec::new()
+}
+
 /// A variable of a CLI that a run may use for a directory of its own, without a default to be missing.
 const CLI_OPTIONAL_VARIABLES: &[(CliKind, &str)] = &[(CliKind::Opencode, "OPENCODE_CONFIG_DIR")];
 
