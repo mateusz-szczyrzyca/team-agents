@@ -27,6 +27,18 @@ async fn daemon_refuses_hosted_bus_inputs_under_a_writable_place_when_landlock_i
         format!("{config}\n[sandbox]\nmode = \"full\"\n"),
     )
     .expect("write sandbox config");
+    // A sandboxed claude run needs its CLI directory named (item 4.1); it lives beside the home, not under it.
+    let claude_dir = tempfile::tempdir().expect("claude config dir");
+    std::fs::write(
+        daemon.home.secrets_file(),
+        format!("[agent_env]\nCLAUDE_CONFIG_DIR = \"{}\"\n", claude_dir.path().display()),
+    )
+    .expect("write secrets");
+    std::fs::set_permissions(
+        daemon.home.secrets_file(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )
+    .expect("secure secrets");
     let (mut owner, _sinks) = daemon.bare_owner().await;
     owner.parts.engine = owner
         .parts

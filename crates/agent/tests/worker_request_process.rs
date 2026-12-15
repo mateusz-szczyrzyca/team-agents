@@ -3189,10 +3189,12 @@ Integrate the guide.
             // run may not make an ancestor of its bus writable (the daemon refuses to start it), so the run's HOME and
             // TMPDIR are placed beside AGENTS_HOME, as in the sandbox tests.
             let root = world.home.parent().unwrap();
+            // The sandboxed claude run needs its CLI directory named (item 4.1), so it is refused without this variable.
             let secrets = format!(
-                "[agent_env]\nHOME = \"{}\"\nTMPDIR = \"{}\"\n",
+                "[agent_env]\nHOME = \"{}\"\nTMPDIR = \"{}\"\nCLAUDE_CONFIG_DIR = \"{}\"\n",
                 root.join("fake-home").display(),
                 root.join("run-tmp").display(),
+                root.join("fake-home").join(".claude-agent").display(),
             );
             std::fs::create_dir_all(root.join("run-tmp")).unwrap();
             std::fs::create_dir_all(root.join("fake-home")).unwrap();

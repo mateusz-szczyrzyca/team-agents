@@ -2242,12 +2242,16 @@ impl SandboxEventFixture {
             ))
             .unwrap(),
         );
+        // A sandboxed claude run needs its CLI directory named (item 4.1), beside the home and not under it.
+        let claude_config = root.join("claude-config");
+        std::fs::create_dir_all(&claude_config).unwrap();
         let secrets = Arc::new(
             Secrets::parse(
                 &format!(
-                    "[agent_env]\nHOME = \"{}\"\nTMPDIR = \"{}\"\n",
+                    "[agent_env]\nHOME = \"{}\"\nTMPDIR = \"{}\"\nCLAUDE_CONFIG_DIR = \"{}\"\n",
                     fake_home.display(),
-                    run_temp.display()
+                    run_temp.display(),
+                    claude_config.display()
                 ),
                 0o600,
             )
