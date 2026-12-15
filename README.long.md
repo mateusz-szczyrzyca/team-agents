@@ -191,11 +191,20 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   delete a branch, and it can only read them in `full` (`git fsck` reports `badRefFiletype` for that symlink;
   `git config fsck.badRefFiletype ignore` silences it). Git in a sandboxed run gets `maintenance.auto=false` because
   automatic maintenance would write `packed-refs` at that top level (run `git maintenance` or `git gc` outside the
-  sandbox if you want it). Also writable: the temporary directory; build tool
-  caches (`~/.cargo`,
-  `~/.rustup`, `~/go`, `~/.cache`); the CLI's own session/login directories (following account environment overrides
+Also writable: the temporary directory; private build caches under `tasks/<task>/cache/`; the CLI's own session/login directories (following account environment overrides
   such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, plus `~/.serena`); `/dev/null`, `/dev/tty`, and terminal devices; and
   `[sandbox] extra_writable`.
+- **Private build caches.** Before each sandboxed start the daemon creates `cache/cargo`, `cache/go`,
+  `cache/go/pkg/mod`, `cache/go-build` and `cache/xdg` in the task's directory and sets `CARGO_HOME`, `GOPATH`,
+  `GOMODCACHE`, `GOCACHE` and `XDG_CACHE_HOME` to those paths, overriding both account and secret environment values.
+  The shared `~/.cargo`, `~/.rustup`, `~/go` and `~/.cache` cannot be made writable through `extra_writable` or CLI
+  directory overrides. In `full`, `~/.cargo` and `~/.rustup` stay readable for rustup's proxies and installed
+  toolchains. A missing toolchain cannot be installed by a sandboxed run: cargo fails with rustup's error. Install
+  it outside the sandbox; `agent debug` reports the channel requested by `rust-toolchain.toml` and whether it is
+  installed. Mode `off` keeps its existing environment and shared caches. Gate and plan checks retain their own
+  verification caches. Debug bundles omit task build caches so cached dependencies cannot crowd out run logs
+  and questions; task removal also handles read-only Go module-cache directories. A writable path that reaches a
+  shared cache through an alias makes sandbox setup fail.
 - **Readable places (`full` only, besides writable places).** System directories (`/usr`, `/bin`, `/sbin`, `/lib*`,
   `/etc`, `/opt`, `/proc`, `/sys`, `/dev`, `/var`, `/snap` where present) and the useful subdirectories of `/run`
   (`/run/systemd`, `/run/resolvconf`, `/run/NetworkManager`, `/run/dbus`, `/run/lock`; `/run` as a whole and
@@ -1212,7 +1221,7 @@ times (default `1`); when the retries are used up, or a quota's reset is later t
 The daemon hands a solo task or team member's task to the first free agent of another provider from `[replacement]
 agents`, then `[tiers] normal`. A lead goes to a free investigator. Candidates already in the team, at their run
 limit, or refused by their provider are skipped. The task keeps its worktree, branch and history, and the new agent receives a briefing. A team task moves to
-the new agent's name on the bus before its next run. Each takeover counts against `[replacement] replacements`. The count is over the round the task works for now: a member taken over on an earlier item keeps its replacement on a later one. A member past the cap in its round goes to its lead when the lead can take the work (it waits while the lead's account is paused); a solo task, a coordinator, or a member whose lead cannot take it fails as before and the human is asked.
+the new agent's name on the bus before its next run. Each takeover counts against `[replacement] replacements`. The count is over the round the task works for now: a member taken over on an earlier item keeps its replacement on a later one. A member past the cap in its round goes to its lead when the lead can take the work (in an `integration` team whose lead runs with `[sandbox] mode = "off"`: in a `per-item` team, or with the lead's sandbox on, the lead cannot write the member's worktree or publish its item, so the task fails and you are told) (it waits while the lead's account is paused); a solo task, a coordinator, or a member whose lead cannot take it fails as before and the human is asked.
 One notification and a
 `task_agent_changed` history log record name the old agent, its provider and return time, and the new agent.
 When none is free, the task stays paused and records `task_wait_for_free_agent` once. It starts when a suitable agent
@@ -1568,7 +1577,7 @@ corrections. Estimates are compared against `part_limit` in the configured `unit
 requests go to their coordinator. Pending input, corrections and existing questions survive restarts.
 Decisions appear in history as `split_decision` and, at debug log level, as `decision_taken` with decision
 `split_proposal`. A `SPLIT:` line the harness cannot take — the item is split already, the team has no item of that name, or the item
-has no open working round yet (it is pending, or between rounds: a split takes over the round that works on the item) —
+has no open working round yet (it is pending, or between rounds: a split takes over the round that works on the item) or its pull request is open (in review, in a fix pass or approved: the coordinator is told to fix the findings in the pull request and to ask the human about a finding that does not fit) —
 is answered, not dropped: it is recorded in the log and in the history as a correction with its reason, the coordinator is
 sent a text of the catalog on the bus that says what was refused, why and what to do instead (deliver the part of its round;
 what does not fit is described for a task of its own), and it is woken for it, with no question to you. If the bus cannot deliver the explanation to a
@@ -2155,7 +2164,7 @@ notification names that copy, and with `[questions] open = "vscode"` the copy is
 to the host. Saving that copy with the `**ANSWERED**` marker on its last line sends the answers as well (the daemon watches
 the copy; a copy saved while it was down is found when it starts). The run's own file is never read as an answer: a
 `**Verdict:**` or an `**ANSWERED**` that the run wrote into it is not taken, the question waits for you, and the daemon logs
-`questions_self_answered` with the task and the run. `agent answer` and the dashboard answer the copy and need the owner's
+`questions_self_answered` with the task and the run. While the run still rewrites its questions, the copy follows the run's last text only as long as you have not changed it: a save of yours, also one made while the daemon refreshes the copy, is kept, and the run's new text is then not put in the copy. `agent answer` and the dashboard answer the copy and need the owner's
 token when `[control] require_token = true`. The questions files of an installation that is upgraded are moved from the
 task's directory to `records/<task>/` when the daemon starts; an open question keeps waiting there. Only `**ANSWERED**` with both pairs of stars is the marker: a file whose last line is the
 word without them (`ANSWERED`, `*ANSWERED*`) stays unanswered, and the daemon sends a notification that names the file and
@@ -2869,7 +2878,7 @@ the wait in the file the daemon names in `TEST_LOCK_MARK`, and the daemon pauses
 the busy lock had refused it (exit 75): it ran no check and is not a failure of the commit. Only `tools/test-lock.sh` itself holds the lock, not the
 commands it runs, so a process a test leaves behind does not keep it once the gate is over; stopping or pausing the task stops its gate too. A holder of the test lock is taken for hung — its test run stopped and the lock taken over by the next in line — only when it is alive past `TEST_LOCK_STALE_MIN` minutes (default 10) *and* its process group has used no CPU for `TEST_LOCK_IDLE_SEC` seconds (default 60), or when it is past `TEST_LOCK_MAX_MIN` minutes (default 30), whatever it does; a gate that is slow under the load of other teams but works is left alone. The CPU is sampled by whoever asks for the lock, into `<lock file>.progress`, and the stop message says why: `no CPU for <n> s` or `past <m> min`. A holder that runs in another PID namespace — a gate inside the daemon's container — is never stopped from here: the caller names it and waits for the holder to end, because its process-group number means nothing on this side. A waiter is kept in line by an `flock` on its place file, not by a PID, so a waiter that runs in another PID namespace is not dropped either. A test run of a branch whose `tools/test-lock.sh` predates this (it judges waiters and holders by PID) still excludes the others by the `flock` on the lock file, but it judges a holder of another PID namespace by its PID: it can drop a waiter of the container's place or, once the holder looks stale, signal the container holder's process-group number. Update the branch (merge the base branch) before its gates run beside the daemon's container. The result is recorded with the pinned commit
 and whether the live tree was clean before the gate and the verification tree stayed clean, in `records/<task>/gate.json` and the task's activity log, and the full output is
-in `tasks/<task>/gate-<n>.log`. That log contains only the command’s output. A companion
+in `tasks/<task>/gate-<n>.log`. That log contains only the command’s output. The first line `agent gate` prints names this log first, and the record only as the harness's copy that a run cannot read: a sandboxed run cannot read `records/`, and when its shell cuts the command short it waits for the log's line that says the steps passed or failed instead of asking for the gate again. A companion
 `gate-<n>.verification.json` records the judged `head` and `sandbox` mode (`writes` or `off`) without changing the
 strict `gate.json` format; reused results retain their original mode. Missing companions on old gates mean the mode
 is unknown. The daemon also logs sandboxed gates as `sandbox_applied`; private wrapper diagnostics are kept outside

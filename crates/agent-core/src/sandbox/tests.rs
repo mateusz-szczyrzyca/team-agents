@@ -116,10 +116,26 @@ fn writes_mode_includes_all_writable_places_and_no_readable_list() {
             "/home/dev/repos/team-agents/.git/worktrees/task-a",
             "/home/dev/agents-home/bus",
             "/tmp",
-            "/home/dev/.cargo",
-            "/home/dev/.rustup",
-            "/home/dev/go",
-            "/home/dev/.cache",
+            {
+                assert_none_present(
+                    rules.writable(),
+                    &[
+                        "/home/dev/.cargo",
+                        "/home/dev/.rustup",
+                        "/home/dev/go",
+                        "/home/dev/.cache",
+                    ],
+                    "shared caches",
+                );
+                for relative in ["cargo", "go", "go/pkg/mod", "go-build", "xdg"] {
+                    let cache = Path::new("/home/dev/agents-home/tasks/task-a/cache").join(relative);
+                    assert!(
+                        rules.writable().iter().any(|grant| cache.starts_with(grant.as_path())),
+                        "private cache {cache:?} must be writable"
+                    );
+                }
+                "/home/dev/agents-home/tasks/task-a"
+            },
             "/home/dev/.claude",
             "/home/dev/.claude.json",
             "/home/dev/.serena",
@@ -772,6 +788,36 @@ fn writes_grant_only_the_agents_own_branch_directories() {
 }
 
 #[test]
+fn private_cache_places_follow_mode_and_shared_toolchains_stay_readable() {
+    for mode in [SandboxMode::Writes, SandboxMode::Full, SandboxMode::Off] {
+        let rules = sandbox_rules(&base_task(), &base_agent(CliKind::Claude, mode), &base_env());
+        if mode == SandboxMode::Off {
+            assert_eq!(rules, None);
+            continue;
+        }
+        let rules = rules.expect("sandbox rules");
+        for shared in [".cargo", ".rustup", "go", ".cache"] {
+            let path = Path::new("/home/dev").join(shared);
+            assert!(!rules.writable().iter().any(|grant| path.starts_with(grant.as_path())));
+        }
+        for cache in ["cargo", "go", "go/pkg/mod", "go-build", "xdg"] {
+            let path = Path::new("/home/dev/agents-home/tasks/task-a/cache").join(cache);
+            assert!(rules.writable().iter().any(|grant| path.starts_with(grant.as_path())));
+        }
+        if mode == SandboxMode::Full {
+            let readable = rules.readable().expect("full restricts reads");
+            for tool in [".cargo/bin/cargo", ".rustup/toolchains/1.99.1/bin/rustc"] {
+                let path = Path::new("/home/dev").join(tool);
+                assert!(
+                    readable.iter().any(|grant| path.starts_with(grant.as_path())),
+                    "{path:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn an_agent_without_a_name_gets_no_ref_directory() {
     let mut task = base_task();
     task.agent = None;
@@ -784,6 +830,27 @@ fn an_agent_without_a_name_gets_no_ref_directory() {
         assert!(
             !grants_access_to(rules.writable(), Path::new(path)),
             "{path} must not be writable without a name"
+        );
+    }
+}
+
+#[test]
+fn extra_writable_and_cli_overrides_cannot_regrant_shared_build_caches() {
+    for shared in [".cargo", ".rustup", "go", ".cache"] {
+        let mut agent = base_agent(CliKind::Claude, SandboxMode::Full);
+        let path = format!("/home/dev/{shared}");
+        agent.extra_writable.push(spath(&path));
+        agent
+            .account_env
+            .insert(env_key("CLAUDE_CONFIG_DIR"), format!("{path}/cli"));
+        let rules = sandbox_rules(&base_task(), &agent, &base_env()).expect("rules");
+        assert!(
+            !rules
+                .writable()
+                .iter()
+                .any(|grant| { grant.as_path().starts_with(&path) || Path::new(&path).starts_with(grant.as_path()) }),
+            "{shared}: {:?}",
+            rules.writable()
         );
     }
 }

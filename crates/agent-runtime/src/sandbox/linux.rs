@@ -1,13 +1,14 @@
 //! Linux-specific Landlock probe and ruleset application.
 
 use std::io;
+use std::os::fd::{AsFd, AsRawFd};
 use std::path::Path;
 
 use landlock::{
     ABI, AccessFs, BitFlags, CompatLevel, Compatible, PathBeneath, PathFd, PathFdError, Ruleset, RulesetAttr,
     RulesetCreated, RulesetCreatedAttr, RulesetStatus, Scope,
 };
-use rustix::fs::{FileType, fstat};
+use rustix::fs::{FileType, Stat, fstat};
 use thiserror::Error;
 
 use super::{
@@ -120,6 +121,41 @@ pub(crate) fn probe_kernel() -> KernelSupport {
     })
 }
 
+/// Checks the same opened inode used by Landlock, so swapping a configured alias cannot bypass the check.
+fn check_shared_caches(path: &Path, fd: &PathFd, metadata: &Stat) -> Result<(), SandboxApplyError> {
+    let Some(home) = std::env::var_os("HOME") else {
+        // The daemon already requires HOME; standalone rules without it have no home-cache policy.
+        return Ok(());
+    };
+    let home = Path::new(&home);
+    if agent_core::sandbox::overlaps_shared_build_cache(home, path) {
+        // The rules builder filters configured overlaps; trusted task grants may themselves live beneath ~/go.
+        return Ok(());
+    }
+    let inspect = |source| SandboxApplyError::StatPath {
+        path: path.to_owned(),
+        source,
+    };
+    let target = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_fd().as_raw_fd())).map_err(inspect)?;
+    for cache in agent_core::sandbox::shared_build_caches(home) {
+        let resolved = super::resolved(&cache).map_err(inspect)?;
+        let same_inode = match rustix::fs::stat(&cache) {
+            Ok(cache_metadata) => cache_metadata.st_dev == metadata.st_dev && cache_metadata.st_ino == metadata.st_ino,
+            // A missing cache has no inode, but its resolved location still must not be made writable by an alias.
+            Err(error) if error == rustix::io::Errno::NOENT => false,
+            Err(error) => return Err(inspect(io::Error::from(error))),
+        };
+        if same_inode || target.starts_with(&resolved) || resolved.starts_with(&target) {
+            return Err(SandboxApplyError::SharedCache {
+                path: path.to_owned(),
+                target,
+                cache,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Adds a single `PathBeneath` rule to `created`, skipping paths that do not exist and narrowing directory-only rights
 /// for non-directory files so `HardRequirement` never fails on files such as `/dev/null` or `~/.claude.json`.
 fn add_path_rule(
@@ -152,6 +188,9 @@ fn add_path_rule(
         path: path.to_owned(),
         source: io::Error::from(errno),
     })?;
+    if kind == EntryKind::Writable {
+        check_shared_caches(path, &fd, &stat)?;
+    }
     let target = if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
         InodeKind::Directory
     } else {

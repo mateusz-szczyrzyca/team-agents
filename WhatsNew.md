@@ -9,6 +9,46 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.324.0 — 14.12.2026 — PR #854
+
+### Bug fixes
+- [agent] A save of a questions file made while the daemon refreshes it with the run's new text is no longer overwritten.
+
+## agent 0.323.0 — 14.12.2026 — PR #855
+
+### Bug fixes
+- [agent] A member whose runs went bad is no longer handed to a lead that cannot write its worktree (a per-item team, or a lead with its sandbox on): the task fails and you are told, instead of the lead being told to commit where it cannot.
+
+## agent 0.322.0 · agent-core 0.279.0 · agent-runtime 0.228.0 — 14.12.2026 — PR #845
+
+### Bug fixes
+- [agent] Removing a task also removes read-only Go module-cache directories without changing files reached through cache symlinks.
+- [agent-runtime] Debug bundles preserve run logs and questions when task build caches are large, and refuse symlinked toolchain files.
+- [agent-runtime] Toolchain diagnostics distinguish custom names and other hosts from the requested installed toolchain without installing anything.
+
+### Enhancements
+- [agent-core] [agent-runtime] A sandboxed agent builds with caches of its own task (cargo, Go and the cache directory) and can no longer change the shared ones that other teams, the gate and the human build with.
+
+## agent 0.321.0 · agent-core 0.278.0 — 14.12.2026 — PR #851
+
+### Bug fixes
+- [agent] [agent-core] A SPLIT of an item whose pull request is in review or in a fix pass is now refused with that reason and what to do instead, not with "the item has no open round".
+
+## agent 0.320.0 — 14.12.2026 — PR #843
+
+### Bug fixes
+- [agent] The daemon no longer exits at start when the tasks directory holds a directory whose name is not a task; it skips it and logs a warning.
+
+## agent 0.319.0 — 14.12.2026 — PR #848
+
+### Bug fixes
+- [agent] `agent gate` now names the gate log in the task's directory (`tasks/<task>/gate-N.log`) on its first line, not the record in `records/`: a sandboxed run whose command was cut short could not read the record and stopped with a question to the human.
+
+## agent 0.318.0 — 14.12.2026 — PR #844
+
+### Bug fixes
+- [agent] An approved pull request that waits in the merge queue is shown as waiting for its merge, not for an answer of the human.
+
 ## agent 0.317.0 · agent-runtime 0.227.0 — 14.12.2026 — PR #839
 
 ### Enhancements

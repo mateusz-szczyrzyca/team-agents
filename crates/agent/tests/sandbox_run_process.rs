@@ -1783,5 +1783,6 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-args-1","resu
         );
         String::from_utf8(output.stdout).expect("utf8")
     }
+    mod cache_isolation;
     mod hosted;
 }

@@ -1343,12 +1343,17 @@ async fn execute_gate(environment: &Environment, args: GateArgs, out: &mut impl 
     };
     let mut connection = Connection::connect(&home.socket_file()).await?;
     // A model CLI cuts a shell command that runs long (the Bash tool of Claude Code has a limit in minutes) while the gate goes
-    // on in the daemon: said first, where the result of the gate is kept is the one line of this command that survives.
-    let record = home.gate_record_file(&task);
+    // on in the daemon: said first, where the output of the gate goes is the one line of this command that survives. It
+    // tells the run to read the gate log in the task's directory, which a sandboxed run can read; the record in the
+    // protected records directory is named only as the harness's copy, which a run cannot read (#846).
+    let logs = home.task_dir(&task);
     writeln!(
         out,
-        "The result of the gate is recorded in {}; if this command is cut short, read it there when the gate is over.",
-        record.display()
+        "The output of the gate goes to {}/gate-N.log, the newest N; if this command is cut short, do not run it again: \
+         the gate still runs, and it is over when that log has the line that says its steps passed or failed. \
+         The harness keeps the result in {}, which a run cannot read.",
+        logs.display(),
+        home.gate_record_file(&task).display()
     )
     .map_err(GateError::Output)?;
     gate(&mut connection, task, out).await?;

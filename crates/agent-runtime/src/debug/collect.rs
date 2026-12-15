@@ -208,6 +208,8 @@ pub(super) struct Collection {
     copied_bytes: usize,
     /// Executable used for git operations (defaults to `"git"`).
     pub(super) git_program: PathBuf,
+    /// Executable used for read-only Rust toolchain diagnostics.
+    pub(super) rustup_program: PathBuf,
     /// Per-task sandbox status lines (`tasks/<task>/sandbox-status`), omitted for tasks without one.
     pub(super) sandbox: std::collections::BTreeMap<TaskId, String>,
 }
@@ -330,6 +332,7 @@ impl Collection {
             copied_bytes: 0,
             cut: SecretsCut::new(&agent_core::config::Secrets::default(), []),
             git_program: PathBuf::from("git"),
+            rustup_program: PathBuf::from("rustup"),
             sandbox: std::collections::BTreeMap::new(),
         })
     }
@@ -408,6 +411,18 @@ impl Collection {
         );
         for (role, member) in roster {
             self.task(home, member, role).await?;
+            let worktree = home.worktree_dir(team.repo(), member.task());
+            match super::toolchain::describe(&worktree, &self.rustup_program).await {
+                Ok(Some(line)) => {
+                    let status = self.sandbox.entry(member.task().clone()).or_default();
+                    if !status.is_empty() {
+                        status.push('\n');
+                    }
+                    status.push_str(&line);
+                }
+                Ok(None) => {}
+                Err(error) => self.failed(format!("Rust toolchain ({})", member.task()), error_chain(&error)),
+            }
         }
         self.git(home, team).await;
         self.history(home, team).await?;
@@ -530,6 +545,8 @@ impl Collection {
                         let mut children = Vec::new();
                         loop {
                             match entries.next_entry().await {
+                                // Build inputs must not spend the entry or byte budget reserved for run evidence.
+                                Ok(Some(entry)) if depth == 0 && entry.file_name() == "cache" => {}
                                 Ok(Some(entry))
                                     if pending.len().saturating_add(children.len()).saturating_add(visited)
                                         < ENTRY_LIMIT =>

@@ -1,11 +1,12 @@
 //! Setting aside stray questions files before the harness writes its own question at the same number.
 
-use std::io;
+use std::io::{self, Write};
 use std::num::NonZeroU32;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use agent_core::ids::TaskId;
+use agent_core::log::LogEvent;
 use agent_core::questions::{ParseError, QuestionsFile};
 use agent_core::state::Timestamp;
 use agent_runtime::history::log_decision;
@@ -198,6 +199,200 @@ pub(super) fn harness_copy(file: &QuestionsFile, texts: &QuestionsPrompts, task:
     Ok(prepared.render())
 }
 
+/// A refreshed questions text written to a temporary file in the records directory, ready to exchange with the copy.
+#[derive(Debug)]
+struct Staged {
+    /// Temporary file path in the same directory as the copy.
+    path: PathBuf,
+}
+
+/// Outcome of exchanging a staged refresh file with the human's questions copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Swap {
+    /// The copy still held the daemon's last publication and now holds the run's new text.
+    Refreshed,
+    /// The human saved the copy meanwhile, so the human's file was swapped back into place.
+    KeptHumanSave,
+}
+
+/// Writes `text` to a new temporary file in the same directory as `path`, sets `mode`, syncs it and keeps it.
+///
+/// # Errors
+/// [`RecordsError::Write`] when the temporary file cannot be created, written, synced or kept.
+async fn stage_refresh(path: &Path, text: &str, mode: u32) -> Result<Staged, RecordsError> {
+    let target = path.to_path_buf();
+    let text = text.to_owned();
+    let staged = tokio::task::spawn_blocking(move || {
+        let directory = target
+            .parent()
+            .ok_or_else(|| ReplaceError::NoDirectory { path: target.clone() })?;
+        let write_error = |source| ReplaceError::Write {
+            path: target.clone(),
+            source,
+        };
+        let mut file = tempfile::NamedTempFile::new_in(directory).map_err(write_error)?;
+        file.write_all(text.as_bytes()).map_err(write_error)?;
+        file.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(mode))
+            .map_err(write_error)?;
+        file.as_file().sync_all().map_err(write_error)?;
+        let (_, temp_path) = file.keep().map_err(|failed| write_error(failed.error))?;
+        Ok(Staged { path: temp_path })
+    })
+    .await
+    .map_err(|source| RecordsError::Write {
+        path: path.to_path_buf(),
+        source: ReplaceError::Worker {
+            path: path.to_path_buf(),
+            source,
+        },
+    })?;
+    staged.map_err(|source| RecordsError::Write {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Exchanges `staged` with `path` atomically and swaps back if the copy no longer matches `last_published`.
+///
+/// The exchange, read, conditional swap-back and temporary-file removal all run synchronously inside a single blocking
+/// task so future cancellation cannot leave the files swapped (CON-1, CON-6).
+///
+/// Remaining limit: a write through a file descriptor opened before the first exchange and made after the read of the
+/// swapped-out file lands in the removed file.
+///
+/// # Errors
+/// [`RecordsError::Write`] when an exchange fails or the blocking task fails, [`RecordsError::Read`] when the
+/// swapped-out file cannot be read, or [`RecordsError::Remove`] when the temporary file cannot be removed.
+async fn swap_refresh(staged: Staged, path: &Path, last_published: &[u8]) -> Result<Swap, RecordsError> {
+    let copy_path = path.to_path_buf();
+    let expected = last_published.to_vec();
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    let outcome = tokio::task::spawn_blocking(move || {
+        tracing::dispatcher::with_default(&dispatch, || swap_refresh_blocking(staged, &copy_path, &expected))
+    })
+    .await
+    .map_err(|source| RecordsError::Write {
+        path: path.to_path_buf(),
+        source: ReplaceError::Worker {
+            path: path.to_path_buf(),
+            source,
+        },
+    })??;
+    if outcome == Swap::KeptHumanSave {
+        tracing::warn!(
+            event = LogEvent::QuestionsFileInvalid.as_str(),
+            path = %path.display(),
+            "the human saved the questions copy during a refresh; kept the human's file"
+        );
+    }
+    Ok(outcome)
+}
+
+/// Performs the atomic exchange, comparison, conditional restore and temporary-file removal synchronously.
+fn swap_refresh_blocking(staged: Staged, path: &Path, last_published: &[u8]) -> Result<Swap, RecordsError> {
+    let exchange_error = |source: rustix::io::Errno| RecordsError::Write {
+        path: path.to_path_buf(),
+        source: ReplaceError::Write {
+            path: path.to_path_buf(),
+            source: source.into(),
+        },
+    };
+    if let Err(source) = rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        &staged.path,
+        rustix::fs::CWD,
+        path,
+        rustix::fs::RenameFlags::EXCHANGE,
+    ) {
+        // Best-effort cleanup of the staged temporary file while returning the exchange failure.
+        if let Err(remove_error) = std::fs::remove_file(&staged.path) {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                path = %staged.path.display(),
+                error = %remove_error,
+                "staged questions refresh file could not be removed after exchange failure"
+            );
+        }
+        return Err(exchange_error(source));
+    }
+    let previous = match std::fs::read(&staged.path) {
+        Ok(bytes) => bytes,
+        Err(source) => {
+            // Restore the original entry before returning the read failure so a human save is not stranded.
+            if let Err(restore_error) = rustix::fs::renameat_with(
+                rustix::fs::CWD,
+                &staged.path,
+                rustix::fs::CWD,
+                path,
+                rustix::fs::RenameFlags::EXCHANGE,
+            ) {
+                tracing::warn!(
+                    event = LogEvent::QuestionsFileInvalid.as_str(),
+                    path = %path.display(),
+                    error = %io::Error::from(restore_error),
+                    "questions copy could not be restored after read failure"
+                );
+            } else if let Err(remove_error) = std::fs::remove_file(&staged.path) {
+                tracing::warn!(
+                    event = LogEvent::QuestionsFileInvalid.as_str(),
+                    path = %staged.path.display(),
+                    error = %remove_error,
+                    "staged questions refresh file could not be removed after restore"
+                );
+            }
+            return Err(RecordsError::Read {
+                path: staged.path,
+                source,
+            });
+        }
+    };
+    if previous == last_published {
+        std::fs::remove_file(&staged.path).map_err(|source| RecordsError::Remove {
+            path: staged.path,
+            source,
+        })?;
+        return Ok(Swap::Refreshed);
+    }
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        &staged.path,
+        rustix::fs::CWD,
+        path,
+        rustix::fs::RenameFlags::EXCHANGE,
+    )
+    .map_err(exchange_error)?;
+    std::fs::remove_file(&staged.path).map_err(|source| RecordsError::Remove {
+        path: staged.path,
+        source,
+    })?;
+    Ok(Swap::KeptHumanSave)
+}
+
+/// Completes a staged refresh by exchanging the copy and advancing the published marker only when refreshed.
+///
+/// # Errors
+/// [`RecordsError`] when the exchange, read, cleanup or marker write fails.
+async fn finish_refresh(
+    staged: Staged,
+    path: &Path,
+    published: &Path,
+    last_published: &[u8],
+    text: &str,
+    mode: u32,
+) -> Result<Swap, RecordsError> {
+    let outcome = swap_refresh(staged, path, last_published).await?;
+    if outcome == Swap::Refreshed {
+        replace_text_file(published, text, mode)
+            .await
+            .map_err(|source| RecordsError::Write {
+                path: published.to_path_buf(),
+                source,
+            })?;
+    }
+    Ok(outcome)
+}
+
 /// Publishes run questions without replacing human edits. An existing copy follows the run only while its bytes match
 /// the last publication marker. First publication never replaces a file; the run's source remains in place.
 ///
@@ -252,18 +447,10 @@ pub(super) async fn take_run_file(
     if last_published != bytes {
         return Ok(());
     }
-    replace_text_file(&path, text, mode)
-        .await
-        .map_err(|source| RecordsError::Write {
-            path: path.clone(),
-            source,
-        })?;
-    replace_text_file(&published, text, mode)
-        .await
-        .map_err(|source| RecordsError::Write {
-            path: published,
-            source,
-        })
+    let staged = stage_refresh(&path, text, mode).await?;
+    match finish_refresh(staged, &path, &published, &last_published, text, mode).await? {
+        Swap::Refreshed | Swap::KeptHumanSave => Ok(()),
+    }
 }
 
 /// Renames a published run source to the first free set-aside name in its task directory. Absence is harmless.

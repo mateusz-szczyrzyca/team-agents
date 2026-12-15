@@ -107,9 +107,12 @@ impl Owner {
             Submission::Refused(refusal) => return self.refuse_split(task, located, &refusal, own).await,
             // An approved split takes over the item's open working round; without one it could not be activated (#622).
             Submission::Taken(item) if !team.takes_split(item) => {
-                return self
-                    .refuse_split(task, located, &Refusal::NotWorking { item }, own)
-                    .await;
+                let refusal = if team.split_in_pull_request(item) {
+                    Refusal::InPullRequest { item }
+                } else {
+                    Refusal::NotWorking { item }
+                };
+                return self.refuse_split(task, located, &refusal, own).await;
             }
             Submission::Taken(item) => item,
         };
@@ -169,6 +172,11 @@ impl Owner {
             ),
             Refusal::NotWorking { item } => (
                 TeamPrompt::SplitRefusedNotWorking,
+                Variables::new().with("item", item.to_string()),
+                Some(*item),
+            ),
+            Refusal::InPullRequest { item } => (
+                TeamPrompt::SplitRefusedInReview,
                 Variables::new().with("item", item.to_string()),
                 Some(*item),
             ),
