@@ -127,3 +127,75 @@ async fn a_linked_step_log_directory_is_not_followed_and_nothing_is_copied() {
         "no step log is copied through a link"
     );
 }
+
+/// A checkout whose `build/gate/` holds each `(step, text)` as `<step>.log`, beside a gate log `gate-1.log`. Returns the
+/// root holding both, the checkout and the gate log.
+fn checkout_with_step_logs(steps: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let root = tempfile::tempdir().expect("temp dir");
+    let checkout = root.path().join("checkout");
+    let step_dir = checkout.join("build").join("gate");
+    std::fs::create_dir_all(&step_dir).expect("step-log directory");
+    for (step, text) in steps {
+        std::fs::write(step_dir.join(format!("{step}.log")), text).expect("step log");
+    }
+    let log = root.path().join("gate-1.log");
+    std::fs::write(&log, "gate failed\n").expect("gate log");
+    (root, checkout, log)
+}
+
+// Rule (#876): a step whose full log shows the message of a refused file access is named, the others are not.
+#[tokio::test]
+async fn a_step_log_with_a_refused_write_is_named_and_a_clean_one_is_not() {
+    let (_root, checkout, log) = checkout_with_step_logs(&[
+        ("rust-static", "clippy: 0 findings\n"),
+        (
+            "rust-tests",
+            "Why: cannot write the file \"/tmp/tam/task-1\" of the run: Permission denied (os error 13)\n",
+        ),
+    ]);
+
+    let refused = keep(&checkout, &log, &task(1)).await;
+
+    assert_eq!(refused, vec!["rust-tests".to_owned()]);
+}
+
+// Rule (#876): the `Debug` name of the error kind counts as a refusal as well as its message.
+#[tokio::test]
+async fn a_step_log_with_the_debug_name_of_a_refusal_is_named() {
+    let (_root, checkout, log) = checkout_with_step_logs(&[(
+        "rust-tests",
+        "launch: LayDown { path: \"/tmp/tam/x\", source: Os { code: 13, kind: PermissionDenied } }\n",
+    )]);
+
+    let refused = keep(&checkout, &log, &task(1)).await;
+
+    assert_eq!(refused, vec!["rust-tests".to_owned()]);
+}
+
+// Rule (#876): step logs that fail for another reason name no step, and the gate log only names the kept copies.
+#[tokio::test]
+async fn step_logs_without_a_refusal_name_no_step() {
+    let (_root, checkout, log) = checkout_with_step_logs(&[("rust-tests", "assertion `left == right` failed\n")]);
+
+    let refused = keep(&checkout, &log, &task(1)).await;
+
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(
+        std::fs::read_to_string(&log).expect("gate log"),
+        format!(
+            "gate failed\nfull log: tasks/{}/gate-1.rust-tests.log\n",
+            task(1).as_str()
+        )
+    );
+}
+
+// Rule (#876): the refusal is looked for in the whole kept copy, not only in its first part.
+#[tokio::test]
+async fn a_refusal_at_the_end_of_a_long_step_log_is_found() {
+    let long = format!("{}Permission denied (os error 13)\n", "ok\n".repeat(MIB));
+    let (_root, checkout, log) = checkout_with_step_logs(&[("rust-tests", &long)]);
+
+    let refused = keep(&checkout, &log, &task(1)).await;
+
+    assert_eq!(refused, vec!["rust-tests".to_owned()]);
+}

@@ -4129,3 +4129,109 @@ async fn a_pass_of_a_task_of_another_team_on_the_same_commit_does_not_answer_the
     );
     assert!(!told(&other).contains("not run again"), "{}", told(&other));
 }
+
+/// The harness's texts as the daemon loads them, from the repository's `prompts/`.
+async fn harness_texts() -> Arc<HarnessPrompts> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    Arc::new(
+        HarnessPrompts::load(&dir, &agent_core::config::Language::default())
+            .await
+            .expect("harness texts"),
+    )
+}
+
+/// The note a failed sandboxed gate's log ends with when the full logs of `steps` show refused file access.
+fn refusal_note(texts: &HarnessPrompts, steps: &str) -> String {
+    let values = agent_core::prompt::Variables::new()
+        .with("steps", steps)
+        .expect("variables");
+    texts
+        .render(agent_core::prompt::HarnessPrompt::GateSandboxRefusals, &values)
+        .expect("note")
+}
+
+/// Whether the kernel can run a sandboxed gate here; a test of one is moot where it cannot.
+fn sandbox_runs_here() -> bool {
+    matches!(probe_kernel(), KernelSupport::Landlock(capabilities) if capabilities.fs_write)
+}
+
+/// The script of a gate whose `rust-tests` step logs `text` to its full log and fails.
+fn failing_step_script(text: &str) -> String {
+    format!("mkdir -p build/gate && printf '{text}\\n' > build/gate/rust-tests.log; exit 1")
+}
+
+// Rule (#876): a failed sandboxed gate whose step log shows refused file access ends its log, which `agent gate`
+// shows last, with the sandbox's contract: the gate's rules are the daemon's and what a test may write.
+#[tokio::test]
+async fn a_failed_sandboxed_gate_with_a_refused_write_ends_with_the_sandbox_contract() {
+    if !sandbox_runs_here() {
+        return;
+    }
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let texts = harness_texts().await;
+    let (job, _answer) = rig.job(1, &failing_step_script("Permission denied (os error 13)"), LONG);
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_texts(Arc::clone(&texts));
+
+    let record = service.execute(&job).await.expect("gate record");
+
+    assert!(!record.counts_as_pass());
+    let gate_log = std::fs::read_to_string(record.result.log.as_path()).expect("gate log");
+    let note = refusal_note(&texts, "rust-tests");
+    assert!(
+        gate_log.ends_with(&note),
+        "the gate log ends with the note: {gate_log:?}"
+    );
+    assert!(
+        gate_log.contains(&format!("full log: tasks/{}/gate-1.rust-tests.log\n", task(1).as_str())),
+        "the kept step log is still named: {gate_log:?}"
+    );
+    assert!(
+        note.contains("$TMPDIR"),
+        "the note names what a test may write: {note:?}"
+    );
+}
+
+// Rule (#876): a failed sandboxed gate whose step logs show no refused file access gets no note.
+#[tokio::test]
+async fn a_failed_sandboxed_gate_without_a_refusal_gets_no_note() {
+    if !sandbox_runs_here() {
+        return;
+    }
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let (job, _answer) = rig.job(1, &failing_step_script("assertion failed"), LONG);
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_texts(harness_texts().await);
+
+    let record = service.execute(&job).await.expect("gate record");
+
+    let gate_log = std::fs::read_to_string(record.result.log.as_path()).expect("gate log");
+    assert!(
+        gate_log.ends_with(&format!("full log: tasks/{}/gate-1.rust-tests.log\n", task(1).as_str())),
+        "the gate log ends with the kept step log: {gate_log:?}"
+    );
+}
+
+// Rule (#876): a gate the human runs without the sandbox was not refused by it, so its log gets no note.
+#[tokio::test]
+async fn an_unsandboxed_gate_with_permission_denied_gets_no_note() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let (job, _answer) = rig.job(1, &failing_step_script("Permission denied (os error 13)"), LONG);
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_texts(harness_texts().await);
+
+    let record = service.execute(&job).await.expect("gate record");
+
+    let gate_log = std::fs::read_to_string(record.result.log.as_path()).expect("gate log");
+    assert!(
+        gate_log.ends_with(&format!("full log: tasks/{}/gate-1.rust-tests.log\n", task(1).as_str())),
+        "the gate log ends with the kept step log: {gate_log:?}"
+    );
+}

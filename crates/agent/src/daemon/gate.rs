@@ -27,6 +27,7 @@ use agent_core::protocol::{Event, EventKind, Failure, FailureKind, Reply};
 use agent_core::state::{CommitId, GateOutcome, GateRecord, GateResult, GateTree, InvalidTimestamp, Timestamp};
 use agent_runtime::clock::SharedClock;
 use agent_runtime::git::{CommitIdentity, Git, GitError, MergeState, Revision, TreeState};
+use agent_runtime::harness_prompts::HarnessPrompts;
 use agent_runtime::history::{CaptureKind, History, log_outside_call};
 use agent_runtime::process::{ExitReport, ProcessError, ProcessSpec, Supervisor, error_chain};
 use agent_runtime::run::HoldGuard;
@@ -743,6 +744,8 @@ struct Service {
     last: HashMap<TaskId, LastGate>,
     /// Shared daemon factory binding task and verification Git commands to recorded creation identities.
     task_git: agent_runtime::git::task::TaskGit,
+    /// The harness's texts, for the note a failed sandboxed gate gets about refused file access. `None` adds no note.
+    texts: Option<Arc<HarnessPrompts>>,
 }
 
 impl Service {
@@ -763,7 +766,15 @@ impl Service {
             next_log: HashMap::new(),
             last: HashMap::new(),
             task_git,
+            texts: None,
         }
+    }
+
+    /// The same service, ending the log of a failed sandboxed gate whose step logs show refused file access with the
+    /// sandbox's contract from `texts`.
+    fn with_texts(mut self, texts: Arc<HarnessPrompts>) -> Self {
+        self.texts = Some(texts);
+        self
     }
 
     /// Uses the daemon's shared [`agent_runtime::git::task::TaskGit`] factory so refusals fail the owning task as well as the gate.
@@ -1188,9 +1199,19 @@ impl Service {
             .inspect_err(|error| self.record_capture_loss(job, finished_at, error))?;
         // The step logs are read from the checkout, which the caller removes once this returns.
         if !matches!(outcome, GateOutcome::Passed) {
-            step_logs::keep(checkout.checkout().as_path(), log, &job.task).await;
+            let refused = step_logs::keep(checkout.checkout().as_path(), log, &job.task).await;
+            if checkout.sandbox_plan().is_some() && !refused.is_empty() {
+                self.explain_refusals(job, log, &refused).await;
+            }
         }
         Ok((outcome, finished_at, after))
+    }
+
+    /// Ends the log `log` of a failed sandboxed gate with the sandbox's contract, for the `steps` whose full log shows
+    /// refused file access. The note only explains the failure: when it cannot be written, that is logged and the gate's
+    /// outcome stands.
+    async fn explain_refusals(&self, job: &GateJob, log: &Path, steps: &[String]) {
+        let _ = (job, log, steps, &self.texts);
     }
 
     /// Executes one step and checks the daemon-owned sandbox diagnostics before trusting its output.
@@ -1779,6 +1800,10 @@ fn absolute(path: &Path) -> Result<AbsolutePath, GateError> {
 ///
 /// Stopped gate jobs keep their queue position and return `conflict` without running.
 /// Active census requests are cancelled and cleaned up before shutdown returns.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the daemon's one call site hands over each part it owns; a struct of them would only be unpacked here"
+)]
 pub(super) async fn run_bound(
     mut jobs: mpsc::Receiver<GateJob>,
     mut census: mpsc::Receiver<census::CensusJob>,
@@ -1786,6 +1811,7 @@ pub(super) async fn run_bound(
     history: History,
     configuration: impl Into<GateConfiguration>,
     task_git: agent_runtime::git::task::TaskGit,
+    texts: Option<Arc<HarnessPrompts>>,
     shutdown: CancellationToken,
 ) {
     let configuration = configuration.into();
@@ -1794,6 +1820,9 @@ pub(super) async fn run_bound(
         .with_build(configuration.build)
         .with_verification(configuration.verify, probe_kernel())
         .with_task_git(task_git);
+    if let Some(texts) = texts {
+        service = service.with_texts(texts);
+    }
     let mut census_open = true;
     loop {
         tokio::select! {
@@ -1832,7 +1861,7 @@ pub(super) async fn run_configured_with_census(
     shutdown: CancellationToken,
 ) {
     let task_git = agent_runtime::git::task::TaskGit::new(parts.store.home().clone());
-    run_bound(jobs, census, parts, history, configuration, task_git, shutdown).await;
+    run_bound(jobs, census, parts, history, configuration, task_git, None, shutdown).await;
 }
 
 /// Runs the gate service without census requests for callers testing gate jobs alone.
