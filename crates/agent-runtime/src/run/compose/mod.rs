@@ -106,7 +106,7 @@ pub struct PromptInput<'a> {
     pub serena: Serena,
     /// Whether the run is sandboxed (its agent's sandbox mode is not `off`): its first prompt then says which refs the
     /// harness fetched before the run and that `git fetch` fails in the sandbox.
-    pub sandboxed: bool,
+    pub sandboxed: SandboxedRun,
 }
 
 /// An item of the team a coordinator leads, and who has it.
@@ -244,8 +244,9 @@ fn first_sections(
     if let Some(section) = serena_section(input.kind, input.serena) {
         sections.push(texts.harness.render(section, &Variables::new())?);
     }
-    if input.sandboxed {
-        sections.push(texts.harness.render(HarnessPrompt::Sandbox, &Variables::new())?);
+    match input.sandboxed {
+        SandboxedRun::Sandboxed => sections.push(texts.harness.render(HarnessPrompt::Sandbox, &Variables::new())?),
+        SandboxedRun::Unsandboxed => {}
     }
     sections.extend([
         texts

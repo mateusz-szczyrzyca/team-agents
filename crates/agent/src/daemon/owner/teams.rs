@@ -39,7 +39,7 @@ use agent_runtime::git::{
 use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
 use agent_runtime::request_workspace::{self, RequestWorkspace, WorkspaceRecord};
-use agent_runtime::run::compose::{PromptInput, PromptKind, PromptTexts, Serena, compose};
+use agent_runtime::run::compose::{PromptInput, PromptKind, PromptTexts, SandboxedRun, Serena, compose};
 use agent_runtime::run::keep_out_of_git_with_git;
 use agent_runtime::run::{RunJob, RunVerdict};
 use agent_runtime::team_prompts::TeamPrompts;
@@ -1934,10 +1934,10 @@ impl Owner {
                 team_items: &[],
                 checkpoint: None,
                 serena: Serena::Without,
-                sandboxed: super::start::sandboxed_run(
+                sandboxed: SandboxedRun::from_flag(super::start::sandboxed_run(
                     &self.parts.settings.config,
                     &agent_core::state::Participant::Worker(worker_name.clone()),
-                ),
+                )),
             };
             let texts = PromptTexts {
                 harness: &self.parts.texts,

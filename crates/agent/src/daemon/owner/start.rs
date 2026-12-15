@@ -33,7 +33,7 @@ use agent_runtime::prompts::PromptLoader;
 use agent_runtime::questions_prompts::QuestionsPrompts;
 use agent_runtime::run::RunJob;
 use agent_runtime::run::compose::{
-    ComposeError, PlanStart, PromptInput, PromptKind, PromptTexts, ResumeReason, Serena, TeamItem,
+    ComposeError, PlanStart, PromptInput, PromptKind, PromptTexts, ResumeReason, SandboxedRun, Serena, TeamItem,
     compose_with_plan_and_publication, with_coordinator_role_for_publication,
 };
 use agent_runtime::settings::Settings;
@@ -497,7 +497,7 @@ pub(super) async fn plan(
         // Checkpoints live on the agentbus, which a team's life (the next item) creates: none yet.
         checkpoint: None,
         serena: Serena::of(&mcp_servers),
-        sandboxed: sandboxed_run(config, participant),
+        sandboxed: SandboxedRun::from_flag(sandboxed_run(config, participant)),
     };
     let texts = PromptTexts {
         harness: ctx.texts,
