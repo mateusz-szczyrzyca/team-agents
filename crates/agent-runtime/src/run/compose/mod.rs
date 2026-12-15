@@ -19,6 +19,7 @@ use crate::prompts::{PromptLoader, RenderPromptError};
 
 mod briefing;
 mod checkpoint;
+mod sandboxed;
 mod serena;
 
 pub use briefing::{
@@ -27,6 +28,7 @@ pub use briefing::{
     briefing_variables_with,
 };
 pub use checkpoint::{CheckpointFacts, NO_CONTENT, checkpoint_state_variables};
+pub use sandboxed::SandboxedRun;
 pub use serena::{Serena, serena_section};
 
 /// Why a run is resumed instead of started: what its prompt tells the agent about the interruption.
