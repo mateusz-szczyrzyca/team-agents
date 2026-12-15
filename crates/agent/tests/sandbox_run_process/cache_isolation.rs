@@ -353,3 +353,5 @@ print(json.dumps({"type":"result", "subtype":"success", "session_id":"cache-1", 
         }
     }
 }
+
+mod cli_settings;

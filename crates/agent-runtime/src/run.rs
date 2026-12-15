@@ -248,6 +248,12 @@ pub enum RunVerdict {
 /// Why a run could not be carried out.
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    /// A sandboxed child changed settings that can execute commands in later CLI sessions.
+    #[error("cli_settings_changed: {files:?}")]
+    CliSettingsChanged {
+        /// Original settings roots repaired after the child exited.
+        files: Vec<PathBuf>,
+    },
     /// A daemon Git boundary refusal occurred for the task's worktree.
     #[error("{}", .0.failure_reason())]
     GitBoundary(crate::git::task::TaskGitRefusal),

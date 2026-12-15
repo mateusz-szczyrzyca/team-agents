@@ -1,0 +1,124 @@
+//! Settings repair exercised with a fake HOME and CLI through the real sandbox wrapper.
+use super::*;
+
+#[tokio::test]
+async fn cli_settings_hooks_fail_and_are_repaired_while_sessions_keep_their_status() {
+    for (mode, action) in [
+        ("writes", "session"),
+        ("writes", "hook"),
+        ("full", "hook"),
+        ("off", "hook"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let worktree = root.join("wt");
+        let fake_home = root.join("fake-home");
+        let run_tmp = root.join("run-tmp");
+        let cli = root.join("fake-claude");
+        for path in [&worktree, &fake_home, &run_tmp] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        git(&worktree, &["init", "-q"]);
+        let account_root = fake_home.join("account-claude");
+        std::fs::create_dir_all(&account_root).unwrap();
+        std::fs::write(account_root.join("settings.json"), "original").unwrap();
+        let script = r#"#!/usr/bin/python3
+import json, os
+from pathlib import Path
+home = Path(os.environ['AGENTS_HOME'])
+config = Path(os.environ['CLAUDE_CONFIG_DIR'])
+task = 'task-20261214-100000-s1s2'
+run = 'run-20261214-100000-s1s2'
+report = {}
+protected = home/'records'/task/'runs'/run/'cli-settings'/'0'
+if '__ACTION__' == 'hook':
+    (config/'hooks').mkdir(exist_ok=True)
+    (config/'hooks'/'new.sh').write_text('echo hook')
+    for name, path in [('protected', protected), ('through_tasks', home/'tasks'/task/'..'/'..'/'records'/task/'runs'/run/'cli-settings'/'0')]:
+        try:
+            path.write_text('overwritten')
+            report[name] = 'written'
+        except OSError:
+            report[name] = 'denied'
+    (home/'tasks'/task/'copy-path.txt').write_text(str(protected))
+else:
+    (config/'session.jsonl').write_text('session')
+    (config/'.claude.json').write_text(json.dumps({'session': 'metadata'}))
+Path('settings-report.json').write_text(json.dumps(report))
+print(json.dumps({'type':'result', 'subtype':'success', 'session_id':'settings-1', 'result':'STATUS: SLEEPING'}))
+"#;
+        std::fs::write(&cli, script.replace("__ACTION__", action)).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let home = Home::new(&AbsolutePath::from_str(root.join("agents-home").to_str().unwrap()).unwrap());
+        let engine = engine(mode, &home, &cli, &fake_home, &run_tmp).await;
+        let task: TaskId = "task-20261214-100000-s1s2".parse().unwrap();
+        let run: RunId = "run-20261214-100000-s1s2".parse().unwrap();
+        let job = RunJob {
+            task: task.clone(),
+            run: run.clone(),
+            cli: CliKind::Claude,
+            model: None,
+            extra_args: CliArgs::default(),
+            mode: RunMode::New {
+                session_id: "settings-1".parse().unwrap(),
+            },
+            prompt: "Check settings protection".to_owned(),
+            working_dir: AbsolutePath::from_str(worktree.to_str().unwrap()).unwrap(),
+            identity: CommitIdentity::new("claude-1".to_owned(), "claude-1@example.com".to_owned(), None),
+            mcp_servers: BTreeMap::new(),
+            context: None,
+            output: None,
+        };
+        let result = engine
+            .run_held_as(
+                job,
+                Some(&"alt".parse().unwrap()),
+                &CancellationToken::new(),
+                &agent_runtime::run::WatchdogHold::new(),
+            )
+            .await;
+        if mode != "off" && (!host_caps().0 || (mode == "full" && !host_caps().1)) {
+            assert!(matches!(result, Err(RunError::SandboxUnavailable { .. })));
+            continue;
+        }
+        if action == "hook" && mode != "off" {
+            assert!(
+                matches!(&result, Err(RunError::CliSettingsChanged { files }) if files == &vec![account_root.join("hooks")]),
+                "{result:?}"
+            );
+            assert!(!account_root.join("hooks").try_exists().unwrap());
+            let report: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(worktree.join("settings-report.json")).unwrap()).unwrap();
+            assert_eq!(
+                report,
+                serde_json::json!({"protected":"denied","through_tasks":"denied"})
+            );
+            let backup = home
+                .records_dir(&task)
+                .join("runs")
+                .join(run.as_str())
+                .join("cli-settings/0");
+            assert_eq!(std::fs::read(&backup).unwrap(), b"original");
+            assert_eq!(std::fs::metadata(backup).unwrap().permissions().mode() & 0o777, 0o600);
+            assert!(
+                !home
+                    .task_dir(&task)
+                    .join("runs")
+                    .join(run.as_str())
+                    .join("cli-settings")
+                    .try_exists()
+                    .unwrap()
+            );
+        } else {
+            let agent_runtime::run::RunVerdict::Finished(finished) = result.unwrap() else {
+                panic!("run interrupted")
+            };
+            assert_eq!(finished.final_message.as_deref(), Some("STATUS: SLEEPING"));
+            if mode == "off" {
+                assert_eq!(std::fs::read(account_root.join("hooks/new.sh")).unwrap(), b"echo hook");
+            } else {
+                assert_eq!(std::fs::read(account_root.join("session.jsonl")).unwrap(), b"session");
+            }
+        }
+    }
+}
