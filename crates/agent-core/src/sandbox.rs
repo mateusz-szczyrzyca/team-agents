@@ -340,9 +340,29 @@ mod verification_tests;
 /// Directory of the sockets a CLI binds in its task (item 7.1): `/tmp/tam-<task name>`, granted only to the CLIs
 /// that bind sockets under `/tmp`; `None` when the task directory has no name.
 #[must_use]
-pub fn cli_socket_dir(_task_dir: &AbsolutePath) -> Option<PathBuf> {
-    None
+pub fn cli_socket_dir(task_dir: &AbsolutePath) -> Option<PathBuf> {
+    let name = task_dir.as_path().file_name()?;
+    let mut dir = PathBuf::from(CLI_SOCKET_DIR_PARENT);
+    dir.push(format!("{CLI_SOCKET_DIR_PREFIX}{}", name.to_string_lossy()));
+    Some(dir)
 }
+
+/// Whether `cli` binds its sockets under a fixed `/tmp` path and so needs [`cli_socket_dir`] (item 7.1). claude
+/// binds `<TMPDIR>/cc-socks/<pid>.sock` and falls back to `/tmp` for a long path; opencode's helper always binds
+/// under `/tmp`.
+#[must_use]
+pub const fn cli_uses_socket_dir(cli: CliKind) -> bool {
+    match cli {
+        CliKind::Claude | CliKind::Opencode => true,
+        CliKind::Codex | CliKind::Gemini => false,
+    }
+}
+
+/// The directory `/tmp` holds the per-task socket directories in.
+const CLI_SOCKET_DIR_PARENT: &str = "/tmp";
+
+/// Name prefix of a task's socket directory under [`CLI_SOCKET_DIR_PARENT`]; short, so opencode's socket path fits.
+const CLI_SOCKET_DIR_PREFIX: &str = "tam-";
 
 /// Builds the deduplicated list of writable paths for both `writes` and `full` modes.
 fn build_writable(
@@ -371,6 +391,11 @@ fn build_writable(
     out.push_trusted(task.bus_dir.as_path());
 
     add_cli_dirs(&mut out, agent, filter);
+    if cli_uses_socket_dir(agent.cli) {
+        if let Some(dir) = cli_socket_dir(&task.task_dir) {
+            out.push_trusted(&dir);
+        }
+    }
     for dev in TERMINAL_DEVICES {
         out.push_trusted(Path::new(dev));
     }
