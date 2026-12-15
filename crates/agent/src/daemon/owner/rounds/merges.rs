@@ -393,11 +393,7 @@ impl Owner {
                     continue;
                 }
             };
-            let seen = match remote.state {
-                PullState::Open => PullSeen::Open,
-                PullState::Merged => PullSeen::Merged,
-                PullState::Closed => PullSeen::Closed,
-            };
+            let seen = self.observe_pull_state(team_id, pr.number, remote.state);
             let to_complete: Vec<ItemId> = items
                 .iter()
                 .copied()
@@ -442,6 +438,18 @@ impl Owner {
             .await?;
         }
         Ok(())
+    }
+
+    /// Classifies a remote observation and ends a closed PR's retained conflict cycle.
+    fn observe_pull_state(&mut self, team: &TeamId, pr: PrNumber, state: PullState) -> PullSeen {
+        match state {
+            PullState::Open => PullSeen::Open,
+            PullState::Merged => PullSeen::Merged,
+            PullState::Closed => {
+                self.forget_conflict_base(team, pr);
+                PullSeen::Closed
+            }
+        }
     }
 
     /// Pull requests of `team` whose items are in review or fixing, with their items.
@@ -560,6 +568,7 @@ impl Owner {
             }),
             PullState::Closed => {
                 let team = site.team;
+                self.forget_conflict_base(team, pr.number);
                 let items = self
                     .parts
                     .state

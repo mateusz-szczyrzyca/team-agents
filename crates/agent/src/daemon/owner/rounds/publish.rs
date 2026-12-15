@@ -1585,6 +1585,7 @@ impl Owner {
         let github = self.github_for(pulls, &lead.repo, &ready.git).await?;
         let before = github.get_pull_request(pr.number).await?;
         if before.state != PullState::Open {
+            self.forget_conflict_base(team, pr.number);
             if before.state == PullState::Merged {
                 self.watch.merged_polled.remove(&(team.clone(), pr.number));
             }

@@ -948,6 +948,7 @@ impl Owner {
         self.done_exempt.retain(|task| !gone(task));
         self.explicit_resumes.retain(|task| !gone(task));
         self.logged_tip_folds.retain(|(id, _)| id != team);
+        self.watch.conflict_bases.retain(|(id, _), _| id != team);
         self.solo_splits.forget_tasks(tasks);
         self.checkpoints.plan_told.forget_tasks(tasks);
     }
