@@ -245,7 +245,7 @@ impl Owner {
                 Ok(Some(gate)) => self.wake_after_gate(&task, &gate)?,
                 Ok(None) => {}
                 Err(error) => {
-                    tracing::warn!(
+                    tracing::debug!(
                         event = agent_core::log::LogEvent::PeerGone.as_str(),
                         task = %task,
                         error = %error,

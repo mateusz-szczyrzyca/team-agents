@@ -479,8 +479,9 @@ impl Owner {
             return Some(Obligation::Merge);
         }
         let lead = team.crew().roster().into_iter().next().map(|(_, member)| member)?;
-        // Only the harness's own gate is tracked to its end. The token the owner keeps for a gate a lead asked for stays
-        // after the gate is over, and that gate is awaited by the lead's run, which is active, not idle.
+        // Harness-owned gates are tracked in `watch.own_gates` until they finish; gates asked for by a task are tracked
+        // through open spans in `shift_tracking.gate_spans` (checked below for the item's holder so an idle after-run
+        // gate reports `Obligation::Gate` while it runs and wakes the task when answered).
         if matches!(self.watch.own_gates.get(lead.task()), Some(OwnGate::Running { .. })) {
             return Some(Obligation::Gate);
         }
