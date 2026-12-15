@@ -1349,3 +1349,23 @@ fn conflict_publication(branch: &agent_core::ids::BranchName, publisher: TaskId,
 
 #[cfg(test)]
 mod tests;
+
+impl Owner {
+    /// Resolves the immutable remote base used throughout one pull request's conflict cycle.
+    async fn conflict_base_tip(
+        &mut self,
+        _cycle: (TeamId, agent_core::state::PrNumber),
+        repo: &agent_core::config::RepoName,
+        git: &Git,
+    ) -> Result<CommitId, PublishError> {
+        let base = self.base_branch(repo)?;
+        Ok(self.base_tip(repo, git, &base).await?)
+    }
+
+    /// Ends the retained base snapshot when the conflict cycle finishes.
+    fn forget_conflict_base(&mut self, _team: &TeamId, _pr: agent_core::state::PrNumber) {}
+}
+
+#[cfg(test)]
+#[path = "conflicts/cycle/tests.rs"]
+mod cycle_tests;
