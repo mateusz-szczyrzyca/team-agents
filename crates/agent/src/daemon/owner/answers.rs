@@ -683,7 +683,11 @@ impl Owner {
     /// Remembers that the answers saved in questions `number` of `task` were refused because the history cannot be read,
     /// so that the owner judges them again on its ticks. The time of the first refusal is the one kept.
     fn keep_refused(&mut self, task: &TaskId, number: NonZeroU32) {
-        if self.refused_saves.get(task).is_some_and(|refused| refused.number == number) {
+        if self
+            .refused_saves
+            .get(task)
+            .is_some_and(|refused| refused.number == number)
+        {
             return;
         }
         match Timestamp::now(&self.parts.clock) {
