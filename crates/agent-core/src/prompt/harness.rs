@@ -172,6 +172,8 @@ pub enum HarnessPrompt {
     NoticeStartFailed,
     /// The notification that a run that started could not be carried out to its end.
     NoticeRunFailed,
+    /// A sandboxed run changed protected CLI settings, which were repaired.
+    NoticeCliSettingsChanged,
     /// The notification that a saved questions file ends with the word of its marker without the stars, so its answers
     /// are not read.
     NoticeUnstarred,
@@ -331,6 +333,7 @@ impl HarnessPrompt {
         Self::NoticeNoStatusSignal,
         Self::NoticeStartFailed,
         Self::NoticeRunFailed,
+        Self::NoticeCliSettingsChanged,
         Self::NoticeUnstarred,
         Self::NoticeAgentChanged,
         Self::NoticeNoFreeAgent,
@@ -611,6 +614,11 @@ impl HarnessPrompt {
                 "harness/run/notice-run-failed.md",
                 Audience::Human,
                 &["agent", "task", "reason"],
+            ),
+            Self::NoticeCliSettingsChanged => PromptSpec::new(
+                "harness/run/notice-cli-settings-changed.md",
+                Audience::Human,
+                &["agent", "task", "files"],
             ),
             Self::NoticeUnstarred => PromptSpec::new(
                 "harness/run/notice-unstarred.md",
