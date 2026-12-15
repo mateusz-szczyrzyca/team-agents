@@ -297,31 +297,21 @@ async fn conflict_changes_read_failure_routes_through_publish_failed_keeping_pas
     let approved_head = item.conflict_approved_head().unwrap().clone();
     assert_eq!(item.merge_passes(), 1);
 
+    // The cycle retains the base selected before the lead runs. Break that object's
+    // read after publication succeeds, without changing any refs or the remote.
+    let base = git(&rig.origin, &["rev-parse", "refs/heads/main"]);
+    let object = format!("objects/{}/{}", &base[..2], &base[2..]);
+    let object = git(
+        &rig.worktree(&coordinator),
+        &["rev-parse", "--path-format=absolute", "--git-path", &object],
+    );
     move_base(&rig);
 
-    // Install post-receive hook on origin that breaks the lead's refs when push succeeds:
     let hook_dir = rig.origin.join("hooks");
     std::fs::create_dir_all(&hook_dir).unwrap();
     let hook = hook_dir.join("post-receive");
-    let link = std::fs::read_to_string(rig.worktree(&coordinator).join(".git")).unwrap();
-    let gitdir = link.trim().strip_prefix("gitdir: ").unwrap().to_string();
-    std::fs::write(
-        &hook,
-        format!(
-            "#!/bin/sh\ngit --git-dir='{gitdir}' update-ref -d refs/heads/main\ngit --git-dir='{gitdir}' update-ref -d refs/remotes/origin/main\n"
-        ),
-    )
-    .unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\nrm -- '{object}'\n")).unwrap();
     std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    std::io::Write::write_all(
-        &mut std::fs::OpenOptions::new().append(true).open(&hook).unwrap(),
-        format!(
-            "git --git-dir='{}' update-ref -d refs/heads/main\n",
-            rig.origin.display()
-        )
-        .as_bytes(),
-    )
-    .unwrap();
 
     // Signal fake base ready in coordinator's worktree:
     std::fs::write(rig.worktree(&coordinator).join(".fake-base-ready"), "").unwrap();
