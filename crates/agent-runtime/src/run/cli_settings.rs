@@ -126,14 +126,33 @@ const MAX_ENTRIES: usize = 8192;
 const MAX_DEPTH: usize = 32;
 
 /// A settings tree; links are recorded without following their targets.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum Entry {
     /// A regular settings file, with its original Unix permissions.
-    File { bytes: Vec<u8>, mode: u32 },
+    File {
+        /// Original file contents, omitted from debug output because settings may contain secrets.
+        bytes: Vec<u8>,
+        /// Original permission bits, restored after writing the file.
+        mode: u32,
+    },
     /// A directory and its named children.
     Directory(BTreeMap<std::ffi::OsString, Entry>),
     /// A link introduced during the run, which must be removed.
     Link,
+}
+
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File { bytes, mode } => formatter
+                .debug_struct("File")
+                .field("length", &bytes.len())
+                .field("mode", mode)
+                .finish(),
+            Self::Directory(children) => formatter.debug_tuple("Directory").field(children).finish(),
+            Self::Link => formatter.write_str("Link"),
+        }
+    }
 }
 
 /// Bounds filesystem traversal before allocating more memory or descending further.
