@@ -90,10 +90,12 @@ else
     record dbus_stripped "present:$DBUS_SESSION_BUS_ADDRESS"
 fi
 
-# 1b. Fresh HOME CLI state paths (~/.claude and ~/.claude.json) must be writable in sandboxed modes.
+# 1b. The CLI's state directory (CLAUDE_CONFIG_DIR) must be writable in sandboxed modes, and the default
+#     ~/.claude.json must not (a sandboxed run never writes its CLI's default location).
 if [ "$test_mode" != "off" ]; then
-    if printf '{"session":"ok"}\n' > "$HOME/.claude/session.json" 2>/dev/null \
-        && printf '{"ok":true}\n' > "$HOME/.claude.json" 2>/dev/null; then
+    if printf '{"session":"ok"}\n' > "$CLAUDE_CONFIG_DIR/session.json" 2>/dev/null \
+        && printf '{"ok":true}\n' > "$CLAUDE_CONFIG_DIR/.claude.json" 2>/dev/null \
+        && ! printf '{"ok":false}\n' > "$HOME/.claude.json" 2>/dev/null; then
         record cli_state_write ok
     else
         record cli_state_write failed
@@ -674,6 +676,8 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         other_wt: PathBuf,
         other_team_wt: PathBuf,
         fake_ssh: PathBuf,
+        /// The CLI state directory given as CLAUDE_CONFIG_DIR in `[agent_env]`; `None` leaves the variable unset.
+        config_dir: Option<PathBuf>,
         daemon: Option<Child>,
     }
 
@@ -705,6 +709,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             let other_wt = home.join("worktrees/example/task-20261209-010000-o1o2");
             let other_team_wt = home.join("worktrees/other-repo/task-20261209-010000-t9t9");
             let fake_ssh = fake_home.join(".ssh/id_test");
+            let config_dir = fake_home.join(".claude-agent");
 
             std::fs::create_dir_all(&home).expect("home");
             std::fs::create_dir_all(&fake_home).expect("fake_home");
@@ -782,6 +787,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
                 other_wt,
                 other_team_wt,
                 fake_ssh,
+                config_dir: Some(config_dir),
                 daemon: None,
             }
         }
@@ -801,6 +807,9 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
                 self.other_team_wt.display(),
                 self.fake_ssh.display(),
             );
+            if let Some(dir) = &self.config_dir {
+                writeln!(secrets, "CLAUDE_CONFIG_DIR = \"{}\"", dir.display()).expect("write config dir");
+            }
             if let Some(q) = teammate_q {
                 writeln!(secrets, "SANDBOX_TEAMMATE_Q = \"{}\"", q.display()).expect("write teammate q");
             }
@@ -1766,6 +1775,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-args-1","resu
     #[test]
     fn sandboxed_claude_without_its_config_dir_does_not_start() {
         let mut world = SandboxWorld::new(Some("writes"));
+        world.config_dir = None;
         let _daemon_pid = world.start(None);
 
         let started = world.agent(&["run", "claude-1", "Write without a config dir"]);
@@ -1802,9 +1812,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-args-1","resu
             if path.is_dir() {
                 files_under_contain(&path, needle)
             } else {
-                std::fs::read(&path).is_ok_and(|bytes| {
-                    String::from_utf8_lossy(&bytes).contains(needle)
-                })
+                std::fs::read(&path).is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains(needle))
             }
         })
     }
