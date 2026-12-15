@@ -171,8 +171,8 @@ pub struct SandboxRunContext {
     /// The repository's main checkout outside its git directory, if any (never granted readable or writable).
     pub repo_checkout: Option<AbsolutePath>,
     /// The base branch of the task's repository, whose `origin/<base>` the daemon fetches before a sandboxed start.
-    /// `None` when the caller does not know the repository: the run then takes it from `state.json`, if the task is
-    /// there.
+    /// `None` when the caller does not know the repository: the sandboxed start then fetches no base branch. The
+    /// daemon never reads `state.json` for the base: that happens only when no `SandboxRunContext` is passed at all.
     pub base_branch: Option<BranchName>,
 }
 
