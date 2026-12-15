@@ -50,6 +50,7 @@ fn base_task() -> TaskPlaces {
         agent: Some(AgentName::from_str("agent-a").expect("valid agent name")),
         bus_dir: abs("/home/dev/agents-home/bus"),
         teammate_places: Vec::new(),
+        teammate_entries: Vec::new(),
     }
 }
 

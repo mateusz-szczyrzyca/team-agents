@@ -166,6 +166,7 @@ gate = ["make", "gate"]
             agent: Some(agent_core::ids::AgentName::from_str("agent-a").expect("valid agent name")),
             bus_dir: abs("/home/dev/agents/bus"),
             teammate_places: Vec::new(),
+            teammate_entries: Vec::new(),
         };
         let env = RunEnvironment {
             home: abs("/home/dev"),

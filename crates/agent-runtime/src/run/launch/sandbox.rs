@@ -877,6 +877,7 @@ async fn build_task_places(
         agent: context.agent.clone(),
         bus_dir: absolute(&bus_dir)?,
         teammate_places: context.teammate_places.clone(),
+        teammate_entries: Vec::new(),
     })
 }
 

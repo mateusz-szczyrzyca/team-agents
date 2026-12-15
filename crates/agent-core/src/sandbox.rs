@@ -35,6 +35,10 @@ pub const AGENT_BRANCH_LOG_DIR: &str = "logs/refs/heads/agents";
 /// Shared build caches and toolchains that no sandboxed run may modify.
 const SHARED_BUILD_CACHE_DIRS: &[&str] = &[".cargo", ".rustup", "go", ".cache"];
 
+/// The private subdirectories of a task directory (`tmp` for the run's temporary files, `cache` for Serena's home and
+/// the build caches). A run may use its own, never another task's: no teammate entry with one of these names is granted.
+pub const TASK_PRIVATE_DIRS: &[&str] = &["tmp", "cache"];
+
 /// Environment names and task-relative cache paths, shared with the launcher's directory preparation.
 /// Each path is relative to the task's `cache` directory; account and secret variables cannot override it.
 pub const TASK_BUILD_CACHES: &[(&str, &str)] = &[
@@ -226,6 +230,11 @@ pub struct TaskPlaces {
     /// Other task directories and worktrees of the same team, granted read-only in `full` mode. For a pool worker
     /// from outside the team, the caller passes the requester's worktree and task directory here.
     pub teammate_places: Vec<TeammatePlaces>,
+    /// Entries of the teammates' task directories, listed by the runtime at the start of the run, granted read-only in
+    /// `full` mode in place of the directories themselves: a directory grant would also expose the teammate's `tmp`
+    /// and `cache`, which Landlock cannot carve out again. [`sandbox_rules`] grants only entries that are direct
+    /// children of a teammate's task directory and are not one of [`TASK_PRIVATE_DIRS`].
+    pub teammate_entries: Vec<AbsolutePath>,
 }
 
 /// Agent-specific sandbox settings passed to [`sandbox_rules`].
