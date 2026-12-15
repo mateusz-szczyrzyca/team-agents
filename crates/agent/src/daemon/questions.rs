@@ -214,6 +214,24 @@ pub(super) fn incomplete_notification(
     Ok(layout_notification(NoticeKind::Incomplete, context, &rendered)?)
 }
 
+/// The notification that the answers saved for the questions file at `path` are not taken yet, because the daemon cannot
+/// read its history now; it keeps trying.
+///
+/// # Errors
+/// [`TextError`] when the text cannot be rendered or is not a notification.
+pub(super) fn not_taken_notification(
+    texts: &QuestionsPrompts,
+    context: &NoticeContext<'_>,
+    path: &Path,
+) -> Result<Notification, TextError> {
+    let values = Variables::new()
+        .with("agent", context.agent)?
+        .with("task", context.task.as_str())?
+        .with("file", path.display().to_string())?;
+    let rendered = texts.render(QuestionsPrompt::NoticeNotTaken, &values)?;
+    Ok(layout_notification(NoticeKind::Incomplete, context, &rendered)?)
+}
+
 /// The questions of `problems`, one on each line: its number, its title and what is wrong.
 pub(super) fn describe(file: &QuestionsFile, problems: &[(NonZeroU32, AnswerProblem)]) -> String {
     let lines: Vec<String> = problems

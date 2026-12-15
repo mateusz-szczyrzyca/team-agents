@@ -44,6 +44,21 @@ struct WaitingQuestions {
     asked_at: Timestamp,
 }
 
+/// How long after its first refusal a saved answer that still cannot be taken makes the human be told.
+const TELL_NOT_TAKEN_AFTER_SECONDS: i64 = 60;
+
+/// A saved questions file whose answers were refused because the history could not be read: the owner judges it again
+/// on its ticks, and only in memory — after a restart the questions are adopted from the state again.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RefusedSave {
+    /// The number of the questions the file holds.
+    number: NonZeroU32,
+    /// When the answers were first refused; the human is told once they have waited for a while.
+    since: Timestamp,
+    /// Whether the human was told that the answers are still not taken; the human is told at most once.
+    told: bool,
+}
+
 /// Why `task`, which is `status`, does not wait for answers; for a task that is running it says how to answer.
 fn not_waiting_message(task: &TaskId, status: TaskStatus) -> String {
     let refusal = format!("task {task} is {status}, not waiting for answers");
@@ -354,6 +369,7 @@ impl Owner {
                 Window::SinceTheAsk,
             )
             .await?;
+        self.note_judgement(task, open.number, judged);
         if judged == Judged::Settled {
             self.note_run_judged(task, &open).await;
         }
@@ -465,7 +481,10 @@ impl Owner {
         }
         self.note_run_self_answer(&saved).await?;
         let window = self.window_of_a_save(&saved).await;
-        self.adopt_file(saved, window).await.map(drop)
+        let (task, number) = (saved.task.clone(), saved.number);
+        let judged = self.adopt_file(saved, window).await?;
+        self.note_judgement(&task, number, judged);
+        Ok(())
     }
 
     /// Logs that the run of a task that waits for answers wrote answers in its own questions file. Those are never
@@ -645,6 +664,139 @@ impl Owner {
                     task = %task,
                     %error,
                     "the notification about saved answers cannot be made"
+                );
+            }
+        }
+    }
+
+    /// Keeps the refusal of the save of questions `number` of `task` when it was not judged, and forgets it when it was:
+    /// a judged save is not judged again.
+    fn note_judgement(&mut self, task: &TaskId, number: NonZeroU32, judged: Judged) {
+        match judged {
+            Judged::Unreadable => self.keep_refused(task, number),
+            Judged::Settled => {
+                self.refused_saves.remove(task);
+            }
+        }
+    }
+
+    /// Remembers that the answers saved in questions `number` of `task` were refused because the history cannot be read,
+    /// so that the owner judges them again on its ticks. The time of the first refusal is the one kept.
+    fn keep_refused(&mut self, task: &TaskId, number: NonZeroU32) {
+        if self.refused_saves.get(task).is_some_and(|refused| refused.number == number) {
+            return;
+        }
+        match Timestamp::now(&self.parts.clock) {
+            Ok(since) => {
+                self.refused_saves.insert(
+                    task.clone(),
+                    RefusedSave {
+                        number,
+                        since,
+                        told: false,
+                    },
+                );
+            }
+            Err(error) => {
+                tracing::warn!(task = %task, %error, "the clock gives no time for a refused save: its answers are not judged again");
+            }
+        }
+    }
+
+    /// Judges again every saved answer that was refused because the history could not be read, as a save is judged: a
+    /// save that is taken or ruled out is forgotten, and one that is still refused is told to the human once it has
+    /// waited for a while.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state cannot be saved.
+    pub(super) async fn judge_refused_saves(&mut self) -> Result<(), OwnerError> {
+        let refused: Vec<(TaskId, NonZeroU32)> = self
+            .refused_saves
+            .iter()
+            .map(|(task, refused)| (task.clone(), refused.number))
+            .collect();
+        for (task, number) in refused {
+            let Ok(open) = self.waiting_questions(&task) else {
+                self.refused_saves.remove(&task);
+                continue;
+            };
+            if open.number != number {
+                self.refused_saves.remove(&task);
+                continue;
+            }
+            match tokio::fs::try_exists(&open.path).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.refused_saves.remove(&task);
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(task = %task, error = %error, "the questions file cannot be looked at: its answers are judged on a later tick");
+                    continue;
+                }
+            }
+            let saved = Saved {
+                task: task.clone(),
+                number,
+            };
+            let window = self.window_of_a_save(&saved).await;
+            let judged = self.adopt_file(saved, window).await?;
+            self.note_judgement(&task, number, judged);
+            if judged == Judged::Unreadable {
+                self.tell_if_still_refused(&task, &open);
+            }
+        }
+        Ok(())
+    }
+
+    /// Tells the human, once, that the answers of `open` are not taken yet, when they were refused for a while now.
+    fn tell_if_still_refused(&mut self, task: &TaskId, open: &WaitingQuestions) {
+        let Some(refused) = self.refused_saves.get(task).copied() else {
+            return;
+        };
+        if refused.told {
+            return;
+        }
+        let now = match Timestamp::now(&self.parts.clock) {
+            Ok(now) => now,
+            Err(error) => {
+                tracing::error!(
+                    event = LogEvent::NotificationFailed.as_str(),
+                    task = %task,
+                    %error,
+                    "the clock gives no time for a notification"
+                );
+                return;
+            }
+        };
+        if (now.as_utc() - refused.since.as_utc()).whole_seconds() < TELL_NOT_TAKEN_AFTER_SECONDS {
+            return;
+        }
+        let context = match self.notice_context(task, now, None) {
+            Ok(context) => context,
+            Err(error) => {
+                tracing::error!(
+                    event = LogEvent::NotificationFailed.as_str(),
+                    task = %task,
+                    %error,
+                    "a notification about answers not taken has no task context"
+                );
+                return;
+            }
+        };
+        match questions::not_taken_notification(&self.parts.question_texts, &context, &open.path) {
+            Ok(notification) => {
+                if let Some(refused) = self.refused_saves.get_mut(task) {
+                    refused.told = true;
+                }
+                self.notify(now, &open.located, task, notification);
+            }
+            Err(error) => {
+                tracing::error!(
+                    event = LogEvent::NotificationFailed.as_str(),
+                    task = %task,
+                    error = %error_chain(&error),
+                    "the notification that answers are not taken cannot be made"
                 );
             }
         }

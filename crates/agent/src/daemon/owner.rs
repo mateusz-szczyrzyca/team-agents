@@ -881,6 +881,9 @@ pub(super) struct Owner {
     /// For each task that waits for answers, the problems of the last save the human was told about, so that the same
     /// save is not told twice.
     incomplete: HashMap<TaskId, String>,
+    /// The saved questions files whose answers were refused because the history could not be read, by task: the owner
+    /// judges them again on its ticks until they are taken, or the task no longer waits for them.
+    refused_saves: HashMap<TaskId, answers::RefusedSave>,
     /// The holds on the watchdog of each task that has a run going: a gate that waits for its turn takes one.
     holds: HashMap<TaskId, WatchdogHold>,
     /// What stops the gates of each task that asked for one, whether its run is going or not; the human's stop or pause
@@ -1054,6 +1057,7 @@ impl Owner {
             saved,
             watched: HashSet::new(),
             incomplete: HashMap::new(),
+            refused_saves: HashMap::new(),
             holds: HashMap::new(),
             gate_stops: HashMap::new(),
             gate_answers: JoinSet::new(),
@@ -1231,6 +1235,7 @@ impl Owner {
                     }
                     self.wake_due().await?;
                     self.look_at_every_team();
+                    self.judge_refused_saves().await?;
                     self.check_lead_shifts().await?;
                 }
             }
