@@ -710,8 +710,8 @@ impl Owner {
             }
             None => Vec::new(),
         };
-        let folder = self.parts.store.home().task_dir(task);
-        let (answers, answers_left_out) = newest_shown(read_answers(&folder, task).await?, ANSWERS_SHOWN);
+        let (answers, answers_left_out) =
+            newest_shown(read_task_answers(self.parts.store.home(), task).await?, ANSWERS_SHOWN);
         Ok(BriefingHistory {
             runs,
             runs_left_out,
@@ -1342,6 +1342,23 @@ async fn read_answers(folder: &Path, task: &TaskId) -> Result<Vec<AnswerLine>, B
         }
     }
     Ok(answers)
+}
+
+/// The answers the human gave to the questions of `task`, oldest question first: from its records, where the human
+/// answers since the questions moved out of the run's directory, or from its run directory for a task whose records hold
+/// no answer (one asked before the move).
+///
+/// # Errors
+/// [`BriefingProblem::AnswersDir`] or [`BriefingProblem::Answers`] when a folder or a file cannot be read.
+async fn read_task_answers(
+    home: &agent_runtime::store::Home,
+    task: &TaskId,
+) -> Result<Vec<AnswerLine>, BriefingProblem> {
+    let answers = read_answers(&home.records_dir(task), task).await?;
+    if !answers.is_empty() {
+        return Ok(answers);
+    }
+    read_answers(&home.task_dir(task), task).await
 }
 
 /// The answers the human gave in one questions file, in the file's order: each answered question's number, title and verdict;

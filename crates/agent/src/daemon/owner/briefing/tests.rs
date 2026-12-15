@@ -2,8 +2,9 @@
 
 use std::num::NonZeroU64;
 use std::path::Path;
+use std::str::FromStr;
 
-use agent_core::config::Language;
+use agent_core::config::{AbsolutePath, Language};
 use agent_core::questions::Verdict;
 use agent_core::state::RunEnd;
 use agent_core::status::RunOutcome;
@@ -159,6 +160,74 @@ async fn a_task_without_a_folder_has_no_answers() {
     let answers = read_answers(&dir.path().join("missing"), &task).await.unwrap();
 
     assert_eq!(answers, Vec::new());
+}
+
+/// A home in a fresh temporary directory, with the directory kept alive by the caller.
+fn temporary_home(dir: &tempfile::TempDir) -> agent_runtime::store::Home {
+    let root = AbsolutePath::from_str(dir.path().to_str().unwrap()).unwrap();
+    agent_runtime::store::Home::new(&root)
+}
+
+#[tokio::test]
+async fn the_answers_of_a_task_are_read_from_its_records_where_the_human_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = temporary_home(&dir);
+    let task: TaskId = "task-20261120-144101-r7q2".parse().unwrap();
+    let records = home.records_dir(&task);
+    let run_dir = home.task_dir(&task);
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::create_dir_all(&run_dir).unwrap();
+    std::fs::write(records.join("questions-1.md"), question_file(1, "Which parser?", "ok")).unwrap();
+    std::fs::write(
+        records.join("questions-2.md"),
+        question_file(2, "Keep the old format?", "No, drop it."),
+    )
+    .unwrap();
+    // The run's own copies are set aside once the daemon has published them (#838).
+    std::fs::write(
+        run_dir.join("questions-1.set-aside-1.md"),
+        question_file(1, "Which parser?", ""),
+    )
+    .unwrap();
+
+    let answers = read_task_answers(&home, &task).await.unwrap();
+
+    assert_eq!(
+        answers,
+        vec![
+            AnswerLine {
+                number: "1".to_owned(),
+                title: "Which parser?".to_owned(),
+                verdict: "ok".to_owned(),
+            },
+            AnswerLine {
+                number: "2".to_owned(),
+                title: "Keep the old format?".to_owned(),
+                verdict: "No, drop it.".to_owned(),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_task_with_no_answers_in_its_records_has_the_answers_of_its_run_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = temporary_home(&dir);
+    let task: TaskId = "task-20261120-144101-r7q2".parse().unwrap();
+    let run_dir = home.task_dir(&task);
+    std::fs::create_dir_all(&run_dir).unwrap();
+    std::fs::write(run_dir.join("questions-1.md"), question_file(1, "Which parser?", "ok")).unwrap();
+
+    let answers = read_task_answers(&home, &task).await.unwrap();
+
+    assert_eq!(
+        answers,
+        vec![AnswerLine {
+            number: "1".to_owned(),
+            title: "Which parser?".to_owned(),
+            verdict: "ok".to_owned(),
+        }]
+    );
 }
 
 #[test]
