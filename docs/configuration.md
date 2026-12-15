@@ -99,8 +99,13 @@ shared between its agents yet.
 
 A sandboxed agent (`[sandbox]` mode other than `off`) never writes its CLI's default directory. Its account must set the
 variable of its CLI in `[accounts.NAME.env]` of `agents.toml`: `CLAUDE_CONFIG_DIR` for `claude`, `CODEX_HOME`
-for `codex`, `GEMINI_CLI_HOME` for `agy`, and `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME` for `opencode`. Without
+for `codex`, and `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME` for `opencode`. Without
 it the agent's task does not start and names the variable. Log in once in the new directory.
+
+`agy` (`cli = "gemini"`) is the exception: no variable moves its state, it always keeps its login, installation ID and
+sessions in `~/.gemini`. A sandboxed `agy` agent may write `~/.gemini` (no other CLI may), it needs no variable, and all
+`agy` accounts of a host share that directory and its login. `GEMINI_CLI_HOME` is not needed; an account that still sets it
+loads as before and the sandbox ignores it.
 
 ```toml
 [accounts.comp-claude]

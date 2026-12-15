@@ -4001,3 +4001,237 @@ async fn a_queued_gate_of_a_reviewer_whose_run_ended_still_runs_when_the_state_c
         "a gate whose state cannot be read is run, not dropped"
     );
 }
+
+/// Checkouts of tasks `ns` that all hold the same commit: one README with the same text, author and date.
+fn same_commit_worktrees(rig: &Rig, ns: &[u32]) {
+    for &n in ns {
+        let dir = rig.home.worktree_dir(&repo(), &task(n));
+        recorded_worktree::create_on_branch(
+            &rig.home,
+            &dir,
+            "main",
+            Some(recorded_worktree::FIXTURE_COMMIT_DATE),
+            "the same commit\n",
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_pass_of_another_task_on_the_same_commit_answers_the_gate_without_running() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    same_commit_worktrees(&rig, &[1, 2]);
+    rig.start();
+    let count = rig.home.root().join("count");
+    let script = counted(&count, "echo all passed");
+
+    let first = recorded(rig.ask(1, &script, LONG)).await;
+    let other = recorded(rig.ask(2, &script, LONG)).await;
+
+    assert_eq!(runs(&count), 1, "the gate of task 2 must not run");
+    assert_eq!(
+        other.result.head, first.result.head,
+        "the fixture gives both tasks one commit"
+    );
+    assert_eq!(other.result.outcome, GateOutcome::Passed);
+    assert_eq!(other.tree, GateTree::Clean);
+    assert_eq!(
+        other.result.finished_at, first.result.finished_at,
+        "the pass told is the one that ran"
+    );
+    assert_ne!(other.result.log, first.result.log, "the answer has a log of its own");
+    let told = told(&other);
+    assert!(told.starts_with("all passed\n"), "{told}");
+    let note = told.lines().last().unwrap();
+    assert!(
+        note.contains("not run again") && note.contains(task(1).as_str()),
+        "the note names the task whose gate ran: {told}"
+    );
+    assert_eq!(rig.saved_record(2), other);
+}
+
+#[tokio::test]
+async fn a_failure_of_another_task_on_the_same_commit_does_not_answer_the_gate() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    same_commit_worktrees(&rig, &[1, 2]);
+    rig.start();
+    let count = rig.home.root().join("count");
+    let script = counted(&count, "exit 3");
+    recorded(rig.ask(1, &script, LONG)).await;
+    recorded(rig.ask(1, &script, LONG)).await;
+
+    let other = recorded(rig.ask(2, &script, LONG)).await;
+
+    assert_eq!(
+        runs(&count),
+        3,
+        "a failure is reused only for the task whose gate failed"
+    );
+    assert!(!told(&other).contains("not run again"), "{}", told(&other));
+}
+
+#[tokio::test]
+async fn a_pass_of_another_task_with_another_command_does_not_answer_the_gate() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    same_commit_worktrees(&rig, &[1, 2]);
+    rig.start();
+    let count = rig.home.root().join("count");
+    recorded(rig.ask(1, &counted(&count, "true"), LONG)).await;
+
+    recorded(rig.ask(2, &counted(&count, "echo other"), LONG)).await;
+
+    assert_eq!(runs(&count), 2);
+}
+
+#[tokio::test]
+async fn a_pass_of_another_task_does_not_answer_a_gate_on_a_tree_that_is_not_clean() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    same_commit_worktrees(&rig, &[1, 2]);
+    rig.start();
+    let count = rig.home.root().join("count");
+    let script = counted(&count, "true");
+    recorded(rig.ask(1, &script, LONG)).await;
+    std::fs::write(rig.home.worktree_dir(&repo(), &task(2)).join("new.txt"), "new\n").unwrap();
+
+    let other = recorded(rig.ask(2, &script, LONG)).await;
+
+    assert_eq!(runs(&count), 2);
+    assert_eq!(other.tree, GateTree::NotClean);
+}
+
+#[tokio::test]
+async fn a_pass_of_a_task_of_another_team_on_the_same_commit_does_not_answer_the_gate() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    same_commit_worktrees(&rig, &[1, 2]);
+    rig.start();
+    let count = rig.home.root().join("count");
+    let script = counted(&count, "echo all passed");
+    recorded(rig.ask(1, &script, LONG)).await;
+    let (mut job, answer) = rig.job(2, &script, LONG);
+    job.team = team_id(2);
+    rig.queue.enqueue(job).unwrap();
+
+    let other = recorded(answer).await;
+
+    assert_eq!(
+        runs(&count),
+        2,
+        "a pass is shared only within the team: separate agents gate for themselves"
+    );
+    assert!(!told(&other).contains("not run again"), "{}", told(&other));
+}
+
+/// The harness's texts as the daemon loads them, from the repository's `prompts/`.
+async fn harness_texts() -> Arc<HarnessPrompts> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    Arc::new(
+        HarnessPrompts::load(&dir, &agent_core::config::Language::default())
+            .await
+            .expect("harness texts"),
+    )
+}
+
+/// The note a failed sandboxed gate's log ends with when the full logs of `steps` show refused file access.
+fn refusal_note(texts: &HarnessPrompts, steps: &str) -> String {
+    let values = agent_core::prompt::Variables::new()
+        .with("steps", steps)
+        .expect("variables");
+    texts
+        .render(agent_core::prompt::HarnessPrompt::GateSandboxRefusals, &values)
+        .expect("note")
+}
+
+/// Whether the kernel can run a sandboxed gate here; a test of one is moot where it cannot.
+fn sandbox_runs_here() -> bool {
+    matches!(probe_kernel(), KernelSupport::Landlock(capabilities) if capabilities.fs_write)
+}
+
+/// The script of a gate whose `rust-tests` step logs `text` to its full log and fails.
+fn failing_step_script(text: &str) -> String {
+    format!("mkdir -p build/gate && printf '{text}\\n' > build/gate/rust-tests.log; exit 1")
+}
+
+// Rule (#876): a failed sandboxed gate whose step log shows refused file access ends its log, which `agent gate`
+// shows last, with the sandbox's contract: the gate's rules are the daemon's and what a test may write.
+#[tokio::test]
+async fn a_failed_sandboxed_gate_with_a_refused_write_ends_with_the_sandbox_contract() {
+    if !sandbox_runs_here() {
+        return;
+    }
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let texts = harness_texts().await;
+    let (job, _answer) = rig.job(1, &failing_step_script("Permission denied (os error 13)"), LONG);
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_texts(Arc::clone(&texts));
+
+    let record = service.execute(&job).await.expect("gate record");
+
+    assert!(!record.counts_as_pass());
+    let gate_log = std::fs::read_to_string(record.result.log.as_path()).expect("gate log");
+    let note = refusal_note(&texts, "rust-tests");
+    assert!(
+        gate_log.ends_with(&note),
+        "the gate log ends with the note: {gate_log:?}"
+    );
+    assert!(
+        gate_log.contains(&format!("full log: tasks/{}/gate-1.rust-tests.log\n", task(1).as_str())),
+        "the kept step log is still named: {gate_log:?}"
+    );
+    assert!(
+        note.contains("$TMPDIR"),
+        "the note names what a test may write: {note:?}"
+    );
+}
+
+// Rule (#876): a failed sandboxed gate whose step logs show no refused file access gets no note.
+#[tokio::test]
+async fn a_failed_sandboxed_gate_without_a_refusal_gets_no_note() {
+    if !sandbox_runs_here() {
+        return;
+    }
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let (job, _answer) = rig.job(1, &failing_step_script("assertion failed"), LONG);
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_texts(harness_texts().await);
+
+    let record = service.execute(&job).await.expect("gate record");
+
+    let gate_log = std::fs::read_to_string(record.result.log.as_path()).expect("gate log");
+    assert!(
+        gate_log.ends_with(&format!("full log: tasks/{}/gate-1.rust-tests.log\n", task(1).as_str())),
+        "the gate log ends with the kept step log: {gate_log:?}"
+    );
+}
+
+// Rule (#876): a gate the human runs without the sandbox was not refused by it, so its log gets no note.
+#[tokio::test]
+async fn an_unsandboxed_gate_with_permission_denied_gets_no_note() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let (job, _answer) = rig.job(1, &failing_step_script("Permission denied (os error 13)"), LONG);
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_texts(harness_texts().await);
+
+    let record = service.execute(&job).await.expect("gate record");
+
+    let gate_log = std::fs::read_to_string(record.result.log.as_path()).expect("gate log");
+    assert!(
+        gate_log.ends_with(&format!("full log: tasks/{}/gate-1.rust-tests.log\n", task(1).as_str())),
+        "the gate log ends with the kept step log: {gate_log:?}"
+    );
+}

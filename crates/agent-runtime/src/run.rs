@@ -8,6 +8,7 @@
 
 pub mod activity;
 mod call_steps;
+mod cli_settings;
 pub mod compose;
 pub mod context;
 mod hold;
@@ -247,6 +248,20 @@ pub enum RunVerdict {
 /// Why a run could not be carried out.
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    /// The daemon could not copy or restore executable CLI settings.
+    #[error("cannot copy or restore CLI settings at {path:?}")]
+    CliSettings {
+        /// Protected copy whose operation failed.
+        path: PathBuf,
+        /// Filesystem or worker failure, retained for diagnostics.
+        source: std::io::Error,
+    },
+    /// A sandboxed child changed settings that can execute commands in later CLI sessions.
+    #[error("cli_settings_changed: {files:?}")]
+    CliSettingsChanged {
+        /// Original settings roots repaired after the child exited.
+        files: Vec<PathBuf>,
+    },
     /// A daemon Git boundary refusal occurred for the task's worktree.
     #[error("{}", .0.failure_reason())]
     GitBoundary(crate::git::task::TaskGitRefusal),
@@ -946,12 +961,33 @@ impl RunEngine {
         hold: &WatchdogHold,
     ) -> Result<RunVerdict, RunError> {
         let git = self.git_for(&job);
-        let (launch, start_heads, credential) = self.prepare_run_launch(&job, &git, account, sandbox).await?;
+        let (mut launch, start_heads, credential) = self.prepare_run_launch(&job, &git, account, sandbox).await?;
         // Every return of the run, error or not, reaches the cleanup below: the run's files lose its token before its
         // token file is removed.
-        let result = self.run_launched(&job, &git, launch, start_heads, cancel, hold).await;
+        let snapshot = match launch.settings_plan.take() {
+            Some(plan) => plan.snapshot().await.map(Some),
+            None => Ok(None),
+        };
+        let (result, settings_copy) = match snapshot {
+            Ok(copy) => (
+                self.run_launched(&job, &git, launch, start_heads, cancel, hold).await,
+                copy,
+            ),
+            Err(error) => (Err(error), None),
+        };
+        let settings_result = match settings_copy {
+            Some(copy) => copy.finish().await,
+            None => Ok(()),
+        };
         if let Some(credential) = &credential {
             self.end_run_token(&job, credential.token()).await;
+        }
+        if let Err(error) = settings_result {
+            if let Err(prior) = result {
+                // Repair failure takes precedence; preserve the earlier failure during cleanup in diagnostics.
+                tracing::warn!(task = %job.task, run = %job.run, error = %crate::process::error_chain(&prior), "run failed before CLI settings cleanup");
+            }
+            return Err(error);
         }
         result
     }

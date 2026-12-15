@@ -1000,6 +1000,45 @@ mod sandbox_prepare_tests {
         }
     }
 
+    // #875: agy keeps its state in `~/.gemini` and no variable moves it: a sandboxed gemini run starts without one, its
+    // rules grant that directory and name it as the run's own CLI state, and the directory exists before the start.
+    #[tokio::test]
+    async fn prepare_lets_a_gemini_run_write_its_fixed_home_without_a_variable() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+
+        let (parts, mut job, ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"full\"\n").await;
+        job.cli = CliKind::Gemini;
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("a gemini run needs no CLI variable");
+
+        let gemini_home = fake_home.join(".gemini");
+        assert!(gemini_home.is_dir(), "the gemini home is created before the start");
+        let rules_text = std::fs::read_to_string(parts.store.home().sandbox_rules_file(&job.task)).expect("rules file");
+        let rules: serde_json::Value = serde_json::from_str(&rules_text).expect("rules json");
+        let listed = |key: &str| -> Vec<String> {
+            rules[key]
+                .as_array()
+                .map(|paths| {
+                    paths
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let gemini_text = gemini_home.to_str().expect("utf8").to_owned();
+        assert!(listed("writable").contains(&gemini_text), "{rules_text}");
+        assert_eq!(listed("cli_state"), vec![gemini_text], "{rules_text}");
+    }
+
     /// The environment of a sandboxed claude run in these tests: its HOME, and the CLI variable that keeps it out of
     /// `~/.claude` (item 4.1; the start refusal is checked before the kernel probe the tests exercise).
     fn claude_run_env(fake_home: &Path) -> BTreeMap<agent_core::config::EnvName, String> {

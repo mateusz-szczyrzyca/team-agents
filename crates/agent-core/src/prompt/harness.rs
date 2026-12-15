@@ -229,6 +229,9 @@ pub enum HarnessPrompt {
     PlanMismatch,
     /// What a run whose step check was refused because it ran the gate is told on its next run.
     PlanGateRefused,
+    /// What the end of a failed sandboxed gate's log tells the agent when a step log shows refused file access: the
+    /// gate's sandbox is the daemon's, what it lets a test write, and what to do about it.
+    GateSandboxRefusals,
     /// The questions file the harness writes for the human when a task was sent back for its plan as often as
     /// `[plan] bounces` allows.
     NoticePlanQuestion,
@@ -358,6 +361,7 @@ impl HarnessPrompt {
         Self::PlanSeeded,
         Self::PlanMismatch,
         Self::PlanGateRefused,
+        Self::GateSandboxRefusals,
         Self::NoticePlanQuestion,
         Self::NoticeLastStep,
         Self::CommitRefused,
@@ -718,6 +722,9 @@ impl HarnessPrompt {
                 Audience::Model,
                 &["command", "step"],
             ),
+            Self::GateSandboxRefusals => {
+                PromptSpec::new("harness/run/gate-sandbox-refusals.md", Audience::Model, &["steps"])
+            }
             Self::NoticePlanQuestion => PromptSpec::new(
                 "harness/run/notice-plan-question.md",
                 Audience::Human,

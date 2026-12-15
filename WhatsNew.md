@@ -9,6 +9,41 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.334.0 · agent-core 0.289.0 — 15.12.2026 — PR #888
+
+### Bug fixes
+- [agent] [agent-core] A gate that fails because the sandbox refused a file or a directory now says so at the end of its log: which access was refused and that the gate's sandbox rules are the daemon's, not the branch's, so the agent fixes the code or asks instead of looking for a bug in its tests.
+
+## agent-core 0.288.0 · agent-runtime 0.240.0 — 15.12.2026 — PR #887
+
+### Bug fixes
+- [agent-core] [agent-runtime] A sandboxed `agy` agent starts again: it may write `~/.gemini`, where agy always keeps its login and sessions, and its account no longer needs a variable. Before, its task failed with `GEMINI_CLI_HOME` missing, or agy stopped at once with `permission denied` on its installation ID. Every other CLI still may not write `~/.gemini`.
+
+### Configuration
+- [agent-core] changed: `[accounts.<name>.env] GEMINI_CLI_HOME` — no longer required for a sandboxed `agy` agent, and ignored by the sandbox: agy cannot move its state, so all agy accounts of a host share `~/.gemini`. An account that still sets it loads as before.
+
+## agent-runtime 0.239.0 — 15.12.2026 — PR #886
+
+### Bug fixes
+- [agent-runtime] OpenCode runs no longer fail at start with "settings contain a symlink": the package folder OpenCode installs into its configuration directory (`node_modules`, with npm's links) is left to the CLI; its `package.json` stays protected.
+
+## agent-runtime 0.238.0 — 15.12.2026 — PR #884
+
+### Bug fixes
+- [agent-runtime] Two runs of one Claude account no longer stop each other with `cli_settings_changed` on `plugins`: the marks a Claude session leaves on the plugins it uses while it runs are no longer taken for a settings change.
+
+## agent 0.333.0 — 15.12.2026 — PR #877
+
+### Enhancements
+- [agent] A gate passed on a commit now answers the gates of the other tasks of the same team on that same commit with the same command, without running again: a reviewer or a task taken over no longer waits for a full gate the team just passed. The log ends with `gate: not run again: ... in the gate of task <task>`. A failure is still answered only to the task that failed.
+
+## agent-runtime 0.237.0 — 15.12.2026 — PR #869
+
+### Enhancements
+- [agent-runtime] A sandboxed run that changes its CLI's settings, hooks or MCP servers is stopped as failed and the change is undone.
+- [agent-runtime] **Action:** To change an account's protected CLI settings intentionally, finish all runs using those settings, remove their matching JSON records under `records/cli-settings-trusted/` (each names its settings root), then edit the settings before starting another sandboxed run.
+- [agent-runtime] Ordinary Claude synchronization no longer fails settings checks: five documented sync and cache paths are left untouched, while neighboring plugin and skill files remain protected. Partial repair shares the settings scan limits across children and stops on comparison errors.
+
 ## agent 0.332.0 · agent-core 0.287.0 · agent-runtime 0.236.0 — 15.12.2026 — PR #873
 
 ### Bug fixes
