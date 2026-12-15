@@ -420,3 +420,226 @@ async fn a_run_that_only_greps_the_questions_file_does_not_refuse_the_humans_ans
         "{logs:?}"
     );
 }
+
+/// The text of the notice that answers saved while the history cannot be read are not taken yet.
+const NOT_TAKEN: &str = "the daemon cannot read its history now";
+
+/// How many times the owner judged a save that the history refused, as the daemon's log counts them: identical rows are
+/// stored once with a repetition count. It is read from the database directly, because the history cannot be read while
+/// a test makes it unreadable.
+fn refused_judgements(rig: &Rig) -> i64 {
+    let connection = rusqlite::Connection::open(rig.home.history_file()).unwrap();
+    connection.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    connection
+        .query_row(
+            "SELECT COALESCE(SUM(count), 0) FROM daemon_logs WHERE event = ?1",
+            [LogEvent::QuestionsSelfAnswered.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_answer_refused_while_the_history_cannot_be_read_is_taken_when_it_can_be_read_again() {
+    let mut rig = checking_rig("script:edit-test,checks-lead-holds").await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    // The lead's second run is live: it holds until the test lets it end.
+    rig.prompt(&tasks[0], 2).await;
+    let file = questions_file(&rig, &tasks[0]);
+    let asked = std::fs::read_to_string(&file).unwrap();
+    // The history cannot be read while the human saves the answers and the run ends: the answers are refused.
+    let history = rig.home.history_file();
+    let version = set_history_version(&history, NEWER_HISTORY_VERSION);
+    std::fs::write(&file, answered(&asked)).unwrap();
+    std::fs::write(rig.worktree(&tasks[0]).join(".fake-continue"), "").unwrap();
+    rig.status_is(&tasks[0], TaskStatus::Questions).await;
+    // The refusal is logged while the history cannot be read. The history can be read again before the human would be
+    // told, and the owner takes the answers on a later tick.
+    rig.wait_for("the refusal to be logged", || refused_judgements(&rig) >= 1)
+        .await;
+    set_history_version(&history, version);
+    rig.wait_for("the answers to be taken", || waiting_number(&rig, &tasks[0]).is_none())
+        .await;
+    rig.stop().await.unwrap();
+
+    assert!(
+        rig.notifications().iter().all(|text| !text.contains(NOT_TAKEN)),
+        "{:?}",
+        rig.notifications()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        answered(&asked),
+        "the answers were written again"
+    );
+}
+
+#[tokio::test]
+async fn an_answer_that_stays_unreadable_tells_the_human_once() {
+    let mut rig = checking_rig("script:edit-test,checks-lead-holds").await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.prompt(&tasks[0], 2).await;
+    let file = questions_file(&rig, &tasks[0]);
+    let asked = std::fs::read_to_string(&file).unwrap();
+    let history = rig.home.history_file();
+    let version = set_history_version(&history, NEWER_HISTORY_VERSION);
+    std::fs::write(&file, answered(&asked)).unwrap();
+    std::fs::write(rig.worktree(&tasks[0]).join(".fake-continue"), "").unwrap();
+    rig.status_is(&tasks[0], TaskStatus::Questions).await;
+
+    let text = rig.notification_with(NOT_TAKEN).await;
+    assert!(
+        text.contains(tasks[0].as_str()),
+        "the notice must name the task: {text}"
+    );
+    // The owner goes on judging the refused save after the notice, while the history still cannot be read: wait for
+    // several more judgements, each one a chance to tell the human again.
+    let told_at = refused_judgements(&rig);
+    rig.wait_for("the refused save to be judged again after the notice", || {
+        refused_judgements(&rig) >= told_at + 3
+    })
+    .await;
+    rig.stop().await.unwrap();
+    set_history_version(&history, version);
+
+    let notices = rig
+        .notifications()
+        .iter()
+        .filter(|text| text.contains(NOT_TAKEN))
+        .count();
+    assert_eq!(notices, 1, "{:?}", rig.notifications());
+}
+
+#[tokio::test]
+async fn a_plain_questions_file_refused_while_the_history_cannot_be_read_is_taken_later() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "ask-here,work"),
+            investigator("inv-r1", SILENT),
+            investigator("inv-r2", SILENT),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.wait_for("the questions to be asked", || {
+        waiting_number(&rig, &tasks[0]).is_some()
+    })
+    .await;
+    let file = questions_file(&rig, &tasks[0]);
+    let asked = std::fs::read_to_string(&file).unwrap();
+    let history = rig.home.history_file();
+    let version = set_history_version(&history, NEWER_HISTORY_VERSION);
+    std::fs::write(&file, answered(&asked)).unwrap();
+    rig.wait_for("the refusal to be logged", || refused_judgements(&rig) >= 1)
+        .await;
+    set_history_version(&history, version);
+    rig.wait_for("the plain answers to be taken", || {
+        waiting_number(&rig, &tasks[0]).is_none()
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    assert!(
+        rig.notifications().iter().all(|text| !text.contains(NOT_TAKEN)),
+        "{:?}",
+        rig.notifications()
+    );
+
+    let logs = Reader::open(&history).unwrap().daemon_logs().unwrap();
+    assert!(
+        logs.iter().any(|row| row.event() == LogEvent::QuestionsAnswered),
+        "the plain answers were not taken: {logs:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_save_of_another_question_does_not_stop_the_judgement_of_the_refused_answers() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "ask-here,work"),
+            investigator("inv-r1", SILENT),
+            investigator("inv-r2", SILENT),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.wait_for("the questions to be asked", || {
+        waiting_number(&rig, &tasks[0]).is_some()
+    })
+    .await;
+    let file = questions_file(&rig, &tasks[0]);
+    let asked = std::fs::read_to_string(&file).unwrap();
+    let history = rig.home.history_file();
+    let version = set_history_version(&history, NEWER_HISTORY_VERSION);
+    std::fs::write(&file, answered(&asked)).unwrap();
+    rig.wait_for("the refusal to be logged", || refused_judgements(&rig) >= 1)
+        .await;
+    // A save of questions the task no longer waits for: it must not stop the retry of the refused question 1.
+    let stale = rig.home.questions_file(&tasks[0], NonZeroU32::new(2).unwrap());
+    std::fs::write(&stale, answered(&asked)).unwrap();
+    let judged = refused_judgements(&rig);
+    rig.wait_for("the refused save to be judged after the stale save", || {
+        refused_judgements(&rig) >= judged + 3
+    })
+    .await;
+    set_history_version(&history, version);
+    rig.wait_for("the answers to be taken", || waiting_number(&rig, &tasks[0]).is_none())
+        .await;
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_malformed_answered_file_is_not_announced_as_not_taken_while_the_history_is_readable() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "ask-here,work"),
+            investigator("inv-r1", SILENT),
+            investigator("inv-r2", SILENT),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.wait_for("the questions to be asked", || {
+        waiting_number(&rig, &tasks[0]).is_some()
+    })
+    .await;
+    let file = questions_file(&rig, &tasks[0]);
+    let asked = std::fs::read_to_string(&file).unwrap();
+    // A second heading of question 1 makes the saved file unreadable; the history itself is fine.
+    std::fs::write(
+        &file,
+        format!("{asked}\n## 1. A second heading of the same question\n\n**ANSWERED**\n"),
+    )
+    .unwrap();
+    rig.wait_for("the saved file to be found unreadable", || {
+        Reader::open(&rig.home.history_file())
+            .and_then(|reader| reader.daemon_logs())
+            .is_ok_and(|logs| logs.iter().any(|row| row.event() == LogEvent::QuestionsFileInvalid))
+    })
+    .await;
+    // Time goes on in the test's clock while the owner ticks: a refused save would be told about after a minute.
+    let start = agent_core::ids::Clock::now(rig.clock_of());
+    rig.wait_for("the owner to tick for a while", || {
+        (agent_core::ids::Clock::now(rig.clock_of()) - start).whole_seconds() >= 150
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    assert!(
+        rig.notifications().iter().all(|text| !text.contains(NOT_TAKEN)),
+        "{:?}",
+        rig.notifications()
+    );
+    assert_eq!(waiting_number(&rig, &tasks[0]), NonZeroU32::new(1));
+}

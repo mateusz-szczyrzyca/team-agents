@@ -46,8 +46,12 @@ pub(super) enum Window {
 pub(super) enum Judged {
     /// The save was judged, or there was nothing to judge: the run that put the questions may be noted as judged.
     Settled,
-    /// The save was not looked at: the history or the questions file could not be read. The run is not noted as judged.
+    /// The save was refused because the history cannot be read: the answers are not taken, the run is not noted as
+    /// judged, and the owner judges the save again on its ticks.
     Unreadable,
+    /// The questions file itself cannot be read, so the save was not looked at. The run is not noted as judged, and the
+    /// save is not judged again: a later save of the file is looked at afresh.
+    NotLookedAt,
 }
 
 /// What was judged of a save of a checks questions file.
