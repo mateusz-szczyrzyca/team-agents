@@ -197,7 +197,7 @@ impl Rig {
         });
         let role = state
             .as_ref()
-            .and_then(|state| state.find_task(&task(n)).and_then(|found| found.member.role()));
+            .and_then(|state| state.find_task(&task(n)).map(|found| found.role));
         let job = GateJob {
             task: task(n),
             team: team_id(1),
