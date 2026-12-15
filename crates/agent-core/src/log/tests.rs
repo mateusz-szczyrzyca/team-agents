@@ -620,3 +620,12 @@ fn gate_finished_event_has_snake_case_name_and_info_level() {
         "{event:?}"
     );
 }
+
+#[test]
+fn gate_dropped_event_has_snake_case_name_and_info_level() {
+    let event = "gate_dropped".parse::<LogEvent>();
+    assert!(
+        matches!(&event, Ok(LogEvent::GateDropped) if LogEvent::GateDropped.as_str() == "gate_dropped" && LogEvent::GateDropped.level() == LogLevel::Info),
+        "{event:?}"
+    );
+}
