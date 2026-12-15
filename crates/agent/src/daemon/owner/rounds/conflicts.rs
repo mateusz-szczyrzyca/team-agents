@@ -919,6 +919,7 @@ impl Owner {
                     }
                     item.reopen_review_after_conflict()
                 })?;
+                self.forget_conflict_base(team, pr);
                 self.save().await?;
             }
             AfterLead::AskHuman => {

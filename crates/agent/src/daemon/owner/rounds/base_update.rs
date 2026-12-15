@@ -141,6 +141,7 @@ impl Owner {
                 self.each_item(team, items, |item: &mut ItemMut<'_>| {
                     item.reopen_review_after_conflict()
                 })?;
+                self.forget_conflict_base(team, pr.number);
                 self.save().await?;
                 return Ok(false);
             }
@@ -172,6 +173,7 @@ impl Owner {
                 self.each_item(team, items, |item: &mut ItemMut<'_>| {
                     item.reopen_review_after_conflict()
                 })?;
+                self.forget_conflict_base(team, pr.number);
                 self.save().await?;
                 Ok(false)
             }
