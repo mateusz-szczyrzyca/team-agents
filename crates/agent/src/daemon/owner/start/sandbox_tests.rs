@@ -3,8 +3,10 @@
 use std::str::FromStr;
 
 use agent_core::cli::McpServerKind;
-use agent_core::ids::BranchName;
+use agent_core::config::Config;
+use agent_core::ids::{AgentName, BranchName, InvestigatorName};
 use agent_core::kinds::Role;
+use agent_core::state::Participant;
 
 use super::super::fixture::{Daemon, pair_state};
 use super::{Context, mcp_servers};
@@ -74,5 +76,38 @@ async fn daemon_keeps_workspace_scanning_in_every_sandbox_mode() {
     assert!(
         !override_args.iter().any(|arg| arg == "--skip-workspace-scan"),
         "per-agent full override must not pass --skip-workspace-scan: {override_args:?}"
+    );
+}
+
+/// The sandboxed flag of each kind of participant under `toml`, which holds the global mode and the agents.
+fn sandboxed_flags(toml: &str) -> [bool; 4] {
+    let config = Config::from_toml_str(toml).expect("parse config");
+    let normal = AgentName::from_str("claude-1").expect("agent");
+    let overridden = AgentName::from_str("claude-2").expect("agent");
+    let investigator = InvestigatorName::from_str("inv-1").expect("investigator");
+    [
+        super::sandboxed_run(&config, &Participant::Normal(normal.clone())),
+        super::sandboxed_run(&config, &Participant::Worker(normal)),
+        super::sandboxed_run(&config, &Participant::Normal(overridden)),
+        super::sandboxed_run(&config, &Participant::Investigator(investigator)),
+    ]
+}
+
+#[test]
+fn sandboxed_run_follows_the_effective_mode_of_each_participant() {
+    let agents = "[agents.claude-1]\ncli = \"claude\"\n[agents.claude-2]\ncli = \"claude\"\nsandbox = \"full\"\n\
+        [investigators.inv-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\", \"claude-2\"]\n\
+        [binaries]\nclaude = \"/usr/bin/true\"\n";
+    // Global mode off: only the agent with its own `full` override is sandboxed.
+    assert_eq!(
+        sandboxed_flags(&format!("{agents}[sandbox]\nmode = \"off\"\n")),
+        [false, false, true, false],
+        "mode off with one agent overridden to full"
+    );
+    // Global mode writes: every participant is sandboxed.
+    assert_eq!(
+        sandboxed_flags(&format!("{agents}[sandbox]\nmode = \"writes\"\n")),
+        [true, true, true, true],
+        "mode writes sandboxes every participant"
     );
 }

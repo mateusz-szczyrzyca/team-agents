@@ -5,6 +5,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use crate::config::{AbsolutePath, EnvName, SandboxMode, SandboxPath};
+use crate::ids::AgentName;
 use crate::kinds::CliKind;
 use crate::sandbox::{
     AgentSandboxConfig, RunEnvironment, SANDBOX_RULES_VERSION, SandboxRules, SandboxScope, TaskPlaces, TeammatePlaces,
@@ -44,6 +45,7 @@ fn base_task() -> TaskPlaces {
         git_common_dir: Some(abs("/home/dev/repos/team-agents/.git")),
         git_worktree_dir: Some(abs("/home/dev/repos/team-agents/.git/worktrees/task-a")),
         repo_checkout: Some(abs("/home/dev/repos/team-agents")),
+        agent: Some(AgentName::from_str("agent-a").expect("valid agent name")),
         bus_dir: abs("/home/dev/agents-home/bus"),
         teammate_places: Vec::new(),
     }
@@ -109,8 +111,8 @@ fn writes_mode_includes_all_writable_places_and_no_readable_list() {
             "/home/dev/agents-home/worktrees/team-agents/task-a",
             "/home/dev/agents-home/tasks/task-a",
             "/home/dev/repos/team-agents/.git/objects",
-            "/home/dev/repos/team-agents/.git/refs",
-            "/home/dev/repos/team-agents/.git/logs",
+            "/home/dev/repos/team-agents/.git/refs/heads/agents/agent-a",
+            "/home/dev/repos/team-agents/.git/logs/refs/heads/agents/agent-a",
             "/home/dev/repos/team-agents/.git/worktrees/task-a",
             "/home/dev/agents-home/bus",
             "/tmp",
@@ -147,10 +149,14 @@ fn writes_mode_includes_all_writable_places_and_no_readable_list() {
         "writes.writable",
     );
 
-    // Git common dir top level, config, hooks, and info must never be writable.
+    // Git common dir top level, config, hooks, and info must never be writable; refs, logs and packed-refs.d are
+    // writable only for the agent's own branches (see `writes_grant_only_the_agents_own_branch_directories`).
     assert_none_present(
         rules.writable(),
         &[
+            "/home/dev/repos/team-agents/.git/refs",
+            "/home/dev/repos/team-agents/.git/logs",
+            "/home/dev/repos/team-agents/.git/packed-refs.d",
             "/home/dev/repos/team-agents/.git",
             "/home/dev/repos/team-agents/.git/config",
             "/home/dev/repos/team-agents/.git/hooks",
@@ -574,8 +580,8 @@ fn allows_writable_refuses_git_common_dir_parent_and_internals_without_repo_chec
         rules.writable(),
         &[
             "/srv/repos/bare.git/objects",
-            "/srv/repos/bare.git/refs",
-            "/srv/repos/bare.git/logs",
+            "/srv/repos/bare.git/refs/heads/agents/agent-a",
+            "/srv/repos/bare.git/logs/refs/heads/agents/agent-a",
             "/srv/repos/bare.git/worktrees/task-1",
         ],
         "allowed git subdirs",
@@ -671,13 +677,16 @@ fn connectable_accessor_returns_the_configured_socket_places() {
 }
 
 #[test]
-fn sandbox_rules_include_packed_refs_dir_as_writable() {
+fn sandbox_rules_exclude_packed_refs_dir_from_writable() {
     for mode in [SandboxMode::Writes, SandboxMode::Full] {
         let rules = sandbox_rules(&base_task(), &base_agent(CliKind::Claude, mode), &base_env())
             .expect("sandboxed mode yields rules");
         assert!(
-            contains_path(rules.writable(), "/home/dev/repos/team-agents/.git/packed-refs.d"),
-            "mode {mode:?} must grant <common>/packed-refs.d writable; got: {:?}",
+            !grants_access_to(
+                rules.writable(),
+                Path::new("/home/dev/repos/team-agents/.git/packed-refs.d/packed-refs")
+            ),
+            "mode {mode:?} must not grant <common>/packed-refs.d writable: a run could rewrite every packed ref; got: {:?}",
             rules.writable()
         );
         assert!(
@@ -745,6 +754,40 @@ fn records_are_never_granted_through_extras_or_teammate_places() {
 }
 
 #[test]
+fn writes_grant_only_the_agents_own_branch_directories() {
+    let rules = sandbox_rules(
+        &base_task(),
+        &base_agent(CliKind::Claude, SandboxMode::Writes),
+        &base_env(),
+    )
+    .expect("writes mode yields rules");
+    let writable = rules.writable();
+    for own in [
+        "/home/dev/repos/team-agents/.git/refs/heads/agents/agent-a/task-a",
+        "/home/dev/repos/team-agents/.git/logs/refs/heads/agents/agent-a/task-a",
+    ] {
+        assert!(
+            grants_access_to(writable, Path::new(own)),
+            "{own} must be writable; got: {writable:?}"
+        );
+    }
+    for foreign in [
+        "/home/dev/repos/team-agents/.git/refs/heads/agents/agent-b/task-b",
+        "/home/dev/repos/team-agents/.git/refs/heads/main",
+        "/home/dev/repos/team-agents/.git/refs/remotes/origin/main",
+        "/home/dev/repos/team-agents/.git/refs/team-agents/published/agents/agent-a/task-a",
+        "/home/dev/repos/team-agents/.git/refs/team-agents/reviewed/agents/agent-a/task-a",
+        "/home/dev/repos/team-agents/.git/logs/refs/remotes/origin/main",
+        "/home/dev/repos/team-agents/.git/packed-refs.d/packed-refs",
+    ] {
+        assert!(
+            !grants_access_to(writable, Path::new(foreign)),
+            "{foreign} must not be writable"
+        );
+    }
+}
+
+#[test]
 fn private_cache_places_follow_mode_and_shared_toolchains_stay_readable() {
     for mode in [SandboxMode::Writes, SandboxMode::Full, SandboxMode::Off] {
         let rules = sandbox_rules(&base_task(), &base_agent(CliKind::Claude, mode), &base_env());
@@ -771,6 +814,23 @@ fn private_cache_places_follow_mode_and_shared_toolchains_stay_readable() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn an_agent_without_a_name_gets_no_ref_directory() {
+    let mut task = base_task();
+    task.agent = None;
+    let rules = sandbox_rules(&task, &base_agent(CliKind::Claude, SandboxMode::Writes), &base_env())
+        .expect("writes mode yields rules");
+    for path in [
+        "/home/dev/repos/team-agents/.git/refs/heads/agents/agent-a/task-a",
+        "/home/dev/repos/team-agents/.git/logs/refs/heads/agents/agent-a/task-a",
+    ] {
+        assert!(
+            !grants_access_to(rules.writable(), Path::new(path)),
+            "{path} must not be writable without a name"
+        );
     }
 }
 

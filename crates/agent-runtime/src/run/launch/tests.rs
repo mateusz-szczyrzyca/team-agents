@@ -320,6 +320,7 @@ mod sandbox_prepare_tests {
             agent: AgentName::from_str("claude-1").expect("agent"),
             teammate_places: Vec::new(),
             repo_checkout: None,
+            base_branch: None,
         };
         (parts, job, ctx)
     }
@@ -388,6 +389,206 @@ mod sandbox_prepare_tests {
 
         let status = std::fs::read_to_string(parts.store.home().sandbox_status_file(&job.task)).expect("status");
         assert_eq!(status.trim(), "sandbox: writes (files, signals, abstract_sockets)");
+    }
+
+    /// Runs `git` with the given arguments in `dir` and returns its trimmed standard output.
+    fn git_out(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("utf8 git output")
+            .trim()
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_sandboxed_start_fetches_the_branch_and_creates_the_agents_branch_directories() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let origin = dir.path().join("origin.git");
+        let worktree = dir.path().join("wt");
+        let other = dir.path().join("other");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &other, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+        let origin_str = origin.to_str().expect("utf8");
+        git_out(
+            dir.path(),
+            &["init", "--quiet", "--bare", "--initial-branch=master", origin_str],
+        );
+        git_out(&worktree, &["init", "--quiet", "--initial-branch=master"]);
+        git_out(
+            &worktree,
+            &identity
+                .iter()
+                .chain(["commit", "--allow-empty", "--quiet", "-m", "first"].iter())
+                .copied()
+                .collect::<Vec<_>>(),
+        );
+        git_out(&worktree, &["remote", "add", "origin", origin_str]);
+        git_out(&worktree, &["push", "--quiet", "origin", "master"]);
+        git_out(
+            dir.path(),
+            &["clone", "--quiet", origin_str, other.to_str().expect("utf8")],
+        );
+        git_out(
+            &other,
+            &identity
+                .iter()
+                .chain(["commit", "--allow-empty", "--quiet", "-m", "second"].iter())
+                .copied()
+                .collect::<Vec<_>>(),
+        );
+        git_out(&other, &["push", "--quiet", "origin", "master"]);
+        let remote_tip = git_out(&origin, &["rev-parse", "refs/heads/master"]);
+
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("writes mode prepares");
+
+        assert_eq!(
+            git_out(&worktree, &["rev-parse", "refs/remotes/origin/master"]),
+            remote_tip
+        );
+        for root in ["refs/heads/agents", "logs/refs/heads/agents"] {
+            let path = worktree.join(".git").join(root).join(ctx.agent.as_str());
+            assert!(path.is_dir(), "{} must exist before the start", path.display());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sandboxed_start_fetches_the_base_branch_the_context_names() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let origin = dir.path().join("origin.git");
+        let worktree = dir.path().join("wt");
+        let other = dir.path().join("other");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &other, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+        let commit = |message: &str| -> Vec<String> {
+            identity
+                .iter()
+                .chain(["commit", "--allow-empty", "--quiet", "-m", message].iter())
+                .map(|arg| (*arg).to_owned())
+                .collect()
+        };
+        let origin_str = origin.to_str().expect("utf8");
+        git_out(
+            dir.path(),
+            &["init", "--quiet", "--bare", "--initial-branch=master", origin_str],
+        );
+        // The worktree is on `feature`, which origin does not have: only the base can bring `origin/master`.
+        git_out(&worktree, &["init", "--quiet", "--initial-branch=feature"]);
+        let first = commit("first");
+        let first: Vec<&str> = first.iter().map(String::as_str).collect();
+        git_out(&worktree, &first);
+        git_out(&worktree, &["remote", "add", "origin", origin_str]);
+        git_out(&worktree, &["push", "--quiet", "origin", "feature:master"]);
+        git_out(
+            dir.path(),
+            &["clone", "--quiet", origin_str, other.to_str().expect("utf8")],
+        );
+        let second = commit("second");
+        let second: Vec<&str> = second.iter().map(String::as_str).collect();
+        git_out(&other, &second);
+        git_out(&other, &["push", "--quiet", "origin", "master"]);
+        let remote_tip = git_out(&origin, &["rev-parse", "refs/heads/master"]);
+
+        let (parts, job, mut ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        ctx.base_branch = Some(agent_core::ids::BranchName::from_str("master").expect("branch"));
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("writes mode prepares");
+
+        assert_eq!(
+            git_out(&worktree, &["rev-parse", "refs/remotes/origin/master"]),
+            remote_tip,
+            "the base named by the context must be fetched before the start"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sandboxed_start_refuses_a_branch_directory_that_is_a_file() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        let refs_dir = worktree.join(".git").join("refs").join("heads").join("agents");
+        std::fs::create_dir_all(&refs_dir).expect("refs dir");
+        std::fs::write(
+            refs_dir.join(ctx.agent.as_str()),
+            "a file where the agent's directory goes",
+        )
+        .expect("file");
+
+        let result = prepare(&parts, &job, None, Some(&ctx), Some(full_kernel())).await;
+
+        assert!(
+            matches!(&result, Err(RunError::SandboxRefDir { task, path, .. })
+                if *task == job.task && path.ends_with(Path::new("refs/heads/agents/claude-1"))),
+            "a file in place of the agent's branch directory must refuse the start with SandboxRefDir"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sandboxed_start_refuses_a_head_that_names_no_valid_branch() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        std::fs::write(worktree.join(".git").join("HEAD"), "ref: refs/heads/a..b\n").expect("HEAD");
+
+        let result = prepare(&parts, &job, None, Some(&ctx), Some(full_kernel())).await;
+
+        assert!(
+            matches!(&result, Err(RunError::SandboxBranch { task, .. }) if *task == job.task),
+            "a HEAD that names no valid branch must refuse the start with SandboxBranch"
+        );
+    }
+
+    #[test]
+    fn a_sandboxed_start_fetches_the_base_and_the_branch_once_each() {
+        use agent_core::ids::BranchName;
+        let main = BranchName::from_str("main").expect("branch");
+        let feature = BranchName::from_str("feature").expect("branch");
+        let fetch_targets = super::super::sandbox::fetch_targets;
+
+        assert_eq!(
+            fetch_targets(Some(&main), Some(main.clone())),
+            vec![main.clone()],
+            "a run on the base fetches the base once"
+        );
+        assert_eq!(
+            fetch_targets(Some(&main), Some(feature.clone())),
+            vec![main.clone(), feature.clone()],
+            "the base and the run's branch are both fetched"
+        );
+        assert_eq!(fetch_targets(None, Some(feature.clone())), vec![feature.clone()]);
+        assert_eq!(fetch_targets(Some(&main), None), vec![main.clone()]);
+        assert_eq!(fetch_targets(None, None), Vec::<BranchName>::new());
     }
 
     #[tokio::test]

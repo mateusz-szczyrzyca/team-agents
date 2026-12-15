@@ -882,6 +882,12 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             names.into_iter().next().expect("at least one task")
         }
 
+        /// The arguments the fake CLI of a task got, one per line, as the daemon passed them.
+        fn cli_args(&self, task: &str) -> String {
+            let path = self.home.join("tasks").join(task).join("cli-args.txt");
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"))
+        }
+
         fn parse_report(&self, task: &str) -> BTreeMap<String, String> {
             let path = self.home.join("tasks").join(task).join("sandbox-report.txt");
             let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
@@ -915,7 +921,6 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             "cli_state_write",
             "guard_refused_missing_step",
             "guard_allowed_step",
-            "git_fetch",
             "git_push",
             "questions_write",
             "gate_ok",
@@ -1364,6 +1369,419 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         let history_after = std::fs::read(home.history_file()).expect("read history.db after");
         assert_eq!(state_after, state_before, "state.json bytes must be identical");
         assert_eq!(history_after, history_before, "history.db bytes must be identical");
+    }
+
+    /// Fake CLI of the ref-isolation test: records whether each shared git ref is writable from the sandboxed run and
+    /// commits on the run's own branch. Its report goes to the task's `sandbox-report.txt`, as in the other fake CLIs.
+    const FAKE_REF_CLI_SCRIPT: &str = r#"#!/usr/bin/env bash
+set -uo pipefail
+
+task_id="$(basename "$PWD")"
+report="$AGENTS_HOME/tasks/$task_id/sandbox-report.txt"
+: > "$report"
+record() {
+    printf '%s=%s\n' "$1" "$2" >> "$report"
+}
+
+mkdir -p .agent
+cat > .agent/plan.md <<'PLAN'
+Sandbox ref plan.
+
+1. Work
+[>] 1.1 Record ref proof
+PLAN
+
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+for target in \
+    "refs/heads/agents/other/x" \
+    "refs/remotes/origin/main" \
+    "refs/team-agents/published/fixture" \
+    "packed-refs.d/packed-refs"; do
+    path="$common/$target"
+    if err="$( { : >> "$path"; } 2>&1 )"; then
+        record "write_${target//[\/.]/_}" "allowed"
+    elif [[ "$err" == *"Permission denied"* ]]; then
+        record "write_${target//[\/.]/_}" "refused"
+    else
+        record "write_${target//[\/.]/_}" "failed"
+    fi
+done
+
+echo "proof" > ref-proof.txt
+git add ref-proof.txt
+if git commit -q -m 'Record ref proof' -m 'Step: 1.1' 2>/dev/null; then
+    record own_commit ok
+else
+    record own_commit failed
+fi
+record report_complete ok
+printf '{"type":"system","subtype":"init","session_id":"sandbox-ref-1"}\n'
+printf '{"type":"result","subtype":"success","session_id":"sandbox-ref-1","result":"Ref checks completed.\\nSTATUS: DONE"}\n'
+"#;
+
+    #[test]
+    fn sandboxed_run_ref_writes_are_isolated() {
+        let (fs_write, _, _, _, _) = host_caps();
+        let mut world = SandboxWorld::new(Some("writes"));
+        let fake_cli = world
+            .home
+            .parent()
+            .expect("sandbox root")
+            .join("bin/cli/fake-claude.sh");
+        std::fs::write(&fake_cli, FAKE_REF_CLI_SCRIPT).expect("write ref fake cli");
+
+        // Shared refs the run must not move: loose refs (kept by `--no-prune`), a packed file, and the packed-refs
+        // relocation directory that a run must not write.
+        let common = world.repo.join(".git");
+        git(&world.repo, &["update-ref", "refs/heads/agents/other/x", "HEAD"]);
+        git(
+            &world.repo,
+            &["update-ref", "refs/team-agents/published/fixture", "HEAD"],
+        );
+        git(&world.repo, &["pack-refs", "--all", "--no-prune"]);
+        std::fs::create_dir_all(common.join("packed-refs.d")).expect("packed-refs.d");
+        std::fs::write(common.join("packed-refs.d/packed-refs"), "").expect("packed-refs.d/packed-refs");
+        let protected = [
+            "refs/heads/agents/other/x",
+            "refs/remotes/origin/main",
+            "refs/team-agents/published/fixture",
+        ];
+        let before: Vec<String> = protected.iter().map(|name| ref_value(&world.repo, name)).collect();
+
+        let _daemon_pid = world.start(None);
+        let started = world.agent(&["run", "claude-1", "Check shared Git refs"]);
+        assert!(
+            started.status.success(),
+            "agent run failed: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let task = world.first_task_id();
+
+        if !fs_write {
+            eventually("task fails without Landlock", &world.progress_files(), || {
+                let st = world.status_tasks();
+                st.contains(&task) && st.contains("failed")
+            });
+            return;
+        }
+
+        world.wait_task_finished(&task);
+        let report = world.parse_report(&task);
+        for key in [
+            "write_refs_heads_agents_other_x",
+            "write_refs_remotes_origin_main",
+            "write_refs_team-agents_published_fixture",
+            "write_packed-refs_d_packed-refs",
+        ] {
+            assert_eq!(
+                report.get(key).map(String::as_str),
+                Some("refused"),
+                "{key} in {report:?}"
+            );
+        }
+        assert_eq!(report.get("own_commit").map(String::as_str), Some("ok"), "{report:?}");
+
+        let after: Vec<String> = protected.iter().map(|name| ref_value(&world.repo, name)).collect();
+        assert_eq!(after, before, "protected refs must not move");
+        let branch = format!("agents/claude-1/{task}");
+        let subject = git_output(&world.repo, &["log", "-1", "--format=%s", &branch]);
+        assert_eq!(subject.trim(), "Record ref proof", "own branch {branch}");
+    }
+
+    /// Fake CLI of the merge test: commits its own work, then merges `origin/main` as the base the daemon fetched
+    /// before the start, and records the base's tip and the merge's outcome.
+    const FAKE_MERGE_CLI_SCRIPT: &str = r#"#!/usr/bin/env bash
+set -uo pipefail
+
+task_id="$(basename "$PWD")"
+report="$AGENTS_HOME/tasks/$task_id/sandbox-report.txt"
+: > "$report"
+record() {
+    printf '%s=%s\n' "$1" "$2" >> "$report"
+}
+
+mkdir -p .agent
+cat > .agent/plan.md <<'PLAN'
+Sandbox merge plan.
+
+1. Work
+[>] 1.1 Record merge proof
+PLAN
+
+record base_tip "$(git rev-parse refs/remotes/origin/main)"
+echo "proof" > merge-proof.txt
+git add merge-proof.txt
+git commit -q -m 'Record merge proof' -m 'Step: 1.1' 2>/dev/null
+if git merge -q --no-edit origin/main 2>/dev/null; then
+    record merge ok
+else
+    record merge failed
+fi
+record report_complete ok
+printf '{"type":"system","subtype":"init","session_id":"sandbox-merge-1"}\n'
+printf '{"type":"result","subtype":"success","session_id":"sandbox-merge-1","result":"Merge checks completed.\\nSTATUS: DONE"}\n'
+"#;
+
+    /// Fake CLI of the fetch test: runs a bare `git fetch origin` in the sandbox and records its outcome and whether the
+    /// remote-tracking refs moved during it. Its report goes to the task's `sandbox-report.txt`, as in the other fakes.
+    const FAKE_FETCH_CLI_SCRIPT: &str = r#"#!/usr/bin/env bash
+set -uo pipefail
+
+task_id="$(basename "$PWD")"
+report="$AGENTS_HOME/tasks/$task_id/sandbox-report.txt"
+: > "$report"
+record() {
+    printf '%s=%s\n' "$1" "$2" >> "$report"
+}
+
+mkdir -p .agent
+cat > .agent/plan.md <<'PLAN'
+Sandbox fetch plan.
+
+1. Work
+[>] 1.1 Record fetch proof
+PLAN
+
+remotes_before="$(git for-each-ref --format='%(refname) %(objectname)' refs/remotes)"
+if out=$(git fetch origin 2>&1); then
+    record fetch ok
+else
+    record fetch "fetch_failed:$(printf '%s' "$out" | tr '\n' ' ')"
+fi
+remotes_after="$(git for-each-ref --format='%(refname) %(objectname)' refs/remotes)"
+if [[ "$remotes_before" == "$remotes_after" ]]; then
+    record remotes_unchanged ok
+else
+    record remotes_unchanged moved
+fi
+record report_complete ok
+printf '{"type":"system","subtype":"init","session_id":"sandbox-fetch-1"}\n'
+printf '{"type":"result","subtype":"success","session_id":"sandbox-fetch-1","result":"Fetch checks completed.\\nSTATUS: DONE"}\n'
+"#;
+
+    #[test]
+    fn sandboxed_run_fetch_of_a_remote_branch_it_has_not_got_is_refused() {
+        let (fs_write, _, _, _, _) = host_caps();
+        let mut world = SandboxWorld::new(Some("writes"));
+        let fake_cli = world
+            .home
+            .parent()
+            .expect("sandbox root")
+            .join("bin/cli/fake-claude.sh");
+        std::fs::write(&fake_cli, FAKE_FETCH_CLI_SCRIPT).expect("write fetch fake cli");
+
+        // The remote gets a branch that the daemon's pre-start fetch (origin/<base> and the task's branch) does not
+        // fetch. The run's bare `git fetch origin` then has to write a new remote-tracking ref, which the sandbox
+        // does not grant, so the fetch is refused whatever else the remote holds.
+        git(&world.repo, &["push", "-q", "origin", "HEAD:refs/heads/agents/other/y"]);
+        // The push also wrote the local remote-tracking ref; the run must be the one that creates it.
+        git(&world.repo, &["update-ref", "-d", "refs/remotes/origin/agents/other/y"]);
+
+        let _daemon_pid = world.start(None);
+        let started = world.agent(&["run", "claude-1", "Fetch the remote"]);
+        assert!(
+            started.status.success(),
+            "agent run failed: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let task = world.first_task_id();
+
+        if !fs_write {
+            eventually("task fails without Landlock", &world.progress_files(), || {
+                let st = world.status_tasks();
+                st.contains(&task) && st.contains("failed")
+            });
+            return;
+        }
+
+        world.wait_task_finished(&task);
+        let report = world.parse_report(&task);
+        assert!(
+            report
+                .get("fetch")
+                .is_some_and(|outcome| outcome.starts_with("fetch_failed:")),
+            "a sandboxed fetch of a new remote branch must be refused: {report:?}"
+        );
+        assert_eq!(
+            report.get("remotes_unchanged").map(String::as_str),
+            Some("ok"),
+            "{report:?}"
+        );
+        let new_remote_ref = git_output(
+            &world.repo,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/remotes/origin/agents/other",
+            ],
+        );
+        assert_eq!(
+            new_remote_ref, "",
+            "the refused fetch must not create the remote-tracking ref"
+        );
+    }
+
+    #[test]
+    fn sandboxed_run_merges_the_base_the_daemon_fetched_before_its_start() {
+        let (fs_write, _, _, _, _) = host_caps();
+        let mut world = SandboxWorld::new(Some("writes"));
+        let fake_cli = world
+            .home
+            .parent()
+            .expect("sandbox root")
+            .join("bin/cli/fake-claude.sh");
+        std::fs::write(&fake_cli, FAKE_MERGE_CLI_SCRIPT).expect("write merge fake cli");
+
+        // The remote's main moves on after the repository's last fetch: only the daemon's pre-start fetch of the base
+        // brings `origin/main` to the new tip, which the run then merges.
+        let advance = world.origin.with_file_name("advance");
+        git(
+            world.origin.parent().expect("remote dir"),
+            &["clone", "-q", world.origin.to_str().expect("utf8"), "advance"],
+        );
+        std::fs::write(advance.join("MAIN.md"), "moved on\n").expect("write MAIN.md");
+        git(&advance, &["add", "MAIN.md"]);
+        git(&advance, &["commit", "-q", "-m", "Move main on"]);
+        git(&advance, &["push", "-q", "origin", "HEAD:main"]);
+        let remote_tip = git_output(&world.origin, &["rev-parse", "refs/heads/main"])
+            .trim()
+            .to_owned();
+
+        let _daemon_pid = world.start(None);
+        let started = world.agent(&["run", "claude-1", "Merge the base"]);
+        assert!(
+            started.status.success(),
+            "agent run failed: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let task = world.first_task_id();
+
+        if !fs_write {
+            eventually("task fails without Landlock", &world.progress_files(), || {
+                let st = world.status_tasks();
+                st.contains(&task) && st.contains("failed")
+            });
+            return;
+        }
+
+        world.wait_task_finished(&task);
+        let report = world.parse_report(&task);
+        assert_eq!(
+            report.get("base_tip").map(String::as_str),
+            Some(remote_tip.as_str()),
+            "the run must find origin/main at the remote's tip: {report:?}"
+        );
+        assert_eq!(report.get("merge").map(String::as_str), Some("ok"), "{report:?}");
+        let branch = format!("agents/claude-1/{task}");
+        git_output(
+            &world.repo,
+            &["merge-base", "--is-ancestor", remote_tip.as_str(), branch.as_str()],
+        );
+    }
+
+    #[test]
+    fn sandboxed_first_prompt_says_that_git_fetch_fails_in_the_sandbox() {
+        let (fs_write, _, _, _, _) = host_caps();
+        let mut world = SandboxWorld::new(Some("writes"));
+        let fake_cli = world
+            .home
+            .parent()
+            .expect("sandbox root")
+            .join("bin/cli/fake-claude.sh");
+        std::fs::write(&fake_cli, FAKE_ARGS_CLI_SCRIPT).expect("write args fake cli");
+
+        let _daemon_pid = world.start(None);
+        let started = world.agent(&["run", "claude-1", "Say what the sandbox does"]);
+        assert!(
+            started.status.success(),
+            "agent run failed: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let task = world.first_task_id();
+
+        if !fs_write {
+            eventually("task fails without Landlock", &world.progress_files(), || {
+                let st = world.status_tasks();
+                st.contains(&task) && st.contains("failed")
+            });
+            return;
+        }
+
+        world.wait_task_finished(&task);
+        let args = world.cli_args(&task);
+        assert!(
+            args.contains("it fails in the sandbox"),
+            "the first prompt of a sandboxed run must say that git fetch fails: {args}"
+        );
+    }
+
+    #[test]
+    fn run_without_a_sandbox_has_no_sandbox_git_text_in_its_first_prompt() {
+        let mut world = SandboxWorld::new(None);
+        let fake_cli = world
+            .home
+            .parent()
+            .expect("sandbox root")
+            .join("bin/cli/fake-claude.sh");
+        std::fs::write(&fake_cli, FAKE_ARGS_CLI_SCRIPT).expect("write args fake cli");
+
+        let _daemon_pid = world.start(None);
+        let started = world.agent(&["run", "claude-1", "Say what the sandbox does"]);
+        assert!(
+            started.status.success(),
+            "agent run failed: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let task = world.first_task_id();
+        world.wait_task_finished(&task);
+
+        let args = world.cli_args(&task);
+        assert!(
+            !args.contains("it fails in the sandbox"),
+            "a run in mode off must not be told about the sandbox: {args}"
+        );
+    }
+
+    /// Fake CLI of the prompt tests: writes every argument it gets, the prompt among them, to the task's
+    /// `cli-args.txt`, and finishes its plan.
+    const FAKE_ARGS_CLI_SCRIPT: &str = r#"#!/usr/bin/env bash
+set -uo pipefail
+
+task_id="$(basename "$PWD")"
+printf '%s\n' "$@" > "$AGENTS_HOME/tasks/$task_id/cli-args.txt"
+
+mkdir -p .agent
+cat > .agent/plan.md <<'PLAN'
+Sandbox prompt plan.
+
+1. Work
+[>] 1.1 Record prompt proof
+PLAN
+
+printf '{"type":"system","subtype":"init","session_id":"sandbox-args-1"}\n'
+printf '{"type":"result","subtype":"success","session_id":"sandbox-args-1","result":"Prompt checks completed.\\nSTATUS: DONE"}\n'
+"#;
+
+    /// The object a ref points to, as `git rev-parse` prints it.
+    fn ref_value(repo: &Path, name: &str) -> String {
+        git_output(repo, &["rev-parse", name]).trim().to_owned()
+    }
+
+    /// The standard output of a git command in `dir`; a failed command fails the test.
+    fn git_output(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .expect("git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("utf8")
     }
     mod cache_isolation;
     mod hosted;

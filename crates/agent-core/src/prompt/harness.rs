@@ -16,6 +16,9 @@ pub enum HarnessPrompt {
     Serena,
     /// The reminder of a run with Serena that searches code without it, with the count of those searches.
     SerenaRemind,
+    /// What a sandboxed run with a worktree is told about the git refs: what the harness fetched before it, and which
+    /// commands fail in the sandbox.
+    Sandbox,
     /// The role of the only agent of a task.
     RoleSolo,
     /// Findings from other agents on paths the run touches.
@@ -259,6 +262,7 @@ impl HarnessPrompt {
         Self::Context,
         Self::Serena,
         Self::SerenaRemind,
+        Self::Sandbox,
         Self::RoleSolo,
         Self::Findings,
         Self::RoleCoordinatorPerItem,
@@ -380,6 +384,7 @@ impl HarnessPrompt {
             ),
             Self::Serena => PromptSpec::new("harness/run/serena.md", Audience::Model, &[]),
             Self::SerenaRemind => PromptSpec::new("harness/run/serena-remind.md", Audience::Model, &["count"]),
+            Self::Sandbox => PromptSpec::new("harness/run/sandbox.md", Audience::Model, &[]),
             Self::Findings => PromptSpec::new("harness/run/findings.md", Audience::Model, &["findings"]),
             Self::RoleSolo => PromptSpec::new("harness/run/role-solo.md", Audience::Model, &[]),
             Self::RoleCoordinatorPerItem => {

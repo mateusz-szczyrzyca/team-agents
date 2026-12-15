@@ -18,7 +18,7 @@ mod run_compose {
     use agent_runtime::harness_prompts::HarnessPrompts;
     use agent_runtime::prompts::PromptLoader;
     use agent_runtime::run::compose::{
-        PromptInput, PromptKind, PromptTexts, ResumeReason, Serena, TeamItem, compose, serena_section,
+        PromptInput, PromptKind, PromptTexts, ResumeReason, SandboxedRun, Serena, TeamItem, compose, serena_section,
     };
 
     /// The stand-in for a file: its path in brackets, then each of its variables as `name={{name}}`.
@@ -85,6 +85,7 @@ mod run_compose {
                 team_items: &[],
                 checkpoint: None,
                 serena: Serena::Without,
+                sandboxed: SandboxedRun::Unsandboxed,
             }
         }
 
