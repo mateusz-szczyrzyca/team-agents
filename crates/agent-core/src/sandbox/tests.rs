@@ -1167,7 +1167,10 @@ fn cli_socket_directory_is_named_after_the_task_and_fits_opencode_socket_paths()
     let dir = cli_socket_dir(&task_dir).expect("a task directory has a name");
     assert_eq!(dir, cli_socket_root().join("task-20261214-134938-6bcx"));
     // opencode binds `<dir>/opencode-pty-<uid>/<32 hex digits>.sock`, which must fit a 108-byte `sun_path`.
-    let longest_socket = dir.as_os_str().len() + "/opencode-pty-1000000/".len() + 32 + ".sock".len();
+    // Measured under the daemon's production temporary directory, `/tmp`, so the bound does not depend on the host
+    // that runs the test (the gate's `TMPDIR` is longer).
+    let production_dir = cli_socket_root_in(Path::new("/tmp")).join("task-20261214-134938-6bcx");
+    let longest_socket = production_dir.as_os_str().len() + "/opencode-pty-1000000/".len() + 32 + ".sock".len();
     assert!(
         longest_socket < 108,
         "socket path of {longest_socket} bytes is too long"
