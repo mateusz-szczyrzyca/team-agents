@@ -968,13 +968,19 @@ impl Owner {
                 None
             }
         };
-        self.after_run(
+        let tip = if located.role == agent_core::kinds::Role::Member {
+            self.member_branch_tip(task, located).await
+        } else {
+            None
+        };
+        self.after_run_with_tip(
             task,
             located,
             &RunEnd::Reported {
                 outcome: RunOutcome::Done,
             },
             message.as_deref(),
+            tip,
         )
     }
 }

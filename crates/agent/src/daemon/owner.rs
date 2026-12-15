@@ -866,6 +866,10 @@ pub(super) struct Owner {
     done_exempt: HashSet<TaskId>,
     /// Member-wait notices already logged for each lead and item; rearmed when that lead's next run starts.
     waits_told: HashSet<(TaskId, agent_core::ids::ItemId)>,
+    /// The last branch tip told to the coordinator for each member task's `MemberFinished` notice, so a repeat DONE at
+    /// the same tip posts no new notice and wakes nobody. Held in memory only: after a restart one repeated notice may
+    /// come again.
+    member_finished_tips: HashMap<TaskId, CommitId>,
     /// The file of the machine's test lock (`TEST_LOCK_FILE`, read when the daemon starts); a test run started in a
     /// task's worktree holds its run from being cut.
     test_lock_file: PathBuf,
@@ -1050,6 +1054,7 @@ impl Owner {
             overdue_cuts: HashMap::new(),
             done_exempt: HashSet::new(),
             waits_told: HashSet::new(),
+            member_finished_tips: HashMap::new(),
             commit_cut: HashSet::new(),
             logged_tip_folds: HashSet::new(),
             test_lock_file: std::env::var_os("TEST_LOCK_FILE")
@@ -3140,7 +3145,18 @@ impl Owner {
             self.look_at(&located.team);
             return Ok(());
         }
-        self.after_run(task, located, end, message)
+        let tip = if located.role == Role::Member
+            && matches!(
+                end,
+                RunEnd::Reported {
+                    outcome: RunOutcome::Done
+                }
+            ) {
+            self.member_branch_tip(task, located).await
+        } else {
+            None
+        };
+        self.after_run_with_tip(task, located, end, message, tip)
     }
 
     /// Sends the answer of investigation `inv`, given by the investigator `located` runs, to the agent that holds the task
