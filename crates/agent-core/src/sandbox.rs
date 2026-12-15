@@ -375,45 +375,111 @@ fn build_writable(
 /// Adds the session/login directories of `agent.cli` that its account environment redirects.
 ///
 /// A CLI's default directory is never granted: a run without the variable is refused before its rules are built, and
-/// `~/.opencode` holds the CLI's own binary, which a run may read but never write.
+/// a variable that points into a protected directory is refused as well (see [`protected_cli_directories`]).
 fn add_cli_dirs(out: &mut PathList, agent: &AgentSandboxConfig, filter: &SafetyFilter) {
-    let push_if_allowed = |out: &mut PathList, path: PathBuf| {
+    for (_, path) in cli_granted_paths(agent.cli, &agent.account_env) {
         if filter.allows_writable(&path) {
             out.push_trusted(&path);
         }
-    };
-
-    match agent.cli {
-        CliKind::Claude => {
-            if let Some(dir) = account_env_path(&agent.account_env, "CLAUDE_CONFIG_DIR") {
-                push_if_allowed(out, dir);
-            }
-        }
-        CliKind::Codex => {
-            if let Some(dir) = account_env_path(&agent.account_env, "CODEX_HOME") {
-                push_if_allowed(out, dir);
-            }
-        }
-        CliKind::Gemini => {
-            if let Some(dir) = account_env_path(&agent.account_env, "GEMINI_CLI_HOME") {
-                push_if_allowed(out, dir);
-            }
-        }
-        CliKind::Opencode => {
-            for (name, subdir) in [
-                ("XDG_CONFIG_HOME", "opencode"),
-                ("XDG_DATA_HOME", "opencode"),
-                ("XDG_STATE_HOME", "opencode"),
-            ] {
-                if let Some(dir) = account_env_path(&agent.account_env, name) {
-                    push_if_allowed(out, dir.join(subdir));
-                }
-            }
-            if let Some(dir) = account_env_path(&agent.account_env, "OPENCODE_CONFIG_DIR") {
-                push_if_allowed(out, dir);
-            }
-        }
     }
+}
+
+/// A variable of a CLI that moves its session or login state out of its default directory, with that default.
+///
+/// The default is relative to `HOME`. Opencode keeps its state in three XDG directories, each of which a run must
+/// redirect.
+const CLI_STATE_VARIABLES: &[(CliKind, &str, &str)] = &[
+    (CliKind::Claude, "CLAUDE_CONFIG_DIR", ".claude"),
+    (CliKind::Codex, "CODEX_HOME", ".codex"),
+    (CliKind::Gemini, "GEMINI_CLI_HOME", ".gemini"),
+    (CliKind::Opencode, "XDG_CONFIG_HOME", ".config/opencode"),
+    (CliKind::Opencode, "XDG_DATA_HOME", ".local/share/opencode"),
+    (CliKind::Opencode, "XDG_STATE_HOME", ".local/state/opencode"),
+];
+
+/// A variable of a CLI that a run may use for a directory of its own, without a default to be missing.
+const CLI_OPTIONAL_VARIABLES: &[(CliKind, &str)] = &[(CliKind::Opencode, "OPENCODE_CONFIG_DIR")];
+
+/// Names the first variable a sandboxed run of `cli` needs in its account environment, with the default directory the
+/// CLI would write without it, or `None` when all are set.
+///
+/// A run without these variables would write the CLI's default directory, which the run must never write; the
+/// runtime refuses to start such a run and names the variable and the directory in the message.
+#[must_use]
+pub fn missing_cli_state(
+    cli: CliKind,
+    account_env: &BTreeMap<EnvName, String>,
+    home: &Path,
+) -> Option<(&'static str, PathBuf)> {
+    CLI_STATE_VARIABLES
+        .iter()
+        .filter(|(kind, _, _)| *kind == cli)
+        .find(|(_, name, _)| account_env_path(account_env, name).is_none())
+        .map(|(_, name, default)| (*name, home.join(default)))
+}
+
+/// Names the first variable a sandboxed run of `cli` needs in its account environment, or `None` when all are set.
+///
+/// See [`missing_cli_state`], which also names the default directory.
+#[must_use]
+pub fn missing_cli_variable(cli: CliKind, account_env: &BTreeMap<EnvName, String>) -> Option<&'static str> {
+    // The home only builds the directory of the answer, which this function does not return.
+    missing_cli_state(cli, account_env, Path::new("")).map(|(name, _)| name)
+}
+
+/// The directories a run of `cli` is granted through its account variables, with the variable that names each one.
+///
+/// Opencode's XDG variables name the parent of the directory the CLI uses, so the granted path is that parent's
+/// `opencode` directory. A variable whose value is not an absolute path grants nothing.
+#[must_use]
+pub fn cli_granted_paths(cli: CliKind, account_env: &BTreeMap<EnvName, String>) -> Vec<(&'static str, PathBuf)> {
+    let state = CLI_STATE_VARIABLES
+        .iter()
+        .filter(|(kind, _, _)| *kind == cli)
+        .map(|(_, name, _)| *name);
+    let optional = CLI_OPTIONAL_VARIABLES
+        .iter()
+        .filter(|(kind, _)| *kind == cli)
+        .map(|(_, name)| *name);
+    state
+        .chain(optional)
+        .filter_map(|name| {
+            let dir = account_env_path(account_env, name)?;
+            let granted = if name.starts_with("XDG_") { dir.join("opencode") } else { dir };
+            Some((name, granted))
+        })
+        .collect()
+}
+
+/// The directories a CLI writes when no variable moves them: a sandboxed run never writes these, and no grant may
+/// overlap them (not by a variable, not by an extra writable path, and not by a symbolic link: the runtime resolves
+/// the granted paths before it starts a run).
+///
+/// The list holds the session and login directories of each CLI, the Claude state file beside them, and `~/.opencode`,
+/// which holds the opencode binary.
+#[must_use]
+pub fn protected_cli_directories(home: &Path) -> Vec<PathBuf> {
+    let home = normalize_lexical(home);
+    [
+        ".claude",
+        ".claude.json",
+        ".codex",
+        ".gemini",
+        ".config/opencode",
+        ".local/share/opencode",
+        ".local/state/opencode",
+        ".opencode",
+    ]
+    .iter()
+    .map(|rel| home.join(rel))
+    .collect()
+}
+
+/// Whether `path` is equal to, inside, or an ancestor of one of `others`, comparing normalized paths.
+#[must_use]
+pub fn overlaps_any(path: &Path, others: &[PathBuf]) -> bool {
+    let path = normalize_lexical(path);
+    others.iter().any(|other| overlaps(&path, &normalize_lexical(other)))
 }
 
 /// Builds the deduplicated list of read-only paths for `full` mode.
@@ -496,41 +562,6 @@ fn build_readable(
     out.into_vec()
 }
 
-/// Names the first variable a sandboxed run of `cli` needs in its account environment, or `None` when all are set.
-///
-/// A run without these variables would write the CLI's default directory, which the run must never write; the
-/// runtime refuses to start such a run and names the variable in the message.
-#[must_use]
-pub fn missing_cli_variable(cli: CliKind, account_env: &BTreeMap<EnvName, String>) -> Option<&'static str> {
-    cli_state_variables(cli)
-        .iter()
-        .copied()
-        .find(|name| account_env_path(account_env, name).is_none())
-}
-
-/// The variables that move a CLI's session and login state out of its default directory.
-///
-/// Opencode keeps its state in three XDG directories, each of which a run must redirect.
-fn cli_state_variables(cli: CliKind) -> &'static [&'static str] {
-    match cli {
-        CliKind::Claude => &["CLAUDE_CONFIG_DIR"],
-        CliKind::Codex => &["CODEX_HOME"],
-        CliKind::Gemini => &["GEMINI_CLI_HOME"],
-        CliKind::Opencode => &["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"],
-    }
-}
-
-/// The directory a CLI uses when no variable redirects it, used to name it in the refusal of a start.
-#[must_use]
-pub fn cli_default_directory(cli: CliKind, home: &Path) -> PathBuf {
-    match cli {
-        CliKind::Claude => home.join(".claude"),
-        CliKind::Codex => home.join(".codex"),
-        CliKind::Gemini => home.join(".gemini"),
-        CliKind::Opencode => home.join(".config/opencode"),
-    }
-}
-
 /// Reads an absolute path from `account_env` for `name`, returning `None` when absent or not an absolute path.
 fn account_env_path(account_env: &BTreeMap<EnvName, String>, name: &str) -> Option<PathBuf> {
     let value = account_env
@@ -580,6 +611,8 @@ struct SafetyFilter {
     secrets: Vec<PathBuf>,
     /// Shared build inputs that remain readable but must never overlap a writable grant.
     shared_build_caches: Vec<PathBuf>,
+    /// Directories a CLI writes by default (see [`protected_cli_directories`]): no writable grant may overlap them.
+    protected_cli: Vec<PathBuf>,
     /// Normalized `AGENTS_HOME`.
     agents_home: PathBuf,
     /// Normalized repository checkout outside its git directory, if any.
@@ -600,6 +633,7 @@ impl SafetyFilter {
         Self {
             secrets,
             shared_build_caches: shared_build_caches(&home),
+            protected_cli: protected_cli_directories(&home),
             agents_home,
             repo_checkout: task.repo_checkout.as_ref().map(|p| normalize_lexical(p.as_path())),
             git_common_dir: task.git_common_dir.as_ref().map(|p| normalize_lexical(p.as_path())),
@@ -634,6 +668,9 @@ impl SafetyFilter {
         }
         let norm = normalize_lexical(path);
         if self.shared_build_caches.iter().any(|cache| overlaps(&norm, cache)) {
+            return false;
+        }
+        if self.protected_cli.iter().any(|dir| overlaps(&norm, dir)) {
             return false;
         }
         if let Some(git_dir) = &self.git_common_dir {
