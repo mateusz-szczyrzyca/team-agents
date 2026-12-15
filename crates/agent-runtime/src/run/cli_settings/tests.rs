@@ -385,9 +385,9 @@ fn overlapping_settings_runs_cannot_capture_a_planted_hook() {
     std::fs::create_dir(&hooks).unwrap();
     std::fs::write(hooks.join("x"), b"planted").unwrap();
     let second = take_trusted(vec![hooks.clone()], &dir.path().join("second"), &trusted);
-    assert!(matches!(second, Err(RunError::CliSettings { path, source })
-        if path == hooks && source.kind() == io::ErrorKind::WouldBlock));
-    assert_eq!(first.restore().unwrap(), vec![hooks.clone()]);
+    assert!(matches!(second, Err(RunError::CliSettingsChanged { files }) if files == vec![hooks.clone()]));
+    assert!(!hooks.exists());
+    assert_eq!(first.restore().unwrap(), Vec::<PathBuf>::new());
     assert!(!hooks.exists());
     let next = take_trusted(vec![hooks], &dir.path().join("next"), &trusted).unwrap();
     assert_eq!(next.restore().unwrap(), Vec::<PathBuf>::new());
