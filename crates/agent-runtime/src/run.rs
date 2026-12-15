@@ -8,6 +8,7 @@
 
 pub mod activity;
 mod call_steps;
+mod cli_settings;
 pub mod compose;
 pub mod context;
 mod hold;
