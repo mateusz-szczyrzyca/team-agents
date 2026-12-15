@@ -106,7 +106,7 @@ fn settings_paths(cli: CliKind, home: &Path, env: &BTreeMap<String, String>) -> 
 struct SettingsRoots {
     /// Files and trees whose command-bearing contents are protected.
     paths: Vec<PathBuf>,
-    /// Exact subtrees left to the CLI, relative to its effective configuration home.
+    /// Exact subtrees left to the CLI: Claude's sync paths and `OpenCode`'s package trees.
     excluded: Vec<PathBuf>,
 }
 
@@ -126,11 +126,21 @@ impl SettingsRoots {
                 .iter()
                 .map(|path| cli_home(home, env, "CLAUDE_CONFIG_DIR", ".claude").join(path))
                 .collect()
+            } else if cli == CliKind::Opencode {
+                opencode_package_trees(home, env)
             } else {
                 Vec::new()
             },
         }
     }
+}
+
+/// The package trees `OpenCode` installs into its configuration directories: its plugin SDK's dependencies, with npm's
+/// executable links. The CLI rewrites them itself; `package.json`, which names what it installs, stays protected.
+fn opencode_package_trees(home: &Path, env: &BTreeMap<String, String>) -> Vec<PathBuf> {
+    let mut roots = vec![cli_home(home, env, "XDG_CONFIG_HOME", ".config").join("opencode")];
+    roots.extend(env_path(env, "OPENCODE_CONFIG_DIR"));
+    roots.into_iter().map(|root| root.join("node_modules")).collect()
 }
 
 impl From<Vec<PathBuf>> for SettingsRoots {
