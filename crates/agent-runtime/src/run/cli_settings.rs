@@ -241,6 +241,14 @@ struct Budget {
 }
 
 impl Budget {
+    /// Refuses another untrusted node before descending or allocating.
+    fn check(&self, depth: usize) -> io::Result<()> {
+        if depth > MAX_DEPTH || self.entries == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "settings entry or depth limit exceeded"));
+        }
+        Ok(())
+    }
+
     /// A fresh bounded scan of settings.
     fn new() -> Self {
         Self {
@@ -309,12 +317,7 @@ fn run_settings_io(fallback: &Path, source: io::Error) -> RunError {
 
 /// Reads one filesystem node; recursive calls preserve the offending child's path.
 fn read_entry_inner(path: &Path, budget: &mut Budget, depth: usize, excluded: &[PathBuf]) -> io::Result<Option<Entry>> {
-    if depth > MAX_DEPTH || budget.entries == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "settings tree exceeds entry or depth limit",
-        ));
-    }
+    budget.check(depth)?;
     budget.entries -= 1;
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -798,36 +801,35 @@ fn restore_root(
     path: &Path,
     original: Option<&Entry>,
     excluded: &[PathBuf],
-    _budget: &mut Budget,
-    _depth: usize,
+    budget: &mut Budget,
+    depth: usize,
 ) -> io::Result<bool> {
     if excluded.iter().any(|ignored| ignored == path) {
         return Ok(false);
     }
+    budget.check(depth).map_err(|error| settings_io(path, error))?;
     if excluded.iter().any(|ignored| ignored.parent() == Some(path)) {
-        return restore_partial(path, original, excluded);
+        return restore_partial(path, original, excluded, budget, depth);
     }
-    let current = match read_entry(path, &mut Budget::new(), 0, excluded) {
-        Ok(current) => current,
+    let (current, readable) = match read_entry(path, budget, depth, excluded) {
+        Ok(current) => (current, true),
+        // A partial scan failure must not trigger unbounded recursive deletion.
+        Err(error) if depth > 0 => return Err(error),
         Err(error) => {
-            // An unreadable or oversized replacement is repaired from the original, never accepted.
             tracing::warn!(?path, %error, "cannot compare changed CLI settings; restoring original");
-            remove_entry(path)?;
-            if let Some(entry) = original {
-                write_entry(path, entry, WriteMode::Restore)?;
-            }
-            return Ok(true);
+            (None, false)
         }
     };
     let is_json = path.file_name().is_some_and(|name| name == ".claude.json");
-    if original == current.as_ref()
-        || (is_json
-            && matches!(&current, None | Some(Entry::File { .. }))
-            && !differs(path, entry_bytes(original), entry_bytes(current.as_ref())))
+    if readable
+        && (original == current.as_ref()
+            || (is_json
+                && matches!(&current, None | Some(Entry::File { .. }))
+                && !differs(path, entry_bytes(original), entry_bytes(current.as_ref()))))
     {
         return Ok(false);
     }
-    let repaired = if is_json {
+    let repaired = if is_json && readable {
         repaired_json(original, current.as_ref())
     } else {
         None
@@ -839,55 +841,54 @@ fn restore_root(
     Ok(true)
 }
 
-/// Repairs children separately so excluded subtrees are never removed with their parent.
-fn restore_partial(path: &Path, original: Option<&Entry>, excluded: &[PathBuf]) -> io::Result<bool> {
-    let mut names = std::collections::BTreeSet::new();
-    let original_children = match original {
-        Some(Entry::Directory(children)) => Some(children),
-        None => None,
-        Some(Entry::File { .. } | Entry::Link) => {
-            let directory = match std::fs::symlink_metadata(path) {
-                Ok(meta) => meta.is_dir(),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-                Err(error) => return Err(settings_io(path, error)),
-            };
-            if !directory {
-                return restore_root(path, original, &[], &mut Budget::new(), 0);
-            }
-            return Err(settings_io(
-                path,
-                io::Error::new(io::ErrorKind::InvalidData, "partial settings root is not a directory"),
-            ));
-        }
+/// Streams current children, retaining only bounded baseline references and preserving excluded subtrees.
+fn restore_partial(
+    path: &Path,
+    original: Option<&Entry>,
+    excluded: &[PathBuf],
+    budget: &mut Budget,
+    depth: usize,
+) -> io::Result<bool> {
+    let current = match std::fs::symlink_metadata(path) {
+        Ok(meta) => Some(meta),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(settings_io(path, error)),
     };
-    if let Some(children) = original_children {
-        names.extend(children.keys().cloned());
+    let scalar = matches!(original, Some(Entry::File { .. } | Entry::Link));
+    if scalar && !current.as_ref().is_some_and(std::fs::Metadata::is_dir) {
+        return restore_root(path, original, &[], budget, depth);
     }
+    budget.entries -= 1;
+    let mut remaining = match original {
+        Some(Entry::Directory(children)) => children.iter().collect::<BTreeMap<_, _>>(),
+        _ => BTreeMap::new(),
+    };
     let mut changed = false;
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => {
+    match current {
+        Some(meta) if meta.is_dir() => {
             directory_access(path)?;
             for child in std::fs::read_dir(path)? {
-                names.insert(child?.file_name());
+                let child = child?;
+                let original = remaining.remove(&child.file_name());
+                changed |= restore_root(&child.path(), original, excluded, budget, depth + 1)?;
             }
         }
-        Ok(_) => {
+        Some(_) => {
             remove_entry(path)?;
             changed = true;
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(settings_io(path, error)),
+        None => {}
     }
-    for name in names {
-        let child = path.join(&name);
+    for (name, original) in remaining {
+        let child = path.join(name);
         if excluded.contains(&child) {
             continue;
         }
-        let original = original_children.and_then(|children| children.get(&name));
-        if original.is_some() {
-            std::fs::create_dir_all(path)?;
-        }
-        changed |= restore_root(&child, original, excluded, &mut Budget::new(), 0)?;
+        std::fs::create_dir_all(path)?;
+        changed |= restore_root(&child, Some(original), excluded, budget, depth + 1)?;
+    }
+    if scalar && std::fs::read_dir(path)?.next().transpose()?.is_none() {
+        return restore_root(path, original, &[], budget, depth);
     }
     Ok(changed)
 }

@@ -237,7 +237,9 @@ Also writable: the temporary directory; private build caches under `tasks/<task>
   are equivalent to absent maps, including within project entries.
   Session files outside these roots are retained, and `off` does not
   copy, compare or restore settings. Baseline settings containing symlinks or exceeding 64 MiB, 8192 entries or
-  32 directory levels refuse launch; oversized or unreadable additions are restored from the original copy.
+  32 directory levels refuse launch. Whole-root oversized or unreadable additions are restored from the original
+  copy. Partial plugin and skill repair shares these limits across children and stops on a comparison error;
+  subsequent launches still require a clean comparison with the retained baseline before starting their CLI.
 - **Readable places (`full` only, besides writable places).** System directories (`/usr`, `/bin`, `/sbin`, `/lib*`,
   `/etc`, `/opt`, `/proc`, `/sys`, `/dev`, `/var`, `/snap` where present) and the useful subdirectories of `/run`
   (`/run/systemd`, `/run/resolvconf`, `/run/NetworkManager`, `/run/dbus`, `/run/lock`; `/run` as a whole and
