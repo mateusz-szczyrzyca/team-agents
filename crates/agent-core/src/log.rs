@@ -379,6 +379,9 @@ pub enum LogEvent {
     /// the run proceeds anyway. Fields: `task`, `run`, `common`, `reason` (`busy`, `unexpected`, `io_error`,
     /// `task_failed`), and optionally `operation` and `error`.
     PackedRefsNotRelocated,
+    /// A sandboxed run changed protected CLI settings and the changes were undone. Fields: `task`, `run`,
+    /// `agent`, `files`.
+    CliSettingsChanged,
     /// A base cache differed from the server and was repaired. Fields: `repo`, `base`, `found`, `remote`, `task`.
     BaseRefMoved,
     /// The captured gate summary does not match the judged commit's runnable test count.
@@ -417,6 +420,7 @@ impl LogEvent {
             | Self::TeamNotStarted
             | Self::NotificationFailed
             | Self::SandboxUnavailable
+            | Self::CliSettingsChanged
             | Self::BusHostFailed => LogLevel::Error,
             Self::CliOutputUnreadable
             | Self::RunEndedWithoutStatus
