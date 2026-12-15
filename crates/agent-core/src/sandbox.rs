@@ -145,7 +145,10 @@ impl SandboxRules {
     /// swapped task's branch (#860), without the filter of user-supplied paths: that filter refuses everything inside
     /// the repository's checkout, where the git common directory usually lies. Never pass a configured path here.
     #[must_use]
-    pub fn with_trusted_writable(self, _place: AbsolutePath) -> Self {
+    pub fn with_trusted_writable(mut self, place: AbsolutePath) -> Self {
+        if !self.writable.contains(&place) {
+            self.writable.push(place);
+        }
         self
     }
 
