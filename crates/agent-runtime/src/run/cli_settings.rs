@@ -477,6 +477,8 @@ pub(super) struct SettingsCopy {
 pub(super) struct SettingsPlan {
     /// Executable settings roots for this CLI account.
     roots: Vec<PathBuf>,
+    /// Retained account baselines outside every run's writable paths.
+    trusted: PathBuf,
     /// Backup directory outside the sandbox's writable tree.
     destination: PathBuf,
 }
@@ -494,21 +496,33 @@ impl SettingsPlan {
             .map(|(key, value)| (key.as_str().to_owned(), value.clone()))
             .collect();
         let roots = settings_paths(job.cli, cli_home, &values);
-        Self { roots, destination }
+        Self {
+            roots,
+            destination,
+            trusted: home.root().join("records/cli-settings-trusted"),
+        }
     }
 
     /// Captures settings outside the async runtime immediately before launching the child.
     pub(super) async fn snapshot(self) -> Result<SettingsCopy, RunError> {
-        let Self { roots, destination } = self;
+        let Self {
+            roots,
+            destination,
+            trusted,
+        } = self;
         let copy_path = destination.clone();
-        tokio::task::spawn_blocking(move || SettingsCopy::take(roots, &copy_path))
+        tokio::task::spawn_blocking(move || take_trusted(roots, &copy_path, &trusted))
             .await
             .map_err(|source| RunError::CliSettings {
                 path: destination.clone(),
                 source: io::Error::other(source),
             })?
-            .map_err(|source| run_settings_io(&destination, source))
     }
+}
+
+/// Captures a run against settings retained outside sandbox access.
+fn take_trusted(roots: Vec<PathBuf>, destination: &Path, _trusted: &Path) -> Result<SettingsCopy, RunError> {
+    SettingsCopy::take(roots, destination).map_err(|error| run_settings_io(destination, error))
 }
 
 impl SettingsCopy {

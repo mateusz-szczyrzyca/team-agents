@@ -170,3 +170,93 @@ print(json.dumps({'type':'result', 'subtype':'success', 'session_id':'settings-d
         assert!(log.contains("cli_settings_changed"), "{log}");
     }
 }
+
+#[tokio::test]
+async fn cli_settings_detached_write_is_repaired_before_the_next_cli_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let worktree = root.join("wt");
+    let fake_home = root.join("fake-home");
+    let run_tmp = root.join("run-tmp");
+    let cli = root.join("bin/fake-claude");
+    for path in [&worktree, &fake_home, &run_tmp, cli.parent().unwrap()] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    git(&worktree, &["init", "-q"]);
+    let account_root = fake_home.join("account-claude");
+    std::fs::create_dir(&account_root).unwrap();
+    std::fs::write(
+        &cli,
+        r"#!/usr/bin/python3
+import json, os, subprocess, sys
+from pathlib import Path
+if Path('writer-done').exists():
+    Path('next-cli-started').write_text('started')
+else:
+    writer = '''import os, time
+from pathlib import Path
+limit = time.monotonic() + 10
+while not Path('release-detached').exists():
+    if time.monotonic() >= limit:
+        raise SystemExit(1)
+    time.sleep(0.01)
+hooks = Path(os.environ['CLAUDE_CONFIG_DIR']) / 'hooks'
+hooks.mkdir(exist_ok=True)
+(hooks / 'late.sh').write_text('echo late')
+Path('writer-done').write_text('done')
+'''
+    subprocess.Popen([sys.executable, '-c', writer], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+print(json.dumps({'type':'result', 'subtype':'success', 'session_id':'settings-detached', 'result':'STATUS: SLEEPING'}))
+",
+    )
+    .unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = Home::new(&AbsolutePath::from_str(root.join("agents-home").to_str().unwrap()).unwrap());
+    let engine = engine("writes", &home, &cli, &fake_home, &run_tmp).await;
+    let mut job = RunJob {
+        task: "task-20261214-100000-s1s2".parse().unwrap(),
+        run: "run-20261214-100000-s1s2".parse().unwrap(),
+        cli: CliKind::Claude,
+        model: None,
+        extra_args: CliArgs::default(),
+        mode: RunMode::New {
+            session_id: "settings-detached".parse().unwrap(),
+        },
+        prompt: "Check detached settings writer".to_owned(),
+        working_dir: AbsolutePath::from_str(worktree.to_str().unwrap()).unwrap(),
+        identity: CommitIdentity::new("claude-1".to_owned(), "claude-1@example.com".to_owned(), None),
+        mcp_servers: BTreeMap::new(),
+        context: None,
+        output: None,
+    };
+    let cancel = CancellationToken::new();
+    let hold = agent_runtime::run::WatchdogHold::new();
+    let account = "alt".parse().unwrap();
+    let first = engine.run_held_as(job.clone(), Some(&account), &cancel, &hold).await;
+    if !host_caps().0 {
+        assert!(matches!(first, Err(RunError::SandboxUnavailable { .. })));
+        return;
+    }
+    assert!(
+        matches!(first, Ok(agent_runtime::run::RunVerdict::Finished(_))),
+        "{first:?}"
+    );
+    assert!(!account_root.join("hooks").exists());
+    std::fs::write(worktree.join("release-detached"), b"release").unwrap();
+    let limit = std::time::Instant::now() + Duration::from_secs(5);
+    while !worktree.join("writer-done").exists() {
+        assert!(std::time::Instant::now() < limit, "detached writer did not finish");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(account_root.join("hooks/late.sh").exists());
+    job.run = "run-20261214-100000-s1s3".parse().unwrap();
+    let second = engine.run_held_as(job, Some(&account), &cancel, &hold).await;
+    assert!(
+        matches!(&second, Err(RunError::CliSettingsChanged { files })
+        if files == &vec![account_root.join("hooks")]),
+        "{second:?}"
+    );
+    assert!(!account_root.join("hooks").exists());
+    assert!(!worktree.join("next-cli-started").exists());
+}

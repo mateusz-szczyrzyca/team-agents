@@ -375,3 +375,70 @@ fn repaired_claude_json_restores_original_private_mode() {
     assert_eq!(copy.restore().unwrap(), vec![path.clone()]);
     assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
 }
+
+#[test]
+fn overlapping_settings_runs_cannot_capture_a_planted_hook() {
+    let dir = tempfile::tempdir().unwrap();
+    let hooks = dir.path().join("hooks");
+    let trusted = dir.path().join("trusted");
+    let first = take_trusted(vec![hooks.clone()], &dir.path().join("first"), &trusted).unwrap();
+    std::fs::create_dir(&hooks).unwrap();
+    std::fs::write(hooks.join("x"), b"planted").unwrap();
+    let second = take_trusted(vec![hooks.clone()], &dir.path().join("second"), &trusted);
+    assert!(matches!(second, Err(RunError::CliSettings { path, source })
+        if path == hooks && source.kind() == io::ErrorKind::WouldBlock));
+    assert_eq!(first.restore().unwrap(), vec![hooks.clone()]);
+    assert!(!hooks.exists());
+    let next = take_trusted(vec![hooks], &dir.path().join("next"), &trusted).unwrap();
+    assert_eq!(next.restore().unwrap(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn retained_settings_baseline_repairs_late_writes_before_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("settings.json");
+    let hooks = dir.path().join("hooks");
+    let roots = vec![settings.clone(), hooks.clone()];
+    std::fs::write(&settings, b"original").unwrap();
+    std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let trusted = dir.path().join("trusted");
+    assert_eq!(
+        take_trusted(roots.clone(), &dir.path().join("first"), &trusted)
+            .unwrap()
+            .restore()
+            .unwrap(),
+        Vec::<PathBuf>::new()
+    );
+    std::fs::write(&settings, b"late edit").unwrap();
+    std::fs::create_dir(&hooks).unwrap();
+    std::fs::write(hooks.join("x"), b"late hook").unwrap();
+    let next = take_trusted(roots.clone(), &dir.path().join("second"), &trusted);
+    assert!(matches!(next, Err(RunError::CliSettingsChanged { files }) if files == roots));
+    assert_eq!(std::fs::read(&settings).unwrap(), b"original");
+    assert_eq!(
+        std::fs::metadata(&settings).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(!hooks.exists());
+    assert_eq!(
+        take_trusted(roots, &dir.path().join("third"), &trusted)
+            .unwrap()
+            .restore()
+            .unwrap(),
+        Vec::<PathBuf>::new()
+    );
+    for entry in std::fs::read_dir(trusted).unwrap() {
+        assert_eq!(entry.unwrap().metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn trusted_snapshot_run_error_reports_the_nested_settings_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let skills = dir.path().join("skills");
+    std::fs::create_dir(&skills).unwrap();
+    let link = skills.join("unsafe");
+    std::os::unix::fs::symlink("/unrelated", &link).unwrap();
+    let result = take_trusted(vec![skills], &dir.path().join("backup"), &dir.path().join("trusted"));
+    assert!(matches!(result, Err(RunError::CliSettings { path, .. }) if path == link));
+}
