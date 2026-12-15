@@ -25,6 +25,7 @@ fn verification_rules_allow_only_verification_places_and_request_all_scopes() {
                 places.test_lock[0].clone(),
                 places.test_lock[1].clone(),
                 places.test_lock[2].clone(),
+                "/tmp/tam".parse().expect("socket root"),
             ]
         );
         assert_eq!(

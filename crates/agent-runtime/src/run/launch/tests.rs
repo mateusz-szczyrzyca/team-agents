@@ -2011,7 +2011,7 @@ claude = \"/usr/bin/true\"
             .process
             .env;
         let task_dir = parts.store.home().task_dir(&job.task);
-        let socket_dir = std::path::PathBuf::from(format!("/tmp/tam-{task}"));
+        let socket_dir = std::path::PathBuf::from(format!("/tmp/tam/{task}"));
         (
             TaskLaunch {
                 env,

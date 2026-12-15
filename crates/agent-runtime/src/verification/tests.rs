@@ -228,7 +228,7 @@ async fn verification_wraps_the_command_with_daemon_rules_and_machine_lock_place
         serde_json::json!({
             "version": 1,
             "writable": [verification.directory().as_path(), Path::new(tmp), Path::new("/dev/null"), lock.as_path(),
-                PathBuf::from(format!("{}.queue", lock.as_path().display())), PathBuf::from(format!("{}.progress", lock.as_path().display()))],
+                PathBuf::from(format!("{}.queue", lock.as_path().display())), PathBuf::from(format!("{}.progress", lock.as_path().display())), PathBuf::from("/tmp/tam")],
             "readable": null, "connectable": [], "scopes": ["signals", "abstract_sockets", "unix_paths"]
         })
     );
