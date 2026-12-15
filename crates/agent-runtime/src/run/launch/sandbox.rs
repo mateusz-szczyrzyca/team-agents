@@ -415,7 +415,8 @@ fn account_variables(parts: &EngineParts, context: &ResolvedContext) -> BTreeMap
 /// so a path that does not exist yet resolves to where it would be created.
 ///
 /// # Errors
-/// [`RunError::Io`] when an existing part of the path cannot be inspected, or the path has no existing ancestor.
+/// [`RunError::SandboxPathUnresolved`] when an existing part of the path cannot be inspected, or the path has no
+/// existing ancestor.
 async fn resolve_through_links(path: &Path) -> Result<PathBuf, RunError> {
     let mut existing = path.to_path_buf();
     let mut missing: Vec<std::ffi::OsString> = Vec::new();
