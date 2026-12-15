@@ -133,16 +133,7 @@ impl Owner {
         round: &agent_core::state::Round,
         ledger: &agent_core::state::Findings,
     ) -> agent_core::review_response::opinion::HumanAcceptances {
-        let mut questions = Vec::new();
-        for (_, member) in team.members_in(round.id()) {
-            for question in member.questions() {
-                if matches!(question.state(), agent_core::state::QuestionState::Answered { at, .. } if *at >= round.opened_at())
-                {
-                    questions.push((member.task().clone(), question.number()));
-                }
-            }
-        }
-        read_human_acceptances(self.parts.store.home(), &questions, ledger)
+        read_human_acceptances(self.parts.store.home(), &answered_since(team, round), ledger)
     }
 
     /// Validates the latest completed fix response once, without consuming another fix pass.
@@ -491,8 +482,18 @@ fn answered_since(
     team: &agent_core::state::Team,
     round: &agent_core::state::Round,
 ) -> Vec<(agent_core::ids::TaskId, std::num::NonZeroU32)> {
-    let _ = (team, round);
-    Vec::new()
+    team.members_in(round.id())
+        .into_iter()
+        .flat_map(|(_, member)| {
+            member
+                .questions()
+                .iter()
+                .filter(|question| {
+                    matches!(question.state(), agent_core::state::QuestionState::Answered { at, .. } if *at >= round.opened_at())
+                })
+                .map(move |question| (member.task().clone(), question.number()))
+        })
+        .collect()
 }
 
 /// The most bytes read from the human's copy of a questions file to find the findings it accepts.
