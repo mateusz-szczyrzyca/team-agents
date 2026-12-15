@@ -3873,3 +3873,126 @@ async fn a_queued_gate_of_a_coordinator_whose_run_ended_still_runs() {
     assert_eq!(coord_record.result.outcome, GateOutcome::Passed);
     assert!(rig.record_file(1).exists());
 }
+
+#[tokio::test]
+async fn a_queued_gate_of_a_reviewer_whose_run_is_live_still_runs() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.worktree(4);
+
+    let mut state = crate::fixtures::team_state();
+    state
+        .find_task_mut(&task(4))
+        .unwrap()
+        .1
+        .begin_run(crate::fixtures::run(4), crate::fixtures::at(1), None)
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+    rig.start();
+
+    let started = rig.home.root().join("gate1.started");
+    let release = rig.home.root().join("gate1.release");
+
+    let answer1 = rig.ask(
+        1,
+        &format!("touch {started:?}; while [ ! -f {release:?} ]; do sleep 0.05; done"),
+        LONG,
+    );
+    eventually("the first gate to start", || started.is_file()).await;
+
+    let answer4 = rig.ask(4, "echo reviewer_still_runs", LONG);
+    std::fs::write(&release, "").unwrap();
+
+    let _first = recorded(answer1).await;
+    let reviewer_record = recorded(answer4).await;
+
+    assert_eq!(reviewer_record.result.outcome, GateOutcome::Passed);
+    assert!(rig.record_file(4).exists(), "the live reviewer's gate must be recorded");
+}
+
+#[tokio::test]
+async fn a_queued_gate_of_an_investigator_whose_run_is_live_still_runs() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.worktree(5);
+
+    let mut state = crate::fixtures::team_state();
+    state
+        .add_reviewer(
+            &team_id(0),
+            crate::fixtures::member(5, crate::fixtures::investigator("inv-gemini")).with_role(Role::Investigator),
+        )
+        .unwrap();
+    state
+        .find_task_mut(&task(5))
+        .unwrap()
+        .1
+        .begin_run(crate::fixtures::run(5), crate::fixtures::at(1), None)
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+    rig.start();
+
+    let started = rig.home.root().join("gate1.started");
+    let release = rig.home.root().join("gate1.release");
+
+    let answer1 = rig.ask(
+        1,
+        &format!("touch {started:?}; while [ ! -f {release:?} ]; do sleep 0.05; done"),
+        LONG,
+    );
+    eventually("the first gate to start", || started.is_file()).await;
+
+    let answer5 = rig.ask(5, "echo investigator_still_runs", LONG);
+    std::fs::write(&release, "").unwrap();
+
+    let _first = recorded(answer1).await;
+    let investigator_record = recorded(answer5).await;
+
+    assert_eq!(investigator_record.result.outcome, GateOutcome::Passed);
+    assert!(rig.record_file(5).exists(), "the live investigator's gate must be recorded");
+}
+
+#[tokio::test]
+async fn a_queued_gate_of_a_reviewer_whose_run_ended_still_runs_when_the_state_cannot_be_read() {
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(4);
+
+    let mut state = crate::fixtures::team_state();
+    state
+        .find_task_mut(&task(4))
+        .unwrap()
+        .1
+        .begin_run(crate::fixtures::run(4), crate::fixtures::at(1), None)
+        .unwrap();
+    state
+        .find_task_mut(&task(4))
+        .unwrap()
+        .1
+        .end_run(
+            crate::fixtures::at(2),
+            RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+
+    let (job, answer) = rig.job(4, "echo reviewer_runs_without_state", LONG);
+    std::fs::write(rig.home.state_file(), "{ this is not a state file").unwrap();
+    rig.start();
+    rig.queue.enqueue(job).unwrap();
+
+    let record = recorded(answer).await;
+
+    assert_eq!(record.result.outcome, GateOutcome::Passed);
+    assert!(
+        rig.record_file(4).exists(),
+        "a gate whose state cannot be read is run, not dropped"
+    );
+}
