@@ -710,8 +710,8 @@ impl Owner {
             }
             None => Vec::new(),
         };
-        let folder = self.parts.store.home().task_dir(task);
-        let (answers, answers_left_out) = newest_shown(read_answers(&folder, task).await?, ANSWERS_SHOWN);
+        let (answers, answers_left_out) =
+            newest_shown(read_task_answers(self.parts.store.home(), task).await?, ANSWERS_SHOWN);
         Ok(BriefingHistory {
             runs,
             runs_left_out,
@@ -1354,6 +1354,10 @@ async fn read_task_answers(
     home: &agent_runtime::store::Home,
     task: &TaskId,
 ) -> Result<Vec<AnswerLine>, BriefingProblem> {
+    let answers = read_answers(&home.records_dir(task), task).await?;
+    if !answers.is_empty() {
+        return Ok(answers);
+    }
     read_answers(&home.task_dir(task), task).await
 }
 
