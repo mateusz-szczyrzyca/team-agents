@@ -2891,7 +2891,7 @@ the command’s writable paths in `gate-<n>.sandbox`. A gate that does not pass 
 second-run pass; older task directories without that optional file remain readable. A tree is not clean when a file is changed or untracked, when a merge waits to be committed
 or when the gate itself changed the tree or `HEAD`: such a gate may run, but its pass is not a pass of the commit. A run
 that waits for its own gate is never cut by the watchdog. The command succeeds for a pass and fails (status 1) for a
-failure, a timeout and a refusal. The command says first where the result is recorded: a model CLI cuts a shell command that runs long (the Bash tool of Claude Code has a time limit, in minutes, and a gate may take 30) while the gate goes on, and the agent uses the command's reported result; full sandbox mode cannot read the protected record.
+failure, a timeout and a refusal. The command says first where the result is recorded: a model CLI cuts a shell command that runs long (the Bash tool of Claude Code has a time limit, in minutes, and a gate may take 30) while the gate goes on, and the agent uses the command's reported result; full sandbox mode cannot read the protected record. When a gate ends after the run that asked for it, the harness wakes the team member or coordinator with the result (on failure, or on a pass after `STATUS: SLEEPING`); a reviewer or investigator is not woken.
 
 A gate is not run again when its answer is already known. When the tree is clean, `HEAD` is the commit of the task's
 last gate and the gate command has not changed, a gate that passed there is answered with that pass, and one that failed
