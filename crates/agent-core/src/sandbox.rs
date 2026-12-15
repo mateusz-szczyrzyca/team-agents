@@ -321,8 +321,11 @@ pub fn verification_rules(places: &VerificationPlaces) -> SandboxRules {
         places.null_device.clone(),
     ];
     writable.extend(places.test_lock.iter().cloned());
-    // The nested test runs of the gate create their tasks' socket directories here (see `CLI_SOCKET_ROOT`).
-    writable.push(AbsolutePath::literal(CLI_SOCKET_ROOT));
+    // The nested test runs of the gate create their tasks' socket directories here (see `cli_socket_root`). A
+    // temporary directory that is not absolute grants nothing; the runtime then fails when it creates the root.
+    if let Some(root) = AbsolutePath::from_absolute(cli_socket_root()) {
+        writable.push(root);
+    }
     SandboxRules {
         version: SANDBOX_RULES_VERSION,
         writable,
@@ -339,12 +342,12 @@ pub fn verification_rules(places: &VerificationPlaces) -> SandboxRules {
 #[cfg(test)]
 mod verification_tests;
 
-/// Directory of the sockets a CLI binds in its task (item 7.1): `/tmp/tam/<task name>`, granted only to the CLIs
-/// that bind sockets under `/tmp`; `None` when the task directory has no name.
+/// Directory of the sockets a CLI binds in its task (item 7.1): `<socket root>/<task name>`, granted only to the CLIs
+/// that bind sockets under the temporary directory; `None` when the task directory has no name.
 #[must_use]
 pub fn cli_socket_dir(task_dir: &AbsolutePath) -> Option<PathBuf> {
     let name = task_dir.as_path().file_name()?;
-    Some(Path::new(CLI_SOCKET_ROOT).join(name))
+    Some(cli_socket_root().join(name))
 }
 
 /// Whether `cli` binds its sockets under a fixed `/tmp` path and so needs [`cli_socket_dir`] (item 7.1). claude
@@ -361,14 +364,20 @@ pub const fn cli_uses_socket_dir(cli: CliKind) -> bool {
 /// The directory under `/tmp` that holds the socket directories of all tasks, one per task. The daemon creates it
 /// private before a verification or a run starts, and no run is granted it: only its own task's directory. Short, so
 /// that opencode's socket path (`<dir>/opencode-pty-<uid>/<32 hex>.sock`) fits its length limit.
-pub const CLI_SOCKET_ROOT: &str = "/tmp/tam";
-
-/// Root of the CLI socket directories for a daemon whose temporary directory is `temp_dir`: `<temp_dir>/tam`.
-/// Derived from the daemon's own temporary directory so that a nested daemon under the gate writes only where its
-/// verification may write.
+/// Root of the CLI socket directories for a daemon whose temporary directory is `temp_dir`: `<temp_dir>/tam`. Derived
+/// from the daemon's own temporary directory, so a nested daemon under the gate writes only where its verification may
+/// write, and the daemon in production keeps `/tmp/tam`. Short, so that opencode's socket path fits its length limit.
 #[must_use]
-pub fn cli_socket_root_in(_temp_dir: &Path) -> PathBuf {
-    PathBuf::new()
+pub fn cli_socket_root_in(temp_dir: &Path) -> PathBuf {
+    temp_dir.join("tam")
+}
+
+/// The root of the CLI socket directories of this daemon: [`cli_socket_root_in`] of its temporary directory, which is
+/// `$TMPDIR` or `/tmp`. The daemon creates it private before a verification or a run starts, and no run is granted it:
+/// only its own task's directory.
+#[must_use]
+pub fn cli_socket_root() -> PathBuf {
+    cli_socket_root_in(&std::env::temp_dir())
 }
 
 /// Builds the deduplicated list of writable paths for both `writes` and `full` modes.
