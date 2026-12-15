@@ -1853,4 +1853,182 @@ claude = \"/usr/bin/true\"
             Some(AgentName::from_str("second-codex").expect("agent"))
         );
     }
+
+    // Rule (#889): a sandboxed run keeps the previous `sandbox-status` intact while preparing its next run,
+    // replacing it atomically only when the new plan is ready.
+    #[tokio::test]
+    async fn a_sandboxed_run_replaces_the_previous_status_without_removing_it_first() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        let fake_bin = dir.path().join("fake-bin");
+        for path in [&worktree, &fake_home, &fake_bin] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"full\"\n").await;
+        let status_path = parts.store.home().sandbox_status_file(&job.task);
+        std::fs::create_dir_all(status_path.parent().expect("task dir")).expect("create task dir");
+        std::fs::write(&status_path, "old\n").expect("write old sandbox-status");
+
+        let entered_fifo = dir.path().join("entered.fifo");
+        let release_fifo = dir.path().join("release.fifo");
+        let marker = dir.path().join("entered.marker");
+        for fifo in [&entered_fifo, &release_fifo] {
+            let status = Command::new("mkfifo").arg(fifo).status().expect("mkfifo");
+            assert!(status.success(), "mkfifo failed for {}", fifo.display());
+        }
+
+        let real_git = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+            .map(|entry| entry.join("git"))
+            .find(|candidate| candidate.is_file())
+            .expect("real git on PATH");
+        let fake_git = fake_bin.join("git");
+        std::fs::write(
+            &fake_git,
+            "#!/bin/sh\nif [ ! -f \"$FAKE_GIT_MARKER\" ]; then\n    : > \"$FAKE_GIT_MARKER\"\n    printf 'entered\\n' > \"$FAKE_GIT_ENTERED\"\n    read _ < \"$FAKE_GIT_RELEASE\"\nfi\nexec \"$FAKE_GIT_REAL\" \"$@\"\n",
+        )
+        .expect("write fake git");
+        std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).expect("chmod fake git");
+
+        let env_name = |name: &str| agent_core::config::EnvName::from_str(name).expect("env name");
+        let path_with_fake = format!("{}:{}", fake_bin.display(), std::env::var("PATH").expect("PATH"));
+        let git = crate::git::Git::new(job.working_dir.clone(), job.identity.clone())
+            .with_env(env_name("PATH"), path_with_fake)
+            .with_env(env_name("FAKE_GIT_MARKER"), marker.display().to_string())
+            .with_env(env_name("FAKE_GIT_ENTERED"), entered_fifo.display().to_string())
+            .with_env(env_name("FAKE_GIT_RELEASE"), release_fifo.display().to_string())
+            .with_env(env_name("FAKE_GIT_REAL"), real_git.display().to_string());
+
+        let mut spec = crate::process::ProcessSpec {
+            program: agent_core::config::Program::from_str("/usr/bin/true").expect("program"),
+            args: Vec::new(),
+            env: BTreeMap::from([(env_name("HOME"), fake_home.display().to_string())]),
+            working_dir: job.working_dir.clone(),
+            stdout_file: dir.path().join("stdout.log"),
+            stderr_file: dir.path().join("stderr.log"),
+        };
+
+        let apply_fut = super::super::sandbox::apply_sandbox_with_git(
+            &parts,
+            &job,
+            &git,
+            Some(&ctx),
+            Some(full_kernel()),
+            &mut spec,
+        );
+        tokio::pin!(apply_fut);
+
+        let entered = tokio::task::spawn_blocking({
+            let entered_fifo = entered_fifo.clone();
+            move || std::fs::read_to_string(&entered_fifo)
+        });
+        tokio::pin!(entered);
+
+        let reached = tokio::select! {
+            result = &mut apply_fut => panic!("apply_sandbox_with_git finished before calling git: {result:?}"),
+            result = &mut entered => result.expect("join entered").expect("read entered fifo"),
+        };
+        assert_eq!(reached.trim(), "entered");
+
+        let mid_status = std::fs::read_to_string(&status_path);
+
+        // Release the blocked git child before asserting so a failing assertion never strands it.
+        tokio::task::spawn_blocking({
+            let release_fifo = release_fifo.clone();
+            move || std::fs::write(&release_fifo, "go\n")
+        })
+        .await
+        .expect("join release")
+        .expect("write release fifo");
+
+        let apply_result = apply_fut.await;
+
+        assert_eq!(
+            mid_status.as_deref().ok(),
+            Some("old\n"),
+            "sandbox-status must still hold `old` while preparation is in progress: {mid_status:?}"
+        );
+        assert!(
+            matches!(apply_result, Ok(Some(_))),
+            "sandboxed preparation must succeed: {apply_result:?}"
+        );
+        let new_status = std::fs::read_to_string(&status_path).expect("new sandbox-status");
+        assert_eq!(
+            new_status,
+            "sandbox: full (files, signals, abstract_sockets, unix_paths)\n"
+        );
+    }
+
+    // Rule (#889): an unsandboxed run removes stale `sandbox-status` and `sandbox-rules.json`.
+    #[tokio::test]
+    async fn an_unsandboxed_run_removes_the_stale_status_and_rules() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"off\"\n").await;
+        let status_path = parts.store.home().sandbox_status_file(&job.task);
+        let rules_path = parts.store.home().sandbox_rules_file(&job.task);
+        std::fs::create_dir_all(status_path.parent().expect("task dir")).expect("create task dir");
+        std::fs::write(&status_path, "old\n").expect("write stale sandbox-status");
+        std::fs::write(&rules_path, "{}\n").expect("write stale sandbox-rules.json");
+
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("off mode prepares");
+
+        assert!(!status_path.exists(), "off mode must remove stale sandbox-status");
+        assert!(!rules_path.exists(), "off mode must remove stale sandbox-rules.json");
+    }
+
+    // Rule (#889): a refused run returns its refusal error unchanged and removes stale sandbox files.
+    #[tokio::test]
+    async fn a_refused_run_removes_the_stale_status_and_rules() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+
+        let (mut parts, job, ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        parts.config = Arc::new(
+            Config::from_toml_str(
+                "[sandbox]\nmode = \"writes\"\n[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"/usr/bin/true\"\n",
+            )
+            .expect("config without account"),
+        );
+        let status_path = parts.store.home().sandbox_status_file(&job.task);
+        let rules_path = parts.store.home().sandbox_rules_file(&job.task);
+        std::fs::create_dir_all(status_path.parent().expect("task dir")).expect("create task dir");
+        std::fs::write(&status_path, "old\n").expect("write stale sandbox-status");
+        std::fs::write(&rules_path, "{}\n").expect("write stale sandbox-rules.json");
+
+        let Err(error) = prepare(&parts, &job, None, Some(&ctx), Some(full_kernel())).await else {
+            panic!("missing CLI variable must refuse the run");
+        };
+
+        assert!(
+            matches!(
+                error,
+                RunError::SandboxCliVariableMissing {
+                    variable: "CLAUDE_CONFIG_DIR",
+                    ..
+                }
+            ),
+            "refusal error must be returned unchanged: {error:?}"
+        );
+        assert!(!status_path.exists(), "refused run must remove stale sandbox-status");
+        assert!(!rules_path.exists(), "refused run must remove stale sandbox-rules.json");
+    }
 }
