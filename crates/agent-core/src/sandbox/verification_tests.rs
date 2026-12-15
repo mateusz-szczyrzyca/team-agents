@@ -1,6 +1,8 @@
 //! Exact filesystem policy for commit verification.
 
 use super::{SandboxScope, VerificationPlaces, verification_rules};
+use crate::config::AbsolutePath;
+use crate::sandbox::cli_socket_root;
 
 #[test]
 fn verification_rules_allow_only_verification_places_and_request_all_scopes() {
@@ -25,7 +27,7 @@ fn verification_rules_allow_only_verification_places_and_request_all_scopes() {
                 places.test_lock[0].clone(),
                 places.test_lock[1].clone(),
                 places.test_lock[2].clone(),
-                "/tmp/tam".parse().expect("socket root"),
+                AbsolutePath::from_absolute(cli_socket_root()).expect("socket root"),
             ]
         );
         assert_eq!(

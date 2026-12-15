@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::str::FromStr;
 
-use crate::sandbox::{cli_socket_dir, cli_socket_root_in};
+use crate::sandbox::{cli_socket_dir, cli_socket_root, cli_socket_root_in};
 
 use crate::config::{AbsolutePath, EnvName, SandboxMode, SandboxPath};
 use crate::ids::AgentName;
@@ -1142,7 +1142,7 @@ fn temporary_files_and_serena_data_are_not_granted_outside_the_task() {
 #[test]
 fn cli_socket_directory_is_granted_only_to_the_clis_that_bind_sockets_in_tmp() {
     let task = base_task();
-    let socket_dir = Path::new("/tmp/tam/task-a");
+    let socket_dir = cli_socket_root().join("task-a");
     for mode in [SandboxMode::Writes, SandboxMode::Full] {
         for (cli, granted) in [
             (CliKind::Claude, true),
@@ -1151,7 +1151,10 @@ fn cli_socket_directory_is_granted_only_to_the_clis_that_bind_sockets_in_tmp() {
             (CliKind::Gemini, false),
         ] {
             let rules = sandbox_rules(&task, &base_agent(cli, mode), &base_env()).expect("sandboxed");
-            let has_grant = rules.writable().iter().any(|grant| grant.as_path() == socket_dir);
+            let has_grant = rules
+                .writable()
+                .iter()
+                .any(|grant| grant.as_path() == socket_dir.as_path());
             assert_eq!(has_grant, granted, "socket directory of {cli:?} in {mode:?}");
         }
     }
@@ -1162,7 +1165,7 @@ fn cli_socket_directory_is_granted_only_to_the_clis_that_bind_sockets_in_tmp() {
 fn cli_socket_directory_is_named_after_the_task_and_fits_opencode_socket_paths() {
     let task_dir = abs("/home/dev/agents-home/tasks/task-20261214-134938-6bcx");
     let dir = cli_socket_dir(&task_dir).expect("a task directory has a name");
-    assert_eq!(dir, Path::new("/tmp/tam/task-20261214-134938-6bcx"));
+    assert_eq!(dir, cli_socket_root().join("task-20261214-134938-6bcx"));
     // opencode binds `<dir>/opencode-pty-<uid>/<32 hex digits>.sock`, which must fit a 108-byte `sun_path`.
     let longest_socket = dir.as_os_str().len() + "/opencode-pty-1000000/".len() + 32 + ".sock".len();
     assert!(
@@ -1177,25 +1180,23 @@ fn cli_socket_directory_is_named_after_the_task_and_fits_opencode_socket_paths()
 #[test]
 fn a_run_is_granted_its_own_socket_directory_and_not_the_root_of_all() {
     let task = base_task();
+    let root = cli_socket_root();
     let own = cli_socket_dir(&task.task_dir).expect("a task directory has a name");
-    assert!(
-        own.starts_with("/tmp/tam"),
-        "the own directory {own:?} lies under the root"
-    );
-    let other = Path::new("/tmp/tam/task-other");
+    assert!(own.starts_with(&root), "the own directory {own:?} lies under the root");
+    let other = root.join("task-other");
     for mode in [SandboxMode::Writes, SandboxMode::Full] {
         let rules = sandbox_rules(&task, &base_agent(CliKind::Claude, mode), &base_env()).expect("sandboxed");
         let writable = rules.writable();
         assert!(
-            !writable.iter().any(|grant| grant.as_path() == Path::new("/tmp/tam")),
+            !writable.iter().any(|grant| grant.as_path() == root.as_path()),
             "root in {mode:?}"
         );
         assert!(
-            !writable.iter().any(|grant| grant.as_path() == other),
+            !writable.iter().any(|grant| grant.as_path() == other.as_path()),
             "another task in {mode:?}"
         );
         assert!(
-            writable.iter().any(|grant| grant.as_path() == own),
+            writable.iter().any(|grant| grant.as_path() == own.as_path()),
             "own directory in {mode:?}"
         );
     }
