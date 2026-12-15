@@ -307,7 +307,7 @@ fn cli_directories_follow_cli_kind_and_account_env_overrides() {
         (
             CliKind::Claude,
             &[],
-            &["/home/dev/.serena"],
+            &[],
             &[
                 "/home/dev/.claude",
                 "/home/dev/.claude.json",
@@ -319,37 +319,37 @@ fn cli_directories_follow_cli_kind_and_account_env_overrides() {
         (
             CliKind::Claude,
             &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude-comp")],
-            &["/home/dev/.claude-comp", "/home/dev/.serena"],
+            &["/home/dev/.claude-comp"],
             &["/home/dev/.claude"],
         ),
         (
             CliKind::Codex,
             &[],
-            &["/home/dev/.serena"],
+            &[],
             &["/home/dev/.codex", "/home/dev/.claude", "/home/dev/.gemini"],
         ),
         (
             CliKind::Codex,
             &[("CODEX_HOME", "/home/dev/.codex-second")],
-            &["/home/dev/.codex-second", "/home/dev/.serena"],
+            &["/home/dev/.codex-second"],
             &["/home/dev/.codex"],
         ),
         (
             CliKind::Gemini,
             &[],
-            &["/home/dev/.serena"],
+            &[],
             &["/home/dev/.gemini", "/home/dev/.claude", "/home/dev/.codex"],
         ),
         (
             CliKind::Gemini,
             &[("GEMINI_CLI_HOME", "/home/dev/.gemini-alt")],
-            &["/home/dev/.gemini-alt", "/home/dev/.serena"],
+            &["/home/dev/.gemini-alt"],
             &["/home/dev/.gemini"],
         ),
         (
             CliKind::Opencode,
             &[],
-            &["/home/dev/.serena"],
+            &[],
             &[
                 "/home/dev/.config/opencode",
                 "/home/dev/.local/share/opencode",
