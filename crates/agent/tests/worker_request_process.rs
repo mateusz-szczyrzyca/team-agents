@@ -3183,12 +3183,24 @@ Integrate the guide.
                 config.contains(worker_table),
                 "the config has the worker's table: {config}"
             );
-            let config = config.replacen(worker_table, &format!("{worker_table}sandbox = \"{mode}\"\n"), 1);
+            let config = config.replacen(
+                worker_table,
+                &format!("{worker_table}sandbox = \"{mode}\"\naccount = \"glm\"\n"),
+                1,
+            );
             std::fs::write(config_path, config).unwrap();
             // The world's root is a temporary directory under TMPDIR, so AGENTS_HOME sits inside TMPDIR. A sandboxed
             // run may not make an ancestor of its bus writable (the daemon refuses to start it), so the run's HOME and
             // TMPDIR are placed beside AGENTS_HOME, as in the sandbox tests.
             let root = world.home.parent().unwrap();
+            // The sandboxed claude run needs its CLI directory named by its account (item 4.1): the global [agent_env]
+            // cannot name it, so the worker's account does.
+            let accounts = format!(
+                "[accounts.glm]\nowner = \"glm\"\n[accounts.glm.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n",
+                root.join("fake-home").join(".claude-agent").display()
+            );
+            let config = std::fs::read_to_string(world.home.join("agents.toml")).unwrap();
+            std::fs::write(world.home.join("agents.toml"), format!("{config}{accounts}")).unwrap();
             let secrets = format!(
                 "[agent_env]\nHOME = \"{}\"\nTMPDIR = \"{}\"\n",
                 root.join("fake-home").display(),

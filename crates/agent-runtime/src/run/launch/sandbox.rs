@@ -12,7 +12,7 @@ use agent_core::kinds::CliKind;
 use agent_core::log::LogEvent;
 use agent_core::sandbox::{
     AGENT_BRANCH_LOG_DIR, AGENT_BRANCH_REF_DIR, AgentSandboxConfig, RunEnvironment, TASK_BUILD_CACHES, TaskPlaces,
-    TeammatePlaces, sandbox_rules,
+    TeammatePlaces, cli_granted_paths, missing_cli_state, overlaps_any, protected_cli_directories, sandbox_rules,
 };
 use agent_core::state::Team;
 use tokio::io::AsyncWriteExt as _;
@@ -103,6 +103,12 @@ pub(super) async fn apply_sandbox_with_git(
         return Ok(None);
     }
 
+    let run_env = build_run_environment(parts, job, process).await?;
+    refuse_without_cli_variable(parts, job, &context, &run_env).await?;
+    // The account's own variables win over the global ones: a grant follows the value the account names, and the
+    // refusal above already required that value to be set in the account.
+    let mut grant_env = process.env.clone();
+    grant_env.extend(account_variables(parts, &context));
     let git_common_dir = common_dir_of(job, git).await?;
     let branch_owner = prepare_sandbox_refs(
         job,
@@ -119,11 +125,9 @@ pub(super) async fn apply_sandbox_with_git(
         mode,
         extra_writable: parts.config.sandbox().extra_writable().to_vec(),
         extra_readable: parts.config.sandbox().extra_readable().to_vec(),
-        account_env: process.env.clone(),
+        account_env: grant_env.clone(),
         signing_key: parts.config.git().signing_key.clone(),
     };
-    let run_env = build_run_environment(parts, job, process).await?;
-
     let Some(core_rules) = sandbox_rules(&task_places, &agent_config, &run_env) else {
         return Ok(None);
     };
@@ -148,7 +152,7 @@ pub(super) async fn apply_sandbox_with_git(
         source,
     })?;
     let plan = decide_or_refuse(job, &context.agent_label, &runtime_rules, support, mode)?;
-    prepare_cli_state_paths(job.cli, core_rules.writable(), run_env.home.as_path(), &process.env).await?;
+    prepare_cli_state_paths(job.cli, core_rules.writable(), run_env.home.as_path(), &grant_env).await?;
 
     let rules_path = parts.store.home().sandbox_rules_file(&job.task);
     write_file(&rules_path, &rules_json).await?;
@@ -342,6 +346,110 @@ fn initial_sandbox_mode(parts: &EngineParts, job: &RunJob, sandbox: Option<&Sand
                     .values()
                     .any(|investigator| investigator.sandbox.is_some_and(|mode| mode != SandboxMode::Off));
             (global == SandboxMode::Off && !any_override_active).then_some(SandboxMode::Off)
+        }
+    }
+}
+
+/// Refuses a sandboxed start whose account does not set the variables that move the CLI's state out of its default
+/// directory, or sets one of them to a directory a run must not write.
+///
+/// Without the variable the CLI would write its default directory (`~/.claude`, ...), which holds the human's own
+/// sessions and settings, so the run must not start. Only the account's own variables count: a value of the global
+/// `[agent_env]` does not satisfy the account. A granted directory is refused when it overlaps a protected CLI directory,
+/// both as written and through its symbolic links, because Landlock grants the inode the path leads to. The account is
+/// named from the configuration of the agent; a run without an account names a placeholder instead.
+async fn refuse_without_cli_variable(
+    parts: &EngineParts,
+    job: &RunJob,
+    context: &ResolvedContext,
+    run_env: &RunEnvironment,
+) -> Result<(), RunError> {
+    let account_env = account_variables(parts, context);
+    let account = context
+        .agent
+        .as_ref()
+        .and_then(|name| parts.config.account_of(name))
+        .map_or_else(|| "NAME".to_owned(), ToString::to_string);
+    let agent = context.agent_label.clone();
+    if let Some((variable, path)) = missing_cli_state(job.cli, &account_env, run_env.home.as_path()) {
+        return Err(RunError::SandboxCliVariableMissing {
+            agent,
+            account,
+            variable,
+            path,
+        });
+    }
+    let protected = protected_cli_directories(run_env.home.as_path());
+    let mut protected_resolved = Vec::with_capacity(protected.len());
+    for dir in &protected {
+        protected_resolved.push(resolve_through_links(dir).await?);
+    }
+    for (variable, granted) in cli_granted_paths(job.cli, &account_env) {
+        let resolved = resolve_through_links(&granted).await?;
+        let hits_protected = overlaps_any(&granted, &protected)
+            || overlaps_any(&resolved, &protected)
+            || overlaps_any(&resolved, &protected_resolved);
+        if hits_protected {
+            return Err(RunError::SandboxCliVariableOverlaps {
+                agent,
+                account,
+                variable,
+                path: granted,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The variables the agent's account sets, in its configuration and in the secrets (the secret wins).
+///
+/// The global `[agent_env]` is not read: a value of it cannot satisfy a missing account setting.
+fn account_variables(parts: &EngineParts, context: &ResolvedContext) -> BTreeMap<EnvName, String> {
+    let mut env = BTreeMap::new();
+    let Some(account) = context.agent.as_ref().and_then(|name| parts.config.account_of(name)) else {
+        return env;
+    };
+    if let Some(config) = parts.config.accounts().get(account) {
+        for (name, value) in config.env() {
+            env.insert(name.clone(), value.as_str().to_owned());
+        }
+    }
+    if let Some(secrets) = parts.secrets.account_env().get(account) {
+        for (name, secret) in secrets {
+            env.insert(name.clone(), secret.expose().to_owned());
+        }
+    }
+    env
+}
+
+/// Resolves `path` through its symbolic links: the longest existing ancestor is canonicalized and the rest is appended,
+/// so a path that does not exist yet resolves to where it would be created.
+///
+/// # Errors
+/// [`RunError::SandboxPathUnresolved`] when an existing part of the path cannot be inspected, or the path has no
+/// existing ancestor.
+async fn resolve_through_links(path: &Path) -> Result<PathBuf, RunError> {
+    let mut existing = path.to_path_buf();
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        match tokio::fs::canonicalize(&existing).await {
+            Ok(canonical) => return Ok(missing.iter().rev().fold(canonical, |acc, part| acc.join(part))),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {
+                let (Some(name), Some(parent)) = (existing.file_name(), existing.parent()) else {
+                    return Err(RunError::SandboxPathUnresolved {
+                        path: path.to_path_buf(),
+                        source,
+                    });
+                };
+                missing.push(name.to_os_string());
+                existing = parent.to_path_buf();
+            }
+            Err(source) => {
+                return Err(RunError::SandboxPathUnresolved {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
         }
     }
 }

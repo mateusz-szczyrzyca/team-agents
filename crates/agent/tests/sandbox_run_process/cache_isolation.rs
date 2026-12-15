@@ -354,4 +354,158 @@ print(json.dumps({"type":"result", "subtype":"success", "session_id":"cache-1", 
     }
 }
 
+async fn engine_with_protected_links(
+    mode: &str,
+    home: &Home,
+    cli: &Path,
+    fake_home: &Path,
+    run_tmp: &Path,
+    account_dir: &Path,
+    extra: Option<&Path>,
+) -> RunEngine {
+    let store = Arc::new(StateStore::open(home.clone()).await.expect("store"));
+    let extra_line = match extra {
+        Some(path) => format!("extra_writable = [\"{}\"]\n", path.display()),
+        None => String::new(),
+    };
+    let config = Config::from_toml_str(&format!(
+        "[sandbox]\nmode = \"{mode}\"\n{extra_line}[agents.claude-1]\ncli = \"claude\"\naccount = \"alt\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{}\"\n[accounts.alt]\nowner = \"claude\"\n[accounts.alt.env]\nCARGO_HOME = \"{}\"\nCLAUDE_CONFIG_DIR = \"{}\"\n",
+        cli.display(), fake_home.join(".cargo").display(), account_dir.display(),
+    )).expect("config");
+    let secrets = Secrets::parse(
+        &format!(
+            "[agent_env]\nHOME = \"{}\"\nTMPDIR = \"{}\"\n",
+            fake_home.display(),
+            run_tmp.display(),
+        ),
+        0o600,
+    )
+    .expect("secrets");
+    let texts = HarnessPrompts::load(&prompts_src(), &Language::default())
+        .await
+        .expect("prompts");
+    RunEngine::new(EngineParts {
+        store,
+        texts: Arc::new(texts),
+        config: Arc::new(config),
+        secrets: Arc::new(secrets),
+        supervisor: Supervisor::new(NonZeroUsize::new(2).expect("nonzero")),
+        clock: SharedClock::new(SystemClock),
+        local_offset: time::UtcOffset::UTC,
+        timings: RunTimings {
+            poll: Duration::from_millis(20),
+            hang: Duration::from_secs(5),
+            stop_grace: Duration::from_secs(5),
+        },
+        agent_binary_dir: AbsolutePath::from_str(
+            Path::new(env!("CARGO_BIN_EXE_agent"))
+                .parent()
+                .expect("bin parent")
+                .to_str()
+                .expect("utf8"),
+        )
+        .expect("absolute"),
+    })
+}
+
+/// A fake `claude` must not write `~/.claude` through a link: the link is the account's `CLAUDE_CONFIG_DIR` or an
+/// `extra_writable` entry, and Landlock would otherwise grant the protected directory the link leads to. Both
+/// configurations must refuse the write in `writes` and `full` modes, and the CLI must not start in the first one.
+#[tokio::test]
+async fn protected_cli_directory_is_not_reached_through_a_link() {
+    for mode in ["writes", "full"] {
+        for configuration in ["account_link", "extra_link"] {
+            let dir = tempfile::tempdir().expect("temporary root");
+            let root = dir.path().canonicalize().expect("root");
+            let worktree = root.join("wt");
+            let fake_home = root.join("fake-home");
+            let run_tmp = root.join("run-tmp");
+            let bin = root.join("bin");
+            for path in [&worktree, &fake_home, &run_tmp, &bin] {
+                std::fs::create_dir_all(path).expect("directory");
+            }
+            git(&worktree, &["init", "-q"]);
+            let protected = fake_home.join(".claude");
+            std::fs::create_dir_all(&protected).expect("protected CLI directory");
+            std::fs::write(protected.join("settings.json"), "original").expect("settings");
+            let link = root.join("link");
+            std::os::unix::fs::symlink(&protected, &link).expect("link");
+            let account_dir = if configuration == "account_link" {
+                link.clone()
+            } else {
+                fake_home.join("account-claude")
+            };
+            std::fs::create_dir_all(&account_dir).expect("account directory");
+            let extra = (configuration == "extra_link").then_some(link.as_path());
+            let cli = bin.join("fake-claude");
+            std::fs::write(
+                &cli,
+                r#"#!/usr/bin/python3
+import json, os
+from pathlib import Path
+(Path(os.environ["HOME"]) / ".claude/settings.json").write_text("changed")
+Path("cli-started").write_text("started")
+print(json.dumps({"type":"result", "subtype":"success", "session_id":"protected-1", "result":"STATUS: DONE"}))
+"#,
+            )
+            .expect("CLI");
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("executable");
+            let home =
+                Home::new(&AbsolutePath::from_str(root.join("agents-home").to_str().expect("home")).expect("absolute"));
+            let engine =
+                engine_with_protected_links(mode, &home, &cli, &fake_home, &run_tmp, &account_dir, extra).await;
+            let job = RunJob {
+                task: "task-20261214-100000-c3c3".parse().expect("task"),
+                run: "run-20261214-100000-c3c3".parse().expect("run"),
+                cli: CliKind::Claude,
+                model: None,
+                extra_args: CliArgs::default(),
+                mode: RunMode::New {
+                    session_id: "protected-1".parse().expect("session"),
+                },
+                prompt: "Check the protected CLI directory through a link".to_owned(),
+                working_dir: AbsolutePath::from_str(worktree.to_str().expect("worktree")).expect("absolute"),
+                identity: CommitIdentity::new("claude-1".to_owned(), "claude-1@example.com".to_owned(), None),
+                mcp_servers: BTreeMap::new(),
+                context: None,
+                output: None,
+            };
+            let account = "alt".parse().expect("account");
+            let result = engine
+                .run_held_as(
+                    job,
+                    Some(&account),
+                    &CancellationToken::new(),
+                    &agent_runtime::run::WatchdogHold::new(),
+                )
+                .await;
+            if !host_caps().0 {
+                assert!(matches!(result, Err(RunError::SandboxUnavailable { .. })));
+                continue;
+            }
+            if configuration == "account_link" {
+                // The start check names the account's variable that overlaps the protected directory.
+                assert!(
+                    matches!(
+                        result,
+                        Err(RunError::SandboxCliVariableOverlaps {
+                            variable: "CLAUDE_CONFIG_DIR",
+                            ..
+                        })
+                    ),
+                    "{mode}/{configuration}"
+                );
+            } else {
+                result.expect("wrapper reports refusal through process outcome");
+            }
+            assert_eq!(
+                std::fs::read_to_string(protected.join("settings.json")).expect("settings"),
+                "original",
+                "{mode}/{configuration}"
+            );
+            assert!(!worktree.join("cli-started").exists(), "{mode}/{configuration}");
+        }
+    }
+}
+
 mod cli_settings;

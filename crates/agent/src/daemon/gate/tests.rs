@@ -3493,3 +3493,60 @@ async fn a_step_log_over_twenty_mebibytes_keeps_its_last_twenty_mebibytes_after_
     assert!(body[..body.len() - 1].iter().all(|&byte| byte == b'a'));
     assert_eq!(body.last(), Some(&b'z'), "the original's last byte ends the copy");
 }
+
+#[tokio::test]
+async fn the_end_of_a_gate_is_logged_with_its_outcome_and_head() {
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup, TracingReporter};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    let _dir = rig.worktree(1);
+    let db = HistoryDb::open(&rig.home.history_file(), MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(rig.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, agent_runtime::sandbox::KernelSupport::NoLandlock)
+        .with_history(started.history.clone());
+    let (job, answer) = rig.job(1, "echo ok", LONG);
+    tracing::instrument::WithSubscriber::with_subscriber(service.serve(job), dispatch).await;
+    let record = recorded(answer).await;
+    started.writer.close().unwrap();
+
+    let rows: Vec<_> = Reader::open(&rig.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.event() == LogEvent::GateFinished)
+        .collect();
+
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.level(), LogLevel::Info);
+    assert_eq!(row.team(), Some(&team_id(1)));
+    assert_eq!(row.task(), Some(&task(1)));
+    assert_eq!(text_field(row, "head"), Some(record.result.head.as_str()), "{row:?}");
+    assert_eq!(text_field(row, "outcome"), Some("passed"), "{row:?}");
+    assert_eq!(
+        text_field(row, "log"),
+        Some(record.result.log.as_path().display().to_string().as_str()),
+        "{row:?}"
+    );
+}
