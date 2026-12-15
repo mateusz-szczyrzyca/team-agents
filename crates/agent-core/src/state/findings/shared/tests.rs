@@ -220,3 +220,41 @@ fn ledgers_of_the_protocol_before_explanations_are_left_alone() {
     assert_eq!(reconcile(&mut ledgers), vec![]);
     assert_eq!(ledgers, before);
 }
+
+/// Records finding `number` of `ledger` as accepted by the human in questions 8.
+fn accept(ledger: &mut Findings, number: NonZeroU32) {
+    let entry = ledger.entries.iter_mut().find(|entry| entry.number == number).unwrap();
+    entry.status = FindingStatus::AcceptedByHuman;
+    ledger.accepted.insert(
+        number,
+        crate::state::findings::Acceptance {
+            questions: n(8),
+            why: "known limitation".to_owned(),
+        },
+    );
+}
+
+#[test]
+fn an_acceptance_recorded_in_one_ledger_is_carried_to_the_other_in_either_order() {
+    for reversed in [false, true] {
+        let mut ledgers = apart(|second| accept(second, n(3)));
+        if reversed {
+            ledgers.reverse();
+        }
+
+        let repaired = reconcile(&mut ledgers);
+
+        assert_eq!(repaired.len(), 1);
+        assert_eq!(ledgers[0], ledgers[1]);
+        for ledger in &ledgers {
+            assert_eq!(ledger.entries.iter().find(|entry| entry.number == n(3)).unwrap().status, FindingStatus::AcceptedByHuman);
+            assert_eq!(
+                ledger.accepted.get(&n(3)),
+                Some(&crate::state::findings::Acceptance {
+                    questions: n(8),
+                    why: "known limitation".to_owned(),
+                })
+            );
+        }
+    }
+}

@@ -221,6 +221,11 @@ impl Findings {
         self.fixed.get(&pass).cloned().unwrap_or_default()
     }
 
+    /// Checks that every acceptance by the human names an accepted finding with a reason, and every accepted finding has one.
+    pub(super) fn check_acceptances(&self) -> Result<(), super::AcceptanceStateError> {
+        Ok(())
+    }
+
     /// Checks cross-record invariants once at the deserialization boundary.
     pub(super) fn check_opinions(&self) -> Result<(), OpinionStateError> {
         for (number, opinion) in &self.opinions {

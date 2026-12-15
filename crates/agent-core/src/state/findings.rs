@@ -154,6 +154,17 @@ enum InvalidFindings {
     /// Opinions must belong to an existing blocker and agree with its status.
     #[error(transparent)]
     Opinion(#[from] OpinionStateError),
+    /// A human acceptance must name a finding that is accepted, with a reason, and each accepted finding must have one.
+    #[error(transparent)]
+    Acceptance(#[from] AcceptanceStateError),
+}
+
+/// A finding's acceptance by the human and its status disagree, or the reason is empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("finding {number} has an acceptance by the human that does not match its status or reason")]
+pub struct AcceptanceStateError {
+    /// The finding whose record is inconsistent.
+    pub number: NonZeroU32,
 }
 
 impl TryFrom<FindingsWire> for Findings {
@@ -172,6 +183,7 @@ impl TryFrom<FindingsWire> for Findings {
         ledger.review_count = wire.review_count;
         ledger.verification = wire.verification;
         ledger.check_opinions()?;
+        ledger.check_acceptances()?;
         Ok(ledger)
     }
 }
