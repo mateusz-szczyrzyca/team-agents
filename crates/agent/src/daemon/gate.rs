@@ -848,32 +848,39 @@ impl Service {
         }
     }
 
+    /// Drops a queued reviewer or investigator gate when the shared state shows its task has no live run.
+    async fn check_asking_run_live(&self, job: &GateJob) -> Result<(), GateError> {
+        if !matches!(job.role, Some(Role::Reviewer | Role::Investigator)) {
+            return Ok(());
+        }
+        match self.parts.store.load().await {
+            Ok(state) => {
+                if state
+                    .find_task(&job.task)
+                    .and_then(|found| found.member.current_run())
+                    .is_none()
+                {
+                    return Err(GateError::RunEnded);
+                }
+            }
+            Err(error) => {
+                // A state-read failure falls back to running the gate so a live run's gate is not dropped.
+                tracing::warn!(
+                    task = %job.task,
+                    error = %error_chain(&error),
+                    "could not read shared state to check whether the asking run is still live; the gate will run"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Runs the gate of `job`: looks at the worktree, runs the command and records the result.
     async fn execute(&mut self, job: &GateJob) -> Result<GateRecord, GateError> {
         if job.cancel.is_cancelled() {
             return Err(GateError::Cancelled);
         }
-        if matches!(job.role, Some(Role::Reviewer | Role::Investigator)) {
-            match self.parts.store.load().await {
-                Ok(state) => {
-                    if state
-                        .find_task(&job.task)
-                        .and_then(|found| found.member.current_run())
-                        .is_none()
-                    {
-                        return Err(GateError::RunEnded);
-                    }
-                }
-                Err(error) => {
-                    // A state-read failure falls back to running the gate so a live run's gate is not dropped.
-                    tracing::warn!(
-                        task = %job.task,
-                        error = %error_chain(&error),
-                        "could not read shared state to check whether the asking run is still live; the gate will run"
-                    );
-                }
-            }
-        }
+        self.check_asking_run_live(job).await?;
         match try_read_plan(&job.worktree).await {
             Ok(None | Some(_)) => {}
             Err(PlanFileError::Parse { source, .. }) => {
