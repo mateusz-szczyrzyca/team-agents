@@ -517,13 +517,36 @@ pub(super) fn read_human_acceptances(
     acceptances
 }
 
-/// Reads at most [`HUMAN_COPY_LIMIT`] bytes of the human's copy of a questions file.
+/// Reads the human's copy of a questions file, whole and at most [`HUMAN_COPY_LIMIT`] bytes long. The open does not
+/// follow a link and does not wait for a FIFO, and only a regular file is read, as the step logs are read: a copy that
+/// is longer than the limit is an error, not a cut text that could name a finding the human did not write.
 fn read_copy(path: &std::path::Path) -> std::io::Result<String> {
     use std::io::Read;
+    let fd = rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::NONBLOCK
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )?;
+    let file = std::fs::File::from(fd);
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a questions copy must be a regular file",
+        ));
+    }
+    // One byte more than the limit tells a copy that is too long from one that has exactly the limit.
     let mut text = String::new();
-    std::fs::File::open(path)?
-        .take(HUMAN_COPY_LIMIT)
+    file.take(HUMAN_COPY_LIMIT.saturating_add(1))
         .read_to_string(&mut text)?;
+    if u64::try_from(text.len()).is_ok_and(|length| length > HUMAN_COPY_LIMIT) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "a questions copy is longer than its limit",
+        ));
+    }
     Ok(text)
 }
 
