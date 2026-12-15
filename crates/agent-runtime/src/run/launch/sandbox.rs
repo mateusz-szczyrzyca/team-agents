@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use agent_core::config::{AbsolutePath, EnvName, Program, SandboxMode};
+use agent_core::config::{AbsolutePath, EnvName, Program, SandboxMode, SandboxPath};
 use agent_core::ids::{AgentName, BranchName, TaskId};
 use agent_core::kinds::CliKind;
 use agent_core::log::LogEvent;
@@ -103,7 +103,7 @@ pub(super) async fn apply_sandbox_with_git(
     }
 
     let git_common_dir = common_dir_of(job, git).await?;
-    prepare_sandbox_refs(
+    let branch_owner = prepare_sandbox_refs(
         job,
         git,
         context.agent.as_ref(),
@@ -111,11 +111,13 @@ pub(super) async fn apply_sandbox_with_git(
         git_common_dir.as_ref(),
     )
     .await?;
+    let mut extra_writable = parts.config.sandbox().extra_writable().to_vec();
+    extra_writable.extend(branch_owner_grants(git_common_dir.as_ref(), branch_owner.as_ref())?);
     let task_places = build_task_places(parts, job, git, &context, git_common_dir).await?;
     let agent_config = AgentSandboxConfig {
         cli: job.cli,
         mode,
-        extra_writable: parts.config.sandbox().extra_writable().to_vec(),
+        extra_writable,
         extra_readable: parts.config.sandbox().extra_readable().to_vec(),
         account_env: process.env.clone(),
         signing_key: parts.config.git().signing_key.clone(),
@@ -514,20 +516,28 @@ async fn common_dir_of(job: &RunJob, git: &crate::git::Git) -> Result<Option<Abs
 /// Makes the refs of a sandboxed run ready before its start, because the run cannot fetch or create them itself: the
 /// directories of the agent's own branches exist, and `origin/<base>` and the run's branch are fetched into
 /// `refs/remotes/`, which the run cannot write. A worktree without a git common directory has no refs to prepare.
+///
+/// Returns the agent whose namespace holds the checked-out branch when it is not `agent` ([`foreign_branch_owner`]),
+/// whose directories are created here as well.
 async fn prepare_sandbox_refs(
     job: &RunJob,
     git: &crate::git::Git,
     agent: Option<&AgentName>,
     base: Option<&BranchName>,
     git_common_dir: Option<&AbsolutePath>,
-) -> Result<(), RunError> {
+) -> Result<Option<AgentName>, RunError> {
     // A non-code task has no ref store to prepare.
     let Some(common) = git_common_dir else {
-        return Ok(());
+        return Ok(None);
     };
-    if let Some(agent) = agent {
+    let branch = git.current_branch().await.map_err(|source| RunError::SandboxBranch {
+        task: job.task.clone(),
+        source,
+    })?;
+    let owner = foreign_branch_owner(agent, branch.as_ref());
+    for name in agent.into_iter().chain(owner.as_ref()) {
         for root in [AGENT_BRANCH_REF_DIR, AGENT_BRANCH_LOG_DIR] {
-            let path = common.as_path().join(root).join(agent.as_str());
+            let path = common.as_path().join(root).join(name.as_str());
             tokio::fs::create_dir_all(&path)
                 .await
                 .map_err(|source| RunError::SandboxRefDir {
@@ -537,10 +547,6 @@ async fn prepare_sandbox_refs(
                 })?;
         }
     }
-    let branch = git.current_branch().await.map_err(|source| RunError::SandboxBranch {
-        task: job.task.clone(),
-        source,
-    })?;
     for target in fetch_targets(base, branch) {
         // A failed fetch does not stop the run: a repository without `origin` (a local-only task) or an offline host
         // keeps the refs of its last fetch, and the run is told nothing it cannot check itself.
@@ -548,7 +554,38 @@ async fn prepare_sandbox_refs(
             tracing::warn!(%error, task = %job.task, branch = %target, "fetch before a sandboxed start failed");
         }
     }
-    Ok(())
+    Ok(owner)
+}
+
+/// The agent whose branch namespace (`agents/<owner>/...`) holds `branch`, when that owner is not `agent`.
+///
+/// `agent swap` keeps a task's branch under the name of the agent that started it (#860), and the run of the new agent
+/// must still write that branch's ref and reflog. `None` for a branch outside `agents/`, a detached HEAD, or a branch in
+/// the run's own namespace, which [`AGENT_BRANCH_REF_DIR`] already grants.
+pub(super) fn foreign_branch_owner(agent: Option<&AgentName>, branch: Option<&BranchName>) -> Option<AgentName> {
+    let rest = branch?.as_str().strip_prefix("agents/")?;
+    let (owner, task) = rest.split_once('/')?;
+    if task.is_empty() {
+        return None;
+    }
+    let owner = AgentName::from_str(owner).ok()?;
+    (agent != Some(&owner)).then_some(owner)
+}
+
+/// The `[sandbox] extra_writable` entries for the ref and reflog directories of `owner`'s branch namespace.
+///
+/// They go through the same safety filter as the configured entries.
+fn branch_owner_grants(common: Option<&AbsolutePath>, owner: Option<&AgentName>) -> Result<Vec<SandboxPath>, RunError> {
+    let (Some(common), Some(owner)) = (common, owner) else {
+        return Ok(Vec::new());
+    };
+    [AGENT_BRANCH_REF_DIR, AGENT_BRANCH_LOG_DIR]
+        .into_iter()
+        .map(|root| {
+            let path = common.as_path().join(root).join(owner.as_str());
+            SandboxPath::from_str(utf8(&path)?).map_err(|source| RunError::Path { path, source })
+        })
+        .collect()
 }
 
 /// The branches a sandboxed start fetches, each once: the base and the run's branch, which may be the same branch.

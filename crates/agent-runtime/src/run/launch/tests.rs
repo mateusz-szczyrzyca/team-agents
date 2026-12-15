@@ -1464,4 +1464,112 @@ claude = \"/usr/bin/true\"
         let result = prepare(&parts, &job, Some(&account), Some(&ctx), Some(full_kernel())).await;
         assert!(matches!(result, Err(RunError::LayDown { path, .. }) if path == task_dir.join("cache/cargo")));
     }
+
+    /// The `writable` list of the task's `sandbox-rules.json`.
+    fn writable_of(parts: &EngineParts, job: &RunJob) -> Vec<String> {
+        let rules_text = std::fs::read_to_string(parts.store.home().sandbox_rules_file(&job.task)).expect("rules file");
+        let rules: serde_json::Value = serde_json::from_str(&rules_text).expect("rules json");
+        rules["writable"]
+            .as_array()
+            .expect("writable array")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    // Rule (#860): after `agent swap` the task keeps its branch under the first agent's name; the new agent's run may
+    // write that branch's ref and reflog, so its commits do not fail on the ref lock.
+    #[tokio::test]
+    async fn a_swapped_task_may_write_its_branch_in_the_first_agents_namespace() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        git_out(
+            &worktree,
+            &[
+                "symbolic-ref",
+                "HEAD",
+                "refs/heads/agents/second-codex/task-20261209-100000-a1b2-1.1",
+            ],
+        );
+
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("writes mode prepares");
+
+        let writable = writable_of(&parts, &job);
+        for root in ["refs/heads/agents", "logs/refs/heads/agents"] {
+            let path = worktree.join(".git").join(root).join("second-codex");
+            assert!(path.is_dir(), "{} must exist before the start", path.display());
+            assert!(
+                writable.iter().any(|granted| Path::new(granted) == path),
+                "the first agent's {root} directory must be writable: {writable:?}"
+            );
+        }
+    }
+
+    // Rule (#860): only the namespace of the task's own branch is added; a run on its own or a plain branch gets no
+    // other agent's refs.
+    #[tokio::test]
+    async fn a_run_on_its_own_or_a_plain_branch_gets_no_other_agents_refs() {
+        for branch in [
+            "refs/heads/agents/claude-1/task-20261209-100000-a1b2",
+            "refs/heads/feature",
+        ] {
+            let dir = outside_tmp_dir();
+            let home_root = dir.path().join("agents-home");
+            let worktree = dir.path().join("wt");
+            let fake_home = dir.path().join("home");
+            for path in [&worktree, &fake_home] {
+                std::fs::create_dir_all(path).expect("dir");
+            }
+            let (parts, job, ctx) =
+                setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+            git_out(&worktree, &["symbolic-ref", "HEAD", branch]);
+
+            prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+                .await
+                .expect("writes mode prepares");
+
+            let refs_root = worktree.join(".git").join("refs/heads/agents");
+            let granted: Vec<String> = writable_of(&parts, &job)
+                .into_iter()
+                .filter(|path| Path::new(path).starts_with(&refs_root))
+                .collect();
+            assert_eq!(
+                granted,
+                vec![refs_root.join("claude-1").display().to_string()],
+                "branch {branch}: only the run's own ref directory is granted"
+            );
+        }
+    }
+
+    // Rule (#860): the owner of a branch is the second segment of `agents/<owner>/<rest>`, and only when it is another
+    // agent than the run's.
+    #[test]
+    fn foreign_branch_owner_names_another_agents_namespace_only() {
+        use agent_core::ids::BranchName;
+        let owner = super::super::sandbox::foreign_branch_owner;
+        let agent = AgentName::from_str("claude-1").expect("agent");
+        let branch = |name: &str| BranchName::from_str(name).expect("branch");
+
+        assert_eq!(
+            owner(Some(&agent), Some(&branch("agents/second-codex/task-1-1.1"))),
+            Some(AgentName::from_str("second-codex").expect("agent"))
+        );
+        assert_eq!(owner(Some(&agent), Some(&branch("agents/claude-1/task-1"))), None);
+        assert_eq!(owner(Some(&agent), Some(&branch("feature"))), None);
+        assert_eq!(owner(Some(&agent), Some(&branch("agents/second-codex"))), None);
+        assert_eq!(owner(Some(&agent), None), None);
+        assert_eq!(
+            owner(None, Some(&branch("agents/second-codex/task-1"))),
+            Some(AgentName::from_str("second-codex").expect("agent"))
+        );
+    }
 }
