@@ -545,6 +545,15 @@ impl Owner {
                 // pull request to merge, and its merge sends the member's DONE again, waking the lead for the item.
                 Some(Obligation::LeadPullRequest { pr: pr.get().get() })
             }
+            Some(ItemPhase::InProgress { .. } | ItemPhase::Fixing { .. })
+                if round
+                    .item()
+                    .and_then(|id| Self::holder_task_of_item(team, id))
+                    .is_some_and(|holder| self.has_open_gate_span(&holder)) =>
+            {
+                // The item's holder asked for a gate that has not been answered yet: the round waits for that gate.
+                Some(Obligation::Gate)
+            }
             Some(ItemPhase::InProgress { .. } | ItemPhase::Fixing { .. }) | None
                 if !matches!(
                     lead.runs().last().map(agent_core::state::Run::state),
@@ -564,6 +573,14 @@ impl Owner {
             )
             | None => None,
         }
+    }
+
+    /// Whether `task` has an open gate span (a gate asked for and not yet answered).
+    fn has_open_gate_span(&self, task: &TaskId) -> bool {
+        self.shift_tracking
+            .gate_spans
+            .get(task)
+            .is_some_and(|spans| spans.iter().any(|span| span.answered_at.is_none()))
     }
 
     /// The task that holds `item_id` in a per-item team, whichever phase the item is in.
