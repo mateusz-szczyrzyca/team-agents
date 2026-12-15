@@ -363,6 +363,14 @@ pub const fn cli_uses_socket_dir(cli: CliKind) -> bool {
 /// that opencode's socket path (`<dir>/opencode-pty-<uid>/<32 hex>.sock`) fits its length limit.
 pub const CLI_SOCKET_ROOT: &str = "/tmp/tam";
 
+/// Root of the CLI socket directories for a daemon whose temporary directory is `temp_dir`: `<temp_dir>/tam`.
+/// Derived from the daemon's own temporary directory so that a nested daemon under the gate writes only where its
+/// verification may write.
+#[must_use]
+pub fn cli_socket_root_in(_temp_dir: &Path) -> PathBuf {
+    PathBuf::new()
+}
+
 /// Builds the deduplicated list of writable paths for both `writes` and `full` modes.
 fn build_writable(
     task: &TaskPlaces,

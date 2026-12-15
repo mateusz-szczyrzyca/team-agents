@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::str::FromStr;
 
-use crate::sandbox::cli_socket_dir;
+use crate::sandbox::{cli_socket_dir, cli_socket_root_in};
 
 use crate::config::{AbsolutePath, EnvName, SandboxMode, SandboxPath};
 use crate::ids::AgentName;
@@ -1199,4 +1199,12 @@ fn a_run_is_granted_its_own_socket_directory_and_not_the_root_of_all() {
             "own directory in {mode:?}"
         );
     }
+}
+
+#[test]
+fn cli_socket_root_is_a_tam_directory_under_the_given_temporary_directory() {
+    assert_eq!(
+        cli_socket_root_in(Path::new("/var/tmp/scratch")),
+        Path::new("/var/tmp/scratch/tam")
+    );
 }
