@@ -147,6 +147,7 @@ impl SandboxRules {
         if let Some(readable) = &mut self.readable {
             readable.retain(|entry| entry.as_path() != path);
         }
+        self.teammate_readable.retain(|entry| entry.as_path() != path);
         self
     }
 
@@ -294,7 +295,7 @@ pub fn sandbox_rules(task: &TaskPlaces, agent: &AgentSandboxConfig, env: &RunEnv
 
     let filter = SafetyFilter::new(task, env);
     let writable = build_writable(task, agent, env, &filter);
-    let (readable, scopes) = if full {
+    let (readable, scopes, teammate_readable) = if full {
         (
             Some(build_readable(task, agent, env, &filter)),
             vec![
@@ -302,9 +303,10 @@ pub fn sandbox_rules(task: &TaskPlaces, agent: &AgentSandboxConfig, env: &RunEnv
                 SandboxScope::AbstractSockets,
                 SandboxScope::UnixPaths,
             ],
+            teammate_entry_grants(task, &filter),
         )
     } else {
-        (None, vec![SandboxScope::Signals, SandboxScope::AbstractSockets])
+        (None, vec![SandboxScope::Signals, SandboxScope::AbstractSockets], Vec::new())
     };
 
     Some(SandboxRules {
@@ -313,7 +315,7 @@ pub fn sandbox_rules(task: &TaskPlaces, agent: &AgentSandboxConfig, env: &RunEnv
         readable,
         scopes,
         connectable: Vec::new(),
-        teammate_readable: Vec::new(),
+        teammate_readable,
     })
 }
 
@@ -616,10 +618,8 @@ fn build_readable(
             out.push_trusted(worktree.as_path());
         }
     }
-    for entry in &task.teammate_entries {
-        if is_teammate_entry(entry.as_path(), &task.teammate_places) && filter.allows_teammate(entry.as_path()) {
-            out.push_trusted(entry.as_path());
-        }
+    for entry in teammate_entry_grants(task, filter) {
+        out.push_trusted(entry.as_path());
     }
     // `[git] signing_key` and its `.pub` are explicitly exempt from the `~/.ssh` protection.
     if let Some(key) = &agent.signing_key {
@@ -638,6 +638,19 @@ fn build_readable(
             }
             // Refused by safety filter, or unresolvable (already rejected at config load by check_sandbox_paths).
             Ok(_) | Err(_) => {}
+        }
+    }
+    out.into_vec()
+}
+
+/// The teammate entries a full-mode run may read: the listed entries that are direct children of a teammate's task
+/// directory, not private, and allowed by the safety filter. The same list is the readable entries and the teammate
+/// list of the rules, so the two never differ.
+fn teammate_entry_grants(task: &TaskPlaces, filter: &SafetyFilter) -> Vec<AbsolutePath> {
+    let mut out = PathList::default();
+    for entry in &task.teammate_entries {
+        if is_teammate_entry(entry.as_path(), &task.teammate_places) && filter.allows_teammate(entry.as_path()) {
+            out.push_trusted(entry.as_path());
         }
     }
     out.into_vec()
