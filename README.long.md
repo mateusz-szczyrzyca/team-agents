@@ -191,7 +191,7 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   delete a branch, and it can only read them in `full` (`git fsck` reports `badRefFiletype` for that symlink;
   `git config fsck.badRefFiletype ignore` silences it). Git in a sandboxed run gets `maintenance.auto=false` because
   automatic maintenance would write `packed-refs` at that top level (run `git maintenance` or `git gc` outside the
-Also writable: the temporary directory; private build caches under `tasks/<task>/cache/`; the CLI's session/login directories named by its variables in the account environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, or for opencode `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`), plus `~/.serena`; `/dev/null`, `/dev/tty`, and terminal devices; and
+Also writable: the task's temporary directory `tasks/<task>/tmp/` and, for `claude` and `opencode` only, the socket directory `/tmp/tam-<task>`; private build caches and Serena's home under `tasks/<task>/cache/`; the CLI's session/login directories named by its variables in the account environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, or for opencode `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`), `/dev/null`, `/dev/tty`, and terminal devices; and
   `[sandbox] extra_writable`. A sandboxed run never writes the CLI's default directory (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`, `~/.config/opencode`, `~/.local/share/opencode`, `~/.local/state/opencode`, `~/.opencode`), which holds the human's own sessions and settings: an account of a sandboxed `claude`, `codex`, `agy` or `opencode` agent that does not set its variable makes the agent's task fail before the CLI starts, and the failure names the variable. `~/.opencode` (the opencode binary) is readable in `full` and never writable. A variable, an extra path or a symbolic link that leads into one of these directories is refused or not granted.
 - **Private build caches.** Before each sandboxed start the daemon creates `cache/cargo`, `cache/go`,
   `cache/go/pkg/mod`, `cache/go-build` and `cache/xdg` in the task's directory and sets `CARGO_HOME`, `GOPATH`,
@@ -204,6 +204,18 @@ Also writable: the temporary directory; private build caches under `tasks/<task>
   verification caches. Debug bundles omit task build caches so cached dependencies cannot crowd out run logs
   and questions; task removal also handles read-only Go module-cache directories. A writable path that reaches a
   shared cache through an alias makes sandbox setup fail.
+- **Temporary files and Serena (item 7.1).** Before each sandboxed start the daemon creates `tmp/` in the task's
+  directory and `cache/serena/`, and gives the run `TMPDIR`, `TMP` and `TEMP` set to `tmp/` and `SERENA_HOME` set to
+  `cache/serena/`, overriding account and secret values of the same names. A new Serena home starts with a copy of
+  `~/.serena/serena_config.yml` when that file exists; an existing file is never replaced. The shared `/tmp` and
+  `~/.serena` are not writable for a sandboxed run, and in `full` not readable either: a run cannot read or change
+  another task's temporary files, nor leave text that another Serena reads. `claude` and `opencode` bind their sockets
+  under `/tmp` whatever `TMPDIR` says, so the daemon creates `/tmp/tam-<task>` (mode `0700`, refused when another user
+  owns it) and names it in `XDG_RUNTIME_DIR` (claude) and `OPENCODE_PTY_SOCKET_DIR` (opencode); it is the only place
+  of `/tmp` a run is granted. `codex` and `agy` need nothing in `/tmp`. The socket directory is not removed with the
+  task yet and stays in `/tmp` as an empty directory. `make` targets that take the test lock need its three paths
+  granted by name: `[sandbox] extra_writable = ["/tmp/.make.command.lck", "/tmp/.make.command.lck.queue",
+  "/tmp/.make.command.lck.progress"]` (a file entry is granted as one file; the queue is a directory).
 - **Readable places (`full` only, besides writable places).** System directories (`/usr`, `/bin`, `/sbin`, `/lib*`,
   `/etc`, `/opt`, `/proc`, `/sys`, `/dev`, `/var`, `/snap` where present) and the useful subdirectories of `/run`
   (`/run/systemd`, `/run/resolvconf`, `/run/NetworkManager`, `/run/dbus`, `/run/lock`; `/run` as a whole and
