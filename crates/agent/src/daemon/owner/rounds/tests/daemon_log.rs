@@ -1835,7 +1835,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     record_no_tool_startup_events(&mut observed).await;
     super::investigations_tests::record_investigation_events(&mut observed).await;
     super::investigations_tests::record_investigation_failure_events(&mut observed).await;
-    record_acceptance_copy_unread(&mut observed);
+    record_acceptance_copy_unread(&mut observed).await;
     super::merge_conflict_tests::record_merge_conflict_investigated(&mut observed).await;
     super::shares_tests::record_share_events(&mut observed).await;
     crate::daemon::owner::outside_round::tests::record_run_outside_round(&mut observed).await;
@@ -2554,7 +2554,7 @@ impl<S: tracing::Subscriber> Layer<S> for EventNames {
 }
 
 /// Produces `acceptance_copy_unread`: the human's copy of a questions file that cannot be read (#842).
-fn record_acceptance_copy_unread(observed: &mut BTreeSet<LogEvent>) {
+async fn record_acceptance_copy_unread(observed: &mut BTreeSet<LogEvent>) {
     use std::num::NonZeroU32;
     use std::str::FromStr;
 
@@ -2571,16 +2571,12 @@ fn record_acceptance_copy_unread(observed: &mut BTreeSet<LogEvent>) {
     let names = EventNames::default();
     let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(names.clone()));
 
-    // The reader is async; this test is not, so it runs the reader on a runtime of its own.
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let acceptances = runtime.block_on(crate::daemon::owner::rounds::responses::read_human_acceptances(
+    let acceptances = crate::daemon::owner::rounds::responses::read_human_acceptances(
         &home,
         &[(task(1), number)],
         &Findings::new(vec![]).unwrap(),
-    ));
+    )
+    .await;
 
     assert_eq!(
         acceptances,
