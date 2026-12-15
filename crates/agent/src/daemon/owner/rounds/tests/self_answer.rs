@@ -469,7 +469,10 @@ async fn an_answer_that_stays_unreadable_tells_the_human_once() {
     rig.status_is(&tasks[0], TaskStatus::Questions).await;
 
     let text = rig.notification_with(NOT_TAKEN).await;
-    assert!(text.contains(tasks[0].as_str()), "the notice must name the task: {text}");
+    assert!(
+        text.contains(tasks[0].as_str()),
+        "the notice must name the task: {text}"
+    );
     rig.stop().await.unwrap();
     // The owner went on judging the save after the notice, and the human was still told only once.
     set_history_version(&history, version);
@@ -481,7 +484,11 @@ async fn an_answer_that_stays_unreadable_tells_the_human_once() {
         .map(|row| row.count().get())
         .sum();
     assert!(judgements >= 2, "the save was not judged again: {logs:?}");
-    let notices = rig.notifications().iter().filter(|text| text.contains(NOT_TAKEN)).count();
+    let notices = rig
+        .notifications()
+        .iter()
+        .filter(|text| text.contains(NOT_TAKEN))
+        .count();
     assert_eq!(notices, 1, "{:?}", rig.notifications());
 }
 
@@ -499,8 +506,10 @@ async fn a_plain_questions_file_refused_while_the_history_cannot_be_read_is_take
     .await;
     rig.start().await;
     let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
-    rig.wait_for("the questions to be asked", || waiting_number(&rig, &tasks[0]).is_some())
-        .await;
+    rig.wait_for("the questions to be asked", || {
+        waiting_number(&rig, &tasks[0]).is_some()
+    })
+    .await;
     let file = questions_file(&rig, &tasks[0]);
     let asked = std::fs::read_to_string(&file).unwrap();
     let history = rig.home.history_file();
@@ -508,8 +517,10 @@ async fn a_plain_questions_file_refused_while_the_history_cannot_be_read_is_take
     std::fs::write(&file, answered(&asked)).unwrap();
     rig.notification_with(NOT_TAKEN).await;
     set_history_version(&history, version);
-    rig.wait_for("the plain answers to be taken", || waiting_number(&rig, &tasks[0]).is_none())
-        .await;
+    rig.wait_for("the plain answers to be taken", || {
+        waiting_number(&rig, &tasks[0]).is_none()
+    })
+    .await;
     rig.stop().await.unwrap();
 
     let logs = Reader::open(&history).unwrap().daemon_logs().unwrap();
