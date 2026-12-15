@@ -147,3 +147,12 @@ fn oversized_added_files_are_removed_and_other_roots_are_still_restored() {
     assert!(!hooks.try_exists().unwrap());
     assert_eq!(std::fs::read(settings).unwrap(), b"original");
 }
+
+#[test]
+fn settings_debug_redacts_file_contents() {
+    let entry = Entry::File {
+        bytes: b"settings-secret-token".to_vec(),
+        mode: 0o600,
+    };
+    assert_eq!(format!("{entry:?}"), "File { length: 21, mode: 384 }");
+}
