@@ -299,3 +299,69 @@ fn a_questions_copy_names_the_findings_of_the_ledger_it_mentions() {
         ])
     );
 }
+
+/// Reads the human's copy of question 8 of task `k3x9` under `home` against a ledger whose finding 21 is a blocker.
+fn acceptances_of_copy(home: &agent_runtime::store::Home) -> agent_core::review_response::opinion::HumanAcceptances {
+    let task: agent_core::ids::TaskId = "task-20261111-153002-k3x9".parse().unwrap();
+    read_human_acceptances(
+        home,
+        &[(task, std::num::NonZeroU32::new(8).unwrap())],
+        &ledger_ending_with_a_blocker(),
+    )
+}
+
+/// A home under a temporary directory, whose records hold the copy of question 8 at `copy_path`.
+fn home_with_copy(dir: &tempfile::TempDir) -> agent_runtime::store::Home {
+    use std::str::FromStr;
+
+    let home = agent_runtime::store::Home::new(
+        &agent_core::config::AbsolutePath::from_str(dir.path().to_str().unwrap()).unwrap(),
+    );
+    let task: agent_core::ids::TaskId = "task-20261111-153002-k3x9".parse().unwrap();
+    std::fs::create_dir_all(home.records_dir(&task)).unwrap();
+    home
+}
+
+#[test]
+fn a_copy_that_is_a_fifo_names_nothing_and_does_not_wait_for_a_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = home_with_copy(&dir);
+    let task: agent_core::ids::TaskId = "task-20261111-153002-k3x9".parse().unwrap();
+    let copy = home.questions_file(&task, std::num::NonZeroU32::new(8).unwrap());
+    rustix::fs::mkfifoat(rustix::fs::CWD, &copy, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR).unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    // Without a non-blocking open the read waits for a writer that never comes: the thread is then left behind, and the
+    // test fails at the timeout instead of hanging.
+    std::thread::spawn(move || {
+        sender
+            .send(acceptances_of_copy(&home))
+            .expect("the test is still waiting for the result");
+    });
+
+    let acceptances = receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the copy is read without waiting for a writer");
+
+    assert_eq!(
+        acceptances,
+        agent_core::review_response::opinion::HumanAcceptances::default()
+    );
+}
+
+#[test]
+fn a_copy_longer_than_the_limit_names_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = home_with_copy(&dir);
+    let task: agent_core::ids::TaskId = "task-20261111-153002-k3x9".parse().unwrap();
+    let copy = home.questions_file(&task, std::num::NonZeroU32::new(8).unwrap());
+    let mut text = "accept finding 21 as a known limitation\n".to_owned();
+    text.push_str(&"x".repeat(usize::try_from(HUMAN_COPY_LIMIT).unwrap()));
+    std::fs::write(&copy, text).unwrap();
+
+    let acceptances = acceptances_of_copy(&home);
+
+    assert_eq!(
+        acceptances,
+        agent_core::review_response::opinion::HumanAcceptances::default()
+    );
+}
