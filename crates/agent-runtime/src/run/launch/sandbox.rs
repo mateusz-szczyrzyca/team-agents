@@ -12,7 +12,8 @@ use agent_core::kinds::CliKind;
 use agent_core::log::LogEvent;
 use agent_core::sandbox::{
     AGENT_BRANCH_LOG_DIR, AGENT_BRANCH_REF_DIR, AgentSandboxConfig, RunEnvironment, TASK_BUILD_CACHES, TaskPlaces,
-    TeammatePlaces, cli_granted_paths, missing_cli_state, overlaps_any, protected_cli_directories, sandbox_rules,
+    TeammatePlaces, cli_fixed_state, cli_granted_paths, missing_cli_state, overlaps_any, protected_cli_directories,
+    sandbox_rules,
 };
 use agent_core::state::Team;
 use tokio::io::AsyncWriteExt as _;
@@ -141,16 +142,13 @@ pub(super) async fn apply_sandbox_with_git(
     decide_or_refuse(
         job,
         &context.agent_label,
-        &runtime_rules_of(job, &core_rules)?,
+        &runtime_rules_of(job, &core_rules, run_env.home.as_path())?,
         support,
         mode,
     )?;
     let core_rules = hosted_rules(parts, job, &task_places, core_rules)?;
-    let runtime_rules = runtime_rules_of(job, &core_rules)?;
-    let rules_json = serde_json::to_string_pretty(&core_rules).map_err(|source| RunError::SandboxRulesSerialize {
-        task: job.task.clone(),
-        source,
-    })?;
+    let runtime_rules = runtime_rules_of(job, &core_rules, run_env.home.as_path())?;
+    let rules_json = rules_document(job, &core_rules, run_env.home.as_path())?;
     let plan = decide_or_refuse(job, &context.agent_label, &runtime_rules, support, mode)?;
     prepare_cli_state_paths(job.cli, core_rules.writable(), run_env.home.as_path(), &grant_env).await?;
 
@@ -217,12 +215,43 @@ async fn prepare_build_caches(env: &mut BTreeMap<EnvName, String>, task_dir: &Ab
     Ok(())
 }
 
+/// The rules file of a sandboxed run: the core rules, with the run's own CLI state that they grant.
+#[derive(serde::Serialize)]
+struct RulesDocument<'a> {
+    /// The rules the core built for the run.
+    #[serde(flatten)]
+    rules: &'a agent_core::sandbox::SandboxRules,
+    /// The writable paths that are the fixed state of the run's CLI (agy's `~/.gemini`, #875), which the wrapper lets the
+    /// run write although they are protected CLI directories. Left out when empty: the rules of every other CLI are
+    /// written as before.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    cli_state: Vec<AbsolutePath>,
+}
+
+/// Writes the rules document of `rules` for a run of `job.cli` whose `HOME` is `home`, as the wrapper reads it.
+fn rules_document(job: &RunJob, rules: &agent_core::sandbox::SandboxRules, home: &Path) -> Result<String, RunError> {
+    let fixed = cli_fixed_state(job.cli, home);
+    let cli_state = rules
+        .writable()
+        .iter()
+        .filter(|path| fixed.iter().any(|dir| dir.as_path() == path.as_path()))
+        .cloned()
+        .collect();
+    serde_json::to_string_pretty(&RulesDocument { rules, cli_state }).map_err(|source| {
+        RunError::SandboxRulesSerialize {
+            task: job.task.clone(),
+            source,
+        }
+    })
+}
+
 /// Parses the rules as the sandbox applies them, so a refusal names the rules that would be applied.
-fn runtime_rules_of(job: &RunJob, rules: &agent_core::sandbox::SandboxRules) -> Result<RuntimeRules, RunError> {
-    let json = serde_json::to_string_pretty(rules).map_err(|source| RunError::SandboxRulesSerialize {
-        task: job.task.clone(),
-        source,
-    })?;
+fn runtime_rules_of(
+    job: &RunJob,
+    rules: &agent_core::sandbox::SandboxRules,
+    home: &Path,
+) -> Result<RuntimeRules, RunError> {
+    let json = rules_document(job, rules, home)?;
     RuntimeRules::parse(&json).map_err(|source| RunError::SandboxRulesInvalid {
         task: job.task.clone(),
         source,
@@ -477,7 +506,8 @@ async fn prepare_cli_state_paths(
             dirs.push(effective_env_path(effective_env, "CODEX_HOME").unwrap_or_else(|| home.join(".codex")));
         }
         CliKind::Gemini => {
-            dirs.push(effective_env_path(effective_env, "GEMINI_CLI_HOME").unwrap_or_else(|| home.join(".gemini")));
+            // Agy ignores `GEMINI_CLI_HOME` and keeps its state in `~/.gemini` (#875).
+            dirs.extend(cli_fixed_state(cli, home));
         }
         CliKind::Opencode => {
             dirs.push(

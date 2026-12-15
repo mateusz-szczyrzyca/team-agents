@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.288.0 · agent-runtime 0.240.0 — 15.12.2026 — PR #887
+
+### Bug fixes
+- [agent-core] [agent-runtime] A sandboxed `agy` agent starts again: it may write `~/.gemini`, where agy always keeps its login and sessions, and its account no longer needs a variable. Before, its task failed with `GEMINI_CLI_HOME` missing, or agy stopped at once with `permission denied` on its installation ID. Every other CLI still may not write `~/.gemini`.
+
+### Configuration
+- [agent-core] changed: `[accounts.<name>.env] GEMINI_CLI_HOME` — no longer required for a sandboxed `agy` agent, and ignored by the sandbox: agy cannot move its state, so all agy accounts of a host share `~/.gemini`. An account that still sets it loads as before.
+
 ## agent-runtime 0.239.0 — 15.12.2026 — PR #886
 
 ### Bug fixes

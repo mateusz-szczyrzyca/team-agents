@@ -170,12 +170,13 @@ engine relies on:
 
 ### The sandbox rules file
 
-The `sandbox-rules.json` file in the task's directory is the contract the daemon will write to restrict a run. It is a JSON object with four required fields and one optional list:
+The `sandbox-rules.json` file in the task's directory is the contract the daemon will write to restrict a run. It is a JSON object with four required fields and two optional lists:
 
 - `version`: schema version (`1`).
 - `writable`: list of absolute paths (files or directories) that are writable (and readable) with everything below them.
 - `readable`: `null` to leave reading unrestricted (`writes` mode), or a list of absolute paths to restrict reading and executing to `readable` plus `writable` (`full` mode).
 - `connectable`: optional list of absolute socket paths, defaulting to empty for old files. Each grants exactly `ResolveUnix`, without file read, write or execute rights, in both `writes` and `full` when `unix_paths` is active.
+- `cli_state`: optional list of absolute paths, defaulting to empty for old files: the protected CLI directories that are the run's own fixed CLI state (agy's `~/.gemini`, #875). Each is also in `writable`; the wrapper's check that a writable grant reaches no protected CLI directory skips exactly these, and still refuses every other one. The daemon writes the key only for a run whose CLI has such a directory.
 - `scopes`: list of newer kernel protections to apply where the kernel supports them (`"signals"`, `"abstract_sockets"`, `"unix_paths"`; an empty list asks for none).
 
 Adding a connect-only place requests `unix_paths` only in `full` mode. `writes` retains unrestricted pathname socket connections, including the daemon socket and sockets created by tests. `full` requests pathname socket restrictions as before. The schema version remains `1`.

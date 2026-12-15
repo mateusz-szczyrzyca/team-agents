@@ -117,3 +117,45 @@ fn accepts_a_directory_whose_name_only_starts_like_a_protected_one() {
         panic!("a sibling whose name only starts like a protected directory is not one of them");
     };
 }
+
+// #875: the run's own CLI state (agy's `~/.gemini`) passes the check, with everything inside it; every other protected
+// directory is still refused, also through a link.
+#[test]
+fn accepts_the_runs_own_cli_state_and_still_refuses_the_others() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let home = dir.path();
+    fs::create_dir_all(home.join(".gemini/antigravity-cli")).expect("create the gemini home");
+    fs::create_dir(home.join(".claude")).expect("create the claude directory");
+    symlink(home.join(".claude"), home.join("work")).expect("link a grant to the claude directory");
+    let own =
+        [agent_core::config::AbsolutePath::try_from(home.join(".gemini").display().to_string()).expect("absolute")];
+
+    for grant in [home.join(".gemini"), home.join(".gemini/antigravity-cli")] {
+        let (fd, stat) = open_grant(&grant);
+        let Ok(()) = super::check_protected_cli_places_except(home, &grant, &fd, &stat, &own) else {
+            panic!("the run's own CLI state {grant:?} is writable");
+        };
+    }
+    for grant in [home.join(".claude"), home.join("work")] {
+        let (fd, stat) = open_grant(&grant);
+        match super::check_protected_cli_places_except(home, &grant, &fd, &stat, &own) {
+            Err(SandboxApplyError::ProtectedCliDirectory { directory, .. }) => {
+                assert_eq!(directory, home.join(".claude"), "{grant:?}");
+            }
+            other => panic!("expected the claude directory refused for {grant:?}, got {other:?}"),
+        }
+    }
+}
+
+// #875: without the exemption of its own run, `~/.gemini` stays a protected directory.
+#[test]
+fn the_gemini_home_stays_protected_for_the_other_runs() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let home = dir.path();
+    fs::create_dir(home.join(".gemini")).expect("create the gemini home");
+
+    assert_eq!(
+        refused_directory(home, &home.join(".gemini")),
+        Some(home.join(".gemini"))
+    );
+}
