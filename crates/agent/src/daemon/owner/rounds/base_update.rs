@@ -46,6 +46,15 @@ pub(super) enum BaseStep {
     },
 }
 
+/// The two immutable commits whose roles are fixed before an approved base merge.
+#[derive(Debug)]
+struct BaseMergeCommits {
+    /// The reviewed item's head before incorporating the base.
+    tip: CommitId,
+    /// The base commit obtained directly from the remote.
+    base_commit: CommitId,
+}
+
 impl Owner {
     /// The head GitHub may merge for `pr` of `publisher` in this look, after its base was brought up to date: `None` while
     /// the harness waits (for the holder, for a push, for its gate) or hands the item on. A base that conflicts, or a gate
@@ -395,8 +404,14 @@ impl Owner {
                 head: tip,
             }),
             MergeStep::UpdateBase => {
-                self.merge_base(team, publisher, (pr, items), &git, (tip, base_commit))
-                    .await
+                self.merge_base(
+                    team,
+                    publisher,
+                    (pr, items),
+                    &git,
+                    BaseMergeCommits { tip, base_commit },
+                )
+                .await
             }
             MergeStep::StartGate => {
                 if self.release_repo(publisher).is_some() {
@@ -478,7 +493,7 @@ impl Owner {
         publisher: &Lead,
         (pr, items): (&PullRequest, &[ItemId]),
         git: &Git,
-        (tip, base_commit): (CommitId, CommitId),
+        BaseMergeCommits { tip, base_commit }: BaseMergeCommits,
     ) -> Result<BaseStep, PublishError> {
         let base = self.base_branch(&publisher.repo)?;
         // The base merge adds only commits that are on the base, so the commits that could be foreign are the item's own:
