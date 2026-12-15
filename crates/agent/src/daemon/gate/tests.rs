@@ -4001,3 +4001,107 @@ async fn a_queued_gate_of_a_reviewer_whose_run_ended_still_runs_when_the_state_c
         "a gate whose state cannot be read is run, not dropped"
     );
 }
+
+/// Checkouts of tasks `ns` that all hold the same commit: one README with the same text, author and date.
+fn same_commit_worktrees(rig: &Rig, ns: &[u32]) {
+    for &n in ns {
+        let dir = rig.home.worktree_dir(&repo(), &task(n));
+        recorded_worktree::create_on_branch(
+            &rig.home,
+            &dir,
+            "main",
+            Some(recorded_worktree::FIXTURE_COMMIT_DATE),
+            "the same commit\n",
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_pass_of_another_task_on_the_same_commit_answers_the_gate_without_running() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    same_commit_worktrees(&rig, &[1, 2]);
+    rig.start();
+    let count = rig.home.root().join("count");
+    let script = counted(&count, "echo all passed");
+
+    let first = recorded(rig.ask(1, &script, LONG)).await;
+    let other = recorded(rig.ask(2, &script, LONG)).await;
+
+    assert_eq!(runs(&count), 1, "the gate of task 2 must not run");
+    assert_eq!(
+        other.result.head, first.result.head,
+        "the fixture gives both tasks one commit"
+    );
+    assert_eq!(other.result.outcome, GateOutcome::Passed);
+    assert_eq!(other.tree, GateTree::Clean);
+    assert_eq!(
+        other.result.finished_at, first.result.finished_at,
+        "the pass told is the one that ran"
+    );
+    assert_ne!(other.result.log, first.result.log, "the answer has a log of its own");
+    let told = told(&other);
+    assert!(told.starts_with("all passed\n"), "{told}");
+    let note = told.lines().last().unwrap();
+    assert!(
+        note.contains("not run again") && note.contains(task(1).as_str()),
+        "the note names the task whose gate ran: {told}"
+    );
+    assert_eq!(rig.saved_record(2), other);
+}
+
+#[tokio::test]
+async fn a_failure_of_another_task_on_the_same_commit_does_not_answer_the_gate() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    same_commit_worktrees(&rig, &[1, 2]);
+    rig.start();
+    let count = rig.home.root().join("count");
+    let script = counted(&count, "exit 3");
+    recorded(rig.ask(1, &script, LONG)).await;
+    recorded(rig.ask(1, &script, LONG)).await;
+
+    let other = recorded(rig.ask(2, &script, LONG)).await;
+
+    assert_eq!(
+        runs(&count),
+        3,
+        "a failure is reused only for the task whose gate failed"
+    );
+    assert!(!told(&other).contains("not run again"), "{}", told(&other));
+}
+
+#[tokio::test]
+async fn a_pass_of_another_task_with_another_command_does_not_answer_the_gate() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    same_commit_worktrees(&rig, &[1, 2]);
+    rig.start();
+    let count = rig.home.root().join("count");
+    recorded(rig.ask(1, &counted(&count, "true"), LONG)).await;
+
+    recorded(rig.ask(2, &counted(&count, "echo other"), LONG)).await;
+
+    assert_eq!(runs(&count), 2);
+}
+
+#[tokio::test]
+async fn a_pass_of_another_task_does_not_answer_a_gate_on_a_tree_that_is_not_clean() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    same_commit_worktrees(&rig, &[1, 2]);
+    rig.start();
+    let count = rig.home.root().join("count");
+    let script = counted(&count, "true");
+    recorded(rig.ask(1, &script, LONG)).await;
+    std::fs::write(rig.home.worktree_dir(&repo(), &task(2)).join("new.txt"), "new\n").unwrap();
+
+    let other = recorded(rig.ask(2, &script, LONG)).await;
+
+    assert_eq!(runs(&count), 2);
+    assert_eq!(other.tree, GateTree::NotClean);
+}
