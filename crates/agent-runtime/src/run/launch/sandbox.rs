@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -12,7 +13,8 @@ use agent_core::kinds::CliKind;
 use agent_core::log::LogEvent;
 use agent_core::sandbox::{
     AGENT_BRANCH_LOG_DIR, AGENT_BRANCH_REF_DIR, AgentSandboxConfig, RunEnvironment, TASK_BUILD_CACHES, TaskPlaces,
-    TeammatePlaces, cli_granted_paths, missing_cli_state, overlaps_any, protected_cli_directories, sandbox_rules,
+    TeammatePlaces, cli_granted_paths, cli_socket_dir, cli_uses_socket_dir, missing_cli_state, overlaps_any,
+    protected_cli_directories, sandbox_rules,
 };
 use agent_core::state::Team;
 use tokio::io::AsyncWriteExt as _;
@@ -102,7 +104,8 @@ pub(super) async fn apply_sandbox_with_git(
         return Ok(());
     }
 
-    let run_env = build_run_environment(parts, job, process).await?;
+    let private = private_dirs(parts, job)?;
+    let run_env = build_run_environment(parts, job, process, private.temp.clone()).await?;
     refuse_without_cli_variable(parts, job, &context, &run_env).await?;
     // The account's own variables win over the global ones: a grant follows the value the account names, and the
     // refusal above already required that value to be set in the account.
@@ -151,6 +154,7 @@ pub(super) async fn apply_sandbox_with_git(
         source,
     })?;
     let plan = decide_or_refuse(job, &context.agent_label, &runtime_rules, support, mode)?;
+    prepare_private_dirs(&private, run_env.home.as_path()).await?;
     prepare_cli_state_paths(job.cli, core_rules.writable(), run_env.home.as_path(), &grant_env).await?;
 
     let rules_path = parts.store.home().sandbox_rules_file(&job.task);
@@ -168,7 +172,7 @@ pub(super) async fn apply_sandbox_with_git(
         "sandbox applied"
     );
 
-    name_temp_dir(&mut process.env, &run_env.temp_dir)?;
+    name_private_dirs(&mut process.env, job.cli, &private)?;
     if plan.mode() == crate::sandbox::SandboxMode::Full {
         isolate_global_git_config(&mut process.env)?;
     }
@@ -185,13 +189,162 @@ fn isolate_global_git_config(env: &mut BTreeMap<EnvName, String>) -> Result<(), 
     Ok(())
 }
 
-/// Sets `TMPDIR` to `temp_dir`, the temporary directory the rules make writable, unless `env` names one already.
-///
-/// Without it SQLite and others fall back to `/var/tmp`: `access()` reports it writable, Landlock refuses the write,
-/// and the agent's own tests fail with "unable to open database file" (#771).
-fn name_temp_dir(env: &mut BTreeMap<EnvName, String>, temp_dir: &AbsolutePath) -> Result<(), RunError> {
-    env.entry(env_name(TMPDIR_ENV)?)
-        .or_insert_with(|| temp_dir.as_path().display().to_string());
+/// The directories a sandboxed run keeps its temporary files, Serena's data and its CLI's sockets in (item 7.1). All
+/// are in the run's task, except the socket directory of claude and opencode, which is the task's own place under
+/// `/tmp` (see [`cli_socket_dir`]).
+struct PrivateDirs {
+    /// `<task dir>/tmp`: the run's TMPDIR, TMP and TEMP.
+    temp: AbsolutePath,
+    /// `<task dir>/cache/serena`: the run's SERENA_HOME.
+    serena: AbsolutePath,
+    /// The socket directory of a CLI that binds under `/tmp`; `None` for a CLI that does not.
+    socket: Option<AbsolutePath>,
+    /// The task's directory: the socket directory must belong to the same user as it.
+    task_dir: AbsolutePath,
+}
+
+/// Name of Serena's configuration file in its home, which a new Serena home starts with a copy of.
+const SERENA_CONFIG_FILE: &str = "serena_config.yml";
+
+/// Works out the [`PrivateDirs`] of the run of `job`.
+fn private_dirs(parts: &EngineParts, job: &RunJob) -> Result<PrivateDirs, RunError> {
+    let task_dir = parts.store.home().task_dir(&job.task);
+    let socket = match cli_socket_dir(&absolute(&task_dir)?).filter(|_| cli_uses_socket_dir(job.cli)) {
+        Some(dir) => Some(absolute(&dir)?),
+        None => None,
+    };
+    Ok(PrivateDirs {
+        temp: absolute(&task_dir.join("tmp"))?,
+        serena: absolute(&task_dir.join("cache").join("serena"))?,
+        socket,
+        task_dir: absolute(&task_dir)?,
+    })
+}
+
+/// Creates the private directories of a run before its start: the temporary directory, the Serena home with a copy of
+/// the human's Serena configuration (when it exists and the copy is not there yet), and the CLI's socket directory.
+async fn prepare_private_dirs(dirs: &PrivateDirs, home: &Path) -> Result<(), RunError> {
+    create_dir_all_at(dirs.temp.as_path()).await?;
+    create_dir_all_at(dirs.serena.as_path()).await?;
+    copy_serena_config(
+        &home.join(".serena").join(SERENA_CONFIG_FILE),
+        &dirs.serena.as_path().join(SERENA_CONFIG_FILE),
+    )
+    .await?;
+    if let Some(socket) = &dirs.socket {
+        create_socket_dir(socket, &dirs.task_dir).await?;
+    }
+    Ok(())
+}
+
+/// Creates `path` and its missing parents, mapping a failure to [`RunError::LayDown`].
+async fn create_dir_all_at(path: &Path) -> Result<(), RunError> {
+    tokio::fs::create_dir_all(path)
+        .await
+        .map_err(|source| RunError::LayDown {
+            path: path.to_path_buf(),
+            source,
+        })
+}
+
+/// Copies Serena's configuration `from` into `to` when `from` exists and `to` does not; nothing already in `to` is
+/// overwritten, so a Serena home that exists keeps its own settings.
+async fn copy_serena_config(from: &Path, to: &Path) -> Result<(), RunError> {
+    let text = match tokio::fs::read(from).await {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(RunError::LayDown {
+                path: from.to_path_buf(),
+                source,
+            });
+        }
+    };
+    // `create_new` is the atomic check: an existing configuration of the run is never replaced.
+    let mut handle = match tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)
+        .await
+    {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(source) => {
+            return Err(RunError::LayDown {
+                path: to.to_path_buf(),
+                source,
+            });
+        }
+    };
+    handle.write_all(&text).await.map_err(|source| RunError::LayDown {
+        path: to.to_path_buf(),
+        source,
+    })?;
+    handle.flush().await.map_err(|source| RunError::LayDown {
+        path: to.to_path_buf(),
+        source,
+    })
+}
+
+/// Creates the CLI's socket directory `socket` private (mode `0700`), or accepts one that is already there when it
+/// belongs to the same user as the task's directory; any other directory of that name is refused.
+async fn create_socket_dir(socket: &AbsolutePath, task_dir: &AbsolutePath) -> Result<(), RunError> {
+    let path = socket.as_path();
+    let mut builder = tokio::fs::DirBuilder::new();
+    builder.mode(0o700);
+    match builder.create(path).await {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let found = tokio::fs::symlink_metadata(path)
+                .await
+                .map_err(|source| RunError::LayDown {
+                    path: path.to_path_buf(),
+                    source,
+                })?;
+            let owner = tokio::fs::metadata(task_dir.as_path())
+                .await
+                .map_err(|source| RunError::LayDown {
+                    path: task_dir.as_path().to_path_buf(),
+                    source,
+                })?;
+            if found.is_dir() && found.uid() == owner.uid() {
+                Ok(())
+            } else {
+                Err(RunError::LayDown {
+                    path: path.to_path_buf(),
+                    source: io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "a socket directory of another user or not a directory is in the way",
+                    ),
+                })
+            }
+        }
+        Err(source) => Err(RunError::LayDown {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Names the run's private directories in its environment (item 7.1): TMPDIR, TMP and TEMP name the task's `tmp`,
+/// SERENA_HOME its Serena home, and the CLI's socket variable its socket directory. They win over the account's and the
+/// secrets' variables of the same names: a variable of the human's must not move the run's files out of its task.
+fn name_private_dirs(env: &mut BTreeMap<EnvName, String>, cli: CliKind, dirs: &PrivateDirs) -> Result<(), RunError> {
+    let temp = dirs.temp.as_path().display().to_string();
+    for key in [TMPDIR_ENV, "TMP", "TEMP"] {
+        env.insert(env_name(key)?, temp.clone());
+    }
+    env.insert(env_name("SERENA_HOME")?, dirs.serena.as_path().display().to_string());
+    if let Some(socket) = &dirs.socket {
+        let variable = match cli {
+            CliKind::Claude => Some("XDG_RUNTIME_DIR"),
+            CliKind::Opencode => Some("OPENCODE_PTY_SOCKET_DIR"),
+            CliKind::Codex | CliKind::Gemini => None,
+        };
+        if let Some(variable) = variable {
+            env.insert(env_name(variable)?, socket.as_path().display().to_string());
+        }
+    }
     Ok(())
 }
 
@@ -455,7 +608,7 @@ async fn prepare_cli_state_paths(
     home: &Path,
     effective_env: &BTreeMap<EnvName, String>,
 ) -> Result<(), RunError> {
-    let mut dirs = vec![home.join(".serena")];
+    let mut dirs = Vec::new();
     let mut files = Vec::new();
     match cli {
         CliKind::Claude => {
@@ -831,10 +984,9 @@ async fn build_run_environment(
     parts: &EngineParts,
     job: &RunJob,
     process: &ProcessSpec,
+    temp_dir: AbsolutePath,
 ) -> Result<RunEnvironment, RunError> {
     let home = resolve_env_path(process, "HOME", std::env::var_os("HOME").map(PathBuf::from))?
-        .ok_or_else(|| RunError::SandboxHomeMissing { task: job.task.clone() })?;
-    let temp_dir = resolve_env_path(process, "TMPDIR", Some(std::env::temp_dir()))?
         .ok_or_else(|| RunError::SandboxHomeMissing { task: job.task.clone() })?;
 
     let raw_path_dirs = agent_path_directories(parts.agent_binary_dir.as_path(), &parts.config.binaries().agent_path);
