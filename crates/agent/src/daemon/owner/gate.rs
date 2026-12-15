@@ -38,6 +38,8 @@ enum GateOrigin {
 struct Planned {
     /// The task's team.
     team: TeamId,
+    /// The task's role in its team, when known.
+    role: Option<Role>,
     /// The task's worktree.
     worktree: AbsolutePath,
     /// The repository's gate command.
@@ -85,6 +87,7 @@ impl Owner {
             cancel: self.gate_cancel(&task),
             task,
             team: planned.team,
+            role: planned.role,
             worktree: planned.worktree,
             command: planned.command,
             timeout: planned.timeout,
@@ -140,6 +143,7 @@ impl Owner {
             cancel: self.gate_cancel(task),
             task: task.clone(),
             team: planned.team,
+            role: planned.role,
             worktree: planned.worktree,
             command: planned.command,
             timeout: planned.timeout,
@@ -344,6 +348,7 @@ impl Owner {
             .max();
         Ok(Planned {
             team: found.team.id().clone(),
+            role: found.member.role(),
             worktree,
             command: configured.gate.clone(),
             timeout: configured.gate_timeout_minutes.as_duration(),

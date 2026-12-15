@@ -1370,6 +1370,7 @@ async fn record_gate_failure_events(dir: &Path, history: History) {
             .enqueue(crate::daemon::gate::GateJob {
                 task: task(1),
                 team: team_id(0),
+                role: None,
                 worktree: wt,
                 command: cmd(script),
                 timeout,
@@ -1450,6 +1451,7 @@ async fn record_gate_lock_wait_event(history: History) {
         .enqueue(crate::daemon::gate::GateJob {
             task: task(1),
             team: team_id(0),
+            role: None,
             worktree: abs(&worktree),
             command: agent_core::config::CommandLine::try_from(vec![
                 "sh".to_owned(),
@@ -1544,6 +1546,7 @@ echo '{"rust-suites":{"fixture":{"testcases":{"a":{"ignored":false}}}}}'
         .enqueue(crate::daemon::gate::GateJob {
             task: task(1),
             team: team_id(0),
+            role: None,
             worktree: abs(&worktree),
             command: cmd("echo 'Summary [0.1s] 0 tests run: 0 passed, 0 skipped'"),
             timeout: Duration::from_secs(5),
@@ -2135,6 +2138,7 @@ async fn record_gate_plan_unreadable(observed: &mut BTreeSet<LogEvent>) {
         .enqueue(crate::daemon::gate::GateJob {
             task: task(1),
             team: team_id(0),
+            role: None,
             worktree: abs(&tree),
             command: agent_core::config::CommandLine::try_from(vec!["true".to_owned()]).unwrap(),
             timeout: Duration::from_secs(5),
@@ -2472,6 +2476,7 @@ async fn record_gate_log_copy_failure(history: History) {
         .enqueue(crate::daemon::gate::GateJob {
             task: task(1),
             team: team_id(0),
+            role: None,
             worktree: abs(&worktree),
             command,
             timeout: Duration::from_secs(30),
