@@ -605,3 +605,86 @@ fn claude_sync_exclusions_apply_to_legacy_retained_baselines_without_rewriting_t
         assert_eq!(std::fs::read(&record).unwrap(), old_record);
     }
 }
+
+#[test]
+fn claude_sync_parent_replacement_restores_only_protected_legacy_children() {
+    for tree in ["plugins", "skills"] {
+        for replacement in ["missing", "file", "link"] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let root = home.join(".claude").join(tree);
+            let protected = root.join("installed/hook.sh");
+            let synced = root.join("synced/org/manifest.json");
+            std::fs::create_dir_all(protected.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(synced.parent().unwrap()).unwrap();
+            std::fs::write(&protected, b"trusted command").unwrap();
+            std::fs::write(&synced, b"legacy sync").unwrap();
+            let trusted = home.join("trusted");
+            take_trusted(
+                settings_paths(CliKind::Claude, home, &BTreeMap::new()),
+                &home.join("legacy"),
+                &trusted,
+            )
+            .unwrap()
+            .restore()
+            .unwrap();
+            let copy = take_trusted(
+                SettingsRoots::for_cli(CliKind::Claude, home, &BTreeMap::new()),
+                &home.join("current"),
+                &trusted,
+            )
+            .unwrap();
+            std::fs::remove_dir_all(&root).unwrap();
+            let target = home.join("untouched-target");
+            std::fs::create_dir(&target).unwrap();
+            std::fs::write(target.join("sentinel"), b"untouched").unwrap();
+            if replacement == "file" {
+                std::fs::write(&root, b"replacement").unwrap();
+            } else if replacement == "link" {
+                std::os::unix::fs::symlink(&target, &root).unwrap();
+            }
+            let repaired = copy.restore();
+            assert!(repaired.is_ok(), "{tree} {replacement}: {repaired:?}");
+            assert_eq!(repaired.unwrap(), vec![root]);
+            assert_eq!(std::fs::read(&protected).unwrap(), b"trusted command");
+            assert!(!synced.exists(), "ignored legacy data restored");
+            assert_eq!(std::fs::read(target.join("sentinel")).unwrap(), b"untouched");
+        }
+    }
+}
+
+#[test]
+fn claude_sync_legacy_regular_file_roots_remain_readable() {
+    for tree in ["plugins", "skills"] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let root = home.join(".claude").join(tree);
+        std::fs::create_dir_all(root.parent().unwrap()).unwrap();
+        std::fs::write(&root, b"legacy root").unwrap();
+        let trusted = home.join("trusted");
+        take_trusted(
+            settings_paths(CliKind::Claude, home, &BTreeMap::new()),
+            &home.join("legacy"),
+            &trusted,
+        )
+        .unwrap()
+        .restore()
+        .unwrap();
+        let copy = take_trusted(
+            SettingsRoots::for_cli(CliKind::Claude, home, &BTreeMap::new()),
+            &home.join("current"),
+            &trusted,
+        );
+        assert!(copy.is_ok(), "unchanged legacy root rejected: {copy:?}");
+        assert_eq!(copy.unwrap().restore().unwrap(), Vec::<PathBuf>::new());
+        let copy = take_trusted(
+            SettingsRoots::for_cli(CliKind::Claude, home, &BTreeMap::new()),
+            &home.join("changed"),
+            &trusted,
+        )
+        .unwrap();
+        std::fs::write(&root, b"changed root").unwrap();
+        assert_eq!(copy.restore().unwrap(), vec![root.clone()]);
+        assert_eq!(std::fs::read(&root).unwrap(), b"legacy root");
+    }
+}
