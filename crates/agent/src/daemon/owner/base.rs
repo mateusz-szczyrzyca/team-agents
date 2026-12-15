@@ -89,8 +89,17 @@ impl Owner {
         };
         git.fetch_commit(&remote).await?;
         if found.as_ref() != Some(&remote) {
+            // Asked before the repair, while the cached commit is still referenced: a cache that is only behind the
+            // server (main advanced by a merge) moved nothing, so it is updated without blaming a run (#894).
+            let moved = match &found {
+                Some(found) => {
+                    !git.is_ancestor(&Revision::Commit(found.clone()), &Revision::Commit(remote.clone()))
+                        .await?
+                }
+                None => false,
+            };
             git.set_ref(&format!("refs/remotes/origin/{base}"), &remote).await?;
-            if let Some(found) = found {
+            if let Some(found) = found.filter(|_| moved) {
                 let task = self.last_base_task(repo);
                 tracing::warn!(event = LogEvent::BaseRefMoved.as_str(), %repo, %base, %found, %remote, task,
                     "the local base cache differed from the remote and was set back");
