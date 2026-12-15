@@ -949,3 +949,65 @@ fn full_mode_reads_the_opencode_binary_directory_only_for_opencode() {
         "claude readable",
     );
 }
+
+#[test]
+fn a_variable_or_extra_path_naming_a_protected_cli_directory_is_never_granted() {
+    type Case<'a> = (CliKind, &'a [(&'a str, &'a str)], &'a [&'a str], &'a str);
+    // Each case grants a protected directory in one way: as the variable itself, below it, above it, or by an extra path.
+    let cases: &[Case<'_>] = &[
+        (CliKind::Claude, &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude")], &[], "/home/dev/.claude"),
+        (CliKind::Claude, &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude/sub")], &[], "/home/dev/.claude/sub"),
+        (CliKind::Claude, &[("CLAUDE_CONFIG_DIR", "/home/dev")], &[], "/home/dev"),
+        (CliKind::Claude, &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude-comp")], &["~/.claude"], "/home/dev/.claude"),
+        (CliKind::Codex, &[("CODEX_HOME", "/home/dev/.codex")], &[], "/home/dev/.codex"),
+        (CliKind::Opencode, &[("OPENCODE_CONFIG_DIR", "/home/dev/.opencode")], &[], "/home/dev/.opencode"),
+        (CliKind::Opencode, &[("XDG_DATA_HOME", "/home/dev/.local/share")], &[], "/home/dev/.local/share/opencode"),
+        (CliKind::Opencode, &[("XDG_STATE_HOME", "/home/dev/.local/state")], &[], "/home/dev/.local/state/opencode"),
+        (CliKind::Opencode, &[("XDG_CONFIG_HOME", "/home/dev/.config")], &["~/.opencode"], "/home/dev/.config/opencode"),
+    ];
+    for (cli, env_pairs, extra, forbidden) in cases {
+        let mut agent = base_agent(*cli, SandboxMode::Writes);
+        agent.account_env = env_pairs.iter().map(|(k, v)| (env_key(k), (*v).to_owned())).collect();
+        agent.extra_writable = extra.iter().map(|p| spath(p)).collect();
+        let rules = sandbox_rules(&base_task(), &agent, &base_env()).expect("writes rules");
+        assert_none_present(rules.writable(), &[forbidden], &format!("{cli:?} {env_pairs:?} {extra:?}"));
+    }
+}
+
+#[test]
+fn a_missing_cli_variable_names_its_own_default_directory() {
+    type Case<'a> = (CliKind, &'a [(&'a str, &'a str)], Option<(&'a str, &'a str)>);
+    let cases: &[Case<'_>] = &[
+        (CliKind::Claude, &[], Some(("CLAUDE_CONFIG_DIR", "/home/dev/.claude"))),
+        (CliKind::Codex, &[], Some(("CODEX_HOME", "/home/dev/.codex"))),
+        (CliKind::Gemini, &[], Some(("GEMINI_CLI_HOME", "/home/dev/.gemini"))),
+        (CliKind::Opencode, &[], Some(("XDG_CONFIG_HOME", "/home/dev/.config/opencode"))),
+        (
+            CliKind::Opencode,
+            &[("XDG_CONFIG_HOME", "/home/dev/.alt-cfg")],
+            Some(("XDG_DATA_HOME", "/home/dev/.local/share/opencode")),
+        ),
+        (
+            CliKind::Opencode,
+            &[("XDG_CONFIG_HOME", "/home/dev/.alt-cfg"), ("XDG_DATA_HOME", "/home/dev/.alt-data")],
+            Some(("XDG_STATE_HOME", "/home/dev/.local/state/opencode")),
+        ),
+        (
+            CliKind::Opencode,
+            &[
+                ("XDG_CONFIG_HOME", "/home/dev/.alt-cfg"),
+                ("XDG_DATA_HOME", "/home/dev/.alt-data"),
+                ("XDG_STATE_HOME", "/home/dev/.alt-state"),
+            ],
+            None,
+        ),
+    ];
+    for (cli, env_pairs, expected) in cases {
+        let account_env: BTreeMap<EnvName, String> =
+            env_pairs.iter().map(|(k, v)| (env_key(k), (*v).to_owned())).collect();
+        let found = crate::sandbox::missing_cli_state(*cli, &account_env, Path::new("/home/dev"))
+            .map(|(name, dir)| (name, dir.display().to_string()));
+        let expected = expected.map(|(name, dir)| (name, dir.to_owned()));
+        assert_eq!(found, expected, "{cli:?} with {env_pairs:?}");
+    }
+}

@@ -272,16 +272,14 @@ mod sandbox_prepare_tests {
 
         let home = Home::new(&abs(home_root));
         let store = Arc::new(StateStore::open(home).await.expect("open store"));
+        // A sandboxed claude run needs CLAUDE_CONFIG_DIR in its account (item 4.1), never in the global environment:
+        // the account points it into the fake home, never at ~/.claude.
         let config_toml = format!(
-            "[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"/usr/bin/true\"\n{extra_toml}"
-        );
-        let config = Config::from_toml_str(&config_toml).expect("parse config");
-        // A sandboxed claude run needs CLAUDE_CONFIG_DIR (item 4.1): point it into the fake home, never at ~/.claude.
-        let secrets_toml = format!(
-            "[agent_env]\nHOME = \"{}\"\nCLAUDE_CONFIG_DIR = \"{}\"\n",
-            fake_home.display(),
+            "[agents.claude-1]\ncli = \"claude\"\naccount = \"fixture\"\n[accounts.fixture]\nowner = \"claude\"\n[accounts.fixture.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"/usr/bin/true\"\n{extra_toml}",
             fake_home.join(".claude-agent").display()
         );
+        let config = Config::from_toml_str(&config_toml).expect("parse config");
+        let secrets_toml = format!("[agent_env]\nHOME = \"{}\"\n", fake_home.display());
         let secrets = Secrets::parse(&secrets_toml, 0o600).expect("parse secrets");
         let texts = HarnessPrompts::load(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
@@ -889,8 +887,12 @@ mod sandbox_prepare_tests {
             .filter_map(serde_json::Value::as_str)
             .collect();
         assert!(
-            writable.contains(&env_claude_dir.to_str().expect("utf8")),
-            "expected agent_env CLAUDE_CONFIG_DIR in writable: {writable:?}"
+            writable.contains(&fake_home.join(".claude-agent").to_str().expect("utf8")),
+            "expected the account CLAUDE_CONFIG_DIR in writable: {writable:?}"
+        );
+        assert!(
+            !writable.contains(&env_claude_dir.to_str().expect("utf8")),
+            "the global agent_env CLAUDE_CONFIG_DIR must not be granted when the account sets one: {writable:?}"
         );
 
         parts.config = Arc::new(
@@ -1027,18 +1029,23 @@ mod sandbox_prepare_tests {
         std::fs::create_dir_all(&fake_home).expect("home");
 
         let (mut parts, mut job, _ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
-        let config_toml = "\
+        let config_toml = format!("\
 [sandbox]
 mode = \"off\"
 [agents.claude-1]
 cli = \"claude\"
+account = \"fixture\"
 sandbox = \"full\"
+[accounts.fixture]
+owner = \"claude\"
+[accounts.fixture.env]
+CLAUDE_CONFIG_DIR = \"{}\"
 [tiers]
 normal = [\"claude-1\"]
 [binaries]
 claude = \"/usr/bin/true\"
-";
-        parts.config = Arc::new(Config::from_toml_str(config_toml).expect("parse config"));
+", fake_home.join(".claude-agent").display());
+        parts.config = Arc::new(Config::from_toml_str(&config_toml).expect("parse config"));
         job.identity = CommitIdentity::new(
             "claude-1 (team-agents)".to_owned(),
             "claude-1@example.com".to_owned(),
@@ -1121,20 +1128,25 @@ claude = \"/usr/bin/true\"
         std::fs::create_dir_all(&fake_home).expect("home");
 
         let (mut parts, mut job, _ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
-        let config_toml = "\
+        let config_toml = format!("\
 [sandbox]
 mode = \"off\"
 [agents.claude-1]
 cli = \"claude\"
 [investigators.inv-claude]
 cli = \"claude\"
+account = \"fixture\"
 sandbox = \"full\"
+[accounts.fixture]
+owner = \"inv\"
+[accounts.fixture.env]
+CLAUDE_CONFIG_DIR = \"{}\"
 [tiers]
 normal = [\"claude-1\"]
 [binaries]
 claude = \"/usr/bin/true\"
-";
-        parts.config = Arc::new(Config::from_toml_str(config_toml).expect("parse config"));
+", fake_home.join(".claude-agent").display());
+        parts.config = Arc::new(Config::from_toml_str(&config_toml).expect("parse config"));
         job.identity = CommitIdentity::new(
             "inv-claude (team-agents)".to_owned(),
             "inv-claude@example.com".to_owned(),
@@ -1513,5 +1525,86 @@ claude = \"/usr/bin/true\"
         let account = "alt".parse().expect("account");
         let result = prepare(&parts, &job, Some(&account), Some(&ctx), Some(full_kernel())).await;
         assert!(matches!(result, Err(RunError::LayDown { path, .. }) if path == task_dir.join("cache/cargo")));
+    }
+    /// The configuration of a writes-mode claude agent whose account sets `CLAUDE_CONFIG_DIR` to `value`.
+    fn claude_account_config(value: &str) -> Config {
+        Config::from_toml_str(&format!(
+            "[sandbox]\nmode = \"writes\"\n[agents.claude-1]\ncli = \"claude\"\naccount = \"fixture\"\n[accounts.fixture]\nowner = \"claude\"\n[accounts.fixture.env]\nCLAUDE_CONFIG_DIR = \"{value}\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"/usr/bin/true\"\n"
+        ))
+        .expect("account config")
+    }
+
+    // Item 4.1, findings 6 and 9: the global [agent_env] cannot satisfy the account's missing variable.
+    #[tokio::test]
+    async fn a_global_cli_variable_does_not_satisfy_a_missing_account_setting() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+        let (mut parts, job, ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        parts.config = Arc::new(
+            Config::from_toml_str(
+                "[sandbox]\nmode = \"writes\"\n[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"/usr/bin/true\"\n",
+            )
+            .expect("config without account"),
+        );
+        let secrets = format!(
+            "[agent_env]\nHOME = \"{}\"\nCLAUDE_CONFIG_DIR = \"{}\"\n",
+            fake_home.display(),
+            fake_home.join(".claude-agent").display()
+        );
+        parts.secrets = Arc::new(Secrets::parse(&secrets, 0o600).expect("secrets"));
+
+        let result = prepare(&parts, &job, None, Some(&ctx), Some(full_kernel())).await;
+        assert!(matches!(
+            result,
+            Err(RunError::SandboxCliVariableMissing { variable: "CLAUDE_CONFIG_DIR", .. })
+        ));
+    }
+
+    // Item 4.1, findings 1 and 6: a variable that names the CLI's default directory refuses the start.
+    #[tokio::test]
+    async fn an_account_variable_that_names_the_default_directory_refuses_the_start() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+        let (mut parts, job, ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        parts.config = Arc::new(claude_account_config(&fake_home.join(".claude").display().to_string()));
+
+        let result = prepare(&parts, &job, None, Some(&ctx), Some(full_kernel())).await;
+        assert!(matches!(
+            result,
+            Err(RunError::SandboxCliVariableOverlaps { variable: "CLAUDE_CONFIG_DIR", .. })
+        ));
+    }
+
+    // Item 4.1, findings 2 and 6: a variable that is a symbolic link to the default directory refuses the start.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_account_variable_linked_to_the_default_directory_refuses_the_start() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(fake_home.join(".claude")).expect("default directory");
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(fake_home.join(".claude"), &alias).expect("symlink");
+        let (mut parts, job, ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        parts.config = Arc::new(claude_account_config(&alias.display().to_string()));
+
+        let result = prepare(&parts, &job, None, Some(&ctx), Some(full_kernel())).await;
+        assert!(matches!(
+            result,
+            Err(RunError::SandboxCliVariableOverlaps { variable: "CLAUDE_CONFIG_DIR", .. })
+        ));
     }
 }

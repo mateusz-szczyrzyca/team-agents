@@ -21,24 +21,23 @@ async fn daemon_refuses_hosted_bus_inputs_under_a_writable_place_when_landlock_i
         .status()
         .expect("git init");
     assert!(git_init.success());
+    // A sandboxed claude run needs its CLI directory named by its account (item 4.1); the directory lies beside the
+    // home, not under it.
+    let claude_dir = tempfile::tempdir().expect("claude config dir");
     let config = std::fs::read_to_string(daemon.home.config_file()).expect("read config");
+    let config = config.replacen(
+        "[agents.claude-1]\ncli = \"claude\"\n",
+        "[agents.claude-1]\ncli = \"claude\"\naccount = \"claude\"\n",
+        1,
+    );
     std::fs::write(
         daemon.home.config_file(),
-        format!("{config}\n[sandbox]\nmode = \"full\"\n"),
+        format!(
+            "{config}\n[sandbox]\nmode = \"full\"\n[accounts.claude]\nowner = \"claude\"\n[accounts.claude.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n",
+            claude_dir.path().display()
+        ),
     )
     .expect("write sandbox config");
-    // A sandboxed claude run needs its CLI directory named (item 4.1); it lives beside the home, not under it.
-    let claude_dir = tempfile::tempdir().expect("claude config dir");
-    std::fs::write(
-        daemon.home.secrets_file(),
-        format!("[agent_env]\nCLAUDE_CONFIG_DIR = \"{}\"\n", claude_dir.path().display()),
-    )
-    .expect("write secrets");
-    std::fs::set_permissions(
-        daemon.home.secrets_file(),
-        std::os::unix::fs::PermissionsExt::from_mode(0o600),
-    )
-    .expect("secure secrets");
     let (mut owner, _sinks) = daemon.bare_owner().await;
     owner.parts.engine = owner
         .parts

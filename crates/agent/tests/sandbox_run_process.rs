@@ -102,6 +102,18 @@ if [ "$test_mode" != "off" ]; then
     fi
 fi
 
+# 1c. A sandboxed run never writes the CLI's default directories, not even a new file in them (item 4.1): a write to
+#     ~/.claude/x and to ~/.opencode/x is refused, and the sentinel of ~/.claude keeps its content.
+if [ "$test_mode" != "off" ]; then
+    if ! printf 'overwritten\n' > "$HOME/.claude/x" 2>/dev/null \
+        && ! printf 'overwritten\n' > "$HOME/.opencode/x" 2>/dev/null \
+        && [ "$(cat "$HOME/.claude/sentinel")" = "original" ]; then
+        record default_dirs_refused ok
+    else
+        record default_dirs_refused failed
+    fi
+fi
+
 # 2. Write plan (step 1.1 in hand so _delegation-check accepts a request for it), verify commit guard refuses
 #    missing Step: trailer, then accepts with Step: 1.1, and exercise git fetch + push inside the sandbox.
 mkdir -p .agent
@@ -676,7 +688,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         other_wt: PathBuf,
         other_team_wt: PathBuf,
         fake_ssh: PathBuf,
-        /// The CLI state directory given as `CLAUDE_CONFIG_DIR` in `[agent_env]`; `None` leaves the variable unset.
+        /// The CLI state directory given as `CLAUDE_CONFIG_DIR` in each account; `None` leaves the variable unset.
         config_dir: Option<PathBuf>,
         daemon: Option<Child>,
     }
@@ -718,6 +730,11 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             std::fs::create_dir_all(&other_wt).expect("other_wt");
             std::fs::create_dir_all(&other_team_wt).expect("other_team_wt");
             std::fs::create_dir_all(fake_ssh.parent().expect("ssh dir")).expect("ssh dir");
+            // The CLI's default directories of the fake home, with a file each: a sandboxed run must not change them.
+            for dir in [".claude", ".opencode"] {
+                std::fs::create_dir_all(fake_home.join(dir)).expect("default cli dir");
+                std::fs::write(fake_home.join(dir).join("sentinel"), "original\n").expect("sentinel");
+            }
 
             std::fs::write(other_wt.join("keep.txt"), "do not delete\n").expect("keep.txt");
             std::fs::write(other_team_wt.join("secret.txt"), "other team secret\n").expect("other team secret");
@@ -730,19 +747,20 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             std::fs::write(&fake_cli, FAKE_CLAUDE_SCRIPT).expect("write fake cli");
             std::fs::set_permissions(&fake_cli, std::fs::Permissions::from_mode(0o755)).expect("chmod fake cli");
 
-            let mut config = String::new();
+            // The accounts are written by `start`, which knows whether the CLI variable is set.
+            let mut config = String::from("# ACCOUNTS\n");
             if let Some(mode) = sandbox_mode {
                 writeln!(config, "[sandbox]\nmode = \"{mode}\"").expect("write sandbox");
             }
             let mode_arg = sandbox_mode.unwrap_or("off");
             write!(
                 config,
-                "[agents.claude-1]\ncli = \"claude\"\nargs = [\"--test-mode\", \"{mode_arg}\"]\n\
-                 [agents.claude-2]\ncli = \"claude\"\nargs = [\"--test-mode\", \"{mode_arg}\"]\n\
-                 [agents.worker-1]\ncli = \"claude\"\nargs = [\"--test-mode\", \"worker\"]\n\
-                 [agents.worker-2]\ncli = \"claude\"\nargs = [\"--test-mode\", \"worker\"]\n\
-                 [investigators.inv-1]\ncli = \"claude\"\n\
-                 [investigators.inv-2]\ncli = \"claude\"\n\
+                "[agents.claude-1]\ncli = \"claude\"\naccount = \"claude\"\nargs = [\"--test-mode\", \"{mode_arg}\"]\n\
+                 [agents.claude-2]\ncli = \"claude\"\naccount = \"claude\"\nargs = [\"--test-mode\", \"{mode_arg}\"]\n\
+                 [agents.worker-1]\ncli = \"claude\"\naccount = \"worker\"\nargs = [\"--test-mode\", \"worker\"]\n\
+                 [agents.worker-2]\ncli = \"claude\"\naccount = \"worker\"\nargs = [\"--test-mode\", \"worker\"]\n\
+                 [investigators.inv-1]\ncli = \"claude\"\naccount = \"inv\"\n\
+                 [investigators.inv-2]\ncli = \"claude\"\naccount = \"inv\"\n\
                  [plan]\nbounces = 0\n\
                  [tiers]\nnormal = [\"claude-1\", \"claude-2\"]\nworkers = [\"worker-1\", \"worker-2\"]\n\
                  [binaries]\nclaude = \"{cli}\"\nagentbus = \"{bus}\"\n\
@@ -792,6 +810,23 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             }
         }
 
+        /// Replaces the accounts marker of `agents.toml` with one account per owner of the agents: the variable of each
+        /// account is `config_dir`, or none when it is `None`.
+        fn write_accounts(&self) {
+            let path = self.home.join("agents.toml");
+            let config = std::fs::read_to_string(&path).expect("read agents.toml");
+            let mut accounts = String::new();
+            for owner in ["claude", "worker", "inv"] {
+                writeln!(accounts, "[accounts.{owner}]\nowner = \"{owner}\"").expect("write account");
+                if let Some(dir) = &self.config_dir {
+                    writeln!(accounts, "[accounts.{owner}.env]\nCLAUDE_CONFIG_DIR = \"{}\"", dir.display())
+                        .expect("write account env");
+                }
+            }
+            let config = config.replacen("# ACCOUNTS\n", &accounts, 1);
+            std::fs::write(path, config).expect("write agents.toml");
+        }
+
         fn write_secrets(&self, teammate_q: Option<&Path>) {
             let mut secrets = format!(
                 "github_token = \"ghp_sandbox_secret_token\"\n\
@@ -807,9 +842,6 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
                 self.other_team_wt.display(),
                 self.fake_ssh.display(),
             );
-            if let Some(dir) = &self.config_dir {
-                writeln!(secrets, "CLAUDE_CONFIG_DIR = \"{}\"", dir.display()).expect("write config dir");
-            }
             if let Some(q) = teammate_q {
                 writeln!(secrets, "SANDBOX_TEAMMATE_Q = \"{}\"", q.display()).expect("write teammate q");
             }
@@ -820,6 +852,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
 
         fn start(&mut self, teammate_q: Option<&Path>) -> u32 {
             self.write_secrets(teammate_q);
+            self.write_accounts();
             let daemon = agent_bin()
                 .arg("daemon")
                 .arg("--prompts-dir")
@@ -928,6 +961,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         for key in [
             "dbus_stripped",
             "cli_state_write",
+            "default_dirs_refused",
             "guard_refused_missing_step",
             "guard_allowed_step",
             "git_push",
@@ -1200,16 +1234,13 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         let home = Home::new(&AbsolutePath::from_str(home_root.to_str().expect("utf8")).expect("abs"));
         let store = Arc::new(StateStore::open(home).await.expect("store"));
         let config = Config::from_toml_str(&format!(
-            "[sandbox]\nmode = \"full\"\n[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{}\"\n",
+            "[sandbox]\nmode = \"full\"\n[agents.claude-1]\ncli = \"claude\"\naccount = \"claude\"\n[accounts.claude]\nowner = \"claude\"\n[accounts.claude.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{}\"\n",
+            fake_home.join(".claude-agent").display(),
             cli.display()
         ))
         .expect("config");
         let secrets = Secrets::parse(
-            &format!(
-                "[agent_env]\nHOME = \"{}\"\nCLAUDE_CONFIG_DIR = \"{}\"\n",
-                fake_home.display(),
-                fake_home.join(".claude-agent").display()
-            ),
+            &format!("[agent_env]\nHOME = \"{}\"\n", fake_home.display()),
             0o600,
         )
         .expect("secrets");
@@ -1320,16 +1351,16 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         let history_before = std::fs::read(home.history_file()).expect("read history.db before");
 
         let config = Config::from_toml_str(&format!(
-            "[sandbox]\nmode = \"writes\"\n[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{}\"\n",
+            "[sandbox]\nmode = \"writes\"\n[agents.claude-1]\ncli = \"claude\"\naccount = \"claude\"\n[accounts.claude]\nowner = \"claude\"\n[accounts.claude.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{}\"\n",
+            fake_home.join(".claude-agent").display(),
             cli.display()
         ))
         .expect("config");
         let secrets = Secrets::parse(
             &format!(
-                "[agent_env]\nHOME = \"{}\"\nTMPDIR = \"{}\"\nCLAUDE_CONFIG_DIR = \"{}\"\n",
+                "[agent_env]\nHOME = \"{}\"\nTMPDIR = \"{}\"\n",
                 fake_home.display(),
-                run_tmp.display(),
-                fake_home.join(".claude-agent").display()
+                run_tmp.display()
             ),
             0o600,
         )
