@@ -604,7 +604,7 @@ impl Owner {
 }
 
 /// The member `assignee` of `team` with its role when it finished the work of its item and waits for the lead: its DONE
-/// since the item was last sent back, see [`holder_reported_done`]. `None` for another member, or one that did not finish.
+/// since the item was last sent back, see `crate::daemon::pr::holder_reported_done`. `None` for another member, or one that did not finish.
 pub(super) fn finished_member<'team>(
     team: &'team Team,
     assignee: &AgentName,
