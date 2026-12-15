@@ -334,7 +334,7 @@ print(json.dumps({{'type':'result', 'subtype':'success', 'session_id':'settings-
             assert!(
                 record.fields()["files"]
                     .to_string()
-                    .contains(account_root.join("hooks").to_str().unwrap()),
+                    .contains("[REDACTED]/.claude-agent/hooks"),
                 "{record:?}"
             );
             eventually("settings notification", &world.progress_files(), || {
