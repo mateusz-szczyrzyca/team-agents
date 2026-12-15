@@ -601,3 +601,34 @@ fn a_member_whose_done_is_followed_by_a_sleeping_wake_up_run_is_published() {
         }]
     );
 }
+
+#[test]
+fn a_member_whose_done_came_from_a_run_in_no_round_publishes_nothing() {
+    let round: RoundId = "round-20261119-090000-pi03".parse().unwrap();
+    let mut team = per_item(PARALLEL);
+    team.open_round(round, Some(item("1.1")), at(1)).unwrap();
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    team.begin_run(
+        &task(2),
+        NewRun {
+            id: run(2),
+            at: at(10),
+            session: None,
+            rounds: Vec::new(),
+        },
+    )
+    .unwrap();
+    let (_, mut found) = team.find_mut(&task(2)).unwrap();
+    found.transition(TaskStatus::Running).unwrap();
+    found
+        .end_run(
+            at(400),
+            RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .unwrap();
+    found.transition(TaskStatus::Waiting).unwrap();
+
+    assert_eq!(plan_publications(&team).unwrap(), []);
+}

@@ -1459,3 +1459,40 @@ async fn regraft_rewritten_does_not_move_a_branch_that_moved_after_its_tip_was_r
     );
     assert_eq!(raw_git(fixture.dir.path(), &["rev-parse", "task"]), later.to_string());
 }
+
+/// Task 2 is woken in the carried round, reads a message and sleeps: its DONE of the round stays the report that counts.
+fn slept_in_carried_round(team: &mut agent_core::state::CheckedMut<'_, agent_core::state::Team>) {
+    team.begin_run(
+        &crate::fixtures::task(2),
+        agent_core::state::NewRun {
+            id: crate::fixtures::run(3),
+            at: crate::fixtures::at(40),
+            session: None,
+            rounds: vec![carried_round()],
+        },
+    )
+    .unwrap();
+    let (_, mut member) = team.find_mut(&crate::fixtures::task(2)).unwrap();
+    member.transition(TaskStatus::Queued).unwrap();
+    member.transition(TaskStatus::Running).unwrap();
+    member
+        .end_run(
+            crate::fixtures::at(50),
+            agent_core::state::RunEnd::Reported {
+                outcome: agent_core::status::RunOutcome::Sleeping,
+            },
+        )
+        .unwrap();
+    member.transition(TaskStatus::Waiting).unwrap();
+}
+
+#[tokio::test]
+async fn carried_work_of_a_done_member_that_slept_afterwards_is_in_base() {
+    let mut state = carried_state(Holder::Member, Merged::Yes, RoundOf::Open);
+    {
+        let mut team = state.team_mut(&crate::fixtures::team_id(0)).unwrap();
+        slept_in_carried_round(&mut team);
+    }
+    let found = classify_carried(&state).await;
+    assert_eq!(found, [vec!["1.2".to_owned()], vec![], vec![], vec![]]);
+}
