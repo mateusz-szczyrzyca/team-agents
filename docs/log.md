@@ -538,6 +538,7 @@ that were shown to the agent. These events are recorded in both the daemon's std
 | `sandbox_unavailable` | `error` | A sandboxed run or verification gate could not start because the kernel or system lacks the required Landlock level; it never runs unrestricted. Run fields: `task`, `run`, `agent`, `mode`, `error`. Gate fields: `task`, `cause` (`sandbox_unavailable`), `error`; the gate is refused before its command starts. Stored in daemon history from schema 67. |
 | `packed_refs_not_relocated` | `warn` | `<common>/packed-refs` could not be relocated into `<common>/packed-refs.d/` before starting a sandboxed run; the run proceeds anyway (git may still print `packed-refs.lock: Permission denied`). Fields: `task`, `run`, `common`, `reason` (`busy`, `unexpected`, `io_error`, or `task_failed`), and optionally `operation` and `error`. Stored in daemon history from schema 69. |
 | `base_ref_moved` | `warn` | The cached base ref differed from the remote base and was set back. Fields: `repo`, `base`, `found`, `remote`, `task` (the task that last ran in the repository, including settled pool workers, when known). Stored in daemon history from schema 76. |
+| `member_finished_repeat` | `info` | A member reported DONE again at a tip its coordinator was already told of; no notice was sent. Fields: `team`, `task`, `item`, `head`. |
 
 ### Gate test census
 
