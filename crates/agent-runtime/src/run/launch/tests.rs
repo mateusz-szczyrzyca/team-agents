@@ -1957,10 +1957,9 @@ claude = \"/usr/bin/true\"
             "sandboxed preparation must succeed: {apply_result:?}"
         );
         let new_status = std::fs::read_to_string(&status_path).expect("new sandbox-status");
-        assert_ne!(new_status, "old\n");
-        assert!(
-            new_status.starts_with("full ("),
-            "new sandbox-status must carry the full sandbox status line, got {new_status:?}"
+        assert_eq!(
+            new_status,
+            "sandbox: full (files, signals, abstract_sockets, unix_paths)\n"
         );
     }
 
