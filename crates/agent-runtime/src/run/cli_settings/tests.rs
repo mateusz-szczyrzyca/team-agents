@@ -156,3 +156,108 @@ fn settings_debug_redacts_file_contents() {
     };
     assert_eq!(format!("{entry:?}"), "File { length: 21, mode: 384 }");
 }
+
+#[test]
+fn complete_settings_lists_follow_default_and_private_cli_homes() {
+    let home = Path::new("/fake/home");
+    let cases: &[(CliKind, &str, &str, &[&str])] = &[
+        (
+            CliKind::Claude,
+            "CLAUDE_CONFIG_DIR",
+            ".claude",
+            &[
+                "settings.json",
+                "settings.local.json",
+                "CLAUDE.md",
+                "hooks",
+                "commands",
+                "agents",
+                "plugins",
+                "skills",
+                ".claude.json",
+            ],
+        ),
+        (
+            CliKind::Codex,
+            "CODEX_HOME",
+            ".codex",
+            &[
+                "config.toml",
+                "AGENTS.md",
+                "rules",
+                "skills",
+                "prompts",
+                "hooks",
+                "plugins",
+            ],
+        ),
+        (
+            CliKind::Gemini,
+            "GEMINI_CLI_HOME",
+            ".gemini",
+            &[
+                "settings.json",
+                "GEMINI.md",
+                "extensions",
+                "commands",
+                "hooks",
+                "policies",
+                "skills",
+                "agents",
+            ],
+        ),
+        (CliKind::Opencode, "XDG_CONFIG_HOME", ".config", &["opencode"]),
+    ];
+    for (cli, variable, default, names) in cases {
+        for override_value in [None, Some("/private/cli"), Some("  /private/cli  ")] {
+            let env = override_value.map_or_else(BTreeMap::new, |value| {
+                BTreeMap::from([(variable.to_string(), value.to_owned())])
+            });
+            let root = override_value.map_or_else(|| home.join(default), |_| PathBuf::from("/private/cli"));
+            let mut expected: Vec<_> = names.iter().map(|name| root.join(name)).collect();
+            if *cli == CliKind::Claude && override_value.is_none() {
+                expected.push(home.join(".claude.json"));
+            }
+            assert_eq!(
+                settings_paths(*cli, home, &env),
+                expected,
+                "{cli:?}: {override_value:?}"
+            );
+        }
+    }
+    let env = BTreeMap::from([
+        ("XDG_CONFIG_HOME".to_owned(), "/private/config".to_owned()),
+        ("OPENCODE_CONFIG_DIR".to_owned(), " /private/extra ".to_owned()),
+        ("OPENCODE_CONFIG".to_owned(), " /private/custom.json ".to_owned()),
+    ]);
+    assert_eq!(
+        settings_paths(CliKind::Opencode, home, &env),
+        vec![
+            PathBuf::from("/private/config/opencode"),
+            PathBuf::from("/private/extra"),
+            PathBuf::from("/private/custom.json"),
+        ]
+    );
+}
+
+#[test]
+fn invalid_settings_overrides_use_defaults_and_ignore_optional_paths() {
+    let home = Path::new("/fake/home");
+    for (cli, key) in [
+        (CliKind::Claude, "CLAUDE_CONFIG_DIR"),
+        (CliKind::Codex, "CODEX_HOME"),
+        (CliKind::Gemini, "GEMINI_CLI_HOME"),
+        (CliKind::Opencode, "XDG_CONFIG_HOME"),
+        (CliKind::Opencode, "OPENCODE_CONFIG_DIR"),
+        (CliKind::Opencode, "OPENCODE_CONFIG"),
+    ] {
+        for value in ["", "   ", "relative/dir"] {
+            let env = BTreeMap::from([(key.to_owned(), value.to_owned())]);
+            assert_eq!(
+                settings_paths(cli, home, &env),
+                settings_paths(cli, home, &BTreeMap::new()),
+                "{key}={value:?}"
+            );
+        }
+    }
+}
