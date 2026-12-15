@@ -337,6 +337,13 @@ pub fn verification_rules(places: &VerificationPlaces) -> SandboxRules {
 #[cfg(test)]
 mod verification_tests;
 
+/// Directory of the sockets a CLI binds in its task (item 7.1): `/tmp/tam-<task name>`, granted only to the CLIs
+/// that bind sockets under `/tmp`; `None` when the task directory has no name.
+#[must_use]
+pub fn cli_socket_dir(_task_dir: &AbsolutePath) -> Option<PathBuf> {
+    None
+}
+
 /// Builds the deduplicated list of writable paths for both `writes` and `full` modes.
 fn build_writable(
     task: &TaskPlaces,

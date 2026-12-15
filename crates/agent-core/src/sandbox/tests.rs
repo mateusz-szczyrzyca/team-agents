@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::str::FromStr;
 
+use crate::sandbox::cli_socket_dir;
+
 use crate::config::{AbsolutePath, EnvName, SandboxMode, SandboxPath};
 use crate::ids::AgentName;
 use crate::kinds::CliKind;
@@ -1133,4 +1135,39 @@ fn temporary_files_and_serena_data_are_not_granted_outside_the_task() {
         );
     }
     assert!(sandbox_rules(&base_task(), &base_agent(CliKind::Claude, SandboxMode::Off), &env).is_none());
+}
+
+// Item 7.1, K1: claude and opencode bind their sockets under a fixed `/tmp` path, so a run of these CLIs gets the
+// socket directory of its own task, and no other CLI gets it.
+#[test]
+fn cli_socket_directory_is_granted_only_to_the_clis_that_bind_sockets_in_tmp() {
+    let task = base_task();
+    let socket_dir = Path::new("/tmp/tam-task-a");
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        for (cli, granted) in [
+            (CliKind::Claude, true),
+            (CliKind::Opencode, true),
+            (CliKind::Codex, false),
+            (CliKind::Gemini, false),
+        ] {
+            let rules = sandbox_rules(&task, &base_agent(cli, mode), &base_env()).expect("sandboxed");
+            let has_grant = rules.writable().iter().any(|grant| grant.as_path() == socket_dir);
+            assert_eq!(has_grant, granted, "socket directory of {cli:?} in {mode:?}");
+        }
+    }
+}
+
+// The socket directory is a short name derived from the task, so opencode's socket path fits its length limit.
+#[test]
+fn cli_socket_directory_is_named_after_the_task_and_fits_opencode_socket_paths() {
+    let task_dir = abs("/home/dev/agents-home/tasks/task-20261214-134938-6bcx");
+    let dir = cli_socket_dir(&task_dir).expect("a task directory has a name");
+    assert_eq!(dir, Path::new("/tmp/tam-task-20261214-134938-6bcx"));
+    // opencode binds `<dir>/opencode-pty-<uid>/<32 hex digits>.sock`, which must fit a 108-byte `sun_path`.
+    let longest_socket = dir.as_os_str().len() + "/opencode-pty-1000000/".len() + 32 + ".sock".len();
+    assert!(
+        longest_socket < 108,
+        "socket path of {longest_socket} bytes is too long"
+    );
+    assert_eq!(cli_socket_dir(&abs("/")), None);
 }
