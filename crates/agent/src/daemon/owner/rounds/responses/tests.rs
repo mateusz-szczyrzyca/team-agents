@@ -275,7 +275,7 @@ async fn an_acceptance_without_its_reason_is_corrected_with_the_acceptance_form_
         let FixAnswer::Correction(text) = answer else {
             panic!("an acceptance without a reason is returned for correction, for {severity}");
         };
-        assert!(text.contains("ACCEPTED — questions-8: why"), "{severity}: {text}");
+        assert!(text.contains("ACCEPTED — questions-K: why"), "{severity}: {text}");
         if severity == "MAJOR" {
             assert!(!text.contains("SECOND OPINION"), "{text}");
         }
