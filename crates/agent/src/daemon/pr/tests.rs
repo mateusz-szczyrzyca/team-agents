@@ -6,8 +6,8 @@ use std::path::Path;
 use agent_core::config::{AbsolutePath, Language};
 use agent_core::ids::{BranchName, ItemId};
 use agent_core::state::{
-    CommitId, Crew, GateOutcome, GateRecord, GateResult, GateTree, ItemPhase, MergeMode, PrNumber, PullRequest,
-    RunEnd, TaskListText, Team, TeamMembers, Timestamp,
+    CommitId, Crew, GateOutcome, GateRecord, GateResult, GateTree, ItemPhase, MergeMode, PrNumber, PullRequest, RunEnd,
+    TaskListText, Team, TeamMembers, Timestamp,
 };
 use agent_core::status::TaskStatus;
 use agent_runtime::autopilot_prompts::AutopilotPrompts;
@@ -846,8 +846,8 @@ fn ran(team: &mut Team, n: u32, run_id: u32, began: Timestamp, end: Option<RunEn
 }
 
 /// The end of a run that reported `outcome`.
-fn reported(outcome: agent_core::status::RunOutcome) -> Option<RunEnd> {
-    Some(RunEnd::Reported { outcome })
+fn reported(outcome: agent_core::status::RunOutcome) -> RunEnd {
+    RunEnd::Reported { outcome }
 }
 
 /// Whether the member of task 2 finished item 1.1 of `team` since it was last sent back.
@@ -861,7 +861,7 @@ fn finished(team: &Team) -> bool {
 fn finished_since_sent_back_is_true_when_the_only_run_ended_done() {
     use agent_core::status::RunOutcome;
     let mut team = working_on_round();
-    ran(&mut team, 2, 2, at(10), reported(RunOutcome::Done));
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
 
     assert!(finished(&team));
 }
@@ -870,8 +870,8 @@ fn finished_since_sent_back_is_true_when_the_only_run_ended_done() {
 fn finished_since_sent_back_is_true_when_a_sleeping_run_follows_the_done_run() {
     use agent_core::status::RunOutcome;
     let mut team = working_on_round();
-    ran(&mut team, 2, 2, at(10), reported(RunOutcome::Done));
-    ran(&mut team, 2, 3, at(20), reported(RunOutcome::Sleeping));
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
+    ran(&mut team, 2, 3, at(20), Some(reported(RunOutcome::Sleeping)));
 
     assert!(finished(&team));
 }
@@ -880,8 +880,8 @@ fn finished_since_sent_back_is_true_when_a_sleeping_run_follows_the_done_run() {
 fn finished_since_sent_back_is_false_when_a_failed_run_follows_the_done_run() {
     use agent_core::status::RunOutcome;
     let mut team = working_on_round();
-    ran(&mut team, 2, 2, at(10), reported(RunOutcome::Done));
-    ran(&mut team, 2, 3, at(20), reported(RunOutcome::Failed));
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
+    ran(&mut team, 2, 3, at(20), Some(reported(RunOutcome::Failed)));
 
     assert!(!finished(&team));
 }
@@ -890,8 +890,8 @@ fn finished_since_sent_back_is_false_when_a_failed_run_follows_the_done_run() {
 fn finished_since_sent_back_is_false_when_a_questions_run_follows_the_done_run() {
     use agent_core::status::RunOutcome;
     let mut team = working_on_round();
-    ran(&mut team, 2, 2, at(10), reported(RunOutcome::Done));
-    ran(&mut team, 2, 3, at(20), reported(RunOutcome::Questions));
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
+    ran(&mut team, 2, 3, at(20), Some(reported(RunOutcome::Questions)));
 
     assert!(!finished(&team));
 }
@@ -900,7 +900,7 @@ fn finished_since_sent_back_is_false_when_a_questions_run_follows_the_done_run()
 fn finished_since_sent_back_is_false_when_a_run_without_status_follows_the_done_run() {
     use agent_core::status::RunOutcome;
     let mut team = working_on_round();
-    ran(&mut team, 2, 2, at(10), reported(RunOutcome::Done));
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
     ran(&mut team, 2, 3, at(20), Some(RunEnd::NoStatus { exit_code: Some(0) }));
 
     assert!(!finished(&team));
@@ -910,7 +910,7 @@ fn finished_since_sent_back_is_false_when_a_run_without_status_follows_the_done_
 fn finished_since_sent_back_is_false_when_a_run_still_going_follows_the_done_run() {
     use agent_core::status::RunOutcome;
     let mut team = working_on_round();
-    ran(&mut team, 2, 2, at(10), reported(RunOutcome::Done));
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
     ran(&mut team, 2, 3, at(20), None);
 
     assert!(!finished(&team));
@@ -920,7 +920,7 @@ fn finished_since_sent_back_is_false_when_a_run_still_going_follows_the_done_run
 fn finished_since_sent_back_is_false_when_only_sleeping_runs_are_left() {
     use agent_core::status::RunOutcome;
     let mut team = working_on_round();
-    ran(&mut team, 2, 2, at(10), reported(RunOutcome::Sleeping));
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Sleeping)));
 
     assert!(!finished(&team));
 }
@@ -929,9 +929,16 @@ fn finished_since_sent_back_is_false_when_only_sleeping_runs_are_left() {
 fn finished_since_sent_back_is_false_for_a_done_run_before_the_item_was_sent_back() {
     use agent_core::status::RunOutcome;
     let mut team = working_on_round();
-    ran(&mut team, 2, 2, at(10), reported(RunOutcome::Done));
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
     review(&mut team, "1.1", 7, "agents/claude-1/task-2-1.1");
-    fix(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1", 7, "agents/claude-1/task-2-1.1");
+    fix(
+        &mut team,
+        "1.1",
+        "claude-1",
+        "agents/claude-1/task-2-1.1",
+        7,
+        "agents/claude-1/task-2-1.1",
+    );
 
     assert!(!finished(&team));
 }
@@ -941,8 +948,15 @@ fn finished_since_sent_back_is_true_for_a_done_run_after_the_item_was_sent_back(
     use agent_core::status::RunOutcome;
     let mut team = working_on_round();
     review(&mut team, "1.1", 7, "agents/claude-1/task-2-1.1");
-    fix(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1", 7, "agents/claude-1/task-2-1.1");
-    ran(&mut team, 2, 2, at(200), reported(RunOutcome::Done));
+    fix(
+        &mut team,
+        "1.1",
+        "claude-1",
+        "agents/claude-1/task-2-1.1",
+        7,
+        "agents/claude-1/task-2-1.1",
+    );
+    ran(&mut team, 2, 2, at(200), Some(reported(RunOutcome::Done)));
 
     assert!(finished(&team));
 }
