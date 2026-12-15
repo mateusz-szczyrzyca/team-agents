@@ -221,10 +221,13 @@ Also writable: the temporary directory; private build caches under `tasks/<task>
   are removed, and the run fails with `cli_settings_changed` and the affected paths in its failure reason.
   Claude protects `settings.json`, `settings.local.json`, `CLAUDE.md`, hooks, commands, agents, plugins and skills;
   `.claude.json` protects only `mcpServers` and `projects.*.mcpServers`, retaining other session metadata.
-  Exactly five paths relative to the effective Claude configuration directory are excluded:
+  These five paths relative to the effective Claude configuration directory are excluded:
   `plugins/synced`, `plugins/store`, `plugins/.last_inuse_sweep`,
   `plugins/plugin-directory-cache-v2.json` and `skills/synced`. Files under these paths are neither compared
-  nor repaired, including when neighboring protected files are repaired. A run can leave content there;
+  nor repaired, including when neighboring protected files are repaired. The in-use markers of a plugin version,
+  `plugins/cache/<marketplace>/<plugin>/<version>/.in_use`, are left to the CLI as well: every Claude session
+  writes one there at start and removes it at exit, so runs of one account can overlap. A `.in_use` name at any
+  other place stays protected. A run can leave content there;
   `skills/synced` holds skills the CLI loads. This accepted gap allows ordinary Claude synchronization;
   separating synced state from trusted inputs belongs to a later item. Every other plugin and skill path
   remains protected. Existing retained baseline records remain readable without rewriting them.

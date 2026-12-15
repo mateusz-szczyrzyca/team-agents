@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-runtime 0.238.0 — 15.12.2026 — PR #884
+
+### Bug fixes
+- [agent-runtime] Two runs of one Claude account no longer stop each other with `cli_settings_changed` on `plugins`: the marks a Claude session leaves on the plugins it uses while it runs are no longer taken for a settings change.
+
 ## agent 0.333.0 — 15.12.2026 — PR #877
 
 ### Enhancements

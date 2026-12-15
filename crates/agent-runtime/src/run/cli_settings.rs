@@ -261,9 +261,44 @@ impl Budget {
     }
 }
 
+/// Levels below the Claude plugin cache down to one plugin version: marketplace, plugin, version.
+const CLAUDE_PLUGIN_VERSION_DEPTH: usize = 3;
+
+/// The directory in which a running Claude session marks a plugin version in use, one file per process.
+const CLAUDE_IN_USE: &str = ".in_use";
+
+/// The plugin cache of the Claude home whose sync paths are excluded; `None` for the other CLIs.
+fn claude_plugin_cache(excluded: &[PathBuf]) -> Option<PathBuf> {
+    excluded
+        .iter()
+        .find(|path| path.ends_with("plugins/store"))
+        .and_then(|store| store.parent())
+        .map(|plugins| plugins.join("cache"))
+}
+
+/// Levels of `path` below the Claude plugin cache, or `None` outside it.
+fn plugin_cache_depth(path: &Path, excluded: &[PathBuf]) -> Option<usize> {
+    let cache = claude_plugin_cache(excluded)?;
+    path.strip_prefix(cache).ok().map(|rest| rest.components().count())
+}
+
+/// Whether a path is left to the CLI: an exact excluded path, or the in-use markers of one plugin version,
+/// which every Claude session writes at start and removes at exit (#882).
+fn is_excluded(path: &Path, excluded: &[PathBuf]) -> bool {
+    excluded.iter().any(|ignored| ignored == path)
+        || (path.file_name().is_some_and(|name| name == CLAUDE_IN_USE)
+            && plugin_cache_depth(path, excluded) == Some(CLAUDE_PLUGIN_VERSION_DEPTH + 1))
+}
+
+/// Whether a directory holds excluded children and must be repaired child by child.
+fn holds_exclusions(path: &Path, excluded: &[PathBuf]) -> bool {
+    excluded.iter().any(|ignored| ignored.parent() == Some(path))
+        || plugin_cache_depth(path, excluded).is_some_and(|depth| depth <= CLAUDE_PLUGIN_VERSION_DEPTH)
+}
+
 /// Reads a tree without following leaf symlinks; missing roots are legitimate settings states.
 fn read_entry(path: &Path, budget: &mut Budget, depth: usize, excluded: &[PathBuf]) -> io::Result<Option<Entry>> {
-    if excluded.iter().any(|ignored| ignored == path) {
+    if is_excluded(path, excluded) {
         return Ok(None);
     }
     read_entry_inner(path, budget, depth, excluded).map_err(|error| settings_io(path, error))
@@ -807,11 +842,11 @@ fn restore_root(
     budget: &mut Budget,
     depth: usize,
 ) -> io::Result<bool> {
-    if excluded.iter().any(|ignored| ignored == path) {
+    if is_excluded(path, excluded) {
         return Ok(false);
     }
     budget.check(depth).map_err(|error| settings_io(path, error))?;
-    if excluded.iter().any(|ignored| ignored.parent() == Some(path)) {
+    if holds_exclusions(path, excluded) {
         return restore_partial(path, original, excluded, budget, depth);
     }
     let (current, readable) = match read_entry(path, budget, depth, excluded) {
@@ -882,7 +917,7 @@ fn restore_partial(
     }
     for (name, original) in remaining {
         let child = path.join(name);
-        if excluded.contains(&child) {
+        if is_excluded(&child, excluded) {
             continue;
         }
         std::fs::create_dir_all(path)?;
