@@ -1814,4 +1814,144 @@ claude = \"/usr/bin/true\"
             Some(AgentName::from_str("second-codex").expect("agent"))
         );
     }
+
+    /// A launch of `mode` with the account's and the secrets' variables given as TOML lines, and what it left behind.
+    struct TaskLaunch {
+        /// The environment the CLI is started with.
+        env: BTreeMap<agent_core::config::EnvName, String>,
+        /// The run's task directory, which holds its private temporary directory and caches.
+        task_dir: std::path::PathBuf,
+        /// Fake `HOME` of the run; `~/.serena` of it must not be created by the launch.
+        fake_home: std::path::PathBuf,
+        /// Keeps the fixture on disk until the assertions are done.
+        _dir: tempfile::TempDir,
+    }
+
+    async fn launch_task_in_mode(mode: &str, account_env: &str, agent_env: &str) -> TaskLaunch {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        std::fs::create_dir_all(&fake_home).expect("home");
+        let (mut parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
+        parts.config = Arc::new(
+            Config::from_toml_str(&format!(
+                "[sandbox]\nmode = \"{mode}\"\n[agents.claude-1]\ncli = \"claude\"\naccount = \"fixture\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"/usr/bin/true\"\n[accounts.fixture]\nowner = \"claude\"\n[accounts.fixture.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n{account_env}",
+                fake_home.join(".claude-agent").display(),
+            ))
+            .expect("config"),
+        );
+        parts.secrets = Arc::new(
+            Secrets::parse(
+                &format!("[agent_env]\nHOME = \"{}\"\n{agent_env}", fake_home.display()),
+                0o600,
+            )
+            .expect("secrets"),
+        );
+        let account = "fixture".parse().expect("account");
+        let env = prepare(&parts, &job, Some(&account), Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("launch")
+            .process
+            .env;
+        let task_dir = parts.store.home().task_dir(&job.task);
+        TaskLaunch {
+            env,
+            task_dir,
+            fake_home,
+            _dir: dir,
+        }
+    }
+
+    fn env_value<'a>(env: &'a BTreeMap<agent_core::config::EnvName, String>, key: &str) -> Option<&'a str> {
+        let key = agent_core::config::EnvName::from_str(key).expect("env name");
+        env.get(&key).map(String::as_str)
+    }
+
+    // K1: a sandboxed run's temporary files are its own task's, so TMPDIR, TMP and TEMP name the task's `tmp`
+    // directory, which exists before the start and is the only temporary place the rules grant.
+    #[tokio::test]
+    async fn a_sandboxed_launch_names_the_task_tmp_dir_in_all_temp_variables() {
+        for mode in ["writes", "full"] {
+            let launch = launch_task_in_mode(mode, "", "").await;
+            let tmp = launch.task_dir.join("tmp");
+            let tmp_text = tmp.to_str().expect("utf8");
+            for key in ["TMPDIR", "TMP", "TEMP"] {
+                assert_eq!(env_value(&launch.env, key), Some(tmp_text), "{key} in mode {mode}");
+            }
+            assert!(
+                tmp.is_dir(),
+                "the task's tmp directory must exist before the start in mode {mode}"
+            );
+        }
+    }
+
+    // K1: a TMPDIR the account or the secrets name does not win over the task's directory.
+    #[tokio::test]
+    async fn an_account_or_secret_tmpdir_does_not_win_in_a_sandboxed_launch() {
+        let account = launch_task_in_mode("writes", "TMPDIR = \"/account/tmp\"\n", "").await;
+        let secret = launch_task_in_mode("writes", "", "TMPDIR = \"/secret/tmp\"\n").await;
+        let tmp = account.task_dir.join("tmp");
+        let tmp_text = tmp.to_str().expect("utf8");
+        assert_eq!(env_value(&account.env, "TMPDIR"), Some(tmp_text));
+        assert_eq!(env_value(&secret.env, "TMPDIR"), Some(tmp_text));
+    }
+
+    // K2: Serena's data is the task's own; the launch creates no `~/.serena` for the run.
+    #[tokio::test]
+    async fn a_sandboxed_launch_names_the_task_serena_home_and_creates_no_home_serena() {
+        for mode in ["writes", "full"] {
+            let launch = launch_task_in_mode(mode, "", "").await;
+            let serena = launch.task_dir.join("cache/serena");
+            assert_eq!(
+                env_value(&launch.env, "SERENA_HOME"),
+                serena.to_str(),
+                "SERENA_HOME in mode {mode}"
+            );
+            assert!(
+                serena.is_dir(),
+                "the task's Serena home must exist before the start in mode {mode}"
+            );
+            assert!(
+                !launch.fake_home.join(".serena").exists(),
+                "a sandboxed launch must not create ~/.serena in mode {mode}"
+            );
+        }
+    }
+
+    // K2: the human's Serena settings still hold: the task's Serena home starts with a copy of `~/.serena`'s config.
+    #[tokio::test]
+    async fn the_task_serena_home_starts_with_a_copy_of_the_serena_config() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        std::fs::create_dir_all(fake_home.join(".serena")).expect("serena home");
+        std::fs::write(fake_home.join(".serena/serena_config.yml"), "web_dashboard: false\n").expect("config");
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        let account = "fixture".parse().expect("account");
+        prepare(&parts, &job, Some(&account), Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("launch");
+        let copied = parts
+            .store
+            .home()
+            .task_dir(&job.task)
+            .join("cache/serena/serena_config.yml");
+        assert_eq!(
+            std::fs::read_to_string(copied).expect("copied config"),
+            "web_dashboard: false\n"
+        );
+    }
+
+    // The off mode keeps its environment: no private temporary directory and no Serena home are named.
+    #[tokio::test]
+    async fn an_off_launch_names_no_task_serena_home() {
+        let launch = launch_task_in_mode("off", "", "").await;
+        assert_eq!(env_value(&launch.env, "SERENA_HOME"), None);
+        assert_eq!(env_value(&launch.env, "TMP"), None);
+        assert_eq!(env_value(&launch.env, "TEMP"), None);
+    }
 }
