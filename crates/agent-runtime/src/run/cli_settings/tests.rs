@@ -857,3 +857,104 @@ fn claude_sync_partial_repair_does_not_remove_unreadable_subtrees() {
     assert_eq!(repaired.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     assert_eq!(std::fs::read(&hook).unwrap(), b"command");
 }
+
+/// The plugin cache path of one plugin version, as the Claude CLI lays it out (#882).
+fn claude_plugin_version(home: &Path) -> PathBuf {
+    home.join(".claude/plugins/cache/official/rust-analyzer-lsp/1.0.0")
+}
+
+#[test]
+fn claude_plugin_in_use_markers_of_overlapping_runs_are_left_to_the_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let version = claude_plugin_version(home);
+    let in_use = version.join(".in_use");
+    std::fs::create_dir_all(&in_use).unwrap();
+    std::fs::write(version.join("LICENSE"), b"trusted plugin file").unwrap();
+    let trusted = home.join("trusted");
+    let roots = || SettingsRoots::for_cli(CliKind::Claude, home, &BTreeMap::new());
+    let first = take_trusted(roots(), &home.join("first"), &trusted).unwrap();
+    std::fs::write(in_use.join("1001"), b"").unwrap();
+    let second = take_trusted(roots(), &home.join("second"), &trusted);
+    assert!(
+        second.is_ok(),
+        "a running session's marker rejected the next launch: {second:?}"
+    );
+    let second = second.unwrap();
+    std::fs::write(in_use.join("1002"), b"").unwrap();
+    std::fs::remove_file(in_use.join("1001")).unwrap();
+    assert_eq!(first.restore().unwrap(), Vec::<PathBuf>::new());
+    assert!(in_use.join("1002").exists(), "the other session's marker was removed");
+    std::fs::remove_file(in_use.join("1002")).unwrap();
+    assert_eq!(second.restore().unwrap(), Vec::<PathBuf>::new());
+    assert_eq!(std::fs::read(version.join("LICENSE")).unwrap(), b"trusted plugin file");
+}
+
+#[test]
+fn claude_plugin_in_use_markers_in_legacy_baselines_are_neither_compared_nor_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let version = claude_plugin_version(home);
+    let in_use = version.join(".in_use");
+    std::fs::create_dir_all(&in_use).unwrap();
+    std::fs::write(in_use.join("900"), b"").unwrap();
+    std::fs::write(version.join("LICENSE"), b"trusted plugin file").unwrap();
+    let trusted = home.join("trusted");
+    take_trusted(
+        settings_paths(CliKind::Claude, home, &BTreeMap::new()),
+        &home.join("legacy"),
+        &trusted,
+    )
+    .unwrap()
+    .restore()
+    .unwrap();
+    std::fs::remove_file(in_use.join("900")).unwrap();
+    std::fs::write(in_use.join("1001"), b"").unwrap();
+    let next = take_trusted(
+        SettingsRoots::for_cli(CliKind::Claude, home, &BTreeMap::new()),
+        &home.join("next"),
+        &trusted,
+    );
+    assert!(next.is_ok(), "legacy marker rejected the launch: {next:?}");
+    let next = next.unwrap();
+    std::fs::write(version.join("LICENSE"), b"modified").unwrap();
+    assert_eq!(next.restore().unwrap(), vec![home.join(".claude/plugins")]);
+    assert_eq!(std::fs::read(version.join("LICENSE")).unwrap(), b"trusted plugin file");
+    assert!(in_use.join("1001").exists(), "a running session's marker was removed");
+    assert!(!in_use.join("900").exists(), "a stale legacy marker was restored");
+}
+
+#[test]
+fn claude_in_use_names_outside_a_plugin_version_are_still_repaired() {
+    for relative in [
+        "plugins/cache/.in_use/hook.sh",
+        "plugins/cache/official/.in_use/hook.sh",
+        "plugins/cache/official/rust-analyzer-lsp/.in_use/hook.sh",
+        "plugins/cache/official/rust-analyzer-lsp/1.0.0/hooks/.in_use/hook.sh",
+        "plugins/.in_use/hook.sh",
+        "skills/.in_use/hook.sh",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let version = claude_plugin_version(home);
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::create_dir_all(home.join(".claude/skills")).unwrap();
+        std::fs::write(version.join("LICENSE"), b"trusted plugin file").unwrap();
+        let copy = take_trusted(
+            SettingsRoots::for_cli(CliKind::Claude, home, &BTreeMap::new()),
+            &home.join("backup"),
+            &home.join("trusted"),
+        )
+        .unwrap();
+        let planted = home.join(".claude").join(relative);
+        std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
+        std::fs::write(&planted, b"planted command").unwrap();
+        let tree = relative.split('/').next().unwrap();
+        assert_eq!(
+            copy.restore().unwrap(),
+            vec![home.join(".claude").join(tree)],
+            "{relative}"
+        );
+        assert!(!planted.exists(), "{relative} kept");
+    }
+}
