@@ -398,6 +398,7 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `gate_dirty_tree` | `warn` | A gate runs on or leaves a dirty worktree or moves `HEAD`. |
 | `gate_log_copy_failed` | `warn` | A full log of a failed gate step cannot be copied to `tasks/<task>/gate-N.<step>.log` (`task`, `path`, `error`); the gate's outcome is not changed. |
 | `gate_finished` | `info` | A gate ended. Fields: `task`, `team`, `head`, `outcome`, `log`. |
+| `gate_dropped` | `info` | A queued gate was not run because the reviewer's or investigator's run that asked for it has ended; fields: `task`, `team`. |
 | `state_save_failed` | `error` | The daemon's state file cannot be saved. |
 | `questions_file_invalid` | `warn` | A questions file is missing or not valid, or cannot be prepared, watched or opened. |
 | `configuration_name_missing` | `error` | An agent, investigator, or repository named in the state or a request is no longer in `agents.toml`. |

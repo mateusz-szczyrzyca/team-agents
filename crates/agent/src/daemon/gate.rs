@@ -21,6 +21,7 @@ use std::time::Duration;
 use agent_core::config::{AbsolutePath, Build, CommandLine, EnvName, InvalidValue, Program, Verify};
 use agent_core::history::{EventRecord, HistoryEvent, LostCause, LostKind, Record};
 use agent_core::ids::{TaskId, TeamId};
+use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::protocol::{Event, EventKind, Failure, FailureKind, Reply};
 use agent_core::state::{CommitId, GateOutcome, GateRecord, GateResult, GateTree, InvalidTimestamp, Timestamp};
@@ -117,6 +118,9 @@ pub(super) struct GateJob {
     pub(super) task: TaskId,
     /// The task's team.
     pub(super) team: TeamId,
+    /// The task's role in its team. A reviewer's or an investigator's gate is dropped at its turn when the run that
+    /// asked for it has ended; the other roles always run.
+    pub(super) role: Role,
     /// The live worktree from which the judged commit is read.
     pub(super) worktree: AbsolutePath,
     /// The repository's gate command.
@@ -288,6 +292,9 @@ pub(super) enum GateError {
     /// The task was stopped, or the daemon is shutting down, before the gate was over.
     #[error("the gate was cancelled: its task was stopped or the daemon is shutting down")]
     Cancelled,
+    /// The reviewer or investigator run that asked for this queued gate has ended before its turn came.
+    #[error("the run that asked for this gate has ended; the gate was not run")]
+    RunEnded,
     /// Git cannot say what the worktree has out.
     #[error("the gate cannot run in {worktree:?}: git cannot read the worktree")]
     Git {
@@ -417,10 +424,10 @@ pub(super) enum GateError {
 
 impl GateError {
     /// What the client is told: a refusal when the gate itself or its configuration is wrong, a conflict when it was
-    /// cancelled, an internal failure for the rest.
+    /// cancelled or dropped because the run that asked for it has ended, an internal failure for the rest.
     fn failure(&self) -> Failure {
         let kind = match self {
-            Self::Cancelled => FailureKind::Conflict,
+            Self::Cancelled | Self::RunEnded => FailureKind::Conflict,
             Self::PlanUnreadable { .. }
             | Self::Git { .. }
             | Self::Start { .. }
@@ -457,6 +464,7 @@ impl GateError {
                 // The refusal already includes the parser text in the required repair instruction.
                 Self::PlanUnreadable { .. } => self.to_string(),
                 Self::Cancelled
+                | Self::RunEnded
                 | Self::Output { .. }
                 | Self::OutputLimit
                 | Self::CensusQueueFull
@@ -775,7 +783,13 @@ impl Service {
     async fn serve(&mut self, job: GateJob) {
         let span = tracing::error_span!("gate", team = %job.team, task = %job.task);
         let outcome = self.execute(&job).instrument(span.clone()).await;
-        let GateJob { task, reply, hold, .. } = job;
+        let GateJob {
+            task,
+            team,
+            reply,
+            hold,
+            ..
+        } = job;
         // The run's silence is counted from here on: whatever the client does with the answer is the run's own.
         drop(hold);
         let answer = match outcome {
@@ -788,6 +802,13 @@ impl Service {
                         task = %task,
                         error = %error_chain(&error),
                         "a gate was not run or not recorded"
+                    );
+                } else if matches!(error, GateError::RunEnded) {
+                    tracing::info!(
+                        event = LogEvent::GateDropped.as_str(),
+                        task = %task,
+                        team = %team,
+                        "a queued gate was dropped because its run has ended"
                     );
                 } else if let GateError::Verification {
                     source: VerificationError::SandboxUnavailable { .. },
@@ -828,11 +849,39 @@ impl Service {
         }
     }
 
+    /// Drops a queued reviewer or investigator gate when the shared state shows its task has no live run.
+    async fn check_asking_run_live(&self, job: &GateJob) -> Result<(), GateError> {
+        if !matches!(job.role, Role::Reviewer | Role::Investigator) {
+            return Ok(());
+        }
+        match self.parts.store.load().await {
+            Ok(state) => {
+                if state
+                    .find_task(&job.task)
+                    .and_then(|found| found.member.current_run())
+                    .is_none()
+                {
+                    return Err(GateError::RunEnded);
+                }
+            }
+            Err(error) => {
+                // A state-read failure falls back to running the gate so a live run's gate is not dropped.
+                tracing::warn!(
+                    task = %job.task,
+                    error = %error_chain(&error),
+                    "could not read shared state to check whether the asking run is still live; the gate will run"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Runs the gate of `job`: looks at the worktree, runs the command and records the result.
     async fn execute(&mut self, job: &GateJob) -> Result<GateRecord, GateError> {
         if job.cancel.is_cancelled() {
             return Err(GateError::Cancelled);
         }
+        self.check_asking_run_live(job).await?;
         match try_read_plan(&job.worktree).await {
             Ok(None | Some(_)) => {}
             Err(PlanFileError::Parse { source, .. }) => {
