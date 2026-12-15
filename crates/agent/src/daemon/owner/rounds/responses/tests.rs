@@ -403,3 +403,31 @@ fn a_question_answered_before_the_round_opened_is_not_one_of_its_acceptances_can
 
     assert_eq!(answered_since(team, round), Vec::new());
 }
+
+#[test]
+fn a_question_of_the_lead_that_names_no_run_of_the_round_is_a_candidate() {
+    // The lead of the team has no run that names the round: its answer is still one of the round's acceptances.
+    let mut value: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../agent-core/tests/fixtures/state-before-findings.json"
+    ))
+    .unwrap();
+    let team = &mut value["teams"][0];
+    team["crew"]["coordinator"]["runs"] = serde_json::json!([]);
+    team["crew"]["coordinator"]["questions"] = serde_json::json!([{
+        "number": 1,
+        "file": "/home/dev/agents-test/tasks/task-20261111-193001-k3x9/questions-1.md",
+        "asked_at": "2026-11-11T19:31:00Z",
+        "state": { "status": "answered", "at": "2026-11-11T19:35:00Z", "via": "saved_file" }
+    }]);
+    // The member's answer is from before the round opened, so only the lead's answer is a candidate.
+    team["crew"]["members"][0]["questions"][0]["asked_at"] = serde_json::json!("2026-11-11T19:20:00Z");
+    team["crew"]["members"][0]["questions"][0]["state"]["at"] = serde_json::json!("2026-11-11T19:25:00Z");
+    let state = agent_core::state::State::from_json(&value.to_string()).unwrap();
+    let team = &state.teams()[0];
+    let round = &team.rounds()[0];
+
+    assert_eq!(
+        answered_since(team, round),
+        vec![("task-20261111-193001-k3x9".parse().unwrap(), std::num::NonZeroU32::MIN)]
+    );
+}
