@@ -145,6 +145,8 @@ pub enum LogEvent {
     GateDirtyTree,
     /// A full log of a failed gate step cannot be copied next to the gate's log; the gate's outcome is not changed.
     GateLogCopyFailed,
+    /// A gate ended with a record (`task`, `team`, `head`, `outcome`, `log`).
+    GateFinished,
     /// The daemon's state file or the activity log of a task cannot be saved.
     StateSaveFailed,
     /// A questions file is missing or not valid, or cannot be prepared, watched or opened.
@@ -375,6 +377,8 @@ pub enum LogEvent {
     /// the run proceeds anyway. Fields: `task`, `run`, `common`, `reason` (`busy`, `unexpected`, `io_error`,
     /// `task_failed`), and optionally `operation` and `error`.
     PackedRefsNotRelocated,
+    /// A base cache differed from the server and was repaired. Fields: `repo`, `base`, `found`, `remote`, `task`.
+    BaseRefMoved,
     /// The captured gate summary does not match the judged commit's runnable test count.
     TestCensusMismatch,
 }
@@ -458,6 +462,7 @@ impl LogEvent {
             | Self::ShareReturned
             | Self::SerenaReminderRefused
             | Self::PackedRefsNotRelocated
+            | Self::BaseRefMoved
             | Self::AcceptanceCopyUnread => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
@@ -468,6 +473,7 @@ impl LogEvent {
             | Self::RoundChanged
             | Self::ItemPhaseChanged
             | Self::TaskStatusChanged
+            | Self::GateFinished
             | Self::RunStarted
             | Self::RunEnded
             | Self::TaskWaitsForAgent

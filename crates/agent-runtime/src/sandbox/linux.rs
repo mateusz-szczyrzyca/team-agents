@@ -2,7 +2,7 @@
 
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use landlock::{
     ABI, AccessFs, BitFlags, CompatLevel, Compatible, PathBeneath, PathFd, PathFdError, Ruleset, RulesetAttr,
@@ -121,39 +121,89 @@ pub(crate) fn probe_kernel() -> KernelSupport {
     })
 }
 
-/// Checks the same opened inode used by Landlock, so swapping a configured alias cannot bypass the check.
-fn check_shared_caches(path: &Path, fd: &PathFd, metadata: &Stat) -> Result<(), SandboxApplyError> {
+/// Checks a writable grant against the places a run must never write, through the opened inode Landlock grants.
+///
+/// The rules name the lexical path of a grant, and Landlock follows its links, so a link can lead to a protected place
+/// that the lexical rules do not show: the check uses the descriptor that receives the rights.
+fn check_writable_grant(path: &Path, fd: &PathFd, metadata: &Stat) -> Result<(), SandboxApplyError> {
     let Some(home) = std::env::var_os("HOME") else {
         // The daemon already requires HOME; standalone rules without it have no home-cache policy.
         return Ok(());
     };
     let home = Path::new(&home);
-    if agent_core::sandbox::overlaps_shared_build_cache(home, path) {
-        // The rules builder filters configured overlaps; trusted task grants may themselves live beneath ~/go.
-        return Ok(());
-    }
+    check_shared_caches(home, path, fd, metadata)?;
+    check_protected_cli_places(home, path, fd, metadata)
+}
+
+/// A place that a writable grant reaches, with the target of the descriptor that would receive the rights.
+struct ReachedPlace {
+    /// Target of the descriptor that would receive writable rights.
+    target: PathBuf,
+    /// Listed place that the target reaches.
+    place: PathBuf,
+}
+
+/// Returns the first of `places` that the opened descriptor reaches: its inode is the place's own, or its target lies
+/// inside the place's resolved location or contains it. A place that does not exist has no inode, but its resolved
+/// location still counts.
+fn reached_place(
+    path: &Path,
+    fd: &PathFd,
+    metadata: &Stat,
+    places: &[PathBuf],
+) -> Result<Option<ReachedPlace>, SandboxApplyError> {
     let inspect = |source| SandboxApplyError::StatPath {
         path: path.to_owned(),
         source,
     };
     let target = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_fd().as_raw_fd())).map_err(inspect)?;
-    for cache in agent_core::sandbox::shared_build_caches(home) {
-        let resolved = super::resolved(&cache).map_err(inspect)?;
-        let same_inode = match rustix::fs::stat(&cache) {
-            Ok(cache_metadata) => cache_metadata.st_dev == metadata.st_dev && cache_metadata.st_ino == metadata.st_ino,
-            // A missing cache has no inode, but its resolved location still must not be made writable by an alias.
+    for place in places {
+        let resolved = super::resolved(place).map_err(inspect)?;
+        let same_inode = match rustix::fs::stat(place) {
+            Ok(place_metadata) => place_metadata.st_dev == metadata.st_dev && place_metadata.st_ino == metadata.st_ino,
             Err(error) if error == rustix::io::Errno::NOENT => false,
             Err(error) => return Err(inspect(io::Error::from(error))),
         };
         if same_inode || target.starts_with(&resolved) || resolved.starts_with(&target) {
-            return Err(SandboxApplyError::SharedCache {
-                path: path.to_owned(),
+            return Ok(Some(ReachedPlace {
                 target,
-                cache,
-            });
+                place: place.clone(),
+            }));
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+/// Checks the opened inode of a writable grant against the shared build caches, so swapping a configured alias cannot
+/// bypass the check.
+fn check_shared_caches(home: &Path, path: &Path, fd: &PathFd, metadata: &Stat) -> Result<(), SandboxApplyError> {
+    if agent_core::sandbox::overlaps_shared_build_cache(home, path) {
+        // The rules builder filters configured overlaps; trusted task grants may themselves live beneath ~/go.
+        return Ok(());
+    }
+    let caches = agent_core::sandbox::shared_build_caches(home);
+    match reached_place(path, fd, metadata, &caches)? {
+        None => Ok(()),
+        Some(hit) => Err(SandboxApplyError::SharedCache {
+            path: path.to_owned(),
+            target: hit.target,
+            cache: hit.place,
+        }),
+    }
+}
+
+/// Refuses a writable grant that reaches a directory a CLI writes by default (`~/.claude`, `~/.opencode`, ...), by the
+/// same inode and resolved-location comparison as [`check_shared_caches`].
+fn check_protected_cli_places(home: &Path, path: &Path, fd: &PathFd, metadata: &Stat) -> Result<(), SandboxApplyError> {
+    let places = agent_core::sandbox::protected_cli_directories(home);
+    match reached_place(path, fd, metadata, &places)? {
+        None => Ok(()),
+        Some(hit) => Err(SandboxApplyError::ProtectedCliDirectory {
+            path: path.to_owned(),
+            target: hit.target,
+            directory: hit.place,
+        }),
+    }
 }
 
 /// Adds a single `PathBeneath` rule to `created`, skipping paths that do not exist and narrowing directory-only rights
@@ -189,7 +239,7 @@ fn add_path_rule(
         source: io::Error::from(errno),
     })?;
     if kind == EntryKind::Writable {
-        check_shared_caches(path, &fd, &stat)?;
+        check_writable_grant(path, &fd, &stat)?;
     }
     let target = if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
         InodeKind::Directory
@@ -273,3 +323,6 @@ pub(crate) fn apply(rules: &SandboxRules, plan: &SandboxPlan) -> Result<(), Sand
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

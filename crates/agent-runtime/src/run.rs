@@ -272,6 +272,45 @@ pub enum RunError {
         /// The account.
         account: agent_core::config::AccountName,
     },
+    /// A sandboxed run would write its CLI's default directory, because its account does not set the variable that
+    /// moves the CLI's state out of it. The run is refused before its CLI starts.
+    #[error(
+        "the sandboxed agent {agent} would write the CLI's default directory {path:?}: set {variable} in [accounts.{account}.env] and log in there once"
+    )]
+    SandboxCliVariableMissing {
+        /// The agent that would start, for the message.
+        agent: String,
+        /// The account whose environment lacks the variable (a placeholder when the run has no account).
+        account: String,
+        /// The variable that the account must set, as the CLI reads it.
+        variable: &'static str,
+        /// The default directory the CLI would write without the variable.
+        path: PathBuf,
+    },
+    /// A sandboxed run would write a directory the CLI uses by default, because its account points a variable that
+    /// moves the CLI's state at it, directly or through a symbolic link. The run is refused before its CLI starts.
+    #[error(
+        "the sandboxed agent {agent} would write the CLI's own directory {path:?}: {variable} in [accounts.{account}.env] must name a directory of its own, not one the CLI uses by default"
+    )]
+    SandboxCliVariableOverlaps {
+        /// The agent that would start, for the message.
+        agent: String,
+        /// The account whose environment sets the variable (a placeholder when the run has no account).
+        account: String,
+        /// The variable whose directory overlaps.
+        variable: &'static str,
+        /// The directory the variable grants, as written in the account.
+        path: PathBuf,
+    },
+    /// A directory a sandboxed run grants cannot be resolved through its symbolic links, so the run cannot be checked
+    /// against the CLI's own directories. The run is refused before its CLI starts.
+    #[error("cannot resolve the directory {path:?} of the sandbox through its symbolic links")]
+    SandboxPathUnresolved {
+        /// The path as the account or the CLI names it.
+        path: PathBuf,
+        /// What the operating system said.
+        source: std::io::Error,
+    },
     /// A path is not UTF-8 text, which the adapters need.
     #[error("the path {path:?} is not UTF-8 text")]
     PathNotUtf8 {

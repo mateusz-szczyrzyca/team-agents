@@ -323,6 +323,7 @@ async fn one_hundred_idle_team_looks_write_zero_rows_at_info() {
                 .success()
         );
     }
+    daemon.attach_origin(&worktree);
     // Assign the item before the measured looks, so that every measured look is idle.
     owner.look_at(&team_id(0));
     owner.team_life().await.unwrap();
@@ -940,6 +941,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::InvestigationFailed,
             LogEvent::FindingsShown,
             LogEvent::RecordsMoved,
+            LogEvent::GateFinished,
         ] {
             daemon.clock.advance(time::Duration::seconds(1));
             tracing::info!(event = variant.as_str(), variant_name = variant.as_str(), "info event");
@@ -1012,6 +1014,7 @@ fn emit_the_names_of_the_daemon_causes(daemon: &Daemon) {
         LogEvent::SandboxUnavailable,
         LogEvent::BusHostFailed,
         LogEvent::PackedRefsNotRelocated,
+        LogEvent::BaseRefMoved,
     ] {
         daemon.clock.advance(time::Duration::seconds(1));
         match variant.level() {
@@ -1848,6 +1851,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     record_sandbox_events(&mut observed).await;
     bus_host_events::record_bus_host_failed(&mut observed).await;
     packed_refs_events::record_packed_refs_not_relocated(&mut observed).await;
+    super::base_ref_tests::record_base_ref_moved(&mut observed).await;
     git_boundary_events::record_git_boundary_refused(&mut observed).await;
 
     crate::daemon::owner::records_tests::record_records_moved(&mut observed).await;
@@ -2237,9 +2241,13 @@ impl SandboxEventFixture {
         let fake_cli = bin_dir.join("claude");
         let home = Home::new(&AbsolutePath::from_str(home_root.to_str().unwrap()).unwrap());
         let store = Arc::new(StateStore::open(home.clone()).await.unwrap());
+        // A sandboxed claude run needs its CLI directory named by its account (item 4.1), beside the home and not under it.
+        let claude_config = root.join("claude-config");
+        std::fs::create_dir_all(&claude_config).unwrap();
         let config = Arc::new(
             Config::from_toml_str(&format!(
-                "[sandbox]\nmode = \"writes\"\n[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{}\"\n",
+                "[sandbox]\nmode = \"writes\"\n[agents.claude-1]\ncli = \"claude\"\naccount = \"claude\"\n[accounts.claude]\nowner = \"claude\"\n[accounts.claude.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{}\"\n",
+                claude_config.display(),
                 fake_cli.display()
             ))
             .unwrap(),
@@ -2526,6 +2534,14 @@ fn assert_gate_log_copy_failure(logs: &[agent_core::log::LogEntry], observed: &m
         "the field error gives the reason: {error:?}"
     );
     observed.insert(LogEvent::GateLogCopyFailed);
+    let finished = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::GateFinished)
+        .expect("a finished gate must be recorded as gate_finished");
+    assert_eq!(finished.level(), LogLevel::Info);
+    assert_eq!(finished.task(), Some(&task(1)));
+    assert_eq!(finished.team(), Some(&team_id(0)));
+    observed.insert(LogEvent::GateFinished);
 }
 
 /// Records the names of the events that reach the subscriber, for the test of a warning that has no daemon history.

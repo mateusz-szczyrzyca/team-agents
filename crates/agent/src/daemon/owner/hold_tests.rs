@@ -116,6 +116,7 @@ fn prepare(daemon: &Daemon, n: u32, scenario: &str) {
             .unwrap();
         assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
     }
+    daemon.attach_origin(&worktree);
 }
 
 /// A daemon with [`three_tasks`]: task 1 shows a reading of 0.62 of the five-hour window and the seven-day window used by

@@ -12,7 +12,7 @@ use agent_core::kinds::CliKind;
 use agent_core::log::LogEvent;
 use agent_core::sandbox::{
     AGENT_BRANCH_LOG_DIR, AGENT_BRANCH_REF_DIR, AgentSandboxConfig, RunEnvironment, TASK_BUILD_CACHES, TaskPlaces,
-    TeammatePlaces, sandbox_rules,
+    TeammatePlaces, cli_granted_paths, missing_cli_state, overlaps_any, protected_cli_directories, sandbox_rules,
 };
 use agent_core::state::Team;
 use tokio::io::AsyncWriteExt as _;
@@ -102,8 +102,14 @@ pub(super) async fn apply_sandbox_with_git(
         return Ok(());
     }
 
+    let run_env = build_run_environment(parts, job, process).await?;
+    refuse_without_cli_variable(parts, job, &context, &run_env).await?;
+    // The account's own variables win over the global ones: a grant follows the value the account names, and the
+    // refusal above already required that value to be set in the account.
+    let mut grant_env = process.env.clone();
+    grant_env.extend(account_variables(parts, &context));
     let git_common_dir = common_dir_of(job, git).await?;
-    prepare_sandbox_refs(
+    let branch_owner = prepare_sandbox_refs(
         job,
         git,
         context.agent.as_ref(),
@@ -111,20 +117,22 @@ pub(super) async fn apply_sandbox_with_git(
         git_common_dir.as_ref(),
     )
     .await?;
+    let owner_places = branch_owner_places(git_common_dir.as_ref(), branch_owner.as_ref())?;
     let task_places = build_task_places(parts, job, git, &context, git_common_dir).await?;
     let agent_config = AgentSandboxConfig {
         cli: job.cli,
         mode,
         extra_writable: parts.config.sandbox().extra_writable().to_vec(),
         extra_readable: parts.config.sandbox().extra_readable().to_vec(),
-        account_env: process.env.clone(),
+        account_env: grant_env.clone(),
         signing_key: parts.config.git().signing_key.clone(),
     };
-    let run_env = build_run_environment(parts, job, process).await?;
-
     let Some(core_rules) = sandbox_rules(&task_places, &agent_config, &run_env) else {
         return Ok(());
     };
+    let core_rules = owner_places
+        .into_iter()
+        .fold(core_rules, agent_core::sandbox::SandboxRules::with_trusted_writable);
     prepare_build_caches(&mut process.env, &task_places.task_dir).await?;
     let support = kernel_support.unwrap_or_else(probe_kernel);
     // The kernel decides first: a host without the Landlock support the rules need is reported as such,
@@ -143,7 +151,7 @@ pub(super) async fn apply_sandbox_with_git(
         source,
     })?;
     let plan = decide_or_refuse(job, &context.agent_label, &runtime_rules, support, mode)?;
-    prepare_cli_state_paths(job.cli, core_rules.writable(), run_env.home.as_path(), &process.env).await?;
+    prepare_cli_state_paths(job.cli, core_rules.writable(), run_env.home.as_path(), &grant_env).await?;
 
     let rules_path = parts.store.home().sandbox_rules_file(&job.task);
     write_file(&rules_path, &rules_json).await?;
@@ -335,6 +343,110 @@ fn initial_sandbox_mode(parts: &EngineParts, job: &RunJob, sandbox: Option<&Sand
     }
 }
 
+/// Refuses a sandboxed start whose account does not set the variables that move the CLI's state out of its default
+/// directory, or sets one of them to a directory a run must not write.
+///
+/// Without the variable the CLI would write its default directory (`~/.claude`, ...), which holds the human's own
+/// sessions and settings, so the run must not start. Only the account's own variables count: a value of the global
+/// `[agent_env]` does not satisfy the account. A granted directory is refused when it overlaps a protected CLI directory,
+/// both as written and through its symbolic links, because Landlock grants the inode the path leads to. The account is
+/// named from the configuration of the agent; a run without an account names a placeholder instead.
+async fn refuse_without_cli_variable(
+    parts: &EngineParts,
+    job: &RunJob,
+    context: &ResolvedContext,
+    run_env: &RunEnvironment,
+) -> Result<(), RunError> {
+    let account_env = account_variables(parts, context);
+    let account = context
+        .agent
+        .as_ref()
+        .and_then(|name| parts.config.account_of(name))
+        .map_or_else(|| "NAME".to_owned(), ToString::to_string);
+    let agent = context.agent_label.clone();
+    if let Some((variable, path)) = missing_cli_state(job.cli, &account_env, run_env.home.as_path()) {
+        return Err(RunError::SandboxCliVariableMissing {
+            agent,
+            account,
+            variable,
+            path,
+        });
+    }
+    let protected = protected_cli_directories(run_env.home.as_path());
+    let mut protected_resolved = Vec::with_capacity(protected.len());
+    for dir in &protected {
+        protected_resolved.push(resolve_through_links(dir).await?);
+    }
+    for (variable, granted) in cli_granted_paths(job.cli, &account_env) {
+        let resolved = resolve_through_links(&granted).await?;
+        let hits_protected = overlaps_any(&granted, &protected)
+            || overlaps_any(&resolved, &protected)
+            || overlaps_any(&resolved, &protected_resolved);
+        if hits_protected {
+            return Err(RunError::SandboxCliVariableOverlaps {
+                agent,
+                account,
+                variable,
+                path: granted,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The variables the agent's account sets, in its configuration and in the secrets (the secret wins).
+///
+/// The global `[agent_env]` is not read: a value of it cannot satisfy a missing account setting.
+fn account_variables(parts: &EngineParts, context: &ResolvedContext) -> BTreeMap<EnvName, String> {
+    let mut env = BTreeMap::new();
+    let Some(account) = context.agent.as_ref().and_then(|name| parts.config.account_of(name)) else {
+        return env;
+    };
+    if let Some(config) = parts.config.accounts().get(account) {
+        for (name, value) in config.env() {
+            env.insert(name.clone(), value.as_str().to_owned());
+        }
+    }
+    if let Some(secrets) = parts.secrets.account_env().get(account) {
+        for (name, secret) in secrets {
+            env.insert(name.clone(), secret.expose().to_owned());
+        }
+    }
+    env
+}
+
+/// Resolves `path` through its symbolic links: the longest existing ancestor is canonicalized and the rest is appended,
+/// so a path that does not exist yet resolves to where it would be created.
+///
+/// # Errors
+/// [`RunError::SandboxPathUnresolved`] when an existing part of the path cannot be inspected, or the path has no
+/// existing ancestor.
+async fn resolve_through_links(path: &Path) -> Result<PathBuf, RunError> {
+    let mut existing = path.to_path_buf();
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        match tokio::fs::canonicalize(&existing).await {
+            Ok(canonical) => return Ok(missing.iter().rev().fold(canonical, |acc, part| acc.join(part))),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {
+                let (Some(name), Some(parent)) = (existing.file_name(), existing.parent()) else {
+                    return Err(RunError::SandboxPathUnresolved {
+                        path: path.to_path_buf(),
+                        source,
+                    });
+                };
+                missing.push(name.to_os_string());
+                existing = parent.to_path_buf();
+            }
+            Err(source) => {
+                return Err(RunError::SandboxPathUnresolved {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
+        }
+    }
+}
+
 /// Creates missing CLI state directories and files that are granted in `writable` so Landlock can attach rules to
 /// their inodes without granting the parent `HOME` directory.
 async fn prepare_cli_state_paths(
@@ -514,20 +626,28 @@ async fn common_dir_of(job: &RunJob, git: &crate::git::Git) -> Result<Option<Abs
 /// Makes the refs of a sandboxed run ready before its start, because the run cannot fetch or create them itself: the
 /// directories of the agent's own branches exist, and `origin/<base>` and the run's branch are fetched into
 /// `refs/remotes/`, which the run cannot write. A worktree without a git common directory has no refs to prepare.
+///
+/// Returns the agent whose namespace holds the checked-out branch when it is not `agent` ([`foreign_branch_owner`]),
+/// whose directories are created here as well.
 async fn prepare_sandbox_refs(
     job: &RunJob,
     git: &crate::git::Git,
     agent: Option<&AgentName>,
     base: Option<&BranchName>,
     git_common_dir: Option<&AbsolutePath>,
-) -> Result<(), RunError> {
+) -> Result<Option<AgentName>, RunError> {
     // A non-code task has no ref store to prepare.
     let Some(common) = git_common_dir else {
-        return Ok(());
+        return Ok(None);
     };
-    if let Some(agent) = agent {
+    let branch = git.current_branch().await.map_err(|source| RunError::SandboxBranch {
+        task: job.task.clone(),
+        source,
+    })?;
+    let owner = foreign_branch_owner(agent, branch.as_ref());
+    for name in agent.into_iter().chain(owner.as_ref()) {
         for root in [AGENT_BRANCH_REF_DIR, AGENT_BRANCH_LOG_DIR] {
-            let path = common.as_path().join(root).join(agent.as_str());
+            let path = common.as_path().join(root).join(name.as_str());
             tokio::fs::create_dir_all(&path)
                 .await
                 .map_err(|source| RunError::SandboxRefDir {
@@ -537,10 +657,6 @@ async fn prepare_sandbox_refs(
                 })?;
         }
     }
-    let branch = git.current_branch().await.map_err(|source| RunError::SandboxBranch {
-        task: job.task.clone(),
-        source,
-    })?;
     for target in fetch_targets(base, branch) {
         // A failed fetch does not stop the run: a repository without `origin` (a local-only task) or an offline host
         // keeps the refs of its last fetch, and the run is told nothing it cannot check itself.
@@ -548,7 +664,39 @@ async fn prepare_sandbox_refs(
             tracing::warn!(%error, task = %job.task, branch = %target, "fetch before a sandboxed start failed");
         }
     }
-    Ok(())
+    Ok(owner)
+}
+
+/// The agent whose branch namespace (`agents/<owner>/...`) holds `branch`, when that owner is not `agent`.
+///
+/// `agent swap` keeps a task's branch under the name of the agent that started it (#860), and the run of the new agent
+/// must still write that branch's ref and reflog. `None` for a branch outside `agents/`, a detached HEAD, or a branch in
+/// the run's own namespace, which [`AGENT_BRANCH_REF_DIR`] already grants.
+pub(super) fn foreign_branch_owner(agent: Option<&AgentName>, branch: Option<&BranchName>) -> Option<AgentName> {
+    let rest = branch?.as_str().strip_prefix("agents/")?;
+    let (owner, task) = rest.split_once('/')?;
+    if task.is_empty() {
+        return None;
+    }
+    let owner = AgentName::from_str(owner).ok()?;
+    (agent != Some(&owner)).then_some(owner)
+}
+
+/// The ref and reflog directories of `owner`'s branch namespace, granted writable as places the harness computed.
+///
+/// They must not go through the filter of `[sandbox] extra_writable`: it refuses every place inside the repository's
+/// checkout, where the git common directory of a linked worktree lies (#860).
+fn branch_owner_places(
+    common: Option<&AbsolutePath>,
+    owner: Option<&AgentName>,
+) -> Result<Vec<AbsolutePath>, RunError> {
+    let (Some(common), Some(owner)) = (common, owner) else {
+        return Ok(Vec::new());
+    };
+    [AGENT_BRANCH_REF_DIR, AGENT_BRANCH_LOG_DIR]
+        .into_iter()
+        .map(|root| absolute(&common.as_path().join(root).join(owner.as_str())))
+        .collect()
 }
 
 /// The branches a sandboxed start fetches, each once: the base and the run's branch, which may be the same branch.

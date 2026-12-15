@@ -1147,6 +1147,37 @@ impl Owner {
         Ok(split)
     }
 
+    /// Reads the authoritative base only when publication needs the finished lead's ancestry.
+    async fn publication_ancestry(
+        &mut self,
+        site: Site<'_>,
+        publication: &Publication,
+        git: &Git,
+        tip: &CommitId,
+    ) -> Result<(Option<Revision>, bool), PublishError> {
+        let lead = site.lead;
+        if lead.done {
+            let ids = item_ids_of(publication);
+            let conflict = self.pull_request_of_items(site.team, &ids).filter(|pr| {
+                self.in_merge_conflict(site.team, &ids)
+                    || self.watch.conflict_bases.contains_key(&(site.team.clone(), pr.number))
+            });
+            let commit = if let Some(pr) = conflict {
+                self.conflict_base_tip((site.team.clone(), pr.number), &lead.repo, git)
+                    .await?
+            } else {
+                let base = self.base_branch(&lead.repo)?;
+                self.base_tip(&lead.repo, git, &base).await?
+            };
+            let base = Revision::Commit(commit);
+            let own_work = !git.is_ancestor(&Revision::Commit(tip.clone()), &base).await?;
+            Ok((Some(base), own_work))
+        } else {
+            // The waiting decision uses ancestry only after the lead finishes.
+            Ok((None, false))
+        }
+    }
+
     /// Pushes the branch of `publication` and opens or updates its pull request when the lead's gate passed at its tip and
     /// the checks before the review let the round go to it.
     pub(super) async fn try_publish(
@@ -1169,16 +1200,12 @@ impl Owner {
             return Ok(Attempt::Nothing);
         }
         let record = self.parts.store.load_gate_record(&lead.task).await?;
-        let base = self.base_branch(&lead.repo)?;
-        if lead.done {
-            git.fetch(&base).await?;
-        }
-        let base = Revision::RemoteBranch(base);
+        let (base, own_work) = self.publication_ancestry(site, publication, &git, &tip).await?;
         let waiting = Waiting {
             tip: &tip,
             lead_done: lead.done,
             // A tip contained in the fetched remote base carries no work of the lead's own.
-            own_work: !git.is_ancestor(&Revision::Commit(tip.clone()), &base).await?,
+            own_work,
             record: record.as_ref(),
             harness_gate: match own {
                 Own::NotRun | Own::Running => HarnessGate::NotRun,
@@ -1186,11 +1213,11 @@ impl Owner {
                 Own::Ran { retry: true } => HarnessGate::Retried,
             },
         };
-        let record = match (gate_step(&waiting), record) {
-            (GateStep::Publish, Some(record)) => record,
-            (GateStep::Publish | GateStep::Wait, _) => return Ok(Attempt::Nothing),
+        let record = match (gate_step(&waiting), record, base) {
+            (GateStep::Publish, Some(record), _) => record,
+            (GateStep::Publish | GateStep::Wait, _, _) => return Ok(Attempt::Nothing),
             // The gate of the harness runs in the worktree: it sees the tip of the item's branch only when the worktree has it out.
-            (GateStep::Run | GateStep::Retry, _) if !checked_out => {
+            (GateStep::Run | GateStep::Retry, _, _) if !checked_out => {
                 let checked_out = super::super::item_branch::named(git.current_branch().await?.as_ref());
                 return Ok(Attempt::OffBranch {
                     tip,
@@ -1198,15 +1225,15 @@ impl Owner {
                     checked_out,
                 });
             }
-            (GateStep::Run, _) => {
+            (GateStep::Run, _, _) => {
                 self.start_own_gate(&lead.task, &tip, false);
                 return Ok(Attempt::Nothing);
             }
-            (GateStep::Retry, _) => {
+            (GateStep::Retry, _, _) => {
                 self.start_own_gate(&lead.task, &tip, true);
                 return Ok(Attempt::Nothing);
             }
-            (GateStep::SendBack(GateHold::NoCommit), _) if lead.done => {
+            (GateStep::SendBack(GateHold::NoCommit), _, Some(base)) => {
                 if let Publish::Open { items } = &publication.publish
                     && let Some(team) = self.parts.state.team(site.team)
                 {
@@ -1244,7 +1271,7 @@ impl Owner {
                     hold: GateHold::NoCommit,
                 });
             }
-            (GateStep::SendBack(hold), _) => return Ok(Attempt::SentBack { tip, hold }),
+            (GateStep::SendBack(hold), _, _) => return Ok(Attempt::SentBack { tip, hold }),
         };
         let ready = Ready { git, tip, record };
         // The checkpoints of the steps so far are in the history before the branch is pushed.
@@ -1323,7 +1350,7 @@ impl Owner {
     ) -> Result<(), PublishError> {
         let Site { pulls, team, lead } = site;
         let text = self.pull_text_of(pulls, team, lead, ids, &ready.record).await?;
-        let body = self.disclosed(lead, ready, &text.body).await?;
+        let body = self.disclosed(lead, ready, &text.body, None).await?;
         let body = if body == remote.body {
             body
         } else {
@@ -1517,7 +1544,7 @@ impl Owner {
         if text.title != before.title {
             update.title = Some(text.title);
         }
-        let body = self.disclosed(lead, ready, &text.body).await?;
+        let body = self.disclosed(lead, ready, &text.body, None).await?;
         let body = refresh_harness_files(&self.origin_url_of(&lead.repo, &ready.git).await, &body, &text.body);
         let body = self.link_commits(&lead.repo, &ready.git, &ready.tip, &body).await;
         if body != before.body {
@@ -1558,6 +1585,7 @@ impl Owner {
         let github = self.github_for(pulls, &lead.repo, &ready.git).await?;
         let before = github.get_pull_request(pr.number).await?;
         if before.state != PullState::Open {
+            self.forget_conflict_base(team, pr.number);
             if before.state == PullState::Merged {
                 self.watch.merged_polled.remove(&(team.clone(), pr.number));
             }
@@ -1696,8 +1724,18 @@ impl Owner {
             if self.running_task_of(&publisher.agent).as_ref() != Some(&publisher.task) {
                 self.parts.store.intake_run_inputs(&publisher.task).await?;
             }
+            let base = if self.in_merge_conflict(team, &ids)
+                || self.watch.conflict_bases.contains_key(&(team.clone(), number))
+            {
+                Some(
+                    self.conflict_base_tip((team.clone(), number), &publisher.repo, &git)
+                        .await?,
+                )
+            } else {
+                None
+            };
             let text = self.pull_text_of(pulls, team, &publisher, &ids, &record).await?;
-            let body = self.disclosed(&publisher, &ready, &text.body).await?;
+            let body = self.disclosed(&publisher, &ready, &text.body, base).await?;
             let body = refresh_harness_files(&self.origin_url_of(&publisher.repo, &git).await, &body, &text.body);
             let body = self.link_commits(&publisher.repo, &git, &remote.head, &body).await;
             if body != remote.body {
@@ -1813,7 +1851,15 @@ impl Owner {
         if contribution.is_empty() {
             contribution = pulls.texts.render(AutopilotPrompt::PrNoLead, &Variables::new())?;
         }
-        let base = Revision::RemoteBranch(self.base_branch(repo)?);
+        let cached = self
+            .pull_request_of_items(team_id, ids)
+            .and_then(|pr| self.watch.conflict_bases.get(&(team_id.clone(), pr.number)));
+        let base = if let Some(commit) = cached {
+            Revision::Commit(commit.clone())
+        } else {
+            let base = self.base_branch(repo)?;
+            Revision::Commit(self.base_tip(repo, &git, &base).await?)
+        };
         let empty = PathPatterns::default();
         let tests = self
             .parts
@@ -2354,7 +2400,7 @@ impl Owner {
             return Ok(None);
         }
         let base_branch = self.base_branch(&site.lead.repo)?;
-        let base = Revision::RemoteBranch(base_branch.clone());
+        let base = Revision::Commit(self.base_tip(&site.lead.repo, &ready.git, &base_branch).await?);
         let others = self.other_item_branches(site.team, &site.lead.repo, ids, head_branch);
         let checked = CheckedTip {
             tip: ready.tip.clone(),

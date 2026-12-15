@@ -1442,7 +1442,7 @@ impl Git {
     ///
     /// # Errors
     /// The errors of [`Git::merge_no_ff`].
-    async fn merge_revision_no_ff(&self, source: &Revision, message: &str) -> Result<MergeOutcome, GitError> {
+    pub async fn merge_revision_no_ff(&self, source: &Revision, message: &str) -> Result<MergeOutcome, GitError> {
         if message.trim().is_empty() {
             return Err(GitError::EmptyMessage);
         }
@@ -2008,6 +2008,57 @@ impl Git {
                 arg("--prune"),
                 arg(REMOTE),
                 arg("+refs/heads/*:refs/remotes/origin/*"),
+            ],
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Reads the base directly from the remote, independently of local refs.
+    ///
+    /// # Errors
+    /// [`GitError`] when the remote cannot supply the branch's commit.
+    pub async fn ls_remote(&self, branch: &BranchName) -> Result<CommitId, GitError> {
+        let operation = GitOperation::Fetch;
+        let reference = format!("refs/heads/{branch}");
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Network,
+                &[
+                    arg("ls-remote"),
+                    arg("--exit-code"),
+                    arg("--refs"),
+                    arg(REMOTE),
+                    arg(&reference),
+                ],
+            )
+            .await?;
+        let output = whole_text(operation, &captured.stdout, self.limits)?;
+        let Some((id, found)) = output.trim_end().split_once('\t') else {
+            return Err(GitError::Unexpected { operation, output });
+        };
+        if found != reference {
+            return Err(GitError::Unexpected { operation, output });
+        }
+        id.parse().map_err(|source| GitError::NotACommit { operation, source })
+    }
+
+    /// Fetches exactly `commit` from origin without updating a remote-tracking ref.
+    ///
+    /// # Errors
+    /// [`GitError`] when the remote cannot supply the commit.
+    pub async fn fetch_commit(&self, commit: &CommitId) -> Result<(), GitError> {
+        self.run_ok(
+            GitOperation::Fetch,
+            Reach::Network,
+            &[
+                arg("fetch"),
+                arg("--no-tags"),
+                arg("--no-write-fetch-head"),
+                arg("--refmap="),
+                arg(REMOTE),
+                arg(commit.as_str()),
             ],
         )
         .await

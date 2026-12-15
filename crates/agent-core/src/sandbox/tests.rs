@@ -136,8 +136,6 @@ fn writes_mode_includes_all_writable_places_and_no_readable_list() {
                 }
                 "/home/dev/agents-home/tasks/task-a"
             },
-            "/home/dev/.claude",
-            "/home/dev/.claude.json",
             "/home/dev/.serena",
             "/dev/null",
             "/dev/tty",
@@ -147,6 +145,12 @@ fn writes_mode_includes_all_writable_places_and_no_readable_list() {
             "/home/dev/extra-w",
         ],
         "writes.writable",
+    );
+    // A Claude agent without CLAUDE_CONFIG_DIR gets no CLI directory: its start is refused by the runtime.
+    assert_none_present(
+        rules.writable(),
+        &["/home/dev/.claude", "/home/dev/.claude.json"],
+        "writes.default claude directory",
     );
 
     // Git common dir top level, config, hooks, and info must never be writable; refs, logs and packed-refs.d are
@@ -305,8 +309,14 @@ fn cli_directories_follow_cli_kind_and_account_env_overrides() {
         (
             CliKind::Claude,
             &[],
-            &["/home/dev/.claude", "/home/dev/.claude.json", "/home/dev/.serena"],
-            &["/home/dev/.codex", "/home/dev/.gemini", "/home/dev/.opencode"],
+            &["/home/dev/.serena"],
+            &[
+                "/home/dev/.claude",
+                "/home/dev/.claude.json",
+                "/home/dev/.codex",
+                "/home/dev/.gemini",
+                "/home/dev/.opencode",
+            ],
         ),
         (
             CliKind::Claude,
@@ -317,8 +327,8 @@ fn cli_directories_follow_cli_kind_and_account_env_overrides() {
         (
             CliKind::Codex,
             &[],
-            &["/home/dev/.codex", "/home/dev/.serena"],
-            &["/home/dev/.claude", "/home/dev/.gemini"],
+            &["/home/dev/.serena"],
+            &["/home/dev/.codex", "/home/dev/.claude", "/home/dev/.gemini"],
         ),
         (
             CliKind::Codex,
@@ -329,8 +339,8 @@ fn cli_directories_follow_cli_kind_and_account_env_overrides() {
         (
             CliKind::Gemini,
             &[],
-            &["/home/dev/.gemini", "/home/dev/.serena"],
-            &["/home/dev/.claude", "/home/dev/.codex"],
+            &["/home/dev/.serena"],
+            &["/home/dev/.gemini", "/home/dev/.claude", "/home/dev/.codex"],
         ),
         (
             CliKind::Gemini,
@@ -341,14 +351,16 @@ fn cli_directories_follow_cli_kind_and_account_env_overrides() {
         (
             CliKind::Opencode,
             &[],
+            &["/home/dev/.serena"],
             &[
                 "/home/dev/.config/opencode",
                 "/home/dev/.local/share/opencode",
                 "/home/dev/.local/state/opencode",
                 "/home/dev/.opencode",
-                "/home/dev/.serena",
+                "/home/dev/.claude",
+                "/home/dev/.codex",
+                "/home/dev/.config",
             ],
-            &["/home/dev/.claude", "/home/dev/.codex", "/home/dev/.config"],
         ),
         (
             CliKind::Opencode,
@@ -363,12 +375,12 @@ fn cli_directories_follow_cli_kind_and_account_env_overrides() {
                 "/home/dev/.alt-data/opencode",
                 "/home/dev/.alt-state/opencode",
                 "/home/dev/.alt-oc",
-                "/home/dev/.opencode",
             ],
             &[
                 "/home/dev/.config/opencode",
                 "/home/dev/.local/share/opencode",
                 "/home/dev/.local/state/opencode",
+                "/home/dev/.opencode",
             ],
         ),
     ];
@@ -850,6 +862,252 @@ fn extra_writable_and_cli_overrides_cannot_regrant_shared_build_caches() {
                 .iter()
                 .any(|grant| { grant.as_path().starts_with(&path) || Path::new(&path).starts_with(grant.as_path()) }),
             "{shared}: {:?}",
+            rules.writable()
+        );
+    }
+}
+
+#[test]
+fn missing_cli_variable_names_the_first_variable_a_cli_needs() {
+    type Case<'a> = (CliKind, &'a [(&'a str, &'a str)], Option<&'a str>);
+    let cases: &[Case<'_>] = &[
+        (CliKind::Claude, &[], Some("CLAUDE_CONFIG_DIR")),
+        (
+            CliKind::Claude,
+            &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude-comp")],
+            None,
+        ),
+        (
+            CliKind::Claude,
+            &[("CLAUDE_CONFIG_DIR", "relative/dir")],
+            Some("CLAUDE_CONFIG_DIR"),
+        ),
+        (CliKind::Codex, &[], Some("CODEX_HOME")),
+        (CliKind::Codex, &[("CODEX_HOME", "/home/dev/.codex-second")], None),
+        (CliKind::Gemini, &[], Some("GEMINI_CLI_HOME")),
+        (CliKind::Gemini, &[("GEMINI_CLI_HOME", "/home/dev/.gemini-alt")], None),
+        (CliKind::Opencode, &[], Some("XDG_CONFIG_HOME")),
+        (
+            CliKind::Opencode,
+            &[("XDG_CONFIG_HOME", "/home/dev/.alt-cfg")],
+            Some("XDG_DATA_HOME"),
+        ),
+        (
+            CliKind::Opencode,
+            &[
+                ("XDG_CONFIG_HOME", "/home/dev/.alt-cfg"),
+                ("XDG_DATA_HOME", "/home/dev/.alt-data"),
+            ],
+            Some("XDG_STATE_HOME"),
+        ),
+        (
+            CliKind::Opencode,
+            &[
+                ("XDG_CONFIG_HOME", "/home/dev/.alt-cfg"),
+                ("XDG_DATA_HOME", "/home/dev/.alt-data"),
+                ("XDG_STATE_HOME", "/home/dev/.alt-state"),
+            ],
+            None,
+        ),
+    ];
+
+    for (cli, env_pairs, expected) in cases {
+        let account_env: BTreeMap<EnvName, String> =
+            env_pairs.iter().map(|(k, v)| (env_key(k), (*v).to_owned())).collect();
+        assert_eq!(
+            crate::sandbox::missing_cli_variable(*cli, &account_env),
+            *expected,
+            "{cli:?} with {env_pairs:?}"
+        );
+    }
+}
+
+#[test]
+fn full_mode_reads_the_opencode_binary_directory_only_for_opencode() {
+    let mut opencode = base_agent(CliKind::Opencode, SandboxMode::Full);
+    opencode.account_env = [
+        ("XDG_CONFIG_HOME", "/home/dev/.alt-cfg"),
+        ("XDG_DATA_HOME", "/home/dev/.alt-data"),
+        ("XDG_STATE_HOME", "/home/dev/.alt-state"),
+    ]
+    .iter()
+    .map(|(k, v)| (env_key(k), (*v).to_owned()))
+    .collect();
+    let rules = sandbox_rules(&base_task(), &opencode, &base_env()).expect("full rules");
+    assert_all_present(
+        rules.readable().expect("full readable"),
+        &["/home/dev/.opencode"],
+        "opencode readable",
+    );
+    assert_none_present(rules.writable(), &["/home/dev/.opencode"], "opencode writable");
+
+    let claude = base_agent(CliKind::Claude, SandboxMode::Full);
+    let rules = sandbox_rules(&base_task(), &claude, &base_env()).expect("full rules");
+    assert_none_present(
+        rules.readable().expect("full readable"),
+        &["/home/dev/.opencode"],
+        "claude readable",
+    );
+}
+
+#[test]
+fn a_variable_or_extra_path_naming_a_protected_cli_directory_is_never_granted() {
+    type Case<'a> = (CliKind, &'a [(&'a str, &'a str)], &'a [&'a str], &'a str);
+    // Each case grants a protected directory in one way: as the variable itself, below it, above it, or by an extra path.
+    let cases: &[Case<'_>] = &[
+        (
+            CliKind::Claude,
+            &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude")],
+            &[],
+            "/home/dev/.claude",
+        ),
+        (
+            CliKind::Claude,
+            &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude/sub")],
+            &[],
+            "/home/dev/.claude/sub",
+        ),
+        (CliKind::Claude, &[("CLAUDE_CONFIG_DIR", "/home/dev")], &[], "/home/dev"),
+        (
+            CliKind::Claude,
+            &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude-comp")],
+            &["~/.claude"],
+            "/home/dev/.claude",
+        ),
+        (
+            CliKind::Codex,
+            &[("CODEX_HOME", "/home/dev/.codex")],
+            &[],
+            "/home/dev/.codex",
+        ),
+        (
+            CliKind::Opencode,
+            &[("OPENCODE_CONFIG_DIR", "/home/dev/.opencode")],
+            &[],
+            "/home/dev/.opencode",
+        ),
+        (
+            CliKind::Opencode,
+            &[("XDG_DATA_HOME", "/home/dev/.local/share")],
+            &[],
+            "/home/dev/.local/share/opencode",
+        ),
+        (
+            CliKind::Opencode,
+            &[("XDG_STATE_HOME", "/home/dev/.local/state")],
+            &[],
+            "/home/dev/.local/state/opencode",
+        ),
+        (
+            CliKind::Opencode,
+            &[("XDG_CONFIG_HOME", "/home/dev/.config")],
+            &["~/.opencode"],
+            "/home/dev/.config/opencode",
+        ),
+    ];
+    for (cli, env_pairs, extra, forbidden) in cases {
+        let mut agent = base_agent(*cli, SandboxMode::Writes);
+        agent.account_env = env_pairs.iter().map(|(k, v)| (env_key(k), (*v).to_owned())).collect();
+        agent.extra_writable = extra.iter().map(|p| spath(p)).collect();
+        let rules = sandbox_rules(&base_task(), &agent, &base_env()).expect("writes rules");
+        assert_none_present(
+            rules.writable(),
+            &[forbidden],
+            &format!("{cli:?} {env_pairs:?} {extra:?}"),
+        );
+    }
+}
+
+#[test]
+fn a_missing_cli_variable_names_its_own_default_directory() {
+    type Case<'a> = (CliKind, &'a [(&'a str, &'a str)], Option<(&'a str, &'a str)>);
+    let cases: &[Case<'_>] = &[
+        (CliKind::Claude, &[], Some(("CLAUDE_CONFIG_DIR", "/home/dev/.claude"))),
+        (CliKind::Codex, &[], Some(("CODEX_HOME", "/home/dev/.codex"))),
+        (CliKind::Gemini, &[], Some(("GEMINI_CLI_HOME", "/home/dev/.gemini"))),
+        (
+            CliKind::Opencode,
+            &[],
+            Some(("XDG_CONFIG_HOME", "/home/dev/.config/opencode")),
+        ),
+        (
+            CliKind::Opencode,
+            &[("XDG_CONFIG_HOME", "/home/dev/.alt-cfg")],
+            Some(("XDG_DATA_HOME", "/home/dev/.local/share/opencode")),
+        ),
+        (
+            CliKind::Opencode,
+            &[
+                ("XDG_CONFIG_HOME", "/home/dev/.alt-cfg"),
+                ("XDG_DATA_HOME", "/home/dev/.alt-data"),
+            ],
+            Some(("XDG_STATE_HOME", "/home/dev/.local/state/opencode")),
+        ),
+        (
+            CliKind::Opencode,
+            &[
+                ("XDG_CONFIG_HOME", "/home/dev/.alt-cfg"),
+                ("XDG_DATA_HOME", "/home/dev/.alt-data"),
+                ("XDG_STATE_HOME", "/home/dev/.alt-state"),
+            ],
+            None,
+        ),
+    ];
+    for (cli, env_pairs, expected) in cases {
+        let account_env: BTreeMap<EnvName, String> =
+            env_pairs.iter().map(|(k, v)| (env_key(k), (*v).to_owned())).collect();
+        let found = crate::sandbox::missing_cli_state(*cli, &account_env, Path::new("/home/dev"))
+            .map(|(name, dir)| (name, dir.display().to_string()));
+        let expected = expected.map(|(name, dir)| (name, dir.to_owned()));
+        assert_eq!(found, expected, "{cli:?} with {env_pairs:?}");
+    }
+}
+
+// Characterisation (TDD-4): the common safety filter already refused these grants; this test pins it for every CLI, so
+// that an `extra_writable` entry naming a protected directory cannot be granted by a later change of the filter.
+#[test]
+fn an_extra_writable_naming_a_protected_cli_directory_is_never_granted() {
+    let protected = [
+        "/home/dev/.claude",
+        "/home/dev/.claude.json",
+        "/home/dev/.codex",
+        "/home/dev/.gemini",
+        "/home/dev/.config/opencode",
+        "/home/dev/.local/share/opencode",
+        "/home/dev/.local/state/opencode",
+        "/home/dev/.opencode",
+    ];
+    let clis = [CliKind::Claude, CliKind::Codex, CliKind::Gemini, CliKind::Opencode];
+    for cli in clis {
+        for dir in protected {
+            let mut agent = base_agent(cli, SandboxMode::Writes);
+            agent.extra_writable = vec![spath(dir), spath(&format!("{dir}/sub"))];
+            let rules = sandbox_rules(&base_task(), &agent, &base_env()).expect("writes rules");
+            assert_none_present(rules.writable(), &[dir], &format!("{cli:?} extra {dir}"));
+            assert_none_present(
+                rules.writable(),
+                &[&format!("{dir}/sub")],
+                &format!("{cli:?} extra {dir}/sub"),
+            );
+        }
+    }
+}
+
+// Rule (#860): a place the harness computes itself (the ref namespace of a swapped task's branch owner, inside the git
+// common directory of a checkout) is granted as it is, once, and not through the filter of user-supplied paths.
+#[test]
+fn a_trusted_writable_place_is_added_once() {
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        let place = abs("/home/dev/repos/team-agents/.git/refs/heads/agents/second-codex");
+        let rules = sandbox_rules(&base_task(), &base_agent(CliKind::Claude, mode), &base_env())
+            .expect("sandboxed mode yields rules")
+            .with_trusted_writable(place.clone())
+            .with_trusted_writable(place.clone());
+        let granted = rules.writable().iter().filter(|path| **path == place).count();
+        assert_eq!(
+            granted,
+            1,
+            "mode {mode:?}: the place is writable once; got: {:?}",
             rules.writable()
         );
     }

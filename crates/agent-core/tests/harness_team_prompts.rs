@@ -147,3 +147,33 @@ fn coordination_shift_announcement_is_in_the_catalog() {
             .any(|id| id.spec().path() == "harness/team/coordination-shift.md")
     );
 }
+
+#[test]
+fn gate_ended_after_run_prompt_is_in_the_catalog_and_renders_with_its_variables() {
+    use std::path::Path;
+
+    use agent_core::prompt::{Audience, PROMPTS_DIR, TeamPrompt, Variables};
+
+    let spec = TeamPrompt::GateEndedAfterRun.spec();
+    assert_eq!(spec.path(), "harness/team/gate-ended-after-run.md");
+    assert_eq!(spec.audience(), Audience::Model);
+    assert_eq!(spec.variables(), &["outcome", "head", "log"]);
+
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../")
+            .join(PROMPTS_DIR)
+            .join(spec.path()),
+    )
+    .unwrap();
+    let values = Variables::new()
+        .with("outcome", "failed")
+        .and_then(|v| v.with("head", "abc1234"))
+        .and_then(|v| v.with("log", "/tmp/gate-1.log"))
+        .unwrap();
+    let rendered = spec.render(&text, &values).unwrap();
+    assert!(rendered.contains("ended after your run did"));
+    assert!(rendered.contains("failed"));
+    assert!(rendered.contains("abc1234"));
+    assert!(rendered.contains("/tmp/gate-1.log"));
+}

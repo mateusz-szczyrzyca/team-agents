@@ -2,6 +2,7 @@
 //! and pushed, and then the merge is tried again, the change is reviewed first, or the human is asked. The state of the
 //! item says where the pass is, so a restart of the daemon goes on from it.
 
+use agent_core::decide::foreign_commits::BranchCommit;
 use agent_core::decide::merge_refusal::{
     AccountingState, AfterLead, ConflictAccountingStep, ConflictPublication, ConflictPublishResult,
     ExhaustedRoundRecovery, GatingStatus, LeadEnd, SplitPullStatus, account_conflict_pass, after_lead, changed_by_lead,
@@ -135,6 +136,11 @@ impl Owner {
         now: Timestamp,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
+        if matches!(&step, ConflictStep::AskHuman)
+            && let Some(pr) = self.pull_request_of_items(team, items)
+        {
+            self.forget_conflict_base(team, pr.number);
+        }
         match step {
             ConflictStep::AskInvestigator { url } => {
                 return self.file_conflict_investigations(team, items, head, &url).await;
@@ -188,14 +194,14 @@ impl Owner {
         self.lead_of(team)
     }
 
-    /// The pull request that the first of `items` of `team` is approved or fixed for.
-    fn pull_request_of_items(&self, team: &TeamId, items: &[ItemId]) -> Option<PullRequest> {
+    /// The pull request that the first published item of `team` is reviewed or fixed for.
+    pub(super) fn pull_request_of_items(&self, team: &TeamId, items: &[ItemId]) -> Option<PullRequest> {
         let found = self.parts.state.team(team)?;
         items.iter().find_map(|id| match found.item(*id)?.phase() {
-            ItemPhase::Approved { pr, .. } | ItemPhase::Fixing { pr, .. } => Some(pr.clone()),
-            ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::InReview { .. } | ItemPhase::Done { .. } => {
-                None
+            ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. } | ItemPhase::Fixing { pr, .. } => {
+                Some(pr.clone())
             }
+            ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::Done { .. } => None,
         })
     }
 
@@ -544,7 +550,7 @@ impl Owner {
         {
             return Ok(());
         }
-        let changed = match self.read_conflict_changes(&lead, &pr, &approved_head, &tip).await {
+        let changed = match self.read_conflict_changes(site, &pr, &approved_head, &tip).await {
             Ok(changed) => changed,
             Err(error) => {
                 return self.publish_failed(site, &publication, &error, now, look).await;
@@ -913,6 +919,7 @@ impl Owner {
                     }
                     item.reopen_review_after_conflict()
                 })?;
+                self.forget_conflict_base(team, pr);
                 self.save().await?;
             }
             AfterLead::AskHuman => {
@@ -1259,17 +1266,39 @@ impl Owner {
     /// Reads the files changed by the lead beyond the merge of the base.
     async fn read_conflict_changes(
         &mut self,
-        lead: &Lead,
+        site: Site<'_>,
         pr: &PullRequest,
         approved_head: &CommitId,
         tip: &CommitId,
     ) -> Result<Vec<RepoPath>, PublishError> {
+        let lead = site.lead;
         let git: Git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
         git.branch_point_if_unheld(&pr.branch, tip).await?;
-        let base = self.base_branch(&lead.repo)?;
+        let commits = git.commits_after(approved_head, tip).await?;
+        let base_tip = self.conflict_merge_base(site, pr, &git, &commits).await?;
         let merged_base = git
-            .merge_base(&Revision::Commit(tip.clone()), &Revision::RemoteBranch(base))
+            .merge_base(&Revision::Commit(tip.clone()), &Revision::Commit(base_tip.clone()))
             .await?;
+        // Only a clean merge of the authoritative base carries no unreviewed
+        // edits: a clean merge of another branch can introduce arbitrary files.
+        let mut only_clean_merges = !commits.is_empty();
+        for commit in &commits {
+            let [_, second] = commit.parents.as_slice() else {
+                only_clean_merges = false;
+                break;
+            };
+            if !git
+                .is_ancestor(&Revision::Commit(second.clone()), &Revision::Commit(base_tip.clone()))
+                .await?
+                || !git.merge_is_clean(commit).await?
+            {
+                only_clean_merges = false;
+                break;
+            }
+        }
+        if only_clean_merges {
+            return Ok(Vec::new());
+        }
         let since_point = git
             .merge_base(
                 &Revision::Commit(approved_head.clone()),
@@ -1283,6 +1312,31 @@ impl Owner {
         let vs_base = paths(git.range_changes(&merged_base, tip).await?);
         let since = paths(git.range_changes(approved_head, tip).await?);
         Ok(changed_by_lead(&since, &on_branch, &vs_base))
+    }
+
+    /// Refreshes the cycle's snapshot once when a merge parent may be a newer remote base.
+    async fn conflict_merge_base(
+        &mut self,
+        site: Site<'_>,
+        pr: &PullRequest,
+        git: &Git,
+        commits: &[BranchCommit],
+    ) -> Result<CommitId, PublishError> {
+        let cycle = (site.team.clone(), pr.number);
+        let base = self.conflict_base_tip(cycle.clone(), &site.lead.repo, git).await?;
+        for commit in commits {
+            if let Some(second) = commit.parents.get(1)
+                && !git
+                    .is_ancestor(&Revision::Commit(second.clone()), &Revision::Commit(base.clone()))
+                    .await?
+            {
+                let branch = self.base_branch(&site.lead.repo)?;
+                let current = self.base_tip(&site.lead.repo, git, &branch).await?;
+                self.watch.conflict_bases.insert(cycle, current.clone());
+                return Ok(current);
+            }
+        }
+        Ok(base)
     }
 
     /// Ends the pass of `items`: the pull request is tried again at once, and the passes spent stay counted.
@@ -1348,3 +1402,34 @@ fn conflict_publication(branch: &agent_core::ids::BranchName, publisher: TaskId,
 
 #[cfg(test)]
 mod tests;
+
+impl Owner {
+    /// Resolves the immutable remote base used throughout one pull request's conflict cycle.
+    pub(super) async fn conflict_base_tip(
+        &mut self,
+        cycle: (TeamId, agent_core::state::PrNumber),
+        repo: &agent_core::config::RepoName,
+        git: &Git,
+    ) -> Result<CommitId, PublishError> {
+        if let Some(base) = self.watch.conflict_bases.get(&cycle) {
+            return Ok(base.clone());
+        }
+        let base = self.base_branch(repo)?;
+        let commit = self.base_tip(repo, git, &base).await?;
+        self.watch.conflict_bases.insert(cycle, commit.clone());
+        Ok(commit)
+    }
+
+    /// Ends the retained base snapshot when the conflict cycle finishes.
+    pub(super) fn forget_conflict_base(&mut self, team: &TeamId, pr: agent_core::state::PrNumber) {
+        self.watch.conflict_bases.remove(&(team.clone(), pr));
+    }
+}
+
+#[cfg(test)]
+#[path = "conflicts/cycle/tests.rs"]
+mod cycle_tests;
+
+#[cfg(test)]
+#[path = "conflicts/security/tests.rs"]
+mod security_tests;

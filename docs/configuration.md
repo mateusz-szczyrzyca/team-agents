@@ -97,6 +97,11 @@ of `secrets.toml` holds its secret variables, and an agent or an investigator na
 without accounts loads and behaves as before. A run of an agent with an account gets the account's variables in its environment; the quota of an account is not
 shared between its agents yet.
 
+A sandboxed agent (`[sandbox]` mode other than `off`) never writes its CLI's default directory. Its account must set the
+variable of its CLI in `[accounts.NAME.env]` of `agents.toml`: `CLAUDE_CONFIG_DIR` for `claude`, `CODEX_HOME`
+for `codex`, `GEMINI_CLI_HOME` for `agy`, and `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME` for `opencode`. Without
+it the agent's task does not start and names the variable. Log in once in the new directory.
+
 ```toml
 [accounts.comp-claude]
 owner = "comp"

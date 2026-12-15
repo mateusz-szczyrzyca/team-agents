@@ -411,6 +411,16 @@ pub enum SandboxApplyError {
         /// Shared cache overlapped by the opened target.
         cache: PathBuf,
     },
+    /// A writable alias reaches a directory a CLI writes by default, which a sandboxed run must never write.
+    #[error("sandbox path {path:?} resolves to {target:?}, overlapping the CLI's default directory {directory:?}")]
+    ProtectedCliDirectory {
+        /// Lexical grant from the rules file.
+        path: PathBuf,
+        /// Target of the descriptor that would receive writable rights.
+        target: PathBuf,
+        /// Default directory of a CLI overlapped by the opened target.
+        directory: PathBuf,
+    },
     /// A Landlock ruleset operation failed.
     #[cfg(target_os = "linux")]
     #[error("cannot apply Landlock ruleset")]

@@ -1857,3 +1857,33 @@ async fn an_approved_item_of_a_no_merge_team_waits_for_the_human() {
     let obligation = owner.round_obligation(found_team, found_round);
     assert_eq!(obligation, Some(Obligation::Human));
 }
+
+#[tokio::test]
+async fn a_round_whose_holder_waits_for_its_gate_waits_for_the_gate_not_the_lead() {
+    use agent_core::decide::round_limit::HumanWait;
+
+    let (state, team, round) = idle_round(
+        in_progress(),
+        RunEnd::Reported {
+            outcome: RunOutcome::Sleeping,
+        },
+    );
+
+    let found = obligation_after(
+        &state,
+        |owner, _, _| {
+            owner.shift_tracking.gate_spans.insert(
+                task(2),
+                vec![HumanWait {
+                    asked_at: at(35),
+                    answered_at: None,
+                }],
+            );
+        },
+        &round,
+        &team,
+    )
+    .await;
+
+    assert_eq!(found, Some(Obligation::Gate));
+}

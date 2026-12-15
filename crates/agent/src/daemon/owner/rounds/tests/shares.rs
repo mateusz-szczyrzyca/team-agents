@@ -451,6 +451,7 @@ Depends on: none
     let worktree = daemon.home.worktree_dir(&repo(), &task(3));
     crate::recorded_worktree::create(&daemon.home, &worktree, "fixture\n");
     git(&worktree, &["commit", "-q", "--allow-empty", "-m", "Base"]);
+    daemon.attach_origin(&worktree);
     let (mut owner, _sinks) = daemon.bare_owner().await;
     create_bus(&owner).await;
 

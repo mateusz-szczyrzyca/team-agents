@@ -9,6 +9,42 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.330.0 — 15.12.2026 — PR #872
+
+### Bug fixes
+- [agent] A task started in a fresh session is told again every answer the human gave to its earlier questions. Before, the list was always empty, and agents asked again about what had been decided.
+
+## agent-core 0.285.0 · agent-runtime 0.235.0 — 15.12.2026 — PR #859
+
+### Enhancements
+- [agent-core] [agent-runtime] **Action:** a sandboxed agent no longer uses the CLI's default directory (e.g. `~/.claude`): set `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME` or, for opencode, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME` in `[accounts.NAME.env]` and log in there once; without it the agent's task does not start.
+
+## agent 0.329.0 · agent-core 0.284.0 · agent-runtime 0.234.0 — 15.12.2026 — PR #866
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] A gate that ends after the agent that asked for it went to sleep now wakes that agent with the result; before, a failed gate left the round waiting with nobody to act, and `agent status` blamed the lead.
+
+## agent 0.328.0 — 15.12.2026 — PR #870
+
+### Bug fixes
+- [agent] Reviewers of a pull request in a per-item team no longer run the whole gate again: their request now shows the gate the member already passed at the reviewed commit. Before, both reviewers of every such pull request queued a full gate of their own, about a third of the gate queue's time.
+
+## agent 0.327.0 · agent-core 0.283.0 · agent-runtime 0.233.0 — 15.12.2026 — PR #857
+
+### Bug fixes
+- [agent] [agent-runtime] The checks before review, the base update and the start of a new item take the base from GitHub itself, so an agent that moves the local copy of the base can no longer shrink a round's diff; a moved copy is set back and logged.
+- [agent-core] A warning records both commits when the local copy of the base differs from the remote.
+
+## agent-core 0.282.0 · agent-runtime 0.232.0 — 15.12.2026 — PR #864
+
+### Bug fixes
+- [agent-core] [agent-runtime] After `agent swap`, the new agent's sandboxed run can now really commit to the task's branch, which stays named after the first agent: the fix of 0.231.0 was dropped by the sandbox's check of configured paths whenever the repository's `.git` lies inside its checkout, the usual case.
+
+## agent-runtime 0.231.0 — 15.12.2026 — PR #861
+
+### Bug fixes
+- [agent-runtime] After `agent swap`, the new agent's sandboxed run can commit again. Before, every commit failed on the ref lock, because the task's branch stays under the first agent's name.
+
 ## agent 0.326.0 · agent-core 0.281.0 · agent-runtime 0.230.0 — 15.12.2026 — PR #856
 
 ### New features

@@ -479,8 +479,9 @@ impl Owner {
             return Some(Obligation::Merge);
         }
         let lead = team.crew().roster().into_iter().next().map(|(_, member)| member)?;
-        // Only the harness's own gate is tracked to its end. The token the owner keeps for a gate a lead asked for stays
-        // after the gate is over, and that gate is awaited by the lead's run, which is active, not idle.
+        // Harness-owned gates are tracked in `watch.own_gates` until they finish; gates asked for by a task are tracked
+        // through open spans in `shift_tracking.gate_spans` (checked below for the item's holder so an idle after-run
+        // gate reports `Obligation::Gate` while it runs and wakes the task when answered).
         if matches!(self.watch.own_gates.get(lead.task()), Some(OwnGate::Running { .. })) {
             return Some(Obligation::Gate);
         }
@@ -545,6 +546,15 @@ impl Owner {
                 // pull request to merge, and its merge sends the member's DONE again, waking the lead for the item.
                 Some(Obligation::LeadPullRequest { pr: pr.get().get() })
             }
+            Some(ItemPhase::InProgress { .. } | ItemPhase::Fixing { .. })
+                if round
+                    .item()
+                    .and_then(|id| Self::holder_task_of_item(team, id))
+                    .is_some_and(|holder| self.has_open_gate_span(&holder)) =>
+            {
+                // The item's holder asked for a gate that has not been answered yet: the round waits for that gate.
+                Some(Obligation::Gate)
+            }
             Some(ItemPhase::InProgress { .. } | ItemPhase::Fixing { .. }) | None
                 if !matches!(
                     lead.runs().last().map(agent_core::state::Run::state),
@@ -564,6 +574,14 @@ impl Owner {
             )
             | None => None,
         }
+    }
+
+    /// Whether `task` has an open gate span (a gate asked for and not yet answered).
+    fn has_open_gate_span(&self, task: &TaskId) -> bool {
+        self.shift_tracking
+            .gate_spans
+            .get(task)
+            .is_some_and(|spans| spans.iter().any(|span| span.answered_at.is_none()))
     }
 
     /// The task that holds `item_id` in a per-item team, whichever phase the item is in.

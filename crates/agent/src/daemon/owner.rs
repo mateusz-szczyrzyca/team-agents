@@ -14,6 +14,7 @@ mod account_run_tests;
 mod accounts;
 mod add;
 mod answers;
+mod base;
 mod bound;
 mod briefing;
 mod bus_records;
@@ -715,6 +716,8 @@ enum Asked {
 /// Request-run ownership and provider rotation, kept together off the owner's stack.
 #[derive(Debug, Default)]
 struct PoolDispatch {
+    /// Latest pool run per repository, retained after request settlement and team removal.
+    last_repo_runs: HashMap<agent_core::config::RepoName, base::RepositoryRun>,
     /// Initial pool attempts eligible to become available while any team round stays open.
     first_runs: BTreeSet<TaskId>,
     /// Original teams of request-owned runs, retained until settlement after requester removal.

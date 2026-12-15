@@ -191,9 +191,8 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   delete a branch, and it can only read them in `full` (`git fsck` reports `badRefFiletype` for that symlink;
   `git config fsck.badRefFiletype ignore` silences it). Git in a sandboxed run gets `maintenance.auto=false` because
   automatic maintenance would write `packed-refs` at that top level (run `git maintenance` or `git gc` outside the
-Also writable: the temporary directory; private build caches under `tasks/<task>/cache/`; the CLI's own session/login directories (following account environment overrides
-  such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, plus `~/.serena`); `/dev/null`, `/dev/tty`, and terminal devices; and
-  `[sandbox] extra_writable`.
+Also writable: the temporary directory; private build caches under `tasks/<task>/cache/`; the CLI's session/login directories named by its variables in the account environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, or for opencode `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`), plus `~/.serena`; `/dev/null`, `/dev/tty`, and terminal devices; and
+  `[sandbox] extra_writable`. A sandboxed run never writes the CLI's default directory (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`, `~/.config/opencode`, `~/.local/share/opencode`, `~/.local/state/opencode`, `~/.opencode`), which holds the human's own sessions and settings: an account of a sandboxed `claude`, `codex`, `agy` or `opencode` agent that does not set its variable makes the agent's task fail before the CLI starts, and the failure names the variable. `~/.opencode` (the opencode binary) is readable in `full` and never writable. A variable, an extra path or a symbolic link that leads into one of these directories is refused or not granted.
 - **Private build caches.** Before each sandboxed start the daemon creates `cache/cargo`, `cache/go`,
   `cache/go/pkg/mod`, `cache/go-build` and `cache/xdg` in the task's directory and sets `CARGO_HOME`, `GOPATH`,
   `GOMODCACHE`, `GOCACHE` and `XDG_CACHE_HOME` to those paths, overriding both account and secret environment values.
@@ -445,6 +444,8 @@ repository.
      - For `CLAUDE_CONFIG_DIR = "/home/<user>/.claude-second"` add
        `Volume=%h/.claude-second:%h/.claude-second:rw`.
      - For `CODEX_HOME = "/home/<user>/.codex-second"` add `Volume=%h/.codex-second:%h/.codex-second:rw`.
+     - A sandboxed account must set its variable: without it the agent's task fails before the CLI starts (item 4.1 of
+       the sandbox rules). Log in once in the new directory after you add the variable.
      - With `CLAUDE_CONFIG_DIR`, Claude Code keeps its login state (`.claude.json`, `.credentials.json`) inside that
        directory, so this mount carries the whole login; the home volume is not involved.
      - A login directory you do not use can be left out: remove its `Volume=` line (otherwise the directory must exist
@@ -2301,6 +2302,8 @@ The daemon logs its selection as `merge_queue_next`, with `repo`, `pr`, and the 
 
 Before the merge, the daemon brings an approved per-item PR up to the current base itself, without a model: when the base moved, it merges the base into the item's branch (`Merge <base> into <branch> before merging #<pr>`), pushes the merge commit, and starts the harness's own gate on that head (`merge_base_updated` records the old and the new head). While the holder's task runs, or its worktree has a change to a tracked file, nothing is merged: the daemon waits and logs the reason once. Without a release table, the approval stays valid across this clean merge only: a commit the holder adds after the approval, or a merge of the base that carries a change of its own (a conflict resolution, an edited file), sends the item back to review. A merge conflict is aborted, leaves the branch as it was and goes to the conflict flow with the holder, whose worktree has the branch out, in place of the lead. GitHub is asked to merge exactly the head the gate passed on; a refusal because the head moved is not retried blindly, the next look reads the branch and the gate again.
 
+For checks before review, round descriptions, approved base updates, delivery checks and the start of each new item, the daemon reads the base directly from the repository's `origin` with `git ls-remote origin refs/heads/<base>` and fetches that exact commit. These decisions use the commit ID throughout, even if a run moves a local ref meanwhile. `refs/remotes/origin/<base>` is only a cache: a different cached commit is set back and logged as `base_ref_moved`, with `repo`, `base`, `found`, `remote` and the `task` that last ran in that repository when known, including pool workers whose requests have already settled. A missing cache is initialised without a warning. A missing remote branch or a failed remote lookup stops that decision through the existing git failure path; there is no fallback to a local base branch. This applies with the sandbox off too. A merge-conflict cycle retains one authoritative base commit across its automatic passes, including publication ancestry checks and pull-request description refreshes. A merge whose second parent is outside that snapshot causes one fresh remote lookup before its changes are classified; only clean merges of confirmed base commits are exempt from review. The snapshot is discarded when the cycle merges, reopens review or asks the human, when the PR is observed closed, or when the team is removed; a daemon restart also resolves it afresh.
+
 When an approved per-item PR fails its gate after the harness merges the base, its holder receives a fix pass before the fix is reviewed again. The saved state records the failed gate separately from the real review approvals. These passes use the gate send-back allowance and do not consume the review-fix allowance. Older state files remain readable and begin with no recorded base-gate fixes.
 
 ### Versions and WhatsNew in the per-item mode
@@ -2408,7 +2411,8 @@ repository's `[checks] test_paths`. For sibling Rust test modules, add `"*_tests
 `[checks]`, or with an empty list, the count uses the PR-1 defaults. Gate names that commit, finish time, outcome and log;
 a pass following a failed gate at the same commit is identified as a second run.
 
-Review and verification requests carry the lead's gate record when it belongs to the reviewed commit. Reviewers
+Review and verification requests carry the gate record of the reviewed commit: the one that a task of the team (the
+item's own task in a per-item team, the lead's in an integration team) recorded at that commit, a pass first. Reviewers
 use that record and run single tests to investigate findings; they do not repeat the gate. Without a matching
 record, the request asks for `agent gate`. A reported red gate must identify the failed step and log line.
 
@@ -2891,7 +2895,7 @@ the command’s writable paths in `gate-<n>.sandbox`. A gate that does not pass 
 second-run pass; older task directories without that optional file remain readable. A tree is not clean when a file is changed or untracked, when a merge waits to be committed
 or when the gate itself changed the tree or `HEAD`: such a gate may run, but its pass is not a pass of the commit. A run
 that waits for its own gate is never cut by the watchdog. The command succeeds for a pass and fails (status 1) for a
-failure, a timeout and a refusal. The command says first where the result is recorded: a model CLI cuts a shell command that runs long (the Bash tool of Claude Code has a time limit, in minutes, and a gate may take 30) while the gate goes on, and the agent uses the command's reported result; full sandbox mode cannot read the protected record.
+failure, a timeout and a refusal. The command says first where the result is recorded: a model CLI cuts a shell command that runs long (the Bash tool of Claude Code has a time limit, in minutes, and a gate may take 30) while the gate goes on, and the agent uses the command's reported result; full sandbox mode cannot read the protected record. When a gate ends after the run that asked for it, the harness wakes the team member or coordinator with the result (on failure, or on a pass after `STATUS: SLEEPING`); a reviewer or investigator is not woken.
 
 A gate is not run again when its answer is already known. When the tree is clean, `HEAD` is the commit of the task's
 last gate and the gate command has not changed, a gate that passed there is answered with that pass, and one that failed

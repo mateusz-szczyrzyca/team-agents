@@ -47,7 +47,9 @@ directory, and change only these:
 | Lists of agents | add the new names to `[tiers] normal` or `workers` and to `[replacement] agents` | `normal = ["std-codex", "extra-codex", "third-codex", ...]` |
 
 These stay the same as for the first subscription: `cli`, `model`, the arguments and effort of each agent, and every
-other key of `agents.toml`. The first subscription at the default directory (`~/.claude`, `~/.codex`) needs no `env`.
+other key of `agents.toml`. The first subscription at the default directory (`~/.claude`, `~/.codex`) needs no `env` in
+`mode = "off"`. In a sandboxed mode (`writes` or `full`) a sandboxed agent of that account does not start without the variable:
+the default directory is never written by a sandboxed run, so the account sets the variable to a directory of its own.
 
 **Owners.** The owner is what the agents' names start with, and `agent status --accounts` shows each account by its
 name. One owner per subscription keeps the names clear: owner `extra` for the second Anthropic and the second OpenAI
@@ -90,7 +92,9 @@ provider's account page which devices are signed in.
 
 ## Step 2 — describe the accounts in `agents.toml`
 
-The first account stays at the default directory and needs no `env`. The new one points to its directory. Use absolute
+The first account needs no `env` only in `mode = "off"`: a sandboxed agent of an account without its CLI variable does not
+start, so in `writes` or `full` it sets the variable too, to a directory of its own (for example `CLAUDE_CONFIG_DIR = "/home/you/.claude-std"`, never
+`~/.claude`), and logs in there once. The new one points to its directory. Use absolute
 paths: the daemon does not expand `~`.
 
 ```toml
