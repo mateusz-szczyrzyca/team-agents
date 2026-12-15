@@ -190,7 +190,7 @@ impl VerificationCheckout {
         let temporary_root = request.temporary_root;
         let temporary = tokio::task::spawn_blocking(move || {
             tempfile::Builder::new()
-                .prefix("av-")
+                .prefix("agent-verify-")
                 .tempdir_in(temporary_root.as_path())
                 .map(tempfile::TempDir::keep)
                 .map_err(|source| io("create temporary directory in", temporary_root.as_path(), source))
