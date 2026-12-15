@@ -1182,8 +1182,10 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         let mate_task = tasks[1].clone();
         let mate_q = tasks_dir.join(&mate_task).join("questions-1.md");
         std::fs::write(&mate_q, "# Teammate questions\n").expect("write mate questions");
-        // Write the teammate questions path into run_tmp so the fake CLI reads it if it didn't have env.
-        std::fs::write(world.run_tmp.join("teammate_q.path"), format!("{}\n", mate_q.display())).expect("write path");
+        // The run's TMPDIR is its task's own `tmp` directory, where the fake CLI looks for the teammate path.
+        let run_tmpdir = tasks_dir.join(&task).join("tmp");
+        std::fs::create_dir_all(&run_tmpdir).expect("create the run's TMPDIR");
+        std::fs::write(run_tmpdir.join("teammate_q.path"), format!("{}\n", mate_q.display())).expect("write path");
 
         if !(fs_write && fs_read) {
             eventually("task fails without Landlock full", &world.progress_files(), || {
