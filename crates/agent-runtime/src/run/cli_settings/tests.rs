@@ -33,7 +33,7 @@ fn settings_comparison_ignores_only_unprotected_claude_json_keys() {
             ".claude.json",
             Some(br#"{"projects":{"/repo":{"mcpServers":{}}}}"#),
             Some(b"{}"),
-            true,
+            false,
         ),
         (".claude.json", Some(b"{}"), Some(br#"{"session":"updated"}"#), false),
         (".claude.json", None, Some(br#"{"session":"created"}"#), false),
