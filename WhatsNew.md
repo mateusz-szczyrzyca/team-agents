@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.337.0 · agent-core 0.290.0 · agent-runtime 0.242.0 — 15.12.2026 — PR #885
+
+### Enhancements
+- [agent] [agent-core] You get a notification naming the agent and the files when a sandboxed run changed its CLI's settings.
+- [agent-runtime] Existing history databases retain their logs and searches when upgraded to store CLI settings change events.
+
 ## agent 0.336.0 — 15.12.2026 — PR #883
 
 ### Bug fixes
