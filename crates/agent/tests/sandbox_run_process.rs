@@ -881,7 +881,12 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         fn start(&mut self, teammate_q: Option<&Path>) -> u32 {
             self.write_secrets(teammate_q);
             self.write_accounts();
-            let daemon = agent_bin()
+            // The run's TMPDIR is its task's own `tmp` (item 7.1), so the daemon's pid reaches the probe through the
+            // environment the run inherits: `exec` keeps the shell's pid, which is the daemon's.
+            let daemon = Command::new("sh")
+                .arg("-c")
+                .arg("export SANDBOX_DAEMON_PID=$$; exec \"$0\" \"$@\"")
+                .arg(env!("CARGO_BIN_EXE_agent"))
                 .arg("daemon")
                 .arg("--prompts-dir")
                 .arg(self.home.join("prompts"))
