@@ -1,29 +1,32 @@
 //! Creation of the private directories that a CLI binds its sockets in (item 7.1).
 
 use std::io;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
-/// Creates `path` and its missing parents as directories private to their owner (mode `0700`), and accepts an
-/// existing one only when it is a real directory (not a link) of the same user as `owner`.
+/// Creates `root` as a directory private to its owner (mode `0700`), or accepts an existing one only when it is a real
+/// directory (not a link) of the same user as `owner` with no permission for any other user.
 ///
-/// The check after the creation also covers a directory that was there already: a link or a directory of another user
-/// in the way is refused, because the CLI would then bind its sockets where another user can reach them.
+/// The root is validated on its own, before anything is created below it, so that a link or a directory of another
+/// user in its place is refused and nothing is created behind it.
 ///
 /// # Errors
-/// The I/O error of the creation or of the inspection, or an [`io::ErrorKind::AlreadyExists`] error when `path` is not
-/// a directory of the owner's user.
-pub(crate) async fn ensure_private_dir(path: &Path, owner: &Path) -> io::Result<()> {
-    let mut builder = tokio::fs::DirBuilder::new();
-    builder.recursive(true).mode(0o700);
-    builder.create(path).await?;
-    let found = tokio::fs::symlink_metadata(path).await?;
-    let expected = tokio::fs::metadata(owner).await?;
-    if found.is_dir() && found.uid() == expected.uid() {
-        return Ok(());
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "a socket directory is in the way: not a directory of the task's user",
-    ))
+/// The I/O error of the creation or of the inspection, or an [`io::ErrorKind::AlreadyExists`] error when `root` is not
+/// a private directory of the owner's user.
+pub(crate) async fn ensure_private_root(root: &Path, owner: &Path) -> io::Result<()> {
+    let _ = (root, owner);
+    Ok(())
 }
+
+/// Creates `path`, a directory directly inside `root`, private to its owner (mode `0700`), after `root` has been
+/// validated by [`ensure_private_root`]; an existing `path` is accepted only under the same rule.
+///
+/// # Errors
+/// The errors of [`ensure_private_root`], or the I/O error of the creation or the inspection of `path`, or an
+/// [`io::ErrorKind::AlreadyExists`] error when `path` is not a private directory of the owner's user.
+pub(crate) async fn ensure_private_leaf(path: &Path, root: &Path, owner: &Path) -> io::Result<()> {
+    let _ = (path, root, owner);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

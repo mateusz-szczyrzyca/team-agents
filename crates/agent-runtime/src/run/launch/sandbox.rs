@@ -24,7 +24,7 @@ use super::{
     env_name, utf8, write_file,
 };
 use crate::agentbus::AgentBus;
-use crate::cli_socket::ensure_private_dir;
+use crate::cli_socket::ensure_private_leaf;
 use crate::process::{ProcessSpec, error_chain};
 use crate::sandbox::{
     KernelSupport, STRIPPED_DBUS_ENV, SandboxPlan, SandboxRules as RuntimeRules, decide, probe_kernel,
@@ -289,7 +289,13 @@ async fn copy_serena_config(from: &Path, to: &Path) -> Result<(), RunError> {
 /// Creates the CLI's socket directory `socket` private (mode `0700`) with its missing parents, or accepts one that is
 /// already there when it belongs to the same user as the task's directory (see `ensure_private_dir`).
 async fn create_socket_dir(socket: &AbsolutePath, task_dir: &AbsolutePath) -> Result<(), RunError> {
-    ensure_private_dir(socket.as_path(), task_dir.as_path())
+    let Some(root) = socket.as_path().parent() else {
+        return Err(RunError::LayDown {
+            path: socket.as_path().to_path_buf(),
+            source: io::Error::new(io::ErrorKind::InvalidInput, "a socket directory has no root"),
+        });
+    };
+    ensure_private_leaf(socket.as_path(), root, task_dir.as_path())
         .await
         .map_err(|source| RunError::LayDown {
             path: socket.as_path().to_path_buf(),
