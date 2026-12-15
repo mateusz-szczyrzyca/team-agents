@@ -1131,21 +1131,20 @@ impl Owner {
         let mut resends = Vec::new();
         let mut members = std::collections::HashSet::new();
         for round in team.open_rounds() {
-            let Some(assignee) = round
-                .item()
-                .and_then(|id| team.item(id))
-                .and_then(|item| match item.phase() {
-                    ItemPhase::InProgress { assignee, .. } => Some(assignee),
-                    ItemPhase::Pending
-                    | ItemPhase::InReview { .. }
-                    | ItemPhase::Fixing { .. }
-                    | ItemPhase::Approved { .. }
-                    | ItemPhase::Done { .. } => None,
-                })
-            else {
+            let Some(progress) = round.item().and_then(|id| team.item(id)) else {
                 continue;
             };
-            let Some((role, member)) = finished_member(team, assignee) else {
+            let Some(assignee) = (match progress.phase() {
+                ItemPhase::InProgress { assignee, .. } => Some(assignee),
+                ItemPhase::Pending
+                | ItemPhase::InReview { .. }
+                | ItemPhase::Fixing { .. }
+                | ItemPhase::Approved { .. }
+                | ItemPhase::Done { .. } => None,
+            }) else {
+                continue;
+            };
+            let Some((role, member)) = finished_member(team, assignee, progress) else {
                 continue;
             };
             if !members.insert(assignee) {
