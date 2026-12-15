@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -25,6 +24,7 @@ use super::{
     env_name, utf8, write_file,
 };
 use crate::agentbus::AgentBus;
+use crate::cli_socket::ensure_private_dir;
 use crate::process::{ProcessSpec, error_chain};
 use crate::sandbox::{
     KernelSupport, STRIPPED_DBUS_ENV, SandboxPlan, SandboxRules as RuntimeRules, decide, probe_kernel,
@@ -286,44 +286,15 @@ async fn copy_serena_config(from: &Path, to: &Path) -> Result<(), RunError> {
     })
 }
 
-/// Creates the CLI's socket directory `socket` private (mode `0700`), or accepts one that is already there when it
-/// belongs to the same user as the task's directory; any other directory of that name is refused.
+/// Creates the CLI's socket directory `socket` private (mode `0700`) with its missing parents, or accepts one that is
+/// already there when it belongs to the same user as the task's directory (see `ensure_private_dir`).
 async fn create_socket_dir(socket: &AbsolutePath, task_dir: &AbsolutePath) -> Result<(), RunError> {
-    let path = socket.as_path();
-    let mut builder = tokio::fs::DirBuilder::new();
-    builder.mode(0o700);
-    match builder.create(path).await {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            let found = tokio::fs::symlink_metadata(path)
-                .await
-                .map_err(|source| RunError::LayDown {
-                    path: path.to_path_buf(),
-                    source,
-                })?;
-            let owner = tokio::fs::metadata(task_dir.as_path())
-                .await
-                .map_err(|source| RunError::LayDown {
-                    path: task_dir.as_path().to_path_buf(),
-                    source,
-                })?;
-            if found.is_dir() && found.uid() == owner.uid() {
-                Ok(())
-            } else {
-                Err(RunError::LayDown {
-                    path: path.to_path_buf(),
-                    source: io::Error::new(
-                        io::ErrorKind::AlreadyExists,
-                        "a socket directory of another user or not a directory is in the way",
-                    ),
-                })
-            }
-        }
-        Err(source) => Err(RunError::LayDown {
-            path: path.to_path_buf(),
+    ensure_private_dir(socket.as_path(), task_dir.as_path())
+        .await
+        .map_err(|source| RunError::LayDown {
+            path: socket.as_path().to_path_buf(),
             source,
-        }),
-    }
+        })
 }
 
 /// Names the run's private directories in its environment (item 7.1): TMPDIR, TMP and TEMP name the task's `tmp`,

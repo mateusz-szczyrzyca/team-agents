@@ -321,6 +321,8 @@ pub fn verification_rules(places: &VerificationPlaces) -> SandboxRules {
         places.null_device.clone(),
     ];
     writable.extend(places.test_lock.iter().cloned());
+    // The nested test runs of the gate create their tasks' socket directories here (see `CLI_SOCKET_ROOT`).
+    writable.push(AbsolutePath::literal(CLI_SOCKET_ROOT));
     SandboxRules {
         version: SANDBOX_RULES_VERSION,
         writable,
@@ -337,14 +339,12 @@ pub fn verification_rules(places: &VerificationPlaces) -> SandboxRules {
 #[cfg(test)]
 mod verification_tests;
 
-/// Directory of the sockets a CLI binds in its task (item 7.1): `/tmp/tam-<task name>`, granted only to the CLIs
+/// Directory of the sockets a CLI binds in its task (item 7.1): `/tmp/tam/<task name>`, granted only to the CLIs
 /// that bind sockets under `/tmp`; `None` when the task directory has no name.
 #[must_use]
 pub fn cli_socket_dir(task_dir: &AbsolutePath) -> Option<PathBuf> {
     let name = task_dir.as_path().file_name()?;
-    let mut dir = PathBuf::from(CLI_SOCKET_DIR_PARENT);
-    dir.push(format!("{CLI_SOCKET_DIR_PREFIX}{}", name.to_string_lossy()));
-    Some(dir)
+    Some(Path::new(CLI_SOCKET_ROOT).join(name))
 }
 
 /// Whether `cli` binds its sockets under a fixed `/tmp` path and so needs [`cli_socket_dir`] (item 7.1). claude
@@ -358,11 +358,10 @@ pub const fn cli_uses_socket_dir(cli: CliKind) -> bool {
     }
 }
 
-/// The directory `/tmp` holds the per-task socket directories in.
-const CLI_SOCKET_DIR_PARENT: &str = "/tmp";
-
-/// Name prefix of a task's socket directory under [`CLI_SOCKET_DIR_PARENT`]; short, so opencode's socket path fits.
-const CLI_SOCKET_DIR_PREFIX: &str = "tam-";
+/// The directory under `/tmp` that holds the socket directories of all tasks, one per task. The daemon creates it
+/// private before a verification or a run starts, and no run is granted it: only its own task's directory. Short, so
+/// that opencode's socket path (`<dir>/opencode-pty-<uid>/<32 hex>.sock`) fits its length limit.
+pub const CLI_SOCKET_ROOT: &str = "/tmp/tam";
 
 /// Builds the deduplicated list of writable paths for both `writes` and `full` modes.
 fn build_writable(
