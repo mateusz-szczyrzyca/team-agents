@@ -2,6 +2,8 @@
 
 use agent_core::kinds::CliKind;
 use std::collections::BTreeMap;
+use std::io::{self, Read};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Resolves an account setting or the CLI's default relative to the injected home.
@@ -113,19 +115,284 @@ fn differs(path: &Path, before: Option<&[u8]>, after: Option<&[u8]>) -> bool {
     before != after
 }
 
+/// Maximum total settings contents accepted for one snapshot (64 MiB).
+const MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum number of settings filesystem entries in one snapshot.
+const MAX_ENTRIES: usize = 8192;
+/// Maximum nesting of settings directories.
+const MAX_DEPTH: usize = 32;
+
+/// A settings tree; links are recorded without following their targets.
+#[derive(Debug, PartialEq, Eq)]
+enum Entry {
+    /// A regular settings file, with its original Unix permissions.
+    File { bytes: Vec<u8>, mode: u32 },
+    /// A directory and its named children.
+    Directory(BTreeMap<std::ffi::OsString, Entry>),
+    /// A link introduced during the run, which must be removed.
+    Link,
+}
+
+/// Bounds filesystem traversal before allocating more memory or descending further.
+#[derive(Default)]
+struct Budget {
+    /// Bytes left to read.
+    bytes: usize,
+    /// Files and directories left to visit.
+    entries: usize,
+}
+
+impl Budget {
+    /// A fresh bounded scan of settings.
+    fn new() -> Self {
+        Self {
+            bytes: MAX_BYTES,
+            entries: MAX_ENTRIES,
+        }
+    }
+}
+
+/// Reads a tree without following leaf symlinks; missing roots are legitimate settings states.
+fn read_entry(path: &Path, budget: &mut Budget, depth: usize) -> io::Result<Option<Entry>> {
+    if depth > MAX_DEPTH || budget.entries == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "settings tree exceeds entry or depth limit",
+        ));
+    }
+    budget.entries -= 1;
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if meta.is_symlink() {
+        return Ok(Some(Entry::Link));
+    }
+    if meta.is_dir() {
+        let mut children = BTreeMap::new();
+        for child in std::fs::read_dir(path)? {
+            let child = child?;
+            if let Some(entry) = read_entry(&child.path(), budget, depth + 1)? {
+                children.insert(child.file_name(), entry);
+            }
+        }
+        return Ok(Some(Entry::Directory(children)));
+    }
+    if !meta.is_file() || meta.len() > u64::try_from(budget.bytes).map_err(io::Error::other)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "settings file is not regular or exceeds size limit",
+        ));
+    }
+    let nofollow = i32::try_from(rustix::fs::OFlags::NOFOLLOW.bits()).map_err(io::Error::other)?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nofollow)
+        .open(path)?;
+    let mut bytes = Vec::new();
+    file.take(u64::try_from(budget.bytes).map_err(io::Error::other)?.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    budget.bytes = budget
+        .bytes
+        .checked_sub(bytes.len())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "settings size limit exceeded"))?;
+    Ok(Some(Entry::File {
+        bytes,
+        mode: meta.permissions().mode() & 0o777,
+    }))
+}
+
+/// Refuses baseline links so that no target outside the selected settings roots is copied or restored.
+fn contains_link(entry: &Entry) -> bool {
+    match entry {
+        Entry::Link => true,
+        Entry::File { .. } => false,
+        Entry::Directory(children) => children.values().any(contains_link),
+    }
+}
+
+/// The permissions to use when writing a settings tree.
+#[derive(Clone, Copy)]
+enum WriteMode {
+    /// Backups are visible to the daemon only.
+    Backup,
+    /// Restored settings retain original executable bits.
+    Restore,
+}
+
+/// Writes a fresh tree; backups always have private permissions, restored files keep their mode.
+fn write_entry(path: &Path, entry: &Entry, mode: WriteMode) -> io::Result<()> {
+    match entry {
+        Entry::File {
+            bytes,
+            mode: original_mode,
+        } => {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)?;
+            file.write_all(bytes)?;
+            if matches!(mode, WriteMode::Restore) {
+                file.set_permissions(std::fs::Permissions::from_mode(*original_mode))?;
+            }
+            file.sync_all()
+        }
+        Entry::Directory(children) => {
+            std::fs::DirBuilder::new().mode(0o700).create(path)?;
+            for (name, child) in children {
+                write_entry(&path.join(name), child, mode)?;
+            }
+            Ok(())
+        }
+        Entry::Link => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "settings snapshot contains a symlink",
+        )),
+    }
+}
+
+/// Removes the entry itself, including replacement symlinks, never their targets.
+fn remove_entry(path: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Reinstates a single command-bearing key without replacing unrelated metadata.
+fn restore_key(target: &mut serde_json::Map<String, serde_json::Value>, original: &serde_json::Value) {
+    if let Some(servers) = original.get("mcpServers") {
+        target.insert("mcpServers".to_owned(), servers.clone());
+    } else {
+        target.remove("mcpServers");
+    }
+}
+
+/// Restores Claude's MCP keys while retaining current session and project metadata.
+fn repaired_json(before: Option<&Entry>, after: Option<&Entry>) -> Option<Entry> {
+    let Some(Entry::File { bytes, mode }) = after else {
+        return None;
+    };
+    let Ok(mut current) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return None;
+    };
+    let original = match before {
+        Some(Entry::File { bytes, .. }) => match serde_json::from_slice::<serde_json::Value>(bytes) {
+            Ok(original) => original,
+            Err(_) => return None, // Malformed originals are restored byte for byte.
+        },
+        _ => serde_json::json!({}),
+    };
+    let target = current.as_object_mut()?;
+    restore_key(target, &original);
+    if let Some(projects) = target.get_mut("projects").and_then(serde_json::Value::as_object_mut) {
+        for (name, project) in projects.iter_mut() {
+            if let Some(project) = project.as_object_mut() {
+                restore_key(
+                    project,
+                    original
+                        .get("projects")
+                        .and_then(|projects| projects.get(name))
+                        .unwrap_or(&serde_json::Value::Null),
+                );
+            }
+        }
+    }
+    if let Some(projects) = original.get("projects").and_then(serde_json::Value::as_object) {
+        for (name, project) in projects {
+            if project.get("mcpServers").is_some() {
+                let projects = target.entry("projects").or_insert_with(|| serde_json::json!({}));
+                if !projects.is_object() {
+                    *projects = serde_json::json!({});
+                }
+                let entry = projects
+                    .as_object_mut()?
+                    .entry(name.clone())
+                    .or_insert_with(|| serde_json::json!({}));
+                if !entry.is_object() {
+                    *entry = serde_json::json!({});
+                }
+                restore_key(entry.as_object_mut()?, project);
+            }
+        }
+    }
+    Some(Entry::File {
+        bytes: current.to_string().into_bytes(),
+        mode: *mode,
+    })
+}
+
+/// Borrows the contents of a regular file; missing entries and links have no file contents.
+fn entry_bytes(entry: &Option<Entry>) -> Option<&[u8]> {
+    match entry {
+        Some(Entry::File { bytes, .. }) => Some(bytes),
+        _ => None,
+    }
+}
+
 /// A protected settings copy owned by the daemon until the run has stopped.
 #[derive(Debug)]
-pub(super) struct SettingsCopy;
+pub(super) struct SettingsCopy {
+    /// Original roots, including absent roots, retained outside the child process.
+    originals: Vec<(PathBuf, Option<Entry>)>,
+}
 
 impl SettingsCopy {
     /// Copies every present root; missing roots are remembered to remove later additions.
-    fn take(roots: Vec<PathBuf>, destination: &Path) -> std::io::Result<Self> {
-        Ok(Self)
+    fn take(roots: Vec<PathBuf>, destination: &Path) -> io::Result<Self> {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(destination)?;
+        let mut originals = Vec::new();
+        let mut budget = Budget::new();
+        for (index, path) in roots.into_iter().enumerate() {
+            let original = read_entry(&path, &mut budget, 0)?;
+            if let Some(entry) = &original {
+                if contains_link(entry) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "settings contain a symlink",
+                    ));
+                }
+                write_entry(&destination.join(index.to_string()), entry, WriteMode::Backup)?;
+            }
+            originals.push((path, original));
+        }
+        Ok(Self { originals })
     }
 
     /// Restores changed roots and returns their original paths.
-    pub(super) fn restore(self) -> std::io::Result<Vec<PathBuf>> {
-        Ok(Vec::new())
+    pub(super) fn restore(self) -> io::Result<Vec<PathBuf>> {
+        let mut changed = Vec::new();
+        for (path, original) in self.originals {
+            let current = read_entry(&path, &mut Budget::new(), 0)?;
+            let is_json = path.file_name().is_some_and(|name| name == ".claude.json");
+
+            if original == current
+                || (is_json
+                    && matches!(&current, None | Some(Entry::File { .. }))
+                    && !differs(&path, entry_bytes(&original), entry_bytes(&current)))
+            {
+                continue;
+            }
+            let repaired = if is_json {
+                repaired_json(original.as_ref(), current.as_ref())
+            } else {
+                None
+            };
+            remove_entry(&path)?;
+            if let Some(entry) = repaired.as_ref().or(original.as_ref()) {
+                write_entry(&path, entry, WriteMode::Restore)?;
+            }
+            changed.push(path);
+        }
+        Ok(changed)
     }
 }
 
