@@ -127,3 +127,22 @@ fn settings_copy_refuses_symlinks_and_never_restores_through_a_replacement_link(
     assert_eq!(std::fs::read(root.join("safe.sh")).unwrap(), b"safe");
     assert_eq!(std::fs::read(outside.join("keep")).unwrap(), b"keep");
 }
+
+#[test]
+fn oversized_added_files_are_removed_and_other_roots_are_still_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let hooks = dir.path().join("hooks");
+    let settings = dir.path().join("settings.json");
+    std::fs::write(&settings, b"original").unwrap();
+    let copy = SettingsCopy::take(vec![hooks.clone(), settings.clone()], &dir.path().join("backup")).unwrap();
+    std::fs::create_dir(&hooks).unwrap();
+    std::fs::File::create(hooks.join("large"))
+        .unwrap()
+        .set_len(u64::try_from(MAX_BYTES).unwrap() + 1)
+        .unwrap();
+    std::fs::write(&settings, b"changed").unwrap();
+    let result = copy.restore();
+    assert!(matches!(&result, Ok(paths) if paths == &vec![hooks.clone(), settings.clone()]));
+    assert!(!hooks.try_exists().unwrap());
+    assert_eq!(std::fs::read(settings).unwrap(), b"original");
+}
