@@ -33,7 +33,7 @@ async fn an_ordinary_coordinators_reported_resume_does_not_repeat_the_role() {
         team_items: &[],
         checkpoint: None,
         serena: Serena::Given,
-        sandboxed: false,
+        sandboxed: SandboxedRun::Unsandboxed,
     };
     let prompt = compose(&texts, &input).unwrap();
     assert!(!prompt.contains("# Your role: coordinator"), "{prompt}");
@@ -80,7 +80,7 @@ async fn reported_resumes_repeat_only_changed_items_and_the_coordinators_team() 
             team_items: if role == Role::Coordinator { &team_items } else { &[] },
             checkpoint: None,
             serena: Serena::Given,
-            sandboxed: false,
+            sandboxed: SandboxedRun::Unsandboxed,
         };
         let prompt = compose(
             &PromptTexts {
@@ -142,7 +142,7 @@ async fn solo_prompt_of_item(kind: PromptKind, plan: PlanStart) -> String {
         team_items: &[],
         checkpoint: None,
         serena: Serena::Given,
-        sandboxed: false,
+        sandboxed: SandboxedRun::Unsandboxed,
     };
     compose_with_plan(
         &PromptTexts {
@@ -218,7 +218,7 @@ async fn solo_prompt_of_item_with(kind: PromptKind, plan: PlanStart, item_change
         team_items: &[],
         checkpoint: None,
         serena: Serena::Given,
-        sandboxed: false,
+        sandboxed: SandboxedRun::Unsandboxed,
     };
     compose_with_plan(
         &PromptTexts {
@@ -251,7 +251,7 @@ async fn a_sandboxed_first_prompt_tells_the_run_that_git_fetch_fails_in_the_sand
     };
     let task = "task-20261111-153601-k3x9".parse().unwrap();
     let repo = "team-agents".parse().unwrap();
-    let input = |sandboxed: bool| PromptInput {
+    let input = |sandboxed: SandboxedRun| PromptInput {
         kind: PromptKind::First,
         agent: "claude-1",
         tier: Tier::Normal,
@@ -270,8 +270,8 @@ async fn a_sandboxed_first_prompt_tells_the_run_that_git_fetch_fails_in_the_sand
         serena: Serena::Without,
         sandboxed,
     };
-    let sandboxed = compose(&texts, &input(true)).unwrap();
+    let sandboxed = compose(&texts, &input(SandboxedRun::Sandboxed)).unwrap();
     assert!(sandboxed.contains("it fails in the sandbox"), "{sandboxed}");
-    let not_sandboxed = compose(&texts, &input(false)).unwrap();
+    let not_sandboxed = compose(&texts, &input(SandboxedRun::Unsandboxed)).unwrap();
     assert!(!not_sandboxed.contains("it fails in the sandbox"), "{not_sandboxed}");
 }

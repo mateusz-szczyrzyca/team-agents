@@ -16,7 +16,7 @@ mod run_compose_per_item {
     use agent_runtime::harness_prompts::HarnessPrompts;
     use agent_runtime::prompts::PromptLoader;
     use agent_runtime::run::compose::{
-        PromptInput, PromptKind, PromptTexts, Serena, TeamItem, compose, compose_with_publication,
+        PromptInput, PromptKind, PromptTexts, SandboxedRun, Serena, TeamItem, compose, compose_with_publication,
         with_coordinator_role_for_publication,
     };
 
@@ -84,7 +84,7 @@ mod run_compose_per_item {
                 team_items: &[],
                 checkpoint: None,
                 serena: Serena::Without,
-                sandboxed: false,
+                sandboxed: SandboxedRun::Unsandboxed,
             }
         }
 
