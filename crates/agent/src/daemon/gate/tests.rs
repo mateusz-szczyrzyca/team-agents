@@ -195,9 +195,11 @@ impl Rig {
                     .max()
             })
         });
+        // A task the test did not save is not a reviewer or an investigator: its gate runs as it did before the drop.
         let role = state
             .as_ref()
-            .and_then(|state| state.find_task(&task(n)).map(|found| found.role));
+            .and_then(|state| state.find_task(&task(n)).map(|found| found.role))
+            .unwrap_or(Role::Solo);
         let job = GateJob {
             task: task(n),
             team: team_id(1),
@@ -606,7 +608,7 @@ async fn a_gate_command_that_cannot_be_started_refuses_the_gate() {
         .enqueue(GateJob {
             task: task(1),
             team: team_id(1),
-            role: None,
+            role: Role::Solo,
             worktree: abs(&rig.home.worktree_dir(&repo(), &task(1))),
             command: CommandLine::try_from(vec!["/nonexistent/gate".to_owned()]).unwrap(),
             timeout: LONG,
@@ -636,7 +638,7 @@ async fn a_sandboxed_gate_whose_wrapper_is_missing_is_refused_at_once_and_names_
         .enqueue(GateJob {
             task: task(1),
             team: team_id(1),
-            role: None,
+            role: Role::Solo,
             worktree: abs(&rig.home.worktree_dir(&repo(), &task(1))),
             command: CommandLine::try_from(vec!["/bin/true".to_owned()]).unwrap(),
             timeout: LONG,
