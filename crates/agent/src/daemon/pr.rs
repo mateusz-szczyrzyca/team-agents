@@ -12,7 +12,10 @@ use agent_core::config::{PublicationMode, RepoName};
 use agent_core::ids::{AgentName, BranchName, InvalidBranchName, InvalidName, ItemId, TaskId};
 use agent_core::kinds::Role;
 use agent_core::prompt::{AutopilotPrompt, Variables, VariablesError};
-use agent_core::state::{GateRecord, ItemPhase, ItemProgress, Member, PrNumber, PullRequest, Run, RunEnd, RunState, Team};
+use agent_core::state::{
+    GateRecord, ItemPhase, ItemProgress, Member, PrNumber, PullRequest, Rejection, ReviewOutcome, Run, RunEnd,
+    RunState, Team, Timestamp,
+};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_core::task_list::Item;
 use agent_runtime::autopilot_prompts::{AutopilotPrompts, RenderAutopilotTextError};
@@ -436,10 +439,80 @@ fn joins(roster: &[(Role, &Member)], name: &str, lead: &Member) -> bool {
     }
 }
 
-/// Whether the member that ran `runs` finished the item `progress` since the item was last sent back: its newest run in
-/// the item's round since then that did not end sleeping ended with `STATUS: DONE`.
-pub(in crate::daemon) fn finished_since_sent_back(_team: &Team, _progress: &ItemProgress, _runs: &[Run]) -> bool {
-    false
+/// When `progress` was last sent back to its member: the later of its last fix pass's requests and its last rejection by
+/// the lead. `None` when it was never sent back, so every run of its round counts.
+pub(in crate::daemon) fn sent_back_at(progress: &ItemProgress) -> Option<Timestamp> {
+    let fix_pass = progress
+        .fix_passes()
+        .last()
+        .into_iter()
+        .flat_map(|pass| &pass.requested_by)
+        .map(|review| match review.outcome {
+            ReviewOutcome::Submitted { at, .. } => at,
+            ReviewOutcome::Pending => review.requested_at,
+        });
+    let returned = progress.rejections().and_then(<[Rejection]>::last).map(Rejection::at);
+    fix_pass.chain(returned).max()
+}
+
+/// Whether the member that ran `runs` finished the item `progress` since the item was last sent back: the newest of its
+/// runs in the item's round since then that did not end sleeping ended with `STATUS: DONE`. A wake-up run that only reads
+/// a message and sleeps leaves the DONE standing; a run that failed, asked questions or gave no status does not.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired into the planners in step 3.2"))]
+pub(in crate::daemon) fn finished_since_sent_back(team: &Team, progress: &ItemProgress, runs: &[Run]) -> bool {
+    let Some(round) = team.round_of(progress.id()) else {
+        return false;
+    };
+    let sent_back = sent_back_at(progress);
+    let newest = runs.iter().rfind(|run| {
+        run.rounds().contains(round.id())
+            && sent_back.is_none_or(|at| run.started_at() >= at)
+            && !matches!(
+                run.state(),
+                RunState::Ended {
+                    end: RunEnd::Reported {
+                        outcome: RunOutcome::Sleeping
+                    },
+                    ..
+                }
+            )
+    });
+    newest.is_some_and(|run| {
+        matches!(
+            run.state(),
+            RunState::Ended {
+                end: RunEnd::Reported {
+                    outcome: RunOutcome::Done
+                },
+                ..
+            }
+        )
+    })
+}
+
+/// The item of `team` that `member` holds in a round: its phase names the member as the assignee, and the item is in a
+/// round. `None` when the member holds no such item.
+#[expect(dead_code, reason = "wired into the planners in step 3.2")]
+pub(in crate::daemon) fn held_item<'t>(team: &'t Team, member: &Member) -> Option<&'t ItemProgress> {
+    team.items().iter().find(|progress| {
+        let assignee = match progress.phase() {
+            ItemPhase::InProgress { assignee, .. } | ItemPhase::Fixing { assignee, .. } => assignee,
+            ItemPhase::Pending | ItemPhase::InReview { .. } | ItemPhase::Approved { .. } | ItemPhase::Done { .. } => {
+                return false;
+            }
+        };
+        assignee.as_str() == member.agent().name() && team.round_of(progress.id()).is_some()
+    })
+}
+
+/// Whether `member` finished its work: when it holds an item of `team` in a round, the item's DONE since it was last sent
+/// back ([`finished_since_sent_back`]); otherwise its last run reported `STATUS: DONE` ([`reported_done`]).
+#[expect(dead_code, reason = "wired into the planners in step 3.2")]
+pub(in crate::daemon) fn holder_reported_done(team: &Team, member: &Member) -> bool {
+    match held_item(team, member) {
+        Some(progress) => finished_since_sent_back(team, progress, member.runs()),
+        None => reported_done(member),
+    }
 }
 
 /// Whether the last run of `member` ended with `STATUS: DONE`.
