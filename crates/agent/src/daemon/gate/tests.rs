@@ -3557,31 +3557,14 @@ async fn the_end_of_a_gate_is_logged_with_its_outcome_and_head() {
     );
 }
 
-#[tokio::test]
-async fn a_queued_gate_of_a_reviewer_whose_run_ended_is_dropped_and_the_next_gate_runs() {
+/// Starts `rig`'s gate service wired to a history database and `HistoryLayer` so daemon logs and gate records can be inspected.
+fn start_rig_with_history(rig: &mut Rig) -> agent_runtime::history::Writer {
     use agent_core::config::Secrets;
     use agent_core::history::MaxTextBytes;
-    use agent_core::log::{LogEvent, LogLevel};
-    use agent_core::state::RunEnd;
-    use agent_core::status::RunOutcome;
-    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup, TracingReporter};
+    use agent_core::log::LogLevel;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Setup, TracingReporter};
     use tracing::instrument::WithSubscriber;
     use tracing_subscriber::layer::SubscriberExt;
-
-    let mut rig = Rig::new().await;
-    rig.without_sandbox();
-    rig.worktree(1);
-    rig.worktree(2);
-    rig.worktree(4);
-
-    let mut state = crate::fixtures::team_state();
-    state
-        .find_task_mut(&task(4))
-        .unwrap()
-        .1
-        .begin_run(crate::fixtures::run(4), crate::fixtures::at(1), None)
-        .unwrap();
-    rig.store.save(&state).await.unwrap();
 
     let db = HistoryDb::open(&rig.home.history_file(), MaxTextBytes::default()).unwrap();
     let started_history = History::start(
@@ -3609,12 +3592,37 @@ async fn a_queued_gate_of_a_reviewer_whose_run_ended_is_dropped_and_the_next_gat
         run_configured(
             waiting,
             parts,
-            started_history.history.clone(),
+            started_history.history,
             configuration,
             rig.shutdown.clone(),
         )
         .with_subscriber(dispatch),
     ));
+    started_history.writer
+}
+
+#[tokio::test]
+async fn a_queued_gate_of_a_reviewer_whose_run_ended_is_dropped_and_the_next_gate_runs() {
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+    use agent_runtime::history::Reader;
+
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.worktree(2);
+    rig.worktree(4);
+
+    let mut state = crate::fixtures::team_state();
+    state
+        .find_task_mut(&task(4))
+        .unwrap()
+        .1
+        .begin_run(crate::fixtures::run(4), crate::fixtures::at(1), None)
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+    let history_writer = start_rig_with_history(&mut rig);
 
     let started = rig.home.root().join("gate1.started");
     let release = rig.home.root().join("gate1.release");
@@ -3653,7 +3661,7 @@ async fn a_queued_gate_of_a_reviewer_whose_run_ended_is_dropped_and_the_next_gat
     if let Some(handle) = rig.service.take() {
         handle.await.unwrap();
     }
-    started_history.writer.close().unwrap();
+    history_writer.close().unwrap();
 
     assert_eq!(failure.kind, FailureKind::Conflict);
     assert_eq!(

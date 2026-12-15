@@ -2551,6 +2551,24 @@ fn assert_gate_log_copy_failure(logs: &[agent_core::log::LogEntry], observed: &m
     observed.insert(LogEvent::GateFinished);
 }
 
+/// A team state whose reviewer task 4 ran and ended with `DONE`.
+fn ended_reviewer_state() -> agent_core::state::State {
+    let mut state = crate::fixtures::team_state();
+    let (_, mut reviewer) = state.find_task_mut(&task(4)).unwrap();
+    reviewer
+        .begin_run(crate::fixtures::run(4), crate::fixtures::at(1), None)
+        .unwrap();
+    reviewer
+        .end_run(
+            crate::fixtures::at(2),
+            agent_core::state::RunEnd::Reported {
+                outcome: agent_core::status::RunOutcome::Done,
+            },
+        )
+        .unwrap();
+    state
+}
+
 /// Provokes [`LogEvent::GateDropped`] by queuing a reviewer's gate whose run has ended in the shared state.
 async fn record_gate_dropped(observed: &mut BTreeSet<LogEvent>) {
     use std::str::FromStr;
@@ -2567,25 +2585,7 @@ async fn record_gate_dropped(observed: &mut BTreeSet<LogEvent>) {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::new(&abs(&dir.path().canonicalize().unwrap()));
     let store = Arc::new(agent_runtime::store::StateStore::open(home.clone()).await.unwrap());
-    let mut state = crate::fixtures::team_state();
-    state
-        .find_task_mut(&task(4))
-        .unwrap()
-        .1
-        .begin_run(crate::fixtures::run(4), crate::fixtures::at(1), None)
-        .unwrap();
-    state
-        .find_task_mut(&task(4))
-        .unwrap()
-        .1
-        .end_run(
-            crate::fixtures::at(2),
-            agent_core::state::RunEnd::Reported {
-                outcome: agent_core::status::RunOutcome::Done,
-            },
-        )
-        .unwrap();
-    store.save(&state).await.unwrap();
+    store.save(&ended_reviewer_state()).await.unwrap();
 
     let clock = crate::testing::ManualClock::new(crate::fixtures::at(0));
     let db = HistoryDb::open(&home.history_file(), MaxTextBytes::default()).unwrap();
