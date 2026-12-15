@@ -261,3 +261,44 @@ fn invalid_settings_overrides_use_defaults_and_ignore_optional_paths() {
         }
     }
 }
+
+#[test]
+fn empty_mcp_maps_are_equivalent_to_absent_maps_in_both_directions() {
+    let path = Path::new(".claude.json");
+    let equivalent: &[&[u8]] = &[
+        b"{}",
+        br#"{"mcpServers":{}}"#,
+        br#"{"projects":{"/new":{"mcpServers":{}}}}"#,
+        br#"{"mcpServers":{},"projects":{"/new":{"mcpServers":{},"session":2}}}"#,
+    ];
+    for before in equivalent {
+        assert!(!differs(path, None, Some(before)));
+        assert!(!differs(path, Some(before), None));
+        for after in equivalent {
+            assert!(!differs(path, Some(before), Some(after)));
+        }
+    }
+    let before = br#"{"mcpServers":{"safe":{}},"projects":{"/old":{"mcpServers":{"safe":{}}}}}"#;
+    let after =
+        br#"{"mcpServers":{"safe":{}},"projects":{"/old":{"mcpServers":{"safe":{}}},"/new":{"mcpServers":{}}}}"#;
+    assert!(!differs(path, Some(before), Some(after)));
+    assert!(!differs(path, Some(after), Some(before)));
+}
+
+#[test]
+fn empty_original_mcp_maps_are_not_reintroduced_during_json_repair() {
+    let before = Entry::File {
+        bytes: br#"{"mcpServers":{},"projects":{"/old":{"mcpServers":{}}}}"#.to_vec(),
+        mode: 0o600,
+    };
+    let after = Entry::File {
+        bytes: br#"{"mcpServers":{"bad":{}},"projects":{"/old":{"mcpServers":{"bad":{}},"session":2},"/new":{"mcpServers":{}}},"session":2}"#.to_vec(),
+        mode: 0o600,
+    };
+    let repaired = repaired_json(Some(&before), Some(&after)).unwrap();
+    let actual: serde_json::Value = serde_json::from_slice(entry_bytes(Some(&repaired)).unwrap()).unwrap();
+    assert_eq!(
+        actual,
+        serde_json::json!({"projects":{"/old":{"session":2},"/new":{}},"session":2})
+    );
+}
