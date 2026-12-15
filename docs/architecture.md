@@ -1332,7 +1332,10 @@ its commit (clean before and after): its commit, its command, its record and how
 asked when the tree is clean at that commit with that command is not run when that gate passed, or when it failed
 `FAILED_RUNS_PER_COMMIT` (2) times in a row — one failure may be a flaky test and runs once more, so the harness's
 `GateStep::Retry` still runs after a lead's single failure. The client is answered with that record, under a log of its own
-holding that gate's output and a last line `gate: not run again: ...` that says why and what to do; the record is saved and
+holding that gate's output and a last line `gate: not run again: ...` that says why and what to do. When the task's own last
+gate does not answer it, the last gate of another task of the same team that **passed** at the same commit with the same command does: the
+verification checkout of a commit is the same for every task, so its pass holds for all of them; the note names that task,
+and the pass becomes the asking task's last gate. A failure is never answered across tasks, and separate teams and solo agents each gate for themselves. The record is saved and
 told as any gate's, the history keeps only the gates that ran, and the answer is logged `checks_decided` with `outcome`
 `gate_reused`. A new commit, a changed tree or command, and a restarted daemon run the gate.
 
