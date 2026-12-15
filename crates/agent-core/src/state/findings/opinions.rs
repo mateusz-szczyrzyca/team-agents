@@ -148,7 +148,7 @@ impl Findings {
                 opinion_used: self.opinions.contains_key(&entry.number),
             })
             .collect::<Vec<_>>();
-        let answers = crate::review_response::opinion::parse_lead_located(text, &open, permission, accepted)?;
+        let answers = crate::review_response::opinion::parse_lead_located_accepting(text, &open, permission, accepted)?;
         for (number, answer) in &answers {
             match answer {
                 LeadAnswer::Fixed => {

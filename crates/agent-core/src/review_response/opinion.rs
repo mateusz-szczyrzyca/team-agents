@@ -144,6 +144,12 @@ pub enum LeadAnswer {
 pub struct HumanAcceptances(std::collections::BTreeMap<NonZeroU32, std::collections::BTreeSet<NonZeroU32>>);
 
 impl HumanAcceptances {
+    /// No acceptances: the answer of a response that names no questions file of the round.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Records that the questions file `questions` names the finding `finding` as accepted by the human.
     pub fn insert(&mut self, questions: NonZeroU32, finding: NonZeroU32) {
         self.0.entry(questions).or_default().insert(finding);
@@ -190,7 +196,7 @@ pub fn parse_lead(
     open: &[OpenFinding],
     permission: Permission,
 ) -> Result<Vec<(NonZeroU32, LeadAnswer)>, OpinionError> {
-    parse_lead_accepting(text, open, permission, &HumanAcceptances::default())
+    without_missing_reason(parse_lead_located(text, open, permission))
 }
 
 /// Reads the response like [`parse_lead`], and also an `ACCEPTED` line that `accepted` names.
@@ -203,7 +209,14 @@ pub fn parse_lead_accepting(
     permission: Permission,
     accepted: &HumanAcceptances,
 ) -> Result<Vec<(NonZeroU32, LeadAnswer)>, OpinionError> {
-    match parse_lead_located(text, open, permission, accepted) {
+    without_missing_reason(parse_lead_located_accepting(text, open, permission, accepted))
+}
+
+/// Reads a missing reason of a legacy answer as missing evidence, the form that the legacy protocol reports.
+fn without_missing_reason(
+    result: Result<Vec<(NonZeroU32, LeadAnswer)>, OpinionError>,
+) -> Result<Vec<(NonZeroU32, LeadAnswer)>, OpinionError> {
+    match result {
         Err(OpinionError::MissingReason { .. }) => Err(OpinionError::MissingEvidence),
         result => result,
     }
@@ -251,8 +264,21 @@ fn accepted_request<'a>(line: &'a str, open: &[OpenFinding]) -> Option<(NonZeroU
     Some((finding.number, questions, why.trim()))
 }
 
-/// Reads a response with precise source locations for the daemon's correction.
+/// Reads a response with precise source locations, as [`parse_lead`] does, for the legacy answers only.
+///
+/// # Errors
+/// Returns [`OpinionError`] for malformed, duplicated, missing or forbidden answers.
 pub(crate) fn parse_lead_located(
+    text: &str,
+    open: &[OpenFinding],
+    permission: Permission,
+) -> Result<Vec<(NonZeroU32, LeadAnswer)>, OpinionError> {
+    parse_lead_located_accepting(text, open, permission, &HumanAcceptances::new())
+}
+
+/// Reads a response with precise source locations for the daemon's correction, and the acceptances that `accepted`
+/// names.
+pub(crate) fn parse_lead_located_accepting(
     text: &str,
     open: &[OpenFinding],
     permission: Permission,

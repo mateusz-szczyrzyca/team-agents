@@ -164,9 +164,9 @@ enum InvalidFindings {
 /// A finding's acceptance by the human and its status disagree, or the reason is empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("finding {number} has an acceptance by the human that does not match its status or reason")]
-pub struct AcceptanceStateError {
+pub(super) struct AcceptanceStateError {
     /// The finding whose record is inconsistent.
-    pub number: NonZeroU32,
+    pub(super) number: NonZeroU32,
 }
 
 impl TryFrom<FindingsWire> for Findings {
