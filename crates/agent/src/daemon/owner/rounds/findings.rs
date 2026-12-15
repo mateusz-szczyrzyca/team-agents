@@ -185,8 +185,6 @@ fn is_closed(entry: &agent_core::state::RecordedFinding, ledger: &Findings) -> b
             .is_some_and(|explanation| explanation.status == ExplanationStatus::Accepted)
 }
 
-/// One finding of the comment: its first line, its text and, when there is one, its explanation and second opinion
-/// on a third line.
 /// How the ledger shows a finding the human accepted: the questions file that names it and the lead's reason.
 fn accepted_text(ledger: &Findings, number: NonZeroU32) -> String {
     match ledger.acceptance(number) {
@@ -199,6 +197,8 @@ fn accepted_text(ledger: &Findings, number: NonZeroU32) -> String {
     }
 }
 
+/// One finding of the comment: its first line, its text and, when there is one, its explanation and second opinion
+/// on a third line.
 fn entry_text(
     texts: &AutopilotPrompts,
     ledger: &Findings,
