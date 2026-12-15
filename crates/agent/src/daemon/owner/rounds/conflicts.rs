@@ -1278,6 +1278,20 @@ impl Owner {
         let merged_base = git
             .merge_base(&Revision::Commit(tip.clone()), &Revision::Commit(base_tip))
             .await?;
+        // A clean merge carries no edits by the lead. Its second parent can be
+        // newer than the cycle snapshot when the remote advances between passes;
+        // comparing only against that older snapshot would count base-only files.
+        let commits = git.commits_after(approved_head, tip).await?;
+        let mut only_clean_merges = !commits.is_empty();
+        for commit in &commits {
+            if !git.merge_is_clean(commit).await? {
+                only_clean_merges = false;
+                break;
+            }
+        }
+        if only_clean_merges {
+            return Ok(Vec::new());
+        }
         let since_point = git
             .merge_base(
                 &Revision::Commit(approved_head.clone()),
