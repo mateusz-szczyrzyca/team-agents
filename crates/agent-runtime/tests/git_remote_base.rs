@@ -72,3 +72,37 @@ async fn remote_lookup_ignores_poisoned_refs_and_refuses_missing_or_unreachable_
     git.ls_remote(&base).await.unwrap_err();
     git.rev_parse(&Revision::RemoteBranch(base)).await.unwrap();
 }
+
+#[tokio::test]
+async fn missing_and_unreachable_remote_bases_report_fetch_failures() {
+    use agent_runtime::git::{GitError, GitOperation};
+    use agent_runtime::process::ExitReport;
+
+    let dir = tempfile::tempdir().unwrap();
+    raw(dir.path(), &["init", "-q", "-b", "main"]);
+    raw(dir.path(), &["commit", "-q", "--allow-empty", "-m", "Remote base"]);
+    raw(dir.path(), &["remote", "add", "origin", "."]);
+    let git = Git::new(
+        dir.path().to_str().unwrap().parse().unwrap(),
+        CommitIdentity::new("Fake".into(), "fake@example.com".into(), None),
+    );
+    assert!(matches!(
+        git.ls_remote(&"missing".parse().unwrap()).await.unwrap_err(),
+        GitError::Failed {
+            operation: GitOperation::Fetch,
+            exit: ExitReport::Exited { code: 2 },
+            ..
+        }
+    ));
+
+    let absent = dir.path().join("absent.git");
+    raw(dir.path(), &["remote", "set-url", "origin", absent.to_str().unwrap()]);
+    assert!(matches!(
+        git.ls_remote(&"main".parse().unwrap()).await.unwrap_err(),
+        GitError::Failed {
+            operation: GitOperation::Fetch,
+            exit: ExitReport::Exited { code: 128 },
+            ..
+        }
+    ));
+}
