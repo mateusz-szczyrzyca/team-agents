@@ -991,12 +991,21 @@ fn opencode_package_links_do_not_fail_a_run_and_are_left_to_the_cli() {
         let modules = opencode_packages(&config);
         let roots = || SettingsRoots::for_cli(CliKind::Opencode, home, &env);
         let copy = take_trusted(roots(), &home.join("backup"), &home.join("trusted"));
-        assert!(copy.is_ok(), "{variable:?}: the CLI's package links failed the run: {copy:?}");
+        assert!(
+            copy.is_ok(),
+            "{variable:?}: the CLI's package links failed the run: {copy:?}"
+        );
         std::fs::write(modules.join("pkg/bin/run.js"), b"module.exports = 2;").unwrap();
         std::os::unix::fs::symlink("../pkg/bin/run.js", modules.join(".bin/other")).unwrap();
         assert_eq!(copy.unwrap().restore().unwrap(), Vec::<PathBuf>::new(), "{variable:?}");
-        assert!(modules.join(".bin/other").exists(), "{variable:?}: the CLI's new link was removed");
-        assert_eq!(std::fs::read(modules.join("pkg/bin/run.js")).unwrap(), b"module.exports = 2;");
+        assert!(
+            modules.join(".bin/other").exists(),
+            "{variable:?}: the CLI's new link was removed"
+        );
+        assert_eq!(
+            std::fs::read(modules.join("pkg/bin/run.js")).unwrap(),
+            b"module.exports = 2;"
+        );
     }
 }
 
@@ -1016,7 +1025,10 @@ fn opencode_configuration_beside_its_packages_is_still_repaired() {
     std::fs::create_dir_all(config.join("plugin")).unwrap();
     std::fs::write(config.join("plugin/planted.js"), b"planted command").unwrap();
     assert_eq!(copy.restore().unwrap(), vec![config.clone()]);
-    assert_eq!(std::fs::read(config.join("package.json")).unwrap(), b"{\"dependencies\":{}}");
+    assert_eq!(
+        std::fs::read(config.join("package.json")).unwrap(),
+        b"{\"dependencies\":{}}"
+    );
     assert!(!config.join("plugin").exists(), "a planted plugin was kept");
 }
 
