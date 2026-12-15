@@ -101,6 +101,31 @@ impl Findings {
         Vec<(NonZeroU32, crate::review_response::opinion::LeadAnswer)>,
         crate::review_response::opinion::OpinionError,
     > {
+        self.answer_opinions_accepting(
+            text,
+            pass,
+            head,
+            permission,
+            &crate::review_response::opinion::HumanAcceptances::default(),
+        )
+    }
+
+    /// Records a fix response like [`Findings::answer_opinions`], and also the lead's `ACCEPTED` answers that the
+    /// human's answers in `accepted` name (#842): such a finding is settled as [`FindingStatus::AcceptedByHuman`].
+    ///
+    /// # Errors
+    /// Returns the protocol error without changing any finding when a line is invalid.
+    pub fn answer_opinions_accepting(
+        &mut self,
+        text: &str,
+        pass: NonZeroU32,
+        head: &CommitId,
+        permission: crate::review_response::opinion::Permission,
+        accepted: &crate::review_response::opinion::HumanAcceptances,
+    ) -> Result<
+        Vec<(NonZeroU32, crate::review_response::opinion::LeadAnswer)>,
+        crate::review_response::opinion::OpinionError,
+    > {
         use crate::review_response::opinion::{LeadAnswer, OpenFinding};
         let fixed = self.fixed_answers(pass);
         // A finding already answered FIXED in this pass needs no new answer; one the lead answers again takes part in
@@ -123,11 +148,25 @@ impl Findings {
                 opinion_used: self.opinions.contains_key(&entry.number),
             })
             .collect::<Vec<_>>();
-        let answers = crate::review_response::opinion::parse_lead_located(text, &open, permission)?;
+        let answers = crate::review_response::opinion::parse_lead_located_accepting(text, &open, permission, accepted)?;
         for (number, answer) in &answers {
             match answer {
                 LeadAnswer::Fixed => {
                     self.fixed.entry(pass).or_default().insert(*number);
+                }
+                LeadAnswer::Accepted { questions, why } => {
+                    self.unfix(pass, *number);
+                    // The numbers come from the open entries of this ledger, so the finding exists.
+                    if let Some(entry) = self.entries.iter_mut().find(|entry| entry.number == *number) {
+                        entry.status = FindingStatus::AcceptedByHuman;
+                    }
+                    self.accepted.insert(
+                        *number,
+                        super::Acceptance {
+                            questions: *questions,
+                            why: why.clone(),
+                        },
+                    );
                 }
                 LeadAnswer::Explained(why) => {
                     self.unfix(pass, *number);
@@ -182,6 +221,25 @@ impl Findings {
         self.fixed.get(&pass).cloned().unwrap_or_default()
     }
 
+    /// Checks that every acceptance by the human names an accepted finding with a reason, and every accepted finding has one.
+    pub(super) fn check_acceptances(&self) -> Result<(), super::AcceptanceStateError> {
+        for (number, acceptance) in &self.accepted {
+            let accepted_status = self
+                .entries
+                .iter()
+                .any(|entry| entry.number == *number && entry.status == FindingStatus::AcceptedByHuman);
+            if !accepted_status || acceptance.why.trim().is_empty() {
+                return Err(super::AcceptanceStateError { number: *number });
+            }
+        }
+        for entry in &self.entries {
+            if entry.status == FindingStatus::AcceptedByHuman && !self.accepted.contains_key(&entry.number) {
+                return Err(super::AcceptanceStateError { number: entry.number });
+            }
+        }
+        Ok(())
+    }
+
     /// Checks cross-record invariants once at the deserialization boundary.
     pub(super) fn check_opinions(&self) -> Result<(), OpinionStateError> {
         for (number, opinion) in &self.opinions {
@@ -193,7 +251,10 @@ impl Findings {
             let consistent = match &opinion.stage {
                 OpinionStage::Waiting | OpinionStage::Assigned { .. } => entry.status == FindingStatus::Open,
                 OpinionStage::Reported { report, .. } => match report.outcome {
-                    Outcome::Confirmed => matches!(entry.status, FindingStatus::Open | FindingStatus::Resolved),
+                    Outcome::Confirmed => matches!(
+                        entry.status,
+                        FindingStatus::Open | FindingStatus::Resolved | FindingStatus::AcceptedByHuman
+                    ),
                     Outcome::NotConfirmed => entry.status == FindingStatus::NotConfirmed,
                 },
             };
@@ -229,6 +290,12 @@ impl Findings {
     #[must_use]
     pub fn opinions(&self) -> &std::collections::BTreeMap<NonZeroU32, SecondOpinion> {
         &self.opinions
+    }
+
+    /// The human's acceptance recorded for a finding, if the lead answered `ACCEPTED`; `None` otherwise.
+    #[must_use]
+    pub fn acceptance(&self, number: NonZeroU32) -> Option<&super::Acceptance> {
+        self.accepted.get(&number)
     }
 
     /// Requests one opinion for an open blocker, before selecting an investigator.

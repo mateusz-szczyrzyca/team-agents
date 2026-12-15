@@ -622,6 +622,10 @@ of a run that started before — and counts them.
 
 Migration `73` admits the `gate_lock_wait_expired` warn event; it preserves existing log IDs, round links, search entries and cursors.
 
+Migration `77` admits the `base_ref_moved` warn event while retaining `acceptance_copy_unread` and preserving log IDs, round links, search entries and cursors.
+
+Migration `76` admits the `acceptance_copy_unread` warn event; it preserves existing log IDs, round links, search entries and cursors.
+
 Migration `67` admits the `sandbox_applied` info event and the `sandbox_unavailable` error event; it preserves existing log IDs, round links, search entries and cursors.
 
 Migration `65` admits the `serena_reminder_refused` warn event; it preserves existing log IDs, round links, search entries and cursors.

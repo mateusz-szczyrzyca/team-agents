@@ -1,6 +1,6 @@
 //! The items of one pull request share its findings: a state in which their ledgers differ is brought together.
 
-use super::{Explanation, ExplanationStatus, FindingStatus, Findings};
+use super::{Acceptance, Explanation, ExplanationStatus, FindingStatus, Findings};
 use crate::review_findings::Severity;
 use std::num::NonZeroU32;
 
@@ -22,7 +22,8 @@ pub struct Reconciled {
 /// For each number that every ledger has, the most advanced record holds for all: its explanation, the status and the
 /// severity of the finding are copied to the other ledgers. An explanation is more advanced than none, a decided one
 /// more than a pending one, and a rejected one more than an accepted one (a fix is the safer side); with equal
-/// explanations, a closed finding is more advanced than an open one, and then a higher severity than a lower one.
+/// explanations, a closed finding is more advanced than an open one, then a higher severity than a lower one, and
+/// last the human's acceptance over none (an accepted finding is closed, so it wins over a resolved one).
 /// Ledgers of the protocol before explanations are left as they are when any ledger of the pull request has no
 /// explanations at all.
 pub fn reconcile(ledgers: &mut [Findings]) -> Vec<Reconciled> {
@@ -69,6 +70,8 @@ struct Record {
     status: FindingStatus,
     /// Its severity, lowered by an accepted explanation.
     severity: Severity,
+    /// The human's acceptance of the finding; `None` unless the finding is accepted by the human.
+    acceptance: Option<Acceptance>,
 }
 
 impl Record {
@@ -83,11 +86,15 @@ impl Record {
                 .cloned(),
             status: entry.status,
             severity: entry.finding.severity,
+            acceptance: ledger.accepted.get(&number).cloned(),
         })
     }
 
     /// How far the record has come, by the order [`reconcile`] states: the highest rank holds for all ledgers.
-    fn rank(&self) -> (u8, u8, u8) {
+    ///
+    /// The acceptance comes last, so that a ledger that holds the human's acceptance wins over one that marks the same
+    /// finding resolved, and two acceptances are ordered by their content.
+    fn rank(&self) -> (u8, u8, u8, Option<Acceptance>) {
         let explanation = match self.explanation.as_ref().map(|explanation| explanation.status) {
             None => 0,
             Some(ExplanationStatus::Pending) => 1,
@@ -97,14 +104,14 @@ impl Record {
         let status = match self.status {
             FindingStatus::Open => 0,
             FindingStatus::NotConfirmed => 1,
-            FindingStatus::Resolved => 2,
+            FindingStatus::Resolved | FindingStatus::AcceptedByHuman => 2,
         };
         let severity = match self.severity {
             Severity::Minor => 0,
             Severity::Major => 1,
             Severity::Blocker => 2,
         };
-        (explanation, status, severity)
+        (explanation, status, severity, self.acceptance.clone())
     }
 
     /// Writes the record into `ledger` as finding `number`'s.
@@ -112,6 +119,14 @@ impl Record {
         if let Some(entry) = ledger.entries.iter_mut().find(|entry| entry.number == number) {
             entry.status = self.status;
             entry.finding.severity = self.severity;
+        }
+        match &self.acceptance {
+            Some(acceptance) => {
+                ledger.accepted.insert(number, acceptance.clone());
+            }
+            None => {
+                ledger.accepted.remove(&number);
+            }
         }
         if let Some(disputes) = ledger.disputes.as_mut() {
             match &self.explanation {

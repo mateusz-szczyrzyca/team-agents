@@ -221,6 +221,8 @@ pub enum LogEvent {
     SerenaReminderRefused,
     /// The checks before a review send a round back to its team, ask the human, or take the human's answer.
     ChecksDecided,
+    /// The human's copy of a questions file that names a finding as accepted could not be read; that copy names nothing.
+    AcceptanceCopyUnread,
     /// A step check was refused by the busy test lock and will be run again after a wait.
     PlanCheckLockBusy,
     /// The reviews of a pull request are asked for.
@@ -458,7 +460,8 @@ impl LogEvent {
             | Self::ShareReturned
             | Self::SerenaReminderRefused
             | Self::PackedRefsNotRelocated
-            | Self::BaseRefMoved => LogLevel::Warn,
+            | Self::BaseRefMoved
+            | Self::AcceptanceCopyUnread => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
             | Self::MembersTraded

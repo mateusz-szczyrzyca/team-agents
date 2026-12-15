@@ -190,6 +190,7 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
             LogLevel::Warn,
         ),
         (LogEvent::ChecksDecided, "checks_decided", LogLevel::Info),
+        (LogEvent::AcceptanceCopyUnread, "acceptance_copy_unread", LogLevel::Warn),
         (LogEvent::PlanCheckLockBusy, "plan_check_lock_busy", LogLevel::Info),
         (LogEvent::ReviewsRequested, "reviews_requested", LogLevel::Info),
         (LogEvent::ReviewReportLate, "review_report_late", LogLevel::Info),

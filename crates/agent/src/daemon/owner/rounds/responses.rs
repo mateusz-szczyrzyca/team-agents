@@ -99,7 +99,7 @@ impl Owner {
                     })
             });
             let Some((item, pr)) = rotating else {
-                self.check_responses(pulls, team, look, None, &lead)?;
+                self.check_responses(pulls, team, look, None, &lead, &[])?;
                 continue;
             };
             let place = self.place_of(team, &[item]);
@@ -107,7 +107,9 @@ impl Owner {
             let Some(head) = self.head_of(&place, team, WaitingStep::ReadFixHead, pr, git).await? else {
                 return Ok(());
             };
-            self.check_responses(pulls, team, look, Some(&head), &lead)?;
+            let questions = self.parts.state.team(team).map(answered_questions).unwrap_or_default();
+            let copies = read_human_copies(self.parts.store.home(), &questions).await;
+            self.check_responses(pulls, team, look, Some(&head), &lead, &copies)?;
         }
         Ok(())
     }
@@ -120,7 +122,7 @@ impl Owner {
         look: &mut Look,
     ) -> Result<(), OwnerError> {
         for lead in self.response_holders(team)? {
-            self.check_responses(pulls, team, look, None, &lead)?;
+            self.check_responses(pulls, team, look, None, &lead, &[])?;
         }
         Ok(())
     }
@@ -133,6 +135,7 @@ impl Owner {
         look: &mut Look,
         head: Option<&agent_core::state::CommitId>,
         lead: &super::Lead,
+        copies: &[HumanCopy],
     ) -> Result<(), OwnerError> {
         let Some(team) = self.parts.state.team(team_id) else {
             return Ok(());
@@ -164,6 +167,15 @@ impl Owner {
                 .and_then(|v| v.lead_message.as_deref())
                 .unwrap_or_default()
                 .to_owned();
+            let acceptances = self
+                .parts
+                .state
+                .team(team_id)
+                .and_then(|team| {
+                    team.round_of(id)
+                        .map(|round| human_acceptances(team, round, &ledger, copies))
+                })
+                .unwrap_or_default();
             let answer = fix_answer(
                 pulls,
                 &mut ledger,
@@ -171,6 +183,7 @@ impl Owner {
                 pass,
                 head,
                 self.parts.settings.config.review().second_opinion(),
+                &acceptances,
             )?;
             let correction = match answer {
                 FixAnswer::Accepted(responses) => {
@@ -407,9 +420,17 @@ fn response_correction(
 
 /// Renders the alternative available for an unused enabled blocker.
 fn opinion_correction(pulls: &Pulls, line: usize, number: std::num::NonZeroU32) -> Result<String, ResponseTextError> {
-    let allowed = pulls
-        .texts
-        .render(AutopilotPrompt::ReviewResponseOpinion, &Variables::new())?;
+    reason_correction(pulls, AutopilotPrompt::ReviewResponseOpinion, line, number)
+}
+
+/// Returns the response for correction, with the form `form` that gives the reason a finding needs.
+fn reason_correction(
+    pulls: &Pulls,
+    form: AutopilotPrompt,
+    line: usize,
+    number: std::num::NonZeroU32,
+) -> Result<String, ResponseTextError> {
+    let allowed = pulls.texts.render(form, &Variables::new())?;
     Ok(pulls.texts.render(
         AutopilotPrompt::ReviewResponseInvalid,
         &Variables::new()
@@ -417,6 +438,174 @@ fn opinion_correction(pulls: &Pulls, line: usize, number: std::num::NonZeroU32) 
             .with("number", number.to_string())?
             .with("allowed", allowed.trim_end())?,
     )?)
+}
+
+/// The numbers of the findings of `ledger` that the text of a questions file names: `finding N`, `FINDING N` or `#N`.
+/// A number that the ledger does not have is not a finding and is left out.
+fn findings_named_in(
+    text: &str,
+    ledger: &agent_core::state::Findings,
+) -> std::collections::BTreeSet<std::num::NonZeroU32> {
+    let lowered = text.to_ascii_lowercase();
+    let mut candidates: Vec<&str> = Vec::new();
+    // The needles are ASCII, so the text after each one starts on a character boundary.
+    for (index, _) in lowered.match_indices("finding") {
+        let rest = lowered.get(index + "finding".len()..).unwrap_or_default();
+        if rest.starts_with(char::is_whitespace) {
+            candidates.push(rest.trim_start());
+        }
+    }
+    for (index, _) in lowered.match_indices('#') {
+        candidates.push(lowered.get(index + 1..).unwrap_or_default());
+    }
+    // A candidate without digits, or a number too large for a finding, names no finding of the ledger.
+    candidates
+        .into_iter()
+        .filter_map(|rest| {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse::<std::num::NonZeroU32>().ok()
+        })
+        .filter(|number| ledger.entries().iter().any(|entry| entry.number == *number))
+        .collect()
+}
+
+/// The questions of the tasks of `round` (see [`super::waiting::round_tasks`]) that the human answered at or after the round
+/// opened, as their task and number.
+fn answered_since(
+    team: &agent_core::state::Team,
+    round: &agent_core::state::Round,
+) -> Vec<(agent_core::ids::TaskId, std::num::NonZeroU32)> {
+    super::waiting::round_tasks(team, round)
+        .into_iter()
+        .flat_map(|member| {
+            member
+                .questions()
+                .iter()
+                .filter(|question| {
+                    matches!(question.state(), agent_core::state::QuestionState::Answered { at, .. } if *at >= round.opened_at())
+                })
+                .map(move |question| (member.task().clone(), question.number()))
+        })
+        .collect()
+}
+
+/// A human's copy of a questions file, read off the owner's loop: its text, or why it could not be read.
+struct HumanCopy {
+    /// The task whose questions file the copy is.
+    task: agent_core::ids::TaskId,
+    /// The number of the question that the copy answers.
+    number: std::num::NonZeroU32,
+    /// The path the copy was read from, for the log.
+    path: std::path::PathBuf,
+    /// The text of the copy, or the error that stopped the read: a copy that cannot be read names nothing.
+    text: Result<String, agent_runtime::text_file::TextFileError>,
+}
+
+/// The questions that the members of `team` answered at or after the opening of one of its rounds, each once.
+fn answered_questions(team: &agent_core::state::Team) -> Vec<(agent_core::ids::TaskId, std::num::NonZeroU32)> {
+    let mut questions: Vec<(agent_core::ids::TaskId, std::num::NonZeroU32)> = Vec::new();
+    for round in team.rounds() {
+        for question in answered_since(team, round) {
+            if !questions.contains(&question) {
+                questions.push(question);
+            }
+        }
+    }
+    questions
+}
+
+/// Reads the human's copies of `questions`, one per question, with the runtime's async reader, so the owner's loop
+/// does not wait on the file system (CON-1). A copy that cannot be read is kept with its error and names nothing.
+async fn read_human_copies(
+    home: &agent_runtime::store::Home,
+    questions: &[(agent_core::ids::TaskId, std::num::NonZeroU32)],
+) -> Vec<HumanCopy> {
+    let mut copies = Vec::with_capacity(questions.len());
+    for (task, number) in questions {
+        let path = home.questions_file(task, *number);
+        let text = match agent_runtime::text_file::read_run_input(&path, HUMAN_COPY_LIMIT).await {
+            Ok(Some(file)) => Ok(file.text),
+            // A copy that is not there is unreadable as well: it names nothing, as it did before.
+            Ok(None) => Err(agent_runtime::text_file::TextFileError::Read(std::io::Error::from(
+                std::io::ErrorKind::NotFound,
+            ))),
+            Err(error) => Err(error),
+        };
+        copies.push(HumanCopy {
+            task: task.clone(),
+            number: *number,
+            path,
+            text,
+        });
+    }
+    copies
+}
+
+/// The findings of `ledger` that the human accepted in the copies of the questions that the members of `round`
+/// answered at or after it opened (#842). A copy that cannot be read names nothing and is logged.
+fn human_acceptances(
+    team: &agent_core::state::Team,
+    round: &agent_core::state::Round,
+    ledger: &agent_core::state::Findings,
+    copies: &[HumanCopy],
+) -> agent_core::review_response::opinion::HumanAcceptances {
+    let candidates = answered_since(team, round);
+    names_in_copies(
+        copies.iter().filter(|copy| {
+            candidates
+                .iter()
+                .any(|(task, number)| *task == copy.task && *number == copy.number)
+        }),
+        ledger,
+    )
+}
+
+/// The findings of `ledger` that the copies name as accepted, by the question each copy answers.
+fn names_in_copies<'copy>(
+    copies: impl Iterator<Item = &'copy HumanCopy>,
+    ledger: &agent_core::state::Findings,
+) -> agent_core::review_response::opinion::HumanAcceptances {
+    let mut acceptances = agent_core::review_response::opinion::HumanAcceptances::default();
+    for copy in copies {
+        match &copy.text {
+            Ok(text) => {
+                for finding in findings_named_in(text, ledger) {
+                    acceptances.insert(copy.number, finding);
+                }
+            }
+            Err(error) => tracing::warn!(
+                event = LogEvent::AcceptanceCopyUnread.as_str(),
+                task = %copy.task,
+                path = %copy.path.display(),
+                %error,
+                "the human's copy of a questions file cannot be read: it names no accepted finding"
+            ),
+        }
+    }
+    acceptances
+}
+
+/// The most bytes read from the human's copy of a questions file to find the findings it accepts. A copy that is
+/// longer names nothing: a cut text could name a finding the human did not write.
+const HUMAN_COPY_LIMIT: usize = 1024 * 1024;
+
+/// Reads the human's copies of the questions `(task, number)` and returns, for each question, the findings of
+/// `ledger` that its copy names as accepted (#842). A copy that cannot be read names nothing and is logged.
+/// The owner reads its copies with [`read_human_copies`]; the tests of the copies use this reader.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the owner reads the copies with read_human_copies; only the tests read them through this reader"
+    )
+)]
+pub(super) async fn read_human_acceptances(
+    home: &agent_runtime::store::Home,
+    questions: &[(agent_core::ids::TaskId, std::num::NonZeroU32)],
+    ledger: &agent_core::state::Findings,
+) -> agent_core::review_response::opinion::HumanAcceptances {
+    let copies = read_human_copies(home, questions).await;
+    names_in_copies(copies.iter(), ledger)
 }
 
 /// Validates a complete message and selects its precise correction text.
@@ -427,14 +616,16 @@ fn fix_answer(
     pass: u32,
     head: Option<&agent_core::state::CommitId>,
     permission: Permission,
+    acceptances: &agent_core::review_response::opinion::HumanAcceptances,
 ) -> Result<FixAnswer, OwnerError> {
     let response = match head {
         Some(head) => ledger
-            .answer_opinions(
+            .answer_opinions_accepting(
                 message,
                 std::num::NonZeroU32::new(pass).ok_or(agent_core::state::FindingNumbersExhausted::Exhausted)?,
                 head,
                 permission,
+                acceptances,
             )
             .map(|answers| {
                 answers
@@ -444,7 +635,7 @@ fn fix_answer(
                         LeadAnswer::Explained(why) => {
                             Some((number, agent_core::review_response::Response::Explained(why)))
                         }
-                        LeadAnswer::SecondOpinion(_) => None,
+                        LeadAnswer::SecondOpinion(_) | LeadAnswer::Accepted { .. } => None,
                     })
                     .collect()
             }),
@@ -470,43 +661,19 @@ fn fix_answer(
                 };
             (correction, problem.detail)
         }
-        Err(OpinionError::Forbidden { number, line, .. }) => {
-            let correction = match ledger
-                .entries()
-                .iter()
-                .find(|entry| entry.number == number)
-                .map(|entry| entry.finding.severity)
-            {
-                Some(agent_core::review_findings::Severity::Major)
-                    if !ledger.disputes().is_some_and(|d| d.explanations.contains_key(&number)) =>
-                {
-                    agent_core::review_response::Correction::FixedOrExplained
-                }
-                Some(agent_core::review_findings::Severity::Minor) | None => {
-                    agent_core::review_response::Correction::OnePerFinding
-                }
-                Some(agent_core::review_findings::Severity::Major | agent_core::review_findings::Severity::Blocker) => {
-                    agent_core::review_response::Correction::FixedOnly
-                }
-            };
-            let detail = agent_core::review_findings::AnswerDiagnostic {
-                source_line: message.lines().nth(line.saturating_sub(1)).map(str::to_owned),
-                number: Some(number),
-                mistake: agent_core::review_findings::AnswerMistake::NotAllowed,
-            };
-            let correction = response_correction(
-                pulls,
-                &agent_core::review_response::ResponseError {
-                    number,
-                    line,
-                    correction,
-                    detail: detail.clone(),
-                },
-            )?;
-            (correction, detail)
+        Err(OpinionError::Forbidden { number, line, reason }) => {
+            forbidden_correction(pulls, ledger, message, number, line, reason)?
         }
         Err(OpinionError::MissingReason { number, line }) => (
             opinion_correction(pulls, line, number)?,
+            agent_core::review_findings::AnswerDiagnostic {
+                source_line: message.lines().nth(line.saturating_sub(1)).map(str::to_owned),
+                number: Some(number),
+                mistake: agent_core::review_findings::AnswerMistake::NotAllowed,
+            },
+        ),
+        Err(OpinionError::MissingAcceptanceReason { number, line }) => (
+            reason_correction(pulls, AutopilotPrompt::ReviewResponseAccepted, line, number)?,
             agent_core::review_findings::AnswerDiagnostic {
                 source_line: message.lines().nth(line.saturating_sub(1)).map(str::to_owned),
                 number: Some(number),
@@ -522,6 +689,55 @@ fn fix_answer(
     Ok(FixAnswer::Correction(
         [correction.trim_end(), diagnostic.trim_end()].join("\n\n"),
     ))
+}
+
+/// The correction and diagnostic of a lead answer that names a finding it may not settle or explain (`NotAllowed`),
+/// such as an acceptance that no human answer names. The reason says which correction the lead is offered.
+fn forbidden_correction(
+    pulls: &Pulls,
+    ledger: &agent_core::state::Findings,
+    message: &str,
+    number: std::num::NonZeroU32,
+    line: usize,
+    reason: agent_core::review_response::opinion::Refusal,
+) -> Result<(String, agent_core::review_findings::AnswerDiagnostic), OwnerError> {
+    let correction = match ledger
+        .entries()
+        .iter()
+        .find(|entry| entry.number == number)
+        .map(|entry| entry.finding.severity)
+    {
+        // An acceptance that no human answer names is corrected as a code fix: only the human accepts.
+        _ if reason == agent_core::review_response::opinion::Refusal::NotAcceptedByHuman => {
+            agent_core::review_response::Correction::FixedOnly
+        }
+        Some(agent_core::review_findings::Severity::Major)
+            if !ledger.disputes().is_some_and(|d| d.explanations.contains_key(&number)) =>
+        {
+            agent_core::review_response::Correction::FixedOrExplained
+        }
+        Some(agent_core::review_findings::Severity::Minor) | None => {
+            agent_core::review_response::Correction::OnePerFinding
+        }
+        Some(agent_core::review_findings::Severity::Major | agent_core::review_findings::Severity::Blocker) => {
+            agent_core::review_response::Correction::FixedOnly
+        }
+    };
+    let detail = agent_core::review_findings::AnswerDiagnostic {
+        source_line: message.lines().nth(line.saturating_sub(1)).map(str::to_owned),
+        number: Some(number),
+        mistake: agent_core::review_findings::AnswerMistake::NotAllowed,
+    };
+    let correction = response_correction(
+        pulls,
+        &agent_core::review_response::ResponseError {
+            number,
+            line,
+            correction,
+            detail: detail.clone(),
+        },
+    )?;
+    Ok((correction, detail))
 }
 
 /// A response is either accepted in full or returned for correction.
@@ -602,7 +818,9 @@ fn lead_forms(
             }
             Severity::Blocker | Severity::Major | Severity::Minor => AutopilotPrompt::ReviewResponseFixed,
         };
-        let allowed = texts.render(instruction, &Variables::new())?;
+        let fixed = texts.render(instruction, &Variables::new())?;
+        let accepted = texts.render(AutopilotPrompt::ReviewResponseAccepted, &Variables::new())?;
+        let allowed = format!("{}\n{}", fixed.trim_end(), accepted.trim_end());
         forms.push_str(
             &texts.render(
                 AutopilotPrompt::ReviewResponseForm,

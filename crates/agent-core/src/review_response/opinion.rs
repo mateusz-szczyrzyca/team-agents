@@ -68,6 +68,14 @@ pub enum OpinionError {
         /// One-based response line needing correction.
         line: usize,
     },
+    /// The lead accepted a finding without the reason written after the questions reference.
+    #[error("finding {number} is accepted without a reason at line {line}")]
+    MissingAcceptanceReason {
+        /// Permanent finding number whose acceptance has no reason.
+        number: NonZeroU32,
+        /// One-based response line needing correction.
+        line: usize,
+    },
     /// The lead's message violates the existing response protocol.
     #[error(transparent)]
     Response(#[from] super::ResponseError),
@@ -92,6 +100,8 @@ pub enum Refusal {
     NotBlocker,
     /// The finding already had its one second opinion.
     AlreadyAsked,
+    /// The lead asked to accept the finding, but no answer of the human names it.
+    NotAcceptedByHuman,
 }
 
 /// Configuration permission, kept explicit at the pure protocol boundary.
@@ -125,6 +135,41 @@ pub enum LeadAnswer {
     Explained(String),
     /// One investigator must check this blocker with the supplied reason.
     SecondOpinion(Evidence),
+    /// The human accepted the finding as a known limitation in their answer to the questions file number `questions`.
+    Accepted {
+        /// Number of the human-answered questions file that names the finding.
+        questions: NonZeroU32,
+        /// The lead's reason, as written after the questions reference.
+        why: String,
+    },
+}
+
+/// The findings that the human named as accepted, by the questions file (of this round) that names them.
+///
+/// Built by the daemon from the questions files the human answered after the round opened; an empty value accepts
+/// nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HumanAcceptances(std::collections::BTreeMap<NonZeroU32, std::collections::BTreeSet<NonZeroU32>>);
+
+impl HumanAcceptances {
+    /// No acceptances: the answer of a response that names no questions file of the round.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records that the questions file `questions` names the finding `finding` as accepted by the human.
+    pub fn insert(&mut self, questions: NonZeroU32, finding: NonZeroU32) {
+        self.0.entry(questions).or_default().insert(finding);
+    }
+
+    /// Whether the questions file `questions` names the finding `finding` as accepted by the human.
+    #[must_use]
+    pub fn names(&self, questions: NonZeroU32, finding: NonZeroU32) -> bool {
+        self.0
+            .get(&questions)
+            .is_some_and(|findings| findings.contains(&finding))
+    }
 }
 
 /// The numbers of the findings that `text` answers on a line of its own outside a fenced block, in any form: the
@@ -159,17 +204,95 @@ pub fn parse_lead(
     open: &[OpenFinding],
     permission: Permission,
 ) -> Result<Vec<(NonZeroU32, LeadAnswer)>, OpinionError> {
-    match parse_lead_located(text, open, permission) {
-        Err(OpinionError::MissingReason { .. }) => Err(OpinionError::MissingEvidence),
+    without_missing_reason(parse_lead_located(text, open, permission))
+}
+
+/// Reads the response like [`parse_lead`], and also an `ACCEPTED` line that `accepted` names.
+///
+/// # Errors
+/// Returns [`OpinionError`] for malformed, duplicated, missing or forbidden answers.
+pub fn parse_lead_accepting(
+    text: &str,
+    open: &[OpenFinding],
+    permission: Permission,
+    accepted: &HumanAcceptances,
+) -> Result<Vec<(NonZeroU32, LeadAnswer)>, OpinionError> {
+    without_missing_reason(parse_lead_located_accepting(text, open, permission, accepted))
+}
+
+/// Reads a missing reason of a legacy answer as missing evidence, the form that the legacy protocol reports.
+fn without_missing_reason(
+    result: Result<Vec<(NonZeroU32, LeadAnswer)>, OpinionError>,
+) -> Result<Vec<(NonZeroU32, LeadAnswer)>, OpinionError> {
+    match result {
+        Err(OpinionError::MissingReason { .. } | OpinionError::MissingAcceptanceReason { .. }) => {
+            Err(OpinionError::MissingEvidence)
+        }
         result => result,
     }
 }
 
-/// Reads a response with precise source locations for the daemon's correction.
+/// A request of one line of a response that is read beyond the legacy answers.
+enum Request<'a> {
+    /// A second opinion with its reason, as written after `SECOND OPINION —`.
+    Opinion(&'a str),
+    /// An acceptance by the human, citing the questions file and the reason written after it.
+    Accepted {
+        /// Number of the questions file that the acceptance cites.
+        questions: NonZeroU32,
+        /// The reason written after the questions reference, possibly empty.
+        why: &'a str,
+    },
+}
+
+/// The second-opinion request of `line` for an open blocker or major, if it is one.
+fn opinion_request<'a>(line: &'a str, open: &[OpenFinding]) -> Option<(NonZeroU32, &'a str)> {
+    let (number, value) = line.trim().strip_prefix("FINDING ")?.split_once(':')?;
+    let finding = open.iter().find(|entry| entry.number.to_string() == number.trim())?;
+    if finding.severity == Severity::Minor {
+        return None;
+    }
+    let reason = value.trim().strip_prefix("SECOND OPINION —")?;
+    Some((finding.number, reason.trim()))
+}
+
+/// The acceptance of `line` for an open blocker or major, if it is one: the finding, the questions file it cites and
+/// the reason. A line that cites no valid questions number is not an acceptance and is left to the legacy reader.
+fn accepted_request<'a>(line: &'a str, open: &[OpenFinding]) -> Option<(NonZeroU32, NonZeroU32, &'a str)> {
+    let (number, value) = line.trim().strip_prefix("FINDING ")?.split_once(':')?;
+    let finding = open.iter().find(|entry| entry.number.to_string() == number.trim())?;
+    if finding.severity == Severity::Minor {
+        return None;
+    }
+    let (questions, why) = value
+        .trim()
+        .strip_prefix("ACCEPTED —")?
+        .trim()
+        .strip_prefix("questions-")?
+        .split_once(':')?;
+    let questions = questions.trim().parse::<NonZeroU32>().ok()?;
+    Some((finding.number, questions, why.trim()))
+}
+
+/// Reads a response with precise source locations, as [`parse_lead`] does, for the legacy answers only.
+///
+/// # Errors
+/// Returns [`OpinionError`] for malformed, duplicated, missing or forbidden answers.
 pub(crate) fn parse_lead_located(
     text: &str,
     open: &[OpenFinding],
     permission: Permission,
+) -> Result<Vec<(NonZeroU32, LeadAnswer)>, OpinionError> {
+    parse_lead_located_accepting(text, open, permission, &HumanAcceptances::new())
+}
+
+/// Reads a response with precise source locations for the daemon's correction, and the acceptances that `accepted`
+/// names.
+pub(crate) fn parse_lead_located_accepting(
+    text: &str,
+    open: &[OpenFinding],
+    permission: Permission,
+    accepted: &HumanAcceptances,
 ) -> Result<Vec<(NonZeroU32, LeadAnswer)>, OpinionError> {
     let mut requests = std::collections::BTreeMap::new();
     let mut normalized = String::new();
@@ -181,22 +304,17 @@ pub(crate) fn parse_lead_located(
             _ => {}
         }
         let request = if fence.is_none() {
-            line.trim()
-                .strip_prefix("FINDING ")
-                .and_then(|value| value.split_once(':'))
-                .and_then(|(number, value)| {
-                    let finding = open.iter().find(|entry| entry.number.to_string() == number.trim())?;
-                    if finding.severity == Severity::Minor {
-                        return None;
-                    }
-                    let reason = value.trim().strip_prefix("SECOND OPINION —")?;
-                    Some((finding.number, reason.trim()))
+            opinion_request(line, open)
+                .map(|(number, reason)| (number, Request::Opinion(reason)))
+                .or_else(|| {
+                    accepted_request(line, open)
+                        .map(|(number, questions, why)| (number, Request::Accepted { questions, why }))
                 })
         } else {
             None
         };
-        if let Some((number, reason)) = request {
-            requests.insert(number, (index.saturating_add(1), reason));
+        if let Some((number, request)) = request {
+            requests.insert(number, (index.saturating_add(1), request));
             normalized.push_str("FINDING ");
             normalized.push_str(&number.to_string());
             normalized.push_str(": FIXED");
@@ -205,9 +323,29 @@ pub(crate) fn parse_lead_located(
         }
         normalized.push('\n');
     }
-    for (&number, &(line, _)) in &requests {
-        if let Some(reason) = refusal(open, number, permission) {
-            return Err(OpinionError::Forbidden { number, line, reason });
+    for (&number, (line, request)) in &requests {
+        match request {
+            Request::Opinion(_) => {
+                if let Some(reason) = refusal(open, number, permission) {
+                    return Err(OpinionError::Forbidden {
+                        number,
+                        line: *line,
+                        reason,
+                    });
+                }
+            }
+            Request::Accepted { questions, why } => {
+                if why.is_empty() {
+                    return Err(OpinionError::MissingAcceptanceReason { number, line: *line });
+                }
+                if !accepted.names(*questions, number) {
+                    return Err(OpinionError::Forbidden {
+                        number,
+                        line: *line,
+                        reason: Refusal::NotAcceptedByHuman,
+                    });
+                }
+            }
         }
     }
     let legacy: Vec<_> = open
@@ -222,19 +360,28 @@ pub(crate) fn parse_lead_located(
         })?
         .into_iter()
         .map(|(number, answer)| {
-            let answer = if let Some(&(line, reason)) = requests.get(&number) {
-                if let Some(reason) = refusal(open, number, permission) {
-                    return Err(OpinionError::Forbidden { number, line, reason });
+            let answer = match requests.get(&number) {
+                Some((line, Request::Opinion(reason))) => {
+                    if let Some(reason) = refusal(open, number, permission) {
+                        return Err(OpinionError::Forbidden {
+                            number,
+                            line: *line,
+                            reason,
+                        });
+                    }
+                    if reason.is_empty() {
+                        return Err(OpinionError::MissingReason { number, line: *line });
+                    }
+                    LeadAnswer::SecondOpinion((*reason).to_owned().try_into()?)
                 }
-                if reason.is_empty() {
-                    return Err(OpinionError::MissingReason { number, line });
-                }
-                LeadAnswer::SecondOpinion(reason.to_owned().try_into()?)
-            } else {
-                match answer {
+                Some((_, Request::Accepted { questions, why })) => LeadAnswer::Accepted {
+                    questions: *questions,
+                    why: (*why).to_owned(),
+                },
+                None => match answer {
                     super::Response::Fixed => LeadAnswer::Fixed,
                     super::Response::Explained(why) => LeadAnswer::Explained(why),
-                }
+                },
             };
             Ok((number, answer))
         })

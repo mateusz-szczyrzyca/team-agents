@@ -26,6 +26,21 @@ pub enum FindingStatus {
     Resolved,
     /// An independent opinion did not confirm the reported defect.
     NotConfirmed,
+    /// The human accepted the finding as a known limitation in an answer to a questions file of the round: it is
+    /// settled, awaits no lead answer and is not given to verifiers.
+    AcceptedByHuman,
+}
+
+/// The human's acceptance of a finding as a known limitation, with the lead's reason.
+///
+/// Ordered by its fields, so that reconciliation between ledgers picks the same record whatever the order of the ledgers.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Acceptance {
+    /// Number of the questions file of the round whose human answer names the finding.
+    pub questions: NonZeroU32,
+    /// The lead's reason, as written after the questions reference.
+    pub why: String,
 }
 
 /// A finding with its permanent identity and provenance.
@@ -72,6 +87,9 @@ pub struct Findings {
     /// Findings whose unanswered-opinion notice was already sent.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     opinion_notices: std::collections::BTreeSet<NonZeroU32>,
+    /// Findings the human accepted as known limitations, by permanent number; absent on ledgers written before this.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    accepted: BTreeMap<NonZeroU32, Acceptance>,
     /// Code fixes accepted in each pass, including before an opinion completes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     fixed: BTreeMap<NonZeroU32, std::collections::BTreeSet<NonZeroU32>>,
@@ -93,6 +111,9 @@ struct FindingsWire {
     disputes: Option<Disputes>,
     /// See [`Findings::entries`].
     entries: Vec<RecordedFinding>,
+    /// Missing on every ledger written before the human's acceptances existed.
+    #[serde(default)]
+    accepted: BTreeMap<NonZeroU32, Acceptance>,
     /// Missing on every state written before schema 7.
     #[serde(default, deserialize_with = "crate::protocol::finding_map::deserialize_map")]
     opinions: BTreeMap<NonZeroU32, SecondOpinion>,
@@ -135,6 +156,17 @@ enum InvalidFindings {
     /// Opinions must belong to an existing blocker and agree with its status.
     #[error(transparent)]
     Opinion(#[from] OpinionStateError),
+    /// A human acceptance must name a finding that is accepted, with a reason, and each accepted finding must have one.
+    #[error(transparent)]
+    Acceptance(#[from] AcceptanceStateError),
+}
+
+/// A finding's acceptance by the human and its status disagree, or the reason is empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("finding {number} has an acceptance by the human that does not match its status or reason")]
+pub(super) struct AcceptanceStateError {
+    /// The finding whose record is inconsistent.
+    pub(super) number: NonZeroU32,
 }
 
 impl TryFrom<FindingsWire> for Findings {
@@ -143,6 +175,7 @@ impl TryFrom<FindingsWire> for Findings {
     fn try_from(wire: FindingsWire) -> Result<Self, Self::Error> {
         let mut ledger = Self::new(wire.entries)?;
         ledger.opinions = wire.opinions;
+        ledger.accepted = wire.accepted;
         ledger.opinion_attempts = wire.opinion_attempts;
         ledger.fixed = wire.fixed;
         ledger.opinion_notices = wire.opinion_notices;
@@ -152,6 +185,7 @@ impl TryFrom<FindingsWire> for Findings {
         ledger.review_count = wire.review_count;
         ledger.verification = wire.verification;
         ledger.check_opinions()?;
+        ledger.check_acceptances()?;
         Ok(ledger)
     }
 }
@@ -238,6 +272,7 @@ impl Findings {
             opinions: BTreeMap::new(),
             opinion_attempts: BTreeMap::new(),
             fixed: BTreeMap::new(),
+            accepted: BTreeMap::new(),
             opinion_notices: std::collections::BTreeSet::new(),
             pending: BTreeMap::new(),
             comment: None,
