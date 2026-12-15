@@ -854,3 +854,23 @@ fn extra_writable_and_cli_overrides_cannot_regrant_shared_build_caches() {
         );
     }
 }
+
+// Rule (#860): a place the harness computes itself (the ref namespace of a swapped task's branch owner, inside the git
+// common directory of a checkout) is granted as it is, once, and not through the filter of user-supplied paths.
+#[test]
+fn a_trusted_writable_place_is_added_once() {
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        let place = abs("/home/dev/repos/team-agents/.git/refs/heads/agents/second-codex");
+        let rules = sandbox_rules(&base_task(), &base_agent(CliKind::Claude, mode), &base_env())
+            .expect("sandboxed mode yields rules")
+            .with_trusted_writable(place.clone())
+            .with_trusted_writable(place.clone());
+        let granted = rules.writable().iter().filter(|path| **path == place).count();
+        assert_eq!(
+            granted,
+            1,
+            "mode {mode:?}: the place is writable once; got: {:?}",
+            rules.writable()
+        );
+    }
+}
