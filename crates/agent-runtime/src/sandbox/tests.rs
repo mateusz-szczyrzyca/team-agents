@@ -678,3 +678,26 @@ fn writes_connectable_places_preserve_writable_rights_without_activating_unix_pa
         }
     }
 }
+
+// #875: the rules name the CLI state a run may write although it is a protected CLI directory; older rules have none.
+#[test]
+fn rules_name_the_cli_state_a_run_may_write() {
+    let parsed = rules(
+        r#"{"version":1,"writable":["/home/dev/.gemini"],"readable":null,"scopes":[],"cli_state":["/home/dev/.gemini"]}"#,
+    );
+    assert_eq!(
+        parsed.cli_state(),
+        &[AbsolutePath::try_from("/home/dev/.gemini".to_owned()).expect("absolute")]
+    );
+    let legacy = SandboxRules::parse(include_str!("testdata/rules-v1-legacy.json")).expect("legacy rules");
+    assert_eq!(legacy.cli_state(), &[]);
+}
+
+// #875: a CLI state entry is a path like the others: a relative one is refused with its field named.
+#[test]
+fn cli_state_rules_reject_relative_paths() {
+    let error =
+        SandboxRules::parse(r#"{"version":1,"writable":[],"readable":null,"scopes":[],"cli_state":[".gemini"]}"#)
+            .expect_err("relative CLI state");
+    assert!(matches!(error, RulesError::RelativePath { field: "cli_state", path } if path == ".gemini"));
+}

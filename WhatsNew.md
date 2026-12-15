@@ -9,6 +9,24 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.334.0 · agent-core 0.289.0 — 15.12.2026 — PR #888
+
+### Bug fixes
+- [agent] [agent-core] A gate that fails because the sandbox refused a file or a directory now says so at the end of its log: which access was refused and that the gate's sandbox rules are the daemon's, not the branch's, so the agent fixes the code or asks instead of looking for a bug in its tests.
+
+## agent-core 0.288.0 · agent-runtime 0.240.0 — 15.12.2026 — PR #887
+
+### Bug fixes
+- [agent-core] [agent-runtime] A sandboxed `agy` agent starts again: it may write `~/.gemini`, where agy always keeps its login and sessions, and its account no longer needs a variable. Before, its task failed with `GEMINI_CLI_HOME` missing, or agy stopped at once with `permission denied` on its installation ID. Every other CLI still may not write `~/.gemini`.
+
+### Configuration
+- [agent-core] changed: `[accounts.<name>.env] GEMINI_CLI_HOME` — no longer required for a sandboxed `agy` agent, and ignored by the sandbox: agy cannot move its state, so all agy accounts of a host share `~/.gemini`. An account that still sets it loads as before.
+
+## agent-runtime 0.239.0 — 15.12.2026 — PR #886
+
+### Bug fixes
+- [agent-runtime] OpenCode runs no longer fail at start with "settings contain a symlink": the package folder OpenCode installs into its configuration directory (`node_modules`, with npm's links) is left to the CLI; its `package.json` stays protected.
+
 ## agent-runtime 0.238.0 — 15.12.2026 — PR #884
 
 ### Bug fixes
