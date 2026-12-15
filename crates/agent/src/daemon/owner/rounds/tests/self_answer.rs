@@ -424,6 +424,21 @@ async fn a_run_that_only_greps_the_questions_file_does_not_refuse_the_humans_ans
 /// The text of the notice that answers saved while the history cannot be read are not taken yet.
 const NOT_TAKEN: &str = "the daemon cannot read its history now";
 
+/// How many times the owner judged a save that the history refused, as the daemon's log counts them: identical rows are
+/// stored once with a repetition count. It is read from the database directly, because the history cannot be read while
+/// a test makes it unreadable.
+fn refused_judgements(rig: &Rig) -> i64 {
+    let connection = rusqlite::Connection::open(rig.home.history_file()).unwrap();
+    connection.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    connection
+        .query_row(
+            "SELECT COALESCE(SUM(count), 0) FROM daemon_logs WHERE event = ?1",
+            [LogEvent::QuestionsSelfAnswered.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 #[tokio::test]
 async fn an_answer_refused_while_the_history_cannot_be_read_is_taken_when_it_can_be_read_again() {
     let mut rig = checking_rig("script:edit-test,checks-lead-holds").await;
@@ -439,14 +454,20 @@ async fn an_answer_refused_while_the_history_cannot_be_read_is_taken_when_it_can
     std::fs::write(&file, answered(&asked)).unwrap();
     std::fs::write(rig.worktree(&tasks[0]).join(".fake-continue"), "").unwrap();
     rig.status_is(&tasks[0], TaskStatus::Questions).await;
-    // The owner judges the save again on its ticks until the human is told it still cannot be taken.
-    rig.notification_with(NOT_TAKEN).await;
-    // The history can be read again: the answers are taken on a later tick.
+    // The refusal is logged while the history cannot be read. The history can be read again before the human would be
+    // told, and the owner takes the answers on a later tick.
+    rig.wait_for("the refusal to be logged", || refused_judgements(&rig) >= 1)
+        .await;
     set_history_version(&history, version);
     rig.wait_for("the answers to be taken", || waiting_number(&rig, &tasks[0]).is_none())
         .await;
     rig.stop().await.unwrap();
 
+    assert!(
+        rig.notifications().iter().all(|text| !text.contains(NOT_TAKEN)),
+        "{:?}",
+        rig.notifications()
+    );
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
         answered(&asked),
@@ -473,17 +494,16 @@ async fn an_answer_that_stays_unreadable_tells_the_human_once() {
         text.contains(tasks[0].as_str()),
         "the notice must name the task: {text}"
     );
+    // The owner goes on judging the refused save after the notice, while the history still cannot be read: wait for
+    // several more judgements, each one a chance to tell the human again.
+    let told_at = refused_judgements(&rig);
+    rig.wait_for("the refused save to be judged again after the notice", || {
+        refused_judgements(&rig) >= told_at + 3
+    })
+    .await;
     rig.stop().await.unwrap();
-    // The owner went on judging the save after the notice, and the human was still told only once.
     set_history_version(&history, version);
-    let logs = Reader::open(&history).unwrap().daemon_logs().unwrap();
-    // Identical log rows are stored once with their repetition count.
-    let judgements: u64 = logs
-        .iter()
-        .filter(|row| row.event() == LogEvent::QuestionsSelfAnswered)
-        .map(|row| row.count().get())
-        .sum();
-    assert!(judgements >= 2, "the save was not judged again: {logs:?}");
+
     let notices = rig
         .notifications()
         .iter()
@@ -515,13 +535,20 @@ async fn a_plain_questions_file_refused_while_the_history_cannot_be_read_is_take
     let history = rig.home.history_file();
     let version = set_history_version(&history, NEWER_HISTORY_VERSION);
     std::fs::write(&file, answered(&asked)).unwrap();
-    rig.notification_with(NOT_TAKEN).await;
+    rig.wait_for("the refusal to be logged", || refused_judgements(&rig) >= 1)
+        .await;
     set_history_version(&history, version);
     rig.wait_for("the plain answers to be taken", || {
         waiting_number(&rig, &tasks[0]).is_none()
     })
     .await;
     rig.stop().await.unwrap();
+
+    assert!(
+        rig.notifications().iter().all(|text| !text.contains(NOT_TAKEN)),
+        "{:?}",
+        rig.notifications()
+    );
 
     let logs = Reader::open(&history).unwrap().daemon_logs().unwrap();
     assert!(
