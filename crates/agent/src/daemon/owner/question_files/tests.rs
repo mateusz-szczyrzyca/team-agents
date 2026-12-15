@@ -1620,3 +1620,85 @@ async fn a_human_save_during_refresh_leaves_the_published_marker_unchanged() {
         vec!["questions-1.md", "questions-1.published.md"]
     );
 }
+
+/// The published question of #865: the daemon's copy and its publication marker, then the human's answer saved over the
+/// copy while the run still went on.
+fn write_answered_publication(home: &Home, task: &TaskId) -> String {
+    let published = "## 1. Split?\na) yes\n\n**Verdict:**\n";
+    std::fs::create_dir_all(home.records_dir(task)).unwrap();
+    std::fs::write(home.questions_published_file(task, nz(1)), published).unwrap();
+    let answered = "## 1. Split?\na) yes\n\n**Verdict:** a)\n\n**ANSWERED**\n".to_owned();
+    std::fs::write(home.questions_file(task, nz(1)), &answered).unwrap();
+    answered
+}
+
+/// #865: a run that ends without asking its published questions must not take the human's answer with it.
+#[tokio::test]
+async fn a_copy_the_human_answered_after_its_publication_is_kept_for_the_next_run() {
+    let (_dir, home) = temp_home();
+    let task = sample_task();
+    let answered = write_answered_publication(&home, &task);
+
+    super::clear_unasked_copy(&home, &task, nz(1)).await.unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(home.questions_file(&task, nz(1))).unwrap(),
+        answered,
+        "the human's answer was removed from the records"
+    );
+}
+
+/// #865: the next run publishing the same questions again keeps the answer the clearing kept.
+#[tokio::test]
+async fn the_next_run_publishing_the_same_questions_keeps_the_kept_answer() {
+    let (_dir, home) = temp_home();
+    let task = sample_task();
+    let answered = write_answered_publication(&home, &task);
+
+    super::clear_unasked_copy(&home, &task, nz(1)).await.unwrap();
+    super::take_run_file(&home, &task, nz(1), "## 1. Split?\na) yes\n\n**Verdict:**\n", 0o600)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(home.questions_file(&task, nz(1))).unwrap(),
+        answered,
+        "the next run's publication replaced the human's answer"
+    );
+}
+
+/// A copy still equal to its publication is the daemon's own and is cleared before the next run, as before #865.
+#[tokio::test]
+async fn a_copy_equal_to_its_publication_is_cleared_from_the_records() {
+    let (_dir, home) = temp_home();
+    let task = sample_task();
+    let published = "## 1. Split?\na) yes\n\n**Verdict:**\n";
+    std::fs::create_dir_all(home.records_dir(&task)).unwrap();
+    std::fs::write(home.questions_published_file(&task, nz(1)), published).unwrap();
+    std::fs::write(home.questions_file(&task, nz(1)), published).unwrap();
+
+    super::clear_unasked_copy(&home, &task, nz(1)).await.unwrap();
+
+    assert!(
+        !home.questions_file(&task, nz(1)).exists(),
+        "the daemon's untouched copy is still in the records"
+    );
+}
+
+/// A publication marker that cannot be read is reported, not taken for a copy the human never changed.
+#[tokio::test]
+async fn clearing_with_an_unreadable_publication_marker_reports_the_read_failure() {
+    let (_dir, home) = temp_home();
+    let task = sample_task();
+    write_copy(&home, &task, 1, false);
+    let marker = home.questions_published_file(&task, nz(1));
+    std::fs::create_dir(&marker).unwrap();
+
+    let error = super::clear_unasked_copy(&home, &task, nz(1)).await.unwrap_err();
+
+    assert!(matches!(error, RecordsError::Read { path, .. } if path == marker));
+    assert!(
+        home.questions_file(&task, nz(1)).exists(),
+        "the copy was removed although the marker could not be read"
+    );
+}

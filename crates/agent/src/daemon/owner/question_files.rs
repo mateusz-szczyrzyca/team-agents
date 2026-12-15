@@ -482,10 +482,13 @@ pub(super) async fn set_aside_run_file(home: &Home, task: &TaskId, number: NonZe
     }
 }
 
-/// Removes a stale publication before the next run. An asked marker preserves harness questions at the same number.
+/// Removes a stale publication before the next run. An asked marker preserves harness questions at the same number, and
+/// a copy that differs from its publication marker is the human's save: it is kept, so that [`take_run_file`] keeps it
+/// for the next run and its answer is taken once that run asks (#865).
 ///
 /// # Errors
-/// [`RecordsError`] when the copy or the asked copy cannot be looked at, or the copy exists and cannot be removed.
+/// [`RecordsError`] when the copy, the asked copy or the publication marker cannot be looked at, or the copy exists and
+/// cannot be removed.
 pub(super) async fn clear_unasked_copy(home: &Home, task: &TaskId, number: NonZeroU32) -> Result<(), RecordsError> {
     let asked = home.questions_asked_file(task, number);
     let kept = tokio::fs::try_exists(&asked)
@@ -495,11 +498,40 @@ pub(super) async fn clear_unasked_copy(home: &Home, task: &TaskId, number: NonZe
         return Ok(());
     }
     let path = home.questions_file(task, number);
+    if saved_by_human(&path, &home.questions_published_file(task, number)).await? {
+        return Ok(());
+    }
     match tokio::fs::remove_file(&path).await {
         Ok(()) => Ok(()),
         // Nothing was published for the question: nothing to clear.
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(source) => Err(RecordsError::Remove { path, source }),
+    }
+}
+
+/// Whether the copy at `path` was saved by the human: it differs from the daemon's last publication at `published`.
+/// With no publication marker the copy is a publication of an earlier version, and with no copy there is nothing to keep.
+///
+/// # Errors
+/// [`RecordsError::Read`] when the marker or the copy exists and cannot be read.
+async fn saved_by_human(path: &Path, published: &Path) -> Result<bool, RecordsError> {
+    let marker = match tokio::fs::read(published).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(source) => {
+            return Err(RecordsError::Read {
+                path: published.to_path_buf(),
+                source,
+            });
+        }
+    };
+    match tokio::fs::read(path).await {
+        Ok(copy) => Ok(copy != marker),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(RecordsError::Read {
+            path: path.to_path_buf(),
+            source,
+        }),
     }
 }
 
