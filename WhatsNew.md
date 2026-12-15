@@ -12,7 +12,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ## agent 0.333.0 — 15.12.2026 — PR #877
 
 ### Enhancements
-- [agent] A gate passed on a commit now answers the gates of other tasks on that same commit with the same command, without running again: a reviewer or a task taken over no longer waits for a full gate the team just passed. The log ends with `gate: not run again: ... in the gate of task <task>`. A failure is still answered only to the task that failed.
+- [agent] A gate passed on a commit now answers the gates of the other tasks of the same team on that same commit with the same command, without running again: a reviewer or a task taken over no longer waits for a full gate the team just passed. The log ends with `gate: not run again: ... in the gate of task <task>`. A failure is still answered only to the task that failed.
 
 ## agent 0.332.0 · agent-core 0.287.0 · agent-runtime 0.236.0 — 15.12.2026 — PR #873
 

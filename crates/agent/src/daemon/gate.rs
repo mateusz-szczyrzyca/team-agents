@@ -545,6 +545,8 @@ fn answer_allows_reuse(outcome: GateOutcome, answered_at: Option<Timestamp>, fin
 /// The last gate of a task that gated its commit (the tree was clean before and after it), as far as a gate asked again
 /// is concerned.
 struct LastGate {
+    /// The team of the task whose gate it is: a pass answers the gates of other tasks of that team only.
+    team: TeamId,
     /// The commit it gated.
     head: CommitId,
     /// The command it ran: a gate asked with another command (`agents.toml` changed) is run.
@@ -1259,8 +1261,9 @@ impl Service {
     /// The gate `job` is answered with without running, and the other task whose gate it was (`None` when it is
     /// `job`'s own). The worktree must be clean at the commit that gate gated and the command the same. `job`'s own last
     /// gate is used when it passed or failed there [`FAILED_RUNS_PER_COMMIT`] times in a row; otherwise the last gate of
-    /// another task is used only when it passed: the same commit and command give the same result in its verification
-    /// checkout, while a failure of another task is that task's to settle.
+    /// another task of the same team is used only when it passed: the same commit and command give the same result in
+    /// its verification checkout, while a failure of another task is that task's to settle. Separate teams and solo
+    /// agents each gate for themselves.
     fn reusable(&self, job: &GateJob, before: &Inspected, answered_at: Option<Timestamp>) -> Option<Reused> {
         if before.tree != GateTree::Clean {
             return None;
@@ -1280,7 +1283,10 @@ impl Service {
         self.last
             .iter()
             .filter(|(task, last)| {
-                **task != job.task && same(last) && last.record.result.outcome == GateOutcome::Passed
+                **task != job.task
+                    && last.team == job.team
+                    && same(last)
+                    && last.record.result.outcome == GateOutcome::Passed
             })
             .max_by_key(|(_, last)| last.record.result.finished_at)
             .map(|(task, last)| Reused {
@@ -1296,6 +1302,7 @@ impl Service {
         self.last.insert(
             job.task.clone(),
             LastGate {
+                team: job.team.clone(),
                 head: record.result.head.clone(),
                 command: job.command.clone(),
                 record: record.clone(),
@@ -1334,6 +1341,7 @@ impl Service {
         self.last.insert(
             job.task.clone(),
             LastGate {
+                team: job.team.clone(),
                 head: record.result.head.clone(),
                 command: job.command.clone(),
                 record: record.clone(),
