@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.282.0 · agent-runtime 0.232.0 — 15.12.2026 — PR #864
+
+### Bug fixes
+- [agent-core] [agent-runtime] After `agent swap`, the new agent's sandboxed run can now really commit to the task's branch, which stays named after the first agent: the fix of 0.231.0 was dropped by the sandbox's check of configured paths whenever the repository's `.git` lies inside its checkout, the usual case.
+
 ## agent-runtime 0.231.0 — 15.12.2026 — PR #861
 
 ### Bug fixes

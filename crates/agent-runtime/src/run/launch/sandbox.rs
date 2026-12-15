@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use agent_core::config::{AbsolutePath, EnvName, Program, SandboxMode, SandboxPath};
+use agent_core::config::{AbsolutePath, EnvName, Program, SandboxMode};
 use agent_core::ids::{AgentName, BranchName, TaskId};
 use agent_core::kinds::CliKind;
 use agent_core::log::LogEvent;
@@ -111,13 +111,12 @@ pub(super) async fn apply_sandbox_with_git(
         git_common_dir.as_ref(),
     )
     .await?;
-    let mut extra_writable = parts.config.sandbox().extra_writable().to_vec();
-    extra_writable.extend(branch_owner_grants(git_common_dir.as_ref(), branch_owner.as_ref())?);
+    let owner_places = branch_owner_places(git_common_dir.as_ref(), branch_owner.as_ref())?;
     let task_places = build_task_places(parts, job, git, &context, git_common_dir).await?;
     let agent_config = AgentSandboxConfig {
         cli: job.cli,
         mode,
-        extra_writable,
+        extra_writable: parts.config.sandbox().extra_writable().to_vec(),
         extra_readable: parts.config.sandbox().extra_readable().to_vec(),
         account_env: process.env.clone(),
         signing_key: parts.config.git().signing_key.clone(),
@@ -127,6 +126,9 @@ pub(super) async fn apply_sandbox_with_git(
     let Some(core_rules) = sandbox_rules(&task_places, &agent_config, &run_env) else {
         return Ok(());
     };
+    let core_rules = owner_places
+        .into_iter()
+        .fold(core_rules, agent_core::sandbox::SandboxRules::with_trusted_writable);
     prepare_build_caches(&mut process.env, &task_places.task_dir).await?;
     let support = kernel_support.unwrap_or_else(probe_kernel);
     // The kernel decides first: a host without the Landlock support the rules need is reported as such,
@@ -572,19 +574,20 @@ pub(super) fn foreign_branch_owner(agent: Option<&AgentName>, branch: Option<&Br
     (agent != Some(&owner)).then_some(owner)
 }
 
-/// The `[sandbox] extra_writable` entries for the ref and reflog directories of `owner`'s branch namespace.
+/// The ref and reflog directories of `owner`'s branch namespace, granted writable as places the harness computed.
 ///
-/// They go through the same safety filter as the configured entries.
-fn branch_owner_grants(common: Option<&AbsolutePath>, owner: Option<&AgentName>) -> Result<Vec<SandboxPath>, RunError> {
+/// They must not go through the filter of `[sandbox] extra_writable`: it refuses every place inside the repository's
+/// checkout, where the git common directory of a linked worktree lies (#860).
+fn branch_owner_places(
+    common: Option<&AbsolutePath>,
+    owner: Option<&AgentName>,
+) -> Result<Vec<AbsolutePath>, RunError> {
     let (Some(common), Some(owner)) = (common, owner) else {
         return Ok(Vec::new());
     };
     [AGENT_BRANCH_REF_DIR, AGENT_BRANCH_LOG_DIR]
         .into_iter()
-        .map(|root| {
-            let path = common.as_path().join(root).join(owner.as_str());
-            SandboxPath::from_str(utf8(&path)?).map_err(|source| RunError::Path { path, source })
-        })
+        .map(|root| absolute(&common.as_path().join(root).join(owner.as_str())))
         .collect()
 }
 
