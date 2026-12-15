@@ -445,7 +445,11 @@ pub fn cli_granted_paths(cli: CliKind, account_env: &BTreeMap<EnvName, String>) 
         .chain(optional)
         .filter_map(|name| {
             let dir = account_env_path(account_env, name)?;
-            let granted = if name.starts_with("XDG_") { dir.join("opencode") } else { dir };
+            let granted = if name.starts_with("XDG_") {
+                dir.join("opencode")
+            } else {
+                dir
+            };
             Some((name, granted))
         })
         .collect()
