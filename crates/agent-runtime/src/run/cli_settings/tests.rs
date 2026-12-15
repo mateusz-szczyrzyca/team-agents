@@ -456,3 +456,152 @@ fn clean_shared_account_runs_overlap_and_repair_against_one_baseline() {
     assert_eq!(second.restore().unwrap(), Vec::<PathBuf>::new());
     assert!(!hooks.exists());
 }
+
+/// The five Claude-maintained paths explicitly approved in questions-15.
+const CLAUDE_SYNC_PATHS: [&str; 5] = [
+    "plugins/synced",
+    "plugins/store",
+    "plugins/.last_inuse_sweep",
+    "plugins/plugin-directory-cache-v2.json",
+    "skills/synced",
+];
+
+#[test]
+fn claude_sync_exclusions_follow_only_the_effective_claude_home() {
+    for (cli, variable, expected_home) in [
+        (CliKind::Claude, None, "/fake/home/.claude"),
+        (CliKind::Claude, Some(" /private/claude "), "/private/claude"),
+        (CliKind::Claude, Some("relative"), "/fake/home/.claude"),
+        (CliKind::Codex, None, ""),
+        (CliKind::Gemini, None, ""),
+        (CliKind::Opencode, None, ""),
+    ] {
+        let env = variable
+            .map(|value| BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), value.to_owned())]))
+            .unwrap_or_default();
+        let selection = SettingsRoots::for_cli(cli, Path::new("/fake/home"), &env);
+        let expected = if cli == CliKind::Claude {
+            CLAUDE_SYNC_PATHS
+                .iter()
+                .map(|path| Path::new(expected_home).join(path))
+                .collect()
+        } else {
+            Vec::<PathBuf>::new()
+        };
+        assert_eq!(selection.excluded, expected, "{cli:?} {variable:?}");
+    }
+}
+
+#[test]
+fn claude_sync_writes_and_deletions_are_not_compared_or_repaired() {
+    for relative in CLAUDE_SYNC_PATHS {
+        for present in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let path = home.join(".claude").join(relative);
+            let leaf = if matches!(relative, "plugins/synced" | "plugins/store" | "skills/synced") {
+                path.join("org/manifest.json")
+            } else {
+                path
+            };
+            if present {
+                std::fs::create_dir_all(leaf.parent().unwrap()).unwrap();
+                std::fs::write(&leaf, b"before").unwrap();
+            }
+            let roots = SettingsRoots::for_cli(CliKind::Claude, home, &BTreeMap::new());
+            let copy = SettingsCopy::take(roots, &home.join("backup")).unwrap();
+            std::fs::create_dir_all(leaf.parent().unwrap()).unwrap();
+            std::fs::write(&leaf, b"ordinary CLI update").unwrap();
+            assert_eq!(copy.restore().unwrap(), Vec::<PathBuf>::new(), "{relative} {present}");
+            assert_eq!(std::fs::read(&leaf).unwrap(), b"ordinary CLI update");
+            let copy = SettingsCopy::take(
+                SettingsRoots::for_cli(CliKind::Claude, home, &BTreeMap::new()),
+                &home.join("deletion-backup"),
+            )
+            .unwrap();
+            std::fs::remove_file(&leaf).unwrap();
+            assert_eq!(copy.restore().unwrap(), Vec::<PathBuf>::new(), "deleted {relative}");
+            assert!(!leaf.exists());
+        }
+    }
+}
+
+#[test]
+fn claude_sync_updates_survive_repairs_of_neighboring_protected_payloads() {
+    for relative in CLAUDE_SYNC_PATHS {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let config = home.join(".claude");
+        let tree = relative.split('/').next().unwrap();
+        let protected = config.join(tree).join("installed/hook.sh");
+        std::fs::create_dir_all(protected.parent().unwrap()).unwrap();
+        std::fs::write(&protected, b"trusted command").unwrap();
+        let copy = SettingsCopy::take(
+            SettingsRoots::for_cli(CliKind::Claude, home, &BTreeMap::new()),
+            &home.join("backup"),
+        )
+        .unwrap();
+        let excluded = config.join(relative);
+        std::fs::create_dir_all(excluded.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("/unavailable-sync-target", &excluded).unwrap();
+        let neighbor = config.join(format!("{relative}-extra"));
+        std::fs::write(&neighbor, b"untrusted neighbor").unwrap();
+        std::fs::write(&protected, b"changed command").unwrap();
+        assert_eq!(copy.restore().unwrap(), vec![config.join(tree)], "{relative}");
+        assert_eq!(std::fs::read(&protected).unwrap(), b"trusted command");
+        assert!(!neighbor.exists());
+        assert!(
+            excluded.symlink_metadata().is_ok_and(|meta| meta.is_symlink()),
+            "excluded link removed: {relative}"
+        );
+        assert_eq!(
+            std::fs::read_link(&excluded).unwrap(),
+            Path::new("/unavailable-sync-target")
+        );
+        let next = SettingsCopy::take(
+            SettingsRoots::for_cli(CliKind::Claude, home, &BTreeMap::new()),
+            &home.join("next"),
+        )
+        .unwrap();
+        assert_eq!(next.restore().unwrap(), Vec::<PathBuf>::new());
+    }
+}
+
+#[test]
+fn claude_sync_exclusions_apply_to_legacy_retained_baselines_without_rewriting_them() {
+    for relative in CLAUDE_SYNC_PATHS {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let config = home.join(".claude");
+        let tree = relative.split('/').next().unwrap();
+        let leaf = config.join(relative).join("payload");
+        std::fs::create_dir_all(leaf.parent().unwrap()).unwrap();
+        std::fs::write(&leaf, b"legacy synced state").unwrap();
+        let protected = config.join(tree).join("installed.json");
+        std::fs::write(&protected, b"trusted").unwrap();
+        let trusted = home.join("trusted");
+        take_trusted(
+            settings_paths(CliKind::Claude, home, &BTreeMap::new()),
+            &home.join("legacy"),
+            &trusted,
+        )
+        .unwrap()
+        .restore()
+        .unwrap();
+        let record = trusted.join(trusted_name(&root_identity(&config.join(tree)).unwrap()));
+        let old_record = std::fs::read(&record).unwrap();
+        std::fs::write(&leaf, b"current synced state").unwrap();
+        let next = take_trusted(
+            SettingsRoots::for_cli(CliKind::Claude, home, &BTreeMap::new()),
+            &home.join("next"),
+            &trusted,
+        );
+        assert!(matches!(&next, Ok(_)), "legacy launch rejected: {next:?}");
+        let next = next.unwrap();
+        std::fs::write(&protected, b"modified").unwrap();
+        assert_eq!(next.restore().unwrap(), vec![config.join(tree)]);
+        assert_eq!(std::fs::read(&protected).unwrap(), b"trusted");
+        assert_eq!(std::fs::read(&leaf).unwrap(), b"current synced state");
+        assert_eq!(std::fs::read(&record).unwrap(), old_record);
+    }
+}

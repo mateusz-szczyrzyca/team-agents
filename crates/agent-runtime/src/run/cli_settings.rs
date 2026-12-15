@@ -101,6 +101,34 @@ fn settings_paths(cli: CliKind, home: &Path, env: &BTreeMap<String, String>) -> 
     }
 }
 
+/// Settings roots together with CLI-maintained paths outside the repair boundary.
+#[derive(Debug)]
+struct SettingsRoots {
+    /// Files and trees whose command-bearing contents are protected.
+    paths: Vec<PathBuf>,
+    /// Exact subtrees left to the CLI, relative to its effective configuration home.
+    excluded: Vec<PathBuf>,
+}
+
+impl SettingsRoots {
+    /// Resolves the protection boundary for one CLI account.
+    fn for_cli(cli: CliKind, home: &Path, env: &BTreeMap<String, String>) -> Self {
+        Self {
+            paths: settings_paths(cli, home, env),
+            excluded: Vec::new(),
+        }
+    }
+}
+
+impl From<Vec<PathBuf>> for SettingsRoots {
+    fn from(paths: Vec<PathBuf>) -> Self {
+        Self {
+            paths,
+            excluded: Vec::new(),
+        }
+    }
+}
+
 /// Empty server maps carry no executable settings and are equivalent to an absent key.
 fn protected_mcp_servers(value: &serde_json::Value) -> Option<&serde_json::Value> {
     value
@@ -496,7 +524,7 @@ pub(super) struct SettingsCopy {
 #[derive(Debug)]
 pub(super) struct SettingsPlan {
     /// Executable settings roots for this CLI account.
-    roots: Vec<PathBuf>,
+    roots: SettingsRoots,
     /// Retained account baselines outside every run's writable paths.
     trusted: PathBuf,
     /// Backup directory outside the sandbox's writable tree.
@@ -515,7 +543,7 @@ impl SettingsPlan {
             .iter()
             .map(|(key, value)| (key.as_str().to_owned(), value.clone()))
             .collect();
-        let roots = settings_paths(job.cli, cli_home, &values);
+        let roots = SettingsRoots::for_cli(job.cli, cli_home, &values);
         Self {
             roots,
             destination,
@@ -591,7 +619,7 @@ fn lock_transaction(path: &Path) -> io::Result<std::fs::File> {
 }
 
 /// Checks the common trusted baseline before launch; clean runs can then overlap without contaminating it.
-fn take_trusted(roots: Vec<PathBuf>, destination: &Path, trusted: &Path) -> Result<SettingsCopy, RunError> {
+fn take_trusted(roots: impl Into<SettingsRoots>, destination: &Path, trusted: &Path) -> Result<SettingsCopy, RunError> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -601,7 +629,7 @@ fn take_trusted(roots: Vec<PathBuf>, destination: &Path, trusted: &Path) -> Resu
     let transaction = lock_transaction(&transaction_path).map_err(|error| run_settings_io(trusted, error))?;
     let mut selected = Vec::new();
     let mut records = Vec::new();
-    for path in roots {
+    for path in roots.into().paths {
         let identity = root_identity(&path).map_err(|error| run_settings_io(&path, error))?;
         if records.iter().any(|(prior, _)| prior == &identity) {
             continue; // Repeated optional OpenCode roots share one authoritative record.
@@ -679,14 +707,14 @@ impl SettingsCopy {
     }
 
     /// Copies every present root; missing roots are remembered to remove later additions.
-    fn take(roots: Vec<PathBuf>, destination: &Path) -> io::Result<Self> {
+    fn take(roots: impl Into<SettingsRoots>, destination: &Path) -> io::Result<Self> {
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(destination)?;
         let mut originals = Vec::new();
         let mut budget = Budget::new();
-        for (index, path) in roots.into_iter().enumerate() {
+        for (index, path) in roots.into().paths.into_iter().enumerate() {
             let original = read_entry(&path, &mut budget, 0)?;
             if let Some(entry) = &original {
                 if let Some(link) = linked_path(&path, entry) {
