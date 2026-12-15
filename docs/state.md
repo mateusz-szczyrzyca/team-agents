@@ -217,6 +217,12 @@ once. Confirmation leaves the finding open; non-confirmation closes it as `not_c
 its number. The loader rejects unknown/non-blocker opinion owners and inconsistent statuses. A confirmed
 finding can later become `resolved`; a not-confirmed finding retains its report and stays closed.
 
+The optional `accepted` map of the findings ledger uses permanent finding numbers as keys, and each value holds
+`questions` (the number of a questions file of the round, whose human answer names the finding) and `why` (the lead's
+reason). It is written only for a finding the lead answered with `ACCEPTED — questions-K: why` that the human's answer
+K named; such a finding has the status `accepted_by_human`, which settles it: no lead answer is awaited and no verifier
+is given it. A ledger without the key reads with no acceptances.
+
 
 The optional `opinion_attempts` map uses the same finding numbers as `opinions`. Each value is a nonempty
 list of at most three assignments, oldest first, with `investigator`, `task`, `asked_at` (RFC 3339 or null for
@@ -560,7 +566,7 @@ the tests of the count).
 findings, shared by the items of one pull request. Each entry has a `number` (given by the harness, counting up over the
 pull request in the order the reviews were asked and then the order of the report; it never changes), the `severity`
 (`BLOCKER`, `MAJOR` or `MINOR`), the `rule` ID, the `place`, the `text`, the `check`, the `reporter` (the investigator),
-the review `pass` and the `status` (`open` or `resolved`). `comment` is the id of the harness's one comment on the pull
+the review `pass` and the `status` (`open`, `resolved`, `not_confirmed` or `accepted_by_human`). `comment` is the id of the harness's one comment on the pull
 request, with the list of the findings, which is edited in place; reports that wait for the rest of their pass are
 kept there until the pass is complete. A finding is resolved when every reviewer of a later pass says so. The numbers are exactly 1, 2, … in order; a state whose ledger has a duplicate, a gap or another order is refused when read. An item
 without `findings` belongs to a round opened by an earlier daemon. The optional `review_count` is at least two:

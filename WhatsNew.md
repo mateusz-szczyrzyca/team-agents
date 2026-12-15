@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.326.0 · agent-core 0.281.0 · agent-runtime 0.230.0 — 15.12.2026 — PR #856
+
+### New features
+- [agent] [agent-core] [agent-runtime] A finding that you accepted as a known limitation in your answer to a questions file can now be answered as accepted by the lead (`FINDING 3: ACCEPTED — questions-2: why`); it no longer holds the pull request.
+
 ## agent 0.325.0 · agent-core 0.280.0 · agent-runtime 0.229.0 — 15.12.2026 — PR #852
 
 ### Bug fixes

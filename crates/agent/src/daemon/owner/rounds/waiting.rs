@@ -632,7 +632,7 @@ fn lead_branch_pr(team: &Team, lead: &Member) -> Option<PrNumber> {
 /// The tasks whose runs the work of `round` is waiting for or is done by, each once: the members that ran in it, the
 /// member its item is given to, which has a run to come before it ever names the round, and the lead, who is given a
 /// run of every item's round.
-fn round_tasks<'team>(team: &'team Team, round: &Round) -> Vec<&'team Member> {
+pub(super) fn round_tasks<'team>(team: &'team Team, round: &Round) -> Vec<&'team Member> {
     let assignee = round
         .item()
         .and_then(|item| team.item(item))

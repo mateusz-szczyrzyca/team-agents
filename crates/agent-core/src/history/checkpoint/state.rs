@@ -382,6 +382,7 @@ fn done(input: &StateInput<'_>, told: &[Told<'_>], steps: &[StepFacts]) -> Strin
             FindingStatus::Open => continue,
             FindingStatus::Resolved => "resolved",
             FindingStatus::NotConfirmed => "not confirmed",
+            FindingStatus::AcceptedByHuman => "accepted by the human",
         };
         lines.push(format!(
             "Finding #{} {word} — {}",

@@ -696,3 +696,33 @@ fn awaits_lead_answer_matches_answerable_finding_states() {
         );
     }
 }
+
+#[test]
+fn an_accepted_finding_with_a_confirmed_opinion_is_kept_across_a_save() {
+    let mut ledger = ledger(Severity::Blocker);
+    let n = NonZeroU32::MIN;
+    let task: TaskId = "task-20261111-193007-k3x9".parse().unwrap();
+    let by: InvestigatorName = "inv-opus".parse().unwrap();
+    let report = OpinionReport {
+        outcome: Outcome::Confirmed,
+        evidence: "read café.rs: branch is live".to_owned().try_into().unwrap(),
+    };
+    assert_eq!(ledger.request_opinion(n, request()), Ok(()));
+    assert_eq!(ledger.assign_opinion(n, by, task.clone()), Ok(()));
+    assert_eq!(ledger.record_opinion(n, &task, report), Ok(()));
+    let mut accepted = crate::review_response::opinion::HumanAcceptances::default();
+    accepted.insert(NonZeroU32::new(8).unwrap(), n);
+
+    let answers = ledger.answer_opinions_accepting(
+        "FINDING 1: ACCEPTED — questions-8: known limitation",
+        NonZeroU32::MIN,
+        &request().head,
+        crate::review_response::opinion::Permission::Disabled,
+        &accepted,
+    );
+
+    assert!(answers.is_ok(), "{answers:?}");
+    let saved = serde_json::to_string(&ledger).unwrap();
+    let restored: Findings = serde_json::from_str(&saved).expect("the ledger reloads after the acceptance");
+    assert_eq!(restored.entries()[0].status, FindingStatus::AcceptedByHuman);
+}

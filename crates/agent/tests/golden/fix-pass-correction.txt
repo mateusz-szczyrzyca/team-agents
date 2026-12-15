@@ -13,7 +13,9 @@ FINDING 99: FIXED
 
 Open findings you must answer and the allowed forms:
 FINDING 1: FIXED or EXPLAINED — why
+ACCEPTED — questions-K: why (only when your questions-K, answered by the human in this round, names this finding and the human accepted it)
 FINDING 3: FIXED or EXPLAINED — why
+ACCEPTED — questions-K: why (only when your questions-K, answered by the human in this round, names this finding and the human accepted it)
 
 
 After FIXED or RESOLVED, optionally add ` — reason`, ` - reason`, or `: reason`.
