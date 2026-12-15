@@ -478,6 +478,87 @@ fn team_and_reviewer_and_worker_teammate_places_are_read_only_in_full_mode() {
     );
 }
 
+/// The grants of `list` that cover `target`: equal to it or one of its ancestors.
+fn grants_covering(list: &[AbsolutePath], target: &str) -> Vec<String> {
+    let target = Path::new(target);
+    list.iter()
+        .filter(|grant| target.starts_with(grant.as_path()))
+        .map(|grant| grant.as_path().display().to_string())
+        .collect()
+}
+
+#[test]
+fn full_mode_teammate_grants_its_entries_and_never_its_tmp_or_cache() {
+    let mut reviewer_task = base_task();
+    reviewer_task.worktree = None;
+    reviewer_task.git_common_dir = None;
+    reviewer_task.git_worktree_dir = None;
+    reviewer_task.teammate_places = vec![
+        TeammatePlaces {
+            task_dir: abs("/home/dev/agents-home/tasks/task-b"),
+            worktree: Some(abs("/home/dev/agents-home/worktrees/team-agents/task-b")),
+        },
+        TeammatePlaces {
+            task_dir: abs("/home/dev/agents-home/tasks/task-d"),
+            worktree: None,
+        },
+    ];
+    reviewer_task.teammate_entries = vec![
+        abs("/home/dev/agents-home/tasks/task-b/split-proposal-1.json"),
+        abs("/home/dev/agents-home/tasks/task-d/prompt.md"),
+        // Listed by a caller by mistake: the private directories are refused, whatever the list says.
+        abs("/home/dev/agents-home/tasks/task-b/tmp"),
+        abs("/home/dev/agents-home/tasks/task-b/cache"),
+        // Not a direct child of a teammate's task directory: refused.
+        abs("/home/dev/agents-home/tasks/task-b/cache/serena"),
+        abs("/home/dev/agents-home/tasks/task-c/prompt.md"),
+    ];
+
+    let rules = sandbox_rules(
+        &reviewer_task,
+        &base_agent(CliKind::Gemini, SandboxMode::Full),
+        &base_env(),
+    )
+    .expect("reviewer rules");
+    let read = rules.readable().expect("full readable");
+
+    assert_all_present(
+        read,
+        &[
+            "/home/dev/agents-home/tasks/task-b/split-proposal-1.json",
+            "/home/dev/agents-home/tasks/task-d/prompt.md",
+            "/home/dev/agents-home/worktrees/team-agents/task-b",
+        ],
+        "teammate readable",
+    );
+    assert_none_present(
+        read,
+        &[
+            "/home/dev/agents-home/tasks/task-b",
+            "/home/dev/agents-home/tasks/task-b/tmp",
+            "/home/dev/agents-home/tasks/task-b/cache",
+            "/home/dev/agents-home/tasks/task-b/cache/serena",
+            "/home/dev/agents-home/tasks/task-c/prompt.md",
+        ],
+        "teammate readable",
+    );
+    for private in [
+        "/home/dev/agents-home/tasks/task-b/tmp/x",
+        "/home/dev/agents-home/tasks/task-b/cache/serena/serena_config.yml",
+    ] {
+        assert_eq!(
+            grants_covering(read, private),
+            Vec::<String>::new(),
+            "a teammate's private file {private} is under no readable grant"
+        );
+    }
+    assert_eq!(
+        grants_covering(rules.writable(), "/home/dev/agents-home/tasks/task-b/split-proposal-1.json"),
+        Vec::<String>::new(),
+        "nothing of a teammate's is writable"
+    );
+}
+
 #[test]
 fn forbidden_paths_are_never_returned_even_when_supplied_as_extras_or_env() {
     let forbidden_inputs: &[&str] = &[

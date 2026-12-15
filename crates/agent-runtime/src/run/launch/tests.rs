@@ -634,6 +634,67 @@ mod sandbox_prepare_tests {
     }
 
     #[tokio::test]
+    async fn prepare_grants_a_teammates_entries_in_full_mode_and_never_its_tmp_or_cache() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        let mate_task_dir = home_root.join("tasks/task-20261209-100000-m1m2");
+        let quiet_task_dir = home_root.join("tasks/task-20261209-100000-q1q2");
+        let mate_wt = dir.path().join("mate-wt");
+        let outside = dir.path().join("outside-secret");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+        std::fs::create_dir_all(mate_task_dir.join("tmp")).expect("mate tmp");
+        std::fs::create_dir_all(mate_task_dir.join("cache/serena")).expect("mate serena");
+        std::fs::create_dir_all(&quiet_task_dir).expect("quiet task");
+        std::fs::create_dir_all(&mate_wt).expect("mate wt");
+        std::fs::write(mate_task_dir.join("split-proposal-1.json"), "{}").expect("proposal");
+        std::fs::write(mate_task_dir.join("tmp/x"), "another task's temporary file").expect("tmp file");
+        std::fs::write(
+            mate_task_dir.join("cache/serena/serena_config.yml"),
+            "another task's Serena",
+        )
+        .expect("serena file");
+        std::fs::write(quiet_task_dir.join("prompt.md"), "no private directories").expect("prompt");
+        std::fs::write(&outside, "outside the task").expect("outside");
+        std::os::unix::fs::symlink(&outside, mate_task_dir.join("link")).expect("symlink");
+
+        let (parts, job, mut ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"full\"\n").await;
+        ctx.teammate_places.push(TeammatePlaces {
+            task_dir: abs(&mate_task_dir),
+            worktree: Some(abs(&mate_wt)),
+        });
+        ctx.teammate_places.push(TeammatePlaces {
+            task_dir: abs(&quiet_task_dir),
+            worktree: None,
+        });
+
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("full mode prepares");
+
+        let rules_file = parts.store.home().sandbox_rules_file(&job.task);
+        let rules_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&rules_file).expect("read rules")).expect("json");
+        let readable = rules_json["readable"].as_array().expect("readable list in full mode");
+        let granted = |path: &Path| readable.iter().any(|v| v.as_str() == path.to_str());
+        let covered = |path: &Path| {
+            readable
+                .iter()
+                .any(|v| v.as_str().is_some_and(|grant| path.starts_with(grant)))
+        };
+        assert!(granted(&mate_task_dir.join("split-proposal-1.json")));
+        assert!(granted(&quiet_task_dir.join("prompt.md")));
+        assert!(granted(&mate_wt));
+        assert!(!covered(&mate_task_dir.join("tmp/x")));
+        assert!(!covered(&mate_task_dir.join("cache/serena/serena_config.yml")));
+        assert!(!covered(&mate_task_dir.join("link")));
+        assert!(!covered(&outside));
+    }
+
+    #[tokio::test]
     async fn prepare_keeps_the_bus_directory_out_of_writes_and_full_and_connects_only_the_relay() {
         let cases = [
             ("writes", None),
