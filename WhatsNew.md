@@ -9,12 +9,6 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
-## agent 0.327.0 · agent-core 0.282.0 · agent-runtime 0.232.0 — 15.12.2026 — PR #857
-
-### Bug fixes
-- [agent] [agent-runtime] The checks before review, the base update and the start of a new item take the base from GitHub itself, so an agent that moves the local copy of the base can no longer shrink a round's diff; a moved copy is set back and logged.
-- [agent-core] A warning records both commits when the local copy of the base differs from the remote.
-
 ## agent-runtime 0.231.0 — 15.12.2026 — PR #861
 
 ### Bug fixes
