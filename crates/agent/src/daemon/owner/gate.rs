@@ -348,7 +348,7 @@ impl Owner {
             .max();
         Ok(Planned {
             team: found.team.id().clone(),
-            role: found.member.role(),
+            role: Some(found.role),
             worktree,
             command: configured.gate.clone(),
             timeout: configured.gate_timeout_minutes.as_duration(),
