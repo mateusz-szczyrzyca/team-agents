@@ -1339,3 +1339,32 @@ fn cli_socket_root_is_a_tam_directory_under_the_given_temporary_directory() {
         Path::new("/var/tmp/scratch/tam")
     );
 }
+
+#[test]
+fn teammate_entries_are_listed_apart_from_the_readable_places() {
+    let mut reviewer_task = base_task();
+    reviewer_task.worktree = None;
+    reviewer_task.git_common_dir = None;
+    reviewer_task.git_worktree_dir = None;
+    reviewer_task.teammate_places = vec![TeammatePlaces {
+        task_dir: abs("/home/dev/agents-home/tasks/task-b"),
+        worktree: None,
+    }];
+    reviewer_task.teammate_entries = vec![
+        abs("/home/dev/agents-home/tasks/task-b/split-proposal-1.json"),
+        // Private: never listed, so it is never opened for a teammate grant.
+        abs("/home/dev/agents-home/tasks/task-b/tmp"),
+    ];
+
+    let rules = sandbox_rules(
+        &reviewer_task,
+        &base_agent(CliKind::Gemini, SandboxMode::Full),
+        &base_env(),
+    )
+    .expect("reviewer rules");
+
+    assert_eq!(
+        rules.teammate_readable(),
+        [abs("/home/dev/agents-home/tasks/task-b/split-proposal-1.json")].as_slice()
+    );
+}
