@@ -154,3 +154,162 @@ async fn conflicted_merge_of_new_remote_base_excludes_base_only_files() {
         Some(&remote)
     );
 }
+
+#[tokio::test]
+async fn reopening_conflict_review_discards_the_ended_cycles_base() {
+    use agent_core::state::ItemPhase;
+
+    let mut world = World::new().await;
+    assert_eq!(world.changes().await, Vec::new());
+    let item = world.approve();
+    let remote = world.advance_remote();
+    world
+        .owner
+        .apply_lead_change(
+            super::ConflictResolution {
+                team: &team_id(0),
+                items: &[item],
+                pr: world.pr.number,
+                approved_head: &world.approved,
+                changed: vec!["unreviewed.txt".parse().unwrap()],
+            },
+            at(30),
+            &mut super::Look::default(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        world.owner.parts.state.team(&team_id(0)).unwrap().item(item).unwrap().phase(),
+        ItemPhase::InReview { reviews, .. } if reviews.is_empty()
+    ));
+    let lead = world.owner.lead_of(&team_id(0)).unwrap();
+    let git = world.owner.worktree_git(&lead.repo, &lead.task, &lead.agent).unwrap();
+    assert_eq!(
+        world
+            .owner
+            .conflict_base_tip((team_id(0), world.pr.number), &repo(), &git)
+            .await
+            .unwrap(),
+        remote
+    );
+}
+
+impl World {
+    /// Installs an approved item before exercising a review reopen path.
+    fn approve(&mut self) -> agent_core::ids::ItemId {
+        use agent_core::state::ItemPhase;
+        use agent_core::status::ReviewVerdict;
+        let item = "1.1".parse().unwrap();
+        {
+            let mut team = self.owner.parts.state.team_mut(&team_id(0)).unwrap();
+            team.open_round("round-20261215-090000-abcd".parse().unwrap(), Some(item), at(2))
+                .unwrap();
+            team.advance_item(
+                item,
+                ItemPhase::InProgress {
+                    assignee: "claude-1".parse().unwrap(),
+                    branch: self.pr.branch.clone(),
+                },
+            )
+            .unwrap();
+            team.advance_item(
+                item,
+                ItemPhase::InReview {
+                    pr: self.pr.clone(),
+                    reviews: vec![crate::fixtures::review("inv-1", 2)],
+                },
+            )
+            .unwrap();
+            team.item_mut(item)
+                .unwrap()
+                .submit_review(&task(2), ReviewVerdict::Approve, at(21))
+                .unwrap();
+            let reviews = match team.item(item).unwrap().phase() {
+                ItemPhase::InReview { reviews, .. } => Some(reviews.clone()),
+                _ => None,
+            }
+            .expect("the pull request is in review");
+            team.advance_item(
+                item,
+                ItemPhase::Approved {
+                    pr: self.pr.clone(),
+                    reviews,
+                },
+            )
+            .unwrap();
+        }
+        item
+    }
+
+    /// Advances the remote without merging it into the approved topic.
+    fn advance_remote(&self) -> CommitId {
+        raw(&self.checkout, &["checkout", "-q", "main"]);
+        raw(&self.checkout, &["commit", "-qm", "Remote advanced", "--allow-empty"]);
+        raw(&self.checkout, &["push", "-q", "origin", "main"]);
+        let remote: CommitId = raw(&self.checkout, &["rev-parse", "HEAD"]).parse().unwrap();
+        raw(&self.checkout, &["checkout", "-q", "topic"]);
+        remote
+    }
+}
+
+/// The reason approval must be re-established before a merge.
+enum ApprovalLoss {
+    /// The harness has no retained reviewed head.
+    MissingReviewedHead,
+    /// The branch contains an additional non-base commit.
+    ForeignCommit,
+}
+
+/// Both approval reopen paths must end the prior conflict cycle.
+async fn approval_loss_discards_snapshot(loss: ApprovalLoss) {
+    let mut world = World::new().await;
+    let item = world.approve();
+    assert_eq!(world.changes().await, Vec::new());
+    let lead = world.owner.lead_of(&team_id(0)).unwrap();
+    let git = world.owner.worktree_git(&lead.repo, &lead.task, &lead.agent).unwrap();
+    match loss {
+        ApprovalLoss::MissingReviewedHead => {}
+        ApprovalLoss::ForeignCommit => {
+            git.record_reviewed(&world.pr.branch, &world.approved).await.unwrap();
+            raw(&world.checkout, &["commit", "-qm", "Foreign commit", "--allow-empty"]);
+        }
+    }
+    let remote = world.advance_remote();
+    assert_eq!(
+        world
+            .owner
+            .base_ready_for_merge(
+                &team_id(0),
+                &lead,
+                &world.pr,
+                &[item],
+                at(30),
+                &mut super::Look::default()
+            )
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(matches!(
+        world.owner.parts.state.team(&team_id(0)).unwrap().item(item).unwrap().phase(),
+        agent_core::state::ItemPhase::InReview { reviews, .. } if reviews.is_empty()
+    ));
+    assert_eq!(
+        world
+            .owner
+            .conflict_base_tip((team_id(0), world.pr.number), &repo(), &git)
+            .await
+            .unwrap(),
+        remote
+    );
+}
+
+#[tokio::test]
+async fn missing_reviewed_head_discards_the_ended_cycles_base() {
+    approval_loss_discards_snapshot(ApprovalLoss::MissingReviewedHead).await;
+}
+
+#[tokio::test]
+async fn foreign_commit_discards_the_ended_cycles_base() {
+    approval_loss_discards_snapshot(ApprovalLoss::ForeignCommit).await;
+}
