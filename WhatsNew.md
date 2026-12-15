@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.324.0 — 14.12.2026 — PR #854
+
+### Bug fixes
+- [agent] A save of a questions file made while the daemon refreshes it with the run's new text is no longer overwritten.
+
 ## agent 0.323.0 — 14.12.2026 — PR #855
 
 ### Bug fixes
