@@ -3321,12 +3321,9 @@ async fn a_second_done_at_the_same_tip_posts_no_new_notice() {
         .filter(|row| row.event() == LogEvent::MemberFinishedRepeat)
         .collect();
     assert_eq!(repeats.len(), 1, "{repeats:?}");
+    assert_eq!(repeats[0].team(), Some(&team));
+    assert_eq!(repeats[0].task(), Some(&tasks[1]));
     let fields = repeats[0].fields();
-    assert_eq!(fields.get("team").and_then(|value| value.as_str()), Some(team.as_str()));
-    assert_eq!(
-        fields.get("task").and_then(|value| value.as_str()),
-        Some(tasks[1].as_str())
-    );
     assert_eq!(fields.get("item").and_then(|value| value.as_str()), Some("1.1"));
     assert_eq!(fields.get("head").and_then(|value| value.as_str()), Some(head.as_str()));
 }
