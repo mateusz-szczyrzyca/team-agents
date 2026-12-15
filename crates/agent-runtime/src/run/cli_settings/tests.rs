@@ -442,3 +442,17 @@ fn trusted_snapshot_run_error_reports_the_nested_settings_path() {
     let result = take_trusted(vec![skills], &dir.path().join("backup"), &dir.path().join("trusted"));
     assert!(matches!(result, Err(RunError::CliSettings { path, .. }) if path == link));
 }
+
+#[test]
+fn clean_shared_account_runs_overlap_and_repair_against_one_baseline() {
+    let dir = tempfile::tempdir().unwrap();
+    let hooks = dir.path().join("hooks");
+    let trusted = dir.path().join("trusted");
+    let first = take_trusted(vec![hooks.clone()], &dir.path().join("first"), &trusted).unwrap();
+    let second = take_trusted(vec![hooks.clone()], &dir.path().join("second"), &trusted).unwrap();
+    std::fs::create_dir(&hooks).unwrap();
+    std::fs::write(hooks.join("x"), b"planted while both runs are active").unwrap();
+    assert_eq!(first.restore().unwrap(), vec![hooks.clone()]);
+    assert_eq!(second.restore().unwrap(), Vec::<PathBuf>::new());
+    assert!(!hooks.exists());
+}
