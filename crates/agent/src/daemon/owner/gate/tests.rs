@@ -12,7 +12,7 @@ use agent_runtime::run::WatchdogHold;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-use super::super::fixture::{Daemon, PATIENCE, pair_state};
+use super::super::fixture::{Daemon, PATIENCE, pair_state, reviewed_pair_state};
 use super::super::{Message, Owner};
 use crate::client::ClientError;
 use crate::daemon::gate::{GateJob, GateQueue, QUEUE};
@@ -884,4 +884,36 @@ async fn a_harness_own_gate_that_fails_wakes_nobody() {
     owner.gate_answer_done(joined).unwrap();
 
     assert!(owner.outbox.is_empty(), "{:?}", owner.outbox);
+}
+
+#[tokio::test]
+async fn a_gate_job_carries_the_role_of_its_task_for_a_member_a_reviewer_and_an_investigator() {
+    let mut state = reviewed_pair_state();
+    state
+        .add_reviewer(
+            &team_id(0),
+            crate::fixtures::member(4, crate::fixtures::investigator("inv-2"))
+                .with_role(agent_core::kinds::Role::Investigator),
+        )
+        .unwrap();
+    for n in [2, 3, 4] {
+        record_ended_run(
+            &mut state,
+            &task(n),
+            agent_core::status::RunOutcome::Sleeping,
+            TaskStatus::Waiting,
+        );
+    }
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, mut waiting) = queued_owner(&daemon).await;
+
+    for (n, role) in [
+        (2, agent_core::kinds::Role::Member),
+        (3, agent_core::kinds::Role::Reviewer),
+        (4, agent_core::kinds::Role::Investigator),
+    ] {
+        let _answer = ask(&mut owner, n).await;
+        let job = waiting.try_recv().unwrap();
+        assert_eq!(job.role, role, "the gate of task {n}");
+    }
 }
