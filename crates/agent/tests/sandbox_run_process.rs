@@ -1204,16 +1204,15 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             cli.display()
         ))
         .expect("config");
-        let secrets =
-            Secrets::parse(
-                &format!(
-                    "[agent_env]\nHOME = \"{}\"\nCLAUDE_CONFIG_DIR = \"{}\"\n",
-                    fake_home.display(),
-                    fake_home.join(".claude-agent").display()
-                ),
-                0o600,
-            )
-            .expect("secrets");
+        let secrets = Secrets::parse(
+            &format!(
+                "[agent_env]\nHOME = \"{}\"\nCLAUDE_CONFIG_DIR = \"{}\"\n",
+                fake_home.display(),
+                fake_home.join(".claude-agent").display()
+            ),
+            0o600,
+        )
+        .expect("secrets");
         let texts = HarnessPrompts::load(&prompts_src(), &Language::default())
             .await
             .expect("prompts");

@@ -1050,14 +1050,17 @@ claude = \"/usr/bin/true\"
         let mut no_landlock_spec = crate::process::ProcessSpec {
             program: Program::from_str("/usr/bin/true").expect("program"),
             args: Vec::new(),
-            env: BTreeMap::from([(
-                agent_core::config::EnvName::from_str("HOME").expect("env"),
-                fake_home.display().to_string(),
-            ), (
-                // A sandboxed claude run needs its variable (item 4.1); the refusal is checked before the kernel.
-                agent_core::config::EnvName::from_str("CLAUDE_CONFIG_DIR").expect("env"),
-                fake_home.join(".claude-agent").display().to_string(),
-            )]),
+            env: BTreeMap::from([
+                (
+                    agent_core::config::EnvName::from_str("HOME").expect("env"),
+                    fake_home.display().to_string(),
+                ),
+                (
+                    // A sandboxed claude run needs its variable (item 4.1); the refusal is checked before the kernel.
+                    agent_core::config::EnvName::from_str("CLAUDE_CONFIG_DIR").expect("env"),
+                    fake_home.join(".claude-agent").display().to_string(),
+                ),
+            ]),
             working_dir: abs(&worktree),
             stdout_file: home_root.join("stdout.log"),
             stderr_file: home_root.join("stderr.log"),
@@ -1085,14 +1088,17 @@ claude = \"/usr/bin/true\"
         let mut full_spec = crate::process::ProcessSpec {
             program: Program::from_str("/usr/bin/true").expect("program"),
             args: Vec::new(),
-            env: BTreeMap::from([(
-                agent_core::config::EnvName::from_str("HOME").expect("env"),
-                fake_home.display().to_string(),
-            ), (
-                // A sandboxed claude run needs its variable (item 4.1); the refusal is checked before the kernel.
-                agent_core::config::EnvName::from_str("CLAUDE_CONFIG_DIR").expect("env"),
-                fake_home.join(".claude-agent").display().to_string(),
-            )]),
+            env: BTreeMap::from([
+                (
+                    agent_core::config::EnvName::from_str("HOME").expect("env"),
+                    fake_home.display().to_string(),
+                ),
+                (
+                    // A sandboxed claude run needs its variable (item 4.1); the refusal is checked before the kernel.
+                    agent_core::config::EnvName::from_str("CLAUDE_CONFIG_DIR").expect("env"),
+                    fake_home.join(".claude-agent").display().to_string(),
+                ),
+            ]),
             working_dir: abs(&worktree),
             stdout_file: home_root.join("stdout.log"),
             stderr_file: home_root.join("stderr.log"),
@@ -1160,14 +1166,17 @@ claude = \"/usr/bin/true\"
         let mut no_landlock_spec = crate::process::ProcessSpec {
             program: Program::from_str("/usr/bin/true").expect("program"),
             args: Vec::new(),
-            env: BTreeMap::from([(
-                agent_core::config::EnvName::from_str("HOME").expect("env"),
-                fake_home.display().to_string(),
-            ), (
-                // A sandboxed claude run needs its variable (item 4.1); the refusal is checked before the kernel.
-                agent_core::config::EnvName::from_str("CLAUDE_CONFIG_DIR").expect("env"),
-                fake_home.join(".claude-agent").display().to_string(),
-            )]),
+            env: BTreeMap::from([
+                (
+                    agent_core::config::EnvName::from_str("HOME").expect("env"),
+                    fake_home.display().to_string(),
+                ),
+                (
+                    // A sandboxed claude run needs its variable (item 4.1); the refusal is checked before the kernel.
+                    agent_core::config::EnvName::from_str("CLAUDE_CONFIG_DIR").expect("env"),
+                    fake_home.join(".claude-agent").display().to_string(),
+                ),
+            ]),
             working_dir: abs(&worktree),
             stdout_file: home_root.join("stdout.log"),
             stderr_file: home_root.join("stderr.log"),
@@ -1195,14 +1204,17 @@ claude = \"/usr/bin/true\"
         let mut full_spec = crate::process::ProcessSpec {
             program: Program::from_str("/usr/bin/true").expect("program"),
             args: Vec::new(),
-            env: BTreeMap::from([(
-                agent_core::config::EnvName::from_str("HOME").expect("env"),
-                fake_home.display().to_string(),
-            ), (
-                // A sandboxed claude run needs its variable (item 4.1); the refusal is checked before the kernel.
-                agent_core::config::EnvName::from_str("CLAUDE_CONFIG_DIR").expect("env"),
-                fake_home.join(".claude-agent").display().to_string(),
-            )]),
+            env: BTreeMap::from([
+                (
+                    agent_core::config::EnvName::from_str("HOME").expect("env"),
+                    fake_home.display().to_string(),
+                ),
+                (
+                    // A sandboxed claude run needs its variable (item 4.1); the refusal is checked before the kernel.
+                    agent_core::config::EnvName::from_str("CLAUDE_CONFIG_DIR").expect("env"),
+                    fake_home.join(".claude-agent").display().to_string(),
+                ),
+            ]),
             working_dir: abs(&worktree),
             stdout_file: home_root.join("stdout.log"),
             stderr_file: home_root.join("stderr.log"),
