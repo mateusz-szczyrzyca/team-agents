@@ -537,7 +537,7 @@ impl Owner {
                     "the saved questions file cannot be read"
                 );
                 // The save was not looked at: the run that put the questions is not noted as judged.
-                return Ok(Judged::Unreadable);
+                return Ok(Judged::NotLookedAt);
             }
         };
         match questions::judge(&loaded.file) {
@@ -669,14 +669,24 @@ impl Owner {
         }
     }
 
-    /// Keeps the refusal of the save of questions `number` of `task` when it was not judged, and forgets it when it was:
-    /// a judged save is not judged again.
+    /// Keeps the refusal of the save of questions `number` of `task` when the history refused it, and forgets the refusal
+    /// of those questions when the save was judged or its file cannot be read: a judged save is not judged again.
     fn note_judgement(&mut self, task: &TaskId, number: NonZeroU32, judged: Judged) {
         match judged {
             Judged::Unreadable => self.keep_refused(task, number),
-            Judged::Settled => {
-                self.refused_saves.remove(task);
-            }
+            Judged::Settled | Judged::NotLookedAt => self.forget_refused(task, number),
+        }
+    }
+
+    /// Forgets the refusal kept for questions `number` of `task`. A save of other questions, which the task does not wait
+    /// for, leaves it: the refused answers of the questions the task waits for are still to be taken.
+    fn forget_refused(&mut self, task: &TaskId, number: NonZeroU32) {
+        if self
+            .refused_saves
+            .get(task)
+            .is_some_and(|refused| refused.number == number)
+        {
+            self.refused_saves.remove(task);
         }
     }
 
