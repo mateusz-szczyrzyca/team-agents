@@ -195,7 +195,7 @@ fn isolate_global_git_config(env: &mut BTreeMap<EnvName, String>) -> Result<(), 
 struct PrivateDirs {
     /// `<task dir>/tmp`: the run's TMPDIR, TMP and TEMP.
     temp: AbsolutePath,
-    /// `<task dir>/cache/serena`: the run's SERENA_HOME.
+    /// `<task dir>/cache/serena`: the run's `SERENA_HOME`.
     serena: AbsolutePath,
     /// The socket directory of a CLI that binds under `/tmp`; `None` for a CLI that does not.
     socket: Option<AbsolutePath>,
@@ -327,7 +327,7 @@ async fn create_socket_dir(socket: &AbsolutePath, task_dir: &AbsolutePath) -> Re
 }
 
 /// Names the run's private directories in its environment (item 7.1): TMPDIR, TMP and TEMP name the task's `tmp`,
-/// SERENA_HOME its Serena home, and the CLI's socket variable its socket directory. They win over the account's and the
+/// `SERENA_HOME` its Serena home, and the CLI's socket variable its socket directory. They win over the account's and the
 /// secrets' variables of the same names: a variable of the human's must not move the run's files out of its task.
 fn name_private_dirs(env: &mut BTreeMap<EnvName, String>, cli: CliKind, dirs: &PrivateDirs) -> Result<(), RunError> {
     let temp = dirs.temp.as_path().display().to_string();
