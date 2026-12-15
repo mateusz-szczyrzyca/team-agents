@@ -233,6 +233,8 @@ pub enum AutopilotPrompt {
     ReviewResponseExplain,
     /// Correction requiring a code fix.
     ReviewResponseFixed,
+    /// The lead's answer accepting a finding the human accepted as a known limitation in a questions file (#842).
+    ReviewResponseAccepted,
     /// The one-time explanation protocol.
     ReviewFixResponse,
     /// Tell a lead woken during an open fix pass that the pass is still open and its response is due.
@@ -410,6 +412,7 @@ impl AutopilotPrompt {
         Self::ReviewResponseNumbers,
         Self::ReviewResponseExplain,
         Self::ReviewResponseFixed,
+        Self::ReviewResponseAccepted,
         Self::ReviewFixResponse,
         Self::ReviewFixPassOpen,
         Self::ReviewFixPassFile,
@@ -583,6 +586,7 @@ impl AutopilotPrompt {
             Self::ReviewResponseNumbers => "harness/review/response-numbers.md",
             Self::ReviewResponseExplain => "harness/review/response-explain.md",
             Self::ReviewResponseFixed => "harness/review/response-fixed.md",
+            Self::ReviewResponseAccepted => "harness/review/response-accepted.md",
             Self::ReviewResponseInvalid => "harness/review/response-invalid.md",
             Self::ReviewMistakeVerdict => "harness/review/mistake-verdict.md",
             Self::ReviewMistakeMalformed => "harness/review/mistake-malformed.md",
@@ -662,6 +666,7 @@ impl AutopilotPrompt {
             | Self::ReviewResponseNumbers
             | Self::ReviewResponseExplain
             | Self::ReviewResponseFixed
+            | Self::ReviewResponseAccepted
             | Self::ReviewSeverityBlocker
             | Self::ReviewSeverityMajor
             | Self::ReviewSeverityMinor

@@ -659,5 +659,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
     Migration {
         version: 75,
         sql: include_str!("075-records-moved-event.sql"),
+    },    Migration {
+        version: 76,
+        sql: include_str!("076-acceptance-copy-event.sql"),
     },
 ];

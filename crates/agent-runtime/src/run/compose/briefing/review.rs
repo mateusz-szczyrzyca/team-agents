@@ -143,11 +143,21 @@ fn findings_text(findings: &BriefingFindings<'_>) -> String {
         BriefingFindings::Ledger(ledger) => {
             let (open, closed): (Vec<_>, Vec<_>) =
                 ledger.iter().partition(|finding| finding.status == FindingStatus::Open);
+            let (accepted, closed): (Vec<_>, Vec<_>) = closed
+                .into_iter()
+                .partition(|finding| finding.status == FindingStatus::AcceptedByHuman);
             let mut lines: Vec<String> = open.into_iter().map(finding_line).collect();
             if !closed.is_empty() {
                 lines.push(format!(
                     "{} resolved or not confirmed findings left out: see the pull request.",
                     closed.len()
+                ));
+            }
+            if !accepted.is_empty() {
+                lines.push(format!(
+                    "{} finding{} accepted by the human left out: see the pull request.",
+                    accepted.len(),
+                    if accepted.len() == 1 { "" } else { "s" }
                 ));
             }
             lines.join("\n")
@@ -182,6 +192,7 @@ const fn status_word(status: FindingStatus) -> &'static str {
         FindingStatus::Open => "open",
         FindingStatus::Resolved => "resolved",
         FindingStatus::NotConfirmed => "not confirmed",
+        FindingStatus::AcceptedByHuman => "accepted by the human",
     }
 }
 

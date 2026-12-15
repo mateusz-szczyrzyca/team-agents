@@ -153,6 +153,74 @@ async fn not_confirmed_blocker_shows_its_state_and_reporter_in_its_entry() {
     assert_eq!(text_line(&comment, 1), "fix café");
 }
 
+#[tokio::test]
+async fn accepted_blocker_shows_the_questions_that_name_it_and_the_lead_s_reason() {
+    let texts = load_texts().await;
+    let ledger = Findings::new(vec![RecordedFinding {
+        number: NonZeroU32::MIN,
+        finding: Finding {
+            severity: Severity::Blocker,
+            rule: "ERR-3".into(),
+            place: "src/lib.rs:42".into(),
+            text: "fix café".into(),
+            check: "read src/lib.rs:42".into(),
+        },
+        reporter: "inv-codex".parse().unwrap(),
+        pass: NonZeroU32::MIN,
+        status: FindingStatus::AcceptedByHuman,
+    }])
+    .unwrap();
+    // The acceptance is recorded in the ledger's own format, as a fix response leaves it.
+    let mut value = serde_json::to_value(&ledger).unwrap();
+    value["accepted"] = serde_json::json!({"1": {"questions": 8, "why": "known limitation"}});
+    let ledger: Findings = serde_json::from_value(value).unwrap();
+
+    let comment = comment(&texts, &ledger).unwrap();
+
+    let entry = comment
+        .lines()
+        .find(|line| line.starts_with("**1** "))
+        .expect("the finding has an entry");
+    assert!(
+        entry.contains("· accepted by the human (questions-8): known limitation · inv-codex"),
+        "{entry}"
+    );
+}
+
+#[tokio::test]
+async fn an_acceptance_reason_with_markup_characters_is_escaped_in_the_entry() {
+    let texts = load_texts().await;
+    let ledger = Findings::new(vec![RecordedFinding {
+        number: NonZeroU32::MIN,
+        finding: Finding {
+            severity: Severity::Blocker,
+            rule: "ERR-3".into(),
+            place: "src/lib.rs:42".into(),
+            text: "fix café".into(),
+            check: "read src/lib.rs:42".into(),
+        },
+        reporter: "inv-codex".parse().unwrap(),
+        pass: NonZeroU32::MIN,
+        status: FindingStatus::AcceptedByHuman,
+    }])
+    .unwrap();
+    let mut value = serde_json::to_value(&ledger).unwrap();
+    value["accepted"] = serde_json::json!({"1": {"questions": 8, "why": "known <tag> & |"}});
+    let ledger: Findings = serde_json::from_value(value).unwrap();
+
+    let comment = comment(&texts, &ledger).unwrap();
+
+    let entry = comment
+        .lines()
+        .find(|line| line.starts_with("**1** "))
+        .expect("the finding has an entry");
+    assert!(
+        entry.contains("· accepted by the human (questions-8): known &lt;tag&gt; &amp; &#124; · inv-codex"),
+        "{entry}"
+    );
+    assert!(!entry.contains("<tag>"), "{entry}");
+}
+
 /// A recorded finding of these tests: rule ERR-3 at `src/lib.rs:42`, reported by `inv-codex`.
 fn recorded(number: u32, severity: Severity, status: FindingStatus, text: &str) -> RecordedFinding {
     RecordedFinding {

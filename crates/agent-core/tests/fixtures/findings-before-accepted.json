@@ -1,0 +1,17 @@
+{
+  "entries": [
+    {
+      "number": 1,
+      "finding": {
+        "severity": "BLOCKER",
+        "rule": "ERR-3",
+        "place": "src/lib.rs:1",
+        "text": "text",
+        "check": "read src/lib.rs:1"
+      },
+      "reporter": "inv-codex",
+      "pass": 1,
+      "status": "open"
+    }
+  ]
+}

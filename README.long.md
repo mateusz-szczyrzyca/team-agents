@@ -2638,6 +2638,11 @@ this response and remove it from fix-pass instructions. MAJOR and repeated BLOCK
 correction; requests for open MINOR findings are ignored. The entire response is checked before any answer is recorded;
 accepted FIXED answers survive restarts.
 
+A finding the human accepted as a known limitation is answered `FINDING 3: ACCEPTED — questions-2: why`, where
+`questions-2` is a questions file of a task of the round that the human answered after the round opened and that names
+the finding (`finding 3` or `#3`). The harness checks both, records the finding as accepted by the human, and shows it so
+to the reviewers, who do not reopen it. Without such an answer the response is sent back for correction.
+
 Each request waits for a free investigator outside the team who neither reported the finding nor reviewed the
 pass being answered. The investigator examines only that finding at the handed-over commit, without a bus,
 and reports `OPINION: CONFIRMED` or `OPINION: NOT CONFIRMED`, followed by what it read or ran and what it showed.
