@@ -138,6 +138,7 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::GateDirtyTree, "gate_dirty_tree", LogLevel::Warn),
         (LogEvent::GateLogCopyFailed, "gate_log_copy_failed", LogLevel::Warn),
         (LogEvent::GateFinished, "gate_finished", LogLevel::Info),
+        (LogEvent::GateDropped, "gate_dropped", LogLevel::Info),
         (LogEvent::StateSaveFailed, "state_save_failed", LogLevel::Error),
         (LogEvent::QuestionsFileInvalid, "questions_file_invalid", LogLevel::Warn),
         (
