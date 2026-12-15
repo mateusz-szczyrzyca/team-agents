@@ -1373,3 +1373,250 @@ async fn publication_retries_recover_after_a_marker_write_failure() {
         assert_eq!(std::fs::read_to_string(marker).unwrap(), final_text);
     }
 }
+
+/// Returns the sorted file names present in `dir`.
+fn record_entries(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn a_human_rename_save_during_a_refresh_is_kept() {
+    use agent_core::log::LogEvent;
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let (_dir, home) = temp_home();
+    let task_id = sample_task();
+    let first = "## 1. First?\n";
+    let second = "## 1. First?\n## 2. Second?\n";
+    let human = "## 1. First?\n**Verdict:** a) yes\n";
+    super::take_run_file(&home, &task_id, nz(1), first, 0o600)
+        .await
+        .unwrap();
+    let copy = home.questions_file(&task_id, nz(1));
+    let marker = home.questions_published_file(&task_id, nz(1));
+    let last_published = std::fs::read(&marker).unwrap();
+
+    let staged = super::stage_refresh(&copy, second, 0o600).await.unwrap();
+    let human_tmp = home.records_dir(&task_id).join("human-save.tmp");
+    std::fs::write(&human_tmp, human).unwrap();
+    std::fs::rename(&human_tmp, &copy).unwrap();
+
+    let logs = crate::daemon::owner::fixture::LogEvents::default();
+    // Keep tracing-core out of its single-dispatcher fast path so a parallel test without a subscriber cannot cache
+    // Interest::never() on swap_refresh's warning callsite while spawn_blocking is pending.
+    let _multi_dispatch = tracing::Dispatch::new(tracing_subscriber::registry());
+    let swap = super::swap_refresh(staged, &copy, &last_published)
+        .with_subscriber(tracing_subscriber::registry().with(logs.clone()))
+        .await
+        .unwrap();
+
+    assert_eq!(swap, super::Swap::KeptHumanSave);
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), human);
+    assert_eq!(
+        record_entries(&home.records_dir(&task_id)),
+        vec!["questions-1.md", "questions-1.published.md"]
+    );
+    let warnings = logs.named(LogEvent::QuestionsFileInvalid.as_str());
+    assert_eq!(warnings.len(), 1, "expected one warning, got {warnings:?}");
+    assert_eq!(
+        warnings[0].get("path").map(String::as_str),
+        Some(copy.display().to_string().as_str())
+    );
+}
+
+#[tokio::test]
+async fn an_in_place_human_save_during_a_refresh_is_kept() {
+    use std::io::Write;
+
+    use agent_core::log::LogEvent;
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let (_dir, home) = temp_home();
+    let task_id = sample_task();
+    let first = "## 1. First?\n";
+    let second = "## 1. First?\n## 2. Second?\n";
+    let human = "## 1. First?\n**Verdict:** a) yes\n";
+    super::take_run_file(&home, &task_id, nz(1), first, 0o600)
+        .await
+        .unwrap();
+    let copy = home.questions_file(&task_id, nz(1));
+    let marker = home.questions_published_file(&task_id, nz(1));
+    let last_published = std::fs::read(&marker).unwrap();
+
+    let staged = super::stage_refresh(&copy, second, 0o600).await.unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(&copy)
+        .unwrap();
+    file.write_all(human.as_bytes()).unwrap();
+    drop(file);
+
+    let logs = crate::daemon::owner::fixture::LogEvents::default();
+    // Keep tracing-core out of its single-dispatcher fast path so a parallel test without a subscriber cannot cache
+    // Interest::never() on swap_refresh's warning callsite while spawn_blocking is pending.
+    let _multi_dispatch = tracing::Dispatch::new(tracing_subscriber::registry());
+    let swap = super::swap_refresh(staged, &copy, &last_published)
+        .with_subscriber(tracing_subscriber::registry().with(logs.clone()))
+        .await
+        .unwrap();
+
+    assert_eq!(swap, super::Swap::KeptHumanSave);
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), human);
+    assert_eq!(
+        record_entries(&home.records_dir(&task_id)),
+        vec!["questions-1.md", "questions-1.published.md"]
+    );
+    let warnings = logs.named(LogEvent::QuestionsFileInvalid.as_str());
+    assert_eq!(warnings.len(), 1, "expected one warning, got {warnings:?}");
+    assert_eq!(
+        warnings[0].get("path").map(String::as_str),
+        Some(copy.display().to_string().as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_refresh_with_no_save_meanwhile_puts_the_run_s_text_in_the_copy() {
+    let first = "## 1. First?\n";
+    let second = "## 1. First?\n## 2. Second?\n";
+
+    // Direct stage_refresh + swap_refresh returns Swap::Refreshed and leaves no temporary file.
+    let (_dir, home) = temp_home();
+    let task_id = sample_task();
+    super::take_run_file(&home, &task_id, nz(1), first, 0o600)
+        .await
+        .unwrap();
+    let copy = home.questions_file(&task_id, nz(1));
+    let marker = home.questions_published_file(&task_id, nz(1));
+    let last_published = std::fs::read(&marker).unwrap();
+
+    let staged = super::stage_refresh(&copy, second, 0o600).await.unwrap();
+    let swap = super::swap_refresh(staged, &copy, &last_published).await.unwrap();
+
+    assert_eq!(swap, super::Swap::Refreshed);
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), second);
+    assert_eq!(
+        record_entries(&home.records_dir(&task_id)),
+        vec!["questions-1.md", "questions-1.published.md"]
+    );
+
+    // End-to-end take_run_file refresh updates both the copy and the published marker, with no temporary file left.
+    let (_dir2, home2) = temp_home();
+    super::take_run_file(&home2, &task_id, nz(1), first, 0o600)
+        .await
+        .unwrap();
+    super::take_run_file(&home2, &task_id, nz(1), second, 0o600)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(home2.questions_file(&task_id, nz(1))).unwrap(),
+        second
+    );
+    assert_eq!(
+        std::fs::read_to_string(home2.questions_published_file(&task_id, nz(1))).unwrap(),
+        second
+    );
+    assert_eq!(
+        record_entries(&home2.records_dir(&task_id)),
+        vec!["questions-1.md", "questions-1.published.md"]
+    );
+}
+
+#[tokio::test]
+async fn swap_refresh_restores_copy_and_removes_temp_file_when_read_fails() {
+    let (_dir, home) = temp_home();
+    let task_id = sample_task();
+    let first = "## 1. First?\n";
+    let second = "## 1. First?\n## 2. Second?\n";
+    super::take_run_file(&home, &task_id, nz(1), first, 0o600)
+        .await
+        .unwrap();
+    let copy = home.questions_file(&task_id, nz(1));
+    let marker = home.questions_published_file(&task_id, nz(1));
+    let last_published = std::fs::read(&marker).unwrap();
+
+    let staged = super::stage_refresh(&copy, second, 0o600).await.unwrap();
+    // Replacing the copy with a directory makes `RENAME_EXCHANGE` succeed and the following read fail with EISDIR.
+    std::fs::remove_file(&copy).unwrap();
+    std::fs::create_dir(&copy).unwrap();
+
+    let err = super::swap_refresh(staged, &copy, &last_published).await.unwrap_err();
+
+    assert!(matches!(err, RecordsError::Read { .. }), "got {err:?}");
+    assert!(
+        copy.is_dir(),
+        "original entry at copy path must be restored after read failure"
+    );
+    assert_eq!(
+        record_entries(&home.records_dir(&task_id)),
+        vec!["questions-1.md", "questions-1.published.md"]
+    );
+}
+
+#[tokio::test]
+async fn swap_refresh_exchange_failure_reports_write_error_and_removes_temp_file() {
+    let (_dir, home) = temp_home();
+    let task_id = sample_task();
+    let first = "## 1. First?\n";
+    let second = "## 1. First?\n## 2. Second?\n";
+    super::take_run_file(&home, &task_id, nz(1), first, 0o600)
+        .await
+        .unwrap();
+    let copy = home.questions_file(&task_id, nz(1));
+    let marker = home.questions_published_file(&task_id, nz(1));
+    let last_published = std::fs::read(&marker).unwrap();
+
+    let staged = super::stage_refresh(&copy, second, 0o600).await.unwrap();
+    std::fs::remove_file(&copy).unwrap();
+
+    let err = super::swap_refresh(staged, &copy, &last_published).await.unwrap_err();
+
+    assert!(
+        matches!(&err, RecordsError::Write { path, .. } if *path == copy),
+        "expected RecordsError::Write for {copy:?}, got {err:?}"
+    );
+    assert_eq!(
+        record_entries(&home.records_dir(&task_id)),
+        vec!["questions-1.published.md"]
+    );
+}
+
+#[tokio::test]
+async fn a_human_save_during_refresh_leaves_the_published_marker_unchanged() {
+    let (_dir, home) = temp_home();
+    let task_id = sample_task();
+    let first = "## 1. First?\n";
+    let second = "## 1. First?\n## 2. Second?\n";
+    let human = "## 1. First?\n**Verdict:** a) yes\n";
+    super::take_run_file(&home, &task_id, nz(1), first, 0o600)
+        .await
+        .unwrap();
+    let copy = home.questions_file(&task_id, nz(1));
+    let marker = home.questions_published_file(&task_id, nz(1));
+    let last_published = std::fs::read(&marker).unwrap();
+
+    let staged = super::stage_refresh(&copy, second, 0o600).await.unwrap();
+    let human_tmp = home.records_dir(&task_id).join("human-save.tmp");
+    std::fs::write(&human_tmp, human).unwrap();
+    std::fs::rename(&human_tmp, &copy).unwrap();
+
+    let swap = super::finish_refresh(staged, &copy, &marker, &last_published, second, 0o600)
+        .await
+        .unwrap();
+
+    assert_eq!(swap, super::Swap::KeptHumanSave);
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), human);
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), first);
+    assert_eq!(
+        record_entries(&home.records_dir(&task_id)),
+        vec!["questions-1.md", "questions-1.published.md"]
+    );
+}

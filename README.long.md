@@ -2159,7 +2159,7 @@ notification names that copy, and with `[questions] open = "vscode"` the copy is
 to the host. Saving that copy with the `**ANSWERED**` marker on its last line sends the answers as well (the daemon watches
 the copy; a copy saved while it was down is found when it starts). The run's own file is never read as an answer: a
 `**Verdict:**` or an `**ANSWERED**` that the run wrote into it is not taken, the question waits for you, and the daemon logs
-`questions_self_answered` with the task and the run. `agent answer` and the dashboard answer the copy and need the owner's
+`questions_self_answered` with the task and the run. While the run still rewrites its questions, the copy follows the run's last text only as long as you have not changed it: a save of yours, also one made while the daemon refreshes the copy, is kept, and the run's new text is then not put in the copy. `agent answer` and the dashboard answer the copy and need the owner's
 token when `[control] require_token = true`. The questions files of an installation that is upgraded are moved from the
 task's directory to `records/<task>/` when the daemon starts; an open question keeps waiting there. Only `**ANSWERED**` with both pairs of stars is the marker: a file whose last line is the
 word without them (`ANSWERED`, `*ANSWERED*`) stays unanswered, and the daemon sends a notification that names the file and
