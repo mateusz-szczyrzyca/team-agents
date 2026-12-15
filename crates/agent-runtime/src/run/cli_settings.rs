@@ -347,14 +347,18 @@ pub(super) struct SettingsCopy {
     destination: PathBuf,
 }
 
-impl SettingsCopy {
-    /// Captures settings outside the async runtime before the sandboxed process starts.
-    pub(super) async fn prepare(
-        job: &RunJob,
-        home: &Home,
-        cli_home: PathBuf,
-        env: &BTreeMap<EnvName, String>,
-    ) -> Result<Self, RunError> {
+/// Settings locations resolved while preparing a launch, before any backup is written.
+#[derive(Debug)]
+pub(super) struct SettingsPlan {
+    /// Executable settings roots for this CLI account.
+    roots: Vec<PathBuf>,
+    /// Backup directory outside the sandbox's writable tree.
+    destination: PathBuf,
+}
+
+impl SettingsPlan {
+    /// Resolves settings locations without capturing files until the run actually starts.
+    pub(super) fn new(job: &RunJob, home: &Home, cli_home: PathBuf, env: &BTreeMap<EnvName, String>) -> Self {
         let destination = home
             .records_dir(&job.task)
             .join("runs")
@@ -365,8 +369,14 @@ impl SettingsCopy {
             .map(|(key, value)| (key.as_str().to_owned(), value.clone()))
             .collect();
         let roots = settings_paths(job.cli, &cli_home, &values);
+        Self { roots, destination }
+    }
+
+    /// Captures settings outside the async runtime immediately before launching the child.
+    pub(super) async fn snapshot(self) -> Result<SettingsCopy, RunError> {
+        let Self { roots, destination } = self;
         let copy_path = destination.clone();
-        tokio::task::spawn_blocking(move || Self::take(roots, &copy_path))
+        tokio::task::spawn_blocking(move || SettingsCopy::take(roots, &copy_path))
             .await
             .map_err(|source| RunError::CliSettings {
                 path: destination.clone(),
@@ -377,7 +387,9 @@ impl SettingsCopy {
                 source,
             })
     }
+}
 
+impl SettingsCopy {
     /// Repairs settings after the child has been stopped, on every lifecycle outcome.
     pub(super) async fn finish(self) -> Result<(), RunError> {
         let destination = self.destination.clone();

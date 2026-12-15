@@ -87,7 +87,7 @@ pub(super) async fn apply_sandbox_with_git(
     sandbox: Option<&SandboxRunContext>,
     kernel_support: Option<KernelSupport>,
     process: &mut ProcessSpec,
-) -> Result<Option<super::super::cli_settings::SettingsCopy>, RunError> {
+) -> Result<Option<super::super::cli_settings::SettingsPlan>, RunError> {
     clear_sandbox_files(parts.store.home(), &job.task).await?;
 
     if initial_sandbox_mode(parts, job, sandbox) == Some(SandboxMode::Off) {
@@ -170,14 +170,12 @@ pub(super) async fn apply_sandbox_with_git(
         isolate_global_git_config(&mut process.env)?;
     }
     wrap_process_spec(parts, &rules_path, process)?;
-    super::super::cli_settings::SettingsCopy::prepare(
+    Ok(Some(super::super::cli_settings::SettingsPlan::new(
         job,
         parts.store.home(),
         run_env.home.as_path().to_owned(),
         &process.env,
-    )
-    .await
-    .map(Some)
+    )))
 }
 
 /// Points git's global configuration at `/dev/null` unless `env` names one already (from `[agent_env]`).

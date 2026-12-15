@@ -59,8 +59,8 @@ const LOOKUP_EMAIL: &str = "team-agents@team-agents.invalid";
 pub(super) struct Launch {
     /// The process to start.
     pub(super) process: ProcessSpec,
-    /// Daemon-owned snapshot for sandboxed CLI settings, absent in off mode.
-    pub(super) settings_copy: Option<super::cli_settings::SettingsCopy>,
+    /// Locations for a daemon-owned CLI settings snapshot, absent in off mode.
+    pub(super) settings_plan: Option<super::cli_settings::SettingsPlan>,
     /// What reads its output.
     pub(super) parser: Box<dyn OutputParser>,
     /// Whether the prompt was written to a file instead of passed on the command line.
@@ -381,7 +381,7 @@ pub(super) async fn prepare_with_git(
     kernel_support: Option<crate::sandbox::KernelSupport>,
 ) -> Result<Launch, RunError> {
     let mut launch = prepare_unsandboxed_with_git(parts, job, git, account).await?;
-    launch.settings_copy =
+    launch.settings_plan =
         sandbox::apply_sandbox_with_git(parts, job, git, sandbox_ctx, kernel_support, &mut launch.process).await?;
     Ok(launch)
 }
@@ -508,7 +508,7 @@ async fn prepare_unsandboxed_with_git(
     };
     Ok(Launch {
         process,
-        settings_copy: None,
+        settings_plan: None,
         parser: adapter.parser(),
         prompt_in_file,
     })

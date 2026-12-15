@@ -925,8 +925,17 @@ impl RunEngine {
         let (mut launch, start_heads, credential) = self.prepare_run_launch(&job, &git, account, sandbox).await?;
         // Every return of the run, error or not, reaches the cleanup below: the run's files lose its token before its
         // token file is removed.
-        let settings_copy = launch.settings_copy.take();
-        let result = self.run_launched(&job, &git, launch, start_heads, cancel, hold).await;
+        let snapshot = match launch.settings_plan.take() {
+            Some(plan) => plan.snapshot().await.map(Some),
+            None => Ok(None),
+        };
+        let (result, settings_copy) = match snapshot {
+            Ok(copy) => (
+                self.run_launched(&job, &git, launch, start_heads, cancel, hold).await,
+                copy,
+            ),
+            Err(error) => (Err(error), None),
+        };
         let settings_result = match settings_copy {
             Some(copy) => copy.finish().await,
             None => Ok(()),
