@@ -14,6 +14,13 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ### Enhancements
 - [agent] A gate passed on a commit now answers the gates of the other tasks of the same team on that same commit with the same command, without running again: a reviewer or a task taken over no longer waits for a full gate the team just passed. The log ends with `gate: not run again: ... in the gate of task <task>`. A failure is still answered only to the task that failed.
 
+## agent-runtime 0.237.0 — 15.12.2026 — PR #869
+
+### Enhancements
+- [agent-runtime] A sandboxed run that changes its CLI's settings, hooks or MCP servers is stopped as failed and the change is undone.
+- [agent-runtime] **Action:** To change an account's protected CLI settings intentionally, finish all runs using those settings, remove their matching JSON records under `records/cli-settings-trusted/` (each names its settings root), then edit the settings before starting another sandboxed run.
+- [agent-runtime] Ordinary Claude synchronization no longer fails settings checks: five documented sync and cache paths are left untouched, while neighboring plugin and skill files remain protected. Partial repair shares the settings scan limits across children and stops on comparison errors.
+
 ## agent 0.332.0 · agent-core 0.287.0 · agent-runtime 0.236.0 — 15.12.2026 — PR #873
 
 ### Bug fixes

@@ -76,6 +76,7 @@ pub(super) async fn apply_sandbox(
         process,
     )
     .await
+    .map(|_| ())
 }
 
 /// Applies the Landlock sandbox wrapper using `git` for worktree metadata lookups.
@@ -86,11 +87,11 @@ pub(super) async fn apply_sandbox_with_git(
     sandbox: Option<&SandboxRunContext>,
     kernel_support: Option<KernelSupport>,
     process: &mut ProcessSpec,
-) -> Result<(), RunError> {
+) -> Result<Option<super::super::cli_settings::SettingsPlan>, RunError> {
     clear_sandbox_files(parts.store.home(), &job.task).await?;
 
     if initial_sandbox_mode(parts, job, sandbox) == Some(SandboxMode::Off) {
-        return Ok(());
+        return Ok(None);
     }
 
     let context = resolve_context(parts, job, sandbox).await?;
@@ -99,7 +100,7 @@ pub(super) async fn apply_sandbox_with_git(
         |name| parts.config.sandbox_mode_of(name),
     );
     if mode == SandboxMode::Off {
-        return Ok(());
+        return Ok(None);
     }
 
     let run_env = build_run_environment(parts, job, process).await?;
@@ -128,7 +129,7 @@ pub(super) async fn apply_sandbox_with_git(
         signing_key: parts.config.git().signing_key.clone(),
     };
     let Some(core_rules) = sandbox_rules(&task_places, &agent_config, &run_env) else {
-        return Ok(());
+        return Ok(None);
     };
     let core_rules = owner_places
         .into_iter()
@@ -172,7 +173,13 @@ pub(super) async fn apply_sandbox_with_git(
     if plan.mode() == crate::sandbox::SandboxMode::Full {
         isolate_global_git_config(&mut process.env)?;
     }
-    wrap_process_spec(parts, &rules_path, process)
+    wrap_process_spec(parts, &rules_path, process)?;
+    Ok(Some(super::super::cli_settings::SettingsPlan::new(
+        job,
+        parts.store.home(),
+        run_env.home.as_path(),
+        &process.env,
+    )))
 }
 
 /// Points git's global configuration at `/dev/null` unless `env` names one already (from `[agent_env]`).
