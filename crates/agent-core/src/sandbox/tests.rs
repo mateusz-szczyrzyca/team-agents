@@ -854,3 +854,78 @@ fn extra_writable_and_cli_overrides_cannot_regrant_shared_build_caches() {
         );
     }
 }
+
+#[test]
+fn missing_cli_variable_names_the_first_variable_a_cli_needs() {
+    type Case<'a> = (CliKind, &'a [(&'a str, &'a str)], Option<&'a str>);
+    let cases: &[Case<'_>] = &[
+        (CliKind::Claude, &[], Some("CLAUDE_CONFIG_DIR")),
+        (CliKind::Claude, &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude-comp")], None),
+        (CliKind::Claude, &[("CLAUDE_CONFIG_DIR", "relative/dir")], Some("CLAUDE_CONFIG_DIR")),
+        (CliKind::Codex, &[], Some("CODEX_HOME")),
+        (CliKind::Codex, &[("CODEX_HOME", "/home/dev/.codex-second")], None),
+        (CliKind::Gemini, &[], Some("GEMINI_CLI_HOME")),
+        (CliKind::Gemini, &[("GEMINI_CLI_HOME", "/home/dev/.gemini-alt")], None),
+        (CliKind::Opencode, &[], Some("XDG_CONFIG_HOME")),
+        (
+            CliKind::Opencode,
+            &[("XDG_CONFIG_HOME", "/home/dev/.alt-cfg")],
+            Some("XDG_DATA_HOME"),
+        ),
+        (
+            CliKind::Opencode,
+            &[
+                ("XDG_CONFIG_HOME", "/home/dev/.alt-cfg"),
+                ("XDG_DATA_HOME", "/home/dev/.alt-data"),
+            ],
+            Some("XDG_STATE_HOME"),
+        ),
+        (
+            CliKind::Opencode,
+            &[
+                ("XDG_CONFIG_HOME", "/home/dev/.alt-cfg"),
+                ("XDG_DATA_HOME", "/home/dev/.alt-data"),
+                ("XDG_STATE_HOME", "/home/dev/.alt-state"),
+            ],
+            None,
+        ),
+    ];
+
+    for (cli, env_pairs, expected) in cases {
+        let account_env: BTreeMap<EnvName, String> =
+            env_pairs.iter().map(|(k, v)| (env_key(k), (*v).to_owned())).collect();
+        assert_eq!(
+            crate::sandbox::missing_cli_variable(*cli, &account_env),
+            *expected,
+            "{cli:?} with {env_pairs:?}"
+        );
+    }
+}
+
+#[test]
+fn full_mode_reads_the_opencode_binary_directory_only_for_opencode() {
+    let mut opencode = base_agent(CliKind::Opencode, SandboxMode::Full);
+    opencode.account_env = [
+        ("XDG_CONFIG_HOME", "/home/dev/.alt-cfg"),
+        ("XDG_DATA_HOME", "/home/dev/.alt-data"),
+        ("XDG_STATE_HOME", "/home/dev/.alt-state"),
+    ]
+    .iter()
+    .map(|(k, v)| (env_key(k), (*v).to_owned()))
+    .collect();
+    let rules = sandbox_rules(&base_task(), &opencode, &base_env()).expect("full rules");
+    assert_all_present(
+        rules.readable().expect("full readable"),
+        &["/home/dev/.opencode"],
+        "opencode readable",
+    );
+    assert_none_present(rules.writable(), &["/home/dev/.opencode"], "opencode writable");
+
+    let claude = base_agent(CliKind::Claude, SandboxMode::Full);
+    let rules = sandbox_rules(&base_task(), &claude, &base_env()).expect("full rules");
+    assert_none_present(
+        rules.readable().expect("full readable"),
+        &["/home/dev/.opencode"],
+        "claude readable",
+    );
+}

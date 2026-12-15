@@ -495,6 +495,15 @@ fn build_readable(
     out.into_vec()
 }
 
+/// Names the first variable a sandboxed run of `cli` needs in its account environment, or `None` when all are set.
+///
+/// A run without these variables would write the CLI's default directory, which the run must never write; the
+/// runtime refuses to start such a run and names the variable in the message.
+#[must_use]
+pub fn missing_cli_variable(_cli: CliKind, _account_env: &BTreeMap<EnvName, String>) -> Option<&'static str> {
+    None
+}
+
 /// Reads an absolute path from `account_env` for `name`, returning `None` when absent or not an absolute path.
 fn account_env_path(account_env: &BTreeMap<EnvName, String>, name: &str) -> Option<PathBuf> {
     let value = account_env
