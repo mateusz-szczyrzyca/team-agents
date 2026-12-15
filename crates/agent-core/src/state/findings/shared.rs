@@ -22,7 +22,8 @@ pub struct Reconciled {
 /// For each number that every ledger has, the most advanced record holds for all: its explanation, the status and the
 /// severity of the finding are copied to the other ledgers. An explanation is more advanced than none, a decided one
 /// more than a pending one, and a rejected one more than an accepted one (a fix is the safer side); with equal
-/// explanations, a closed finding is more advanced than an open one, and then a higher severity than a lower one.
+/// explanations, a closed finding is more advanced than an open one, then a higher severity than a lower one, and
+/// last the human's acceptance over none (an accepted finding is closed, so it wins over a resolved one).
 /// Ledgers of the protocol before explanations are left as they are when any ledger of the pull request has no
 /// explanations at all.
 pub fn reconcile(ledgers: &mut [Findings]) -> Vec<Reconciled> {
