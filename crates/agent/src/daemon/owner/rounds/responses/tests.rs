@@ -562,3 +562,38 @@ async fn a_copy_of_the_lead_answer_with_no_run_of_the_round_takes_its_acceptance
 
     assert!(matches!(answer, FixAnswer::Accepted(_)), "{answer:?}");
 }
+
+#[tokio::test]
+async fn the_owner_reads_a_regular_copy_and_names_nothing_from_a_fifo_or_a_long_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = home_with_copy(&dir);
+    let task: agent_core::ids::TaskId = "task-20261111-153002-k3x9".parse().unwrap();
+    let number = |value: u32| std::num::NonZeroU32::new(value).unwrap();
+    let regular = home.questions_file(&task, number(8));
+    std::fs::write(&regular, "accept finding 21 as a known limitation\n").unwrap();
+    let fifo = home.questions_file(&task, number(9));
+    rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR).unwrap();
+    let long = home.questions_file(&task, number(10));
+    let mut text = "accept finding 21 as a known limitation\n".to_owned();
+    text.push_str(&"x".repeat(usize::try_from(HUMAN_COPY_LIMIT).unwrap()));
+    std::fs::write(&long, text).unwrap();
+    let questions = [
+        (task.clone(), number(8)),
+        (task.clone(), number(9)),
+        (task.clone(), number(10)),
+    ];
+
+    // A FIFO copy that the read waited for would keep this read from ever returning.
+    let copies = tokio::time::timeout(std::time::Duration::from_secs(10), read_human_copies(&home, &questions))
+        .await
+        .expect("the copies are read without waiting for a writer");
+
+    assert!(copies[1].text.is_err(), "{:?}", copies[1].text);
+    assert!(copies[2].text.is_err(), "{:?}", copies[2].text);
+    let mut expected = agent_core::review_response::opinion::HumanAcceptances::new();
+    expected.insert(number(8), number(21));
+    assert_eq!(
+        names_in_copies(copies.iter(), &ledger_ending_with_a_blocker()),
+        expected
+    );
+}
