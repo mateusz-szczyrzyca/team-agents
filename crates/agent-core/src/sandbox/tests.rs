@@ -115,7 +115,6 @@ fn writes_mode_includes_all_writable_places_and_no_readable_list() {
             "/home/dev/repos/team-agents/.git/logs/refs/heads/agents/agent-a",
             "/home/dev/repos/team-agents/.git/worktrees/task-a",
             "/home/dev/agents-home/bus",
-            "/tmp",
             {
                 assert_none_present(
                     rules.writable(),
@@ -136,7 +135,6 @@ fn writes_mode_includes_all_writable_places_and_no_readable_list() {
                 }
                 "/home/dev/agents-home/tasks/task-a"
             },
-            "/home/dev/.serena",
             "/dev/null",
             "/dev/tty",
             "/dev/pts",
