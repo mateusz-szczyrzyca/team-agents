@@ -1609,6 +1609,26 @@ async fn a_run_without_a_reminder_tells_none() {
     assert!(summary.contains("- Serena reminder: none\n"), "{summary}");
 }
 
+#[tokio::test]
+async fn task_temporary_directory_size_is_reported_per_task() {
+    use agent_core::config::AbsolutePath;
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&AbsolutePath::try_from(dir.path().to_str().unwrap().to_owned()).unwrap());
+    let team = team();
+    let task = team.crew().roster()[0].1.task().clone();
+    let tmp = home.task_dir(&task).join("tmp");
+    std::fs::create_dir_all(tmp.join("nested")).unwrap();
+    std::fs::write(tmp.join("nested/file"), b"12345").unwrap();
+    let mut collection =
+        Collection::new(&team, "2026-11-17T12:00:00Z".parse().unwrap(), Duration::from_secs(120)).unwrap();
+    collection.observe(&home, &team, None).await.unwrap();
+    let lines = collection.sandbox.get(&task).expect("task lines");
+    assert!(
+        lines.lines().any(|line| line == "Task temporary directory size: 5 bytes"),
+        "the task's tmp is measured in its own line, got {lines:?}"
+    );
+}
+
 #[test]
 fn debug_collection_preserves_investigator_and_legacy_reviewer_roles() {
     use agent_core::config::AbsolutePath;
