@@ -1211,7 +1211,22 @@ impl Service {
     /// refused file access. The note only explains the failure: when it cannot be written, that is logged and the gate's
     /// outcome stands.
     async fn explain_refusals(&self, job: &GateJob, log: &Path, steps: &[String]) {
-        let _ = (job, log, steps, &self.texts);
+        let Some(texts) = &self.texts else {
+            return;
+        };
+        let written = match refusal_note(texts, steps) {
+            Ok(note) => append_note(log, &note).await.map_err(RefusalNoteError::Write),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = written {
+            tracing::warn!(
+                event = LogEvent::GateLogCopyFailed.as_str(),
+                task = %job.task,
+                path = %log.display(),
+                error = %error_chain(&error),
+                "the note about refused file access is not added to the gate log"
+            );
+        }
     }
 
     /// Executes one step and checks the daemon-owned sandbox diagnostics before trusting its output.
@@ -1714,6 +1729,39 @@ impl Service {
             tracing::trace!("an event had no subscriber");
         }
     }
+}
+
+/// Why the note about refused file access could not be added to a gate log.
+#[derive(Debug, thiserror::Error)]
+enum RefusalNoteError {
+    /// The names of the steps are not a value the text can take.
+    #[error("cannot name the steps in the note")]
+    Variables(#[source] agent_core::prompt::VariablesError),
+    /// The text of the note does not render.
+    #[error("cannot render the note")]
+    Render(#[source] agent_runtime::harness_prompts::RenderTextError),
+    /// The gate log cannot be appended to.
+    #[error("cannot append the note to the gate log")]
+    Write(#[source] io::Error),
+}
+
+/// The note for a gate whose `steps` show refused file access, rendered from `texts`.
+fn refusal_note(texts: &HarnessPrompts, steps: &[String]) -> Result<String, RefusalNoteError> {
+    let values = agent_core::prompt::Variables::new()
+        .with("steps", steps.join(", "))
+        .map_err(RefusalNoteError::Variables)?;
+    texts
+        .render(agent_core::prompt::HarnessPrompt::GateSandboxRefusals, &values)
+        .map_err(RefusalNoteError::Render)
+}
+
+/// Appends `note` to the gate log at `log`.
+async fn append_note(log: &Path, note: &str) -> io::Result<()> {
+    use tokio::io::AsyncWriteExt as _;
+
+    let mut file = tokio::fs::OpenOptions::new().append(true).open(log).await?;
+    file.write_all(note.as_bytes()).await?;
+    file.flush().await
 }
 
 /// What git says about the worktree at one moment: the commit it has out, and whether the tree is clean.

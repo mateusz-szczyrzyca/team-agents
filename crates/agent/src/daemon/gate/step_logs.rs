@@ -306,7 +306,11 @@ fn keep_one(
 
 /// Whether the file at `path` holds one of the [`REFUSAL_MARKERS`].
 fn shows_refusals(path: &Path) -> io::Result<bool> {
-    Ok(path.as_os_str().is_empty())
+    // The copy is at most [`KEPT_BYTES`] and is read on a blocking thread: reading it whole keeps the search simple.
+    let bytes = std::fs::read(path)?;
+    Ok(REFUSAL_MARKERS
+        .iter()
+        .any(|marker| bytes.windows(marker.len()).any(|window| window == *marker)))
 }
 
 /// The part of a kept step-log name that stands for `step`, so that the names of the copies are distinct and none is
