@@ -191,9 +191,8 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   delete a branch, and it can only read them in `full` (`git fsck` reports `badRefFiletype` for that symlink;
   `git config fsck.badRefFiletype ignore` silences it). Git in a sandboxed run gets `maintenance.auto=false` because
   automatic maintenance would write `packed-refs` at that top level (run `git maintenance` or `git gc` outside the
-Also writable: the temporary directory; private build caches under `tasks/<task>/cache/`; the CLI's own session/login directories (following account environment overrides
-  such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, plus `~/.serena`); `/dev/null`, `/dev/tty`, and terminal devices; and
-  `[sandbox] extra_writable`.
+Also writable: the temporary directory; private build caches under `tasks/<task>/cache/`; the CLI's session/login directories named by its variables in the account environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, or for opencode `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`), plus `~/.serena`; `/dev/null`, `/dev/tty`, and terminal devices; and
+  `[sandbox] extra_writable`. A sandboxed run never writes the CLI's default directory (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`, `~/.config/opencode`, `~/.local/share/opencode`, `~/.local/state/opencode`, `~/.opencode`), which holds the human's own sessions and settings: an account of a sandboxed `claude`, `codex`, `agy` or `opencode` agent that does not set its variable makes the agent's task fail before the CLI starts, and the failure names the variable. `~/.opencode` (the opencode binary) is readable in `full` and never writable. A variable, an extra path or a symbolic link that leads into one of these directories is refused or not granted.
 - **Private build caches.** Before each sandboxed start the daemon creates `cache/cargo`, `cache/go`,
   `cache/go/pkg/mod`, `cache/go-build` and `cache/xdg` in the task's directory and sets `CARGO_HOME`, `GOPATH`,
   `GOMODCACHE`, `GOCACHE` and `XDG_CACHE_HOME` to those paths, overriding both account and secret environment values.
@@ -445,6 +444,8 @@ repository.
      - For `CLAUDE_CONFIG_DIR = "/home/<user>/.claude-second"` add
        `Volume=%h/.claude-second:%h/.claude-second:rw`.
      - For `CODEX_HOME = "/home/<user>/.codex-second"` add `Volume=%h/.codex-second:%h/.codex-second:rw`.
+     - A sandboxed account must set its variable: without it the agent's task fails before the CLI starts (item 4.1 of
+       the sandbox rules). Log in once in the new directory after you add the variable.
      - With `CLAUDE_CONFIG_DIR`, Claude Code keeps its login state (`.claude.json`, `.credentials.json`) inside that
        directory, so this mount carries the whole login; the home volume is not involved.
      - A login directory you do not use can be left out: remove its `Volume=` line (otherwise the directory must exist
