@@ -352,7 +352,7 @@ fn build_writable(
     out.push_trusted(task.bus_dir.as_path());
     out.push_trusted(env.temp_dir.as_path());
 
-    add_cli_dirs(&mut out, agent, env, filter);
+    add_cli_dirs(&mut out, agent, filter);
     let serena = env.home.as_path().join(".serena");
     if filter.allows_writable(&serena) {
         out.push_trusted(&serena);
@@ -372,9 +372,11 @@ fn build_writable(
     out.into_vec()
 }
 
-/// Adds the session/login directories of `agent.cli`, following account environment overrides where set.
-fn add_cli_dirs(out: &mut PathList, agent: &AgentSandboxConfig, env: &RunEnvironment, filter: &SafetyFilter) {
-    let home = env.home.as_path();
+/// Adds the session/login directories of `agent.cli` that its account environment redirects.
+///
+/// A CLI's default directory is never granted: a run without the variable is refused before its rules are built, and
+/// `~/.opencode` holds the CLI's own binary, which a run may read but never write.
+fn add_cli_dirs(out: &mut PathList, agent: &AgentSandboxConfig, filter: &SafetyFilter) {
     let push_if_allowed = |out: &mut PathList, path: PathBuf| {
         if filter.allows_writable(&path) {
             out.push_trusted(&path);
@@ -385,39 +387,31 @@ fn add_cli_dirs(out: &mut PathList, agent: &AgentSandboxConfig, env: &RunEnviron
         CliKind::Claude => {
             if let Some(dir) = account_env_path(&agent.account_env, "CLAUDE_CONFIG_DIR") {
                 push_if_allowed(out, dir);
-            } else {
-                push_if_allowed(out, home.join(".claude"));
-                push_if_allowed(out, home.join(".claude.json"));
             }
         }
         CliKind::Codex => {
             if let Some(dir) = account_env_path(&agent.account_env, "CODEX_HOME") {
                 push_if_allowed(out, dir);
-            } else {
-                push_if_allowed(out, home.join(".codex"));
             }
         }
         CliKind::Gemini => {
             if let Some(dir) = account_env_path(&agent.account_env, "GEMINI_CLI_HOME") {
                 push_if_allowed(out, dir);
-            } else {
-                push_if_allowed(out, home.join(".gemini"));
             }
         }
         CliKind::Opencode => {
-            let config_dir = account_env_path(&agent.account_env, "XDG_CONFIG_HOME")
-                .map_or_else(|| home.join(".config/opencode"), |p| p.join("opencode"));
-            let data_dir = account_env_path(&agent.account_env, "XDG_DATA_HOME")
-                .map_or_else(|| home.join(".local/share/opencode"), |p| p.join("opencode"));
-            let state_dir = account_env_path(&agent.account_env, "XDG_STATE_HOME")
-                .map_or_else(|| home.join(".local/state/opencode"), |p| p.join("opencode"));
-            push_if_allowed(out, config_dir);
-            push_if_allowed(out, data_dir);
-            push_if_allowed(out, state_dir);
+            for (name, subdir) in [
+                ("XDG_CONFIG_HOME", "opencode"),
+                ("XDG_DATA_HOME", "opencode"),
+                ("XDG_STATE_HOME", "opencode"),
+            ] {
+                if let Some(dir) = account_env_path(&agent.account_env, name) {
+                    push_if_allowed(out, dir.join(subdir));
+                }
+            }
             if let Some(dir) = account_env_path(&agent.account_env, "OPENCODE_CONFIG_DIR") {
                 push_if_allowed(out, dir);
             }
-            push_if_allowed(out, home.join(".opencode"));
         }
     }
 }
@@ -443,6 +437,13 @@ fn build_readable(
         let path = env.home.as_path().join(rel);
         if filter.allows_general(&path) {
             out.push_trusted(&path);
+        }
+    }
+    // The opencode binary lives in `~/.opencode`: a run reads it but must never write it.
+    if matches!(agent.cli, CliKind::Opencode) {
+        let binary_dir = env.home.as_path().join(".opencode");
+        if filter.allows_general(&binary_dir) {
+            out.push_trusted(&binary_dir);
         }
     }
     for dir in &env.path_dirs {
@@ -500,8 +501,34 @@ fn build_readable(
 /// A run without these variables would write the CLI's default directory, which the run must never write; the
 /// runtime refuses to start such a run and names the variable in the message.
 #[must_use]
-pub fn missing_cli_variable(_cli: CliKind, _account_env: &BTreeMap<EnvName, String>) -> Option<&'static str> {
-    None
+pub fn missing_cli_variable(cli: CliKind, account_env: &BTreeMap<EnvName, String>) -> Option<&'static str> {
+    cli_state_variables(cli)
+        .iter()
+        .copied()
+        .find(|name| account_env_path(account_env, name).is_none())
+}
+
+/// The variables that move a CLI's session and login state out of its default directory.
+///
+/// Opencode keeps its state in three XDG directories, each of which a run must redirect.
+fn cli_state_variables(cli: CliKind) -> &'static [&'static str] {
+    match cli {
+        CliKind::Claude => &["CLAUDE_CONFIG_DIR"],
+        CliKind::Codex => &["CODEX_HOME"],
+        CliKind::Gemini => &["GEMINI_CLI_HOME"],
+        CliKind::Opencode => &["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"],
+    }
+}
+
+/// The directory a CLI uses when no variable redirects it, used to name it in the refusal of a start.
+#[must_use]
+pub fn cli_default_directory(cli: CliKind, home: &Path) -> PathBuf {
+    match cli {
+        CliKind::Claude => home.join(".claude"),
+        CliKind::Codex => home.join(".codex"),
+        CliKind::Gemini => home.join(".gemini"),
+        CliKind::Opencode => home.join(".config/opencode"),
+    }
 }
 
 /// Reads an absolute path from `account_env` for `name`, returning `None` when absent or not an absolute path.
