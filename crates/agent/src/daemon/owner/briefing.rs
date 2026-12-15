@@ -1344,6 +1344,19 @@ async fn read_answers(folder: &Path, task: &TaskId) -> Result<Vec<AnswerLine>, B
     Ok(answers)
 }
 
+/// The answers the human gave to the questions of `task`, oldest question first: from its records, where the human
+/// answers since the questions moved out of the run's directory, or from its run directory for a task whose records hold
+/// no answer (one asked before the move).
+///
+/// # Errors
+/// [`BriefingProblem::AnswersDir`] or [`BriefingProblem::Answers`] when a folder or a file cannot be read.
+async fn read_task_answers(
+    home: &agent_runtime::store::Home,
+    task: &TaskId,
+) -> Result<Vec<AnswerLine>, BriefingProblem> {
+    read_answers(&home.task_dir(task), task).await
+}
+
 /// The answers the human gave in one questions file, in the file's order: each answered question's number, title and verdict;
 /// a question with no verdict yet has no answer.
 ///
