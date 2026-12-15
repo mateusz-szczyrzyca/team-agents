@@ -3953,7 +3953,10 @@ async fn a_queued_gate_of_an_investigator_whose_run_is_live_still_runs() {
     let investigator_record = recorded(answer5).await;
 
     assert_eq!(investigator_record.result.outcome, GateOutcome::Passed);
-    assert!(rig.record_file(5).exists(), "the live investigator's gate must be recorded");
+    assert!(
+        rig.record_file(5).exists(),
+        "the live investigator's gate must be recorded"
+    );
 }
 
 #[tokio::test]
