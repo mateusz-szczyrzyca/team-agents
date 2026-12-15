@@ -163,6 +163,7 @@ gate = ["make", "gate"]
             git_common_dir: Some(abs("/home/dev/projects/team-agents/.git")),
             git_worktree_dir: Some(abs("/home/dev/projects/team-agents/.git/worktrees/task-1")),
             repo_checkout: Some(abs("/home/dev/projects/team-agents")),
+            agent: Some(agent_core::ids::AgentName::from_str("agent-a").expect("valid agent name")),
             bus_dir: abs("/home/dev/agents/bus"),
             teammate_places: Vec::new(),
         };

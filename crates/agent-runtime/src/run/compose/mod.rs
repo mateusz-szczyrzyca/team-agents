@@ -19,6 +19,7 @@ use crate::prompts::{PromptLoader, RenderPromptError};
 
 mod briefing;
 mod checkpoint;
+mod sandboxed;
 mod serena;
 
 pub use briefing::{
@@ -27,6 +28,7 @@ pub use briefing::{
     briefing_variables_with,
 };
 pub use checkpoint::{CheckpointFacts, NO_CONTENT, checkpoint_state_variables};
+pub use sandboxed::SandboxedRun;
 pub use serena::{Serena, serena_section};
 
 /// Why a run is resumed instead of started: what its prompt tells the agent about the interruption.
@@ -102,6 +104,9 @@ pub struct PromptInput<'a> {
     pub checkpoint: Option<&'a str>,
     /// Whether the run is given Serena, whose section a first prompt then has.
     pub serena: Serena,
+    /// Whether the run is sandboxed (its agent's sandbox mode is not `off`): its first prompt then says which refs the
+    /// harness fetched before the run and that `git fetch` fails in the sandbox.
+    pub sandboxed: SandboxedRun,
 }
 
 /// An item of the team a coordinator leads, and who has it.
@@ -238,6 +243,10 @@ fn first_sections(
     let mut sections = vec![texts.harness.render(HarnessPrompt::Context, &context)?];
     if let Some(section) = serena_section(input.kind, input.serena) {
         sections.push(texts.harness.render(section, &Variables::new())?);
+    }
+    match input.sandboxed {
+        SandboxedRun::Sandboxed => sections.push(texts.harness.render(HarnessPrompt::Sandbox, &Variables::new())?),
+        SandboxedRun::Unsandboxed => {}
     }
     sections.extend([
         texts

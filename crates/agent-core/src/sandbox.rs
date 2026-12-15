@@ -13,15 +13,24 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{AbsolutePath, EnvName, SandboxMode, SandboxPath};
+use crate::ids::AgentName;
 use crate::kinds::CliKind;
 
 /// Schema version written into `sandbox-rules.json` (shared contract with `agent-runtime::sandbox`).
 pub const SANDBOX_RULES_VERSION: u32 = 1;
 
-/// Subdirectories of the repository's git common directory that a sandboxed run may write; `config`, `hooks`, `info`,
-/// and the top-level directory itself stay read-only so a run cannot plant hooks or `core.fsmonitor`. `packed-refs.d`
-/// holds the relocated `packed-refs` target and its lockfile while the top level stays read-only (#760).
-const WRITABLE_GIT_SUBDIRS: &[&str] = &["objects", "refs", "logs", "packed-refs.d"];
+/// Subdirectory of the repository's git common directory that a sandboxed run may write, for new objects. Refs and
+/// reflogs are not granted as a whole: all worktrees share one ref store, so a run could move any branch, the base's
+/// remote ref or the harness's refs (see [`AGENT_BRANCH_REF_DIR`]). `config`, `hooks`, `info`, `packed-refs.d` and the
+/// top-level directory itself stay read-only: a run cannot plant hooks, `core.fsmonitor` or rewrite every packed ref.
+const WRITABLE_GIT_OBJECTS_SUBDIR: &str = "objects";
+
+/// The ref directory of the agents' own branches, relative to the git common directory: a run of agent `<agent>` may
+/// write `refs/heads/agents/<agent>/` only (its branches are `agents/<agent>/<task>`).
+pub const AGENT_BRANCH_REF_DIR: &str = "refs/heads/agents";
+
+/// The reflog directory matching [`AGENT_BRANCH_REF_DIR`], relative to the git common directory.
+pub const AGENT_BRANCH_LOG_DIR: &str = "logs/refs/heads/agents";
 
 /// Shared build caches and toolchains that no sandboxed run may modify.
 const SHARED_BUILD_CACHE_DIRS: &[&str] = &[".cargo", ".rustup", "go", ".cache"];
@@ -191,9 +200,12 @@ pub struct TaskPlaces {
     pub worktree: Option<AbsolutePath>,
     /// The task's directory (`AGENTS_HOME/tasks/<task>/`).
     pub task_dir: AbsolutePath,
-    /// The repository's git common directory (e.g. `<repo>/.git`), if the task has a worktree. Only its `objects/`,
-    /// `refs/`, and `logs/` subdirectories become writable; the common directory itself is read-only in `full` mode.
+    /// The repository's git common directory (e.g. `<repo>/.git`), if the task has a worktree. Only its `objects/`
+    /// and the branch directories of `agent` become writable; the common directory itself is read-only in `full` mode.
     pub git_common_dir: Option<AbsolutePath>,
+    /// The agent whose sandboxed run this is: its own branches (`agents/<agent>/...`) are the only refs it may write.
+    /// `None` for a task without an agent name from the configuration: no ref directory is granted then.
+    pub agent: Option<AgentName>,
     /// The worktree's own git admin directory (e.g. `<repo>/.git/worktrees/<name>`), if the task has a worktree.
     pub git_worktree_dir: Option<AbsolutePath>,
     /// The repository's main checkout outside its git directory, if any; never granted readable or writable.
@@ -328,8 +340,10 @@ fn build_writable(
     // task directory and could make shared build inputs writable.
     out.push_trusted(task.task_dir.as_path());
     if let Some(git_common) = &task.git_common_dir {
-        for subdir in WRITABLE_GIT_SUBDIRS {
-            out.push_trusted(&git_common.as_path().join(subdir));
+        out.push_trusted(&git_common.as_path().join(WRITABLE_GIT_OBJECTS_SUBDIR));
+        if let Some(agent) = &task.agent {
+            out.push_trusted(&git_common.as_path().join(AGENT_BRANCH_REF_DIR).join(agent.as_str()));
+            out.push_trusted(&git_common.as_path().join(AGENT_BRANCH_LOG_DIR).join(agent.as_str()));
         }
     }
     if let Some(git_worktree) = &task.git_worktree_dir {

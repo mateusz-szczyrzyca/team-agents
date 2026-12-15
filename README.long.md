@@ -179,14 +179,19 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
 - **Three modes.** `off` (default, no restriction), `writes` (writes only in the run's places, reads unchanged), and
   `full` (writes as in `writes`, and reads/executes only in the run's readable places). Turn it on in steps: enable
   `writes` for all agents first, then enable `full` for one agent at a time.
-- **Writable places (`writes` and `full`).** The task's worktree; the task's directory (`tasks/<task>/`); only
-  `objects/`, `refs/`, `logs/`, `packed-refs.d/`, and `worktrees/<name>/` of the repository's git common directory
-  (never `config`, `hooks/`, `info/`, or its top level). Sandboxed runs keep `packed-refs` in `<common>/packed-refs.d/`
-  behind a relative symlink so ref updates work while the top level stays read-only (`git fsck` then reports
-  `badRefFiletype` for that symlink; `git config fsck.badRefFiletype ignore` silences it), and git in a sandboxed run
-  gets `maintenance.auto=false` because automatic maintenance would write `packed-refs` at that top level (run
-  `git maintenance` or `git gc` outside the sandbox if you want it). Also writable: the temporary directory; private
-  build caches under `tasks/<task>/cache/`; the CLI's own session/login directories (following account environment overrides
+- **Writable places (`writes` and `full`).** The task's worktree; the task's directory (`tasks/<task>/`); of the
+  repository's git common directory only `objects/`, the agent's own branch directories `refs/heads/agents/<agent>/`
+  and `logs/refs/heads/agents/<agent>/`, and `worktrees/<name>/` (never `config`, `hooks/`, `info/`, `packed-refs.d/`,
+  `refs/` or `logs/` as a whole, or its top level). A sandboxed run cannot move another agent's branch, the base's
+  `refs/remotes/origin/*` or the harness's own refs, and it cannot delete a branch (git locks `packed-refs` for every
+  deletion). Before each sandboxed start the daemon creates the agent's branch directories and fetches the base and the
+  checked-out branch into `refs/remotes/`; a failed fetch is logged as a warning and the run starts with the refs of its
+  last fetch. The daemon moves `packed-refs` into `<common>/packed-refs.d/` behind a relative symlink so that the top
+  level stays read-only: `packed-refs.d/` is not writable for a sandboxed run, so a run cannot rewrite packed refs or
+  delete a branch, and it can only read them in `full` (`git fsck` reports `badRefFiletype` for that symlink;
+  `git config fsck.badRefFiletype ignore` silences it). Git in a sandboxed run gets `maintenance.auto=false` because
+  automatic maintenance would write `packed-refs` at that top level (run `git maintenance` or `git gc` outside the
+Also writable: the temporary directory; private build caches under `tasks/<task>/cache/`; the CLI's own session/login directories (following account environment overrides
   such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, plus `~/.serena`); `/dev/null`, `/dev/tty`, and terminal devices; and
   `[sandbox] extra_writable`.
 - **Private build caches.** Before each sandboxed start the daemon creates `cache/cargo`, `cache/go`,
