@@ -11,7 +11,14 @@ use std::path::{Path, PathBuf};
 
 /// Resolves an account setting or the CLI's default relative to the injected home.
 fn cli_home(home: &Path, env: &BTreeMap<String, String>, key: &str, default: &str) -> PathBuf {
-    env.get(key).map_or_else(|| home.join(default), PathBuf::from)
+    env_path(env, key).unwrap_or_else(|| home.join(default))
+}
+
+/// Matches the sandbox's non-empty, trimmed, absolute account path overrides.
+fn env_path(env: &BTreeMap<String, String>, key: &str) -> Option<PathBuf> {
+    let value = env.get(key)?.trim();
+    let path = PathBuf::from(value);
+    (!value.is_empty() && path.is_absolute()).then_some(path)
 }
 
 /// Claude loads commands, hooks, agents and plugins from its configuration directory.
@@ -70,8 +77,8 @@ fn gemini_paths(root: &Path) -> Vec<PathBuf> {
 fn opencode_paths(home: &Path, env: &BTreeMap<String, String>) -> Vec<PathBuf> {
     let mut paths = vec![cli_home(home, env, "XDG_CONFIG_HOME", ".config").join("opencode")];
     for key in ["OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG"] {
-        if let Some(path) = env.get(key) {
-            paths.push(PathBuf::from(path));
+        if let Some(path) = env_path(env, key) {
+            paths.push(path);
         }
     }
     paths
@@ -82,7 +89,9 @@ fn settings_paths(cli: CliKind, home: &Path, env: &BTreeMap<String, String>) -> 
     match cli {
         CliKind::Claude => {
             let mut paths = claude_paths(&cli_home(home, env, "CLAUDE_CONFIG_DIR", ".claude"));
-            paths.push(home.join(".claude.json"));
+            if env_path(env, "CLAUDE_CONFIG_DIR").is_none() {
+                paths.push(home.join(".claude.json"));
+            }
             paths
         }
         CliKind::Codex => codex_paths(&cli_home(home, env, "CODEX_HOME", ".codex")),
