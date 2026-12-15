@@ -133,8 +133,8 @@ fn daemon_marks_cli_settings_changes_as_failed_and_reports_the_cause() {
     let account_root = world.fake_home.join("account-claude");
     let config_path = world.home.join("agents.toml");
     let config = std::fs::read_to_string(&config_path).unwrap().replace(
-        "[agents.claude-1]\n",
-        "[agents.claude-1]\naccount = \"settings-test\"\n",
+        "[agents.claude-1]\ncli = \"claude\"\naccount = \"claude\"\n",
+        "[agents.claude-1]\ncli = \"claude\"\naccount = \"settings-test\"\n",
     );
     std::fs::write(&config_path, format!("{config}\n[accounts.settings-test]\nowner = \"claude\"\n[accounts.settings-test.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n", account_root.display())).unwrap();
     let cli = world.fake_home.parent().unwrap().join("bin/cli/fake-claude.sh");
