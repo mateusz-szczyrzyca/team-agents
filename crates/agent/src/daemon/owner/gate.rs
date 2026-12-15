@@ -11,15 +11,28 @@ use std::time::Duration;
 use agent_core::config::{AbsolutePath, CommandLine};
 use agent_core::decide::round_limit::HumanWait;
 use agent_core::ids::{TaskId, TeamId};
+use agent_core::kinds::Role;
+use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::protocol::{Failure, FailureKind, GateRequest, Reply};
-use agent_core::state::{QuestionState, Timestamp};
+use agent_core::state::{GateOutcome, GateResult, QuestionState, Run, RunEnd, RunState, Timestamp};
+use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::process::error_chain;
 use agent_runtime::run::WatchdogHold;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-use super::{Owner, OwnerError, not_found};
+use super::{Outbound, Owner, OwnerError, not_found};
 use crate::daemon::gate::{GateJob, NotQueued, QUEUE};
+use crate::daemon::team::BusJob;
+
+/// Who asked for a gate: the task itself (`agent gate`), or the harness on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GateOrigin {
+    /// Asked for by the task through `agent gate`; its end may wake the task.
+    Requested,
+    /// Started by the harness itself ([`Owner::own_gate`]); the harness handles its end directly.
+    Own,
+}
 
 /// What the owner finds out about the gate of a task before it queues it.
 struct Planned {
@@ -100,7 +113,7 @@ impl Owner {
             drop(job);
             answer(reply, failure);
         } else {
-            self.track_gate_answer(gate_task, started, completed, reply);
+            self.track_gate_answer(gate_task, started, completed, reply, GateOrigin::Requested);
         }
     }
 
@@ -143,7 +156,7 @@ impl Owner {
                 message: "the daemon is shutting down".to_owned(),
             },
         })?;
-        self.track_gate_answer(task.clone(), started, completed, reply);
+        self.track_gate_answer(task.clone(), started, completed, reply, GateOrigin::Own);
         Ok(answer)
     }
 
@@ -154,7 +167,15 @@ impl Owner {
         started: Timestamp,
         completed: oneshot::Receiver<Result<Reply, Failure>>,
         reply: oneshot::Sender<Result<Reply, Failure>>,
+        origin: GateOrigin,
     ) {
+        let (outcome_tx, outcome_rx) = match origin {
+            GateOrigin::Requested => {
+                let (tx, rx) = oneshot::channel();
+                (Some(tx), Some(rx))
+            }
+            GateOrigin::Own => (None, None),
+        };
         let handle = self.gate_answers.spawn(async move {
             let result = match completed.await {
                 Ok(result) => result,
@@ -163,11 +184,24 @@ impl Owner {
                     message: format!("the gate service ended without an answer: {error}"),
                 }),
             };
+            let gate_result = match &result {
+                Ok(Reply::GateRecorded { record }) => Some(record.result.clone()),
+                Ok(_) | Err(_) => None,
+            };
             if reply.send(result).is_err() {
                 // A disconnected client still leaves a completed gate for the owner to join.
                 tracing::debug!(
                     event = agent_core::log::LogEvent::PeerGone.as_str(),
                     "the connection of a gate closed before the answer"
+                );
+            }
+            if let Some(outcome_tx) = outcome_tx
+                && outcome_tx.send(gate_result).is_err()
+            {
+                // The owner dropped the receiver (e.g. during shutdown or removal); nobody waits for this wake-up.
+                tracing::debug!(
+                    event = agent_core::log::LogEvent::PeerGone.as_str(),
+                    "the owner stopped waiting for a gate answer's result"
                 );
             }
         });
@@ -180,14 +214,19 @@ impl Owner {
                 answered_at: None,
             });
         self.shift_tracking.gate_answer_tasks.insert(handle.id(), task);
+        if let Some(outcome_rx) = outcome_rx {
+            self.shift_tracking.gate_answer_results.insert(handle.id(), outcome_rx);
+        }
     }
 
-    /// Records that the gate service has released a task's files.
+    /// Records that the gate service has released a task's files, and wakes the task when a gate it asked for ended
+    /// after its run and needs action.
     pub(super) fn gate_answer_done(
         &mut self,
         joined: Result<(tokio::task::Id, ()), tokio::task::JoinError>,
     ) -> Result<(), OwnerError> {
         let (id, ()) = joined.map_err(OwnerError::GateAnswer)?;
+        let outcome_rx = self.shift_tracking.gate_answer_results.remove(&id);
         // An answer the owner does not track has no task whose span could end: it is not an error.
         let Some(task) = self.shift_tracking.gate_answer_tasks.remove(&id) else {
             return Ok(());
@@ -201,6 +240,72 @@ impl Owner {
         {
             open.answered_at = Some(now);
         }
+        if let Some(mut outcome_rx) = outcome_rx {
+            match outcome_rx.try_recv() {
+                Ok(Some(gate)) => self.wake_after_gate(&task, &gate)?,
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        event = agent_core::log::LogEvent::PeerGone.as_str(),
+                        task = %task,
+                        error = %error,
+                        "a finished gate answer task delivered no result"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Queues a chat to wake `task` with `gate` when it is a team member or coordinator that needs to act on the
+    /// finished gate.
+    fn wake_after_gate(&mut self, task: &TaskId, gate: &GateResult) -> Result<(), OwnerError> {
+        let Some(found) = self.parts.state.find_task(task) else {
+            return Ok(());
+        };
+        match found.role {
+            Role::Coordinator | Role::Member => {}
+            Role::Solo | Role::Worker | Role::Reviewer | Role::Investigator => return Ok(()),
+        }
+        if self.cancels.contains_key(task) || found.member.open_question().is_some() {
+            return Ok(());
+        }
+        match found.member.status() {
+            TaskStatus::Running | TaskStatus::Questions | TaskStatus::Stopped | TaskStatus::Paused => return Ok(()),
+            TaskStatus::Queued | TaskStatus::Waiting | TaskStatus::Failed | TaskStatus::Done => {}
+        }
+        let outcome_word = match gate.outcome {
+            GateOutcome::Passed => {
+                let ended_sleeping = matches!(
+                    found.member.runs().last().map(Run::state),
+                    Some(RunState::Ended {
+                        end: RunEnd::Reported {
+                            outcome: RunOutcome::Sleeping,
+                        },
+                        ..
+                    })
+                );
+                if !ended_sleeping {
+                    return Ok(());
+                }
+                "passed"
+            }
+            GateOutcome::Failed { .. } | GateOutcome::TimedOut | GateOutcome::TestCensusMismatch { .. } => "failed",
+        };
+        let team = found.team.id().clone();
+        let to = found.member.agent().agent_name();
+        let text = self.parts.team_texts.render(
+            TeamPrompt::GateEndedAfterRun,
+            &Variables::new()
+                .with("outcome", outcome_word)?
+                .with("head", gate.head.as_str())?
+                .with("log", gate.log.as_path().display().to_string())?,
+        )?;
+        self.outbox.push_back(Outbound {
+            team: team.clone(),
+            job: BusJob::Chat { to, text },
+        });
+        self.look_at(&team);
         Ok(())
     }
 
