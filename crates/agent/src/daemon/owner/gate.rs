@@ -38,8 +38,8 @@ enum GateOrigin {
 struct Planned {
     /// The task's team.
     team: TeamId,
-    /// The task's role in its team, when known.
-    role: Option<Role>,
+    /// The task's role in its team, read from the state with the task.
+    role: Role,
     /// The task's worktree.
     worktree: AbsolutePath,
     /// The repository's gate command.
@@ -348,7 +348,7 @@ impl Owner {
             .max();
         Ok(Planned {
             team: found.team.id().clone(),
-            role: Some(found.role),
+            role: found.role,
             worktree,
             command: configured.gate.clone(),
             timeout: configured.gate_timeout_minutes.as_duration(),

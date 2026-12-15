@@ -118,8 +118,9 @@ pub(super) struct GateJob {
     pub(super) task: TaskId,
     /// The task's team.
     pub(super) team: TeamId,
-    /// The task's role in its team, when known.
-    pub(super) role: Option<Role>,
+    /// The task's role in its team. A reviewer's or an investigator's gate is dropped at its turn when the run that
+    /// asked for it has ended; the other roles always run.
+    pub(super) role: Role,
     /// The live worktree from which the judged commit is read.
     pub(super) worktree: AbsolutePath,
     /// The repository's gate command.
@@ -850,7 +851,7 @@ impl Service {
 
     /// Drops a queued reviewer or investigator gate when the shared state shows its task has no live run.
     async fn check_asking_run_live(&self, job: &GateJob) -> Result<(), GateError> {
-        if !matches!(job.role, Some(Role::Reviewer | Role::Investigator)) {
+        if !matches!(job.role, Role::Reviewer | Role::Investigator) {
             return Ok(());
         }
         match self.parts.store.load().await {
