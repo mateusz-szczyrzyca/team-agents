@@ -597,13 +597,15 @@ fn build_readable(
         }
     }
     for mate in &task.teammate_places {
-        if filter.allows_teammate(mate.task_dir.as_path()) {
-            out.push_trusted(mate.task_dir.as_path());
-        }
         if let Some(worktree) = &mate.worktree
             && filter.allows_teammate(worktree.as_path())
         {
             out.push_trusted(worktree.as_path());
+        }
+    }
+    for entry in &task.teammate_entries {
+        if is_teammate_entry(entry.as_path(), &task.teammate_places) && filter.allows_teammate(entry.as_path()) {
+            out.push_trusted(entry.as_path());
         }
     }
     // `[git] signing_key` and its `.pub` are explicitly exempt from the `~/.ssh` protection.
@@ -626,6 +628,22 @@ fn build_readable(
         }
     }
     out.into_vec()
+}
+
+/// Whether `entry` is a direct child of a teammate's task directory that is not one of [`TASK_PRIVATE_DIRS`]. Anything
+/// else (a private directory, a deeper path, another task's entry) is not granted, whatever the runtime listed.
+fn is_teammate_entry(entry: &Path, mates: &[TeammatePlaces]) -> bool {
+    let norm = normalize_lexical(entry);
+    let Some(parent) = norm.parent() else {
+        return false;
+    };
+    let Some(name) = norm.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    !TASK_PRIVATE_DIRS.contains(&name)
+        && mates
+            .iter()
+            .any(|mate| normalize_lexical(mate.task_dir.as_path()) == parent)
 }
 
 /// Reads an absolute path from `account_env` for `name`, returning `None` when absent or not an absolute path.

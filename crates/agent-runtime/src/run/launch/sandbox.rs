@@ -11,9 +11,9 @@ use agent_core::ids::{AgentName, BranchName, TaskId};
 use agent_core::kinds::CliKind;
 use agent_core::log::LogEvent;
 use agent_core::sandbox::{
-    AGENT_BRANCH_LOG_DIR, AGENT_BRANCH_REF_DIR, AgentSandboxConfig, RunEnvironment, TASK_BUILD_CACHES, TaskPlaces,
-    TeammatePlaces, cli_granted_paths, cli_socket_dir, cli_uses_socket_dir, missing_cli_state, overlaps_any,
-    protected_cli_directories, sandbox_rules,
+    AGENT_BRANCH_LOG_DIR, AGENT_BRANCH_REF_DIR, AgentSandboxConfig, RunEnvironment, TASK_BUILD_CACHES,
+    TASK_PRIVATE_DIRS, TaskPlaces, TeammatePlaces, cli_granted_paths, cli_socket_dir, cli_uses_socket_dir,
+    missing_cli_state, overlaps_any, protected_cli_directories, sandbox_rules,
 };
 use agent_core::state::Team;
 use tokio::io::AsyncWriteExt as _;
@@ -877,8 +877,49 @@ async fn build_task_places(
         agent: context.agent.clone(),
         bus_dir: absolute(&bus_dir)?,
         teammate_places: context.teammate_places.clone(),
-        teammate_entries: Vec::new(),
+        teammate_entries: teammate_entries(&context.teammate_places).await?,
     })
+}
+
+/// Lists the entries of every teammate's task directory that a full-mode run may read. A directory grant would cover
+/// the teammate's `tmp` and `cache`, and a symbolic link would be granted with its target, so neither is listed. A
+/// teammate whose directory does not exist yet has no entries.
+async fn teammate_entries(mates: &[TeammatePlaces]) -> Result<Vec<AbsolutePath>, RunError> {
+    let mut entries = Vec::new();
+    for mate in mates {
+        let dir = mate.task_dir.as_path();
+        let mut listing = match tokio::fs::read_dir(dir).await {
+            Ok(listing) => listing,
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(source) => {
+                return Err(RunError::LayDown {
+                    path: dir.to_path_buf(),
+                    source,
+                });
+            }
+        };
+        while let Some(entry) = listing.next_entry().await.map_err(|source| RunError::LayDown {
+            path: dir.to_path_buf(),
+            source,
+        })? {
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| TASK_PRIVATE_DIRS.contains(&name))
+            {
+                continue;
+            }
+            let file_type = entry.file_type().await.map_err(|source| RunError::LayDown {
+                path: entry.path(),
+                source,
+            })?;
+            if file_type.is_symlink() {
+                continue;
+            }
+            entries.push(absolute(&entry.path())?);
+        }
+    }
+    Ok(entries)
 }
 
 /// Runs [`prepare_packed_refs`] off the async runtime and logs once when relocation did not complete.
