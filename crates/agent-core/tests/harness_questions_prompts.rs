@@ -56,7 +56,11 @@ mod harness_questions_prompts {
 
     #[test]
     fn what_the_human_reads_is_for_the_human_and_what_the_agent_gets_for_a_model() {
-        let for_the_human = [QuestionsPrompt::Instructions, QuestionsPrompt::NoticeIncomplete];
+        let for_the_human = [
+            QuestionsPrompt::Instructions,
+            QuestionsPrompt::NoticeIncomplete,
+            QuestionsPrompt::NoticeNotTaken,
+        ];
 
         for id in QuestionsPrompt::ALL {
             let expected = if for_the_human.contains(id) {
