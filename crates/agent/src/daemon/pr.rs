@@ -12,7 +12,7 @@ use agent_core::config::{PublicationMode, RepoName};
 use agent_core::ids::{AgentName, BranchName, InvalidBranchName, InvalidName, ItemId, TaskId};
 use agent_core::kinds::Role;
 use agent_core::prompt::{AutopilotPrompt, Variables, VariablesError};
-use agent_core::state::{GateRecord, ItemPhase, ItemProgress, Member, PrNumber, PullRequest, RunEnd, RunState, Team};
+use agent_core::state::{GateRecord, ItemPhase, ItemProgress, Member, PrNumber, PullRequest, Run, RunEnd, RunState, Team};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_core::task_list::Item;
 use agent_runtime::autopilot_prompts::{AutopilotPrompts, RenderAutopilotTextError};
@@ -434,6 +434,12 @@ fn joins(roster: &[(Role, &Member)], name: &str, lead: &Member) -> bool {
             | TaskStatus::Failed,
         ) => false,
     }
+}
+
+/// Whether the member that ran `runs` finished the item `progress` since the item was last sent back: its newest run in
+/// the item's round since then that did not end sleeping ended with `STATUS: DONE`.
+pub(in crate::daemon) fn finished_since_sent_back(_team: &Team, _progress: &ItemProgress, _runs: &[Run]) -> bool {
+    false
 }
 
 /// Whether the last run of `member` ended with `STATUS: DONE`.
