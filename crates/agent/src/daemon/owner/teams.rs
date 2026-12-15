@@ -2485,9 +2485,7 @@ impl Owner {
     /// Reads the current HEAD commit of `task`'s worktree for a member's `DONE` notice, returning `None` (after
     /// warning) when the worktree or HEAD cannot be read so the notice is not dropped.
     pub(super) async fn member_branch_tip(&self, task: &TaskId, located: &Located) -> Option<CommitId> {
-        let Some(team) = self.parts.state.team(&located.team) else {
-            return None;
-        };
+        let team = self.parts.state.team(&located.team)?;
         let path = self.parts.store.home().worktree_dir(team.repo(), task);
         let Some(text) = path.to_str() else {
             tracing::warn!(
