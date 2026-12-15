@@ -1919,7 +1919,9 @@ async fn a_done_member_woken_again_that_slept_is_still_finished() {
         }
     }
 
-    let finished = super::finished_member(state.team(&team).unwrap(), &"claude-1".parse().unwrap())
+    let team_of_round = state.team(&team).unwrap();
+    let progress = team_of_round.item("1.1".parse().unwrap()).unwrap();
+    let finished = super::finished_member(team_of_round, &"claude-1".parse().unwrap(), progress)
         .map(|(_, member)| member.task().clone());
 
     assert_eq!(finished, Some(task(2)));
