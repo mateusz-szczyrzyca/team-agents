@@ -738,6 +738,8 @@ fn allows_teammate_refuses_worktrees_and_tasks_roots() {
         },
     ];
 
+    task.teammate_entries = vec![abs("/home/dev/agents-home/tasks/task-mate/split-proposal-1.json")];
+
     let agent = base_agent(CliKind::Claude, SandboxMode::Full);
     let rules = sandbox_rules(&task, &agent, &base_env()).expect("full rules");
     let readable = rules.readable().expect("readable list");
@@ -745,10 +747,28 @@ fn allows_teammate_refuses_worktrees_and_tasks_roots() {
     assert_all_present(
         readable,
         &[
-            "/home/dev/agents-home/tasks/task-mate",
+            "/home/dev/agents-home/tasks/task-mate/split-proposal-1.json",
             "/home/dev/agents-home/worktrees/team-agents/task-mate",
         ],
         "specific teammate places",
+    );
+    assert_eq!(
+        grants_covering(readable, "/home/dev/agents-home/tasks/task-mate/tmp"),
+        Vec::<String>::new(),
+        "no readable grant covers a teammate's tmp"
+    );
+    assert_eq!(
+        grants_covering(readable, "/home/dev/agents-home/tasks/task-mate/cache"),
+        Vec::<String>::new(),
+        "no readable grant covers a teammate's cache"
+    );
+    assert_eq!(
+        grants_covering(
+            rules.writable(),
+            "/home/dev/agents-home/tasks/task-mate/split-proposal-1.json"
+        ),
+        Vec::<String>::new(),
+        "nothing of a teammate's is writable"
     );
     assert_none_present(
         readable,
