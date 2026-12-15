@@ -1025,12 +1025,17 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
 
     fn assert_status_and_debug_show_sandbox(world: &SandboxWorld, task: &str, mode: &str) {
         let expected_line = expected_status_line(mode);
-        let task_status = world.agent(&["status", task]);
-        assert!(task_status.status.success());
-        let task_status_text = String::from_utf8(task_status.stdout).expect("utf8");
-        assert!(
-            task_status_text.contains(&expected_line),
-            "expected {expected_line:?} in:\n{task_status_text}"
+        // `agent status` can answer before the daemon has written the task's sandbox line (the output then lists the
+        // teams without this task), so the status is awaited through the task's directory, not read once.
+        let mut task_status_text = String::new();
+        eventually(
+            "the sandbox line in agent status",
+            &[world.home.join("tasks").join(task)],
+            || {
+                let task_status = world.agent(&["status", task]);
+                task_status_text = String::from_utf8_lossy(&task_status.stdout).into_owned();
+                task_status.status.success() && task_status_text.contains(&expected_line)
+            },
         );
 
         let debug_out = world.agent(&["debug", "--task", task]);
