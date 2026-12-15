@@ -4,3 +4,5 @@ Agent {{agent}} changed protected CLI settings for task {{task}}. The changes we
 
 Affected settings paths:
 {{files}}
+
+Check the agent and its settings. When it is fixed, run `agent resume {{task}}`.

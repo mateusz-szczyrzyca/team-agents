@@ -2224,7 +2224,7 @@ impl Owner {
         &mut self,
         joined: Result<(JoinId, Result<RunVerdict, EngineError>), JoinError>,
     ) -> Result<(), OwnerError> {
-        let failure_notice = match &joined {
+        let mut failure_notice = match &joined {
             Ok((_, Err(EngineError::CliSettingsChanged { .. }))) => cli_settings::FailureNotice::SettingsReported,
             _ => cli_settings::FailureNotice::Generic,
         };
@@ -2241,6 +2241,8 @@ impl Owner {
         let outcome = match self.task_git.check(&task) {
             Err(refusal) => {
                 self.task_git.acknowledge(&task);
+                // The replacement failure has not been reported by the settings reporter.
+                failure_notice = cli_settings::FailureNotice::Generic;
                 Outcome::Failed(refusal.failure_reason())
             }
             Ok(()) => outcome,
