@@ -139,7 +139,7 @@ pub(super) fn plan_publications(team: &Team) -> Result<Vec<Publication>, PlanErr
             .find(|(_, member)| member.agent().name() == assignee.as_str());
         !holder.is_some_and(|(_, member)| {
             member.status() == TaskStatus::Waiting
-                && holder_reported_done(team, member)
+                && holder_reported_done(team, item, member)
                 && member.runs().last().is_some_and(|run| {
                     item.fix_passes().last().is_some_and(|pass| {
                         pass.requested_by
@@ -244,7 +244,7 @@ fn plan_per_item(team: &Team, roster: &[(Role, &Member)]) -> Vec<Publication> {
                     continue;
                 };
                 let finished = match holder.status() {
-                    TaskStatus::Waiting => holder_reported_done(team, holder),
+                    TaskStatus::Waiting => holder_reported_done(team, progress, holder),
                     TaskStatus::Stopped => lead.is_some_and(reported_done),
                     TaskStatus::Queued
                     | TaskStatus::Running
@@ -489,26 +489,13 @@ pub(in crate::daemon) fn finished_since_sent_back(team: &Team, progress: &ItemPr
     })
 }
 
-/// The item of `team` that `member` holds in a round: its phase names the member as the assignee, and the item is in a
-/// round. `None` when the member holds no such item.
-pub(in crate::daemon) fn held_item<'t>(team: &'t Team, member: &Member) -> Option<&'t ItemProgress> {
-    team.items().iter().find(|progress| {
-        let assignee = match progress.phase() {
-            ItemPhase::InProgress { assignee, .. } | ItemPhase::Fixing { assignee, .. } => assignee,
-            ItemPhase::Pending | ItemPhase::InReview { .. } | ItemPhase::Approved { .. } | ItemPhase::Done { .. } => {
-                return false;
-            }
-        };
-        assignee.as_str() == member.agent().name() && team.round_of(progress.id()).is_some()
-    })
-}
-
-/// Whether `member` finished its work: when it holds an item of `team` in a round, the item's DONE since it was last sent
-/// back ([`finished_since_sent_back`]); otherwise its last run reported `STATUS: DONE` ([`reported_done`]).
-pub(in crate::daemon) fn holder_reported_done(team: &Team, member: &Member) -> bool {
-    match held_item(team, member) {
-        Some(progress) => finished_since_sent_back(team, progress, member.runs()),
-        None => reported_done(member),
+/// Whether `member`, the holder of `progress`, finished that item: when the item's round is open, its DONE since the
+/// item was last sent back ([`finished_since_sent_back`]); otherwise its last run reported `STATUS: DONE`
+/// ([`reported_done`]). Every caller has the item the member holds, so a member's other items do not decide the answer.
+pub(in crate::daemon) fn holder_reported_done(team: &Team, progress: &ItemProgress, member: &Member) -> bool {
+    match team.round_of(progress.id()) {
+        Some(round) if round.is_open() => finished_since_sent_back(team, progress, member.runs()),
+        Some(_) | None => reported_done(member),
     }
 }
 

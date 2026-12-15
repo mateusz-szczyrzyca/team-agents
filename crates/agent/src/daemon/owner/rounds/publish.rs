@@ -1102,8 +1102,8 @@ impl Owner {
         let mut split = NoCommitSplit::default();
         let has_merged_pr = team.newest_merged_pr().is_some();
         for joining in items {
-            let holder = team
-                .item(joining.item)
+            let progress = team.item(joining.item);
+            let holder = progress
                 .and_then(|item| match item.phase() {
                     ItemPhase::InProgress { assignee, .. } => self.task_of(team.id(), assignee),
                     ItemPhase::Pending
@@ -1114,7 +1114,10 @@ impl Owner {
                 })
                 .and_then(|task| team.find(&task))
                 .map(|(_, member)| member);
-            let done = holder.is_some_and(|member| holder_reported_done(team, member));
+            let done = match (holder, progress) {
+                (Some(member), Some(item)) => holder_reported_done(team, item, member),
+                (Some(_), None) | (None, _) => false,
+            };
             // Only a round that still works on the item can be delivered: one a stop of the team abandoned stays as it is.
             let working = team
                 .round_of(joining.item)
