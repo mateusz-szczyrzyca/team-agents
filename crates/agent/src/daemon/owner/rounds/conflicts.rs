@@ -1397,3 +1397,7 @@ impl Owner {
 #[cfg(test)]
 #[path = "conflicts/cycle/tests.rs"]
 mod cycle_tests;
+
+#[cfg(test)]
+#[path = "conflicts/security/tests.rs"]
+mod security_tests;
