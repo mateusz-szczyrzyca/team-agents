@@ -147,6 +147,8 @@ pub enum LogEvent {
     GateLogCopyFailed,
     /// A gate ended with a record (`task`, `team`, `head`, `outcome`, `log`).
     GateFinished,
+    /// A queued gate was not run because the reviewer's or investigator's run that asked for it has ended (`task`, `team`).
+    GateDropped,
     /// The daemon's state file or the activity log of a task cannot be saved.
     StateSaveFailed,
     /// A questions file is missing or not valid, or cannot be prepared, watched or opened.
@@ -474,6 +476,7 @@ impl LogEvent {
             | Self::ItemPhaseChanged
             | Self::TaskStatusChanged
             | Self::GateFinished
+            | Self::GateDropped
             | Self::RunStarted
             | Self::RunEnded
             | Self::TaskWaitsForAgent

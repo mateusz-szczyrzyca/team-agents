@@ -2878,7 +2878,8 @@ named by `Cargo.lock`, with Cargo's checksum checks. Verified code can still rea
 These are known limits of write confinement, not additional readable or network restrictions.
 
 The gates of all the tasks wait in one queue in the daemon and run one at a time on the machine, in the order they were
-asked; the command waits for its turn and then for the gate (at most 16 wait; the next is refused). The command is stopped,
+asked; the command waits for its turn and then for the gate (at most 16 wait; the next is refused). A reviewer's or
+investigator's gate whose run has ended is dropped at its turn without running (logged as `gate_dropped`). The command is stopped,
 with everything it started, after `gate_timeout_minutes` (default 30, counted from the start of the command, not from its
 turn in the queue) and is recorded as failed. The daemon runs the command with `TEST_LOCK_WAIT=1`, so a gate that finds
 the machine's test lock held by another test run waits in line for it instead of being refused; `tools/test-lock.sh` marks
