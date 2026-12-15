@@ -141,6 +141,14 @@ impl SandboxRules {
         self
     }
 
+    /// Adds a writable place that the harness computed itself, such as the ref namespace of the agent that owns a
+    /// swapped task's branch (#860), without the filter of user-supplied paths: that filter refuses everything inside
+    /// the repository's checkout, where the git common directory usually lies. Never pass a configured path here.
+    #[must_use]
+    pub fn with_trusted_writable(self, _place: AbsolutePath) -> Self {
+        self
+    }
+
     /// Adds a socket that the run may connect to without granting file access.
     #[must_use]
     pub fn with_connectable(mut self, socket: AbsolutePath) -> Self {

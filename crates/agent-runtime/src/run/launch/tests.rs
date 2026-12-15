@@ -1514,6 +1514,62 @@ claude = \"/usr/bin/true\"
         }
     }
 
+    // Rule (#860): live, the task's worktree is a linked worktree and the git common directory lies inside the
+    // repository's checkout, which the filter of user-supplied paths refuses; the first agent's ref and reflog
+    // directories must still be granted.
+    #[tokio::test]
+    async fn a_swapped_task_in_a_linked_worktree_may_write_the_first_agents_namespace() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let checkout = dir.path().join("repo");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        for path in [&checkout, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        let (parts, mut job, ctx) =
+            setup_parts(&home_root, &checkout, &fake_home, "[sandbox]\nmode = \"full\"\n").await;
+        git_out(
+            &checkout,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--allow-empty",
+                "--quiet",
+                "-m",
+                "first",
+            ],
+        );
+        git_out(
+            &checkout,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "agents/second-codex/task-20261209-100000-a1b2-1.1",
+                worktree.to_str().expect("utf8 path"),
+            ],
+        );
+        job.working_dir = abs(&worktree);
+
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("full mode prepares");
+
+        let writable = writable_of(&parts, &job);
+        for root in ["refs/heads/agents", "logs/refs/heads/agents"] {
+            let path = checkout.join(".git").join(root).join("second-codex");
+            assert!(
+                writable.iter().any(|granted| Path::new(granted) == path),
+                "the first agent's {root} directory must be writable from a linked worktree: {writable:?}"
+            );
+        }
+    }
+
     // Rule (#860): only the namespace of the task's own branch is added; a run on its own or a plain branch gets no
     // other agent's refs.
     #[tokio::test]
