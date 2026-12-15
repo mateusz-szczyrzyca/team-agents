@@ -1142,7 +1142,7 @@ fn temporary_files_and_serena_data_are_not_granted_outside_the_task() {
 #[test]
 fn cli_socket_directory_is_granted_only_to_the_clis_that_bind_sockets_in_tmp() {
     let task = base_task();
-    let socket_dir = Path::new("/tmp/tam-task-a");
+    let socket_dir = Path::new("/tmp/tam/task-a");
     for mode in [SandboxMode::Writes, SandboxMode::Full] {
         for (cli, granted) in [
             (CliKind::Claude, true),
@@ -1162,7 +1162,7 @@ fn cli_socket_directory_is_granted_only_to_the_clis_that_bind_sockets_in_tmp() {
 fn cli_socket_directory_is_named_after_the_task_and_fits_opencode_socket_paths() {
     let task_dir = abs("/home/dev/agents-home/tasks/task-20261214-134938-6bcx");
     let dir = cli_socket_dir(&task_dir).expect("a task directory has a name");
-    assert_eq!(dir, Path::new("/tmp/tam-task-20261214-134938-6bcx"));
+    assert_eq!(dir, Path::new("/tmp/tam/task-20261214-134938-6bcx"));
     // opencode binds `<dir>/opencode-pty-<uid>/<32 hex digits>.sock`, which must fit a 108-byte `sun_path`.
     let longest_socket = dir.as_os_str().len() + "/opencode-pty-1000000/".len() + 32 + ".sock".len();
     assert!(
