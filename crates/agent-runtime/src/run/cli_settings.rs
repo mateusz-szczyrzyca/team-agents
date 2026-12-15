@@ -244,7 +244,10 @@ impl Budget {
     /// Refuses another untrusted node before descending or allocating.
     fn check(&self, depth: usize) -> io::Result<()> {
         if depth > MAX_DEPTH || self.entries == 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "settings entry or depth limit exceeded"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "settings entry or depth limit exceeded",
+            ));
         }
         Ok(())
     }
@@ -829,11 +832,9 @@ fn restore_root(
     {
         return Ok(false);
     }
-    let repaired = if is_json && readable {
-        repaired_json(original, current.as_ref())
-    } else {
-        None
-    };
+    let repaired = (is_json && readable)
+        .then(|| repaired_json(original, current.as_ref()))
+        .flatten();
     remove_entry(path)?;
     if let Some(entry) = repaired.as_ref().or(original) {
         write_entry(path, entry, WriteMode::Restore)?;
