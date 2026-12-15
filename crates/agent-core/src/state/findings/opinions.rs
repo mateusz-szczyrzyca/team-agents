@@ -232,7 +232,10 @@ impl Findings {
             let consistent = match &opinion.stage {
                 OpinionStage::Waiting | OpinionStage::Assigned { .. } => entry.status == FindingStatus::Open,
                 OpinionStage::Reported { report, .. } => match report.outcome {
-                    Outcome::Confirmed => matches!(entry.status, FindingStatus::Open | FindingStatus::Resolved),
+                    Outcome::Confirmed => matches!(
+                        entry.status,
+                        FindingStatus::Open | FindingStatus::Resolved | FindingStatus::AcceptedByHuman
+                    ),
                     Outcome::NotConfirmed => entry.status == FindingStatus::NotConfirmed,
                 },
             };
