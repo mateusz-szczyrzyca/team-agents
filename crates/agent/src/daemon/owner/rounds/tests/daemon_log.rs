@@ -2571,11 +2571,16 @@ fn record_acceptance_copy_unread(observed: &mut BTreeSet<LogEvent>) {
     let names = EventNames::default();
     let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(names.clone()));
 
-    let acceptances = crate::daemon::owner::rounds::responses::read_human_acceptances(
+    // The reader is async; this test is not, so it runs the reader on a runtime of its own.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let acceptances = runtime.block_on(crate::daemon::owner::rounds::responses::read_human_acceptances(
         &home,
         &[(task(1), number)],
         &Findings::new(vec![]).unwrap(),
-    );
+    ));
 
     assert_eq!(
         acceptances,
