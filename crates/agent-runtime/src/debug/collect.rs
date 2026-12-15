@@ -487,7 +487,8 @@ impl Collection {
                 if !status.is_empty() {
                     status.push('\n');
                 }
-                status.push_str(&format!("Task temporary directory size: {bytes} bytes"));
+                let line = format!("Task temporary directory size: {bytes} bytes");
+                status.push_str(&line);
             }
             Err(error) => {
                 self.assessment.unreadable.push(ReadFailure {
