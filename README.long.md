@@ -233,7 +233,12 @@ Also writable: the temporary directory; private build caches under `tasks/<task>
   remains protected. Existing retained baseline records remain readable without rewriting them.
   Codex protects `config.toml`, `AGENTS.md`, rules, skills, prompts, hooks and plugins. Gemini protects
   `settings.json`, `GEMINI.md`, extensions, commands, hooks, policies, skills and agents. OpenCode protects
-  its XDG configuration directory, plus `OPENCODE_CONFIG_DIR` and `OPENCODE_CONFIG` when set.
+  its XDG configuration directory, plus `OPENCODE_CONFIG_DIR` and `OPENCODE_CONFIG` when set. The `node_modules`
+  directory in each OpenCode configuration directory is left to the CLI: OpenCode installs its plugin SDK's
+  dependencies there, with npm's executable links in `node_modules/.bin`, which would otherwise fail every run.
+  Files there are neither compared nor repaired, so a run can leave content there that later OpenCode runs load
+  (the same accepted gap as Claude's synced plugins). `package.json` beside it, which names what the CLI installs,
+  stays protected.
   Account directory overrides use trimmed, non-empty absolute paths, matching the sandbox. Invalid optional
   OpenCode overrides are ignored. With `CLAUDE_CONFIG_DIR` set to an absolute path, only that directory's
   `.claude.json` is protected; the human's `~/.claude.json` is left alone. Empty Claude MCP server maps
