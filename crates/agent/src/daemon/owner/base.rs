@@ -1,15 +1,50 @@
 //! Authoritative base commits for daemon decisions, independent of writable git refs.
 
 use agent_core::config::RepoName;
-use agent_core::ids::BranchName;
+use agent_core::history::RunStart;
+use agent_core::ids::{BranchName, RunId, TaskId};
 use agent_core::log::LogEvent;
-use agent_core::state::CommitId;
+use agent_core::state::{CommitId, Timestamp};
 use agent_runtime::git::{Git, GitError, Revision};
 
 use super::Owner;
 
+/// The most recent pool run in a repository, independent of its live dispatch and team.
+#[derive(Debug)]
+pub(super) struct RepositoryRun {
+    /// When the run started, compared with member run starts.
+    at: Timestamp,
+    /// Stable tie breaker for runs with the same start time.
+    run: RunId,
+    /// Task to attribute even after the pool request has settled.
+    task: TaskId,
+}
+
 impl Owner {
-    /// The latest member run whose task is attached to a repaired base cache warning.
+    /// Retains pool attribution before the run can finish and its dispatch records disappear.
+    pub(super) fn remember_pool_base_task(&mut self, run: &RunStart) {
+        let Some(team) = self.parts.state.team(&run.team) else {
+            return;
+        };
+        let latest = self.pool_dispatch.last_repo_runs.entry(team.repo().clone());
+        let newer = RepositoryRun {
+            at: run.at,
+            run: run.run.clone(),
+            task: run.task.clone(),
+        };
+        match latest {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(newer);
+            }
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                if (newer.at, &newer.run) > (entry.get().at, &entry.get().run) {
+                    entry.insert(newer);
+                }
+            }
+        }
+    }
+
+    /// The latest member or pool run whose task is attached to a repaired base cache warning.
     fn last_base_task(&self, repo: &RepoName) -> Option<&str> {
         self.parts
             .state
@@ -29,6 +64,12 @@ impl Owner {
                     .last()
                     .map(|run| (run.started_at(), run.id(), member.task()))
             })
+            .chain(
+                self.pool_dispatch
+                    .last_repo_runs
+                    .get(repo)
+                    .map(|run| (run.at, &run.run, &run.task)),
+            )
             .max_by_key(|(at, run, _)| (*at, *run))
             .map(|(_, _, task)| task.as_str())
     }
