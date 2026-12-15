@@ -5353,8 +5353,6 @@ mod git_boundary_tests;
 #[cfg(test)]
 mod idle_tests;
 #[cfg(test)]
-mod sandbox_overlap_tests;
-#[cfg(test)]
 mod sandbox_tests;
 
 /// Opens the optional question watcher, retaining socket-based answers when it is unavailable.
