@@ -72,7 +72,12 @@ fn refuses_a_grant_that_contains_a_protected_directory() {
 
     let refused = refused_directory(home, home);
 
-    assert_eq!(refused, Some(home.join(".codex")));
+    // Every protected directory lies inside this grant, the missing ones included, so the refusal may name any of them.
+    let directory = refused.expect("a grant that contains a protected directory is refused");
+    assert!(
+        agent_core::sandbox::protected_cli_directories(home).contains(&directory),
+        "the refusal names a protected directory, got {directory:?}"
+    );
 }
 
 #[test]
