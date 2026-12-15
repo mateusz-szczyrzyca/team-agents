@@ -431,3 +431,134 @@ fn a_question_of_the_lead_that_names_no_run_of_the_round_is_a_candidate() {
         vec![("task-20261111-193001-k3x9".parse().unwrap(), std::num::NonZeroU32::MIN)]
     );
 }
+
+/// A home whose records hold `text` as the human's copy of question `number` of `task`.
+fn home_with_human_copy(
+    dir: &tempfile::TempDir,
+    task: &agent_core::ids::TaskId,
+    number: u32,
+    text: &str,
+) -> agent_runtime::store::Home {
+    use std::str::FromStr;
+
+    let home = agent_runtime::store::Home::new(
+        &agent_core::config::AbsolutePath::from_str(dir.path().to_str().unwrap()).unwrap(),
+    );
+    std::fs::create_dir_all(home.records_dir(task)).unwrap();
+    std::fs::write(
+        home.questions_file(task, std::num::NonZeroU32::new(number).unwrap()),
+        text,
+    )
+    .unwrap();
+    home
+}
+
+/// The team of the findings fixture, whose lead `task-20261111-193001-k3x9` has no run that names the round and
+/// answered question 1 after it opened; the member answered before the round opened.
+fn state_with_a_lead_answer_after_the_opening() -> agent_core::state::State {
+    let mut value: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../agent-core/tests/fixtures/state-before-findings.json"
+    ))
+    .unwrap();
+    let team = &mut value["teams"][0];
+    team["crew"]["coordinator"]["runs"] = serde_json::json!([]);
+    team["crew"]["coordinator"]["questions"] = serde_json::json!([{
+        "number": 1,
+        "file": "/home/dev/agents-test/tasks/task-20261111-193001-k3x9/questions-1.md",
+        "asked_at": "2026-11-11T19:31:00Z",
+        "state": { "status": "answered", "at": "2026-11-11T19:35:00Z", "via": "saved_file" }
+    }]);
+    team["crew"]["members"][0]["questions"][0]["asked_at"] = serde_json::json!("2026-11-11T19:20:00Z");
+    team["crew"]["members"][0]["questions"][0]["state"]["at"] = serde_json::json!("2026-11-11T19:25:00Z");
+    agent_core::state::State::from_json(&value.to_string()).unwrap()
+}
+
+#[tokio::test]
+async fn a_copy_of_a_question_answered_after_the_round_opened_takes_its_acceptance() {
+    let dir = tempfile::tempdir().unwrap();
+    let task: agent_core::ids::TaskId = "task-20261111-193002-k3x9".parse().unwrap();
+    let home = home_with_human_copy(&dir, &task, 1, "accept finding 21 as a known limitation\n");
+    let state = fixture_team(None);
+    let team = &state.teams()[0];
+    let round = &team.rounds()[0];
+    let copies = read_human_copies(&home, &answered_questions(team)).await;
+    let pulls = pulls_without_github().await;
+    let head = "0123456789abcdef0123456789abcdef01234567"
+        .parse::<agent_core::state::CommitId>()
+        .unwrap();
+    let mut ledger = ledger_ending_with_a_blocker();
+    let acceptances = human_acceptances(team, round, &ledger, &copies);
+
+    let answer = fix_answer(
+        &pulls,
+        &mut ledger,
+        "FINDING 21: ACCEPTED — questions-1: known limitation",
+        1,
+        Some(&head),
+        Permission::Enabled,
+        &acceptances,
+    )
+    .unwrap();
+
+    assert!(matches!(answer, FixAnswer::Accepted(_)), "{answer:?}");
+}
+
+#[tokio::test]
+async fn a_copy_of_a_question_answered_before_the_round_opened_is_not_read_and_is_corrected() {
+    let dir = tempfile::tempdir().unwrap();
+    let task: agent_core::ids::TaskId = "task-20261111-193002-k3x9".parse().unwrap();
+    let home = home_with_human_copy(&dir, &task, 1, "accept finding 21 as a known limitation\n");
+    let state = fixture_team(Some("2026-11-11T19:25:00Z"));
+    let team = &state.teams()[0];
+    let round = &team.rounds()[0];
+    let copies = read_human_copies(&home, &answered_questions(team)).await;
+    let pulls = pulls_without_github().await;
+    let head = "0123456789abcdef0123456789abcdef01234567"
+        .parse::<agent_core::state::CommitId>()
+        .unwrap();
+    let mut ledger = ledger_ending_with_a_blocker();
+    let acceptances = human_acceptances(team, round, &ledger, &copies);
+
+    let answer = fix_answer(
+        &pulls,
+        &mut ledger,
+        "FINDING 21: ACCEPTED — questions-1: known limitation",
+        1,
+        Some(&head),
+        Permission::Enabled,
+        &acceptances,
+    )
+    .unwrap();
+
+    assert!(matches!(answer, FixAnswer::Correction(_)), "{answer:?}");
+}
+
+#[tokio::test]
+async fn a_copy_of_the_lead_answer_with_no_run_of_the_round_takes_its_acceptance() {
+    let dir = tempfile::tempdir().unwrap();
+    let lead: agent_core::ids::TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+    let home = home_with_human_copy(&dir, &lead, 1, "accept finding 21 as a known limitation\n");
+    let state = state_with_a_lead_answer_after_the_opening();
+    let team = &state.teams()[0];
+    let round = &team.rounds()[0];
+    let copies = read_human_copies(&home, &answered_questions(team)).await;
+    let pulls = pulls_without_github().await;
+    let head = "0123456789abcdef0123456789abcdef01234567"
+        .parse::<agent_core::state::CommitId>()
+        .unwrap();
+    let mut ledger = ledger_ending_with_a_blocker();
+    let acceptances = human_acceptances(team, round, &ledger, &copies);
+
+    let answer = fix_answer(
+        &pulls,
+        &mut ledger,
+        "FINDING 21: ACCEPTED — questions-1: known limitation",
+        1,
+        Some(&head),
+        Permission::Enabled,
+        &acceptances,
+    )
+    .unwrap();
+
+    assert!(matches!(answer, FixAnswer::Accepted(_)), "{answer:?}");
+}

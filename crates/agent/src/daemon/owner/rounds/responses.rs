@@ -497,6 +497,42 @@ fn answered_since(
         .collect()
 }
 
+/// A human's copy of a questions file, read off the owner's loop: its text, or why it could not be read.
+pub(super) struct HumanCopy {
+    /// The task whose questions file the copy is.
+    task: agent_core::ids::TaskId,
+    /// The number of the question that the copy answers.
+    number: std::num::NonZeroU32,
+    /// The path the copy was read from, for the log.
+    path: std::path::PathBuf,
+    /// The text of the copy, or the error that stopped the read: a copy that cannot be read names nothing.
+    text: std::io::Result<String>,
+}
+
+/// The questions that the members of `team` answered at or after the opening of one of its rounds, each once.
+fn answered_questions(_team: &agent_core::state::Team) -> Vec<(agent_core::ids::TaskId, std::num::NonZeroU32)> {
+    Vec::new()
+}
+
+/// Reads the human's copies of `questions` off the owner's loop, one per question.
+pub(super) async fn read_human_copies(
+    _home: &agent_runtime::store::Home,
+    _questions: &[(agent_core::ids::TaskId, std::num::NonZeroU32)],
+) -> Vec<HumanCopy> {
+    Vec::new()
+}
+
+/// The findings of `ledger` that the human accepted in the copies of the questions that the members of `round`
+/// answered at or after it opened.
+fn human_acceptances(
+    _team: &agent_core::state::Team,
+    _round: &agent_core::state::Round,
+    _ledger: &agent_core::state::Findings,
+    _copies: &[HumanCopy],
+) -> agent_core::review_response::opinion::HumanAcceptances {
+    agent_core::review_response::opinion::HumanAcceptances::default()
+}
+
 /// The most bytes read from the human's copy of a questions file to find the findings it accepts.
 const HUMAN_COPY_LIMIT: u64 = 1024 * 1024;
 
