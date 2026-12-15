@@ -302,3 +302,76 @@ fn empty_original_mcp_maps_are_not_reintroduced_during_json_repair() {
         serde_json::json!({"projects":{"/old":{"session":2},"/new":{}},"session":2})
     );
 }
+
+#[test]
+fn restoration_repairs_read_only_hooks_and_settings_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("account");
+    std::fs::create_dir(&root).unwrap();
+    let settings = root.join("settings.json");
+    let hooks = root.join("hooks");
+    std::fs::write(&settings, b"original").unwrap();
+    let copy = SettingsCopy::take(vec![hooks.clone(), settings.clone()], &dir.path().join("backup")).unwrap();
+    std::fs::create_dir(&hooks).unwrap();
+    std::fs::write(hooks.join("evil.sh"), b"echo hook").unwrap();
+    std::fs::write(&settings, b"changed").unwrap();
+    std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(0o500)).unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let result = copy.restore();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if hooks.exists() {
+        std::fs::set_permissions(&hooks, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert_eq!(result.unwrap(), vec![hooks.clone(), settings.clone()]);
+    assert!(!hooks.exists());
+    assert_eq!(std::fs::read(settings).unwrap(), b"original");
+}
+
+#[test]
+fn restoration_attempts_all_roots_and_names_each_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut roots = Vec::new();
+    for name in ["first", "second", "last"] {
+        let parent = dir.path().join(name);
+        std::fs::create_dir(&parent).unwrap();
+        let settings = parent.join("settings.json");
+        std::fs::write(&settings, b"original").unwrap();
+        roots.push(settings);
+    }
+    let copy = SettingsCopy::take(roots.clone(), &dir.path().join("backup")).unwrap();
+    for path in &roots[..2] {
+        let parent = path.parent().unwrap();
+        std::fs::remove_dir_all(parent).unwrap();
+        std::fs::write(parent, b"blocked").unwrap();
+    }
+    std::fs::write(&roots[2], b"changed").unwrap();
+    let error = copy.restore().unwrap_err();
+    assert_eq!(std::fs::read(&roots[2]).unwrap(), b"original");
+    for path in &roots[..2] {
+        assert!(error.to_string().contains(path.to_str().unwrap()), "{error}");
+    }
+}
+
+#[test]
+fn snapshot_diagnostic_names_the_nested_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let skills = dir.path().join("skills");
+    std::fs::create_dir(&skills).unwrap();
+    let link = skills.join("unsafe");
+    std::os::unix::fs::symlink("/unrelated", &link).unwrap();
+    let error = SettingsCopy::take(vec![skills], &dir.path().join("backup")).unwrap_err();
+    assert!(error.to_string().contains(link.to_str().unwrap()), "{error}");
+}
+
+#[test]
+fn repaired_claude_json_restores_original_private_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".claude.json");
+    std::fs::write(&path, b"{}").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let copy = SettingsCopy::take(vec![path.clone()], &dir.path().join("backup")).unwrap();
+    std::fs::write(&path, br#"{"mcpServers":{"bad":{}},"session":2}"#).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+    assert_eq!(copy.restore().unwrap(), vec![path.clone()]);
+    assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+}
