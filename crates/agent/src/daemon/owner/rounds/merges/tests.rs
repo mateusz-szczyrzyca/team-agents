@@ -414,3 +414,75 @@ async fn resend_finished_members_is_skipped_for_per_item_team() {
         owner.outbox
     );
 }
+
+#[tokio::test]
+async fn closed_pr_observations_discard_conflict_base_snapshots() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,sleep"),
+            investigator("inv-r1", "sleeping"),
+            investigator("inv-r2", "sleeping"),
+        ],
+        1,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (team, _) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let state = rig
+        .item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
+        .await;
+    rig.stop().await.unwrap();
+    rig.github.closed_by_a_human(1);
+    let settings = Arc::new(Settings::load(&rig.home).await.unwrap());
+    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = settings.config.language();
+    let pulls = Pulls::new(
+        Arc::new(AutopilotPrompts::load(&prompts, language).await.unwrap()),
+        Arc::new(ChecksPrompts::load(&prompts, language).await.unwrap()),
+        &settings,
+    )
+    .unwrap()
+    .unwrap();
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.parts.settings = settings;
+    let ItemPhase::InReview { pr, .. } = state.team(&team).unwrap().item("1.1".parse().unwrap()).unwrap().phase()
+    else {
+        panic!("expected a pull request in review");
+    };
+    let lead = owner.lead_of(&team).unwrap();
+    let checkout = daemon.home.worktree_dir(&lead.repo, &lead.task);
+    crate::recorded_worktree::create(&daemon.home, &checkout, "Original\n");
+    crate::daemon::owner::rounds::rig::git(
+        &checkout,
+        &["remote", "add", "origin", "https://github.com/octo/example.git"],
+    );
+    let tip = "a".repeat(40).parse().unwrap();
+    let key = (team.clone(), pr.number);
+    owner.watch.conflict_bases.insert(key.clone(), tip);
+    owner
+        .complete_merged_elsewhere(&pulls, &team, &mut Look::default())
+        .await
+        .unwrap();
+    assert!(!owner.watch.conflict_bases.contains_key(&key));
+
+    owner
+        .watch
+        .conflict_bases
+        .insert(key.clone(), "b".repeat(40).parse().unwrap());
+    owner
+        .try_merge(
+            Site {
+                pulls: &pulls,
+                team: &team,
+                lead: &lead,
+            },
+            pr,
+            at(1000),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(!owner.watch.conflict_bases.contains_key(&key));
+}
