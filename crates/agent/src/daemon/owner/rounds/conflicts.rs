@@ -2,6 +2,7 @@
 //! and pushed, and then the merge is tried again, the change is reviewed first, or the human is asked. The state of the
 //! item says where the pass is, so a restart of the daemon goes on from it.
 
+use agent_core::decide::foreign_commits::BranchCommit;
 use agent_core::decide::merge_refusal::{
     AccountingState, AfterLead, ConflictAccountingStep, ConflictPublication, ConflictPublishResult,
     ExhaustedRoundRecovery, GatingStatus, LeadEnd, SplitPullStatus, account_conflict_pass, after_lead, changed_by_lead,
@@ -1272,19 +1273,24 @@ impl Owner {
         let lead = site.lead;
         let git: Git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
         git.branch_point_if_unheld(&pr.branch, tip).await?;
-        let base_tip = self
-            .conflict_base_tip((site.team.clone(), pr.number), &lead.repo, &git)
-            .await?;
-        let merged_base = git
-            .merge_base(&Revision::Commit(tip.clone()), &Revision::Commit(base_tip))
-            .await?;
-        // A clean merge carries no edits by the lead. Its second parent can be
-        // newer than the cycle snapshot when the remote advances between passes;
-        // comparing only against that older snapshot would count base-only files.
         let commits = git.commits_after(approved_head, tip).await?;
+        let base_tip = self.conflict_merge_base(site, pr, &git, &commits).await?;
+        let merged_base = git
+            .merge_base(&Revision::Commit(tip.clone()), &Revision::Commit(base_tip.clone()))
+            .await?;
+        // Only a clean merge of the authoritative base carries no unreviewed
+        // edits: a clean merge of another branch can introduce arbitrary files.
         let mut only_clean_merges = !commits.is_empty();
         for commit in &commits {
-            if !git.merge_is_clean(commit).await? {
+            let [_, second] = commit.parents.as_slice() else {
+                only_clean_merges = false;
+                break;
+            };
+            if !git
+                .is_ancestor(&Revision::Commit(second.clone()), &Revision::Commit(base_tip.clone()))
+                .await?
+                || !git.merge_is_clean(commit).await?
+            {
                 only_clean_merges = false;
                 break;
             }
@@ -1305,6 +1311,31 @@ impl Owner {
         let vs_base = paths(git.range_changes(&merged_base, tip).await?);
         let since = paths(git.range_changes(approved_head, tip).await?);
         Ok(changed_by_lead(&since, &on_branch, &vs_base))
+    }
+
+    /// Refreshes the cycle's snapshot once when a merge parent may be a newer remote base.
+    async fn conflict_merge_base(
+        &mut self,
+        site: Site<'_>,
+        pr: &PullRequest,
+        git: &Git,
+        commits: &[BranchCommit],
+    ) -> Result<CommitId, PublishError> {
+        let cycle = (site.team.clone(), pr.number);
+        let base = self.conflict_base_tip(cycle.clone(), &site.lead.repo, git).await?;
+        for commit in commits {
+            if let Some(second) = commit.parents.get(1)
+                && !git
+                    .is_ancestor(&Revision::Commit(second.clone()), &Revision::Commit(base.clone()))
+                    .await?
+            {
+                let branch = self.base_branch(&site.lead.repo)?;
+                let current = self.base_tip(&site.lead.repo, git, &branch).await?;
+                self.watch.conflict_bases.insert(cycle, current.clone());
+                return Ok(current);
+            }
+        }
+        Ok(base)
     }
 
     /// Ends the pass of `items`: the pull request is tried again at once, and the passes spent stay counted.
