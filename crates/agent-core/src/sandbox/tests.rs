@@ -136,8 +136,6 @@ fn writes_mode_includes_all_writable_places_and_no_readable_list() {
                 }
                 "/home/dev/agents-home/tasks/task-a"
             },
-            "/home/dev/.claude",
-            "/home/dev/.claude.json",
             "/home/dev/.serena",
             "/dev/null",
             "/dev/tty",
@@ -147,6 +145,12 @@ fn writes_mode_includes_all_writable_places_and_no_readable_list() {
             "/home/dev/extra-w",
         ],
         "writes.writable",
+    );
+    // A Claude agent without CLAUDE_CONFIG_DIR gets no CLI directory: its start is refused by the runtime.
+    assert_none_present(
+        rules.writable(),
+        &["/home/dev/.claude", "/home/dev/.claude.json"],
+        "writes.default claude directory",
     );
 
     // Git common dir top level, config, hooks, and info must never be writable; refs, logs and packed-refs.d are
@@ -305,8 +309,14 @@ fn cli_directories_follow_cli_kind_and_account_env_overrides() {
         (
             CliKind::Claude,
             &[],
-            &["/home/dev/.claude", "/home/dev/.claude.json", "/home/dev/.serena"],
-            &["/home/dev/.codex", "/home/dev/.gemini", "/home/dev/.opencode"],
+            &["/home/dev/.serena"],
+            &[
+                "/home/dev/.claude",
+                "/home/dev/.claude.json",
+                "/home/dev/.codex",
+                "/home/dev/.gemini",
+                "/home/dev/.opencode",
+            ],
         ),
         (
             CliKind::Claude,
@@ -317,8 +327,8 @@ fn cli_directories_follow_cli_kind_and_account_env_overrides() {
         (
             CliKind::Codex,
             &[],
-            &["/home/dev/.codex", "/home/dev/.serena"],
-            &["/home/dev/.claude", "/home/dev/.gemini"],
+            &["/home/dev/.serena"],
+            &["/home/dev/.codex", "/home/dev/.claude", "/home/dev/.gemini"],
         ),
         (
             CliKind::Codex,
@@ -329,8 +339,8 @@ fn cli_directories_follow_cli_kind_and_account_env_overrides() {
         (
             CliKind::Gemini,
             &[],
-            &["/home/dev/.gemini", "/home/dev/.serena"],
-            &["/home/dev/.claude", "/home/dev/.codex"],
+            &["/home/dev/.serena"],
+            &["/home/dev/.gemini", "/home/dev/.claude", "/home/dev/.codex"],
         ),
         (
             CliKind::Gemini,
@@ -341,14 +351,16 @@ fn cli_directories_follow_cli_kind_and_account_env_overrides() {
         (
             CliKind::Opencode,
             &[],
+            &["/home/dev/.serena"],
             &[
                 "/home/dev/.config/opencode",
                 "/home/dev/.local/share/opencode",
                 "/home/dev/.local/state/opencode",
                 "/home/dev/.opencode",
-                "/home/dev/.serena",
+                "/home/dev/.claude",
+                "/home/dev/.codex",
+                "/home/dev/.config",
             ],
-            &["/home/dev/.claude", "/home/dev/.codex", "/home/dev/.config"],
         ),
         (
             CliKind::Opencode,
@@ -363,12 +375,12 @@ fn cli_directories_follow_cli_kind_and_account_env_overrides() {
                 "/home/dev/.alt-data/opencode",
                 "/home/dev/.alt-state/opencode",
                 "/home/dev/.alt-oc",
-                "/home/dev/.opencode",
             ],
             &[
                 "/home/dev/.config/opencode",
                 "/home/dev/.local/share/opencode",
                 "/home/dev/.local/state/opencode",
+                "/home/dev/.opencode",
             ],
         ),
     ];
@@ -860,8 +872,16 @@ fn missing_cli_variable_names_the_first_variable_a_cli_needs() {
     type Case<'a> = (CliKind, &'a [(&'a str, &'a str)], Option<&'a str>);
     let cases: &[Case<'_>] = &[
         (CliKind::Claude, &[], Some("CLAUDE_CONFIG_DIR")),
-        (CliKind::Claude, &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude-comp")], None),
-        (CliKind::Claude, &[("CLAUDE_CONFIG_DIR", "relative/dir")], Some("CLAUDE_CONFIG_DIR")),
+        (
+            CliKind::Claude,
+            &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude-comp")],
+            None,
+        ),
+        (
+            CliKind::Claude,
+            &[("CLAUDE_CONFIG_DIR", "relative/dir")],
+            Some("CLAUDE_CONFIG_DIR"),
+        ),
         (CliKind::Codex, &[], Some("CODEX_HOME")),
         (CliKind::Codex, &[("CODEX_HOME", "/home/dev/.codex-second")], None),
         (CliKind::Gemini, &[], Some("GEMINI_CLI_HOME")),
