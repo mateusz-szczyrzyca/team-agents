@@ -1554,6 +1554,15 @@ impl Service {
 
     /// Tells subscribers that the gate ended; its record is already in history.
     fn announce(&self, job: &GateJob, record: &GateRecord) {
+        tracing::info!(
+            event = LogEvent::GateFinished.as_str(),
+            task = %job.task,
+            team = %job.team,
+            head = record.result.head.as_str(),
+            outcome = outcome_name(record.result.outcome),
+            log = %record.result.log.as_path().display(),
+            "a gate ended"
+        );
         let at = record.result.finished_at;
         let finished = EventKind::GateFinished {
             team: job.team.clone(),
