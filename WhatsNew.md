@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.335.0 — 15.12.2026 — PR #891
+
+### Bug fixes
+- [agent] An answer you saved in a questions file while the run was still going is no longer deleted when that run ends without asking (no status, a crash, a restart): it is kept and taken when the next run asks the same question.
+
 ## agent 0.334.0 · agent-core 0.289.0 — 15.12.2026 — PR #888
 
 ### Bug fixes
