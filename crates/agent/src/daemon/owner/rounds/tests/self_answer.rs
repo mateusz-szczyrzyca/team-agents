@@ -474,10 +474,12 @@ async fn an_answer_that_stays_unreadable_tells_the_human_once() {
     // The owner went on judging the save after the notice, and the human was still told only once.
     set_history_version(&history, version);
     let logs = Reader::open(&history).unwrap().daemon_logs().unwrap();
-    let judgements = logs
+    // Identical log rows are stored once with their repetition count.
+    let judgements: u64 = logs
         .iter()
         .filter(|row| row.event() == LogEvent::QuestionsSelfAnswered)
-        .count();
+        .map(|row| row.count().get())
+        .sum();
     assert!(judgements >= 2, "the save was not judged again: {logs:?}");
     let notices = rig.notifications().iter().filter(|text| text.contains(NOT_TAKEN)).count();
     assert_eq!(notices, 1, "{:?}", rig.notifications());
