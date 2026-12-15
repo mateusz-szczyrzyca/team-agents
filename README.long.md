@@ -204,6 +204,41 @@ Also writable: the temporary directory; private build caches under `tasks/<task>
   verification caches. Debug bundles omit task build caches so cached dependencies cannot crowd out run logs
   and questions; task removal also handles read-only Go module-cache directories. A writable path that reaches a
   shared cache through an alias makes sandbox setup fail.
+- **CLI settings repair.** Before each sandboxed run, the daemon copies executable CLI settings to
+  `records/<task>/runs/<run>/cli-settings/`, outside the writable task directory. Backup files have mode `0600`.
+  A retained baseline for each settings root is kept in `records/cli-settings-trusted/` (directories `0700`,
+  files `0600`). Short locks serialize baseline capture, checking and repair; runs sharing an account can execute
+  concurrently against the same trusted baseline. Before each launch, the daemon checks that baseline again;
+  late writes from detached processes are repaired and that launch fails before starting its CLI. These baselines
+  survive daemon restarts. The check is a point-in-time comparison: a detached process that survives its run
+  retains its sandbox write permissions and can change settings after the check but before the next CLI reads
+  them. The daemon does not contain all descendants with a PID namespace or subreaper, so settings repair
+  does not prevent that race.
+  To authorize intentional settings changes, finish all runs using those roots, remove
+  their retained baseline records (each JSON record names its root), and then edit the settings before launching
+  another sandboxed run. Do not remove a record while its run is active.
+  After the CLI stops, including cancellation or a process failure, changed settings are restored, new settings
+  are removed, and the run fails with `cli_settings_changed` and the affected paths in its failure reason.
+  Claude protects `settings.json`, `settings.local.json`, `CLAUDE.md`, hooks, commands, agents, plugins and skills;
+  `.claude.json` protects only `mcpServers` and `projects.*.mcpServers`, retaining other session metadata.
+  Exactly five paths relative to the effective Claude configuration directory are excluded:
+  `plugins/synced`, `plugins/store`, `plugins/.last_inuse_sweep`,
+  `plugins/plugin-directory-cache-v2.json` and `skills/synced`. Files under these paths are neither compared
+  nor repaired, including when neighboring protected files are repaired. A run can leave content there;
+  `skills/synced` holds skills the CLI loads. This accepted gap allows ordinary Claude synchronization;
+  separating synced state from trusted inputs belongs to a later item. Every other plugin and skill path
+  remains protected. Existing retained baseline records remain readable without rewriting them.
+  Codex protects `config.toml`, `AGENTS.md`, rules, skills, prompts, hooks and plugins. Gemini protects
+  `settings.json`, `GEMINI.md`, extensions, commands, hooks, policies, skills and agents. OpenCode protects
+  its XDG configuration directory, plus `OPENCODE_CONFIG_DIR` and `OPENCODE_CONFIG` when set.
+  Account directory overrides use trimmed, non-empty absolute paths, matching the sandbox. Invalid optional
+  OpenCode overrides are ignored. With `CLAUDE_CONFIG_DIR` set to an absolute path, only that directory's
+  `.claude.json` is protected; the human's `~/.claude.json` is left alone. Empty Claude MCP server maps
+  are equivalent to absent maps, including within project entries.
+  Session files outside these roots are retained, and `off` does not
+  copy, compare or restore settings. Baseline settings containing symlinks or exceeding 64 MiB, 8192 entries or
+  32 directory levels refuse launch. Whole-root oversized or unreadable additions are restored from the original copy.
+  Partial plugin and skill repair shares these limits and stops on comparison errors; launches require a clean baseline check.
 - **Readable places (`full` only, besides writable places).** System directories (`/usr`, `/bin`, `/sbin`, `/lib*`,
   `/etc`, `/opt`, `/proc`, `/sys`, `/dev`, `/var`, `/snap` where present) and the useful subdirectories of `/run`
   (`/run/systemd`, `/run/resolvconf`, `/run/NetworkManager`, `/run/dbus`, `/run/lock`; `/run` as a whole and
