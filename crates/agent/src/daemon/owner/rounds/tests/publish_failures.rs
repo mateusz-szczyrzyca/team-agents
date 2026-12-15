@@ -300,7 +300,8 @@ async fn conflict_changes_read_failure_routes_through_publish_failed_keeping_pas
     // The cycle retains the base selected before the lead runs. Break that object's
     // read after publication succeeds, without changing any refs or the remote.
     let base = git(&rig.origin, &["rev-parse", "refs/heads/main"]);
-    let object = format!("objects/{}/{}", &base[..2], &base[2..]);
+    let (directory, filename) = base.split_at_checked(2).unwrap();
+    let object = format!("objects/{directory}/{filename}");
     let object = git(
         &rig.worktree(&coordinator),
         &["rev-parse", "--path-format=absolute", "--git-path", &object],
