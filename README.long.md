@@ -210,7 +210,11 @@ Also writable: the temporary directory; private build caches under `tasks/<task>
   files `0600`). Short locks serialize baseline capture, checking and repair; runs sharing an account can execute
   concurrently against the same trusted baseline. Before each launch, the daemon checks that baseline again;
   late writes from detached processes are repaired and that launch fails before starting its CLI. These baselines
-  survive daemon restarts. To authorize intentional settings changes, finish all runs using those roots, remove
+  survive daemon restarts. The check is a point-in-time comparison: a detached process that survives its run
+  retains its sandbox write permissions and can change settings after the check but before the next CLI reads
+  them. The daemon does not contain all descendants with a PID namespace or subreaper, so settings repair
+  does not prevent that race.
+  To authorize intentional settings changes, finish all runs using those roots, remove
   their retained baseline records (each JSON record names its root), and then edit the settings before launching
   another sandboxed run. Do not remove a record while its run is active.
   After the CLI stops, including cancellation or a process failure, changed settings are restored, new settings
