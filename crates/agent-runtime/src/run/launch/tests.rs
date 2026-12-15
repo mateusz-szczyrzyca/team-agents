@@ -1492,7 +1492,11 @@ claude = \"/usr/bin/true\"
         let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
         git_out(
             &worktree,
-            &["symbolic-ref", "HEAD", "refs/heads/agents/second-codex/task-20261209-100000-a1b2-1.1"],
+            &[
+                "symbolic-ref",
+                "HEAD",
+                "refs/heads/agents/second-codex/task-20261209-100000-a1b2-1.1",
+            ],
         );
 
         prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
@@ -1514,7 +1518,10 @@ claude = \"/usr/bin/true\"
     // other agent's refs.
     #[tokio::test]
     async fn a_run_on_its_own_or_a_plain_branch_gets_no_other_agents_refs() {
-        for branch in ["refs/heads/agents/claude-1/task-20261209-100000-a1b2", "refs/heads/feature"] {
+        for branch in [
+            "refs/heads/agents/claude-1/task-20261209-100000-a1b2",
+            "refs/heads/feature",
+        ] {
             let dir = outside_tmp_dir();
             let home_root = dir.path().join("agents-home");
             let worktree = dir.path().join("wt");
