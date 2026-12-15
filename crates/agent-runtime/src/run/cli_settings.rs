@@ -4,8 +4,9 @@ use super::{RunError, RunJob};
 use crate::store::Home;
 use agent_core::config::EnvName;
 use agent_core::kinds::CliKind;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -142,7 +143,7 @@ const MAX_ENTRIES: usize = 8192;
 const MAX_DEPTH: usize = 32;
 
 /// A settings tree; links are recorded without following their targets.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Entry {
     /// A regular settings file, with its original Unix permissions.
     File {
@@ -152,9 +153,27 @@ enum Entry {
         mode: u32,
     },
     /// A directory and its named children.
-    Directory(BTreeMap<std::ffi::OsString, Entry>),
+    Directory(
+        #[serde(serialize_with = "serialize_children", deserialize_with = "deserialize_children")]
+        BTreeMap<std::ffi::OsString, Entry>,
+    ),
     /// A link introduced during the run, which must be removed.
     Link,
+}
+
+/// Encodes names as sequence elements, preserving non-UTF-8 Unix names in retained copies.
+fn serialize_children<S: serde::Serializer>(
+    children: &BTreeMap<std::ffi::OsString, Entry>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(children)
+}
+
+/// Loads the same entry representation without requiring UTF-8 map keys.
+fn deserialize_children<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<std::ffi::OsString, Entry>, D::Error> {
+    Vec::<(std::ffi::OsString, Entry)>::deserialize(deserializer).map(|pairs| pairs.into_iter().collect())
 }
 
 impl std::fmt::Debug for Entry {
@@ -322,7 +341,6 @@ fn write_entry(path: &Path, entry: &Entry, mode: WriteMode) -> io::Result<()> {
             bytes,
             mode: original_mode,
         } => {
-            use std::io::Write;
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -470,6 +488,8 @@ pub(super) struct SettingsCopy {
     originals: Vec<(PathBuf, Option<Entry>)>,
     /// Protected directory used in contextual copy and restoration failures.
     destination: PathBuf,
+    /// Per-root exclusive locks retained until post-run repair finishes.
+    leases: Vec<std::fs::File>,
 }
 
 /// Settings locations resolved while preparing a launch, before any backup is written.
@@ -520,9 +540,108 @@ impl SettingsPlan {
     }
 }
 
-/// Captures a run against settings retained outside sandbox access.
-fn take_trusted(roots: Vec<PathBuf>, destination: &Path, _trusted: &Path) -> Result<SettingsCopy, RunError> {
-    SettingsCopy::take(roots, destination).map_err(|error| run_settings_io(destination, error))
+/// A retained baseline includes its identity so hash collisions fail closed instead of restoring another root.
+#[derive(Serialize, Deserialize)]
+struct TrustedRoot {
+    /// Canonical parent and unchanged leaf name, identifying this settings root across aliases.
+    path: PathBuf,
+    /// The original contents and modes; absence remains authoritative for later additions.
+    original: Option<Entry>,
+}
+
+/// Resolves parent aliases without following a root that may itself be an unsafe symlink.
+fn root_identity(path: &Path) -> io::Result<PathBuf> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return path.canonicalize();
+    };
+    let parent = match parent.canonicalize() {
+        Ok(parent) => parent,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => root_identity(parent)?,
+        Err(error) => return Err(error),
+    };
+    Ok(parent.join(name))
+}
+
+/// Uses a fixed FNV-1a key across compiler versions; the stored full path verifies collisions.
+fn trusted_name(path: &Path) -> String {
+    let hash = path
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+    format!("{hash:016x}.json")
+}
+
+/// Acquires shared-root leases before capture, then checks the retained baseline before any child can start.
+fn take_trusted(roots: Vec<PathBuf>, destination: &Path, trusted: &Path) -> Result<SettingsCopy, RunError> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(trusted)
+        .map_err(|error| run_settings_io(trusted, error))?;
+    let mut selected = Vec::new();
+    let mut leases = Vec::new();
+    for path in roots {
+        let identity = root_identity(&path).map_err(|error| run_settings_io(&path, error))?;
+        if leases.iter().any(|(prior, _)| prior == &identity) {
+            continue; // Repeated optional OpenCode roots must not contend with their own lease.
+        }
+        let record = trusted.join(trusted_name(&identity));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(
+                i32::try_from(rustix::fs::OFlags::NOFOLLOW.bits())
+                    .map_err(|error| run_settings_io(&record, io::Error::other(error)))?,
+            )
+            .open(&record)
+            .map_err(|error| run_settings_io(&record, error))?;
+        // Refuse an overlapping start rather than block the daemon or take an untrusted concurrent snapshot.
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+            .map_err(|error| run_settings_io(&path, io::Error::from(error)))?;
+        leases.push((identity, file));
+        selected.push(path);
+    }
+    let mut copy = SettingsCopy::take(selected, destination).map_err(|error| run_settings_io(destination, error))?;
+    for ((_, original), (identity, file)) in copy.originals.iter_mut().zip(&mut leases) {
+        let record = trusted.join(trusted_name(identity));
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|error| run_settings_io(&record, error))?;
+        if bytes.is_empty() {
+            let baseline = TrustedRoot {
+                path: identity.clone(),
+                original: original.clone(),
+            };
+            let bytes =
+                serde_json::to_vec(&baseline).map_err(|error| run_settings_io(&record, io::Error::other(error)))?;
+            file.write_all(&bytes)
+                .and_then(|()| file.sync_all())
+                .map_err(|error| run_settings_io(&record, error))?;
+        } else {
+            let baseline: TrustedRoot =
+                serde_json::from_slice(&bytes).map_err(|error| run_settings_io(&record, io::Error::other(error)))?;
+            if baseline.path != *identity {
+                return Err(run_settings_io(
+                    &record,
+                    io::Error::new(io::ErrorKind::InvalidData, "trusted settings path collision"),
+                ));
+            }
+            *original = baseline.original;
+        }
+    }
+    copy.leases = leases.into_iter().map(|(_, file)| file).collect();
+    let files = copy.repair().map_err(|error| run_settings_io(destination, error))?;
+    if files.is_empty() {
+        Ok(copy)
+    } else {
+        Err(RunError::CliSettingsChanged { files })
+    }
 }
 
 impl SettingsCopy {
@@ -567,12 +686,15 @@ impl SettingsCopy {
         Ok(Self {
             originals,
             destination: destination.to_owned(),
+            leases: Vec::new(),
         })
     }
 
     /// Restores every root even after an error; reports all failed paths together.
     pub(super) fn restore(self) -> io::Result<Vec<PathBuf>> {
-        self.repair()
+        let result = self.repair();
+        drop(self.leases);
+        result
     }
 
     /// Compares and repairs all roots without consuming leases held by the copy.

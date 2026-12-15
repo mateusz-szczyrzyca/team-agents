@@ -207,6 +207,13 @@ Also writable: the temporary directory; private build caches under `tasks/<task>
   shared cache through an alias makes sandbox setup fail.
 - **CLI settings repair.** Before each sandboxed run, the daemon copies executable CLI settings to
   `records/<task>/runs/<run>/cli-settings/`, outside the writable task directory. Backup files have mode `0600`.
+  A retained baseline for each settings root is kept in `records/cli-settings-trusted/` (directories `0700`,
+  files `0600`). An exclusive lease lasts through post-run repair: another sandboxed run using any of the same
+  roots refuses to start while the lease is held. Before later launches, the daemon checks that baseline again;
+  late writes from detached processes are repaired and that launch fails before starting its CLI. These baselines
+  survive daemon restarts. To authorize intentional settings changes, finish all runs using those roots, remove
+  their retained baseline records (each JSON record names its root), and then edit the settings before launching
+  another sandboxed run. Do not remove a record while its run is active.
   After the CLI stops, including cancellation or a process failure, changed settings are restored, new settings
   are removed, and the run fails with `cli_settings_changed` and the affected paths in its failure reason.
   Claude protects `settings.json`, `settings.local.json`, `CLAUDE.md`, hooks, commands, agents, plugins and skills;
