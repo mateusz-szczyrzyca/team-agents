@@ -4,9 +4,9 @@
 use std::num::NonZeroU32;
 
 use agent_core::config::PublicationMode;
-use agent_core::ids::{BranchName, ItemId};
+use agent_core::ids::{BranchName, ItemId, RoundId};
 use agent_core::state::{
-    Crew, ItemPhase, MergeMode, PrNumber, PullRequest, RunEnd, TaskListText, Team, TeamMembers, Timestamp,
+    Crew, ItemPhase, MergeMode, NewRun, PrNumber, PullRequest, RunEnd, TaskListText, Team, TeamMembers, Timestamp,
 };
 use agent_core::status::{RunOutcome, TaskStatus};
 
@@ -555,4 +555,49 @@ fn a_returned_delivery_of_a_per_item_team_is_published_from_its_own_branch() {
     let team = with_returned_delivery(PublicationMode::PerItem);
 
     assert!(!wants_part_head(&team, item("2.1")));
+}
+
+/// Task `n` ran for `round` from `began` and ended its run as `outcome`; it waits again afterwards. A waiting task is
+/// queued before it runs again.
+fn ran_in_round(team: &mut Team, n: u32, id: u32, began: Timestamp, round: &RoundId, outcome: RunOutcome) {
+    team.begin_run(
+        &task(n),
+        NewRun {
+            id: run(id),
+            at: began,
+            session: None,
+            rounds: vec![round.clone()],
+        },
+    )
+    .unwrap();
+    let (_, mut found) = team.find_mut(&task(n)).unwrap();
+    if found.status() == TaskStatus::Waiting {
+        found.transition(TaskStatus::Queued).unwrap();
+    }
+    found.transition(TaskStatus::Running).unwrap();
+    found.end_run(at(400), RunEnd::Reported { outcome }).unwrap();
+    found.transition(TaskStatus::Waiting).unwrap();
+}
+
+#[test]
+fn a_member_whose_done_is_followed_by_a_sleeping_wake_up_run_is_published() {
+    let round: RoundId = "round-20261119-090000-pi01".parse().unwrap();
+    let mut team = per_item(PARALLEL);
+    team.open_round(round.clone(), Some(item("1.1")), at(1)).unwrap();
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    ran_in_round(&mut team, 2, 2, at(10), &round, RunOutcome::Done);
+    ran_in_round(&mut team, 2, 12, at(20), &round, RunOutcome::Sleeping);
+
+    let plan = plan_publications(&team).unwrap();
+
+    assert_eq!(
+        plan,
+        [Publication {
+            head_branch: branch("agents/claude-1/task-2-1.1"),
+            publisher: task(2),
+            publish: Publish::Open {
+                items: vec![joining("1.1", "agents/claude-1/task-2-1.1")]
+            },
+        }]
+    );
 }

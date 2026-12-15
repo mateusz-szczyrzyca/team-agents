@@ -1887,3 +1887,40 @@ async fn a_round_whose_holder_waits_for_its_gate_waits_for_the_gate_not_the_lead
 
     assert_eq!(found, Some(Obligation::Gate));
 }
+
+#[tokio::test]
+async fn a_done_member_woken_again_that_slept_is_still_finished() {
+    use agent_core::state::NewRun;
+    use agent_core::status::RunOutcome;
+    let (mut state, team, round) = per_item_idle_round(in_progress(), LEAD_DONE);
+    {
+        let mut team_state = state.team_mut(&team).unwrap();
+        for (id, began, outcome) in [(2, at(40), RunOutcome::Done), (3, at(60), RunOutcome::Sleeping)] {
+            team_state
+                .begin_run(
+                    &task(2),
+                    NewRun {
+                        id: run(id),
+                        at: began,
+                        session: None,
+                        rounds: vec![round.clone()],
+                    },
+                )
+                .unwrap();
+            let (_, mut member) = team_state.find_mut(&task(2)).unwrap();
+            member.transition(TaskStatus::Running).unwrap();
+            member
+                .end_run(began, agent_core::state::RunEnd::Reported { outcome })
+                .unwrap();
+            member.transition(TaskStatus::Waiting).unwrap();
+            if id == 2 {
+                member.transition(TaskStatus::Queued).unwrap();
+            }
+        }
+    }
+
+    let finished = super::finished_member(state.team(&team).unwrap(), &"claude-1".parse().unwrap())
+        .map(|(_, member)| member.task().clone());
+
+    assert_eq!(finished, Some(task(2)));
+}
