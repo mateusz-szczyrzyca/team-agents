@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.325.0 · agent-core 0.280.0 · agent-runtime 0.229.0 — 15.12.2026 — PR #852
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] A sandboxed agent can no longer move another team's branch, the base branch's ref or the harness's own refs; the harness fetches the base before each of its runs.
+
 ## agent 0.324.0 — 14.12.2026 — PR #854
 
 ### Bug fixes
