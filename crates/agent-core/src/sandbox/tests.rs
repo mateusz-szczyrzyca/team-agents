@@ -425,6 +425,7 @@ fn team_and_reviewer_and_worker_teammate_places_are_read_only_in_full_mode() {
     reviewer_task.git_common_dir = None;
     reviewer_task.git_worktree_dir = None;
     reviewer_task.teammate_places = vec![mate.clone()];
+    reviewer_task.teammate_entries = vec![abs("/home/dev/agents-home/tasks/task-b/split-proposal-1.json")];
 
     let reviewer_rules = sandbox_rules(
         &reviewer_task,
@@ -436,10 +437,20 @@ fn team_and_reviewer_and_worker_teammate_places_are_read_only_in_full_mode() {
     assert_all_present(
         rev_read,
         &[
-            "/home/dev/agents-home/tasks/task-b",
+            "/home/dev/agents-home/tasks/task-b/split-proposal-1.json",
             "/home/dev/agents-home/worktrees/team-agents/task-b",
         ],
         "reviewer readable",
+    );
+    assert_eq!(
+        grants_covering(rev_read, "/home/dev/agents-home/tasks/task-b/tmp"),
+        Vec::<String>::new(),
+        "no readable grant covers a teammate's tmp"
+    );
+    assert_eq!(
+        grants_covering(rev_read, "/home/dev/agents-home/tasks/task-b/cache"),
+        Vec::<String>::new(),
+        "no readable grant covers a teammate's cache"
     );
     assert_none_present(
         reviewer_rules.writable(),
@@ -453,6 +464,7 @@ fn team_and_reviewer_and_worker_teammate_places_are_read_only_in_full_mode() {
     // Pool worker with requester's places passed in teammate_places.
     let mut worker_task = base_task();
     worker_task.teammate_places = vec![mate];
+    worker_task.teammate_entries = vec![abs("/home/dev/agents-home/tasks/task-b/split-proposal-1.json")];
     let worker_rules = sandbox_rules(
         &worker_task,
         &base_agent(CliKind::Opencode, SandboxMode::Full),
@@ -463,10 +475,20 @@ fn team_and_reviewer_and_worker_teammate_places_are_read_only_in_full_mode() {
     assert_all_present(
         worker_read,
         &[
-            "/home/dev/agents-home/tasks/task-b",
+            "/home/dev/agents-home/tasks/task-b/split-proposal-1.json",
             "/home/dev/agents-home/worktrees/team-agents/task-b",
         ],
         "worker readable",
+    );
+    assert_eq!(
+        grants_covering(worker_read, "/home/dev/agents-home/tasks/task-b/tmp"),
+        Vec::<String>::new(),
+        "no readable grant covers a teammate's tmp"
+    );
+    assert_eq!(
+        grants_covering(worker_read, "/home/dev/agents-home/tasks/task-b/cache"),
+        Vec::<String>::new(),
+        "no readable grant covers a teammate's cache"
     );
     assert_none_present(
         worker_rules.writable(),
@@ -553,7 +575,10 @@ fn full_mode_teammate_grants_its_entries_and_never_its_tmp_or_cache() {
         );
     }
     assert_eq!(
-        grants_covering(rules.writable(), "/home/dev/agents-home/tasks/task-b/split-proposal-1.json"),
+        grants_covering(
+            rules.writable(),
+            "/home/dev/agents-home/tasks/task-b/split-proposal-1.json"
+        ),
         Vec::<String>::new(),
         "nothing of a teammate's is writable"
     );
