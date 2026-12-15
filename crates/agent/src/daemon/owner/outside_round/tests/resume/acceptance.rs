@@ -51,6 +51,7 @@ fn prepare_b(daemon: &Daemon) {
             .unwrap();
         assert!(output.status.success(), "git setup failed: {output:?}");
     }
+    daemon.attach_origin(&worktree);
 }
 
 #[tokio::test]
