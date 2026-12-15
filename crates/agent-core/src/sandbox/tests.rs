@@ -1062,3 +1062,33 @@ fn a_missing_cli_variable_names_its_own_default_directory() {
         assert_eq!(found, expected, "{cli:?} with {env_pairs:?}");
     }
 }
+
+// Characterisation (TDD-4): the common safety filter already refused these grants; this test pins it for every CLI, so
+// that an `extra_writable` entry naming a protected directory cannot be granted by a later change of the filter.
+#[test]
+fn an_extra_writable_naming_a_protected_cli_directory_is_never_granted() {
+    let protected = [
+        "/home/dev/.claude",
+        "/home/dev/.claude.json",
+        "/home/dev/.codex",
+        "/home/dev/.gemini",
+        "/home/dev/.config/opencode",
+        "/home/dev/.local/share/opencode",
+        "/home/dev/.local/state/opencode",
+        "/home/dev/.opencode",
+    ];
+    let clis = [CliKind::Claude, CliKind::Codex, CliKind::Gemini, CliKind::Opencode];
+    for cli in clis {
+        for dir in protected {
+            let mut agent = base_agent(cli, SandboxMode::Writes);
+            agent.extra_writable = vec![spath(dir), spath(&format!("{dir}/sub"))];
+            let rules = sandbox_rules(&base_task(), &agent, &base_env()).expect("writes rules");
+            assert_none_present(rules.writable(), &[dir], &format!("{cli:?} extra {dir}"));
+            assert_none_present(
+                rules.writable(),
+                &[&format!("{dir}/sub")],
+                &format!("{cli:?} extra {dir}/sub"),
+            );
+        }
+    }
+}
