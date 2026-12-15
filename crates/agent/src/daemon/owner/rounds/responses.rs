@@ -486,6 +486,15 @@ fn findings_named_in(
         .collect()
 }
 
+/// The questions of `round`'s members that the human answered at or after the round opened, as their task and number.
+fn answered_since(
+    team: &agent_core::state::Team,
+    round: &agent_core::state::Round,
+) -> Vec<(agent_core::ids::TaskId, std::num::NonZeroU32)> {
+    let _ = (team, round);
+    Vec::new()
+}
+
 /// The most bytes read from the human's copy of a questions file to find the findings it accepts.
 const HUMAN_COPY_LIMIT: u64 = 1024 * 1024;
 

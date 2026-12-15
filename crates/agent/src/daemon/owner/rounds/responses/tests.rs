@@ -365,3 +365,41 @@ fn a_copy_longer_than_the_limit_names_nothing() {
         agent_core::review_response::opinion::HumanAcceptances::default()
     );
 }
+
+/// The team of the findings fixture, whose member `task-20261111-193002-k3x9` answered question 1 at 19:37:30 and works
+/// for round `round-20261111-193005-m4k2`, opened at 19:30:05; `answered_at` replaces that time when it is given.
+fn fixture_team(answered_at: Option<&str>) -> agent_core::state::State {
+    let mut value: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../agent-core/tests/fixtures/state-before-findings.json"
+    ))
+    .unwrap();
+    if let Some(at) = answered_at {
+        // The question is asked before the answer, so both move before the round opened at 19:30:05.
+        value["teams"][0]["crew"]["members"][0]["questions"][0]["asked_at"] = serde_json::json!("2026-11-11T19:20:00Z");
+        value["teams"][0]["crew"]["members"][0]["questions"][0]["state"]["at"] = serde_json::json!(at);
+    }
+    agent_core::state::State::from_json(&value.to_string()).unwrap()
+}
+
+#[test]
+fn a_question_answered_after_the_round_opened_is_one_of_its_acceptances_candidates() {
+    let state = fixture_team(None);
+    let team = &state.teams()[0];
+    let round = &team.rounds()[0];
+
+    let answered = answered_since(team, round);
+
+    assert_eq!(
+        answered,
+        vec![("task-20261111-193002-k3x9".parse().unwrap(), std::num::NonZeroU32::MIN,)]
+    );
+}
+
+#[test]
+fn a_question_answered_before_the_round_opened_is_not_one_of_its_acceptances_candidates() {
+    let state = fixture_team(Some("2026-11-11T19:25:00Z"));
+    let team = &state.teams()[0];
+    let round = &team.rounds()[0];
+
+    assert_eq!(answered_since(team, round), Vec::new());
+}
