@@ -728,14 +728,19 @@ fn carried_repository() -> (tempfile::TempDir, Git) {
 }
 
 /// Ends the last run of `task` with DONE and leaves the task waiting.
-fn reported_done_by(team: &mut agent_core::state::CheckedMut<'_, agent_core::state::Team>, task: u32, run: u32) {
+fn reported_done_by(
+    team: &mut agent_core::state::CheckedMut<'_, agent_core::state::Team>,
+    task: u32,
+    run: u32,
+    round: agent_core::ids::RoundId,
+) {
     team.begin_run(
         &crate::fixtures::task(task),
         agent_core::state::NewRun {
             id: crate::fixtures::run(run),
             at: crate::fixtures::at(20),
             session: None,
-            rounds: Vec::new(),
+            rounds: vec![round],
         },
     )
     .unwrap();
@@ -802,8 +807,8 @@ fn carried_state(holder: Holder, merged: Merged, round: RoundOf) -> agent_core::
         },
     )
     .unwrap();
-    reported_done_by(&mut team, 1, 1);
-    reported_done_by(&mut team, 2, 2);
+    reported_done_by(&mut team, 1, 1, carried_round());
+    reported_done_by(&mut team, 2, 2, carried_round());
     if matches!(round, RoundOf::Abandoned) {
         team.close_round(
             &carried_round(),
