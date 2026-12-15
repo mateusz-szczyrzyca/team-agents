@@ -1039,11 +1039,7 @@ pub(super) async fn review_request(
             repo: team.repo().clone(),
         })?;
     let head = head_of(ctx, task_git, found, working).await?;
-    let record = if let Some((_, lead)) = team.crew().roster().first() {
-        agent_runtime::store::read_gate_record(&ctx.home.gate_record_file(lead.task())).await?
-    } else {
-        None
-    };
+    let record = gate_record_at(ctx, team, &head).await?;
     let verification = verification_of(&items);
     let values = Variables::new()
         .with("team", team.id().as_str())?
@@ -1147,6 +1143,35 @@ pub(super) async fn verification_changes(
         AutopilotPrompt::ReviewVerificationRewritten,
         &Variables::new().with("base", base)?,
     )?)
+}
+
+/// The gate the harness recorded at `head` for a task of `team`'s crew, one that passed on a clean tree before any other.
+///
+/// The task that gated the reviewed commit is the item's own task in a per-item team and the lead's in an integration
+/// team; looking at the lead alone gave every reviewer of a per-item pull request a gate to run again (#853).
+///
+/// # Errors
+/// Returns [`SectionError::Record`] when a crew member's gate record exists but cannot be read.
+async fn gate_record_at(
+    ctx: &Context<'_>,
+    team: &agent_core::state::Team,
+    head: &CommitId,
+) -> Result<Option<agent_core::state::GateRecord>, SectionError> {
+    let mut other = None;
+    for (_, member) in team.crew().roster() {
+        let Some(record) = agent_runtime::store::read_gate_record(&ctx.home.gate_record_file(member.task())).await?
+        else {
+            continue;
+        };
+        if record.result.head != *head {
+            continue;
+        }
+        if record.counts_as_pass() {
+            return Ok(Some(record));
+        }
+        other.get_or_insert(record);
+    }
+    Ok(other)
 }
 
 /// Supplies only a gate recorded at the reviewed head; otherwise requests the normal gate.
