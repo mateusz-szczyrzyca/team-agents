@@ -1129,3 +1129,43 @@ fn a_fix_pass_is_not_updated_when_its_holder_failed_after_a_done_of_another_held
 
     assert_eq!(plan_publications(&team).unwrap(), []);
 }
+
+#[test]
+fn a_fix_pass_is_not_updated_when_a_done_before_the_fix_request_is_followed_by_a_failed_fix_run() {
+    use agent_core::status::RunOutcome;
+    let head = format!("agents/inv-opus/{}", task(1));
+    let mut team = led(PARALLEL);
+    team.open_round(item_round(), Some(item("2.1")), at(1)).unwrap();
+    team.open_round(other_round(), Some(item("1.1")), at(1)).unwrap();
+    start(&mut team, "2.1", "claude-1", "agents/claude-1/task-2-2.1");
+    ran_in(
+        &mut team,
+        2,
+        2,
+        at(10),
+        vec![item_round()],
+        Some(reported(RunOutcome::Done)),
+    );
+    review(&mut team, "2.1", 7, &head);
+    fix(&mut team, "2.1", "claude-1", "agents/claude-1/task-2-2.1", 7, &head);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    ran_in(
+        &mut team,
+        2,
+        3,
+        at(150),
+        vec![other_round()],
+        Some(reported(RunOutcome::Done)),
+    );
+    ran_in(
+        &mut team,
+        2,
+        4,
+        at(200),
+        vec![item_round()],
+        Some(reported(RunOutcome::Failed)),
+    );
+    waits(&mut team, 1);
+
+    assert_eq!(plan_publications(&team).unwrap(), []);
+}
