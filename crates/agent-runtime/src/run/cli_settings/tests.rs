@@ -839,3 +839,21 @@ fn claude_sync_partial_repair_does_not_remove_subtrees_after_scan_exhaustion() {
         assert_eq!(std::fs::read(&hook).unwrap(), b"command");
     }
 }
+
+#[test]
+fn claude_sync_partial_repair_does_not_remove_unreadable_subtrees() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = SettingsRoots::for_cli(CliKind::Claude, dir.path(), &BTreeMap::new());
+    let root = dir.path().join(".claude/plugins");
+    let hook = root.join("installed/nested/hook.sh");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, b"command").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o0)).unwrap();
+    let repaired = restore_root(&root, None, &roots.excluded, &mut Budget::new(), 0);
+    if hook.exists() {
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert!(repaired.is_err(), "unreadable content triggered an unbounded deletion");
+    assert_eq!(repaired.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(std::fs::read(&hook).unwrap(), b"command");
+}
