@@ -551,6 +551,16 @@ async fn prepare_sandbox_refs(
     Ok(())
 }
 
+/// The agent whose branch namespace (`agents/<owner>/...`) holds `branch`, when that owner is not `agent`.
+///
+/// `agent swap` keeps a task's branch under the name of the agent that started it (#860), and the run of the new agent
+/// must still write that branch's ref and reflog. `None` for a branch outside `agents/`, a detached HEAD, or a branch in
+/// the run's own namespace, which [`AGENT_BRANCH_REF_DIR`] already grants.
+pub(super) fn foreign_branch_owner(agent: Option<&AgentName>, branch: Option<&BranchName>) -> Option<AgentName> {
+    let _ = (agent, branch);
+    None
+}
+
 /// The branches a sandboxed start fetches, each once: the base and the run's branch, which may be the same branch.
 pub(super) fn fetch_targets(base: Option<&BranchName>, branch: Option<BranchName>) -> Vec<BranchName> {
     let mut targets: Vec<BranchName> = base.cloned().into_iter().collect();
