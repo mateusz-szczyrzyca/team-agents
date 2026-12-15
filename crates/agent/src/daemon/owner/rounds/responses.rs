@@ -614,43 +614,7 @@ fn fix_answer(
             (correction, problem.detail)
         }
         Err(OpinionError::Forbidden { number, line, reason }) => {
-            let correction = match ledger
-                .entries()
-                .iter()
-                .find(|entry| entry.number == number)
-                .map(|entry| entry.finding.severity)
-            {
-                // An acceptance that no human answer names is corrected as a code fix: only the human accepts.
-                _ if reason == agent_core::review_response::opinion::Refusal::NotAcceptedByHuman => {
-                    agent_core::review_response::Correction::FixedOnly
-                }
-                Some(agent_core::review_findings::Severity::Major)
-                    if !ledger.disputes().is_some_and(|d| d.explanations.contains_key(&number)) =>
-                {
-                    agent_core::review_response::Correction::FixedOrExplained
-                }
-                Some(agent_core::review_findings::Severity::Minor) | None => {
-                    agent_core::review_response::Correction::OnePerFinding
-                }
-                Some(agent_core::review_findings::Severity::Major | agent_core::review_findings::Severity::Blocker) => {
-                    agent_core::review_response::Correction::FixedOnly
-                }
-            };
-            let detail = agent_core::review_findings::AnswerDiagnostic {
-                source_line: message.lines().nth(line.saturating_sub(1)).map(str::to_owned),
-                number: Some(number),
-                mistake: agent_core::review_findings::AnswerMistake::NotAllowed,
-            };
-            let correction = response_correction(
-                pulls,
-                &agent_core::review_response::ResponseError {
-                    number,
-                    line,
-                    correction,
-                    detail: detail.clone(),
-                },
-            )?;
-            (correction, detail)
+            forbidden_correction(pulls, ledger, message, number, line, reason)?
         }
         Err(OpinionError::MissingReason { number, line }) => (
             opinion_correction(pulls, line, number)?,
@@ -677,6 +641,55 @@ fn fix_answer(
     Ok(FixAnswer::Correction(
         [correction.trim_end(), diagnostic.trim_end()].join("\n\n"),
     ))
+}
+
+/// The correction and diagnostic of a lead answer that names a finding it may not settle or explain (`NotAllowed`),
+/// such as an acceptance that no human answer names. The reason says which correction the lead is offered.
+fn forbidden_correction(
+    pulls: &Pulls,
+    ledger: &agent_core::state::Findings,
+    message: &str,
+    number: std::num::NonZeroU32,
+    line: usize,
+    reason: agent_core::review_response::opinion::Refusal,
+) -> Result<(String, agent_core::review_findings::AnswerDiagnostic), OwnerError> {
+    let correction = match ledger
+        .entries()
+        .iter()
+        .find(|entry| entry.number == number)
+        .map(|entry| entry.finding.severity)
+    {
+        // An acceptance that no human answer names is corrected as a code fix: only the human accepts.
+        _ if reason == agent_core::review_response::opinion::Refusal::NotAcceptedByHuman => {
+            agent_core::review_response::Correction::FixedOnly
+        }
+        Some(agent_core::review_findings::Severity::Major)
+            if !ledger.disputes().is_some_and(|d| d.explanations.contains_key(&number)) =>
+        {
+            agent_core::review_response::Correction::FixedOrExplained
+        }
+        Some(agent_core::review_findings::Severity::Minor) | None => {
+            agent_core::review_response::Correction::OnePerFinding
+        }
+        Some(agent_core::review_findings::Severity::Major | agent_core::review_findings::Severity::Blocker) => {
+            agent_core::review_response::Correction::FixedOnly
+        }
+    };
+    let detail = agent_core::review_findings::AnswerDiagnostic {
+        source_line: message.lines().nth(line.saturating_sub(1)).map(str::to_owned),
+        number: Some(number),
+        mistake: agent_core::review_findings::AnswerMistake::NotAllowed,
+    };
+    let correction = response_correction(
+        pulls,
+        &agent_core::review_response::ResponseError {
+            number,
+            line,
+            correction,
+            detail: detail.clone(),
+        },
+    )?;
+    Ok((correction, detail))
 }
 
 /// A response is either accepted in full or returned for correction.
