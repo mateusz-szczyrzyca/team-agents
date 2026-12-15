@@ -942,6 +942,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::FindingsShown,
             LogEvent::RecordsMoved,
             LogEvent::GateFinished,
+            LogEvent::GateDropped,
         ] {
             daemon.clock.advance(time::Duration::seconds(1));
             tracing::info!(event = variant.as_str(), variant_name = variant.as_str(), "info event");
@@ -1858,6 +1859,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     git_boundary_events::record_git_boundary_refused(&mut observed).await;
 
     crate::daemon::owner::records_tests::record_records_moved(&mut observed).await;
+    record_gate_dropped(&mut observed).await;
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
     assert_eq!(
@@ -2543,6 +2545,120 @@ fn assert_gate_log_copy_failure(logs: &[agent_core::log::LogEntry], observed: &m
     assert_eq!(finished.task(), Some(&task(1)));
     assert_eq!(finished.team(), Some(&team_id(0)));
     observed.insert(LogEvent::GateFinished);
+}
+
+/// Provokes [`LogEvent::GateDropped`] by queuing a reviewer's gate whose run has ended in the shared state.
+async fn record_gate_dropped(observed: &mut BTreeSet<LogEvent>) {
+    use std::str::FromStr;
+
+    use agent_core::config::{AbsolutePath, Secrets};
+    use agent_core::history::MaxTextBytes;
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup, TracingReporter};
+    use agent_runtime::store::Home;
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let abs = |path: &Path| AbsolutePath::from_str(path.to_str().unwrap()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&abs(&dir.path().canonicalize().unwrap()));
+    let store = Arc::new(agent_runtime::store::StateStore::open(home.clone()).await.unwrap());
+    let mut state = crate::fixtures::team_state();
+    state
+        .find_task_mut(&task(4))
+        .unwrap()
+        .1
+        .begin_run(crate::fixtures::run(4), crate::fixtures::at(1), None)
+        .unwrap();
+    state
+        .find_task_mut(&task(4))
+        .unwrap()
+        .1
+        .end_run(
+            crate::fixtures::at(2),
+            agent_core::state::RunEnd::Reported {
+                outcome: agent_core::status::RunOutcome::Done,
+            },
+        )
+        .unwrap();
+    store.save(&state).await.unwrap();
+
+    let clock = crate::testing::ManualClock::new(crate::fixtures::at(0));
+    let db = HistoryDb::open(&home.history_file(), MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+    let (gate_queue, gate_rx) = crate::daemon::gate::GateQueue::new();
+    let (events, _unused) = tokio::sync::broadcast::channel(16);
+    let gate_shutdown = tokio_util::sync::CancellationToken::new();
+    let gate_parts = crate::daemon::gate::GateParts {
+        store,
+        clock: SharedClock::new(clock),
+        events,
+        agent_binary_dir: abs(dir.path()),
+        agent_path: vec![abs(Path::new("/usr/bin")), abs(Path::new("/bin"))],
+        stop_grace: Duration::from_secs(5),
+        lock_wait_limit: crate::daemon::gate::LOCK_WAIT_LIMIT,
+    };
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    gate_queue
+        .enqueue(crate::daemon::gate::GateJob {
+            task: task(4),
+            team: team_id(0),
+            role: Some(agent_core::kinds::Role::Reviewer),
+            worktree: abs(&home.worktree_dir(&crate::fixtures::repo(), &task(4))),
+            command: agent_core::config::CommandLine::try_from(vec!["true".to_owned()]).unwrap(),
+            timeout: Duration::from_secs(30),
+            answered_at: None,
+            cancel: tokio_util::sync::CancellationToken::new(),
+            hold: None,
+            reply,
+        })
+        .unwrap();
+    let policy = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\n",
+    )
+    .unwrap();
+    let gate_task = tokio::spawn(
+        crate::daemon::gate::run_configured(
+            gate_rx,
+            gate_parts,
+            started.history.clone(),
+            crate::daemon::gate::GateConfiguration::from(&policy),
+            gate_shutdown.clone(),
+        )
+        .with_subscriber(dispatch),
+    );
+    let failure = answer
+        .await
+        .unwrap()
+        .expect_err("an ended reviewer's gate must be dropped");
+    assert_eq!(failure.kind, agent_core::protocol::FailureKind::Conflict);
+    gate_shutdown.cancel();
+    gate_task.await.unwrap();
+    started.writer.close().unwrap();
+
+    let logs = Reader::open(&home.history_file()).unwrap().daemon_logs().unwrap();
+    let row = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::GateDropped)
+        .expect("a dropped reviewer gate must be recorded as gate_dropped");
+    assert_eq!(row.level(), LogLevel::Info);
+    assert_eq!(row.task(), Some(&task(4)));
+    assert_eq!(row.team(), Some(&team_id(0)));
+    observed.insert(LogEvent::GateDropped);
 }
 
 /// Records the names of the events that reach the subscriber, for the test of a warning that has no daemon history.
