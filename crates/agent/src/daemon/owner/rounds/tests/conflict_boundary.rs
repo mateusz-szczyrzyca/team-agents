@@ -96,7 +96,8 @@ async fn deleting_the_remote_base_finishes_the_snapshot_then_accounts_the_next_c
         .await;
     let item = state.team(&team).unwrap().item(item_id).unwrap();
     assert_eq!(item.publish_tries(), 1);
-    assert_eq!(item.merge_passes(), 2);
+    // Human-directed work does not reserve another automatic conflict pass.
+    assert_eq!(item.merge_passes(), 1);
     assert_eq!(item.conflict_accounted_head(), Some(&next_approved));
     assert_eq!(item.conflict_refunded_head(), None);
     assert_eq!(state.find_task(task).unwrap().member.status(), TaskStatus::Questions);
