@@ -377,7 +377,7 @@ pub(super) struct SettingsPlan {
 
 impl SettingsPlan {
     /// Resolves settings locations without capturing files until the run actually starts.
-    pub(super) fn new(job: &RunJob, home: &Home, cli_home: PathBuf, env: &BTreeMap<EnvName, String>) -> Self {
+    pub(super) fn new(job: &RunJob, home: &Home, cli_home: &Path, env: &BTreeMap<EnvName, String>) -> Self {
         let destination = home
             .records_dir(&job.task)
             .join("runs")
@@ -387,7 +387,7 @@ impl SettingsPlan {
             .iter()
             .map(|(key, value)| (key.as_str().to_owned(), value.clone()))
             .collect();
-        let roots = settings_paths(job.cli, &cli_home, &values);
+        let roots = settings_paths(job.cli, cli_home, &values);
         Self { roots, destination }
     }
 

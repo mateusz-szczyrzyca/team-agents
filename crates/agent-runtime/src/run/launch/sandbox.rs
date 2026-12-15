@@ -173,7 +173,7 @@ pub(super) async fn apply_sandbox_with_git(
     Ok(Some(super::super::cli_settings::SettingsPlan::new(
         job,
         parts.store.home(),
-        run_env.home.as_path().to_owned(),
+        run_env.home.as_path(),
         &process.env,
     )))
 }
