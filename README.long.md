@@ -219,6 +219,13 @@ Also writable: the temporary directory; private build caches under `tasks/<task>
   another sandboxed run. Do not remove a record while its run is active.
   After the CLI stops, including cancellation or a process failure, changed settings are restored, new settings
   are removed, and the run fails with `cli_settings_changed` and the affected paths in its failure reason.
+  Each such failure, including a refused launch after repairing late writes, records an error-level
+  `cli_settings_changed` log event with `task`, `run`, `agent` and `files`. The human receives one notification
+  naming the agent and the affected settings paths, with the usual failed status, repository, task title,
+  event time and team context. It tells the human to check the agent and resume with `agent resume <task>`.
+  This replaces the generic settings-failure notice; if a Git boundary refusal replaces that failure, the
+  refusal receives its own notice. A run that leaves these settings unchanged produces neither the settings
+  event nor its notification.
   Claude protects `settings.json`, `settings.local.json`, `CLAUDE.md`, hooks, commands, agents, plugins and skills;
   `.claude.json` protects only `mcpServers` and `projects.*.mcpServers`, retaining other session metadata.
   These five paths relative to the effective Claude configuration directory are excluded:

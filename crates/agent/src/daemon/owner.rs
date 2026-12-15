@@ -21,6 +21,7 @@ mod bus_records;
 mod census;
 mod check_checkout;
 mod checkpoint;
+mod cli_settings;
 mod commit_reminder;
 mod context_reminder;
 mod controls;
@@ -2135,6 +2136,13 @@ impl Owner {
         sandbox: Option<SandboxRunContext>,
         run_span: tracing::Span,
     ) {
+        let settings_reporter = cli_settings::Reporter::new(
+            self,
+            &task,
+            sandbox
+                .as_ref()
+                .map_or(job.identity.name(), |context| context.agent.as_str()),
+        );
         self.request_runs.insert(task.clone(), job.run.clone());
         let engine = self.parts.engine.clone();
         let cancel = self.shutdown.child_token();
@@ -2165,6 +2173,9 @@ impl Owner {
                 let result = engine
                     .run_held_with_sandbox(job, account.as_ref(), sandbox.as_ref(), &cancel, &hold)
                     .await;
+                if let Err(EngineError::CliSettingsChanged { files }) = &result {
+                    settings_reporter.report(&cleanup_job, files).await;
+                }
                 super::bus_host::finish(host, &cleanup_job, &home, &bus_failures).await;
                 result
             }
@@ -2213,6 +2224,10 @@ impl Owner {
         &mut self,
         joined: Result<(JoinId, Result<RunVerdict, EngineError>), JoinError>,
     ) -> Result<(), OwnerError> {
+        let mut failure_notice = match &joined {
+            Ok((_, Err(EngineError::CliSettingsChanged { .. }))) => cli_settings::FailureNotice::SettingsReported,
+            _ => cli_settings::FailureNotice::Generic,
+        };
         let (id, outcome) = match joined {
             Ok((id, Ok(verdict))) => (id, Outcome::Verdict(Box::new(verdict))),
             Ok((id, Err(error))) => (id, Outcome::Failed(error_chain(&error))),
@@ -2226,6 +2241,8 @@ impl Owner {
         let outcome = match self.task_git.check(&task) {
             Err(refusal) => {
                 self.task_git.acknowledge(&task);
+                // The replacement failure has not been reported by the settings reporter.
+                failure_notice = cli_settings::FailureNotice::Generic;
                 Outcome::Failed(refusal.failure_reason())
             }
             Ok(()) => outcome,
@@ -2281,7 +2298,7 @@ impl Owner {
                 RunVerdict::Finished(run) => self.finished(&task, *run).await,
                 RunVerdict::Interrupted { session } => self.interrupted(&task, session).await,
             },
-            Outcome::Failed(reason) => self.failed(&task, reason).await,
+            Outcome::Failed(reason) => self.fail_run(&task, reason, failure_notice).await,
         };
         if !self.parked.contains_key(&task) {
             self.release_run_worktree_targets(&task);
@@ -2400,6 +2417,16 @@ impl Owner {
 
     /// A run that could not be carried out: its task fails.
     async fn failed(&mut self, task: &TaskId, reason: String) -> Result<(), OwnerError> {
+        self.fail_run(task, reason, cli_settings::FailureNotice::Generic).await
+    }
+
+    /// Fails a run; a settings failure already sent its specific notice before joining.
+    async fn fail_run(
+        &mut self,
+        task: &TaskId,
+        reason: String,
+        notice: cli_settings::FailureNotice,
+    ) -> Result<(), OwnerError> {
         // Ordinary tasks remain failed; an unanswered opinion retains its bounded replacement request.
         self.halts.remove(task);
         let located = self.locate(task)?;
@@ -2426,8 +2453,17 @@ impl Owner {
         )?;
         self.move_to(task, &located.team, TaskStatus::Failed, &mut events)?;
         self.hangs.remove(task);
-        self.commit(task, &located, now, events, Some(Notice::RunFailed { reason }))
-            .await?;
+        self.commit(
+            task,
+            &located,
+            now,
+            events,
+            match notice {
+                cli_settings::FailureNotice::Generic => Some(Notice::RunFailed { reason }),
+                cli_settings::FailureNotice::SettingsReported => None,
+            },
+        )
+        .await?;
         if let Some(pulls) = self.pulls.clone() {
             self.retry_opinion(&pulls, &located.team, task, agent_core::state::OpinionFailure::Failed)
                 .await?;
