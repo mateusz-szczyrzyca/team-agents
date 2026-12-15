@@ -24,7 +24,8 @@ fn settings_roots_cover_each_cli_and_respect_its_environment() {
 
 #[test]
 fn settings_comparison_ignores_only_unprotected_claude_json_keys() {
-    let cases: &[(&str, Option<&[u8]>, Option<&[u8]>, bool)] = &[
+    type ComparisonCase<'a> = (&'a str, Option<&'a [u8]>, Option<&'a [u8]>, bool);
+    let cases: &[ComparisonCase<'_>] = &[
         ("settings.json", Some(b"{}"), Some(br#"{"hooks":{}}"#), true),
         ("hooks/new.sh", None, Some(b"echo hook"), true),
         (".claude.json", Some(b"{}"), Some(br#"{"mcpServers":{"new":{}}}"#), true),
