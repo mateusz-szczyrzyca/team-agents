@@ -1897,10 +1897,11 @@ claude = \"/usr/bin/true\"
     async fn an_account_or_secret_tmpdir_does_not_win_in_a_sandboxed_launch() {
         let account = launch_task_in_mode("writes", "TMPDIR = \"/account/tmp\"\n", "").await;
         let secret = launch_task_in_mode("writes", "", "TMPDIR = \"/secret/tmp\"\n").await;
-        let tmp = account.task_dir.join("tmp");
-        let tmp_text = tmp.to_str().expect("utf8");
-        assert_eq!(env_value(&account.env, "TMPDIR"), Some(tmp_text));
-        assert_eq!(env_value(&secret.env, "TMPDIR"), Some(tmp_text));
+        // Each launch has its own fixture, so each expects the temporary directory of its own task directory.
+        let account_tmp = account.task_dir.join("tmp");
+        let secret_tmp = secret.task_dir.join("tmp");
+        assert_eq!(env_value(&account.env, "TMPDIR"), account_tmp.to_str());
+        assert_eq!(env_value(&secret.env, "TMPDIR"), secret_tmp.to_str());
     }
 
     // K2: Serena's data is the task's own; the launch creates no `~/.serena` for the run.
