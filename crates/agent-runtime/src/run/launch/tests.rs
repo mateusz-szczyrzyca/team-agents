@@ -276,7 +276,12 @@ mod sandbox_prepare_tests {
             "[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"/usr/bin/true\"\n{extra_toml}"
         );
         let config = Config::from_toml_str(&config_toml).expect("parse config");
-        let secrets_toml = format!("[agent_env]\nHOME = \"{}\"\n", fake_home.display());
+        // A sandboxed claude run needs CLAUDE_CONFIG_DIR (item 4.1): point it into the fake home, never at ~/.claude.
+        let secrets_toml = format!(
+            "[agent_env]\nHOME = \"{}\"\nCLAUDE_CONFIG_DIR = \"{}\"\n",
+            fake_home.display(),
+            fake_home.join(".claude-agent").display()
+        );
         let secrets = Secrets::parse(&secrets_toml, 0o600).expect("parse secrets");
         let texts = HarnessPrompts::load(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
@@ -933,13 +938,14 @@ mod sandbox_prepare_tests {
             .await
             .expect("full mode prepares on fresh HOME");
 
+        // Item 4.1: the CLI's state lives in CLAUDE_CONFIG_DIR, so that directory is created and the default one is not.
         assert!(
-            fake_home.join(".claude").is_dir(),
-            "~/.claude directory must be created"
+            fake_home.join(".claude-agent").is_dir(),
+            "CLAUDE_CONFIG_DIR must be created"
         );
         assert!(
-            fake_home.join(".claude.json").is_file(),
-            "~/.claude.json file must be created"
+            !fake_home.join(".claude").exists(),
+            "the default ~/.claude must not be created"
         );
         let rules_text = std::fs::read_to_string(parts.store.home().sandbox_rules_file(&job.task)).expect("rules file");
         let rules: serde_json::Value = serde_json::from_str(&rules_text).expect("rules json");
@@ -1010,6 +1016,10 @@ claude = \"/usr/bin/true\"
             env: BTreeMap::from([(
                 agent_core::config::EnvName::from_str("HOME").expect("env"),
                 fake_home.display().to_string(),
+            ), (
+                // A sandboxed claude run needs its variable (item 4.1); the refusal is checked before the kernel.
+                agent_core::config::EnvName::from_str("CLAUDE_CONFIG_DIR").expect("env"),
+                fake_home.join(".claude-agent").display().to_string(),
             )]),
             working_dir: abs(&worktree),
             stdout_file: home_root.join("stdout.log"),
@@ -1041,6 +1051,10 @@ claude = \"/usr/bin/true\"
             env: BTreeMap::from([(
                 agent_core::config::EnvName::from_str("HOME").expect("env"),
                 fake_home.display().to_string(),
+            ), (
+                // A sandboxed claude run needs its variable (item 4.1); the refusal is checked before the kernel.
+                agent_core::config::EnvName::from_str("CLAUDE_CONFIG_DIR").expect("env"),
+                fake_home.join(".claude-agent").display().to_string(),
             )]),
             working_dir: abs(&worktree),
             stdout_file: home_root.join("stdout.log"),
@@ -1112,6 +1126,10 @@ claude = \"/usr/bin/true\"
             env: BTreeMap::from([(
                 agent_core::config::EnvName::from_str("HOME").expect("env"),
                 fake_home.display().to_string(),
+            ), (
+                // A sandboxed claude run needs its variable (item 4.1); the refusal is checked before the kernel.
+                agent_core::config::EnvName::from_str("CLAUDE_CONFIG_DIR").expect("env"),
+                fake_home.join(".claude-agent").display().to_string(),
             )]),
             working_dir: abs(&worktree),
             stdout_file: home_root.join("stdout.log"),
@@ -1143,6 +1161,10 @@ claude = \"/usr/bin/true\"
             env: BTreeMap::from([(
                 agent_core::config::EnvName::from_str("HOME").expect("env"),
                 fake_home.display().to_string(),
+            ), (
+                // A sandboxed claude run needs its variable (item 4.1); the refusal is checked before the kernel.
+                agent_core::config::EnvName::from_str("CLAUDE_CONFIG_DIR").expect("env"),
+                fake_home.join(".claude-agent").display().to_string(),
             )]),
             working_dir: abs(&worktree),
             stdout_file: home_root.join("stdout.log"),
@@ -1305,7 +1327,11 @@ claude = \"/usr/bin/true\"
         std::fs::create_dir_all(&fake_home).expect("home");
         let config_extra = format!("[sandbox]\nmode = \"{mode}\"\n");
         let (mut parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, &config_extra).await;
-        let secrets_toml = format!("[agent_env]\nHOME = \"{}\"\n{agent_env}", fake_home.display());
+        let secrets_toml = format!(
+            "[agent_env]\nHOME = \"{}\"\nCLAUDE_CONFIG_DIR = \"{}\"\n{agent_env}",
+            fake_home.display(),
+            fake_home.join(".claude-agent").display()
+        );
         parts.secrets = Arc::new(Secrets::parse(&secrets_toml, 0o600).expect("parse secrets"));
         prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
             .await
