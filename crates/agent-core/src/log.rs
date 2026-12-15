@@ -145,6 +145,8 @@ pub enum LogEvent {
     GateDirtyTree,
     /// A full log of a failed gate step cannot be copied next to the gate's log; the gate's outcome is not changed.
     GateLogCopyFailed,
+    /// A gate ended with a record (`task`, `team`, `head`, `outcome`, `log`).
+    GateFinished,
     /// The daemon's state file or the activity log of a task cannot be saved.
     StateSaveFailed,
     /// A questions file is missing or not valid, or cannot be prepared, watched or opened.
@@ -427,6 +429,7 @@ impl LogEvent {
             | Self::GateLockWaitExpired
             | Self::GateDirtyTree
             | Self::GateLogCopyFailed
+            | Self::GateFinished
             | Self::QuestionsFileInvalid
             | Self::RestartCorrected
             | Self::WorkerRequestDamaged

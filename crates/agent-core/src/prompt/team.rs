@@ -185,6 +185,8 @@ pub enum TeamPrompt {
     /// The message to a per-item coordinator that holds no item and has unpublished commits on its branch: its commits
     /// reach no pull request, and it must hold an item or hand the commits to the item's holder.
     CoordinatorWorkUnpublished,
+    /// The message to a member or coordinator whose gate ended after its run did.
+    GateEndedAfterRun,
 }
 
 impl TeamPrompt {
@@ -273,6 +275,7 @@ impl TeamPrompt {
         Self::ShareAnswer,
         Self::ShareNoFile,
         Self::CoordinatorWorkUnpublished,
+        Self::GateEndedAfterRun,
     ];
 
     /// Where the text is, who reads it and which variables it uses.
@@ -542,6 +545,7 @@ impl TeamPrompt {
                 Audience::Model,
                 &["task", "team", "ahead", "items"],
             ),
+            Self::GateEndedAfterRun => PromptSpec::new("harness/team/gate-ended-after-run.md", Audience::Model, &[]),
         }
     }
 }
