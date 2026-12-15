@@ -424,7 +424,7 @@ pub(super) enum GateError {
 
 impl GateError {
     /// What the client is told: a refusal when the gate itself or its configuration is wrong, a conflict when it was
-    /// cancelled, an internal failure for the rest.
+    /// cancelled or dropped because the run that asked for it has ended, an internal failure for the rest.
     fn failure(&self) -> Failure {
         let kind = match self {
             Self::Cancelled | Self::RunEnded => FailureKind::Conflict,
