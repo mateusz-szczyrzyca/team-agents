@@ -192,6 +192,60 @@ impl Budget {
 
 /// Reads a tree without following leaf symlinks; missing roots are legitimate settings states.
 fn read_entry(path: &Path, budget: &mut Budget, depth: usize) -> io::Result<Option<Entry>> {
+    read_entry_inner(path, budget, depth).map_err(|error| settings_io(path, error))
+}
+
+/// Attaches the deepest failing path while retaining the original IO error kind.
+#[derive(Debug)]
+struct SettingsIo {
+    /// Settings entry or backup that failed.
+    path: PathBuf,
+    /// Underlying filesystem error.
+    source: io::Error,
+}
+
+impl std::fmt::Display for SettingsIo {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}: {}", self.path.display(), self.source)
+    }
+}
+
+impl std::error::Error for SettingsIo {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+/// Adds filesystem context once, so an enclosing directory does not hide a child's failure.
+fn settings_io(path: &Path, error: io::Error) -> io::Error {
+    if error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<SettingsIo>())
+        .is_some()
+    {
+        error
+    } else {
+        io::Error::new(
+            error.kind(),
+            SettingsIo {
+                path: path.to_owned(),
+                source: error,
+            },
+        )
+    }
+}
+
+/// Converts a contextual IO error to the run operation's typed error.
+fn run_settings_io(fallback: &Path, source: io::Error) -> RunError {
+    let path = source
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<SettingsIo>())
+        .map_or_else(|| fallback.to_owned(), |error| error.path.clone());
+    RunError::CliSettings { path, source }
+}
+
+/// Reads one filesystem node; recursive calls preserve the offending child's path.
+fn read_entry_inner(path: &Path, budget: &mut Budget, depth: usize) -> io::Result<Option<Entry>> {
     if depth > MAX_DEPTH || budget.entries == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -241,12 +295,14 @@ fn read_entry(path: &Path, budget: &mut Budget, depth: usize) -> io::Result<Opti
     }))
 }
 
-/// Refuses baseline links so that no target outside the selected settings roots is copied or restored.
-fn contains_link(entry: &Entry) -> bool {
+/// Finds a baseline symlink without following its target.
+fn linked_path(path: &Path, entry: &Entry) -> Option<PathBuf> {
     match entry {
-        Entry::Link => true,
-        Entry::File { .. } => false,
-        Entry::Directory(children) => children.values().any(contains_link),
+        Entry::Link => Some(path.to_owned()),
+        Entry::File { .. } => None,
+        Entry::Directory(children) => children
+            .iter()
+            .find_map(|(name, child)| linked_path(&path.join(name), child)),
     }
 }
 
@@ -292,10 +348,41 @@ fn write_entry(path: &Path, entry: &Entry, mode: WriteMode) -> io::Result<()> {
     }
 }
 
+/// Adds owner access to a directory through a no-follow descriptor, never to a symlink target.
+fn directory_access(path: &Path) -> io::Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_dir() {
+        return Ok(());
+    }
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::DIRECTORY;
+    let directory = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(i32::try_from(flags.bits()).map_err(io::Error::other)?)
+        .open(path)?;
+    directory.set_permissions(std::fs::Permissions::from_mode(meta.permissions().mode() | 0o700))
+}
+
+/// Makes nested directories removable without following any symlinks.
+fn removable_tree(path: &Path) -> io::Result<()> {
+    if std::fs::symlink_metadata(path)?.is_dir() {
+        directory_access(path)?;
+        for child in std::fs::read_dir(path)? {
+            removable_tree(&child?.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Removes the entry itself, including replacement symlinks, never their targets.
 fn remove_entry(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        directory_access(parent)?;
+    }
     match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
+        Ok(meta) if meta.is_dir() => {
+            removable_tree(path)?;
+            std::fs::remove_dir_all(path)
+        }
         Ok(_) => std::fs::remove_file(path),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
@@ -361,7 +448,10 @@ fn repaired_json(before: Option<&Entry>, after: Option<&Entry>) -> Option<Entry>
     }
     Some(Entry::File {
         bytes: current.to_string().into_bytes(),
-        mode: *mode,
+        mode: match before {
+            Some(Entry::File { mode, .. }) => *mode,
+            _ => *mode,
+        },
     })
 }
 
@@ -417,10 +507,7 @@ impl SettingsPlan {
                 path: destination.clone(),
                 source: io::Error::other(source),
             })?
-            .map_err(|source| RunError::CliSettings {
-                path: destination,
-                source,
-            })
+            .map_err(|source| run_settings_io(&destination, source))
     }
 }
 
@@ -434,10 +521,7 @@ impl SettingsCopy {
                 path: destination.clone(),
                 source: io::Error::other(source),
             })?
-            .map_err(|source| RunError::CliSettings {
-                path: destination,
-                source,
-            })?;
+            .map_err(|source| run_settings_io(&destination, source))?;
         if files.is_empty() {
             Ok(())
         } else {
@@ -456,10 +540,10 @@ impl SettingsCopy {
         for (index, path) in roots.into_iter().enumerate() {
             let original = read_entry(&path, &mut budget, 0)?;
             if let Some(entry) = &original {
-                if contains_link(entry) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "settings contain a symlink",
+                if let Some(link) = linked_path(&path, entry) {
+                    return Err(settings_io(
+                        &link,
+                        io::Error::new(io::ErrorKind::InvalidInput, "settings contain a symlink"),
                     ));
                 }
                 write_entry(&destination.join(index.to_string()), entry, WriteMode::Backup)?;
@@ -472,45 +556,66 @@ impl SettingsCopy {
         })
     }
 
-    /// Restores changed roots and returns their original paths.
+    /// Restores every root even after an error; reports all failed paths together.
     pub(super) fn restore(self) -> io::Result<Vec<PathBuf>> {
-        let mut changed = Vec::new();
-        for (path, original) in self.originals {
-            let current = match read_entry(&path, &mut Budget::new(), 0) {
-                Ok(current) => current,
-                Err(error) => {
-                    // An unreadable or oversized replacement is repaired from the original, never accepted.
-                    tracing::warn!(path = ?path, %error, "cannot compare changed CLI settings; restoring original");
-                    remove_entry(&path)?;
-                    if let Some(entry) = &original {
-                        write_entry(&path, entry, WriteMode::Restore)?;
-                    }
-                    changed.push(path);
-                    continue;
-                }
-            };
-            let is_json = path.file_name().is_some_and(|name| name == ".claude.json");
+        self.repair()
+    }
 
-            if original == current
-                || (is_json
-                    && matches!(&current, None | Some(Entry::File { .. }))
-                    && !differs(&path, entry_bytes(original.as_ref()), entry_bytes(current.as_ref())))
-            {
-                continue;
+    /// Compares and repairs all roots without consuming leases held by the copy.
+    fn repair(&self) -> io::Result<Vec<PathBuf>> {
+        let mut changed = Vec::new();
+        let mut errors = Vec::new();
+        for (path, original) in &self.originals {
+            match restore_root(path, original.as_ref()) {
+                Ok(true) => changed.push(path.clone()),
+                Ok(false) => {}
+                Err(error) => errors.push((path.clone(), error)),
             }
-            let repaired = if is_json {
-                repaired_json(original.as_ref(), current.as_ref())
-            } else {
-                None
-            };
-            remove_entry(&path)?;
-            if let Some(entry) = repaired.as_ref().or(original.as_ref()) {
-                write_entry(&path, entry, WriteMode::Restore)?;
-            }
-            changed.push(path);
+        }
+        if let Some((path, first)) = errors.first() {
+            let details = errors
+                .iter()
+                .map(|(path, error)| format!("{}: {error}", path.display()))
+                .collect::<Vec<_>>()
+                .join("; ");
+            return Err(settings_io(path, io::Error::new(first.kind(), details)));
         }
         Ok(changed)
     }
+}
+
+/// Repairs a changed or unreadable root; unprotected Claude session metadata is preserved.
+fn restore_root(path: &Path, original: Option<&Entry>) -> io::Result<bool> {
+    let current = match read_entry(path, &mut Budget::new(), 0) {
+        Ok(current) => current,
+        Err(error) => {
+            // An unreadable or oversized replacement is repaired from the original, never accepted.
+            tracing::warn!(?path, %error, "cannot compare changed CLI settings; restoring original");
+            remove_entry(path)?;
+            if let Some(entry) = original {
+                write_entry(path, entry, WriteMode::Restore)?;
+            }
+            return Ok(true);
+        }
+    };
+    let is_json = path.file_name().is_some_and(|name| name == ".claude.json");
+    if original == current.as_ref()
+        || (is_json
+            && matches!(&current, None | Some(Entry::File { .. }))
+            && !differs(path, entry_bytes(original), entry_bytes(current.as_ref())))
+    {
+        return Ok(false);
+    }
+    let repaired = if is_json {
+        repaired_json(original, current.as_ref())
+    } else {
+        None
+    };
+    remove_entry(path)?;
+    if let Some(entry) = repaired.as_ref().or(original) {
+        write_entry(path, entry, WriteMode::Restore)?;
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
