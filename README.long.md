@@ -191,7 +191,7 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   delete a branch, and it can only read them in `full` (`git fsck` reports `badRefFiletype` for that symlink;
   `git config fsck.badRefFiletype ignore` silences it). Git in a sandboxed run gets `maintenance.auto=false` because
   automatic maintenance would write `packed-refs` at that top level (run `git maintenance` or `git gc` outside the
-Also writable: the task's temporary directory `tasks/<task>/tmp/` and, for `claude` and `opencode` only, the socket directory `/tmp/tam-<task>`; private build caches and Serena's home under `tasks/<task>/cache/`; the CLI's session/login directories named by its variables in the account environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, or for opencode `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`), `/dev/null`, `/dev/tty`, and terminal devices; and
+Also writable: the task's temporary directory `tasks/<task>/tmp/` and, for `claude` and `opencode` only, the socket directory `/tmp/tam/<task>`; private build caches and Serena's home under `tasks/<task>/cache/`; the CLI's session/login directories named by its variables in the account environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, or for opencode `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`), `/dev/null`, `/dev/tty`, and terminal devices; and
   `[sandbox] extra_writable`. A sandboxed run never writes the CLI's default directory (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`, `~/.config/opencode`, `~/.local/share/opencode`, `~/.local/state/opencode`, `~/.opencode`), which holds the human's own sessions and settings: an account of a sandboxed `claude`, `codex`, `agy` or `opencode` agent that does not set its variable makes the agent's task fail before the CLI starts, and the failure names the variable. `~/.opencode` (the opencode binary) is readable in `full` and never writable. A variable, an extra path or a symbolic link that leads into one of these directories is refused or not granted.
 - **Private build caches.** Before each sandboxed start the daemon creates `cache/cargo`, `cache/go`,
   `cache/go/pkg/mod`, `cache/go-build` and `cache/xdg` in the task's directory and sets `CARGO_HOME`, `GOPATH`,
@@ -210,7 +210,7 @@ Also writable: the task's temporary directory `tasks/<task>/tmp/` and, for `clau
   `~/.serena/serena_config.yml` when that file exists; an existing file is never replaced. The shared `/tmp` and
   `~/.serena` are not writable for a sandboxed run, and in `full` not readable either: a run cannot read or change
   another task's temporary files, nor leave text that another Serena reads. `claude` and `opencode` bind their sockets
-  under `/tmp` whatever `TMPDIR` says, so the daemon creates `/tmp/tam-<task>` (mode `0700`, refused when another user
+  under `/tmp` whatever `TMPDIR` says, so the daemon creates `/tmp/tam/<task>` (mode `0700`, refused when another user
   owns it) and names it in `XDG_RUNTIME_DIR` (claude) and `OPENCODE_PTY_SOCKET_DIR` (opencode); it is the only place
   of `/tmp` a run is granted. `codex` and `agy` need nothing in `/tmp`. The socket directory is not removed with the
   task yet and stays in `/tmp` as an empty directory. `make` targets that take the test lock need its three paths
@@ -233,9 +233,9 @@ Also writable: the task's temporary directory `tasks/<task>/tmp/` and, for `clau
   128 on an unreadable global configuration); the run's identity, signing and hooks come through its environment as
   in every run. A `GIT_CONFIG_GLOBAL` you set in `secrets.toml` `[agent_env]` is kept — grant its file in
   `[sandbox] extra_readable`. `writes` and `off` keep your `~/.gitconfig`.
-  In `writes` and `full` a run also gets `TMPDIR` set to the temporary directory the sandbox lets it write (the
-  daemon's `TMPDIR`, else `/tmp`): without it SQLite and other programs choose `/var/tmp`, which the sandbox does not
-  let them write. A `TMPDIR` you set in `[agent_env]` is kept and is the one made writable.
+  In `writes` and `full` a run's `TMPDIR`, `TMP` and `TEMP` name its own `tasks/<task>/tmp/` directory: without them
+  SQLite and other programs choose `/var/tmp`, which the sandbox does not let them write. A `TMPDIR`, `TMP` or `TEMP`
+  set in an account's or a secret's variables does not win; the run's temporary files stay in its task.
 - **Signals, sockets, and privileges.** Where the kernel supports the Landlock scopes, a sandboxed run cannot signal
   processes outside it nor connect to external abstract UNIX sockets. `DBUS_SESSION_BUS_ADDRESS` is always removed from
   the run's environment. When the kernel lacks pathname UNIX socket restrictions (`unix_paths`), the user's systemd

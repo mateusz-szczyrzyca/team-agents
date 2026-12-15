@@ -287,7 +287,7 @@ async fn copy_serena_config(from: &Path, to: &Path) -> Result<(), RunError> {
 }
 
 /// Creates the CLI's socket directory `socket` private (mode `0700`) with its missing parents, or accepts one that is
-/// already there when it belongs to the same user as the task's directory (see `ensure_private_dir`).
+/// already there when it belongs to the same user as the task's directory (see `ensure_private_leaf`).
 async fn create_socket_dir(socket: &AbsolutePath, task_dir: &AbsolutePath) -> Result<(), RunError> {
     let Some(root) = socket.as_path().parent() else {
         return Err(RunError::LayDown {
