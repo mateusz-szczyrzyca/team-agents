@@ -244,7 +244,7 @@ fn load(value: serde_json::Value) -> Result<Findings, InvalidFindings> {
 #[test]
 fn an_acceptance_without_its_finding_status_or_reason_is_refused_at_load() {
     let valid = serde_json::to_value(accepted_ledger()).unwrap();
-    assert!(load(valid.clone()).is_ok());
+    load(valid.clone()).expect("a valid ledger with its acceptance loads");
 
     let mut status_reverted = valid.clone();
     status_reverted["entries"][0]["status"] = serde_json::json!("open");
