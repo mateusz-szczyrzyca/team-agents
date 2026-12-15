@@ -210,6 +210,31 @@ fn above_forty_findings_the_open_ones_are_listed_and_the_others_are_counted() {
 }
 
 #[test]
+fn above_forty_findings_an_accepted_one_is_counted_as_left_out_by_its_own_name() {
+    let ledger: Vec<_> = (1..=41)
+        .map(|number| {
+            let status = if number == 1 {
+                FindingStatus::AcceptedByHuman
+            } else {
+                FindingStatus::Open
+            };
+            recorded(number, 1, Severity::Minor, status)
+        })
+        .collect();
+    let review = BriefingReview {
+        findings: BriefingFindings::Ledger(&ledger),
+        ..BriefingReview::default()
+    };
+
+    let findings = review_values(&review).findings;
+
+    assert!(
+        findings.ends_with("1 finding accepted by the human left out: see the pull request."),
+        "{findings}"
+    );
+}
+
+#[test]
 fn above_forty_open_findings_every_one_is_listed_and_nothing_is_said_to_be_left_out() {
     let ledger: Vec<_> = (1..=41)
         .map(|number| recorded(number, 1, Severity::Minor, FindingStatus::Open))
