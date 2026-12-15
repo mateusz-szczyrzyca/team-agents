@@ -190,7 +190,13 @@ gate = ["make", "gate"]
             assert_eq!(parsed.writable(), rules.writable());
             assert_eq!(parsed.readable(), rules.readable());
             assert_eq!(parsed.scopes().len(), rules.scopes().len());
-            assert!(parsed.writable().iter().any(|p| p.as_path() == Path::new("/tmp")));
+            assert!(
+                parsed
+                    .writable()
+                    .iter()
+                    .any(|p| p.as_path() == Path::new("/home/dev/agents/tasks/task-1")),
+                "the task's directory must survive the round trip as writable"
+            );
         }
     }
 }
