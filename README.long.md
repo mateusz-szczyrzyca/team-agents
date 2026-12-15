@@ -205,6 +205,18 @@ Also writable: the temporary directory; private build caches under `tasks/<task>
   verification caches. Debug bundles omit task build caches so cached dependencies cannot crowd out run logs
   and questions; task removal also handles read-only Go module-cache directories. A writable path that reaches a
   shared cache through an alias makes sandbox setup fail.
+- **CLI settings repair.** Before each sandboxed run, the daemon copies executable CLI settings to
+  `records/<task>/runs/<run>/cli-settings/`, outside the writable task directory. Backup files have mode `0600`.
+  After the CLI stops, including cancellation or a process failure, changed settings are restored, new settings
+  are removed, and the run fails with `cli_settings_changed` and the affected paths in its failure reason.
+  Claude protects `settings.json`, `settings.local.json`, `CLAUDE.md`, hooks, commands, agents, plugins and skills;
+  `.claude.json` protects only `mcpServers` and `projects.*.mcpServers`, retaining other session metadata.
+  Codex protects `config.toml`, `AGENTS.md`, rules, skills, prompts, hooks and plugins. Gemini protects
+  `settings.json`, `GEMINI.md`, extensions, commands, hooks, policies, skills and agents. OpenCode protects
+  its XDG configuration directory, plus `OPENCODE_CONFIG_DIR` and `OPENCODE_CONFIG` when set.
+  Account directory overrides are honored. Session files outside these roots are retained, and `off` does not
+  copy, compare or restore settings. Baseline settings containing symlinks or exceeding 64 MiB, 8192 entries or
+  32 directory levels refuse launch; oversized or unreadable additions are restored from the original copy.
 - **Readable places (`full` only, besides writable places).** System directories (`/usr`, `/bin`, `/sbin`, `/lib*`,
   `/etc`, `/opt`, `/proc`, `/sys`, `/dev`, `/var`, `/snap` where present) and the useful subdirectories of `/run`
   (`/run/systemd`, `/run/resolvconf`, `/run/NetworkManager`, `/run/dbus`, `/run/lock`; `/run` as a whole and
