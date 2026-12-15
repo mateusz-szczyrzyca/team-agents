@@ -676,7 +676,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         other_wt: PathBuf,
         other_team_wt: PathBuf,
         fake_ssh: PathBuf,
-        /// The CLI state directory given as CLAUDE_CONFIG_DIR in `[agent_env]`; `None` leaves the variable unset.
+        /// The CLI state directory given as `CLAUDE_CONFIG_DIR` in `[agent_env]`; `None` leaves the variable unset.
         config_dir: Option<PathBuf>,
         daemon: Option<Child>,
     }
