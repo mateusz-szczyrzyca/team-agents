@@ -207,8 +207,8 @@ Also writable: the temporary directory; private build caches under `tasks/<task>
 - **CLI settings repair.** Before each sandboxed run, the daemon copies executable CLI settings to
   `records/<task>/runs/<run>/cli-settings/`, outside the writable task directory. Backup files have mode `0600`.
   A retained baseline for each settings root is kept in `records/cli-settings-trusted/` (directories `0700`,
-  files `0600`). An exclusive lease lasts through post-run repair: another sandboxed run using any of the same
-  roots refuses to start while the lease is held. Before later launches, the daemon checks that baseline again;
+  files `0600`). Short locks serialize baseline capture, checking and repair; runs sharing an account can execute
+  concurrently against the same trusted baseline. Before each launch, the daemon checks that baseline again;
   late writes from detached processes are repaired and that launch fails before starting its CLI. These baselines
   survive daemon restarts. To authorize intentional settings changes, finish all runs using those roots, remove
   their retained baseline records (each JSON record names its root), and then edit the settings before launching

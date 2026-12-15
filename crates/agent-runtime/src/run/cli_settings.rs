@@ -488,8 +488,8 @@ pub(super) struct SettingsCopy {
     originals: Vec<(PathBuf, Option<Entry>)>,
     /// Protected directory used in contextual copy and restoration failures.
     destination: PathBuf,
-    /// Per-root exclusive locks retained until post-run repair finishes.
-    leases: Vec<std::fs::File>,
+    /// Protected lock acquired only while checking or repairing shared roots.
+    transaction: Option<PathBuf>,
 }
 
 /// Settings locations resolved while preparing a launch, before any backup is written.
@@ -574,19 +574,37 @@ fn trusted_name(path: &Path) -> String {
     format!("{hash:016x}.json")
 }
 
-/// Acquires shared-root leases before capture, then checks the retained baseline before any child can start.
+/// Serializes baseline transactions without holding a lock across the CLI's lifetime.
+fn lock_transaction(path: &Path) -> io::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(i32::try_from(rustix::fs::OFlags::NOFOLLOW.bits()).map_err(io::Error::other)?)
+        .open(path)
+        .map_err(|error| settings_io(path, error))?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+        .map_err(|error| settings_io(path, io::Error::from(error)))?;
+    Ok(file)
+}
+
+/// Checks the common trusted baseline before launch; clean runs can then overlap without contaminating it.
 fn take_trusted(roots: Vec<PathBuf>, destination: &Path, trusted: &Path) -> Result<SettingsCopy, RunError> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(trusted)
         .map_err(|error| run_settings_io(trusted, error))?;
+    let transaction_path = trusted.join(".transaction.lock");
+    let transaction = lock_transaction(&transaction_path).map_err(|error| run_settings_io(trusted, error))?;
     let mut selected = Vec::new();
-    let mut leases = Vec::new();
+    let mut records = Vec::new();
     for path in roots {
         let identity = root_identity(&path).map_err(|error| run_settings_io(&path, error))?;
-        if leases.iter().any(|(prior, _)| prior == &identity) {
-            continue; // Repeated optional OpenCode roots must not contend with their own lease.
+        if records.iter().any(|(prior, _)| prior == &identity) {
+            continue; // Repeated optional OpenCode roots share one authoritative record.
         }
         let record = trusted.join(trusted_name(&identity));
         let file = std::fs::OpenOptions::new()
@@ -601,14 +619,11 @@ fn take_trusted(roots: Vec<PathBuf>, destination: &Path, trusted: &Path) -> Resu
             )
             .open(&record)
             .map_err(|error| run_settings_io(&record, error))?;
-        // Refuse an overlapping start rather than block the daemon or take an untrusted concurrent snapshot.
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-            .map_err(|error| run_settings_io(&path, io::Error::from(error)))?;
-        leases.push((identity, file));
+        records.push((identity, file));
         selected.push(path);
     }
     let mut copy = SettingsCopy::take(selected, destination).map_err(|error| run_settings_io(destination, error))?;
-    for ((_, original), (identity, file)) in copy.originals.iter_mut().zip(&mut leases) {
+    for ((_, original), (identity, file)) in copy.originals.iter_mut().zip(&mut records) {
         let record = trusted.join(trusted_name(identity));
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)
@@ -635,8 +650,9 @@ fn take_trusted(roots: Vec<PathBuf>, destination: &Path, trusted: &Path) -> Resu
             *original = baseline.original;
         }
     }
-    copy.leases = leases.into_iter().map(|(_, file)| file).collect();
+    copy.transaction = Some(transaction_path);
     let files = copy.repair().map_err(|error| run_settings_io(destination, error))?;
+    drop(transaction);
     if files.is_empty() {
         Ok(copy)
     } else {
@@ -686,18 +702,19 @@ impl SettingsCopy {
         Ok(Self {
             originals,
             destination: destination.to_owned(),
-            leases: Vec::new(),
+            transaction: None,
         })
     }
 
     /// Restores every root even after an error; reports all failed paths together.
     pub(super) fn restore(self) -> io::Result<Vec<PathBuf>> {
+        let transaction = self.transaction.as_deref().map(lock_transaction).transpose()?;
         let result = self.repair();
-        drop(self.leases);
+        drop(transaction);
         result
     }
 
-    /// Compares and repairs all roots without consuming leases held by the copy.
+    /// Compares and repairs all roots while the caller owns the baseline transaction.
     fn repair(&self) -> io::Result<Vec<PathBuf>> {
         let mut changed = Vec::new();
         let mut errors = Vec::new();
