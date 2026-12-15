@@ -420,3 +420,99 @@ async fn a_run_that_only_greps_the_questions_file_does_not_refuse_the_humans_ans
         "{logs:?}"
     );
 }
+
+/// The text of the notice that answers saved while the history cannot be read are not taken yet.
+const NOT_TAKEN: &str = "the daemon cannot read its history now";
+
+#[tokio::test]
+async fn an_answer_refused_while_the_history_cannot_be_read_is_taken_when_it_can_be_read_again() {
+    let mut rig = checking_rig("script:edit-test,checks-lead-holds").await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    // The lead's second run is live: it holds until the test lets it end.
+    rig.prompt(&tasks[0], 2).await;
+    let file = questions_file(&rig, &tasks[0]);
+    let asked = std::fs::read_to_string(&file).unwrap();
+    // The history cannot be read while the human saves the answers and the run ends: the answers are refused.
+    let history = rig.home.history_file();
+    let version = set_history_version(&history, NEWER_HISTORY_VERSION);
+    std::fs::write(&file, answered(&asked)).unwrap();
+    std::fs::write(rig.worktree(&tasks[0]).join(".fake-continue"), "").unwrap();
+    rig.status_is(&tasks[0], TaskStatus::Questions).await;
+    // The owner judges the save again on its ticks until the human is told it still cannot be taken.
+    rig.notification_with(NOT_TAKEN).await;
+    // The history can be read again: the answers are taken on a later tick.
+    set_history_version(&history, version);
+    rig.wait_for("the answers to be taken", || waiting_number(&rig, &tasks[0]).is_none())
+        .await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        answered(&asked),
+        "the answers were written again"
+    );
+}
+
+#[tokio::test]
+async fn an_answer_that_stays_unreadable_tells_the_human_once() {
+    let mut rig = checking_rig("script:edit-test,checks-lead-holds").await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.prompt(&tasks[0], 2).await;
+    let file = questions_file(&rig, &tasks[0]);
+    let asked = std::fs::read_to_string(&file).unwrap();
+    let history = rig.home.history_file();
+    let version = set_history_version(&history, NEWER_HISTORY_VERSION);
+    std::fs::write(&file, answered(&asked)).unwrap();
+    std::fs::write(rig.worktree(&tasks[0]).join(".fake-continue"), "").unwrap();
+    rig.status_is(&tasks[0], TaskStatus::Questions).await;
+
+    let text = rig.notification_with(NOT_TAKEN).await;
+    assert!(text.contains(tasks[0].as_str()), "the notice must name the task: {text}");
+    rig.stop().await.unwrap();
+    // The owner went on judging the save after the notice, and the human was still told only once.
+    set_history_version(&history, version);
+    let logs = Reader::open(&history).unwrap().daemon_logs().unwrap();
+    let judgements = logs
+        .iter()
+        .filter(|row| row.event() == LogEvent::QuestionsSelfAnswered)
+        .count();
+    assert!(judgements >= 2, "the save was not judged again: {logs:?}");
+    let notices = rig.notifications().iter().filter(|text| text.contains(NOT_TAKEN)).count();
+    assert_eq!(notices, 1, "{:?}", rig.notifications());
+}
+
+#[tokio::test]
+async fn a_plain_questions_file_refused_while_the_history_cannot_be_read_is_taken_later() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "ask-here,work"),
+            investigator("inv-r1", SILENT),
+            investigator("inv-r2", SILENT),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.wait_for("the questions to be asked", || waiting_number(&rig, &tasks[0]).is_some())
+        .await;
+    let file = questions_file(&rig, &tasks[0]);
+    let asked = std::fs::read_to_string(&file).unwrap();
+    let history = rig.home.history_file();
+    let version = set_history_version(&history, NEWER_HISTORY_VERSION);
+    std::fs::write(&file, answered(&asked)).unwrap();
+    rig.notification_with(NOT_TAKEN).await;
+    set_history_version(&history, version);
+    rig.wait_for("the plain answers to be taken", || waiting_number(&rig, &tasks[0]).is_none())
+        .await;
+    rig.stop().await.unwrap();
+
+    let logs = Reader::open(&history).unwrap().daemon_logs().unwrap();
+    assert!(
+        logs.iter().any(|row| row.event() == LogEvent::QuestionsAnswered),
+        "the plain answers were not taken: {logs:?}"
+    );
+}
