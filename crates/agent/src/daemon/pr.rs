@@ -139,7 +139,7 @@ pub(super) fn plan_publications(team: &Team) -> Result<Vec<Publication>, PlanErr
             .find(|(_, member)| member.agent().name() == assignee.as_str());
         !holder.is_some_and(|(_, member)| {
             member.status() == TaskStatus::Waiting
-                && reported_done(member)
+                && holder_reported_done(team, member)
                 && member.runs().last().is_some_and(|run| {
                     item.fix_passes().last().is_some_and(|pass| {
                         pass.requested_by
@@ -244,7 +244,7 @@ fn plan_per_item(team: &Team, roster: &[(Role, &Member)]) -> Vec<Publication> {
                     continue;
                 };
                 let finished = match holder.status() {
-                    TaskStatus::Waiting => reported_done(holder),
+                    TaskStatus::Waiting => holder_reported_done(team, holder),
                     TaskStatus::Stopped => lead.is_some_and(reported_done),
                     TaskStatus::Queued
                     | TaskStatus::Running
@@ -458,7 +458,6 @@ pub(in crate::daemon) fn sent_back_at(progress: &ItemProgress) -> Option<Timesta
 /// Whether the member that ran `runs` finished the item `progress` since the item was last sent back: the newest of its
 /// runs in the item's round since then that did not end sleeping ended with `STATUS: DONE`. A wake-up run that only reads
 /// a message and sleeps leaves the DONE standing; a run that failed, asked questions or gave no status does not.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired into the planners in step 3.2"))]
 pub(in crate::daemon) fn finished_since_sent_back(team: &Team, progress: &ItemProgress, runs: &[Run]) -> bool {
     let Some(round) = team.round_of(progress.id()) else {
         return false;
@@ -492,7 +491,6 @@ pub(in crate::daemon) fn finished_since_sent_back(team: &Team, progress: &ItemPr
 
 /// The item of `team` that `member` holds in a round: its phase names the member as the assignee, and the item is in a
 /// round. `None` when the member holds no such item.
-#[expect(dead_code, reason = "wired into the planners in step 3.2")]
 pub(in crate::daemon) fn held_item<'t>(team: &'t Team, member: &Member) -> Option<&'t ItemProgress> {
     team.items().iter().find(|progress| {
         let assignee = match progress.phase() {
@@ -507,7 +505,6 @@ pub(in crate::daemon) fn held_item<'t>(team: &'t Team, member: &Member) -> Optio
 
 /// Whether `member` finished its work: when it holds an item of `team` in a round, the item's DONE since it was last sent
 /// back ([`finished_since_sent_back`]); otherwise its last run reported `STATUS: DONE` ([`reported_done`]).
-#[expect(dead_code, reason = "wired into the planners in step 3.2")]
 pub(in crate::daemon) fn holder_reported_done(team: &Team, member: &Member) -> bool {
     match held_item(team, member) {
         Some(progress) => finished_since_sent_back(team, progress, member.runs()),

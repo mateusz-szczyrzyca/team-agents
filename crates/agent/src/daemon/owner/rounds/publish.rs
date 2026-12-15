@@ -29,7 +29,7 @@ use crate::daemon::team::Why;
 
 use super::super::teams::Look;
 use crate::daemon::pr::{
-    Joining, Publication, Publish, plan_publications, publisher_of_pr, pull_text, reported_done, team_branch,
+    Joining, Publication, Publish, holder_reported_done, plan_publications, publisher_of_pr, pull_text, team_branch,
     wants_part_head,
 };
 
@@ -1114,7 +1114,7 @@ impl Owner {
                 })
                 .and_then(|task| team.find(&task))
                 .map(|(_, member)| member);
-            let done = holder.is_some_and(reported_done);
+            let done = holder.is_some_and(|member| holder_reported_done(team, member));
             // Only a round that still works on the item can be delivered: one a stop of the team abandoned stays as it is.
             let working = team
                 .round_of(joining.item)
