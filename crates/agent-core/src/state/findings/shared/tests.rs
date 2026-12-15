@@ -247,7 +247,10 @@ fn an_acceptance_recorded_in_one_ledger_is_carried_to_the_other_in_either_order(
         assert_eq!(repaired.len(), 1);
         assert_eq!(ledgers[0], ledgers[1]);
         for ledger in &ledgers {
-            assert_eq!(ledger.entries.iter().find(|entry| entry.number == n(3)).unwrap().status, FindingStatus::AcceptedByHuman);
+            assert_eq!(
+                ledger.entries.iter().find(|entry| entry.number == n(3)).unwrap().status,
+                FindingStatus::AcceptedByHuman
+            );
             assert_eq!(
                 ledger.accepted.get(&n(3)),
                 Some(&crate::state::findings::Acceptance {
