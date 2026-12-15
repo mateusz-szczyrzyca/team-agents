@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-runtime 0.231.0 — 15.12.2026 — PR #861
+
+### Bug fixes
+- [agent-runtime] After `agent swap`, the new agent's sandboxed run can commit again. Before, every commit failed on the ref lock, because the task's branch stays under the first agent's name.
+
 ## agent 0.326.0 · agent-core 0.281.0 · agent-runtime 0.230.0 — 15.12.2026 — PR #856
 
 ### New features
