@@ -596,7 +596,7 @@ fn claude_sync_exclusions_apply_to_legacy_retained_baselines_without_rewriting_t
             &home.join("next"),
             &trusted,
         );
-        assert!(matches!(&next, Ok(_)), "legacy launch rejected: {next:?}");
+        assert!(next.is_ok(), "legacy launch rejected: {next:?}");
         let next = next.unwrap();
         std::fs::write(&protected, b"modified").unwrap();
         assert_eq!(next.restore().unwrap(), vec![config.join(tree)]);
