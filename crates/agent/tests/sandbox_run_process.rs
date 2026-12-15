@@ -746,7 +746,14 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             // The accounts are written by `start`, which knows whether the CLI variable is set.
             let mut config = String::from("# ACCOUNTS\n");
             if let Some(mode) = sandbox_mode {
-                writeln!(config, "[sandbox]\nmode = \"{mode}\"").expect("write sandbox");
+                // The test's git remote lives under its temporary root in /tmp, which is no longer granted: the run is
+                // granted that one remote directory, and nothing else of the temporary root.
+                writeln!(
+                    config,
+                    "[sandbox]\nmode = \"{mode}\"\nextra_writable = [\"{}\"]",
+                    run_tmp.join("remote/example.git").display()
+                )
+                .expect("write sandbox");
             }
             let mode_arg = sandbox_mode.unwrap_or("off");
             write!(
