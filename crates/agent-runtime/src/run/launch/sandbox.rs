@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_core::config::{AbsolutePath, EnvName, Program, SandboxMode};
-use agent_core::ids::{AgentName, TaskId};
+use agent_core::ids::{AgentName, BranchName, TaskId};
 use agent_core::kinds::CliKind;
 use agent_core::log::LogEvent;
 use agent_core::sandbox::{
-    AgentSandboxConfig, RunEnvironment, TASK_BUILD_CACHES, TaskPlaces, TeammatePlaces, sandbox_rules,
+    AGENT_BRANCH_LOG_DIR, AGENT_BRANCH_REF_DIR, AgentSandboxConfig, RunEnvironment, TASK_BUILD_CACHES, TaskPlaces,
+    TeammatePlaces, sandbox_rules,
 };
 use agent_core::state::Team;
 use tokio::io::AsyncWriteExt as _;
@@ -45,6 +46,8 @@ struct ResolvedContext {
     teammate_places: Vec<TeammatePlaces>,
     /// Repository main checkout outside its git directory (never granted readable or writable).
     repo_checkout: Option<AbsolutePath>,
+    /// The base branch of the task's repository, whose `origin/<base>` is fetched before a sandboxed start.
+    base_branch: Option<BranchName>,
 }
 
 /// Applies the configured Landlock sandbox to `process` if the agent's effective mode is not [`SandboxMode::Off`].
@@ -99,7 +102,16 @@ pub(super) async fn apply_sandbox_with_git(
         return Ok(());
     }
 
-    let task_places = build_task_places(parts, job, git, &context).await?;
+    let git_common_dir = common_dir_of(job, git).await?;
+    prepare_sandbox_refs(
+        job,
+        git,
+        context.agent.as_ref(),
+        context.base_branch.as_ref(),
+        git_common_dir.as_ref(),
+    )
+    .await?;
+    let task_places = build_task_places(parts, job, git, &context, git_common_dir).await?;
     let agent_config = AgentSandboxConfig {
         cli: job.cli,
         mode,
@@ -421,6 +433,7 @@ async fn resolve_context(
             agent_label: ctx.agent.as_str().to_owned(),
             teammate_places: ctx.teammate_places.clone(),
             repo_checkout: ctx.repo_checkout.clone(),
+            base_branch: ctx.base_branch.clone(),
         });
     }
 
@@ -441,6 +454,10 @@ async fn resolve_context(
             agent_label: name_str.to_owned(),
             teammate_places,
             repo_checkout: None,
+            base_branch: parts
+                .config
+                .repo(found.team.repo())
+                .map(|repo| repo.base_branch.clone()),
         });
     }
 
@@ -457,6 +474,7 @@ async fn resolve_context(
         agent_label: job.identity.name().to_owned(),
         teammate_places: Vec::new(),
         repo_checkout: None,
+        base_branch: None,
     })
 }
 
@@ -481,21 +499,75 @@ fn collect_teammate_places(home: &Home, team: &Team, self_task: &TaskId) -> Resu
     Ok(places)
 }
 
+/// The git common directory of the run's worktree as an absolute path, looked up once per start; `None` for a working
+/// directory that is not a Git checkout (a non-code task), which has no ref store and no common directory to grant.
+async fn common_dir_of(job: &RunJob, git: &crate::git::Git) -> Result<Option<AbsolutePath>, RunError> {
+    match git.common_dir().await {
+        Ok(path) => Ok(Some(absolute(&path)?)),
+        Err(error) => {
+            tracing::debug!(%error, dir = %job.working_dir.as_path().display(), "no git common dir for sandbox");
+            Ok(None)
+        }
+    }
+}
+
+/// Makes the refs of a sandboxed run ready before its start, because the run cannot fetch or create them itself: the
+/// directories of the agent's own branches exist, and `origin/<base>` and the run's branch are fetched into
+/// `refs/remotes/`, which the run cannot write. A worktree without a git common directory has no refs to prepare.
+async fn prepare_sandbox_refs(
+    job: &RunJob,
+    git: &crate::git::Git,
+    agent: Option<&AgentName>,
+    base: Option<&BranchName>,
+    git_common_dir: Option<&AbsolutePath>,
+) -> Result<(), RunError> {
+    // A non-code task has no ref store to prepare.
+    let Some(common) = git_common_dir else {
+        return Ok(());
+    };
+    if let Some(agent) = agent {
+        for root in [AGENT_BRANCH_REF_DIR, AGENT_BRANCH_LOG_DIR] {
+            let path = common.as_path().join(root).join(agent.as_str());
+            tokio::fs::create_dir_all(&path)
+                .await
+                .map_err(|source| RunError::SandboxRefDir {
+                    task: job.task.clone(),
+                    path,
+                    source,
+                })?;
+        }
+    }
+    let branch = git.current_branch().await.map_err(|source| RunError::SandboxBranch {
+        task: job.task.clone(),
+        source,
+    })?;
+    for target in fetch_targets(base, branch) {
+        // A failed fetch does not stop the run: a repository without `origin` (a local-only task) or an offline host
+        // keeps the refs of its last fetch, and the run is told nothing it cannot check itself.
+        if let Err(error) = git.fetch(&target).await {
+            tracing::warn!(%error, task = %job.task, branch = %target, "fetch before a sandboxed start failed");
+        }
+    }
+    Ok(())
+}
+
+/// The branches a sandboxed start fetches, each once: the base and the run's branch, which may be the same branch.
+pub(super) fn fetch_targets(base: Option<&BranchName>, branch: Option<BranchName>) -> Vec<BranchName> {
+    let mut targets: Vec<BranchName> = base.cloned().into_iter().collect();
+    if let Some(branch) = branch.filter(|branch| !targets.contains(branch)) {
+        targets.push(branch);
+    }
+    targets
+}
+
 /// Builds [`TaskPlaces`] for `job`, querying Git for the common and worktree admin directories when present.
 async fn build_task_places(
     parts: &EngineParts,
     job: &RunJob,
     git: &crate::git::Git,
     context: &ResolvedContext,
+    git_common_dir: Option<AbsolutePath>,
 ) -> Result<TaskPlaces, RunError> {
-    let git_common_dir = match git.common_dir().await {
-        Ok(path) => Some(absolute(&path)?),
-        Err(error) => {
-            // A non-code task (e.g. a working directory outside Git) has no git common directory to grant.
-            tracing::debug!(%error, dir = %job.working_dir.as_path().display(), "no git common dir for sandbox");
-            None
-        }
-    };
     if let Some(common) = &git_common_dir {
         relocate_packed_refs(job, common.as_path()).await;
     }
@@ -524,6 +596,7 @@ async fn build_task_places(
         git_common_dir,
         git_worktree_dir,
         repo_checkout,
+        agent: context.agent.clone(),
         bus_dir: absolute(&bus_dir)?,
         teammate_places: context.teammate_places.clone(),
     })

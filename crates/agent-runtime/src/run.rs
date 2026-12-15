@@ -36,7 +36,7 @@ use agent_core::decide::outcome::{
     Classified, ClassifyError, ExitStatus, LimitContext, RunFinish, StoppedBy, classify_outcome,
 };
 use agent_core::history::{Launch, Record, RunChanges, StepKind};
-use agent_core::ids::{AgentName, RunId, TaskId};
+use agent_core::ids::{AgentName, BranchName, RunId, TaskId};
 use agent_core::kinds::CliKind;
 use agent_core::limit_reading::LimitReading;
 use agent_core::prompt::VariablesError;
@@ -170,6 +170,10 @@ pub struct SandboxRunContext {
     pub teammate_places: Vec<TeammatePlaces>,
     /// The repository's main checkout outside its git directory, if any (never granted readable or writable).
     pub repo_checkout: Option<AbsolutePath>,
+    /// The base branch of the task's repository, whose `origin/<base>` the daemon fetches before a sandboxed start.
+    /// `None` when the caller does not know the repository: the sandboxed start then fetches no base branch. The
+    /// daemon never reads `state.json` for the base: that happens only when no `SandboxRunContext` is passed at all.
+    pub base_branch: Option<BranchName>,
 }
 
 /// One run to carry out.
@@ -407,6 +411,26 @@ pub enum RunError {
         /// Validation failure.
         #[source]
         source: crate::sandbox::RulesError,
+    },
+    /// The directory of the agent's own branches could not be created before a sandboxed start.
+    #[error("cannot create the branch directory {path:?} for sandboxed task {task}")]
+    SandboxRefDir {
+        /// The task that could not start.
+        task: TaskId,
+        /// The directory that could not be created.
+        path: PathBuf,
+        /// What the operating system said.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The branch checked out in the worktree of a sandboxed task could not be read before its start.
+    #[error("cannot read the checked-out branch of sandboxed task {task}")]
+    SandboxBranch {
+        /// The task that could not start.
+        task: TaskId,
+        /// Why git failed.
+        #[source]
+        source: GitError,
     },
     /// The path to the `agent` binary used as the `sandbox-exec` wrapper is not a valid program name.
     #[error("sandbox wrapper path {path:?} is not a valid program")]

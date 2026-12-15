@@ -3149,6 +3149,114 @@ Integrate the guide.
         );
     }
 
+    /// Starts a team whose member delegates one step to a pool worker, with the worker's sandbox mode `sandbox_mode`
+    /// (`None`: no run is sandboxed). Returns the first prompt the worker's
+    /// CLI received, read from the worktree of the worker's task.
+    fn first_prompt_of_a_pool_worker(sandbox_mode: Option<&str>) -> String {
+        let mut world = World::new_custom(
+            &[
+                AgentDef {
+                    name: "claude-1",
+                    kind: "agent",
+                    scenario: "ask-worker:member,sleep",
+                    cli: "claude",
+                    model: None,
+                    capabilities: &[],
+                },
+                AgentDef {
+                    name: "glm-1",
+                    kind: "worker",
+                    scenario: "hold",
+                    cli: "claude",
+                    model: None,
+                    capabilities: &[],
+                },
+            ],
+            None,
+        );
+        if let Some(mode) = sandbox_mode {
+            // Only the worker is sandboxed: the member's run must end for the test to read the worker's prompt.
+            let config_path = world.home.join("agents.toml");
+            let config = std::fs::read_to_string(&config_path).unwrap();
+            let worker_table = "[agents.glm-1]\n";
+            assert!(
+                config.contains(worker_table),
+                "the config has the worker's table: {config}"
+            );
+            let config = config.replacen(worker_table, &format!("{worker_table}sandbox = \"{mode}\"\n"), 1);
+            std::fs::write(config_path, config).unwrap();
+            // The world's root is a temporary directory under TMPDIR, so AGENTS_HOME sits inside TMPDIR. A sandboxed
+            // run may not make an ancestor of its bus writable (the daemon refuses to start it), so the run's HOME and
+            // TMPDIR are placed beside AGENTS_HOME, as in the sandbox tests.
+            let root = world.home.parent().unwrap();
+            let secrets = format!(
+                "[agent_env]\nHOME = \"{}\"\nTMPDIR = \"{}\"\n",
+                root.join("fake-home").display(),
+                root.join("run-tmp").display(),
+            );
+            std::fs::create_dir_all(root.join("run-tmp")).unwrap();
+            std::fs::create_dir_all(root.join("fake-home")).unwrap();
+            let secrets_path = world.home.join("secrets.toml");
+            std::fs::write(&secrets_path, secrets).unwrap();
+            std::fs::set_permissions(&secrets_path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        }
+        world.asks("member", Some(MEMBER_PLAN), &[MEMBER_REQUEST]);
+        world.start();
+
+        let tasks = world.run(&["claude-1", "inv-opus"]);
+        let member = task(&tasks, "claude-1");
+        world.ended(member, 1);
+
+        world.request_is("1", "running");
+        let worker_task = world.requests()["1"]["helper_task"].as_str().unwrap().to_owned();
+        let prompt_path = world
+            .home
+            .join("worktrees/example")
+            .join(&worker_task)
+            .join(".fake-prompt-1");
+        // A sandboxed run starts its CLI a moment after its request shows as running: wait for the prompt file.
+        let runs_dir = world.home.join("tasks").join(&worker_task).join("runs");
+        let deadline = std::time::Instant::now() + PATIENCE;
+        while !prompt_path.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            prompt_path.exists(),
+            "no first prompt at {}; requests: {}; runs: {:?}",
+            prompt_path.display(),
+            serde_json::Value::Object(world.requests()),
+            std::fs::read_dir(&runs_dir)
+                .map(|dir| dir.filter_map(Result::ok).map(|e| e.file_name()).collect::<Vec<_>>()),
+        );
+        std::fs::read_to_string(&prompt_path).unwrap()
+    }
+
+    /// The pool dispatch gives a sandboxed pool worker the sandbox text of its first prompt: the one that says git
+    /// fetch fails in the sandbox. Needs Landlock with write support on the host, as the sandbox tests do.
+    #[test]
+    fn a_sandboxed_pool_worker_prompt_says_that_git_fetch_fails() {
+        use agent_runtime::sandbox::{KernelSupport, probe_kernel};
+
+        if !matches!(probe_kernel(), KernelSupport::Landlock(caps) if caps.fs_write) {
+            return;
+        }
+        let prompt = first_prompt_of_a_pool_worker(Some("writes"));
+        assert!(
+            prompt.contains("it fails in the sandbox"),
+            "the first prompt of a sandboxed pool worker must say that git fetch fails: {prompt}"
+        );
+    }
+
+    /// A pool worker of a config without a sandbox mode gets no sandbox text in its first prompt.
+    #[test]
+    fn a_pool_worker_prompt_without_a_sandbox_has_no_sandbox_text() {
+        let prompt = first_prompt_of_a_pool_worker(None);
+        assert!(
+            !prompt.contains("it fails in the sandbox"),
+            "the first prompt of an unsandboxed pool worker must not mention the sandbox: {prompt}"
+        );
+    }
+
     #[test]
     fn pool_worker_capabilities_matching() {
         let mut world = World::new_custom(

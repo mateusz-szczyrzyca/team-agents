@@ -2,6 +2,9 @@
 
 use std::time::Duration;
 
+use std::str::FromStr;
+
+use agent_core::ids::{AgentName, BranchName};
 use agent_core::status::TaskStatus;
 use agent_runtime::sandbox::KernelSupport;
 use tokio::sync::mpsc;
@@ -58,4 +61,19 @@ async fn daemon_fails_sandboxed_task_with_run_failed_notice_when_kernel_lacks_la
     let state = store.load().await.expect("load state");
     let found = state.find_task(&task(1)).expect("task 1 exists");
     assert_eq!(found.member.status(), TaskStatus::Failed);
+}
+
+#[tokio::test]
+async fn a_pool_worker_context_names_the_base_branch_of_its_repository() {
+    let daemon = Daemon::new(&pair_state(), None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let worker = AgentName::from_str("worker-1").expect("agent");
+
+    let ctx = owner.sandbox_context_for_worker(&worker, &task(1), &repo());
+
+    assert_eq!(
+        ctx.base_branch,
+        Some(BranchName::from_str("main").expect("branch")),
+        "the pool worker's run must fetch the base of the repository its requester works on"
+    );
 }
