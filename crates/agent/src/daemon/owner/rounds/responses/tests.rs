@@ -303,11 +303,16 @@ fn a_questions_copy_names_the_findings_of_the_ledger_it_mentions() {
 /// Reads the human's copy of question 8 of task `k3x9` under `home` against a ledger whose finding 21 is a blocker.
 fn acceptances_of_copy(home: &agent_runtime::store::Home) -> agent_core::review_response::opinion::HumanAcceptances {
     let task: agent_core::ids::TaskId = "task-20261111-153002-k3x9".parse().unwrap();
-    read_human_acceptances(
+    // The reader is async, as the owner's is; these tests are not, so they run it on a runtime of their own.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(read_human_acceptances(
         home,
         &[(task, std::num::NonZeroU32::new(8).unwrap())],
         &ledger_ending_with_a_blocker(),
-    )
+    ))
 }
 
 /// A home under a temporary directory, whose records hold the copy of question 8 at `copy_path`.
@@ -355,7 +360,7 @@ fn a_copy_longer_than_the_limit_names_nothing() {
     let task: agent_core::ids::TaskId = "task-20261111-153002-k3x9".parse().unwrap();
     let copy = home.questions_file(&task, std::num::NonZeroU32::new(8).unwrap());
     let mut text = "accept finding 21 as a known limitation\n".to_owned();
-    text.push_str(&"x".repeat(usize::try_from(HUMAN_COPY_LIMIT).unwrap()));
+    text.push_str(&"x".repeat(HUMAN_COPY_LIMIT));
     std::fs::write(&copy, text).unwrap();
 
     let acceptances = acceptances_of_copy(&home);
@@ -575,7 +580,7 @@ async fn the_owner_reads_a_regular_copy_and_names_nothing_from_a_fifo_or_a_long_
     rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR).unwrap();
     let long = home.questions_file(&task, number(10));
     let mut text = "accept finding 21 as a known limitation\n".to_owned();
-    text.push_str(&"x".repeat(usize::try_from(HUMAN_COPY_LIMIT).unwrap()));
+    text.push_str(&"x".repeat(HUMAN_COPY_LIMIT));
     std::fs::write(&long, text).unwrap();
     let questions = [
         (task.clone(), number(8)),
