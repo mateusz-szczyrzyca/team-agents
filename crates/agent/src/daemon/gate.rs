@@ -545,6 +545,8 @@ fn answer_allows_reuse(outcome: GateOutcome, answered_at: Option<Timestamp>, fin
 /// The last gate of a task that gated its commit (the tree was clean before and after it), as far as a gate asked again
 /// is concerned.
 struct LastGate {
+    /// The team of the task whose gate it is: a pass answers the gates of other tasks of that team only.
+    team: TeamId,
     /// The commit it gated.
     head: CommitId,
     /// The command it ran: a gate asked with another command (`agents.toml` changed) is run.
@@ -553,6 +555,16 @@ struct LastGate {
     record: GateRecord,
     /// How many gates ran and failed in a row on `head` with `command`, this one included; 0 when it passed.
     failures: u32,
+}
+
+/// A gate that answers a gate asked again without running, as [`Service::reusable`] found it.
+struct Reused {
+    /// The record of the gate that ran, with its log.
+    record: GateRecord,
+    /// How many gates ran and failed in a row on its commit; 0 when it passed.
+    failures: u32,
+    /// The other task whose gate passed on the same commit; `None` when the gate was the asking task's own.
+    from: Option<TaskId>,
 }
 
 /// The task and wait-mark path watched for a gate command that may wait in line for the machine test lock.
@@ -908,9 +920,8 @@ impl Service {
             })
             .inspect_err(|error| self.record_capture_loss_or_clock(job, started_at.as_ref().ok().copied(), error))?;
         let answered_at = job.answered_at;
-        if let Some(last) = self.reusable(job, &before, answered_at) {
-            let (record, failures) = (last.record.clone(), last.failures);
-            return self.reuse(job, record, failures).await;
+        if let Some(reused) = self.reusable(job, &before, answered_at) {
+            return self.reuse(job, reused).await;
         }
         let (log, log_text) = self.open_log(&job.task).await?;
         let (mode, mut outcome, finished_at, after) = self
@@ -1247,15 +1258,57 @@ impl Service {
         Ok(result)
     }
 
-    /// The last gate of `job`'s task, when `job` is answered with it without running: the worktree is clean at the
-    /// commit that gate gated, the command is the same, and the gate passed or failed there [`FAILED_RUNS_PER_COMMIT`]
-    /// times in a row.
-    fn reusable(&self, job: &GateJob, before: &Inspected, answered_at: Option<Timestamp>) -> Option<&LastGate> {
-        let last = self.last.get(&job.task)?;
-        let same = before.tree == GateTree::Clean && last.head == before.head && last.command == job.command;
-        let settled = last.record.result.outcome == GateOutcome::Passed || last.failures >= FAILED_RUNS_PER_COMMIT;
-        let allowed = answer_allows_reuse(last.record.result.outcome, answered_at, last.record.result.finished_at);
-        (same && settled && allowed).then_some(last)
+    /// The gate `job` is answered with without running, and the other task whose gate it was (`None` when it is
+    /// `job`'s own). The worktree must be clean at the commit that gate gated and the command the same. `job`'s own last
+    /// gate is used when it passed or failed there [`FAILED_RUNS_PER_COMMIT`] times in a row; otherwise the last gate of
+    /// another task of the same team is used only when it passed: the same commit and command give the same result in
+    /// its verification checkout, while a failure of another task is that task's to settle. Separate teams and solo
+    /// agents each gate for themselves.
+    fn reusable(&self, job: &GateJob, before: &Inspected, answered_at: Option<Timestamp>) -> Option<Reused> {
+        if before.tree != GateTree::Clean {
+            return None;
+        }
+        let same = |last: &LastGate| last.head == before.head && last.command == job.command;
+        if let Some(last) = self.last.get(&job.task).filter(|last| same(last)) {
+            let settled = last.record.result.outcome == GateOutcome::Passed || last.failures >= FAILED_RUNS_PER_COMMIT;
+            let allowed = answer_allows_reuse(last.record.result.outcome, answered_at, last.record.result.finished_at);
+            if settled && allowed {
+                return Some(Reused {
+                    record: last.record.clone(),
+                    failures: last.failures,
+                    from: None,
+                });
+            }
+        }
+        self.last
+            .iter()
+            .filter(|(task, last)| {
+                **task != job.task
+                    && last.team == job.team
+                    && same(last)
+                    && last.record.result.outcome == GateOutcome::Passed
+            })
+            .max_by_key(|(_, last)| last.record.result.finished_at)
+            .map(|(task, last)| Reused {
+                record: last.record.clone(),
+                failures: 0,
+                from: Some(task.clone()),
+            })
+    }
+
+    /// Keeps `record`, the pass of another task on the commit `job` gates, as `job`'s task's last gate: its next gate on
+    /// the commit is answered by it even when the other task has moved on.
+    fn adopt_pass(&mut self, job: &GateJob, record: &GateRecord) {
+        self.last.insert(
+            job.task.clone(),
+            LastGate {
+                team: job.team.clone(),
+                head: record.result.head.clone(),
+                command: job.command.clone(),
+                record: record.clone(),
+                failures: 0,
+            },
+        );
     }
 
     /// Keeps `record` of a gate of `job` that ran, when it gated its commit: a gate that did not (the tree was not
@@ -1288,6 +1341,7 @@ impl Service {
         self.last.insert(
             job.task.clone(),
             LastGate {
+                team: job.team.clone(),
                 head: record.result.head.clone(),
                 command: job.command.clone(),
                 record: record.clone(),
@@ -1299,10 +1353,25 @@ impl Service {
     /// Answers `job` with `record` of the gate that ran, without running it: the answer gets a log of its own with the
     /// output of that gate and, as its last line, why it was not run again and what to do. The answer is saved as the
     /// task's record and told to the subscribers, as a gate that ran would be; the history keeps the gate that ran.
-    async fn reuse(&mut self, job: &GateJob, mut record: GateRecord, failures: u32) -> Result<GateRecord, GateError> {
+    /// A pass of another task is kept as this task's last gate too.
+    async fn reuse(&mut self, job: &GateJob, reused: Reused) -> Result<GateRecord, GateError> {
+        let Reused {
+            mut record,
+            failures,
+            from,
+        } = reused;
+        if from.is_some() {
+            self.adopt_pass(job, &record);
+        }
+        let from = from.as_ref();
         let (log, log_text) = self.open_log(&job.task).await?;
         let head = record.result.head.as_str().to_owned();
-        let note = if failures == 0 {
+        let note = if let Some(from) = from {
+            format!(
+                "gate: not run again: it passed on commit {head} at {} with the same command in the gate of task {from}, and the tree has not changed since; the output above is that gate's. A new commit is gated again.",
+                record.result.finished_at
+            )
+        } else if failures == 0 {
             format!(
                 "gate: not run again: it passed on commit {head} at {} with the same command, and the tree has not changed since; the output above is that gate's. A new commit is gated again.",
                 record.result.finished_at
@@ -1363,6 +1432,7 @@ impl Service {
             event = LogEvent::ChecksDecided.as_str(),
             outcome = "gate_reused",
             task = %job.task,
+            from_task = from.map_or("", TaskId::as_str),
             head = head.as_str(),
             gate = outcome_name(record.result.outcome),
             failures,

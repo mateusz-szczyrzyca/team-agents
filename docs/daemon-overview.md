@@ -446,7 +446,8 @@ A daemon killed with SIGKILL leaves its runs alive, because they are separate pr
 - **The record.** It is written to `gate.json` and keeps the commit, the result and whether the tree was clean.
   A gate that changes the tree or moves HEAD is recorded **not clean** (`gate_dirty_tree`) and does not count.
 - **No useless reruns.** On a clean tree at the same head, with the same command, a gate that passed, or failed
-  twice in a row, is not run again. The reply says "gate: not run again" (`gate_reused`).
+  twice in a row, is not run again; a pass of another task of the same team on the same commit with the same command answers it too.
+  The reply says "gate: not run again" (`gate_reused`).
 - **The test lock.** The daemon runs a gate with `TEST_LOCK_WAIT=1`: a gate that finds the test lock held waits in
   line for it. A gate still refused by a busy test lock exits 75. It is recorded as failed, but it does not count
   toward the two failures, because it tells nothing about the commit.

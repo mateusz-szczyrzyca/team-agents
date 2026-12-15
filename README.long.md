@@ -2939,8 +2939,12 @@ there twice in a row is answered with its last failure: the command says the sam
 `gate-<n>.log` holds that gate's output and ends with a line `gate: not run again: ...` that says why and what to do (for
 a failure: fix the cause and commit, or, when the failure is not caused by the change, say so in the questions file; once
 the human answers a question of the task, the next gate runs, and a failure before that answer is not answered with
-again: the failures count from 1 after the answer). A gate that the busy test lock still refused (a gate command that does not wait in line exits with 75 and says "another tests are running now") ran no check and does not count: it is neither a failure nor a pass of the commit, it does not reset the count of the failures before it, and the next gate runs. A new commit, a changed tree or a changed command runs the gate again. The daemon logs each such
-answer as `checks_decided` with `outcome` `gate_reused`, the `head`, the `gate` it repeats (`passed`, `failed` or
+again: the failures count from 1 after the answer). A pass is shared between the tasks of a team: when the last gate of another task of the same team
+passed on the same commit with the same command, a gate asked on a clean tree at that commit is answered with that pass,
+and its last line names the task whose gate ran (`... in the gate of task <task> ...`); a failure is answered only to
+the task whose gate failed. A gate that the busy test lock still refused (a gate command that does not wait in line exits with 75 and says "another tests are running now") ran no check and does not count: it is neither a failure nor a pass of the commit, it does not reset the count of the failures before it, and the next gate runs. A new commit, a changed tree or a changed command runs the gate again. The daemon logs each such
+answer as `checks_decided` with `outcome` `gate_reused`, the `head`, `from_task` (the task whose pass it repeats, empty
+for the task's own gate), the `gate` it repeats (`passed`, `failed` or
 `timed_out`) and the `failures` in a row. The daemon remembers the last gates in memory only: after a restart of the
 daemon the first gate of each task runs again. Details: [`docs/architecture.md`](docs/architecture.md), "The gate".
 
