@@ -2162,7 +2162,7 @@ A run that ends with questions writes `questions-<n>.md` in the task's directory
 there: the file the human answers is a copy in `AGENTS_HOME/records/<task>/questions-<n>.md`, which no run can write. The
 notification names that copy, and with `[questions] open = "vscode"` the copy is also opened in the VS Code window connected
 to the host. Saving that copy with the `**ANSWERED**` marker on its last line sends the answers as well (the daemon watches
-the copy; a copy saved while it was down is found when it starts). The run's own file is never read as an answer: a
+the copy; a copy saved while it was down is found when it starts). An answer saved while the daemon cannot read its history is not taken at once: the daemon judges it again on its ticks, takes it a few seconds later once the history can be read, and tells you once, with `agent answer <task>` as the way out, if it still cannot be taken after a minute. The run's own file is never read as an answer: a
 `**Verdict:**` or an `**ANSWERED**` that the run wrote into it is not taken, the question waits for you, and the daemon logs
 `questions_self_answered` with the task and the run. While the run still rewrites its questions, the copy follows the run's last text only as long as you have not changed it: a save of yours, also one made while the daemon refreshes the copy, is kept, and the run's new text is then not put in the copy. `agent answer` and the dashboard answer the copy and need the owner's
 token when `[control] require_token = true`. The questions files of an installation that is upgraded are moved from the
