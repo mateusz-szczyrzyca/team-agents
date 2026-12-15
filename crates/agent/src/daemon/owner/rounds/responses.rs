@@ -99,7 +99,7 @@ impl Owner {
                     })
             });
             let Some((item, pr)) = rotating else {
-                self.check_responses(pulls, team, look, None, &lead)?;
+                self.check_responses(pulls, team, look, None, &lead, &[])?;
                 continue;
             };
             let place = self.place_of(team, &[item]);
@@ -107,7 +107,9 @@ impl Owner {
             let Some(head) = self.head_of(&place, team, WaitingStep::ReadFixHead, pr, git).await? else {
                 return Ok(());
             };
-            self.check_responses(pulls, team, look, Some(&head), &lead)?;
+            let questions = self.parts.state.team(team).map(answered_questions).unwrap_or_default();
+            let copies = read_human_copies(self.parts.store.home(), &questions).await;
+            self.check_responses(pulls, team, look, Some(&head), &lead, &copies)?;
         }
         Ok(())
     }
@@ -120,20 +122,9 @@ impl Owner {
         look: &mut Look,
     ) -> Result<(), OwnerError> {
         for lead in self.response_holders(team)? {
-            self.check_responses(pulls, team, look, None, &lead)?;
+            self.check_responses(pulls, team, look, None, &lead, &[])?;
         }
         Ok(())
-    }
-
-    /// The findings of `ledger` that the human accepted as known limitations in the questions that the members of
-    /// `round` answered at or after it opened (#842). A copy that cannot be read names nothing and is logged.
-    fn human_acceptances(
-        &self,
-        team: &agent_core::state::Team,
-        round: &agent_core::state::Round,
-        ledger: &agent_core::state::Findings,
-    ) -> agent_core::review_response::opinion::HumanAcceptances {
-        read_human_acceptances(self.parts.store.home(), &answered_since(team, round), ledger)
     }
 
     /// Validates the latest completed fix response once, without consuming another fix pass.
@@ -144,6 +135,7 @@ impl Owner {
         look: &mut Look,
         head: Option<&agent_core::state::CommitId>,
         lead: &super::Lead,
+        copies: &[HumanCopy],
     ) -> Result<(), OwnerError> {
         let Some(team) = self.parts.state.team(team_id) else {
             return Ok(());
@@ -181,7 +173,7 @@ impl Owner {
                 .team(team_id)
                 .and_then(|team| {
                     team.round_of(id)
-                        .map(|round| self.human_acceptances(team, round, &ledger))
+                        .map(|round| human_acceptances(team, round, &ledger, copies))
                 })
                 .unwrap_or_default();
             let answer = fix_answer(
@@ -498,7 +490,7 @@ fn answered_since(
 }
 
 /// A human's copy of a questions file, read off the owner's loop: its text, or why it could not be read.
-pub(super) struct HumanCopy {
+struct HumanCopy {
     /// The task whose questions file the copy is.
     task: agent_core::ids::TaskId,
     /// The number of the question that the copy answers.
@@ -510,27 +502,85 @@ pub(super) struct HumanCopy {
 }
 
 /// The questions that the members of `team` answered at or after the opening of one of its rounds, each once.
-fn answered_questions(_team: &agent_core::state::Team) -> Vec<(agent_core::ids::TaskId, std::num::NonZeroU32)> {
-    Vec::new()
+fn answered_questions(team: &agent_core::state::Team) -> Vec<(agent_core::ids::TaskId, std::num::NonZeroU32)> {
+    let mut questions: Vec<(agent_core::ids::TaskId, std::num::NonZeroU32)> = Vec::new();
+    for round in team.rounds() {
+        for question in answered_since(team, round) {
+            if !questions.contains(&question) {
+                questions.push(question);
+            }
+        }
+    }
+    questions
 }
 
-/// Reads the human's copies of `questions` off the owner's loop, one per question.
-pub(super) async fn read_human_copies(
-    _home: &agent_runtime::store::Home,
-    _questions: &[(agent_core::ids::TaskId, std::num::NonZeroU32)],
+/// Reads the human's copies of `questions` off the owner's loop, one per question, in a blocking task: the reads of
+/// a copy wait on the file system, which the owner's async loop must not do (CON-1).
+async fn read_human_copies(
+    home: &agent_runtime::store::Home,
+    questions: &[(agent_core::ids::TaskId, std::num::NonZeroU32)],
 ) -> Vec<HumanCopy> {
-    Vec::new()
+    let mut copies = Vec::with_capacity(questions.len());
+    for (task, number) in questions {
+        let path = home.questions_file(task, *number);
+        let read_path = path.clone();
+        let text = match tokio::task::spawn_blocking(move || read_copy(&read_path)).await {
+            Ok(text) => text,
+            // The read panicked or was cancelled: the copy is unreadable, so it names nothing and is logged.
+            Err(join) => Err(std::io::Error::other(join)),
+        };
+        copies.push(HumanCopy {
+            task: task.clone(),
+            number: *number,
+            path,
+            text,
+        });
+    }
+    copies
 }
 
 /// The findings of `ledger` that the human accepted in the copies of the questions that the members of `round`
-/// answered at or after it opened.
+/// answered at or after it opened (#842). A copy that cannot be read names nothing and is logged.
 fn human_acceptances(
-    _team: &agent_core::state::Team,
-    _round: &agent_core::state::Round,
-    _ledger: &agent_core::state::Findings,
-    _copies: &[HumanCopy],
+    team: &agent_core::state::Team,
+    round: &agent_core::state::Round,
+    ledger: &agent_core::state::Findings,
+    copies: &[HumanCopy],
 ) -> agent_core::review_response::opinion::HumanAcceptances {
-    agent_core::review_response::opinion::HumanAcceptances::default()
+    let candidates = answered_since(team, round);
+    names_in_copies(
+        copies.iter().filter(|copy| {
+            candidates
+                .iter()
+                .any(|(task, number)| *task == copy.task && *number == copy.number)
+        }),
+        ledger,
+    )
+}
+
+/// The findings of `ledger` that the copies name as accepted, by the question each copy answers.
+fn names_in_copies<'copy>(
+    copies: impl Iterator<Item = &'copy HumanCopy>,
+    ledger: &agent_core::state::Findings,
+) -> agent_core::review_response::opinion::HumanAcceptances {
+    let mut acceptances = agent_core::review_response::opinion::HumanAcceptances::default();
+    for copy in copies {
+        match &copy.text {
+            Ok(text) => {
+                for finding in findings_named_in(text, ledger) {
+                    acceptances.insert(copy.number, finding);
+                }
+            }
+            Err(error) => tracing::warn!(
+                event = LogEvent::AcceptanceCopyUnread.as_str(),
+                task = %copy.task,
+                path = %copy.path.display(),
+                %error,
+                "the human's copy of a questions file cannot be read: it names no accepted finding"
+            ),
+        }
+    }
+    acceptances
 }
 
 /// The most bytes read from the human's copy of a questions file to find the findings it accepts.
@@ -538,30 +588,32 @@ const HUMAN_COPY_LIMIT: u64 = 1024 * 1024;
 
 /// Reads the human's copies of the questions `(task, number)` and returns, for each question, the findings of
 /// `ledger` that its copy names as accepted (#842). A copy that cannot be read names nothing and is logged.
+/// The owner reads the copies with [`read_human_copies`]; this blocking reader is the one the tests of the copies use.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the owner reads the copies off its loop with read_human_copies; only the tests read them here"
+    )
+)]
 pub(super) fn read_human_acceptances(
     home: &agent_runtime::store::Home,
     questions: &[(agent_core::ids::TaskId, std::num::NonZeroU32)],
     ledger: &agent_core::state::Findings,
 ) -> agent_core::review_response::opinion::HumanAcceptances {
-    let mut acceptances = agent_core::review_response::opinion::HumanAcceptances::default();
-    for (task, number) in questions {
-        let path = home.questions_file(task, *number);
-        match read_copy(&path) {
-            Ok(text) => {
-                for finding in findings_named_in(&text, ledger) {
-                    acceptances.insert(*number, finding);
-                }
+    let copies: Vec<HumanCopy> = questions
+        .iter()
+        .map(|(task, number)| {
+            let path = home.questions_file(task, *number);
+            HumanCopy {
+                task: task.clone(),
+                number: *number,
+                text: read_copy(&path),
+                path,
             }
-            Err(error) => tracing::warn!(
-                event = LogEvent::AcceptanceCopyUnread.as_str(),
-                task = %task,
-                path = %path.display(),
-                %error,
-                "the human's copy of a questions file cannot be read: it names no accepted finding"
-            ),
-        }
-    }
-    acceptances
+        })
+        .collect();
+    names_in_copies(copies.iter(), ledger)
 }
 
 /// Reads the human's copy of a questions file, whole and at most [`HUMAN_COPY_LIMIT`] bytes long. The open does not
