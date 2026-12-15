@@ -3268,6 +3268,127 @@ async fn a_member_in_a_team_is_sent_back_for_its_plan_and_its_coordinator_is_tol
 }
 
 #[tokio::test]
+async fn a_second_done_at_the_same_tip_posts_no_new_notice() {
+    let mut f = Fixture::new(&[
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+        investigator("inv-gemini", "sleep"),
+        normal("claude-1", "done,done"),
+        normal("claude-2", "sleep"),
+    ]);
+    f.start().await;
+
+    let (team, tasks) = f.start_team(&["inv-opus", "claude-1", "claude-2"], PARALLEL).await;
+    f.state_where("the first DONE to finish and wake the coordinator", |state| {
+        let coordinator = state.find_task(&tasks[0]).unwrap().member;
+        let member = state.find_task(&tasks[1]).unwrap().member;
+        member.status() == TaskStatus::Waiting
+            && member.runs().len() == 1
+            && coordinator.status() == TaskStatus::Waiting
+            && coordinator.runs().len() == 2
+    })
+    .await;
+    f.bus()
+        .send(
+            &agent("inv-opus"),
+            &Recipient::Agent(agent("claude-1")),
+            &Outgoing::Chat {
+                text: "Please check once more.".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    f.state_where("the member to wait after its second DONE", |state| {
+        let member = state.find_task(&tasks[1]).unwrap().member;
+        member.status() == TaskStatus::Waiting && member.runs().len() == 2
+    })
+    .await;
+    f.answered().await;
+    f.stop().await.unwrap();
+
+    let messages = f.messages();
+    let finished = messages
+        .lines()
+        .filter(|line| line.contains("\"notice\":\"member_finished\""))
+        .count();
+    assert_eq!(finished, 1, "{messages}");
+    assert_eq!(f.runs(&tasks[0]), 2);
+
+    let head = git(&f.worktree(&tasks[1]), &["rev-parse", "HEAD"]);
+    let logs = Reader::open(&f.home.history_file()).unwrap().daemon_logs().unwrap();
+    let repeats: Vec<_> = logs
+        .iter()
+        .filter(|row| row.event() == LogEvent::MemberFinishedRepeat)
+        .collect();
+    assert_eq!(repeats.len(), 1, "{repeats:?}");
+    let fields = repeats[0].fields();
+    assert_eq!(fields.get("team").and_then(|value| value.as_str()), Some(team.as_str()));
+    assert_eq!(
+        fields.get("task").and_then(|value| value.as_str()),
+        Some(tasks[1].as_str())
+    );
+    assert_eq!(fields.get("item").and_then(|value| value.as_str()), Some("1.1"));
+    assert_eq!(fields.get("head").and_then(|value| value.as_str()), Some(head.as_str()));
+}
+
+#[tokio::test]
+async fn a_done_after_new_commits_posts_a_new_notice() {
+    let mut f = Fixture::new(&[
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+        investigator("inv-gemini", "sleep"),
+        normal("claude-1", "done,commit"),
+        normal("claude-2", "sleep"),
+    ]);
+    f.start().await;
+
+    let (_, tasks) = f.start_team(&["inv-opus", "claude-1", "claude-2"], PARALLEL).await;
+    f.state_where("the first DONE to finish and wake the coordinator", |state| {
+        let coordinator = state.find_task(&tasks[0]).unwrap().member;
+        let member = state.find_task(&tasks[1]).unwrap().member;
+        member.status() == TaskStatus::Waiting
+            && member.runs().len() == 1
+            && coordinator.status() == TaskStatus::Waiting
+            && coordinator.runs().len() == 2
+    })
+    .await;
+    f.bus()
+        .send(
+            &agent("inv-opus"),
+            &Recipient::Agent(agent("claude-1")),
+            &Outgoing::Chat {
+                text: "Please add another commit.".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    f.state_where("the second DONE after a new commit to wake the coordinator", |state| {
+        let coordinator = state.find_task(&tasks[0]).unwrap().member;
+        let member = state.find_task(&tasks[1]).unwrap().member;
+        member.status() == TaskStatus::Waiting
+            && member.runs().len() == 2
+            && coordinator.status() == TaskStatus::Waiting
+            && coordinator.runs().len() == 3
+    })
+    .await;
+    f.stop().await.unwrap();
+
+    let messages = f.messages();
+    let finished = messages
+        .lines()
+        .filter(|line| line.contains("\"notice\":\"member_finished\""))
+        .count();
+    assert_eq!(finished, 2, "{messages}");
+
+    let logs = Reader::open(&f.home.history_file()).unwrap().daemon_logs().unwrap();
+    let repeats: Vec<_> = logs
+        .iter()
+        .filter(|row| row.event() == LogEvent::MemberFinishedRepeat)
+        .collect();
+    assert!(repeats.is_empty(), "{repeats:?}");
+}
+
+#[tokio::test]
 async fn a_plan_the_base_branch_tracks_is_left_on_the_branch() {
     let mut f = Fixture::new(&[
         normal("claude-1", "script:edit-plan"),
