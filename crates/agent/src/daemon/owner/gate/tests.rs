@@ -255,6 +255,7 @@ fn gated(scenario: &str, script: &str) -> Daemon {
     std::fs::write(tree.join("README.md"), "Hello\n").unwrap();
     git(&tree, &["add", "README.md"]);
     git(&tree, &["commit", "-q", "-m", "First"]);
+    daemon.attach_origin(&tree);
     let text = std::fs::read_to_string(daemon.home.config_file())
         .unwrap()
         .replace("gate = [\"true\"]", &format!("gate = [\"sh\", \"-c\", '{script}']"));

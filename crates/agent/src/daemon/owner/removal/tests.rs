@@ -1411,3 +1411,22 @@ async fn removing_a_team_removes_read_only_go_cache_without_following_cache_link
         "untouched"
     );
 }
+
+#[tokio::test]
+async fn forgetting_a_team_discards_its_conflict_base_snapshots_only() {
+    let daemon = Daemon::new(&pair_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let tip: agent_core::state::CommitId = "a".repeat(40).parse().unwrap();
+    let number = crate::fixtures::pr(1).number;
+    owner
+        .watch
+        .conflict_bases
+        .extend([((team_id(0), number), tip.clone()), ((team_id(1), number), tip.clone())]);
+
+    owner.forget_team(&team_id(0), &[task(1), task(2)]);
+
+    assert_eq!(
+        owner.watch.conflict_bases,
+        std::collections::HashMap::from([((team_id(1), number), tip)])
+    );
+}

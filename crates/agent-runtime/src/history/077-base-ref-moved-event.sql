@@ -1,4 +1,4 @@
--- Admit the gate_finished daemon log event while preserving history and search links.
+-- Admit base_ref_moved warnings while preserving history, search links and cursors.
 PRAGMA defer_foreign_keys = ON;
 CREATE TEMP TABLE saved_logs AS SELECT * FROM daemon_logs;
 CREATE TEMP TABLE saved_log_rounds AS SELECT * FROM daemon_log_rounds;
@@ -13,7 +13,7 @@ CREATE TABLE daemon_logs (
     module TEXT NOT NULL CHECK (module <> ''),
     event TEXT NOT NULL CHECK (event IN (
         'cli_output_unreadable', 'run_ended_without_status', 'run_no_tool_failed', 'run_hung', 'run_quota_exhausted', 'run_rate_limited',
-        'bus_down', 'git_call_failed', 'git_boundary_refused', 'github_call_failed', 'gate_cannot_start', 'gate_log_copy_failed', 'gate_finished', 'gate_timed_out', 'gate_lock_wait_expired', 'gate_dirty_tree',
+        'bus_down', 'git_call_failed', 'git_boundary_refused', 'github_call_failed', 'gate_cannot_start', 'gate_log_copy_failed', 'gate_timed_out', 'gate_lock_wait_expired', 'gate_dirty_tree',
         'state_save_failed', 'questions_file_invalid', 'configuration_name_missing', 'restart_corrected',
         'request_refused', 'daemon_panicked', 'daemon_task_failed', 'team_not_started', 'notification_failed',
         'history_record_incomplete', 'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed',
@@ -26,7 +26,7 @@ CREATE TABLE daemon_logs (
         'commit_guard_off', 'commit_guard_bypassed', 'questions_self_answered', 'excluded_not_on_bus', 'plan_check_lock_busy', 'publish_foreign_commits', 'commit_refused_foreign_merge', 'commit_refused_worker_step', 'merge_queue_next',
         'merge_base_updated', 'merge_base_gate_failed', 'release_commit_made', 'release_conflict_resolved', 'worker_step_given', 'worker_step_waiting', 'worker_step_handed_back', 'plan_seeded',
         'coordinator_work_unpublished', 'worker_steps_unread', 'acceptance_copy_unread', 'serena_reminder_refused',
-        'sandbox_applied', 'sandbox_unavailable', 'bus_host_failed', 'packed_refs_not_relocated', 'test_census_mismatch', 'control_refused'
+        'sandbox_applied', 'sandbox_unavailable', 'bus_host_failed', 'packed_refs_not_relocated', 'base_ref_moved', 'test_census_mismatch', 'control_refused'
     )),
     team TEXT,
     task TEXT,
@@ -51,10 +51,10 @@ CREATE TABLE daemon_logs (
             'commit_guard_off', 'commit_guard_bypassed', 'questions_self_answered', 'excluded_not_on_bus', 'publish_foreign_commits', 'commit_refused_foreign_merge', 'commit_refused_worker_step',
             'merge_base_gate_failed',
             'coordinator_work_unpublished', 'worker_steps_unread', 'acceptance_copy_unread', 'serena_reminder_refused',
-            'packed_refs_not_relocated', 'test_census_mismatch', 'control_refused'
+            'packed_refs_not_relocated', 'base_ref_moved', 'test_census_mismatch', 'control_refused'
         ))
         OR (level = 'info' AND event IN (
-            'gate_finished', 'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed', 'run_started', 'run_ended',
+            'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed', 'run_started', 'run_ended',
             'daemon_started', 'daemon_outage_recorded', 'records_moved', 'daemon_stop_requested', 'daemon_stopped', 'request_delegated', 'questions_answered',
             'control_used', 'serena_reminded', 'checks_decided', 'reviews_requested', 'review_report_late', 'notification_sent',
             'questions_file_opened', 'build_directory_removed', 'github_step_resumed', 'task_handed_over',

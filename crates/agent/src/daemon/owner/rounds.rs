@@ -156,6 +156,8 @@ pub(super) struct PullWatch {
     delivery_polled: HashMap<agent_core::ids::RoundId, Timestamp>,
     /// The one per-item PR selected per repository, frozen before all teams take a look.
     merge_queue: HashMap<RepoName, PrNumber>,
+    /// The authoritative base retained across retries of one merge-conflict cycle.
+    pub(super) conflict_bases: HashMap<(TeamId, PrNumber), CommitId>,
     /// When each approved pull request was last looked at, so that one that waits is not asked about at every look.
     polled: HashMap<(TeamId, PrNumber), Timestamp>,
     /// When each PR of an in-review or fixing item was last checked on GitHub for merges elsewhere.
@@ -1483,3 +1485,11 @@ mod fix_pass_between_verdicts_tests;
 #[cfg(test)]
 #[path = "rounds/tests/protected_records.rs"]
 mod protected_records_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/base_ref.rs"]
+mod base_ref_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/conflict_boundary.rs"]
+mod conflict_boundary_tests;

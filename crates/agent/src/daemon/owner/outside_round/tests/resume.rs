@@ -134,6 +134,7 @@ async fn a_member_stopped_by_the_harness_is_given_the_next_item() {
         .env("GIT_COMMITTER_EMAIL", "test@example.com")
         .output()
         .unwrap();
+    daemon.attach_origin(&worktree);
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let events = Events::default();
     let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
@@ -359,6 +360,7 @@ async fn a_fixture_notice_record_loads_and_member_gets_next_item() {
         .env("GIT_COMMITTER_EMAIL", "test@example.com")
         .output()
         .unwrap();
+    daemon.attach_origin(&worktree);
 
     // Write the fixture notice record directly to the task directory.
     std::fs::create_dir_all(daemon.home.task_dir(&task(3))).unwrap();

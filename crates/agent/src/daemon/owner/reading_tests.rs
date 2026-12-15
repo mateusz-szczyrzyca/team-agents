@@ -25,6 +25,7 @@ fn daemon_with_reading() -> Daemon {
             .unwrap();
         assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
     }
+    daemon.attach_origin(&worktree);
     daemon
 }
 

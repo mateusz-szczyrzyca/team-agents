@@ -55,6 +55,7 @@ fn daemon_for(section: &str) -> (Daemon, std::path::PathBuf) {
     daemon.configure(section);
     let worktree = daemon.scenario(1, "big-context");
     repository(&worktree);
+    daemon.attach_origin(&worktree);
     (daemon, worktree)
 }
 

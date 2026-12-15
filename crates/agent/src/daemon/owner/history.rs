@@ -340,7 +340,8 @@ impl Owner {
     /// Records the start of a pool worker run.
     ///
     /// The job's steps land under this run.
-    pub(super) fn record_pool_run_start(&self, run: RunStart) {
+    pub(super) fn record_pool_run_start(&mut self, run: RunStart) {
+        self.remember_pool_base_task(&run);
         if self.history.is_disabled() {
             return;
         }
