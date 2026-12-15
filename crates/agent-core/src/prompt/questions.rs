@@ -19,6 +19,9 @@ pub enum QuestionsPrompt {
     Answered,
     /// The notification that a questions file is marked answered but its answers are not complete.
     NoticeIncomplete,
+    /// The notification that a questions file is marked answered but the daemon cannot read its history, so the answers
+    /// are not taken yet; the daemon keeps trying.
+    NoticeNotTaken,
 }
 
 impl QuestionsPrompt {
@@ -28,6 +31,7 @@ impl QuestionsPrompt {
         Self::Accepted,
         Self::Answered,
         Self::NoticeIncomplete,
+        Self::NoticeNotTaken,
     ];
 
     /// Where the text is, who reads it and which variables it uses.
@@ -41,6 +45,11 @@ impl QuestionsPrompt {
                 "harness/questions/notice-incomplete.md",
                 Audience::Human,
                 &["agent", "task", "file", "problems"],
+            ),
+            Self::NoticeNotTaken => PromptSpec::new(
+                "harness/questions/notice-not-taken.md",
+                Audience::Human,
+                &["agent", "task", "file"],
             ),
         }
     }
