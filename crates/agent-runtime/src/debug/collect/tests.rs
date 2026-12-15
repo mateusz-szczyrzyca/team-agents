@@ -1624,7 +1624,9 @@ async fn task_temporary_directory_size_is_reported_per_task() {
     collection.observe(&home, &team, None).await.unwrap();
     let lines = collection.sandbox.get(&task).expect("task lines");
     assert!(
-        lines.lines().any(|line| line == "Task temporary directory size: 5 bytes"),
+        lines
+            .lines()
+            .any(|line| line == "Task temporary directory size: 5 bytes"),
         "the task's tmp is measured in its own line, got {lines:?}"
     );
 }
