@@ -14,7 +14,8 @@ async fn cli_settings_hooks_fail_and_are_repaired_while_sessions_keep_their_stat
         let worktree = root.join("wt");
         let fake_home = root.join("fake-home");
         let run_tmp = root.join("run-tmp");
-        let cli = root.join("fake-claude");
+        let cli = root.join("bin/fake-claude");
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
         for path in [&worktree, &fake_home, &run_tmp] {
             std::fs::create_dir_all(path).unwrap();
         }
