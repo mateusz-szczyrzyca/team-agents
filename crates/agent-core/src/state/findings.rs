@@ -32,7 +32,9 @@ pub enum FindingStatus {
 }
 
 /// The human's acceptance of a finding as a known limitation, with the lead's reason.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Ordered by its fields, so that reconciliation between ledgers picks the same record whatever the order of the ledgers.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Acceptance {
     /// Number of the questions file of the round whose human answer names the finding.

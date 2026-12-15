@@ -223,6 +223,20 @@ impl Findings {
 
     /// Checks that every acceptance by the human names an accepted finding with a reason, and every accepted finding has one.
     pub(super) fn check_acceptances(&self) -> Result<(), super::AcceptanceStateError> {
+        for (number, acceptance) in &self.accepted {
+            let accepted_status = self
+                .entries
+                .iter()
+                .any(|entry| entry.number == *number && entry.status == FindingStatus::AcceptedByHuman);
+            if !accepted_status || acceptance.why.trim().is_empty() {
+                return Err(super::AcceptanceStateError { number: *number });
+            }
+        }
+        for entry in &self.entries {
+            if entry.status == FindingStatus::AcceptedByHuman && !self.accepted.contains_key(&entry.number) {
+                return Err(super::AcceptanceStateError { number: entry.number });
+            }
+        }
         Ok(())
     }
 

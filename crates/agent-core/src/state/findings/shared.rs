@@ -1,6 +1,6 @@
 //! The items of one pull request share its findings: a state in which their ledgers differ is brought together.
 
-use super::{Explanation, ExplanationStatus, FindingStatus, Findings};
+use super::{Acceptance, Explanation, ExplanationStatus, FindingStatus, Findings};
 use crate::review_findings::Severity;
 use std::num::NonZeroU32;
 
@@ -69,6 +69,8 @@ struct Record {
     status: FindingStatus,
     /// Its severity, lowered by an accepted explanation.
     severity: Severity,
+    /// The human's acceptance of the finding; `None` unless the finding is accepted by the human.
+    acceptance: Option<Acceptance>,
 }
 
 impl Record {
@@ -83,11 +85,15 @@ impl Record {
                 .cloned(),
             status: entry.status,
             severity: entry.finding.severity,
+            acceptance: ledger.accepted.get(&number).cloned(),
         })
     }
 
     /// How far the record has come, by the order [`reconcile`] states: the highest rank holds for all ledgers.
-    fn rank(&self) -> (u8, u8, u8) {
+    ///
+    /// The acceptance comes last, so that a ledger that holds the human's acceptance wins over one that marks the same
+    /// finding resolved, and two acceptances are ordered by their content.
+    fn rank(&self) -> (u8, u8, u8, Option<Acceptance>) {
         let explanation = match self.explanation.as_ref().map(|explanation| explanation.status) {
             None => 0,
             Some(ExplanationStatus::Pending) => 1,
@@ -104,7 +110,7 @@ impl Record {
             Severity::Major => 1,
             Severity::Blocker => 2,
         };
-        (explanation, status, severity)
+        (explanation, status, severity, self.acceptance.clone())
     }
 
     /// Writes the record into `ledger` as finding `number`'s.
@@ -112,6 +118,14 @@ impl Record {
         if let Some(entry) = ledger.entries.iter_mut().find(|entry| entry.number == number) {
             entry.status = self.status;
             entry.finding.severity = self.severity;
+        }
+        match &self.acceptance {
+            Some(acceptance) => {
+                ledger.accepted.insert(number, acceptance.clone());
+            }
+            None => {
+                ledger.accepted.remove(&number);
+            }
         }
         if let Some(disputes) = ledger.disputes.as_mut() {
             match &self.explanation {
