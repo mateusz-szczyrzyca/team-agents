@@ -339,14 +339,14 @@ fn cli_directories_follow_cli_kind_and_account_env_overrides() {
         (
             CliKind::Gemini,
             &[],
-            &["/home/dev/.serena"],
-            &["/home/dev/.gemini", "/home/dev/.claude", "/home/dev/.codex"],
+            &["/home/dev/.gemini", "/home/dev/.serena"],
+            &["/home/dev/.claude", "/home/dev/.codex"],
         ),
         (
             CliKind::Gemini,
             &[("GEMINI_CLI_HOME", "/home/dev/.gemini-alt")],
-            &["/home/dev/.gemini-alt", "/home/dev/.serena"],
-            &["/home/dev/.gemini"],
+            &["/home/dev/.gemini", "/home/dev/.serena"],
+            &["/home/dev/.gemini-alt"],
         ),
         (
             CliKind::Opencode,
@@ -884,7 +884,7 @@ fn missing_cli_variable_names_the_first_variable_a_cli_needs() {
         ),
         (CliKind::Codex, &[], Some("CODEX_HOME")),
         (CliKind::Codex, &[("CODEX_HOME", "/home/dev/.codex-second")], None),
-        (CliKind::Gemini, &[], Some("GEMINI_CLI_HOME")),
+        (CliKind::Gemini, &[], None),
         (CliKind::Gemini, &[("GEMINI_CLI_HOME", "/home/dev/.gemini-alt")], None),
         (CliKind::Opencode, &[], Some("XDG_CONFIG_HOME")),
         (
@@ -1024,7 +1024,7 @@ fn a_missing_cli_variable_names_its_own_default_directory() {
     let cases: &[Case<'_>] = &[
         (CliKind::Claude, &[], Some(("CLAUDE_CONFIG_DIR", "/home/dev/.claude"))),
         (CliKind::Codex, &[], Some(("CODEX_HOME", "/home/dev/.codex"))),
-        (CliKind::Gemini, &[], Some(("GEMINI_CLI_HOME", "/home/dev/.gemini"))),
+        (CliKind::Gemini, &[], None),
         (
             CliKind::Opencode,
             &[],
@@ -1083,7 +1083,10 @@ fn an_extra_writable_naming_a_protected_cli_directory_is_never_granted() {
             let mut agent = base_agent(cli, SandboxMode::Writes);
             agent.extra_writable = vec![spath(dir), spath(&format!("{dir}/sub"))];
             let rules = sandbox_rules(&base_task(), &agent, &base_env()).expect("writes rules");
-            assert_none_present(rules.writable(), &[dir], &format!("{cli:?} extra {dir}"));
+            // #875: a gemini run is granted its own fixed `~/.gemini` whatever its extra paths say.
+            if !(cli == CliKind::Gemini && dir == "/home/dev/.gemini") {
+                assert_none_present(rules.writable(), &[dir], &format!("{cli:?} extra {dir}"));
+            }
             assert_none_present(
                 rules.writable(),
                 &[&format!("{dir}/sub")],
