@@ -2011,7 +2011,7 @@ claude = \"/usr/bin/true\"
             .process
             .env;
         let task_dir = parts.store.home().task_dir(&job.task);
-        let socket_dir = agent_core::sandbox::cli_socket_root().join(format!("{task}"));
+        let socket_dir = agent_core::sandbox::cli_socket_root().join(task);
         (
             TaskLaunch {
                 env,
