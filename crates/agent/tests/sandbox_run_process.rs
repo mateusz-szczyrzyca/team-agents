@@ -1763,6 +1763,52 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-args-1","resu
 "#;
 
     /// The object a ref points to, as `git rev-parse` prints it.
+    #[test]
+    fn sandboxed_claude_without_its_config_dir_does_not_start() {
+        let mut world = SandboxWorld::new(Some("writes"));
+        let _daemon_pid = world.start(None);
+
+        let started = world.agent(&["run", "claude-1", "Write without a config dir"]);
+        assert!(
+            started.status.success(),
+            "agent run failed: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let task = world.first_task_id();
+
+        // Without CLAUDE_CONFIG_DIR the run would write ~/.claude, so the daemon refuses the start: the task fails
+        // before its CLI runs, and the failure names the variable to set.
+        eventually("the task fails before its CLI starts", &world.progress_files(), || {
+            let st = world.status_tasks();
+            st.contains(&task) && st.contains("failed")
+        });
+        assert!(
+            !world.home.join("tasks").join(&task).join("cli-args.txt").exists(),
+            "the CLI must not start without its config directory"
+        );
+        assert!(
+            files_under_contain(&world.home, "set CLAUDE_CONFIG_DIR in [accounts."),
+            "the refusal must name CLAUDE_CONFIG_DIR and the account"
+        );
+    }
+
+    /// Whether any file below `root` holds `needle` as bytes; the daemon records a failure in its files and history.
+    fn files_under_contain(root: &Path, needle: &str) -> bool {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return false;
+        };
+        entries.filter_map(Result::ok).any(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                files_under_contain(&path, needle)
+            } else {
+                std::fs::read(&path).is_ok_and(|bytes| {
+                    String::from_utf8_lossy(&bytes).contains(needle)
+                })
+            }
+        })
+    }
+
     fn ref_value(repo: &Path, name: &str) -> String {
         git_output(repo, &["rev-parse", name]).trim().to_owned()
     }
