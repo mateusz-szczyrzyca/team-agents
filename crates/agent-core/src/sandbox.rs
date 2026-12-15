@@ -253,7 +253,8 @@ pub struct RunEnvironment {
     pub home: AbsolutePath,
     /// The `AGENTS_HOME` directory of this installation.
     pub agents_home: AbsolutePath,
-    /// The temporary directory (e.g. `/tmp`).
+    /// The run's temporary directory (`TMPDIR`). It is not granted on its own: the runtime places it in the task's
+    /// directory, which is granted, so no grant reaches another agent's temporary files in `/tmp`.
     pub temp_dir: AbsolutePath,
     /// Every directory in the run's `PATH`.
     pub path_dirs: Vec<AbsolutePath>,
@@ -361,13 +362,8 @@ fn build_writable(
         out.push_trusted(git_worktree.as_path());
     }
     out.push_trusted(task.bus_dir.as_path());
-    out.push_trusted(env.temp_dir.as_path());
 
     add_cli_dirs(&mut out, agent, filter);
-    let serena = env.home.as_path().join(".serena");
-    if filter.allows_writable(&serena) {
-        out.push_trusted(&serena);
-    }
     for dev in TERMINAL_DEVICES {
         out.push_trusted(Path::new(dev));
     }
