@@ -961,6 +961,43 @@ mod sandbox_prepare_tests {
         );
     }
 
+    // Item 4.1: the rules of a writes launch grant the CLI's variable directory and never its default directories.
+    #[tokio::test]
+    async fn prepare_grants_the_cli_variable_directory_and_no_default_directory() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("writes mode prepares with CLAUDE_CONFIG_DIR");
+
+        let rules_text = std::fs::read_to_string(parts.store.home().sandbox_rules_file(&job.task)).expect("rules file");
+        let rules: serde_json::Value = serde_json::from_str(&rules_text).expect("rules json");
+        let writable: Vec<&str> = rules["writable"]
+            .as_array()
+            .expect("writable array")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        let variable_dir = fake_home.join(".claude-agent");
+        assert!(
+            writable.contains(&variable_dir.to_str().expect("utf8")),
+            "CLAUDE_CONFIG_DIR must be writable: {writable:?}"
+        );
+        for default in [".claude", ".claude.json", ".opencode"] {
+            let forbidden = fake_home.join(default);
+            assert!(
+                !writable.contains(&forbidden.to_str().expect("utf8")),
+                "the default {default} must not be writable: {writable:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn apply_sandbox_resolves_state_when_global_off_has_per_agent_override_and_display_name() {
         use agent_core::config::Program;
