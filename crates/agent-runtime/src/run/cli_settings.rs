@@ -1,5 +1,8 @@
 //! Protect executable CLI settings across a sandboxed run.
 
+use super::{RunError, RunJob};
+use crate::store::Home;
+use agent_core::config::EnvName;
 use agent_core::kinds::CliKind;
 use std::collections::BTreeMap;
 use std::io::{self, Read};
@@ -340,9 +343,61 @@ fn entry_bytes(entry: &Option<Entry>) -> Option<&[u8]> {
 pub(super) struct SettingsCopy {
     /// Original roots, including absent roots, retained outside the child process.
     originals: Vec<(PathBuf, Option<Entry>)>,
+    /// Protected directory used in contextual copy and restoration failures.
+    destination: PathBuf,
 }
 
 impl SettingsCopy {
+    /// Captures settings outside the async runtime before the sandboxed process starts.
+    pub(super) async fn prepare(
+        job: &RunJob,
+        home: &Home,
+        cli_home: PathBuf,
+        env: &BTreeMap<EnvName, String>,
+    ) -> Result<Self, RunError> {
+        let destination = home
+            .records_dir(&job.task)
+            .join("runs")
+            .join(job.run.as_str())
+            .join("cli-settings");
+        let values = env
+            .iter()
+            .map(|(key, value)| (key.as_str().to_owned(), value.clone()))
+            .collect();
+        let roots = settings_paths(job.cli, &cli_home, &values);
+        let copy_path = destination.clone();
+        tokio::task::spawn_blocking(move || Self::take(roots, &copy_path))
+            .await
+            .map_err(|source| RunError::CliSettings {
+                path: destination.clone(),
+                source: io::Error::other(source),
+            })?
+            .map_err(|source| RunError::CliSettings {
+                path: destination,
+                source,
+            })
+    }
+
+    /// Repairs settings after the child has been stopped, on every lifecycle outcome.
+    pub(super) async fn finish(self) -> Result<(), RunError> {
+        let destination = self.destination.clone();
+        let files = tokio::task::spawn_blocking(move || self.restore())
+            .await
+            .map_err(|source| RunError::CliSettings {
+                path: destination.clone(),
+                source: io::Error::other(source),
+            })?
+            .map_err(|source| RunError::CliSettings {
+                path: destination,
+                source,
+            })?;
+        if files.is_empty() {
+            Ok(())
+        } else {
+            Err(RunError::CliSettingsChanged { files })
+        }
+    }
+
     /// Copies every present root; missing roots are remembered to remove later additions.
     fn take(roots: Vec<PathBuf>, destination: &Path) -> io::Result<Self> {
         std::fs::DirBuilder::new()
@@ -364,7 +419,10 @@ impl SettingsCopy {
             }
             originals.push((path, original));
         }
-        Ok(Self { originals })
+        Ok(Self {
+            originals,
+            destination: destination.to_owned(),
+        })
     }
 
     /// Restores changed roots and returns their original paths.
