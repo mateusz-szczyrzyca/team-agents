@@ -55,7 +55,6 @@ async fn write_file_replaces_the_target_atomically_with_mode_600() {
     let seen_new = std::fs::read_to_string(&path).expect("read new path");
     assert_eq!(seen_new, "new");
 
-    let mode = std::fs::metadata(&path).expect("metadata").permissions();
     let mode = std::fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
 }
