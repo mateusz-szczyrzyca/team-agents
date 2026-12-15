@@ -1489,3 +1489,7 @@ mod protected_records_tests;
 #[cfg(test)]
 #[path = "rounds/tests/base_ref.rs"]
 mod base_ref_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/conflict_boundary.rs"]
+mod conflict_boundary_tests;

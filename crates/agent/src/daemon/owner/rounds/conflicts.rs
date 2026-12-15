@@ -1272,9 +1272,8 @@ impl Owner {
         let lead = site.lead;
         let git: Git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
         git.branch_point_if_unheld(&pr.branch, tip).await?;
-        let base_tip = self
-            .conflict_base_tip((site.team.clone(), pr.number), &lead.repo, &git)
-            .await?;
+        let base = self.base_branch(&lead.repo)?;
+        let base_tip = self.base_tip(&lead.repo, &git, &base).await?;
         let merged_base = git
             .merge_base(&Revision::Commit(tip.clone()), &Revision::Commit(base_tip))
             .await?;
