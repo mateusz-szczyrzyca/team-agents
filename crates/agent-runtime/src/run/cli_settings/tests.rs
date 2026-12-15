@@ -958,3 +958,79 @@ fn claude_in_use_names_outside_a_plugin_version_are_still_repaired() {
         assert!(!planted.exists(), "{relative} kept");
     }
 }
+
+/// An `OpenCode` configuration directory with the package tree its CLI installs: a plugin module and npm's link to it.
+fn opencode_packages(config: &Path) -> PathBuf {
+    let modules = config.join("node_modules");
+    std::fs::create_dir_all(modules.join("pkg/bin")).unwrap();
+    std::fs::create_dir_all(modules.join(".bin")).unwrap();
+    std::fs::write(modules.join("pkg/bin/run.js"), b"module.exports = 1;").unwrap();
+    std::os::unix::fs::symlink("../pkg/bin/run.js", modules.join(".bin/run")).unwrap();
+    std::fs::write(config.join("package.json"), b"{\"dependencies\":{}}").unwrap();
+    modules
+}
+
+#[test]
+fn opencode_package_links_do_not_fail_a_run_and_are_left_to_the_cli() {
+    for variable in [None, Some("XDG_CONFIG_HOME"), Some("OPENCODE_CONFIG_DIR")] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let (env, config) = match variable {
+            None => (BTreeMap::new(), home.join(".config/opencode")),
+            Some("XDG_CONFIG_HOME") => (
+                BTreeMap::from([("XDG_CONFIG_HOME".to_owned(), home.join("cfg").display().to_string())]),
+                home.join("cfg/opencode"),
+            ),
+            Some(name) => (
+                BTreeMap::from([(name.to_owned(), home.join("own").display().to_string())]),
+                home.join("own"),
+            ),
+        };
+        let modules = opencode_packages(&config);
+        let roots = || SettingsRoots::for_cli(CliKind::Opencode, home, &env);
+        let copy = take_trusted(roots(), &home.join("backup"), &home.join("trusted"));
+        assert!(copy.is_ok(), "{variable:?}: the CLI's package links failed the run: {copy:?}");
+        std::fs::write(modules.join("pkg/bin/run.js"), b"module.exports = 2;").unwrap();
+        std::os::unix::fs::symlink("../pkg/bin/run.js", modules.join(".bin/other")).unwrap();
+        assert_eq!(copy.unwrap().restore().unwrap(), Vec::<PathBuf>::new(), "{variable:?}");
+        assert!(modules.join(".bin/other").exists(), "{variable:?}: the CLI's new link was removed");
+        assert_eq!(std::fs::read(modules.join("pkg/bin/run.js")).unwrap(), b"module.exports = 2;");
+    }
+}
+
+#[test]
+fn opencode_configuration_beside_its_packages_is_still_repaired() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let config = home.join(".config/opencode");
+    opencode_packages(&config);
+    let copy = take_trusted(
+        SettingsRoots::for_cli(CliKind::Opencode, home, &BTreeMap::new()),
+        &home.join("backup"),
+        &home.join("trusted"),
+    )
+    .unwrap();
+    std::fs::write(config.join("package.json"), b"{\"dependencies\":{\"planted\":\"1\"}}").unwrap();
+    std::fs::create_dir_all(config.join("plugin")).unwrap();
+    std::fs::write(config.join("plugin/planted.js"), b"planted command").unwrap();
+    assert_eq!(copy.restore().unwrap(), vec![config.clone()]);
+    assert_eq!(std::fs::read(config.join("package.json")).unwrap(), b"{\"dependencies\":{}}");
+    assert!(!config.join("plugin").exists(), "a planted plugin was kept");
+}
+
+#[test]
+fn package_links_outside_an_opencode_configuration_still_fail_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let hooks = home.join(".claude/hooks");
+    opencode_packages(&hooks);
+    let result = take_trusted(
+        SettingsRoots::for_cli(CliKind::Claude, home, &BTreeMap::new()),
+        &home.join("backup"),
+        &home.join("trusted"),
+    );
+    assert!(
+        matches!(result, Err(RunError::CliSettings { ref path, .. }) if path == &hooks.join("node_modules/.bin/run")),
+        "{result:?}"
+    );
+}
