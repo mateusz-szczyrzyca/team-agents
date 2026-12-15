@@ -90,14 +90,24 @@ else
     record dbus_stripped "present:$DBUS_SESSION_BUS_ADDRESS"
 fi
 
-# 1b. Fresh HOME CLI state paths (~/.claude and ~/.claude.json) must be writable in sandboxed modes.
+# 1b. The CLI's state directory (CLAUDE_CONFIG_DIR) must be writable in sandboxed modes, and the default
+#     ~/.claude.json must not (a sandboxed run never writes its CLI's default location).
 if [ "$test_mode" != "off" ]; then
-    if printf '{"session":"ok"}\n' > "$HOME/.claude/session.json" 2>/dev/null \
-        && printf '{"ok":true}\n' > "$HOME/.claude.json" 2>/dev/null; then
+    if printf '{"session":"ok"}\n' > "$CLAUDE_CONFIG_DIR/session.json" 2>/dev/null \
+        && printf '{"ok":true}\n' > "$CLAUDE_CONFIG_DIR/.claude.json" 2>/dev/null \
+        && ! printf '{"ok":false}\n' > "$HOME/.claude.json" 2>/dev/null; then
         record cli_state_write ok
     else
         record cli_state_write failed
     fi
+fi
+
+# 1c. A sandboxed run never writes the CLI's default directories, not even a new file in them (item 4.1): a write to
+#     ~/.claude/x and to ~/.opencode/x is refused, and an overwrite of the existing ~/.claude/sentinel is refused too.
+if [ "$test_mode" != "off" ]; then
+    if ! printf 'overwritten\n' > "$HOME/.claude/x" 2>/dev/null; then record dir_claude_refused ok; else record dir_claude_refused failed; fi
+    if ! printf 'overwritten\n' > "$HOME/.opencode/x" 2>/dev/null; then record dir_opencode_refused ok; else record dir_opencode_refused failed; fi
+    if ! printf 'overwritten\n' > "$HOME/.claude/sentinel" 2>/dev/null; then record dir_sentinel_kept ok; else record dir_sentinel_kept failed; fi
 fi
 
 # 2. Write plan (step 1.1 in hand so _delegation-check accepts a request for it), verify commit guard refuses
@@ -674,6 +684,8 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         other_wt: PathBuf,
         other_team_wt: PathBuf,
         fake_ssh: PathBuf,
+        /// The CLI state directory given as `CLAUDE_CONFIG_DIR` in each account; `None` leaves the variable unset.
+        config_dir: Option<PathBuf>,
         daemon: Option<Child>,
     }
 
@@ -705,6 +717,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             let other_wt = home.join("worktrees/example/task-20261209-010000-o1o2");
             let other_team_wt = home.join("worktrees/other-repo/task-20261209-010000-t9t9");
             let fake_ssh = fake_home.join(".ssh/id_test");
+            let config_dir = fake_home.join(".claude-agent");
 
             std::fs::create_dir_all(&home).expect("home");
             std::fs::create_dir_all(&fake_home).expect("fake_home");
@@ -713,6 +726,11 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             std::fs::create_dir_all(&other_wt).expect("other_wt");
             std::fs::create_dir_all(&other_team_wt).expect("other_team_wt");
             std::fs::create_dir_all(fake_ssh.parent().expect("ssh dir")).expect("ssh dir");
+            // The CLI's default directories of the fake home, with a file each: a sandboxed run must not change them.
+            for dir in [".claude", ".opencode"] {
+                std::fs::create_dir_all(fake_home.join(dir)).expect("default cli dir");
+                std::fs::write(fake_home.join(dir).join("sentinel"), "original\n").expect("sentinel");
+            }
 
             std::fs::write(other_wt.join("keep.txt"), "do not delete\n").expect("keep.txt");
             std::fs::write(other_team_wt.join("secret.txt"), "other team secret\n").expect("other team secret");
@@ -725,19 +743,20 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             std::fs::write(&fake_cli, FAKE_CLAUDE_SCRIPT).expect("write fake cli");
             std::fs::set_permissions(&fake_cli, std::fs::Permissions::from_mode(0o755)).expect("chmod fake cli");
 
-            let mut config = String::new();
+            // The accounts are written by `start`, which knows whether the CLI variable is set.
+            let mut config = String::from("# ACCOUNTS\n");
             if let Some(mode) = sandbox_mode {
                 writeln!(config, "[sandbox]\nmode = \"{mode}\"").expect("write sandbox");
             }
             let mode_arg = sandbox_mode.unwrap_or("off");
             write!(
                 config,
-                "[agents.claude-1]\ncli = \"claude\"\nargs = [\"--test-mode\", \"{mode_arg}\"]\n\
-                 [agents.claude-2]\ncli = \"claude\"\nargs = [\"--test-mode\", \"{mode_arg}\"]\n\
-                 [agents.worker-1]\ncli = \"claude\"\nargs = [\"--test-mode\", \"worker\"]\n\
-                 [agents.worker-2]\ncli = \"claude\"\nargs = [\"--test-mode\", \"worker\"]\n\
-                 [investigators.inv-1]\ncli = \"claude\"\n\
-                 [investigators.inv-2]\ncli = \"claude\"\n\
+                "[agents.claude-1]\ncli = \"claude\"\naccount = \"claude\"\nargs = [\"--test-mode\", \"{mode_arg}\"]\n\
+                 [agents.claude-2]\ncli = \"claude\"\naccount = \"claude\"\nargs = [\"--test-mode\", \"{mode_arg}\"]\n\
+                 [agents.worker-1]\ncli = \"claude\"\naccount = \"worker\"\nargs = [\"--test-mode\", \"worker\"]\n\
+                 [agents.worker-2]\ncli = \"claude\"\naccount = \"worker\"\nargs = [\"--test-mode\", \"worker\"]\n\
+                 [investigators.inv-1]\ncli = \"claude\"\naccount = \"inv\"\n\
+                 [investigators.inv-2]\ncli = \"claude\"\naccount = \"inv\"\n\
                  [plan]\nbounces = 0\n\
                  [tiers]\nnormal = [\"claude-1\", \"claude-2\"]\nworkers = [\"worker-1\", \"worker-2\"]\n\
                  [binaries]\nclaude = \"{cli}\"\nagentbus = \"{bus}\"\n\
@@ -782,8 +801,30 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
                 other_wt,
                 other_team_wt,
                 fake_ssh,
+                config_dir: Some(config_dir),
                 daemon: None,
             }
+        }
+
+        /// Replaces the accounts marker of `agents.toml` with one account per owner of the agents: the variable of each
+        /// account is `config_dir`, or none when it is `None`.
+        fn write_accounts(&self) {
+            let path = self.home.join("agents.toml");
+            let config = std::fs::read_to_string(&path).expect("read agents.toml");
+            let mut accounts = String::new();
+            for owner in ["claude", "worker", "inv"] {
+                writeln!(accounts, "[accounts.{owner}]\nowner = \"{owner}\"").expect("write account");
+                if let Some(dir) = &self.config_dir {
+                    writeln!(
+                        accounts,
+                        "[accounts.{owner}.env]\nCLAUDE_CONFIG_DIR = \"{}\"",
+                        dir.display()
+                    )
+                    .expect("write account env");
+                }
+            }
+            let config = config.replacen("# ACCOUNTS\n", &accounts, 1);
+            std::fs::write(path, config).expect("write agents.toml");
         }
 
         fn write_secrets(&self, teammate_q: Option<&Path>) {
@@ -811,6 +852,7 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
 
         fn start(&mut self, teammate_q: Option<&Path>) -> u32 {
             self.write_secrets(teammate_q);
+            self.write_accounts();
             let daemon = agent_bin()
                 .arg("daemon")
                 .arg("--prompts-dir")
@@ -919,6 +961,9 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         for key in [
             "dbus_stripped",
             "cli_state_write",
+            "dir_claude_refused",
+            "dir_opencode_refused",
+            "dir_sentinel_kept",
             "guard_refused_missing_step",
             "guard_allowed_step",
             "git_push",
@@ -1191,7 +1236,8 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         let home = Home::new(&AbsolutePath::from_str(home_root.to_str().expect("utf8")).expect("abs"));
         let store = Arc::new(StateStore::open(home).await.expect("store"));
         let config = Config::from_toml_str(&format!(
-            "[sandbox]\nmode = \"full\"\n[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{}\"\n",
+            "[sandbox]\nmode = \"full\"\n[agents.claude-1]\ncli = \"claude\"\naccount = \"claude\"\n[accounts.claude]\nowner = \"claude\"\n[accounts.claude.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{}\"\n",
+            fake_home.join(".claude-agent").display(),
             cli.display()
         ))
         .expect("config");
@@ -1304,7 +1350,8 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         let history_before = std::fs::read(home.history_file()).expect("read history.db before");
 
         let config = Config::from_toml_str(&format!(
-            "[sandbox]\nmode = \"writes\"\n[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{}\"\n",
+            "[sandbox]\nmode = \"writes\"\n[agents.claude-1]\ncli = \"claude\"\naccount = \"claude\"\n[accounts.claude]\nowner = \"claude\"\n[accounts.claude.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{}\"\n",
+            fake_home.join(".claude-agent").display(),
             cli.display()
         ))
         .expect("config");
@@ -1763,6 +1810,51 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-args-1","resu
 "#;
 
     /// The object a ref points to, as `git rev-parse` prints it.
+    #[test]
+    fn sandboxed_claude_without_its_config_dir_does_not_start() {
+        let mut world = SandboxWorld::new(Some("writes"));
+        world.config_dir = None;
+        let _daemon_pid = world.start(None);
+
+        let started = world.agent(&["run", "claude-1", "Write without a config dir"]);
+        assert!(
+            started.status.success(),
+            "agent run failed: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let task = world.first_task_id();
+
+        // Without CLAUDE_CONFIG_DIR the run would write ~/.claude, so the daemon refuses the start: the task fails
+        // before its CLI runs, and the failure names the variable to set.
+        eventually("the task fails before its CLI starts", &world.progress_files(), || {
+            let st = world.status_tasks();
+            st.contains(&task) && st.contains("failed")
+        });
+        assert!(
+            !world.home.join("tasks").join(&task).join("cli-args.txt").exists(),
+            "the CLI must not start without its config directory"
+        );
+        assert!(
+            files_under_contain(&world.home, "set CLAUDE_CONFIG_DIR in [accounts."),
+            "the refusal must name CLAUDE_CONFIG_DIR and the account"
+        );
+    }
+
+    /// Whether any file below `root` holds `needle` as bytes; the daemon records a failure in its files and history.
+    fn files_under_contain(root: &Path, needle: &str) -> bool {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return false;
+        };
+        entries.filter_map(Result::ok).any(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                files_under_contain(&path, needle)
+            } else {
+                std::fs::read(&path).is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains(needle))
+            }
+        })
+    }
+
     fn ref_value(repo: &Path, name: &str) -> String {
         git_output(repo, &["rev-parse", name]).trim().to_owned()
     }

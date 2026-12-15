@@ -2247,9 +2247,13 @@ impl SandboxEventFixture {
         let fake_cli = bin_dir.join("claude");
         let home = Home::new(&AbsolutePath::from_str(home_root.to_str().unwrap()).unwrap());
         let store = Arc::new(StateStore::open(home.clone()).await.unwrap());
+        // A sandboxed claude run needs its CLI directory named by its account (item 4.1), beside the home and not under it.
+        let claude_config = root.join("claude-config");
+        std::fs::create_dir_all(&claude_config).unwrap();
         let config = Arc::new(
             Config::from_toml_str(&format!(
-                "[sandbox]\nmode = \"writes\"\n[agents.claude-1]\ncli = \"claude\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{}\"\n",
+                "[sandbox]\nmode = \"writes\"\n[agents.claude-1]\ncli = \"claude\"\naccount = \"claude\"\n[accounts.claude]\nowner = \"claude\"\n[accounts.claude.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"{}\"\n",
+                claude_config.display(),
                 fake_cli.display()
             ))
             .unwrap(),
