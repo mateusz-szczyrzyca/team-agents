@@ -404,14 +404,8 @@ impl Owner {
                 head: tip,
             }),
             MergeStep::UpdateBase => {
-                self.merge_base(
-                    team,
-                    publisher,
-                    (pr, items),
-                    &git,
-                    BaseMergeCommits { tip, base_commit },
-                )
-                .await
+                let commits = BaseMergeCommits { tip, base_commit };
+                self.merge_base(team, publisher, (pr, items), &git, commits).await
             }
             MergeStep::StartGate => {
                 if self.release_repo(publisher).is_some() {
