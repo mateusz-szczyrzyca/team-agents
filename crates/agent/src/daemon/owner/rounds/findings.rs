@@ -193,7 +193,7 @@ fn accepted_text(ledger: &Findings, number: NonZeroU32) -> String {
         Some(acceptance) => format!(
             "accepted by the human (questions-{}): {}",
             acceptance.questions,
-            collapse(&acceptance.why)
+            escape(&collapse(&acceptance.why))
         ),
         None => "accepted by the human".to_owned(),
     }
