@@ -954,23 +954,6 @@ fn ended_marker_of(warm: &std::path::Path) -> std::path::PathBuf {
     warm.with_file_name(format!("{name}.ended"))
 }
 
-/// Waits until `path` has kept its state (present or absent) for a while: the background steps of the status changes
-/// before it have run by then. Returns that state.
-async fn wait_until_settled(path: &std::path::Path) -> bool {
-    let mut last = path.exists();
-    let mut unchanged = 0;
-    for _ in 0..2000 {
-        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-        let now = path.exists();
-        unchanged = if now == last { unchanged + 1 } else { 0 };
-        last = now;
-        if unchanged == 50 {
-            return now;
-        }
-    }
-    panic!("{} keeps changing", path.display());
-}
-
 #[tokio::test]
 async fn a_resume_right_after_an_end_leaves_no_ended_marker() {
     let state = idle_pair_state();
@@ -991,10 +974,11 @@ async fn a_resume_right_after_an_end_leaves_no_ended_marker() {
         .move_to(&task(1), &team_id(0), TaskStatus::Queued, &mut events)
         .unwrap();
 
-    assert!(
-        !wait_until_settled(&marker).await,
-        "the resumed task keeps an ended marker"
-    );
+    // The operations of the task run one after another: the last one is the handle that finishes last.
+    if let Some(operations) = owner.check_build_ops.remove(&task(1)) {
+        operations.await.unwrap();
+    }
+    assert!(!marker.exists(), "the resumed task keeps an ended marker");
 }
 
 #[tokio::test]
@@ -1019,8 +1003,9 @@ async fn a_resumed_task_clears_its_ended_marker() {
         .move_to(&task(1), &team_id(0), TaskStatus::Queued, &mut events)
         .unwrap();
 
-    assert!(
-        !wait_until_settled(&marker).await,
-        "the resumed task keeps its ended marker"
-    );
+    // The operations of the task run one after another: the last one is the handle that finishes last.
+    if let Some(operations) = owner.check_build_ops.remove(&task(1)) {
+        operations.await.unwrap();
+    }
+    assert!(!marker.exists(), "the resumed task keeps its ended marker");
 }
