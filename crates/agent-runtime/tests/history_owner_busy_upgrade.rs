@@ -2,6 +2,7 @@
 
 use agent_core::history::MaxTextBytes;
 use agent_core::log::LogLevel;
+use agent_runtime::history::schema::MIGRATIONS;
 use agent_runtime::history::{HistoryDb, Reader};
 use rusqlite::Connection;
 
@@ -31,7 +32,8 @@ fn owner_busy_event_upgrade_preserves_old_logs_links_search_and_cursor() {
 
     let raw = Connection::open(&path).unwrap();
     let version_after: u32 = raw.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
-    assert_eq!(version_after, 82);
+    assert_eq!(version_after, MIGRATIONS.last().unwrap().version);
+    assert!(version_after >= 82);
 
     let links: (i64, i64, String) = raw
         .query_row("SELECT * FROM daemon_log_rounds", [], |row| {
@@ -72,7 +74,11 @@ fn owner_busy_event_upgrade_preserves_old_logs_links_search_and_cursor() {
          '{}', 1, '')",
         [],
     );
-    assert!(refused.is_err(), "an info owner_busy row must be refused: {refused:?}");
+    assert!(
+        matches!(&refused, Err(rusqlite::Error::SqliteFailure(error, _))
+            if error.code == rusqlite::ErrorCode::ConstraintViolation),
+        "an info owner_busy row must be refused by the CHECK: {refused:?}"
+    );
 
     let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
     assert_eq!(logs.len(), 2);
