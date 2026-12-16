@@ -1083,6 +1083,7 @@ impl Owner {
                 settings,
                 agent_binary_dir: self.parts.engine.agent_binary_dir().clone(),
                 task: pending.worker_task.clone(),
+                warm_task: pending.requester_task.clone(),
                 head,
             })
         })();
@@ -1095,7 +1096,6 @@ impl Owner {
             config.plan().check_refuse().to_vec(),
         );
         job.verification = verification;
-        job.warm_task = Some(pending.requester_task.clone());
         job.task_git = Some(self.task_git.clone());
         let abort = self.request_checks.spawn(run_request_check(job));
         self.request_checking.insert(
@@ -1554,6 +1554,8 @@ struct RequestVerification {
     agent_binary_dir: AbsolutePath,
     /// The worker whose verification directory owns this check.
     task: TaskId,
+    /// The requesting member's task, whose warm build directory the check borrows.
+    warm_task: TaskId,
     /// The commit captured when the worker result was read, never a later HEAD.
     head: CommitId,
 }
@@ -1604,9 +1606,6 @@ struct RequestCheck {
     seconds: u64,
     /// `[plan] check_refuse`.
     refuse: Vec<String>,
-    /// The requesting member's task, whose warm build directory the check borrows; absent when the verification was
-    /// given directly, and the check then borrows the worker's own task's.
-    warm_task: Option<TaskId>,
 }
 
 impl RequestCheck {
@@ -1628,7 +1627,6 @@ impl RequestCheck {
             text,
             seconds,
             refuse,
-            warm_task: None,
         }
     }
 }
@@ -1669,7 +1667,7 @@ async fn run_request_check(job: RequestCheck) -> Found {
         match checkout_of_commit_with_git(
             &verification.settings,
             &verification.task,
-            job.warm_task.as_ref().unwrap_or(&verification.task),
+            &verification.warm_task,
             worktree,
             source_git,
             &home,

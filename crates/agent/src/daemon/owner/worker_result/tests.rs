@@ -1236,6 +1236,7 @@ async fn worker_checks_report_the_injected_unavailable_sandbox_before_using_git(
                 .unwrap(),
                 agent_binary_dir: home.clone(),
                 task: "task-20261211-002641-dh30".parse().unwrap(),
+                warm_task: "task-20261211-002641-dh30".parse().unwrap(),
                 head: "1111111111111111111111111111111111111111".parse().unwrap(),
             });
             let found = run_request_check(job).await;
