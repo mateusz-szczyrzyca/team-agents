@@ -852,3 +852,52 @@ async fn minute_scans_retry_every_team_when_four_removals_keep_being_refused() {
     assert_eq!(owner.parts.state.teams().len(), 4);
     assert_eq!(daemon.notifications().len(), 4);
 }
+
+/// Waits until `path` is gone; the removal of a task's warm build runs in the background.
+async fn wait_until_gone(path: &std::path::Path) {
+    for _ in 0..500 {
+        if !path.exists() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{} still exists", path.display());
+}
+
+#[tokio::test]
+async fn a_task_that_ends_loses_its_warm_check_build() {
+    for status in [TaskStatus::Done, TaskStatus::Stopped, TaskStatus::Failed] {
+        let state = idle_pair_state();
+        let daemon = Daemon::new(&state, None);
+        let warm = daemon.home.check_build_dir(&task(1));
+        let locked = warm.join("target/locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("file"), "built").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        let mut events = Vec::new();
+
+        owner.move_to(&task(1), &team_id(0), status, &mut events).unwrap();
+
+        wait_until_gone(&warm).await;
+    }
+}
+
+#[tokio::test]
+async fn a_paused_task_keeps_its_warm_check_build() {
+    let state = idle_pair_state();
+    let daemon = Daemon::new(&state, None);
+    let warm = daemon.home.check_build_dir(&task(1));
+    std::fs::create_dir_all(warm.join("target")).unwrap();
+    std::fs::write(warm.join("target/kept"), "built").unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut events = Vec::new();
+
+    owner
+        .move_to(&task(1), &team_id(0), TaskStatus::Paused, &mut events)
+        .unwrap();
+
+    assert!(warm.join("target/kept").is_file());
+}
+
+use std::os::unix::fs::PermissionsExt as _;

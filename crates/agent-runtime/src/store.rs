@@ -209,6 +209,14 @@ impl Home {
         self.root().join(RECORDS_DIR).join(task.as_str())
     }
 
+    /// The build directory the step checks of `task` share, kept between checks and moved into each checkout while
+    /// it runs.
+    #[must_use]
+    pub fn check_build_dir(&self, _task: &TaskId) -> PathBuf {
+        // Stub: returns the home instead of the task's warm build directory until its implementation.
+        self.root().to_path_buf()
+    }
+
     /// The activity log of `task`.
     #[must_use]
     pub fn activity_log(&self, task: &TaskId) -> PathBuf {

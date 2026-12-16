@@ -93,3 +93,74 @@ async fn plan_checkouts_report_the_injected_unavailable_sandbox_without_creating
         assert!(!scratch.path().join("verify").exists());
     }
 }
+
+/// A committed repository below `scratch/source`, returned with its absolute path and head.
+fn committed_repository(scratch: &Path) -> (AbsolutePath, CommitId) {
+    let source = scratch.join("source");
+    std::fs::create_dir(&source).unwrap();
+    for args in [vec!["init", "-q"], vec!["commit", "--allow-empty", "-qm", "Initial"]] {
+        let output = std::process::Command::new("git")
+            .current_dir(&source)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let source = absolute(&source).unwrap();
+    let head = std::process::Command::new("git")
+        .current_dir(source.as_path())
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(head.status.success(), "{head:?}");
+    let head: CommitId = String::from_utf8(head.stdout).unwrap().trim().parse().unwrap();
+    (source, head)
+}
+
+#[tokio::test]
+async fn checks_of_one_task_share_its_warm_build_directory_outside_verify_of_the_task() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (source, head) = committed_repository(scratch.path());
+    let home = absolute(scratch.path()).unwrap();
+    let task: TaskId = "task-20261211-002641-dh30".parse().unwrap();
+    let other: TaskId = "task-20261211-002641-dh31".parse().unwrap();
+    let config = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\nsandbox=false\n",
+    )
+    .unwrap();
+    let settings = CheckoutSettings::new(*config.verify(), &scratch.path().join("lock"), &home).unwrap();
+    let warm = scratch.path().join("verify/check-build").join(task.as_str());
+
+    let first = checkout_of_commit(&settings, &task, source.as_path(), &head)
+        .await
+        .expect("first check");
+    std::fs::write(first.directory().as_path().join("build/target/marker"), "built").unwrap();
+    close_checkout(first).await;
+    assert!(warm.join("target/marker").is_file());
+    assert_eq!(
+        std::fs::read_dir(scratch.path().join("verify").join(task.as_str()))
+            .unwrap()
+            .count(),
+        0
+    );
+
+    let second = checkout_of_commit(&settings, &task, source.as_path(), &head)
+        .await
+        .expect("second check");
+    assert!(second.directory().as_path().join("build/target/marker").is_file());
+    close_checkout(second).await;
+
+    let unrelated = checkout_of_commit(&settings, &other, source.as_path(), &head)
+        .await
+        .expect("check of another task");
+    assert!(!unrelated.directory().as_path().join("build/target/marker").exists());
+    close_checkout(unrelated).await;
+}
