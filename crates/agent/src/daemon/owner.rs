@@ -4395,8 +4395,8 @@ impl Owner {
         let bounces = self.parts.settings.config.plan().bounces();
         let (_, mut member) = self.member_mut(task)?;
         let can_send_back = member.plan().is_some_and(|keeping| {
-            let limit = bounces.saturating_add(keeping.granted());
-            limit > 0 && keeping.sent_back() < limit
+            let limit = keeping.limit(bounces);
+            limit > 0 && keeping.spent() < limit
         });
         if can_send_back {
             member.send_back(PlanReason::questions_unreadable(number, detail));

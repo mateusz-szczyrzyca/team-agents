@@ -9,6 +9,39 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.351.0 · agent-web 0.147.0 — 16.12.2026 — PR #929
+
+### Enhancements
+- [agent] [agent-web] The dashboard shows the pool workers' tasks within their team, round and task pages; a worker task's page no longer answers 404.
+
+## No crate raised — 16.12.2026 — PR #924
+
+### Enhancements
+- [agent] Members, solo tasks and coordinators now mark the simple steps of their plans `By: worker` and leave them to
+  the pool workers first: tests from a description that names their cases, documentation and `changes/next.md` lines,
+  renames and other mechanical edits. They rate each result of their own `delegate` requests at once; their next
+  request waits until they do.
+
+## agent 0.350.0 — 16.12.2026 — PR #927
+
+### Bug fixes
+- [agent] A member given an item again whose branch is still in its worktree now goes on on that branch with its commits; before, the item waited for ever on `a branch named … already exists`.
+
+## agent 0.349.0 · agent-core 0.299.0 — 16.12.2026 — PR #921
+
+### Bug fixes
+- [agent] [agent-core] A fix pass after a review no longer asks you about the plan at its first send-back: once a run's plan was accepted at `DONE`, the next send-back starts a new count of `[plan] bounces`.
+
+## agent-runtime 0.250.0 — 16.12.2026 — PR #922
+
+### Bug fixes
+- [agent-runtime] Codex runs are no longer failed a minute after start because the Codex CLI downloads OpenAI's curated plugins into its own cache; that cache is left to the CLI, while `config.toml` stays protected.
+
+## agent-core 0.298.0 — 16.12.2026 — PR #920
+
+### Bug fixes
+- [agent-core] A fix response that also answers a finding that needs no answer now (resolved, accepted, or waiting for an opinion) is no longer refused as an unknown number: that line is ignored.
+
 ## agent 0.348.0 · agent-core 0.297.0 — 16.12.2026 — PR #919
 
 ### Bug fixes

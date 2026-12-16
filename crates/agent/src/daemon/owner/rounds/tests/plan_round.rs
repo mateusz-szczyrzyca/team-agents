@@ -778,3 +778,64 @@ async fn reviewer_tasks_have_no_plan_summaries_in_status() {
 
     rig.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_fix_pass_after_send_backs_before_review_has_its_own_count() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "script:open,script:closed,fix-script:reopened,fix-held:1"),
+            investigator("inv-r1", CHANGES_ONCE),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        false,
+    )
+    .await;
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    std::fs::write(
+        rig.home.config_file(),
+        config.replace("[plan]\nbounces = 0\n", "[plan]\nbounces = 1\n"),
+    )
+    .unwrap();
+    let open = "Do one.\n\n1. Work\n[x] 1.1 Write it\n    For: R1\n[ ] 1.2 Cover the case\n    For: R1\n";
+    committing_plan_script(&rig, "open", open, "two.txt");
+    committing_plan_script(
+        &rig,
+        "closed",
+        "Do one.\n\n1. Work\n[x] 1.1 Write it\n    For: R1\n[x] 1.2 Cover the case\n    For: R1\n",
+        "three.txt",
+    );
+    committing_plan_script(&rig, "reopened", open, "four.txt");
+    rig.start().await;
+
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let worktree = rig.worktree(&tasks[0]);
+    rig.wait_for("the fourth run to start", || worktree.join(".fake-started-4").exists())
+        .await;
+    let fourth = rig.prompt(&tasks[0], 4).await;
+    let held = rig.state();
+    std::fs::write(
+        worktree.join(".agent/plan.md"),
+        "Do one.\n\n1. Work\n[x] 1.1 Write it\n    For: R1\n[x] 1.2 Cover the case\n    For: R1\n",
+    )
+    .unwrap();
+    std::fs::write(worktree.join(".fake-release-4"), "").unwrap();
+    rig.state_where("the fourth run to end", |state| {
+        state
+            .find_task(&tasks[0])
+            .is_some_and(|found| found.member.runs().len() == 4 && found.member.current_run().is_none())
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    assert!(fourth.contains("are still to do or in hand: 1.2"), "{fourth}");
+    assert!(
+        !rig.home.questions_file(&tasks[0], std::num::NonZeroU32::MIN).exists(),
+        "the human must not be asked at the first send-back of the fix pass"
+    );
+    let team = held.teams().first().unwrap();
+    let phase = team.items()[0].phase().clone();
+    assert!(matches!(phase, ItemPhase::Fixing { .. }), "{phase:?}");
+    let keeping = held.find_task(&tasks[0]).unwrap().member.plan().unwrap().clone();
+    assert_eq!(keeping.sent_back(), 1);
+}

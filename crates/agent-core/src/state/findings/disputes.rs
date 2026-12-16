@@ -169,6 +169,7 @@ impl Findings {
     /// # Errors
     /// [`ResponseError`] identifies the line to correct; no decisions change on failure.
     pub fn answer_lead(&mut self, text: &str, pass: u32) -> Result<Vec<(NonZeroU32, Response)>, ResponseError> {
+        let known: Vec<_> = self.entries.iter().map(|entry| entry.number).collect();
         let Some(disputes) = &mut self.disputes else {
             return Ok(vec![]);
         };
@@ -184,7 +185,7 @@ impl Findings {
                 )
             })
             .collect();
-        let responses = crate::review_response::parse_lead(text, &blocking)?;
+        let responses = crate::review_response::parse_lead_known(text, &blocking, &known)?;
         for (number, response) in &responses {
             if let Response::Explained(why) = response {
                 disputes.explanations.insert(

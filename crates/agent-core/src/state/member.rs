@@ -467,6 +467,11 @@ impl CheckedMut<'_, Member> {
         self.value.send_back_once_more();
     }
 
+    /// See [`Member::accept_plan`].
+    pub fn accept_plan(&mut self) {
+        self.value.accept_plan();
+    }
+
     /// See [`Member::plan_answered`].
     pub fn plan_answered(&mut self, question: NonZeroU32) {
         self.value.plan_answered(question);
@@ -972,6 +977,14 @@ impl Member {
     pub fn close_plan_for_next_item(&mut self) {
         if let Some(keeping) = &mut self.plan {
             keeping.close_for_next_item();
+        }
+    }
+
+    /// The plan of the task's last run was accepted at `DONE`: the next send-back starts a new count; nothing for a
+    /// task created before plans.
+    pub fn accept_plan(&mut self) {
+        if let Some(keeping) = &mut self.plan {
+            keeping.accept();
         }
     }
 
