@@ -895,7 +895,7 @@ impl WorkerSettings {
     /// keeps the holder's own reading of the log.
     #[must_use]
     pub const fn gate_triage(&self) -> bool {
-        false
+        self.gate_triage
     }
 
     /// Maximum automatically assigned unfinished steps of one holder's task; `0` disables assignment.
