@@ -1729,6 +1729,7 @@ The daemon records teams, rounds, runs and their steps and changes in `history.d
 pull requests, review and fix passes, questions, answers, controls and notifications. See
 [`docs/history.md`](docs/history.md) for `[history]` settings, read-only queries and lost-record reporting in
 `agent status`. Readers reject invalid variant fields even when SQLite constraints were bypassed.
+When one step of the daemon (a look at the teams, a tick, a request) takes longer than 10 seconds, the daemon logs `owner_busy` with the step's name: requests such as `agent status` wait for such a step to end.
 Known values from `secrets.toml` are replaced with `[REDACTED]` before history persistence, including echoed CLI output;
 secret-bearing structured identities cause counted omissions. Raw CLI output files are separate from this protection; Rust tasks no longer write `activity.jsonl`.
 Git attribution may briefly hold a run at its boundaries: each snapshot has a `2`-second budget plus bounded process cleanup;
