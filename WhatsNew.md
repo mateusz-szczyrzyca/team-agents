@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## No crate raised — 16.12.2026 — PR #924
+
+### Enhancements
+- [agent] Members, solo tasks and coordinators now mark the simple steps of their plans `By: worker` and leave them to
+  the pool workers first: tests from a description that names their cases, documentation and `changes/next.md` lines,
+  renames and other mechanical edits. They rate each result of their own `delegate` requests at once; their next
+  request waits until they do.
+
 ## agent 0.350.0 — 16.12.2026 — PR #927
 
 ### Bug fixes
