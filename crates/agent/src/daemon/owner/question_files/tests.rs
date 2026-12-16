@@ -1317,11 +1317,16 @@ async fn unusable_questions_after_an_accepted_plan_are_sent_back_from_a_fresh_co
             reason: "missing run question".to_owned(),
         };
 
-        let (status, _) = owner
+        let (status, retry_notice) = owner
             .unusable_questions(&task(1), nz(1), "missing run question".to_owned(), notice)
             .unwrap();
 
         assert_eq!(status, expected, "accepted plan: {accepted}");
+        if accepted {
+            assert!(retry_notice.is_none(), "a send-back raises no notice");
+            let (_, member) = owner.member_mut(&task(1)).unwrap();
+            assert_eq!(member.plan().map(|keeping| keeping.sent_back()), Some(1));
+        }
     }
 }
 
