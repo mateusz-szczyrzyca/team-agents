@@ -962,14 +962,10 @@ async fn wait_until_settled(path: &std::path::Path) -> bool {
     for _ in 0..2000 {
         tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         let now = path.exists();
-        if now != last {
-            last = now;
-            unchanged = 0;
-        } else {
-            unchanged += 1;
-            if unchanged == 50 {
-                return now;
-            }
+        unchanged = if now == last { unchanged + 1 } else { 0 };
+        last = now;
+        if unchanged == 50 {
+            return now;
         }
     }
     panic!("{} keeps changing", path.display());
