@@ -756,3 +756,23 @@ async fn concurrent_removals_of_one_warm_build_both_succeed() {
     second.expect("the second removal succeeds");
     assert!(!warm.exists());
 }
+
+#[tokio::test]
+async fn restore_owner_access_accepts_an_absent_root() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let absent = dir.path().join("check-build").join("task");
+
+    super::restore_owner_access(absent)
+        .await
+        .expect("a root that is already gone has nothing to restore");
+}
+
+#[tokio::test]
+async fn remove_tree_accepts_an_absent_path() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let absent = dir.path().join("check-build").join("task");
+
+    super::remove_tree(&absent)
+        .await
+        .expect("a tree that is already gone counts as removed");
+}

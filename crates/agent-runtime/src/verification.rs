@@ -650,9 +650,16 @@ async fn remove_build_directory(path: &Path) -> Result<(), VerificationError> {
     // A command may have left read-only directories in the build: give the owner access before removing them.
     restore_owner_access(path.to_owned()).await?;
     // Another caller may have removed the tree since the inspection above: a tree that is gone is removed.
-    if_present(tokio::fs::remove_dir_all(path).await)
-        .map(|_| ())
-        .map_err(|source| io("remove directory", path, source))
+    remove_tree(path).await
+}
+
+/// Removes the tree at `path`; a path that is already gone counts as removed.
+///
+/// # Errors
+/// Returns [`VerificationError`] if the tree exists and cannot be removed.
+async fn remove_tree(path: &Path) -> Result<(), VerificationError> {
+    // RED stub: a wrong value, so the test of an absent path fails for the right reason.
+    Err(io("remove directory", path, std::io::Error::from(std::io::ErrorKind::NotFound)))
 }
 
 /// The marker that says the task of the warm build directory `warm` has ended: `<warm>.ended`, next to it. `None`
