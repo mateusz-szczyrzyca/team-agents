@@ -622,7 +622,7 @@ async fn remove_build_directory(path: &Path) -> Result<(), VerificationError> {
         Ok(_) => {}
         // Nothing was retained: the task has never had a check, or its build is already gone.
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(source) => return Err(io("inspect retained build directory", &path, source)),
+        Err(source) => return Err(io("inspect retained build directory", path, source)),
     }
     // A command may have left read-only directories in the build: give the owner access before removing them.
     restore_owner_access(path.to_owned()).await?;
