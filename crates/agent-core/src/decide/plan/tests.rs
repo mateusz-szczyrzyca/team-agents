@@ -924,3 +924,43 @@ fn another_item_is_false_for_an_itemless_list() {
     let itemless = PlanScope { item: None, part: None };
     assert!(!another_item(&[itemless], &[itemless]));
 }
+
+/// What a task keeps after `sent_back` send-backs and then the run's `DONE` is accepted, when `accepted` is set.
+fn keeping_after_accept(sent_back: u32, accepted: bool) -> PlanKeeping {
+    let mut member = Member::new(task(1), normal("codex-1"));
+    for _ in 0..sent_back {
+        member.send_back(PlanReason::Missing);
+    }
+    if accepted {
+        member.accept_plan();
+    }
+    member.plan().cloned().expect("the member keeps its plan")
+}
+
+#[test]
+fn an_accepted_plan_is_sent_back_again_although_its_stored_count_reached_the_limit() {
+    let end = ended(RunOutcome::Done);
+    let missing = PlanRead::Missing;
+    let accepted = keeping_after_accept(3, true);
+    let unaccepted = keeping_after_accept(3, false);
+
+    let sent = decide_plan(PlanFacts {
+        role: Role::Coordinator,
+        end: &end,
+        read: &missing,
+        earlier: &[],
+        keeping: Some(&accepted),
+        policy: &policy(),
+    });
+    let asked = decide_plan(PlanFacts {
+        role: Role::Coordinator,
+        end: &end,
+        read: &missing,
+        earlier: &[],
+        keeping: Some(&unaccepted),
+        policy: &policy(),
+    });
+
+    assert_eq!(sent, PlanVerdict::SendBack(PlanReason::Missing));
+    assert_eq!(asked, PlanVerdict::AskHuman(PlanReason::Missing));
+}
