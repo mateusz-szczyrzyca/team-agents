@@ -234,3 +234,81 @@ fn close_for_next_item_starts_the_plan_keeping_again_and_keeps_its_tied_requirem
     assert!(keeping.judging());
     assert!(keeping.requirements_tied());
 }
+
+#[test]
+fn an_accepted_plan_starts_the_next_count_again() {
+    let mut keeping = PlanKeeping::default();
+    for _ in 0..3 {
+        keeping.send_back(PlanReason::Missing);
+    }
+    keeping.grant_another();
+
+    keeping.accept();
+
+    assert_eq!(keeping.spent(), 0);
+    assert_eq!(keeping.limit(3), 3);
+    assert_eq!(keeping.sent_back(), 3);
+
+    keeping.send_back(PlanReason::Missing);
+
+    assert_eq!(keeping.sent_back(), 1);
+    assert_eq!(keeping.granted(), 0);
+    assert_eq!(keeping.spent(), 1);
+    assert_eq!(keeping.limit(3), 3);
+}
+
+#[test]
+fn once_more_after_an_accept_counts_from_zero() {
+    let mut keeping = PlanKeeping::default();
+    for _ in 0..3 {
+        keeping.send_back(PlanReason::Missing);
+    }
+    keeping.accept();
+
+    keeping.once_more();
+
+    assert_eq!(keeping.sent_back(), 1);
+    assert_eq!(keeping.granted(), 1);
+    assert_eq!(keeping.stage(), PlanStage::Open);
+}
+
+#[test]
+fn the_accepted_mark_round_trips_and_an_old_keeping_loads_without_it() {
+    let mut accepted = PlanKeeping::default();
+    accepted.send_back(PlanReason::Missing);
+    accepted.accept();
+    let json = serde_json::to_string(&accepted).expect("serialize accepted PlanKeeping");
+    assert!(json.contains(r#""accepted":true"#), "accepted mark missing from {json}");
+    let loaded: PlanKeeping = serde_json::from_str(&json).expect("deserialize accepted PlanKeeping");
+    assert_eq!(loaded, accepted);
+
+    let mut plain = PlanKeeping::default();
+    plain.send_back(PlanReason::Missing);
+    let plain_json = serde_json::to_string(&plain).expect("serialize PlanKeeping");
+    assert!(
+        !plain_json.contains("accepted"),
+        "unaccepted keeping writes a mark: {plain_json}"
+    );
+
+    let old: PlanKeeping =
+        serde_json::from_str(r#"{"sent_back":2,"granted":0,"stage":"open"}"#).expect("deserialize old PlanKeeping");
+    assert_eq!(old.spent(), 2);
+}
+
+/// The accepted mark must not survive the next item. `close_for_next_item` zeroes the counts, and every operation that
+/// starts a new count clears the mark too, so after a close the mark is visible only in the serialized keeping: it is
+/// written as `"accepted":true` while it is set. Without the reset in `close_for_next_item` this test fails.
+#[test]
+fn the_next_item_clears_the_accepted_mark() {
+    let mut keeping = PlanKeeping::default();
+    keeping.send_back(PlanReason::Missing);
+    keeping.accept();
+    keeping.close_for_next_item();
+
+    let json = serde_json::to_string(&keeping).expect("serialize PlanKeeping");
+
+    assert!(
+        !json.contains("accepted"),
+        "the next item keeps no accepted mark: {json}"
+    );
+}

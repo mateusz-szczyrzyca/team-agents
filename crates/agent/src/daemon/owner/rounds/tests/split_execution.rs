@@ -1922,7 +1922,7 @@ async fn split_branch_collision_keeps_the_old_holder_stopped_until_a_round_can_o
     assert_eq!(pr3, 3);
     rig.github.merged_by_a_human(3);
 
-    let collision = format!("agents/claude-2/{member_task}-1.1c");
+    let collision = format!("agents/claude-2/{member_task}-1.1c/block");
     let checkout = rig.worktree(&member_task);
     super::rig::git(&checkout, &["branch", &collision, "HEAD"]);
     let layer = agent_runtime::history::HistoryLayer::deferred(
