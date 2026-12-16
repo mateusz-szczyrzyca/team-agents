@@ -22,7 +22,7 @@ use agent_core::plan::Check;
 use agent_core::plan::judge::{CheckRun, JudgementState, check_run};
 use agent_core::state::{CommitId, InvalidCommitId, Timestamp};
 use agent_runtime::agentbus::{
-    DelegationRequest, DelegationStatus, DelegationUpdate, FailureClass, OwnedOutcome, RequestId,
+    DelegationRequest, DelegationStatus, DelegationUpdate, FailureClass, HelperVerdict, OwnedOutcome, RequestId,
 };
 use agent_runtime::git::{BringOver, Git, Revision};
 use agent_runtime::plan::check::{
@@ -1325,12 +1325,14 @@ impl Owner {
             if matches!(outcome, OwnedOutcome::Applied | OwnedOutcome::Replay) {
                 // The bus put the notice on the requester's session itself: a waiting solo task is woken to read it.
                 self.note_message_to(&pending.requester_task);
+                self.rate_by_harness(pending, settlement, checked.step).await;
                 if let (Settlement::Brought { commit }, Some(step)) = (settlement, checked.step) {
                     self.record_confirmed(pending, checked, step, commit).await?;
                 }
             }
             return Ok(true);
         }
+        self.rate_by_harness(pending, settlement, checked.step).await;
         tracing::info!(
             event = LogEvent::RequestDelegated.as_str(),
             request = %pending.request,
@@ -1457,6 +1459,27 @@ impl Owner {
     }
 
     /// Records in the history that the check of step `step` of the requester's plan passed on the worker's commit.
+    /// Rates the result of a step the harness asked for `used`, when the result is used (see [`harness_rating_note`]).
+    /// A rating that fails is logged and left as it is: the holder's next step then waits for a rating as before.
+    async fn rate_by_harness(&self, pending: &Pending, settlement: &Settlement, step: Option<ItemId>) {
+        let Some(note) = harness_rating_note(settlement, step) else {
+            return;
+        };
+        if let Err(error) = self
+            .parts
+            .bus
+            .helper_rate(pending.request, HelperVerdict::Used, note)
+            .await
+        {
+            tracing::warn!(
+                event = LogEvent::BusDown.as_str(),
+                request = %pending.request,
+                error = %error_chain(&error),
+                "the harness could not rate the result of a worker's step: the holder's next step waits for a rating"
+            );
+        }
+    }
+
     async fn record_confirmed(
         &mut self,
         pending: &Pending,
@@ -1488,10 +1511,18 @@ impl Owner {
 }
 
 /// The note of the rating the harness gives a result it asked for, when that result is used: brought in or passed on
-/// as a report. Stub: RED.
+/// as a report. A result without a step of a plan, or one that is not used, gets no rating from the harness.
 #[must_use]
-fn harness_rating_note(_settlement: &Settlement, _step: Option<ItemId>) -> Option<&'static str> {
-    None
+fn harness_rating_note(settlement: &Settlement, step: Option<ItemId>) -> Option<&'static str> {
+    step?;
+    match settlement {
+        Settlement::Brought { .. } => Some("rated by the harness: its check passed and its commit was brought in"),
+        Settlement::Report => Some("rated by the harness: its check passed and its report was passed on"),
+        Settlement::Conflict { .. }
+        | Settlement::Again { .. }
+        | Settlement::Returned { .. }
+        | Settlement::ReturnedAfterTries { .. } => None,
+    }
 }
 
 /// The reason a request whose file cannot be used is returned with: the file, why, and where it is kept.
