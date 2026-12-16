@@ -3427,6 +3427,18 @@ concurrent steps per holder's task. `step_wait_minutes` (default `30`, `0` disab
 controls how long a step waits for a free worker. Explicit `delegate` requests continue to work as before.
 See [the configuration reference](docs/configuration.md).
 
+`[workers] gate_triage` (default `false`) decides who reads a failed gate. With `false`, a gate that fails after a
+member's or the coordinator's run has ended wakes that agent with the log path, as before. With `true` and at least
+one `[tiers] workers` agent configured, the harness gives the log to a worker first. The worker reads the failed
+steps' logs and reports the failing tests and checks, with `file:line` and the first error lines, as a request from
+the holder, and the holder is told to call `wait_for_message` for that report (up to 10 minutes) before it reads the
+log itself. The worker changes no file and commits nothing. A refused request wakes the holder with the usual text at
+once. A passed gate, a solo task, reviewers and investigators are not affected. The report is rated `used` by the
+harness, so the holder's next `By: worker` step is not blocked by it. Two log events record it:
+`gate_triage_asked` (`info`, the request number) and `gate_triage_not_asked` (`warn`, the refusal or a lost answer).
+Both are stored in daemon history from schema 84 (`084-gate-triage-events.sql` adds the two event names to the
+history table; existing history is kept).
+
 #### Steps the harness gives out
 
 The harness gives at most one step per task per daemon look to the configured `[tiers] workers` pool, up to

@@ -4,9 +4,11 @@
 
 use agent_core::config::{AbsolutePath, Program, RepoName};
 use agent_core::ids::{AgentName, TaskId, TeamId};
+use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::state::GateResult;
+use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{AgentBus, AgentBusError, Delegation, RequestId};
 use agent_runtime::git::{Git, GitError};
 use agent_runtime::process::error_chain;
@@ -143,8 +145,18 @@ impl Owner {
             Err(error) => (error.id(), Err(TriageRefusal::Task(error))),
         };
         let Some(member) = self.gate_triage_members.remove(&id) else {
+            // The handle was not started by this owner: nothing waits for it, so nothing is sent. Logged, because
+            // the answer is then lost without a trace otherwise.
+            tracing::warn!(
+                event = LogEvent::GateTriageNotAsked.as_str(),
+                error = %format!("no member waits for gate triage task {id}"),
+                "a gate triage answer has no member to wake: nothing is sent"
+            );
             return Ok(());
         };
+        if !self.gate_triage_still_wanted(&member.task) {
+            return Ok(());
+        }
         let text = match asked {
             Ok(request) => {
                 tracing::info!(
@@ -189,6 +201,24 @@ impl Owner {
         });
         self.look_at(&member.team);
         Ok(())
+    }
+
+    /// Tells whether the member of `task` still needs the wake of a finished gate. The bus answer can take a while,
+    /// so this is checked again when it arrives, with the same conditions as `wake_after_gate`.
+    fn gate_triage_still_wanted(&self, task: &TaskId) -> bool {
+        let Some(found) = self.parts.state.find_task(task) else {
+            return false;
+        };
+        if !matches!(found.role, Role::Coordinator | Role::Member) {
+            return false;
+        }
+        if self.cancels.contains_key(task) || found.member.open_question().is_some() {
+            return false;
+        }
+        !matches!(
+            found.member.status(),
+            TaskStatus::Running | TaskStatus::Questions | TaskStatus::Stopped | TaskStatus::Paused
+        )
     }
 }
 
