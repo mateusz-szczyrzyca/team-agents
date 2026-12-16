@@ -295,18 +295,18 @@ fn the_accepted_mark_round_trips_and_an_old_keeping_loads_without_it() {
     assert_eq!(old.spent(), 2);
 }
 
-/// Guard, not red by design: the accepted mark must not survive the next item, so the sends after it count from
-/// their own start. It already holds on the stub, because `close_for_next_item` zeroes the count.
+/// The accepted mark must be set by `accept` and must not survive the next item. The first assertion makes the test
+/// red on a stub whose `accept` does nothing. `close_for_next_item` zeroes the counts, so only the mark tells the
+/// limit apart: while it is set the limit ignores the grants, so a grant after the close must raise the limit.
 #[test]
 fn the_next_item_clears_the_accepted_mark() {
     let mut keeping = PlanKeeping::default();
     keeping.send_back(PlanReason::Missing);
     keeping.accept();
+    assert_eq!(keeping.spent(), 0);
     keeping.close_for_next_item();
 
-    keeping.send_back(PlanReason::Missing);
-    keeping.send_back(PlanReason::Missing);
+    keeping.grant_another();
 
-    assert_eq!(keeping.sent_back(), 2);
-    assert_eq!(keeping.spent(), 2);
+    assert_eq!(keeping.limit(3), 4);
 }
