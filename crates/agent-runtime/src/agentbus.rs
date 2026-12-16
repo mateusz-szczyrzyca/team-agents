@@ -139,6 +139,8 @@ pub enum BusCommand {
     HelperNext,
     /// `helper-set`.
     HelperSet,
+    /// `helper-rate`.
+    HelperRate,
     /// `helper-owned`.
     HelperOwned,
     /// `helper-get`.
@@ -1674,17 +1676,24 @@ impl AgentBus {
         self.run(BusCommand::HelperSet, args, None).await.map(drop)
     }
 
-    /// Rates a worker request the harness made: `helper-rate`. Stub: RED.
+    /// Records the harness's verdict on a worker request the harness made (`helper-rate`). The bus keeps a rating
+    /// already given and an agent's own request unrated; the answer says which.
     ///
     /// # Errors
     /// [`AgentBusError`]; [`FailureClass::NotFound`] for a request that does not exist.
     pub async fn helper_rate(
         &self,
-        _request: RequestId,
-        _verdict: HelperVerdict,
-        _note: &str,
+        request: RequestId,
+        verdict: HelperVerdict,
+        note: &str,
     ) -> Result<HelperRated, AgentBusError> {
-        Ok(HelperRated::Kept)
+        let command = BusCommand::HelperRate;
+        let args = Args::new()
+            .flag("--id", request.number().to_string())
+            .flag("--verdict", verdict.to_string())
+            .flag("--note", note);
+        let output = self.run(command, args, None).await?;
+        parse_rated(&output)
     }
 
     /// Changes an owned request and atomically publishes its final notice on settlement.
@@ -2222,6 +2231,16 @@ fn parse_request(output: &str) -> Result<RequestId, AgentBusError> {
         .and_then(leading_number)
         .map(RequestId::new)
         .ok_or_else(|| unexpected(BusCommand::Delegate, output))
+}
+
+/// The answer of `helper-rate`: `rated H<n>` or `kept H<n>`.
+fn parse_rated(output: &str) -> Result<HelperRated, AgentBusError> {
+    let line = output.trim();
+    line.strip_prefix("rated H")
+        .map(|rest| (HelperRated::Rated, rest))
+        .or_else(|| line.strip_prefix("kept H").map(|rest| (HelperRated::Kept, rest)))
+        .and_then(|(answer, rest)| leading_number(rest).map(|_| answer))
+        .ok_or_else(|| unexpected(BusCommand::HelperRate, output))
 }
 
 /// The message `send` printed: `[#12 2026-11-12 10:00:00] from → to: text`.
