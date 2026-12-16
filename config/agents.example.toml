@@ -208,6 +208,8 @@ wait_seconds = 600
 steps_per_task = 2
 # Minutes waiting for a free worker before returning a step to its holder; 0 never.
 step_wait_minutes = 30
+# A worker reads the log of a failed gate that ended after its member's run, and reports the failures.
+# gate_triage = false
 
 # Coordinator proposals are approved whole when valid and unchanged in scope.
 # Estimates are compared only when their unit matches the repository unit (case, spaces and a plural s are ignored).
