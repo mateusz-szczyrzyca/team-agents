@@ -188,9 +188,11 @@ impl PlanReason {
 /// What a task keeps of its plan: the count of its send-backs, what the human granted, the stage, and a reason that
 /// waits for the run it goes to.
 ///
-/// Made only by this module (private fields), through the operations below, so that within one item the counts never go
-/// back and a released plan keeps no reason. The plan belongs to the item: when a run starts another item, the keeping
-/// is closed and the counts, the stage and what waits for a run start again (`close_for_next_item`).
+/// Made only by this module (private fields), through the operations below, so that within one pass of an item the
+/// counts never go back and a released plan keeps no reason. A pass ends when the plan of its last run is accepted at
+/// `DONE` (`accept`): the next send-back then starts a new pass with a count of its own, and the grants of the old pass
+/// are dropped with it. The plan belongs to the item: when a run starts another item, the keeping is closed and the
+/// counts, the stage and what waits for a run start again (`close_for_next_item`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct PlanKeeping {
