@@ -907,3 +907,28 @@ async fn a_paused_task_keeps_its_warm_check_build() {
 }
 
 use std::os::unix::fs::PermissionsExt as _;
+
+#[tokio::test]
+async fn a_task_that_fails_at_a_git_boundary_loses_its_warm_check_build() {
+    let state = idle_pair_state();
+    let daemon = Daemon::new(&state, None);
+    let warm = daemon.home.check_build_dir(&task(1));
+    std::fs::create_dir_all(warm.join("target")).unwrap();
+    std::fs::write(warm.join("target/built"), "built").unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let refusal = agent_runtime::git::task::TaskGitRefusal {
+        task: task(1),
+        worktree: agent_core::config::AbsolutePath::from_str(
+            daemon.home.worktree_dir(&repo(), &task(1)).to_str().unwrap(),
+        )
+        .unwrap(),
+        issue: agent_runtime::git::task::TaskGitIssue::Inspect,
+        detail: "the protected record cannot be read".to_owned(),
+    };
+
+    owner.fail_task_git_boundary(&refusal).await.unwrap();
+
+    wait_until_gone(&warm).await;
+}
+
+use std::str::FromStr as _;
