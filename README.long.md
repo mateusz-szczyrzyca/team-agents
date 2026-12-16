@@ -2513,7 +2513,10 @@ opened before the relevant protocol update keep their original review rules unti
 
 For new pull requests, the lead's fix message answers every open blocking finding before `STATUS:`:
 `FINDING 3: FIXED`, or, once for a MAJOR, `FINDING 3: EXPLAINED — why the deviation is right`.
-FIXED accepts the same optional reason separators as RESOLVED. Lines for open MINOR findings are optional;
+FIXED accepts the same optional reason separators as RESOLVED. An answer written in Markdown is read too: after a list
+marker (`- `, `* `, `1. `), in bold (`**FINDING 3:** FIXED`), with a label after the number (`FINDING 3 (BLOCKER): FIXED`)
+or as `FIXED.` / `FIXED,` before its reason — but only when FIXED, EXPLAINED, SECOND OPINION or ACCEPTED follows the
+colon, so a heading or list item that only names a finding is not an answer. Lines for open MINOR findings are optional;
 FIXED is recorded, and other answers for MINOR findings are ignored. Unknown finding numbers are refused.
 A correction quotes the refused line, identifies its number and mistake, and lists the allowed forms for open blockers
 that the lead may answer. Findings awaiting an explanation verdict or a second opinion are omitted until that decision
