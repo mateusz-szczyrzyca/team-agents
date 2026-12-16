@@ -901,6 +901,11 @@ pub(super) struct Owner {
     gate_stops: HashMap<TaskId, CancellationToken>,
     /// Replies whose arrival proves the gate service has finished using task files.
     gate_answers: JoinSet<()>,
+    /// The bus requests of the gate triages: a worker reads the log of a failed gate. Each answer is handled by
+    /// `gate_triage_done`, which tells the member of the request.
+    gate_triages: JoinSet<Result<agent_runtime::agentbus::RequestId, gate::triage::TriageRefusal>>,
+    /// The member of each triage in `gate_triages`, by the id of its task.
+    gate_triage_members: HashMap<tokio::task::Id, gate::triage::TriageMember>,
     /// Listings and results keyed by the exact round commits, without blocking the owner loop.
     census_checks: census::Comparisons,
     /// Gate and shift bookkeeping is boxed to keep lifecycle futures compact.
@@ -1077,6 +1082,8 @@ impl Owner {
             holds: HashMap::new(),
             gate_stops: HashMap::new(),
             gate_answers: JoinSet::new(),
+            gate_triages: JoinSet::new(),
+            gate_triage_members: HashMap::new(),
             census_checks: census::Comparisons::default(),
             shift_tracking: Box::default(),
             gate: None,
@@ -1259,6 +1266,12 @@ impl Owner {
                     let ended = Timestamp::now(&self.parts.clock)?;
                     self.note_busy(OwnerStep::GateAnswer, started, ended);
                 }
+                Some(joined) = self.gate_triages.join_next_with_id() => {
+                    let started = Timestamp::now(&self.parts.clock)?;
+                    self.gate_triage_done(joined)?;
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::GateAnswer, started, ended);
+                }
                 Some(joined) = self.census_checks.next() => {
                     let started = Timestamp::now(&self.parts.clock)?;
                     self.census_checks.complete(joined)?;
@@ -1332,6 +1345,9 @@ impl Owner {
         }
         while let Some(joined) = self.gate_answers.join_next_with_id().await {
             self.gate_answer_done(joined)?;
+        }
+        while let Some(joined) = self.gate_triages.join_next_with_id().await {
+            self.gate_triage_done(joined)?;
         }
         census_stopped?;
         checks_stopped?;

@@ -9,6 +9,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use agent_core::config::{AbsolutePath, CommandLine};
+use agent_core::decide::gate_wake::{GateEnd, GateWakeText, TriageSetting, WorkerPool, text_for};
 use agent_core::decide::round_limit::HumanWait;
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::kinds::Role;
@@ -298,6 +299,33 @@ impl Owner {
         };
         let team = found.team.id().clone();
         let to = found.member.agent().agent_name();
+        let end = match gate.outcome {
+            GateOutcome::Passed => GateEnd::Passed,
+            GateOutcome::Failed { .. } | GateOutcome::TimedOut | GateOutcome::TestCensusMismatch { .. } => {
+                GateEnd::Failed
+            }
+        };
+        let setting = if self.parts.settings.config.workers().gate_triage() {
+            TriageSetting::On
+        } else {
+            TriageSetting::Off
+        };
+        let pool = if self.parts.settings.config.worker_agents().is_empty() {
+            WorkerPool::Empty
+        } else {
+            WorkerPool::Configured
+        };
+        if text_for(end, setting, pool) == GateWakeText::Triage {
+            let repo = found.team.repo().clone();
+            let member = triage::TriageMember {
+                task: task.clone(),
+                team,
+                to,
+                head: gate.head.as_str().to_owned(),
+                log: gate.log.as_path().display().to_string(),
+            };
+            return self.start_gate_triage(member, &repo, gate);
+        }
         let text = self.parts.team_texts.render(
             TeamPrompt::GateEndedAfterRun,
             &Variables::new()
@@ -390,6 +418,8 @@ fn answer(reply: oneshot::Sender<Result<Reply, Failure>>, failure: Failure) {
         );
     }
 }
+
+pub(super) mod triage;
 
 #[cfg(test)]
 mod tests;
