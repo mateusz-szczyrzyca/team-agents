@@ -35,7 +35,7 @@ struct Plan {
     worktrees: Vec<(TaskId, AbsolutePath, u64)>,
     /// The task directories of the team that exist, with their tasks and bytes.
     task_dirs: Vec<(TaskId, PathBuf, u64)>,
-    /// The check build directories of the team's tasks that exist, with their bytes.
+    /// The check build directories of the team's tasks, with their bytes (0 when absent: a marker may still be there).
     check_builds: Vec<(TaskId, PathBuf, u64)>,
     /// Every local branch the team works on or worked on.
     branches: BTreeSet<BranchName>,
@@ -58,7 +58,7 @@ struct Measure {
     worktrees: Vec<(TaskId, AbsolutePath, u64)>,
     /// The task directories of the team that exist, with their tasks and bytes.
     task_dirs: Vec<(TaskId, PathBuf, u64)>,
-    /// The check build directories of the team's tasks that exist, with their bytes.
+    /// The check build directories of the team's tasks, with their bytes (0 when absent: a marker may still be there).
     check_builds: Vec<(TaskId, PathBuf, u64)>,
 }
 
@@ -754,11 +754,15 @@ impl Owner {
                     task_dirs.push((task.clone(), dir, bytes));
                 }
             }
+            // Every task is listed, not only one with a build: a task that ended before a check built anything keeps
+            // only its ended marker, and the removal takes that away with the directory (`remove_retained`).
             let dir = home.check_build_dir(&task);
-            if exists(&dir).await? {
-                let bytes = size_of(dir.clone()).await?;
-                check_builds.push((task.clone(), dir, bytes));
-            }
+            let bytes = if exists(&dir).await? {
+                size_of(dir.clone()).await?
+            } else {
+                0
+            };
+            check_builds.push((task.clone(), dir, bytes));
         }
         Ok(Measure {
             worktrees,
