@@ -1534,7 +1534,11 @@ async fn settle_report_through_bus(rate_body: &str, send_body: &str) -> (Vec<age
     started.writer.close().unwrap();
 
     let rows = Reader::open(&path).unwrap().daemon_logs().unwrap();
-    let calls = std::fs::read_to_string(&calls).unwrap().lines().map(str::to_owned).collect();
+    let calls = std::fs::read_to_string(&calls)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
     (rows, calls)
 }
 
@@ -1552,7 +1556,10 @@ async fn the_rating_of_a_delivered_report_comes_after_its_answer() {
     let sent = calls.iter().position(|call| call == "send").unwrap();
     let rated = calls.iter().position(|call| call == "helper-rate").unwrap();
     assert!(sent < rated, "{calls:?}");
-    let count = rows.iter().filter(|row| row.event() == LogEvent::WorkerResultRated).count();
+    let count = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::WorkerResultRated)
+        .count();
     assert_eq!(count, 1, "{rows:?}");
 }
 
@@ -1568,7 +1575,10 @@ async fn a_failing_rating_leaves_the_result_unrated_and_logs_bus_down() {
     .await;
 
     assert!(calls.iter().any(|call| call == "helper-rate"), "{calls:?}");
-    let rated = rows.iter().filter(|row| row.event() == LogEvent::WorkerResultRated).count();
+    let rated = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::WorkerResultRated)
+        .count();
     assert_eq!(rated, 0, "{rows:?}");
     let down = rows
         .iter()
@@ -1585,6 +1595,9 @@ async fn an_undelivered_report_is_not_rated() {
     let (rows, calls) = settle_report_through_bus("exit 0", "exit 1").await;
 
     assert!(calls.iter().all(|call| call != "helper-rate"), "{calls:?}");
-    let rated = rows.iter().filter(|row| row.event() == LogEvent::WorkerResultRated).count();
+    let rated = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::WorkerResultRated)
+        .count();
     assert_eq!(rated, 0, "{rows:?}");
 }
