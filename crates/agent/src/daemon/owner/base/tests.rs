@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use agent_core::config::RepoName;
 use agent_core::history::{AgentIdentity, RunStart, RunWhy};
 use agent_core::ids::BranchName;
 use agent_core::kinds::{CliKind, Role, Tier};
@@ -134,7 +133,13 @@ fn rig() -> Rig {
     let origin = dir.path().join("origin.git");
     raw(
         dir.path(),
-        &["clone", "-q", "--bare", checkout.to_str().unwrap(), origin.to_str().unwrap()],
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            checkout.to_str().unwrap(),
+            origin.to_str().unwrap(),
+        ],
     );
     raw(&checkout, &["remote", "add", "origin", origin.to_str().unwrap()]);
     let trace = dir.path().join("git.jsonl");
@@ -173,8 +178,14 @@ async fn two_base_tips_of_one_repository_in_one_pass_ask_the_server_once() {
     let daemon = Daemon::new(&pair_state(), None);
     let (owner, _sinks) = daemon.bare_owner().await;
     owner.base_tips.open();
-    assert_eq!(owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(), rig.first);
-    assert_eq!(owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(), rig.first);
+    assert_eq!(
+        owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(),
+        rig.first
+    );
+    assert_eq!(
+        owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(),
+        rig.first
+    );
     assert_eq!(remote_calls(&rig.trace), (1, 1));
 }
 
@@ -184,8 +195,14 @@ async fn a_new_pass_asks_the_server_again() {
     let daemon = Daemon::new(&pair_state(), None);
     let (owner, _sinks) = daemon.bare_owner().await;
     owner.base_tips.open();
-    assert_eq!(owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(), rig.first);
-    assert_eq!(owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(), rig.first);
+    assert_eq!(
+        owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(),
+        rig.first
+    );
+    assert_eq!(
+        owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(),
+        rig.first
+    );
     assert_eq!(remote_calls(&rig.trace), (1, 1));
     owner.base_tips.close();
 
@@ -200,8 +217,14 @@ async fn outside_a_pass_every_base_tip_asks_the_server() {
     let rig = rig();
     let daemon = Daemon::new(&pair_state(), None);
     let (owner, _sinks) = daemon.bare_owner().await;
-    assert_eq!(owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(), rig.first);
-    assert_eq!(owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(), rig.first);
+    assert_eq!(
+        owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(),
+        rig.first
+    );
+    assert_eq!(
+        owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(),
+        rig.first
+    );
     assert_eq!(remote_calls(&rig.trace), (2, 2));
 }
 
@@ -211,12 +234,18 @@ async fn a_merge_forgets_the_base_tip_of_its_repository_within_the_pass() {
     let daemon = Daemon::new(&pair_state(), None);
     let (owner, _sinks) = daemon.bare_owner().await;
     owner.base_tips.open();
-    assert_eq!(owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(), rig.first);
+    assert_eq!(
+        owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(),
+        rig.first
+    );
     assert_eq!(remote_calls(&rig.trace), (1, 1));
 
     let merged = push_new_tip(&rig);
     // Without the forget the pass keeps the commit it read before the merge.
-    assert_eq!(owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(), rig.first);
+    assert_eq!(
+        owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(),
+        rig.first
+    );
     assert_eq!(remote_calls(&rig.trace), (1, 1));
 
     owner.forget_base_tip(&repo());
@@ -238,7 +267,10 @@ async fn a_failed_lookup_is_not_kept() {
         .expect_err("the origin is unreachable");
 
     std::fs::rename(&hidden, &rig.origin).unwrap();
-    assert_eq!(owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(), rig.first);
+    assert_eq!(
+        owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(),
+        rig.first
+    );
     assert_eq!(remote_calls(&rig.trace).0, 2);
 }
 
