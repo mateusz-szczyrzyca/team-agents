@@ -424,6 +424,12 @@ impl VerificationCheckout {
                     record_cleanup(&mut failure, io("retain build directory", retained, source));
                 }
             }
+            if self.warm
+                && let Err(error) = remove_if_ended(retained).await
+            {
+                // The task ended while this check held its build: the check that closes last removes it.
+                record_cleanup(&mut failure, error);
+            }
         }
         for path in [self.directory.as_path(), self.temporary.as_path()] {
             if let Err(error) = restore_owner_access(path.to_owned()).await {
@@ -603,15 +609,64 @@ async fn remove_directory(path: &Path) -> Result<(), VerificationError> {
 /// # Errors
 /// Returns [`VerificationError`] if the directory cannot be inspected, made removable or removed.
 pub async fn remove_retained(path: PathBuf) -> Result<(), VerificationError> {
-    match tokio::fs::symlink_metadata(&path).await {
+    remove_build_directory(&path).await?;
+    remove_marker(&path).await
+}
+
+/// Removes the build directory `path` if it exists, without its ended marker.
+///
+/// # Errors
+/// Returns [`VerificationError`] if the directory cannot be inspected, made removable or removed.
+async fn remove_build_directory(path: &Path) -> Result<(), VerificationError> {
+    match tokio::fs::symlink_metadata(path).await {
         Ok(_) => {}
         // Nothing was retained: the task has never had a check, or its build is already gone.
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(source) => return Err(io("inspect retained build directory", &path, source)),
     }
     // A command may have left read-only directories in the build: give the owner access before removing them.
-    restore_owner_access(path.clone()).await?;
-    remove_directory(&path).await
+    restore_owner_access(path.to_owned()).await?;
+    remove_directory(path).await
+}
+
+/// The marker that says the task of the warm build directory `warm` has ended: `<warm>.ended`, next to it. `None`
+/// when `warm` has no UTF-8 file name, which no task directory has, since task ids are ASCII.
+fn ended_marker(warm: &Path) -> Option<PathBuf> {
+    let name = warm.file_name()?.to_str()?;
+    Some(warm.with_file_name(format!("{name}.ended")))
+}
+
+/// Removes the ended marker of the warm build directory `warm`, if it exists.
+///
+/// # Errors
+/// Returns [`VerificationError`] if the marker exists but cannot be removed.
+async fn remove_marker(warm: &Path) -> Result<(), VerificationError> {
+    let Some(marker) = ended_marker(warm) else {
+        return Ok(());
+    };
+    match tokio::fs::remove_file(&marker).await {
+        Ok(()) => Ok(()),
+        // Never marked, or already cleared: nothing to remove.
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(io("remove ended marker", &marker, source)),
+    }
+}
+
+/// Removes the warm build directory `warm` when its task has ended, that is when its marker exists.
+///
+/// # Errors
+/// Returns [`VerificationError`] if the marker cannot be inspected or the directory cannot be removed.
+async fn remove_if_ended(warm: &Path) -> Result<(), VerificationError> {
+    let Some(marker) = ended_marker(warm) else {
+        return Ok(());
+    };
+    let ended = tokio::fs::try_exists(&marker)
+        .await
+        .map_err(|source| io("inspect ended marker", &marker, source))?;
+    if !ended {
+        return Ok(());
+    }
+    remove_build_directory(warm).await
 }
 
 #[cfg(test)]
@@ -622,14 +677,24 @@ mod tests;
 ///
 /// # Errors
 /// Returns [`VerificationError`] if the marker cannot be written or the directory cannot be removed.
-pub async fn retire_retained(_path: PathBuf) -> Result<(), VerificationError> {
-    Ok(())
+pub async fn retire_retained(path: PathBuf) -> Result<(), VerificationError> {
+    if let Some(marker) = ended_marker(&path) {
+        // The marker is written before the directory goes: a check that closes after this line sees it and removes
+        // the build it moved back, and a check that closed before it left a build the removal below takes.
+        if let Some(parent) = marker.parent() {
+            create_directory(parent).await?;
+        }
+        tokio::fs::write(&marker, b"")
+            .await
+            .map_err(|source| io("write ended marker", &marker, source))?;
+    }
+    remove_build_directory(&path).await
 }
 
 /// Clears the ended marker of the warm build directory `path`, when its task is resumed.
 ///
 /// # Errors
 /// Returns [`VerificationError`] if the marker cannot be removed.
-pub async fn reopen_retained(_path: PathBuf) -> Result<(), VerificationError> {
-    Ok(())
+pub async fn reopen_retained(path: PathBuf) -> Result<(), VerificationError> {
+    remove_marker(&path).await
 }
