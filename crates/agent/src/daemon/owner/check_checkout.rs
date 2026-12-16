@@ -218,6 +218,7 @@ pub(super) async fn checkout_of_commit_with_git(
             support: settings.support,
         };
         let warm = absolute(&home.check_build_dir(warm_task))?;
+        // Boxed: the preparation future is large, and the owner's futures that await a check hold it (large_futures).
         match Box::pin(VerificationCheckout::prepare_with_git_warm(
             request,
             git.clone(),
