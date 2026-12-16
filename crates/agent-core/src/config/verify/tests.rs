@@ -74,21 +74,18 @@ fn gates_at_once_defaults_to_one_when_absent() {
 
 #[test]
 fn gates_at_once_accepts_three() {
-    let config =
-        Config::from_toml_str(&format!("{AGENTS}[verify]\ngates_at_once = 3\n")).expect("valid policy");
+    let config = Config::from_toml_str(&format!("{AGENTS}[verify]\ngates_at_once = 3\n")).expect("valid policy");
     assert_eq!(config.verify().gates_at_once(), 3);
 }
 
 #[test]
 fn gates_at_once_rejects_zero() {
-    let error =
-        Config::from_toml_str(&format!("{AGENTS}[verify]\ngates_at_once = 0\n")).expect_err("invalid policy");
+    let error = Config::from_toml_str(&format!("{AGENTS}[verify]\ngates_at_once = 0\n")).expect_err("invalid policy");
     assert!(matches!(error, ConfigError::Parse(_)));
 }
 
 #[test]
 fn gates_at_once_rejects_four() {
-    let error =
-        Config::from_toml_str(&format!("{AGENTS}[verify]\ngates_at_once = 4\n")).expect_err("invalid policy");
+    let error = Config::from_toml_str(&format!("{AGENTS}[verify]\ngates_at_once = 4\n")).expect_err("invalid policy");
     assert!(matches!(error, ConfigError::Parse(_)));
 }
