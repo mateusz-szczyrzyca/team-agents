@@ -239,7 +239,8 @@ pub struct TaskPlaces {
     pub repo_checkout: Option<AbsolutePath>,
     /// The shared bus directory (`AGENTS_HOME/bus/`).
     pub bus_dir: AbsolutePath,
-    /// Other task directories and worktrees of the same team, granted read-only in `full` mode. For a pool worker
+    /// Worktrees of other tasks of the same team, granted read-only in `full` mode; their task directories are not
+    /// granted as a whole, only the entries listed in `teammate_entries`. For a pool worker
     /// from outside the team, the caller passes the requester's worktree and task directory here.
     pub teammate_places: Vec<TeammatePlaces>,
     /// Entries of the teammates' task directories, listed by the runtime at the start of the run, granted read-only in
