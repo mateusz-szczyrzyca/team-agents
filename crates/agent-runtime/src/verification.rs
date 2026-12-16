@@ -566,16 +566,16 @@ async fn restore_owner_access(root: PathBuf) -> Result<(), VerificationError> {
                 if_present(std::fs::set_permissions(&directory, permissions))
                     .map_err(|source| io("make removable", &directory, source))?;
             }
-            let Some(entries) = if_present(std::fs::read_dir(&directory))
-                .map_err(|source| io("list directory", &directory, source))?
+            let Some(entries) =
+                if_present(std::fs::read_dir(&directory)).map_err(|source| io("list directory", &directory, source))?
             else {
                 continue;
             };
             for entry in entries {
                 let entry = entry.map_err(|source| io("list directory", &directory, source))?;
                 // The type of the entry itself: a symlink to a directory is not one.
-                let Some(kind) = if_present(entry.file_type())
-                    .map_err(|source| io("inspect entry", &entry.path(), source))?
+                let Some(kind) =
+                    if_present(entry.file_type()).map_err(|source| io("inspect entry", &entry.path(), source))?
                 else {
                     continue;
                 };
