@@ -634,7 +634,7 @@ s.close()
 }
 
 #[test]
-fn full_mode_refuses_a_teammate_entry_that_became_a_link() {
+fn full_mode_starts_without_granting_a_teammate_entry_that_became_a_link() {
     let dir = tempfile::tempdir().expect("tempdir");
     let teammate = dir.path().join("tasks").join("task-b");
     let other_task = dir.path().join("tasks").join("task-c").join("tmp");
@@ -662,29 +662,23 @@ fn full_mode_refuses_a_teammate_entry_that_became_a_link() {
     )
     .expect("write rules");
 
-    let output = run_sandbox_exec(
-        &rules,
-        "/bin/sh",
-        &["-c", &format!("touch '{}'", marker.display())],
-        None,
-    )
-    .expect("run sandbox-exec");
+    // Exit 3 when the other task's secret can be read: the link must grant nothing.
+    let script = format!(
+        "if cat '{}' >/dev/null 2>&1; then exit 3; fi; touch '{}'",
+        secret.display(),
+        marker.display()
+    );
+    let output = run_sandbox_exec(&rules, "/bin/sh", &["-c", &script], None).expect("run sandbox-exec");
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     let (fs_write, fs_read, _, _) = host_flags();
     if fs_write && fs_read {
         assert!(
-            !output.status.success(),
-            "a teammate link must be refused, stderr: {stderr}"
+            output.status.success(),
+            "a teammate link is skipped, the run starts; status {:?}, stderr: {stderr}",
+            output.status.code()
         );
-        assert!(
-            stderr.contains("teammate entry") && stderr.contains("is a link"),
-            "stderr must name the refused teammate link, got: {stderr}"
-        );
-        assert!(
-            !marker.exists(),
-            "the wrapped program must never run past a refused teammate link"
-        );
+        assert!(marker.exists(), "the wrapped program must run past a skipped teammate link");
     } else {
         assert_eq!(output.status.code(), Some(i32::from(SANDBOX_UNAVAILABLE_EXIT)));
         assert!(stderr.contains("sandbox = \"off\""), "stderr: {stderr}");
