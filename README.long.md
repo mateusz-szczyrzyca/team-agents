@@ -1891,7 +1891,7 @@ How the human answers the agents and steers a task or a team, through the daemon
 
 ### Removing a team
 
-`agent remove <team>` removes only that team's state, local branches, worktrees and task directories.
+`agent remove <team>` removes only that team's state, local branches, worktrees, task directories and the build directories of its tasks' checks (`AGENTS_HOME/verify/check-build/<task>/`).
 It refuses an unknown team or a team with active runs, gates or worker checks. With `--force`, it ends and joins
 that work before deleting files. Previously halted checks are joined even without `--force`; pending disk cleanup
 finishes before the freed bytes are measured. Plain document or artwork directories are removed without Git inspection,
