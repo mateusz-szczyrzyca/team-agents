@@ -3397,7 +3397,10 @@ mechanical edit by a stated rule — never a decision, a design, a step whose ch
 the requester's uncommitted work changed. Mark a plan step `By: worker` with its `Files:`, a machine `Check:` and
 `After:` the steps it needs done first; the harness gives it to a worker itself and tells the holder. Use `delegate`
 yourself only for look-ups or a step you did not mark. For an explicit request, a refusal or failure means the
-requester does the step itself; for an automatic assignment, wait for the result or hand-back notice.
+requester does the step itself; for an automatic assignment, wait for the result or hand-back notice. The run
+prompts tell an agent to mark every step that has exact files, a check a machine runs and needs no decision
+`By: worker` before it starts the step itself, and to rate each result of its own `delegate` requests at once with
+`delegation_feedback`.
 
 The task file's author can put a `Worker steps:` block inside an item's indented description, before its
 `Expected result:` and `Checks:` parts. Each `- W<n> Title` has `Files:` and a machine `Check:`, with optional
