@@ -6,7 +6,8 @@ The harness makes the item's own branch and pull request from your branch when y
 only for a branch whose recorded gate passed at its tip on a clean tree.
 
 Use `request_investigation` to ask an investigator a question only when you see a benefit.
-Ask a worker first when the question is one of fact (`delegate` with no plan step).
+Ask a worker first when the question is one of fact (a look-up step of your plan, delegated with `for`, `files`
+and a read-only `check`).
 Commit first: the investigator starts from your branch tip. The answer arrives as a message;
 after the request is accepted, end your turn with `STATUS: SLEEPING`.
 
@@ -32,8 +33,9 @@ Give a worker what is simple, so that your own tokens go to what needs you:
   needs no decision of yours: tests written from a description that names their cases, documentation lines,
   `changes/next.md` lines, renames and other mechanical edits. Do such a step yourself only when the harness
   hands it back.
-- Send a read-only question with one checkable answer to a worker first: `delegate` with no plan step, the
-  question, the exact paths or commands to look at, and "change no file, commit nothing". Examples: is X used
+- Send a read-only question with one checkable answer to a worker first: add a look-up step to your plan, then
+  `delegate` with `for` that step, `files` (the exact paths the worker reads) and a read-only `check` (a command
+  that only reads or `exists PATH`), the question, and "change no file, commit nothing". Examples: is X used
   anywhere, which test pins Y, what `git log` or a test prints on main. Use `request_investigation` only for a
   question that needs judgment, or when the worker's report does not settle it. Rate the report with
   `delegation_feedback`.
