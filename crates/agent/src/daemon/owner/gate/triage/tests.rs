@@ -193,7 +193,7 @@ fn capture(events: &LogEvents) -> tracing::subscriber::DefaultGuard {
 async fn a_failed_gate_is_given_to_a_worker_and_the_member_waits_when_the_bus_takes_it() {
     let mut state = pair_state();
     record_sleeping_member(&mut state);
-    let daemon = Daemon::new(&state, Some(&agentbus_binary()));
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
     write_config(&daemon, true, agentbus_binary().to_str().unwrap());
     member_worktree(&daemon);
     let events = LogEvents::default();
@@ -218,7 +218,7 @@ async fn a_failed_gate_is_given_to_a_worker_and_the_member_waits_when_the_bus_ta
 async fn a_failed_gate_wakes_the_member_as_before_when_triage_is_off() {
     let mut state = pair_state();
     record_sleeping_member(&mut state);
-    let daemon = Daemon::new(&state, Some(&agentbus_binary()));
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
     write_config(&daemon, false, agentbus_binary().to_str().unwrap());
 
     let mut owner = member_gate_to(&daemon, failed()).await;
@@ -249,7 +249,7 @@ async fn a_refused_triage_wakes_the_member_with_the_usual_text_and_logs_it() {
 async fn a_passed_gate_is_not_triaged_when_triage_is_on() {
     let mut state = pair_state();
     record_sleeping_member(&mut state);
-    let daemon = Daemon::new(&state, Some(&agentbus_binary()));
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
     write_config(&daemon, true, agentbus_binary().to_str().unwrap());
 
     let mut owner = member_gate_to(&daemon, GateOutcome::Passed).await;
@@ -305,7 +305,7 @@ async fn triage_history_rows(bus: &Path) -> Vec<agent_core::log::LogEntry> {
 /// Provokes [`LogEvent::GateTriageAsked`] and [`LogEvent::GateTriageNotAsked`] through the owner, as the daemon does, and
 /// records them in `observed` once the history holds each one at its level.
 pub(in crate::daemon::owner) async fn record_gate_triage_events(observed: &mut BTreeSet<LogEvent>) {
-    let asked = triage_history_rows(&agentbus_binary()).await;
+    let asked = triage_history_rows(agentbus_binary()).await;
     let row = asked
         .iter()
         .find(|entry| entry.event() == LogEvent::GateTriageAsked)
