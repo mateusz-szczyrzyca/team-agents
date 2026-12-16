@@ -2239,7 +2239,7 @@ fn parse_rated(output: &str) -> Result<HelperRated, AgentBusError> {
     line.strip_prefix("rated H")
         .map(|rest| (HelperRated::Rated, rest))
         .or_else(|| line.strip_prefix("kept H").map(|rest| (HelperRated::Kept, rest)))
-        .and_then(|(answer, rest)| leading_number(rest).map(|_| answer))
+        .and_then(|(answer, rest)| rest.parse::<NonZeroU64>().ok().map(|_| answer))
         .ok_or_else(|| unexpected(BusCommand::HelperRate, output))
 }
 
