@@ -139,6 +139,8 @@ pub enum BusCommand {
     HelperNext,
     /// `helper-set`.
     HelperSet,
+    /// `helper-rate`.
+    HelperRate,
     /// `helper-owned`.
     HelperOwned,
     /// `helper-get`.
@@ -1058,6 +1060,16 @@ impl TryFrom<String> for HelperVerdict {
     }
 }
 
+/// What `helper-rate` answered: the request was rated, or it kept the rating it had (an agent's own request, or one
+/// already rated).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelperRated {
+    /// The harness's verdict was recorded.
+    Rated,
+    /// The request was not rated: it was an agent's own, or it had a verdict already.
+    Kept,
+}
+
 /// A worker request as `helper-list --json` lists it, with what [`HelperEntry`] leaves out: the worker's task and the
 /// requester's verdict on the result.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -1664,6 +1676,26 @@ impl AgentBus {
         self.run(BusCommand::HelperSet, args, None).await.map(drop)
     }
 
+    /// Records the harness's verdict on a worker request the harness made (`helper-rate`). The bus keeps a rating
+    /// already given and an agent's own request unrated; the answer says which.
+    ///
+    /// # Errors
+    /// [`AgentBusError`]; [`FailureClass::NotFound`] for a request that does not exist.
+    pub async fn helper_rate(
+        &self,
+        request: RequestId,
+        verdict: HelperVerdict,
+        note: &str,
+    ) -> Result<HelperRated, AgentBusError> {
+        let command = BusCommand::HelperRate;
+        let args = Args::new()
+            .flag("--id", request.number().to_string())
+            .flag("--verdict", verdict.to_string())
+            .flag("--note", note);
+        let output = self.run(command, args, None).await?;
+        parse_rated(&output)
+    }
+
     /// Changes an owned request and atomically publishes its final notice on settlement.
     ///
     /// # Errors
@@ -2199,6 +2231,16 @@ fn parse_request(output: &str) -> Result<RequestId, AgentBusError> {
         .and_then(leading_number)
         .map(RequestId::new)
         .ok_or_else(|| unexpected(BusCommand::Delegate, output))
+}
+
+/// The answer of `helper-rate`: `rated H<n>` or `kept H<n>`.
+fn parse_rated(output: &str) -> Result<HelperRated, AgentBusError> {
+    let line = output.trim();
+    line.strip_prefix("rated H")
+        .map(|rest| (HelperRated::Rated, rest))
+        .or_else(|| line.strip_prefix("kept H").map(|rest| (HelperRated::Kept, rest)))
+        .and_then(|(answer, rest)| rest.parse::<NonZeroU64>().ok().map(|_| answer))
+        .ok_or_else(|| unexpected(BusCommand::HelperRate, output))
 }
 
 /// The message `send` printed: `[#12 2026-11-12 10:00:00] from → to: text`.
@@ -3020,6 +3062,20 @@ mod tests {
                 command: BusCommand::TeamAdd,
                 ..
             }
+        ));
+    }
+
+    // Rule: the answer of `helper-rate` ends after the request number; text after it is malformed output.
+    #[test]
+    fn a_rated_answer_with_text_after_the_number_is_unexpected_output() {
+        assert_eq!(parse_rated("rated H1\n").ok(), Some(HelperRated::Rated));
+        assert_eq!(parse_rated("kept H12").ok(), Some(HelperRated::Kept));
+        assert!(matches!(
+            parse_rated("rated H1 garbage"),
+            Err(AgentBusError::Unexpected {
+                command: BusCommand::HelperRate,
+                ..
+            })
         ));
     }
 }

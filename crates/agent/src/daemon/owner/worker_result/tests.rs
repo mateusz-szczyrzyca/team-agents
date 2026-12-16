@@ -3,14 +3,14 @@
 #![cfg(test)]
 
 use agent_core::decide::worker_result::{CheckOutcome, Elsewhere, Scope, WorkerEnding, Wrong};
-use agent_runtime::worker_request::{Checked, Found};
+use agent_runtime::worker_request::{Checked, Found, Settlement};
 
 use std::path::Path;
 
 use agent_core::ids::{AgentName, TaskId};
 use agent_runtime::agentbus::{DelegationRequest, DelegationStatus};
 
-use super::{RequestCheck, facts_of, is_running_for, reasons_of, run_request_check, scope_of};
+use super::{RequestCheck, facts_of, harness_rating_note, is_running_for, reasons_of, run_request_check, scope_of};
 
 /// Runs git in `dir` with a fixed identity and returns its standard output, so a test can build the worktree a release
 /// of a workspace needs.
@@ -1347,4 +1347,271 @@ async fn a_requester_stopped_during_its_workers_check_leaves_no_build_behind() {
         !daemon.home.check_build_dir(&task(1)).exists(),
         "the stopped requester's build stays behind after the check closed"
     );
+}
+
+#[test]
+fn a_brought_result_of_a_step_is_rated_used_by_the_harness() {
+    let step = Some("1.1".parse().unwrap());
+    let settlement = Settlement::Brought {
+        commit: "abc123".to_owned(),
+    };
+
+    assert_eq!(
+        harness_rating_note(&settlement, step),
+        Some("rated by the harness: its check passed and its commit was brought in")
+    );
+}
+
+#[test]
+fn a_report_of_a_step_is_rated_used_by_the_harness() {
+    let step = Some("1.1".parse().unwrap());
+
+    assert_eq!(
+        harness_rating_note(&Settlement::Report, step),
+        Some("rated by the harness: its check passed and its report was passed on")
+    );
+}
+
+#[test]
+fn a_report_or_a_brought_result_without_a_step_is_not_rated() {
+    let brought = Settlement::Brought {
+        commit: "abc123".to_owned(),
+    };
+
+    assert_eq!(harness_rating_note(&Settlement::Report, None), None);
+    assert_eq!(harness_rating_note(&brought, None), None);
+}
+
+#[test]
+fn a_result_that_is_not_used_is_not_rated() {
+    let step = Some("1.1".parse().unwrap());
+    let unused = [
+        Settlement::Conflict {
+            files: vec!["docs/guide.md".to_owned()],
+        },
+        Settlement::Again {
+            reasons: vec!["the check failed".to_owned()],
+        },
+        Settlement::Returned {
+            reasons: vec!["the check failed".to_owned()],
+        },
+        Settlement::ReturnedAfterTries {
+            reasons: vec!["the check failed".to_owned()],
+        },
+    ];
+
+    for settlement in &unused {
+        assert_eq!(harness_rating_note(settlement, step), None, "{settlement:?}");
+    }
+}
+
+/// Settles a report of a step of the pair team in an owner whose bus answers `helper-rate` with `rated H1`, and checks
+/// the one `worker_result_rated` record of the history. Records `worker_result_rated` into `observed`.
+pub(in crate::daemon::owner) async fn record_worker_result_rated(
+    observed: &mut std::collections::BTreeSet<agent_core::log::LogEvent>,
+) {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Arc;
+
+    use super::super::fixture::{Daemon, pair_state};
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup};
+    use agent_runtime::worker_request::Stage;
+    use tracing::instrument::WithSubscriber as _;
+    use tracing_subscriber::prelude::*;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let program = scratch.path().join("bus");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\ncase \"$1\" in\nhelper-rate) echo \"rated H1\" ;;\nsend) echo \"[#1 2026-11-12 10:00:00] harness → claude-1: report\" ;;\n*) exit 0 ;;\nesac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = scratch.path().join("history.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(MuteReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let daemon = Daemon::new(&pair_state(), Some(&program));
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let mut owner = owner.with_history(started.history.clone());
+    let mut pending = a_matching_pending();
+    pending.stage = Stage::Checked(Box::new(checked(&[], &[], None)));
+    let task_dir = daemon.home.task_dir(&pending.worker_task);
+    std::fs::create_dir_all(&task_dir).unwrap();
+    agent_runtime::worker_request::write_pending(&task_dir, &pending).unwrap();
+
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    owner
+        .settle_one(&task_dir, pending, None)
+        .with_subscriber(dispatch)
+        .await
+        .unwrap();
+    started.writer.close().unwrap();
+
+    let rows: Vec<_> = Reader::open(&path)
+        .unwrap()
+        .daemon_logs()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.event() == LogEvent::WorkerResultRated)
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].level(), agent_core::log::LogLevel::Info);
+    assert_eq!(rows[0].fields()["request"], "H1");
+    observed.insert(LogEvent::WorkerResultRated);
+}
+
+/// Settles a report of a step through a bus whose `helper-rate` runs `rate_body` and whose `send` runs `send_body`
+/// (shell statements). Returns the history's daemon rows and the bus subcommands in the order they were run.
+async fn settle_report_through_bus(rate_body: &str, send_body: &str) -> (Vec<agent_core::log::LogEntry>, Vec<String>) {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Arc;
+
+    use super::super::fixture::{Daemon, pair_state};
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::LogLevel;
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup};
+    use agent_runtime::worker_request::Stage;
+    use tracing::instrument::WithSubscriber as _;
+    use tracing_subscriber::prelude::*;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let program = scratch.path().join("bus");
+    let calls = scratch.path().join("calls.txt");
+    let script = format!(
+        "#!/bin/sh\necho \"$1\" >> '{calls}'\ncase \"$1\" in\nhelper-rate) {rate_body} ;;\nsend) {send_body} ;;\n*) exit 0 ;;\nesac\n",
+        calls = calls.display(),
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = scratch.path().join("history.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(MuteReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let daemon = Daemon::new(&pair_state(), Some(&program));
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let mut owner = owner.with_history(started.history.clone());
+    let mut pending = a_matching_pending();
+    pending.stage = Stage::Checked(Box::new(checked(&[], &[], None)));
+    let task_dir = daemon.home.task_dir(&pending.worker_task);
+    std::fs::create_dir_all(&task_dir).unwrap();
+    agent_runtime::worker_request::write_pending(&task_dir, &pending).unwrap();
+
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    owner
+        .settle_one(&task_dir, pending, None)
+        .with_subscriber(dispatch)
+        .await
+        .unwrap();
+    started.writer.close().unwrap();
+
+    let rows = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let calls = std::fs::read_to_string(&calls)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    (rows, calls)
+}
+
+/// The rating is written after the answer is delivered: the bus runs `send` before `helper-rate`.
+#[tokio::test]
+async fn the_rating_of_a_delivered_report_comes_after_its_answer() {
+    use agent_core::log::LogEvent;
+
+    let (rows, calls) = settle_report_through_bus(
+        "echo \"rated H1\"",
+        "echo \"[#1 2026-11-12 10:00:00] harness → claude-1: report\"",
+    )
+    .await;
+
+    let sent = calls.iter().position(|call| call == "send").unwrap();
+    let rated = calls.iter().position(|call| call == "helper-rate").unwrap();
+    assert!(sent < rated, "{calls:?}");
+    let count = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::WorkerResultRated)
+        .count();
+    assert_eq!(count, 1, "{rows:?}");
+}
+
+/// A bus that refuses `helper-rate` does not stop the settlement: the result stays unrated, and the refusal is logged.
+#[tokio::test]
+async fn a_failing_rating_leaves_the_result_unrated_and_logs_bus_down() {
+    use agent_core::log::{LogEvent, LogLevel};
+
+    let (rows, calls) = settle_report_through_bus(
+        "echo \"the bus is down\" >&2; exit 1",
+        "echo \"[#1 2026-11-12 10:00:00] harness → claude-1: report\"",
+    )
+    .await;
+
+    assert!(calls.iter().any(|call| call == "helper-rate"), "{calls:?}");
+    assert!(calls.iter().any(|call| call == "send"), "{calls:?}");
+    let rated = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::WorkerResultRated)
+        .count();
+    assert_eq!(rated, 0, "{rows:?}");
+    let downs: Vec<_> = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::BusDown && row.message().contains("could not rate the result"))
+        .collect();
+    assert_eq!(downs.len(), 1, "{rows:?}");
+    let [down] = downs.as_slice() else {
+        panic!("exactly one bus_down row is expected: {rows:?}");
+    };
+    assert_eq!(down.level(), LogLevel::Warn);
+    assert_eq!(down.fields().get("request"), Some(&serde_json::json!("H1")));
+    assert!(
+        down.fields()
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|error| error.contains("the bus is down")),
+        "{:?}",
+        down.fields()
+    );
+}
+
+/// A report that the requester could not be told is not rated: the next step waits for the answer to be retried.
+#[tokio::test]
+async fn an_undelivered_report_is_not_rated() {
+    use agent_core::log::LogEvent;
+
+    let (rows, calls) = settle_report_through_bus("exit 0", "exit 1").await;
+
+    assert!(calls.iter().all(|call| call != "helper-rate"), "{calls:?}");
+    let rated = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::WorkerResultRated)
+        .count();
+    assert_eq!(rated, 0, "{rows:?}");
 }

@@ -1810,6 +1810,36 @@ func (c CmdHelperSetCause) info() causeInfo { return cmdHelperSetCauses[c] }
 // String returns the cause name.
 func (c CmdHelperSetCause) String() string { return c.info().name }
 
+// ---------------------------------------------------------------- helper-rate
+
+// CmdHelperRateCause is a reason why the subcommand helper-rate failed.
+type CmdHelperRateCause int
+
+const (
+	CmdHelperRateInvalidVerdict CmdHelperRateCause = iota // --verdict is not used, corrected or discarded [InvalidArgument]
+	CmdHelperRateNoSuchRequest                            // there is no worker request with this number [NotFound]
+	CmdHelperRateStorage                                  // the shared state or a file could not be read or written [Storage]
+)
+
+// CmdHelperRateError is the error of the subcommand helper-rate.
+type CmdHelperRateError = OpError[CmdHelperRateCause]
+
+// cmdHelperRateCauses describes the CmdHelperRateCause values (same order as the constants).
+var cmdHelperRateCauses = [...]causeInfo{
+	{"InvalidVerdict", ClassInvalidArgument},
+	{"NoSuchRequest", ClassNotFound},
+	{"Storage", ClassStorage},
+}
+
+// op implements opCause.
+func (CmdHelperRateCause) op() string { return "helper-rate" }
+
+// info implements opCause.
+func (c CmdHelperRateCause) info() causeInfo { return cmdHelperRateCauses[c] }
+
+// String returns the cause name.
+func (c CmdHelperRateCause) String() string { return c.info().name }
+
 // ---------------------------------------------------------------- helper-get
 
 // CmdHelperGetCause is a reason why the subcommand helper-get failed.

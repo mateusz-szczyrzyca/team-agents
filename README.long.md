@@ -3443,6 +3443,7 @@ A bus, git or protocol-file failure is logged for that holder and retried on a l
 No free worker or an unrated earlier result leaves the step waiting; the first waiting time is retained.
 Other bus refusals prevent another attempt until the plan text changes. A request missing from the bus remains
 recorded as out, leaving its disposition to the holder.
+A result of a step the harness gave out, whose check passed, is rated `used` by the harness when its commit is brought into the holder's branch or its answer is passed on as a report (note `rated by the harness: its check passed and its commit was brought in` or `… and its report was passed on`), unless the holder rated it first. An agent rates the results of its own `delegate` requests with `delegation_feedback`; its next `delegate` waits until it does.
 
 At the waiting deadline, or when the request fails after its last worker try, the harness returns the step
 to its holder in the same look, with the reason and the request number for failed results. The holder does

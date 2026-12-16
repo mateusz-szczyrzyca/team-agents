@@ -1353,6 +1353,48 @@ func cmdHelperSet(args []string) {
 	}).asError())
 }
 
+// helperRate records the harness's rating of a worker request the harness made itself (ByHarness): a result it
+// brought in or passed on as a report is rated used, so the requester's next step is not held back. An agent's own
+// request is never rated here, and a request already rated keeps its rating; both answer "kept" (not an error). The
+// request's status is not looked at: the daemon may rate before its answer marks the request done.
+func helperRate(b *Bus, id int64, verdict, note string) (string, *CmdHelperRateError) {
+	v := FeedbackVerdict(strings.TrimSpace(verdict))
+	if !v.Valid() {
+		return "", opErr(CmdHelperRateInvalidVerdict, "verdict %q: used, corrected or discarded", verdict)
+	}
+	var answer string
+	serr := transact(b, CmdHelperRateStorage, func(st *State) *CmdHelperRateError {
+		h := st.Helpers[helperKey(id)]
+		switch {
+		case h == nil:
+			return opErr(CmdHelperRateNoSuchRequest, "no worker request H%d", id)
+		case !h.ByHarness || h.Verdict != "":
+			answer = fmt.Sprintf("kept H%d", id)
+		default:
+			h.Verdict, h.VerdictNote = v, strings.TrimSpace(note)
+			answer = fmt.Sprintf("rated H%d", id)
+		}
+		return nil
+	})
+	if serr != nil {
+		return "", serr
+	}
+	return answer, nil
+}
+
+// helper-rate: records the harness's rating of a worker request it made (see helperRate); prints "rated" or "kept".
+func cmdHelperRate(args []string) {
+	fs := newFlagSet("helper-rate")
+	dir := fs.String("dir", defaultDir(), "state directory")
+	id := fs.Int64("id", 0, "request number")
+	verdict := fs.String("verdict", "", "used, corrected or discarded")
+	note := fs.String("note", "", "why the harness rated it so")
+	parseFlags(fs, args)
+	out, err := helperRate(&Bus{dir: *dir}, *id, *verdict, *note)
+	exitOn(err.asError())
+	fmt.Println(out)
+}
+
 // helper-get: prints a worker request as JSON.
 func cmdHelperGet(args []string) {
 	fs := newFlagSet("helper-get")

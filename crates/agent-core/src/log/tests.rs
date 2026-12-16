@@ -237,6 +237,7 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
             "worker_step_handed_back",
             LogLevel::Info,
         ),
+        (LogEvent::WorkerResultRated, "worker_result_rated", LogLevel::Info),
         (LogEvent::WorkerRequestEnded, "worker_request_ended", LogLevel::Info),
         (LogEvent::WorktreeSwitched, "worktree_switched", LogLevel::Info),
         (
