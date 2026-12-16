@@ -1353,6 +1353,11 @@ func cmdHelperSet(args []string) {
 	}).asError())
 }
 
+// helperRate records the harness's rating of a worker request the harness made itself (helper-rate). Stub: RED.
+func helperRate(b *Bus, id int64, verdict, note string) (string, *CmdHelperRateError) {
+	return "", nil
+}
+
 // helper-get: prints a worker request as JSON.
 func cmdHelperGet(args []string) {
 	fs := newFlagSet("helper-get")
