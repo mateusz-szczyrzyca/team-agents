@@ -20,6 +20,36 @@ pub(super) struct RepositoryRun {
     task: TaskId,
 }
 
+/// The server's base commits read during one pass of the owner's `team_life`, by repository and base branch.
+///
+/// Stub: nothing is kept yet.
+#[derive(Debug, Default)]
+pub(super) struct PassBaseTips;
+
+impl PassBaseTips {
+    /// Opens a pass. Stub: does nothing.
+    pub(super) fn open(&self) {}
+
+    /// Closes the pass. Stub: does nothing.
+    pub(super) fn close(&self) {}
+
+    /// The commit kept for the base. Stub: always a miss.
+    pub(super) fn get(&self, _repo: &RepoName, _base: &BranchName) -> Option<CommitId> {
+        None
+    }
+
+    /// Keeps the commit of the base. Stub: does nothing.
+    pub(super) fn keep(&self, _repo: &RepoName, _base: &BranchName, _commit: &CommitId) {}
+
+    /// Drops the commits kept for the repository. Stub: does nothing.
+    pub(super) fn forget(&self, _repo: &RepoName) {}
+}
+
+impl Owner {
+    /// Forgets the base commits kept for `repo` after its base moved. Stub: does nothing.
+    pub(super) fn forget_base_tip(&self, _repo: &RepoName) {}
+}
+
 impl Owner {
     /// Retains pool attribution before the run can finish and its dispatch records disappear.
     pub(super) fn remember_pool_base_task(&mut self, run: &RunStart) {
