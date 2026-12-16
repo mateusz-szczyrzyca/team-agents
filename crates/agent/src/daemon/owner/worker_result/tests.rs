@@ -1404,3 +1404,59 @@ fn a_result_that_is_not_used_is_not_rated() {
         assert_eq!(harness_rating_note(settlement, step), None, "{settlement:?}");
     }
 }
+
+/// Settles a report of a step of the pair team in an owner whose bus answers `helper-rate` with `rated H1`, and checks
+/// the one `worker_result_rated` record of the history. Records `worker_result_rated` into `observed`.
+pub(in crate::daemon::owner) async fn record_worker_result_rated(
+    observed: &mut std::collections::BTreeSet<agent_core::log::LogEvent>,
+) {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Arc;
+
+    use super::super::fixture::{Daemon, pair_state};
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::LogEvent;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Reader, Setup};
+    use agent_runtime::worker_request::Stage;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let program = scratch.path().join("bus");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\ncase \"$1\" in\nhelper-rate) echo \"rated H1\" ;;\n*) exit 0 ;;\nesac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = scratch.path().join("history.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(MuteReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let daemon = Daemon::new(&pair_state(), Some(&program));
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let mut owner = owner.with_history(started.history.clone());
+    let mut pending = a_matching_pending();
+    pending.stage = Stage::Checked(Box::new(checked(&[], &[], None)));
+    let task_dir = daemon.home.task_dir(&pending.worker_task);
+    std::fs::create_dir_all(&task_dir).unwrap();
+    agent_runtime::worker_request::write_pending(&task_dir, &pending).unwrap();
+
+    owner.settle_one(&task_dir, pending, None).await.unwrap();
+    started.writer.close().unwrap();
+
+    let rows: Vec<_> = Reader::open(&path)
+        .unwrap()
+        .daemon_logs()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.event() == LogEvent::WorkerResultRated)
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].level(), agent_core::log::LogLevel::Info);
+    assert_eq!(rows[0].fields()["request"], "H1");
+    observed.insert(LogEvent::WorkerResultRated);
+}

@@ -22,7 +22,8 @@ use agent_core::plan::Check;
 use agent_core::plan::judge::{CheckRun, JudgementState, check_run};
 use agent_core::state::{CommitId, InvalidCommitId, Timestamp};
 use agent_runtime::agentbus::{
-    DelegationRequest, DelegationStatus, DelegationUpdate, FailureClass, HelperVerdict, OwnedOutcome, RequestId,
+    DelegationRequest, DelegationStatus, DelegationUpdate, FailureClass, HelperRated, HelperVerdict, OwnedOutcome,
+    RequestId,
 };
 use agent_runtime::git::{BringOver, Git, Revision};
 use agent_runtime::plan::check::{
@@ -1459,23 +1460,35 @@ impl Owner {
     }
 
     /// Rates the result of a step the harness asked for `used`, when the result is used (see [`harness_rating_note`]).
-    /// A rating that fails is logged and left as it is: the holder's next step then waits for a rating as before.
+    /// A rating that fails is logged and left as it is: the holder's next step then waits for a rating as before. A rating
+    /// the holder gave first is kept by the bus and is not logged.
     async fn rate_by_harness(&self, pending: &Pending, settlement: &Settlement, step: Option<ItemId>) {
         let Some(note) = harness_rating_note(settlement, step) else {
             return;
         };
-        if let Err(error) = self
+        match self
             .parts
             .bus
             .helper_rate(pending.request, HelperVerdict::Used, note)
             .await
         {
-            tracing::warn!(
-                event = LogEvent::BusDown.as_str(),
-                request = %pending.request,
-                error = %error_chain(&error),
-                "the harness could not rate the result of a worker's step: the holder's next step waits for a rating"
-            );
+            Ok(HelperRated::Rated) => {
+                tracing::info!(
+                    event = LogEvent::WorkerResultRated.as_str(),
+                    task = %pending.requester_task,
+                    request = %pending.request,
+                    "the harness rated the worker result it brought in"
+                );
+            }
+            Ok(HelperRated::Kept) => {}
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::BusDown.as_str(),
+                    request = %pending.request,
+                    error = %error_chain(&error),
+                    "the harness could not rate the result of a worker's step: the holder's next step waits for a rating"
+                );
+            }
         }
     }
 
