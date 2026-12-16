@@ -1427,7 +1427,7 @@ pub(in crate::daemon::owner) async fn record_worker_result_rated(
     let program = scratch.path().join("bus");
     std::fs::write(
         &program,
-        "#!/bin/sh\ncase \"$1\" in\nhelper-rate) echo \"rated H1\" ;;\n*) exit 0 ;;\nesac\n",
+        "#!/bin/sh\ncase \"$1\" in\nhelper-rate) echo \"rated H1\" ;;\nsend) echo \"[#1 2026-11-12 10:00:00] harness → claude-1: report\" ;;\n*) exit 0 ;;\nesac\n",
     )
     .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
