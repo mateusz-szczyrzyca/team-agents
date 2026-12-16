@@ -1,7 +1,9 @@
-//! The gate service: the repository's gate command, one run at a time on the machine, in the order it was asked for.
+//! The gate service: the repository's gate command, in the order it was asked for, with at most `[verify] gates_at_once`
+//! gates of different tasks at once (one by default) and never two of one task.
 //!
 //! `agent gate` asks the owner, which checks the task and puts a [`GateJob`] on the queue; this service takes the jobs
-//! one by one. A job runs the gate command in a detached verification checkout under a timeout, records the commit, whether the
+//! in order: a job starts when there is room for it and no gate of its task runs, and the job after it does not start
+//! before it. A job runs the gate command in a detached verification checkout under a timeout, records the commit, whether the
 //! tree was clean and how the command ended, and answers the client that waits. A run that waits for its gate holds
 //! the watchdog off (`WatchdogHold`), so that its silence is not taken for a hang.
 //!
@@ -36,8 +38,10 @@ use agent_runtime::store::{StateStore, StoreError};
 use agent_runtime::text_file::{ReplaceError, TextFileError, read_text_file, replace_text_file};
 use agent_runtime::verification::{VERIFY_DIAGNOSTICS, VerificationCheckout, VerificationError, VerificationRequest};
 use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::task::{JoinError, JoinSet};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
+use tracing::instrument::WithSubscriber;
 
 mod census;
 mod output;
@@ -68,6 +72,7 @@ pub(super) const LOCK_WAIT_LIMIT: Duration = Duration::from_mins(90);
 const TIMEOUT_TICK: Duration = Duration::from_secs(2);
 
 /// What the service is made of.
+#[derive(Clone)]
 pub(super) struct GateParts {
     /// The store, for the layout of the home, the activity logs and the records.
     pub(super) store: Arc<StateStore>,
@@ -545,6 +550,7 @@ fn answer_allows_reuse(outcome: GateOutcome, answered_at: Option<Timestamp>, fin
 
 /// The last gate of a task that gated its commit (the tree was clean before and after it), as far as a gate asked again
 /// is concerned.
+#[derive(Clone)]
 struct LastGate {
     /// The team of the task whose gate it is: a pass answers the gates of other tasks of that team only.
     team: TeamId,
@@ -723,6 +729,7 @@ impl TimeoutTracker {
 }
 
 /// The service: the state of the loop that runs the jobs.
+#[derive(Clone)]
 struct Service {
     /// What it is made of.
     parts: GateParts,
@@ -736,7 +743,7 @@ struct Service {
     test_lock: PathBuf,
     /// Where the gates that ran are recorded.
     history: History,
-    /// Runs the gate commands; it has one slot, which is the machine's one gate at a time.
+    /// Runs the gate commands: one slot for each gate that may run at once, and one for a census listing beside them.
     supervisor: Supervisor,
     /// The number the next log of each task is tried with.
     next_log: HashMap<TaskId, NonZeroU32>,
@@ -785,6 +792,7 @@ impl Service {
 
     /// The verification policy and kernel capabilities fixed when the daemon starts.
     fn with_verification(mut self, policy: Verify, support: KernelSupport) -> Self {
+        self.supervisor = Supervisor::new(NonZeroUsize::MIN.saturating_add(policy.gates_at_once()));
         self.verify = policy;
         self.support = support;
         self
@@ -800,6 +808,27 @@ impl Service {
     fn with_history(mut self, history: History) -> Self {
         self.history = history;
         self
+    }
+
+    /// Takes back what `served`, a clone of this service that ran a job of `task`, did for that task: its next log
+    /// number and its last gate. The entries of the other tasks stay as they are.
+    fn take_back(&mut self, task: &TaskId, mut served: Service) {
+        match served.next_log.remove(task) {
+            Some(next) => {
+                self.next_log.insert(task.clone(), next);
+            }
+            None => {
+                self.next_log.remove(task);
+            }
+        }
+        match served.last.remove(task) {
+            Some(last) => {
+                self.last.insert(task.clone(), last);
+            }
+            None => {
+                self.last.remove(task);
+            }
+        }
     }
 
     /// Runs `job` and answers its client.
@@ -1843,8 +1872,11 @@ fn absolute(path: &Path) -> Result<AbsolutePath, GateError> {
     })
 }
 
-/// Runs gates and census requests one at a time until shutdown or the gate queue closes,
+/// Runs gates and census requests until shutdown or the gate queue closes,
 /// using an explicit shared [`agent_runtime::git::task::TaskGit`] factory.
+///
+/// Up to `[verify] gates_at_once` gates of different tasks run at once, started in the order they were asked; two gates
+/// of one task never run at once. Their tests still take the machine's test lock one at a time.
 ///
 /// Stopped gate jobs keep their queue position and return `conflict` without running.
 /// Active census requests are cancelled and cleaned up before shutdown returns.
@@ -1871,13 +1903,22 @@ pub(super) async fn run_bound(
     if let Some(texts) = texts {
         service = service.with_texts(texts);
     }
+    let mut running = Running::new(service.verify.gates_at_once());
+    let mut jobs_open = true;
     let mut census_open = true;
     loop {
+        running.start_head(&service);
+        if !jobs_open && running.idle() {
+            break;
+        }
         tokio::select! {
             () = shutdown.cancelled() => break,
-            job = jobs.recv() => match job {
-                Some(job) => service.serve(job).await,
-                None => break,
+            job = jobs.recv(), if jobs_open && running.head.is_none() => match job {
+                Some(job) => running.head = Some(job),
+                None => jobs_open = false,
+            },
+            Some(ended) = running.jobs.join_next_with_id(), if !running.jobs.is_empty() => {
+                running.finish(&mut service, ended);
             },
             request = census.recv(), if census_open => match request {
                 Some(request) => {
@@ -1896,9 +1937,87 @@ pub(super) async fn run_bound(
             },
         }
     }
+    // Every job in flight holds a child of the shutdown token: it stops, records its answer and comes back here.
+    while let Some(ended) = running.jobs.join_next_with_id().await {
+        running.finish(&mut service, ended);
+    }
 }
 
-/// Runs gates and census requests one at a time until shutdown or the gate queue closes.
+/// The gate jobs that run beside each other: at most `limit` at once, never two of one task, and each one starts
+/// after the jobs asked before it.
+struct Running {
+    /// The jobs in flight. Each one gives back its task and the clone of the service it ran on.
+    jobs: JoinSet<(TaskId, Service)>,
+    /// The task of each job in flight, by its task id: a job that panicked still says whose it was.
+    tasks: HashMap<tokio::task::Id, TaskId>,
+    /// The first job that has not started. A later job never overtakes it, so the queue order holds.
+    head: Option<GateJob>,
+    /// How many jobs may be in flight at once, from `[verify] gates_at_once`.
+    limit: usize,
+}
+
+impl Running {
+    /// No job in flight, at most `limit` at once.
+    fn new(limit: usize) -> Self {
+        Self {
+            jobs: JoinSet::new(),
+            tasks: HashMap::new(),
+            head: None,
+            limit,
+        }
+    }
+
+    /// Whether no job is in flight and none waits to start.
+    fn idle(&self) -> bool {
+        self.jobs.is_empty() && self.head.is_none()
+    }
+
+    /// Starts the head job on a clone of `service` when there is room and no job of its task is in flight.
+    fn start_head(&mut self, service: &Service) {
+        let Some(job) = self.head.as_ref() else {
+            return;
+        };
+        if self.jobs.len() >= self.limit || self.tasks.values().any(|task| *task == job.task) {
+            return;
+        }
+        let Some(job) = self.head.take() else {
+            return;
+        };
+        let task = job.task.clone();
+        let owner = task.clone();
+        let mut copy = service.clone();
+        let handle = self.jobs.spawn(
+            async move {
+                copy.serve(job).await;
+                (owner, copy)
+            }
+            .with_current_subscriber(),
+        );
+        self.tasks.insert(handle.id(), task);
+    }
+
+    /// Takes back what an ended job did for its task. A job that panicked gave back nothing: it is logged, and its task
+    /// keeps the entries it had.
+    fn finish(&mut self, service: &mut Service, ended: Result<(tokio::task::Id, (TaskId, Service)), JoinError>) {
+        match ended {
+            Ok((id, (task, copy))) => {
+                self.tasks.remove(&id);
+                service.take_back(&task, copy);
+            }
+            Err(error) => {
+                let task = self.tasks.remove(&error.id());
+                tracing::error!(
+                    event = LogEvent::GateCannotStart.as_str(),
+                    task = task.map_or_else(|| "unknown".to_owned(), |task| task.to_string()),
+                    error = %error,
+                    "a gate job ended without an answer"
+                );
+            }
+        }
+    }
+}
+
+/// Runs gates and census requests as [`run_bound`] does, for callers that supply their own census channel.
 #[cfg(test)]
 pub(super) async fn run_configured_with_census(
     jobs: mpsc::Receiver<GateJob>,

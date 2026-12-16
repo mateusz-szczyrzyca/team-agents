@@ -12,6 +12,32 @@ pub struct Verify {
     keep_target: bool,
     /// Test inventory policy for verification.
     census: Census,
+    /// How many gates of different tasks the daemon runs at once.
+    gates_at_once: GatesAtOnce,
+}
+
+/// Number of gates of different tasks the daemon runs at once, from 1 to 3.
+/// The field is private: every value was checked by [`TryFrom`], so the daemon can use it without a check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "u8")]
+pub(super) struct GatesAtOnce(u8);
+
+/// Why a `gates_at_once` value was refused.
+#[derive(Debug, thiserror::Error)]
+#[error("[verify] gates_at_once must be from 1 to 3, not {0}")]
+pub(super) struct GatesAtOnceError(u8);
+
+impl TryFrom<u8> for GatesAtOnce {
+    type Error = GatesAtOnceError;
+
+    /// Accepts 1, 2 and 3: more than three gates at once would leave the machine's test lock
+    /// with too little headroom for the builds beside it.
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            1..=3 => Ok(Self(value)),
+            _ => Err(GatesAtOnceError(value)),
+        }
+    }
 }
 
 impl Default for Verify {
@@ -20,6 +46,7 @@ impl Default for Verify {
             sandbox: true,
             keep_target: false,
             census: Census::Off,
+            gates_at_once: GatesAtOnce(1),
         }
     }
 }
@@ -49,6 +76,12 @@ impl Verify {
     #[must_use]
     pub const fn census(self) -> Census {
         self.census
+    }
+
+    /// Number of gates of different tasks the daemon runs at once.
+    #[must_use]
+    pub fn gates_at_once(self) -> usize {
+        usize::from(self.gates_at_once.0)
     }
 
     /// Whether the verification sandbox is required.
