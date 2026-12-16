@@ -874,11 +874,12 @@ async fn completed_recent_worker_keeps_step_and_unrated_or_used_verdict_in_both_
         ended: Some(at("2026-11-30T12:10:00Z")),
         outcome: Some(agent_core::status::RunOutcome::Done),
     };
+    std::fs::create_dir(directory.path().join("bus")).unwrap();
     for (verdict, expected) in [(None, "not rated yet"), (Some("used"), "used")] {
-        std::fs::write(directory.path().join("helpers.json"), serde_json::to_vec(&serde_json::json!([{
+        std::fs::write(directory.path().join("bus/state.json"), serde_json::to_vec(&serde_json::json!({"helpers": {"7": {
             "id": 7, "from": "codex-1", "from_task": TASK, "repo": "example", "branch": "agents/member/work",
             "status": "done", "worker": "pool-qwen", "helper_task": worker.task.as_str(), "step": "1.1", "request": "Implement", "verdict": verdict
-        }])).unwrap()).unwrap();
+        }}})).unwrap()).unwrap();
         let pool = crate::pool::View::load(&home).await;
         let now = Some(at("2026-11-30T13:00:00Z"));
         let workers = Ok(vec![worker.clone()]);
