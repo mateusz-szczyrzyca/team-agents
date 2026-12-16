@@ -299,6 +299,7 @@ impl Owner {
                     self.save().await?;
                     self.watch.polled.remove(&(team_id.clone(), pr.number));
                     self.forget_conflict_base(team_id, pr.number);
+                    self.forget_base_tip(&publisher.repo);
                     self.record_event_at(
                         now,
                         team_id,
@@ -410,6 +411,7 @@ impl Owner {
             }
             self.watch.merged_polled.remove(&(team_id.clone(), pr.number));
             self.forget_conflict_base(team_id, pr.number);
+            self.forget_base_tip(&lead.repo);
             self.record_event_at(
                 now,
                 team_id,
