@@ -41,6 +41,17 @@ impl MenuCounts {
     };
 }
 
+/// Live badges include history-only workers; unreadable history retains state counts and logs the cause.
+pub(crate) async fn with_pool(home: &agent_runtime::store::Home, state: &State) -> MenuCounts {
+    let mut counts = menu_counts(state, ANSWERING_HOSTS);
+    let scope = crate::pool_runs::Scope::Running(state.teams().iter().map(|team| team.id().clone()).collect());
+    match crate::pool_runs::load(home, state, scope).await {
+        Ok(tasks) => counts.tasks = counts.tasks.saturating_add(tasks.len()),
+        Err(error) => tracing::warn!(%error, "pool worker counts unavailable; retaining state counts"),
+    }
+    counts
+}
+
 /// Which of the six counted menu entries a badge or fragment belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CountPage {

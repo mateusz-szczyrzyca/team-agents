@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.353.0 · agent-runtime 0.252.0 · agent-web 0.148.0 — 16.12.2026 — PR #932
+
+### Enhancements
+- [agent] [agent-runtime] [agent-web] The dashboard shows each worker task's step and rating, the pool workers free or serving on the main page, and a pool worker's tasks on its model page.
+
 ## No crate raised — 17.12.2026 — PR #931
 
 ### Enhancements

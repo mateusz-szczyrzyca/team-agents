@@ -27,13 +27,8 @@ pub(crate) struct Span {
 
 /// The requests of `records` that a worker took for a member of `team`, by their numbers.
 pub(crate) fn of_team<'a>(team: &TeamSummary, records: &'a [HelperRecord]) -> Vec<&'a HelperRecord> {
-    let mut served: Vec<&HelperRecord> = records
-        .iter()
-        .filter(|record| record.entry.worker.is_some())
-        .filter(|record| team.members.iter().any(|member| member.task == record.entry.from_task))
-        .collect();
-    served.sort_by_key(|record| record.entry.id);
-    served
+    let members: Vec<_> = team.members.iter().map(|member| member.task.clone()).collect();
+    agent_runtime::pool_view::served_of_team(&members, records)
 }
 
 /// The width of a task's ID, which the line of a request not yet given a task pads its placeholder to.

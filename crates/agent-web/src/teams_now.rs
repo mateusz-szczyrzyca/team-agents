@@ -54,6 +54,7 @@ pub(crate) fn render(teams: &[TeamFacts<'_>], rows: &[RunningRow], zone: Zone, n
 }
 
 /// The same section with optional history-backed worker tasks.
+#[cfg(test)]
 fn render_with_pool(
     teams: &[TeamFacts<'_>],
     rows: &[RunningRow],
@@ -61,21 +62,39 @@ fn render_with_pool(
     zone: Zone,
     now: Option<Timestamp>,
 ) -> Markup {
+    render_with_records(teams, rows, workers, zone, now, &crate::pool::View::default())
+}
+
+/// The team section with the page's single request snapshot.
+fn render_with_records(
+    teams: &[TeamFacts<'_>],
+    rows: &[RunningRow],
+    workers: &Result<Vec<WorkerTask>, LoadError>,
+    zone: Zone,
+    now: Option<Timestamp>,
+    pool: &crate::pool::View,
+) -> Markup {
     let mut open: Vec<&TeamFacts<'_>> = teams.iter().filter(|facts| !is_closed(facts.team)).collect();
     open.sort_by_key(|facts| Reverse(facts.team.created_at()));
     let mut html = Html::new();
     html.raw("<section id=\"teams-now\" hx-get=\"/fragment/teams-now\" hx-trigger=\"sse:state, sse:tick\" hx-swap=\"outerHTML\"><h2>Teams now</h2>");
+    pool.warning(&mut html);
     if open.is_empty() {
         html.raw("<p>").text(NO_TEAM).raw("</p>");
     }
     let tasks = if let Ok(tasks) = workers {
         tasks.as_slice()
     } else {
-        html.trusted(&pool_runs::block(workers.as_deref(), zone, now));
+        html.trusted(&pool_runs::block(
+            workers.as_deref(),
+            zone,
+            now,
+            &crate::pool::View::default(),
+        ));
         &[]
     };
     for facts in open {
-        render_team(&mut html, facts, rows, tasks, zone, now);
+        render_team(&mut html, facts, rows, tasks, zone, now, pool);
     }
     html.raw("</section>");
     html.finish()
@@ -84,6 +103,12 @@ fn render_with_pool(
 /// The section for `/` and its fragment, read from `state` and the history under `home`. A missing or unreadable
 /// history leaves the `Doing` cells empty; an unavailable Git origin or draft state leaves the plain PR label.
 pub(crate) async fn block(home: &Home, state: &State) -> Markup {
+    let pool = crate::pool::View::load(home).await;
+    block_with_pool(home, state, &pool).await
+}
+
+/// The same section sharing an already loaded snapshot with the main page's Pool block.
+pub(crate) async fn block_with_pool(home: &Home, state: &State, pool: &crate::pool::View) -> Markup {
     let open: Vec<&Team> = state.teams().iter().filter(|team| !is_closed(team)).collect();
     let teams: Vec<TeamId> = open.iter().map(|team| team.id().clone()).collect();
     let worker_teams = teams.clone();
@@ -113,7 +138,7 @@ pub(crate) async fn block(home: &Home, state: &State) -> Markup {
         facts.push(TeamFacts { team, repo, drafts });
     }
     let workers = pool_runs::load(home, state, Scope::Teams(worker_teams)).await;
-    render_with_pool(&facts, &rows, &workers, machine_zone(), page_clock())
+    render_with_records(&facts, &rows, &workers, machine_zone(), page_clock(), pool)
 }
 
 /// One team: its counts, its open rounds and its tasks, as three tables.
@@ -124,6 +149,7 @@ fn render_team(
     workers: &[WorkerTask],
     zone: Zone,
     now: Option<Timestamp>,
+    pool: &crate::pool::View,
 ) {
     let team = facts.team;
     let summary = TeamSummary::described(team);
@@ -138,7 +164,7 @@ fn render_team(
         .filter(|task| task.team == *team.id() && task.recent(now))
     {
         html.raw("<tr data-role=\"worker\">");
-        pool_runs::identity(html, task);
+        pool_runs::identity(html, task, pool);
         html.raw("<td data-label=\"State\">");
         crate::state_word::state_word(html, task.status());
         html.raw("</td><td class=\"doing\"></td></tr>");

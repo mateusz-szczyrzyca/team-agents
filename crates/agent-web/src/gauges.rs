@@ -271,7 +271,17 @@ pub(crate) async fn block(home: &Home, state: &State) -> Markup {
             reason: settings_reason(&error),
         },
     };
-    markup(&gauges(state, models))
+    let mut values = gauges(state, models);
+    let counts = crate::menu_counts::with_pool(home, state).await;
+    for gauge in &mut values {
+        if gauge.page == GaugePage::Tasks {
+            gauge.value = counts.tasks;
+            if let Scale::Known(max) = gauge.scale {
+                gauge.scale = Scale::Known(max.max(gauge.value));
+            }
+        }
+    }
+    markup(&values)
 }
 
 #[cfg(test)]

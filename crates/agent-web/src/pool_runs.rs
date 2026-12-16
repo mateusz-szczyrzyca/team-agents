@@ -109,6 +109,10 @@ pub(crate) enum Scope {
     Round(RoundId),
     /// A worker task absent from the daemon state.
     Task(TaskId),
+    /// The newest twenty tasks of a worker model.
+    Agent(AgentName),
+    /// Running worker tasks across the selected teams.
+    Running(Vec<TeamId>),
 }
 
 /// Why optional pool history could not be read, with a path-free public message.
@@ -131,16 +135,12 @@ pub(crate) enum LoadError {
 /// Returns a read error or a blocking-task failure.
 pub(crate) async fn load(home: &Home, state: &State, scope: Scope) -> Result<Vec<WorkerTask>, LoadError> {
     let path = home.history_file();
-    let mut tasks = tokio::task::spawn_blocking(move || {
-        if matches!(&scope, Scope::Teams(teams) if teams.is_empty()) {
+    let mut tasks = tokio::task::spawn_blocking(move || -> Result<Vec<WorkerTask>, LoadError> {
+        if matches!(&scope, Scope::Teams(teams) | Scope::Running(teams) if teams.is_empty()) {
             return Ok(Vec::new());
         }
-        let reader = match Reader::open(&path) {
-            Ok(reader) => reader,
-            Err(ReadError::Empty { .. }) => return Ok(Vec::new()),
-            // A missing history file means the daemon has not recorded a run yet.
-            Err(ReadError::Open { .. }) if !path.try_exists()? => return Ok(Vec::new()),
-            Err(error) => return Err(LoadError::Read(error)),
+        let Some(reader) = optional_reader(&path)? else {
+            return Ok(Vec::new());
         };
         Ok(match scope {
             Scope::Teams(teams) => {
@@ -153,6 +153,18 @@ pub(crate) async fn load(home: &Home, state: &State, scope: Scope) -> Result<Vec
             }
             Scope::Round(round) => collect(reader.runs_of_round(&round)?)?,
             Scope::Task(task) => of_task(&reader, &task)?.into_iter().collect(),
+            Scope::Agent(agent) => {
+                let mut tasks = collect(reader.runs_of_agent(&agent)?)?;
+                tasks.truncate(20);
+                tasks
+            }
+            Scope::Running(teams) => {
+                let mut runs = Vec::new();
+                for team in teams {
+                    runs.extend(reader.running_runs_of_team(&team)?);
+                }
+                collect(runs)?
+            }
         })
     })
     .await??;
@@ -160,23 +172,43 @@ pub(crate) async fn load(home: &Home, state: &State, scope: Scope) -> Result<Vec
     Ok(tasks)
 }
 
+/// Opens optional history; a missing file or an empty database means there are no runs.
+///
+/// # Errors
+/// Returns the history read failure or a failure to inspect the history path.
+pub(crate) fn optional_reader(path: &std::path::Path) -> Result<Option<Reader>, LoadError> {
+    match Reader::open(path) {
+        Ok(reader) => Ok(Some(reader)),
+        Err(ReadError::Empty { .. }) => Ok(None),
+        Err(ReadError::Open { .. }) if !path.try_exists()? => Ok(None),
+        Err(error) => Err(LoadError::Read(error)),
+    }
+}
+
 /// A shared link whose dynamic path and label are escaped.
-fn link(html: &mut Html, path: &str, label: &str) {
+pub(crate) fn link(html: &mut Html, path: &str, label: &str) {
     html.raw("<a href=\"").attr(path).raw("\">").text(label).raw("</a>");
 }
 
 /// Task, role and agent cells, shared with the Teams now task rows.
-pub(crate) fn identity(html: &mut Html, task: &WorkerTask) {
+pub(crate) fn identity(html: &mut Html, task: &WorkerTask, pool: &crate::pool::View) {
     html.raw("<td data-label=\"Task\">");
     link(html, &format!("/task/{}", task.task), task.task.as_str());
     html.raw("</td><td data-label=\"Role\">worker (pool)</td><td data-label=\"Agent\">");
     link(html, &format!("/model/{}", task.agent), task.agent.as_str());
+    pool.detail(html, &task.task);
     html.raw("</td>");
 }
 
 /// The optional pool-worker table, or one warning when its history cannot be read.
-pub(crate) fn block(workers: Result<&[WorkerTask], &LoadError>, zone: Zone, now: Option<Timestamp>) -> Markup {
+pub(crate) fn block(
+    workers: Result<&[WorkerTask], &LoadError>,
+    zone: Zone,
+    now: Option<Timestamp>,
+    pool: &crate::pool::View,
+) -> Markup {
     let mut html = Html::new();
+    pool.warning(&mut html);
     match workers {
         Err(error) => {
             html.raw("<p>pool workers: the history cannot be read (")
@@ -188,7 +220,7 @@ pub(crate) fn block(workers: Result<&[WorkerTask], &LoadError>, zone: Zone, now:
             html.raw("<section class=\"pool-workers\"><h2>Pool workers</h2><table><thead><tr><th>Task</th><th>Role</th><th>Agent</th><th>Started</th><th>Ended</th><th>Result</th><th>Team</th></tr></thead><tbody>");
             for task in tasks {
                 html.raw("<tr data-role=\"worker\">");
-                identity(&mut html, task);
+                identity(&mut html, task, pool);
                 html.raw("<td data-label=\"Started\">")
                     .text(&shown(zone, task.started, now))
                     .raw("</td><td data-label=\"Ended\">");

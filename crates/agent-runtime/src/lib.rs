@@ -27,6 +27,7 @@ pub mod harness_prompts;
 pub mod history;
 pub mod notify;
 pub mod plan;
+pub mod pool_view;
 pub mod process;
 pub mod prompts;
 pub mod questions_prompts;

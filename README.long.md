@@ -907,6 +907,8 @@ open rounds (item, state, pull request, and start), and its tasks (role, agent, 
 shows why after its state, in the same words as `agent status`; for a running task, its current command cut to 50
 characters). Running tasks come first, then the others by when their last run ended, newest first. Each role has its own colour (coordinator purple, member teal, worker grey, reviewer pink, investigator indigo); a waiting task is orange and a task with questions yellow. The team page's People table uses the same order and colours. It refreshes itself.
 Teams now also shows `worker (pool)` tasks from history while running and for two hours after they end, with model links, status and an empty Doing cell.
+Worker task rows on Teams now, team, round and task pages also show the request's step (or `request #N`) and its rating, such as `not rated yet`, `used`, `corrected` or `discarded`. The bus is read once per page; the dashboard reads `bus/state.json` of the home directly, without invoking `agentbus`, and a missing or unreadable snapshot keeps the history rows and adds `pool: the bus cannot be read (<reason>)`.
+Below Teams now, **Pool** lists every agent of `[tiers] workers` in configuration order, linked to its model page, as `free` or `serving <team> (step <x>)` with a team link. Its daily count is the number of worker runs started in the preceding 24 hours, including repeated runs of one task.
 
 The sections that the main page no longer holds are on the page `Activity` (`/activity`), in this order: running now,
 current teams, pauses, shifts and model actions. The menu lists `Activity` right after `Dashboard`.
@@ -1081,6 +1083,7 @@ the teams that are not closed; for Teams, the teams that are not closed; for Tas
 Worktrees, the worktrees the state names for the tasks of those teams. A scale of 0 leaves the arc empty. When
 `agents.toml` cannot be read, the Models gauge says `N of ?` and its title says why. The gauges stand in one row
 (two per row on a screen under 600px) and reload from `/fragment/gauges` on each `sse:state`.
+The Tasks menu badge and gauge also count running pool-worker tasks from the history of the teams in the state, without counting roster workers twice; unreadable history retains the state counts.
 
 On the Activity page (`/activity`), first **Running now** lists the models at work: one row per running run of a
 team that is not closed, ordered by agent name. A row names the agent (linked to `/model/<name>`), its model — or
@@ -1194,9 +1197,9 @@ dash for a window without a live reading. An opencode model without a live readi
 `pay per use, no 5h/7d windows`. The agents with a run going come first, the others follow in the order of
 their names. Each name links to `/model/<name>` (404 for a name the configuration does not have), which shows the
 configuration, the account (`max_runs`, `hold_at`, both windows, any pause or hold), the shifts worked by its lead
-tasks, its current tasks and its last 20 finished ones, and whether its provider refuses it now. The pages read
+tasks, its current tasks and its last 20 finished ones, and whether its provider refuses it now. A pool worker's model page also lists its newest 20 history-backed worker tasks, with team links, step and rating. The pages read
 `agents.toml`, `secrets.toml` (loaded and validated with the configuration; none of its values is ever shown) and
-`state.json`, and nothing else, on every request, and show only the names of the variables an account sets — never
+`state.json`, plus worker history and the pool's bus snapshot on a model page, on every request, and show only the names of the variables an account sets — never
 their values and never an agent's `args`. Times are shown as on the other pages, in the machine's time zone:
 `YYYY-MM-DD HH:MM:SS`, and `HH:MM:SS` for today. A name that a team page links to but the configuration does not have
 answers 404.
