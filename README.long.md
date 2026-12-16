@@ -906,6 +906,7 @@ The main page shows the gauges and, under `Teams now`, one block per open team w
 open rounds (item, state, pull request, and start), and its tasks (role, agent, and status; a stopped or waiting task
 shows why after its state, in the same words as `agent status`; for a running task, its current command cut to 50
 characters). Running tasks come first, then the others by when their last run ended, newest first. Each role has its own colour (coordinator purple, member teal, worker grey, reviewer pink, investigator indigo); a waiting task is orange and a task with questions yellow. The team page's People table uses the same order and colours. It refreshes itself.
+Teams now also shows `worker (pool)` tasks from history while running and for two hours after they end, with model links, status and an empty Doing cell.
 
 The sections that the main page no longer holds are on the page `Activity` (`/activity`), in this order: running now,
 current teams, pauses, shifts and model actions. The menu lists `Activity` right after `Dashboard`.
@@ -988,6 +989,7 @@ member working on the item, its start, its duration, its pull request and its ou
 facts with links to the team, and the story of the round as `agent log --round` prints it. A round shows `PR #<n>`
 as a link to the pull request on GitHub, with `(draft)` when it is a draft, and `local only` when no pull request delivers it.
 When the repository is known, a merged outcome links to its pull request on both pages.
+A round also lists its Pool workers with task links; new worker runs belong to the requester’s round and appear in its story, while older rows without a round remain unchanged.
 The Questions page (`/questions`) lists the questions files of every task of every team that is not closed, and of
 the closed teams' files asked in the last seven days. Unanswered files come first, newest first, then the answered
 ones, newest first. Each file shows its task (a link to `/task/<id>`), its team, its number, the time it was asked
@@ -1157,10 +1159,12 @@ A pull request links to `https://github.com/<owner>/<repo>/pull/<n>` when the or
 the lead's worktree is a GitHub repository (otherwise it is plain text), and `(draft)` follows it when the history says
 it was opened as a draft. An unknown team ID is 404. The pages only read `state.json`, the origin of the worktree,
 `history.db` and task plans; they never lock them.
+Below People, a team’s Pool workers table lists all its worker tasks from history, newest first, with task and model links, start and end times and result; the table is absent when there are none.
 `/tasks` lists every task of every team that is not closed, with its agent, role, state and last activity. The last
 activity is the time the output of the task's runs last changed, read from their output files; `none` is a task whose
 runs wrote no output yet, and `unknown` one whose output cannot be read (the page then names no path). Active
 tasks come first (running, asking, waiting, paused), then the rest; inside each group the newest activity comes first.
+The task list also includes the pool-worker tasks of teams in the state, with their team and the role `worker (pool)`.
 `/task/<id>` opens with what the task is (`id="about"`): its short description in bold (the `Short desc:` line of its task list,
 or one derived from the brief), the part of the brief before its first `#` heading with a paragraph for each block of
 lines and `code` for the text between backticks, and the whole task list in a folded "Whole task list". It then shows its agent, account, team, round, worktree, branch (with a `diff to main` link to `/diff/<id>` when the worktree is on disk, and an `on GitHub` link to the comparison when origin has the branch), worktree size, shift and session, its whole plan with
@@ -1173,6 +1177,7 @@ page, kills the `agent log` it started. At most four logs follow at once in one 
 503 (`too many logs followed, close one`) until one of them closes. The dashboard runs the `agent` next to its own binary,
 or `agent` from the search path when there is none there. The pages read `state.json`, the worktree plan and `history.db` (the task's own run records only); they
 never lock them.
+A pool-worker task absent from the state still has a task page and log: its history supplies the linked team and model, role `worker (pool)`, run times and outcomes, and the same folded Log. Only a task absent from both sources is 404.
 On screens at least 1024 pixels wide the menu stays open. Its fold button leaves an icon rail,
 and the browser remembers that choice. On smaller screens, use the hamburger in the top bar;
 a menu link, a tap on the backdrop or Escape closes it. Rotation reflows the layout without a reload.
@@ -1181,7 +1186,7 @@ table rows as cards below 640 pixels. Menu controls work independently of htmx.
 The header row of every table has its own background colour and a bold font, in the light and the dark scheme.
 JavaScript is embedded; assets have versioned URLs and a one-day cache lifetime.
 
-A page that reads the state or the history of the home and cannot (a state file that is not JSON, over the size limit or unreadable, a history that is not a database) answers `503` with the layout and the line `The data of the harness cannot be read`, followed by the reason; the reason names no path. Every page that reads them gives the same answer.
+A page that reads the state or the history of the home and cannot (a state file that is not JSON, over the size limit or unreadable, a history that is not a database) answers `503` with the layout and the line `The data of the harness cannot be read`, followed by the reason; the reason names no path. The round story and task history retain this error response. An optional pool-worker history read instead leaves Teams now, the team page and the task list available with one line, `pool workers: the history cannot be read (<reason>)`, without a local path.
 
 **Models** (`/models`) lists every configured agent and investigator: CLI, model, tier, account, the task it works
 on now (a link to `/task/<id>`) and its account's limits line, `5h 62% (resets 15:30:00, read 3 min ago), 7d —`, with a
