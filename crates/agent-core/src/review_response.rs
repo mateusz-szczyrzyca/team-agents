@@ -58,7 +58,7 @@ pub fn parse_lead(
 pub fn parse_lead_known(
     text: &str,
     open: &[(NonZeroU32, Severity, bool)],
-    _known: &[NonZeroU32],
+    known: &[NonZeroU32],
 ) -> Result<Vec<(NonZeroU32, Response)>, ResponseError> {
     let mut answers = Vec::new();
     let mut ended = false;
@@ -91,16 +91,10 @@ pub fn parse_lead_known(
                 .map(|entry| (entry, value.trim()))
         });
         let Some(((number, severity, used), value)) = found else {
-            return Err(ResponseError {
-                line: index.saturating_add(1),
-                number: open.first().map_or(NonZeroU32::MIN, |entry| entry.0),
-                correction: Correction::OnePerFinding,
-                detail: AnswerDiagnostic {
-                    source_line: Some(source_line.to_owned()),
-                    number: crate::review_findings::answer_number(source_line),
-                    mistake: AnswerMistake::UnknownNumber,
-                },
-            });
+            if is_known_finding(value, known) {
+                continue;
+            }
+            return Err(unknown_number_error(index, open, source_line));
         };
         let correction = if *severity == Severity::Major && !used {
             Correction::FixedOrExplained
@@ -158,6 +152,25 @@ pub fn parse_lead_known(
         }
     }
     Ok(answers)
+}
+
+fn is_known_finding(value: &str, known: &[NonZeroU32]) -> bool {
+    value
+        .split_once(':')
+        .is_some_and(|(number, _)| known.iter().any(|id| id.to_string() == number.trim()))
+}
+
+fn unknown_number_error(index: usize, open: &[(NonZeroU32, Severity, bool)], source_line: &str) -> ResponseError {
+    ResponseError {
+        line: index.saturating_add(1),
+        number: open.first().map_or(NonZeroU32::MIN, |entry| entry.0),
+        correction: Correction::OnePerFinding,
+        detail: AnswerDiagnostic {
+            source_line: Some(source_line.to_owned()),
+            number: crate::review_findings::answer_number(source_line),
+            mistake: AnswerMistake::UnknownNumber,
+        },
+    }
 }
 
 #[cfg(test)]
