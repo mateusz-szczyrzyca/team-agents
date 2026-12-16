@@ -307,5 +307,8 @@ fn the_next_item_clears_the_accepted_mark() {
 
     let json = serde_json::to_string(&keeping).expect("serialize PlanKeeping");
 
-    assert!(!json.contains("accepted"), "the next item keeps no accepted mark: {json}");
+    assert!(
+        !json.contains("accepted"),
+        "the next item keeps no accepted mark: {json}"
+    );
 }
