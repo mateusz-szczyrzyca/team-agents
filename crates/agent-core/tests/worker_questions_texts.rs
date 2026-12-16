@@ -42,3 +42,17 @@ fn the_investigator_paragraph_names_the_worker_first() {
         );
     }
 }
+
+#[test]
+fn every_role_prompt_sends_the_question_as_a_plan_step() {
+    for (role, text) in ROLE_TEXTS {
+        assert!(
+            text.contains("add a look-up step to your plan"),
+            "the {role}'s text does not send the question as a plan step"
+        );
+        assert!(
+            !text.contains("no plan step"),
+            "the {role}'s text still sends the question with no plan step, which the bus refuses for an agent with a plan"
+        );
+    }
+}
