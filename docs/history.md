@@ -620,6 +620,7 @@ of a run that started before — and counts them.
 
 ## Versions and migrations
 
+Migration `83` admits the `worker_result_rated` info event while retaining `owner_busy` and preserving log IDs, round links, search entries and cursors.
 Migration `82` admits the `owner_busy` warn event while retaining `member_finished_repeat` and preserving log IDs, round links, search entries and cursors.
 Migration `81` admits the `member_finished_repeat` info event while retaining `cli_settings_changed` and preserving log IDs, round links, search entries and cursors.
 
