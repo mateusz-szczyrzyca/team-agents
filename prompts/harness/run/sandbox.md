@@ -9,3 +9,7 @@ branches, the remote-tracking refs and the harness's own refs are read-only to y
   `git update-ref -d`): git locks `packed-refs` for every deletion, and that fails in the sandbox too.
 - If a command fails with a permission error on a ref, the ref is not one of your branches: do not work around it;
   say so in your final message.
+- `git commit`, `git checkout` and `git merge` may print
+  `error: Unable to create '<repository>/.git/packed-refs.lock': Permission denied` after they succeeded: git tries to
+  repack refs afterwards and the sandbox refuses it. That line alone is harmless. Check the result (`git rev-parse HEAD`,
+  `git log -1`) and go on: do not stop, ask or report it. Any other error, or a command that exits non-zero, still counts.
