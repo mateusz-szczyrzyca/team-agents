@@ -4704,7 +4704,7 @@ async fn own_gates_keep_the_order_they_were_asked_in() {
 
 #[tokio::test]
 async fn the_gate_command_is_told_its_priority_for_the_test_lock_line() {
-    let mut rig = Rig::new().await;
+    let rig = Rig::new().await;
     rig.worktree(2);
     rig.worktree(3);
     rig.worktree(4);
