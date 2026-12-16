@@ -2308,10 +2308,10 @@ async fn an_item_whose_branch_cannot_be_started_waits_and_the_daemon_goes_on() {
     f.status_is(&tasks[1], TaskStatus::Waiting).await;
     f.status_is(&tasks[0], TaskStatus::Waiting).await;
     f.stop().await.unwrap();
-    // The branch of the next item exists already, so git cannot start it again.
+    // A ref under the next item's branch name blocks git from creating it.
     git(
         &f.repo,
-        &["branch", &format!("agents/claude-1/{}-2.1", tasks[1]), "main"],
+        &["branch", &format!("agents/claude-1/{}-2.1/block", tasks[1]), "main"],
     );
     let mut state = f.state();
     {
@@ -2364,9 +2364,10 @@ async fn an_item_whose_branch_could_not_be_started_is_given_out_when_the_branch_
     })
     .await;
     f.stop().await.unwrap();
-    // The branch of the next item exists already, so git cannot start it until it is removed.
+    // A ref under the next item's branch name blocks git from creating it until it is removed.
     let next_branch = format!("agents/claude-1/{}-2.1", tasks[1]);
-    git(&f.repo, &["branch", &next_branch, "main"]);
+    let blocker = format!("{next_branch}/block");
+    git(&f.repo, &["branch", &blocker, "main"]);
     let mut state = f.state();
     {
         let mut team_mut = state.team_mut(&team).unwrap();
@@ -2389,7 +2390,7 @@ async fn an_item_whose_branch_could_not_be_started_is_given_out_when_the_branch_
     assert_eq!(f.runs(&tasks[1]), 1, "the item cannot start yet");
     assert_eq!(f.runs(&tasks[0]), 2, "the coordinator has nothing to do");
 
-    git(&f.repo, &["branch", "-D", &next_branch]);
+    git(&f.repo, &["branch", "-D", &blocker]);
     let prompt = f.prompt(&tasks[1], 2).await;
     f.stop().await.unwrap();
 
