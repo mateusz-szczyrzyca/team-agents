@@ -21,11 +21,13 @@
 #   never signalled: its process-group number means nothing here. It is only reported, and the caller waits for it.
 # - A run inside a run (make gate's steps, the tests of the gate) does not lock again: TEST_LOCK_HELD is set.
 # - Waiters keep a line, so the lock goes in turn, not to whoever retries when it is let go: a waiter's place is a file
-#   in TEST_LOCK_FILE.queue (<start in ns>-<pidns inode>-<pid>), the lock goes only to the first in line, and a run that
-#   does not wait refuses while someone waits, even with the lock free. A waiter is alive while it holds an flock on its
-#   own place file — the kernel releases it when the waiter dies, and it works across PID namespaces, where a PID is not
-#   a name; a place of the old format (<start in ns>-<pid>) has no flock and is judged by its PID, as before. A dead
-#   waiter's place is removed.
+#   in TEST_LOCK_FILE.queue ([<rank>]<start in ns>-<pidns inode>-<pid>), the lock goes only to the first in line, and a
+#   run that does not wait refuses while someone waits, even with the lock free. TEST_LOCK_PRIORITY=merge|member adds a
+#   leading rank digit (0 for merge, 1 for member, none for ordinary) so higher-priority waiters sort first while older
+#   copies of the script keep the same order and still judge the place by its flock. A waiter is alive while it holds an
+#   flock on its own place file — the kernel releases it when the waiter dies, and it works across PID namespaces, where
+#   a PID is not a name; a place of the old format (<start in ns>-<pid>) has no flock and is judged by its PID, as
+#   before. A dead waiter's place is removed.
 # - The gate in an agent's worktree runs through agent gate, which records its result (agent gate-status): an agent's
 #   make gate, from habit, is otherwise a run nobody can check. agent gate marks its own run (AGENT_GATE_RUN): the gate
 #   inside it runs here as before.
@@ -37,8 +39,9 @@ IDLE_SEC=${TEST_LOCK_IDLE_SEC:-60}                    # a holder past STALE_MIN 
 MAX_MIN=${TEST_LOCK_MAX_MIN:-30}                      # a holder older than this many minutes is taken for hung, busy or not
 WAIT=${TEST_LOCK_WAIT:-${GATE_WAIT:-}}                # non-empty: wait for the lock instead of refusing
 MARK=${TEST_LOCK_MARK:-}                              # when set: the file the wait in line is marked in, `waiting`/`held`
+PRIORITY=${TEST_LOCK_PRIORITY:-}                      # merge or member: an earlier place in the line; empty: the ordinary place
 EXIT_BUSY=75                                          # EX_TEMPFAIL: try again later
-QUEUE=$LOCK_FILE.queue                                # the waiters' line: a file each, <start in ns>-<pidns inode>-<pid>
+QUEUE=$LOCK_FILE.queue                                # the waiters' line: a file each, [<rank>]<start in ns>-<pidns inode>-<pid>
 PROGRESS=$LOCK_FILE.progress                          # the last sample of the holder's CPU: pgid=, cpu=, at= (epoch seconds)
 MESSAGE="another tests are running now - please wait before you try again"
 
@@ -227,6 +230,16 @@ mark() {
   fi
 }
 
+# rank — leading digit for a waiter's place name from $PRIORITY (0 merge, 1 member, empty ordinary; unknown warns)
+rank() {
+  case "$PRIORITY" in
+    merge) printf '0' ;;
+    member) printf '1' ;;
+    '') ;;
+    *) echo "test-lock: unknown TEST_LOCK_PRIORITY $PRIORITY: waiting at the ordinary place" >&2 ;;
+  esac
+}
+
 # acquire — takes the lock in turn: at once when free and nobody waits; busy or someone waiting: refuses (exit 75), or
 # with TEST_LOCK_WAIT takes a place in line and waits for its turn; the first in line stops a stale holder of its own
 # PID namespace, and only reports a holder of another one
@@ -234,7 +247,7 @@ acquire() {
   local mine="" tmp_place first n taken reported=""
   if [[ -n $WAIT ]]; then
     mkdir -p "$QUEUE" || { echo "test-lock: cannot create $QUEUE" >&2; exit 1; }
-    mine="$(date +%s%N)-$(pid_namespace)-$$"
+    mine="$(rank)$(date +%s%N)-$(pid_namespace)-$$"
     # the place file's flock is what says this waiter is alive: the kernel drops it when this shell dies
     # created under a dot-name (the waiters' glob skips it), locked, then moved to its name: a caller never sees the
     # place unlocked, so it is never dropped as the place of a dead waiter
@@ -279,7 +292,16 @@ acquire() {
       exit "$EXIT_BUSY"
     fi
     if [[ $first == "$mine" ]]; then
-      flock -w 5 9 && break   # a short wait: the holder's CPU is sampled again between two waits
+      # a short wait: the holder's CPU is sampled again between two waits; re-check first in case a higher-priority
+      # waiter moved ahead while we waited on flock
+      if flock -w 5 9; then
+        first=$(waiters | head -n 1)
+        if [[ -z $first || $first == "$mine" ]]; then
+          break
+        fi
+        flock -u 9 || { echo "test-lock: cannot release $LOCK_FILE" >&2; exit 1; }
+        sleep 1
+      fi
     else
       sleep 1
     fi
