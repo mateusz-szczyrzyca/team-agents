@@ -658,8 +658,9 @@ async fn remove_build_directory(path: &Path) -> Result<(), VerificationError> {
 /// # Errors
 /// Returns [`VerificationError`] if the tree exists and cannot be removed.
 async fn remove_tree(path: &Path) -> Result<(), VerificationError> {
-    // RED stub: a wrong value, so the test of an absent path fails for the right reason.
-    Err(io("remove directory", path, std::io::Error::from(std::io::ErrorKind::NotFound)))
+    if_present(tokio::fs::remove_dir_all(path).await)
+        .map(|_| ())
+        .map_err(|source| io("remove directory", path, source))
 }
 
 /// The marker that says the task of the warm build directory `warm` has ended: `<warm>.ended`, next to it. `None`
