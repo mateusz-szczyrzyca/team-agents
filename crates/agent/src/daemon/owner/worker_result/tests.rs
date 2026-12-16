@@ -1475,3 +1475,116 @@ pub(in crate::daemon::owner) async fn record_worker_result_rated(
     assert_eq!(rows[0].fields()["request"], "H1");
     observed.insert(LogEvent::WorkerResultRated);
 }
+
+/// Settles a report of a step through a bus whose `helper-rate` runs `rate_body` and whose `send` runs `send_body`
+/// (shell statements). Returns the history's daemon rows and the bus subcommands in the order they were run.
+async fn settle_report_through_bus(rate_body: &str, send_body: &str) -> (Vec<agent_core::log::LogEntry>, Vec<String>) {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Arc;
+
+    use super::super::fixture::{Daemon, pair_state};
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::LogLevel;
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup};
+    use agent_runtime::worker_request::Stage;
+    use tracing::instrument::WithSubscriber as _;
+    use tracing_subscriber::prelude::*;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let program = scratch.path().join("bus");
+    let calls = scratch.path().join("calls.txt");
+    let script = format!(
+        "#!/bin/sh\necho \"$1\" >> '{calls}'\ncase \"$1\" in\nhelper-rate) {rate_body} ;;\nsend) {send_body} ;;\n*) exit 0 ;;\nesac\n",
+        calls = calls.display(),
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = scratch.path().join("history.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(MuteReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let daemon = Daemon::new(&pair_state(), Some(&program));
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let mut owner = owner.with_history(started.history.clone());
+    let mut pending = a_matching_pending();
+    pending.stage = Stage::Checked(Box::new(checked(&[], &[], None)));
+    let task_dir = daemon.home.task_dir(&pending.worker_task);
+    std::fs::create_dir_all(&task_dir).unwrap();
+    agent_runtime::worker_request::write_pending(&task_dir, &pending).unwrap();
+
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    owner
+        .settle_one(&task_dir, pending, None)
+        .with_subscriber(dispatch)
+        .await
+        .unwrap();
+    started.writer.close().unwrap();
+
+    let rows = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let calls = std::fs::read_to_string(&calls).unwrap().lines().map(str::to_owned).collect();
+    (rows, calls)
+}
+
+/// The rating is written after the answer is delivered: the bus runs `send` before `helper-rate`.
+#[tokio::test]
+async fn the_rating_of_a_delivered_report_comes_after_its_answer() {
+    use agent_core::log::LogEvent;
+
+    let (rows, calls) = settle_report_through_bus(
+        "echo \"rated H1\"",
+        "echo \"[#1 2026-11-12 10:00:00] harness → claude-1: report\"",
+    )
+    .await;
+
+    let sent = calls.iter().position(|call| call == "send").unwrap();
+    let rated = calls.iter().position(|call| call == "helper-rate").unwrap();
+    assert!(sent < rated, "{calls:?}");
+    let count = rows.iter().filter(|row| row.event() == LogEvent::WorkerResultRated).count();
+    assert_eq!(count, 1, "{rows:?}");
+}
+
+/// A bus that refuses `helper-rate` does not stop the settlement: the result stays unrated, and the refusal is logged.
+#[tokio::test]
+async fn a_failing_rating_leaves_the_result_unrated_and_logs_bus_down() {
+    use agent_core::log::LogEvent;
+
+    let (rows, calls) = settle_report_through_bus(
+        "echo \"the bus is down\" >&2; exit 1",
+        "echo \"[#1 2026-11-12 10:00:00] harness → claude-1: report\"",
+    )
+    .await;
+
+    assert!(calls.iter().any(|call| call == "helper-rate"), "{calls:?}");
+    let rated = rows.iter().filter(|row| row.event() == LogEvent::WorkerResultRated).count();
+    assert_eq!(rated, 0, "{rows:?}");
+    let down = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::BusDown && row.message().contains("could not rate the result"))
+        .count();
+    assert_eq!(down, 1, "{rows:?}");
+}
+
+/// A report that the requester could not be told is not rated: the next step waits for the answer to be retried.
+#[tokio::test]
+async fn an_undelivered_report_is_not_rated() {
+    use agent_core::log::LogEvent;
+
+    let (rows, calls) = settle_report_through_bus("exit 0", "exit 1").await;
+
+    assert!(calls.iter().all(|call| call != "helper-rate"), "{calls:?}");
+    let rated = rows.iter().filter(|row| row.event() == LogEvent::WorkerResultRated).count();
+    assert_eq!(rated, 0, "{rows:?}");
+}
