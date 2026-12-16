@@ -2489,11 +2489,10 @@ impl Owner {
         let path = self.parts.store.home().worktree_dir(team.repo(), task);
         let Some(text) = path.to_str() else {
             tracing::warn!(
-                event = LogEvent::GitCallFailed.as_str(),
                 team = %located.team,
                 task = %task,
                 path = %path.display(),
-                "member worktree path is not UTF-8; sending MemberFinished notice"
+                "member worktree path is not UTF-8; no git call was made; sending MemberFinished notice"
             );
             return None;
         };
@@ -2501,11 +2500,10 @@ impl Owner {
             Ok(worktree) => worktree,
             Err(error) => {
                 tracing::warn!(
-                    event = LogEvent::GitCallFailed.as_str(),
                     team = %located.team,
                     task = %task,
                     error = %error_chain(&error),
-                    "member worktree path is invalid; sending MemberFinished notice"
+                    "member worktree path is invalid; no git call was made; sending MemberFinished notice"
                 );
                 return None;
             }
@@ -2514,11 +2512,10 @@ impl Owner {
             Ok(agent) => agent,
             Err(error) => {
                 tracing::warn!(
-                    event = LogEvent::GitCallFailed.as_str(),
                     team = %located.team,
                     task = %task,
                     error = %error_chain(&error),
-                    "member agent name is invalid; sending MemberFinished notice"
+                    "member agent name is invalid; no git call was made; sending MemberFinished notice"
                 );
                 return None;
             }
@@ -2537,6 +2534,30 @@ impl Owner {
                 None
             }
         }
+    }
+
+    /// Returns `true` when [`Owner::after_run`] would queue a [`BusNotice::MemberFinished`] notice for `task`,
+    /// so callers read the member's branch tip only when suppression can apply.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when a name of the team is not an agent name.
+    pub(super) fn would_queue_member_finished(
+        &self,
+        task: &TaskId,
+        located: &Located,
+        end: &RunEnd,
+        message: Option<&str>,
+    ) -> Result<bool, OwnerError> {
+        let Some(found) = self.parts.state.find_task(task) else {
+            return Ok(false);
+        };
+        if found.team.crew().coordinator().is_none() || found.member.owes_lead() {
+            return Ok(false);
+        }
+        Ok(matches!(
+            notice_for(found.team, located.role, found.member, end, message)?,
+            Some(told) if matches!(told.notice, BusNotice::MemberFinished { .. })
+        ))
     }
 
     /// What the end of a run of a team's task means for the others: the coordinator is told about a member, a requester

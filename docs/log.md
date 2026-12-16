@@ -545,4 +545,9 @@ that were shown to the agent. These events are recorded in both the daemon's std
 | Event | Level | Meaning |
 |---|---|---|
 | `test_census_mismatch` | `warn` | The gate ran a different number of tests than the tip commit lists, or its captured output has no unique nextest summary. Fields: `task`, `listed` (non-ignored tests in the tip inventory), `ran` (tests run), `skipped` (tests skipped), `log` (the gate log). Counts are numeric; `ran` and `skipped` are absent when the summary is missing or ambiguous. |
-| `member_finished_repeat` | `info` | A member reported DONE again at a tip its coordinator was already told of; no notice was sent. Fields: `team`, `task`, `item`, `head`. |
+
+### Member notice events
+
+| Event | Level | Meaning |
+|---|---|---|
+| `member_finished_repeat` | `info` | A member reported DONE again at a tip its coordinator was already told of; no notice was sent. Fields: `team`, `task`, `item`, `head`. Stored in daemon history from schema 81. |

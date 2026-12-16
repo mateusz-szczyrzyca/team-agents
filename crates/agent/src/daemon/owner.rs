@@ -3181,13 +3181,7 @@ impl Owner {
             self.look_at(&located.team);
             return Ok(());
         }
-        let tip = if located.role == Role::Member
-            && matches!(
-                end,
-                RunEnd::Reported {
-                    outcome: RunOutcome::Done
-                }
-            ) {
+        let tip = if self.would_queue_member_finished(task, located, end, message)? {
             self.member_branch_tip(task, located).await
         } else {
             None
