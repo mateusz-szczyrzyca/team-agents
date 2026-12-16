@@ -24,7 +24,7 @@ use agent_core::protocol::PlanStepSummary;
 use agent_core::questions::{Entry, QuestionsFile, Verdict, quote};
 use agent_core::repo_path::{InvalidRepoPath, RepoPath};
 use agent_core::state::CommitId;
-use agent_core::state::{ItemProgress, PlanFault, PlanKeeping, PlanReason, PlanStage};
+use agent_core::state::{ItemProgress, PlanFault, PlanKeeping, PlanReason, PlanStage, SeededStep};
 use agent_core::state::{RunEnd, RunState, Team, Timestamp};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_core::task_list::MAX_TASK_LIST_BYTES;
@@ -897,7 +897,13 @@ impl Owner {
         number: NonZeroU32,
         now: Timestamp,
     ) -> Result<(), PlanQuestionError> {
-        let told = correction_for_task(&self.parts.texts, self.parts.store.home(), task, reason)?;
+        let seeded = self
+            .parts
+            .state
+            .find_task(task)
+            .and_then(|found| found.member.plan())
+            .map_or_else(Vec::new, |keeping| keeping.seeded_steps().to_vec());
+        let told = correction_for_task(&self.parts.texts, self.parts.store.home(), task, reason, &seeded)?;
         let values = Variables::new()
             .with("task", task.as_str())?
             .with("agent", located.agent.as_str())?
@@ -2468,7 +2474,7 @@ enum PlanQuestionError {
 /// when it starts.
 #[cfg(test)]
 fn correction(texts: &HarnessPrompts, reason: &PlanReason) -> Result<String, ComposeError> {
-    render_correction(texts, None, reason)
+    render_correction(texts, None, reason, &[])
 }
 
 /// The correction a run of `task` in `home` sent back for `reason` is told, resolving task-specific paths such as the
@@ -2482,8 +2488,32 @@ pub(super) fn correction_for_task(
     home: &Home,
     task: &TaskId,
     reason: &PlanReason,
+    seeded: &[SeededStep],
 ) -> Result<String, ComposeError> {
-    render_correction(texts, Some((home, task)), reason)
+    render_correction(texts, Some((home, task)), reason, seeded)
+}
+
+/// Renders the correction prompt for a dropped seeded worker step, appending the seeded title when known.
+fn render_worker_step_dropped(
+    texts: &HarnessPrompts,
+    step: ItemId,
+    seeded: &[SeededStep],
+) -> Result<String, ComposeError> {
+    let mut text = texts.render(
+        HarnessPrompt::PlanWorkerStepDropped,
+        &Variables::new().with("step", step.to_string())?,
+    )?;
+    if let Some(entry) = seeded.iter().find(|entry| entry.id == step) {
+        let title = texts.render(
+            HarnessPrompt::PlanWorkerStepTitle,
+            &Variables::new()
+                .with("step", step.to_string())?
+                .with("title", entry.title.as_str())?,
+        )?;
+        text.push('\n');
+        text.push_str(&title);
+    }
+    Ok(text)
 }
 
 /// Renders the correction prompt for `reason`, using `target` to format task-relative paths when available.
@@ -2491,14 +2521,12 @@ fn render_correction(
     texts: &HarnessPrompts,
     target: Option<(&Home, &TaskId)>,
     reason: &PlanReason,
+    seeded: &[SeededStep],
 ) -> Result<String, ComposeError> {
     let steps =
         |steps: &[agent_core::ids::ItemId]| steps.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
     let text = match reason {
-        PlanReason::WorkerStepDropped(step) => texts.render(
-            HarnessPrompt::PlanWorkerStepDropped,
-            &Variables::new().with("step", step.to_string())?,
-        )?,
+        PlanReason::WorkerStepDropped(step) => render_worker_step_dropped(texts, *step, seeded)?,
         PlanReason::Missing => texts.render(HarnessPrompt::PlanMissing, &Variables::new())?,
         PlanReason::Unreadable { detail, .. } => texts.render(
             HarnessPrompt::PlanUnreadable,

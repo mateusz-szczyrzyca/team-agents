@@ -220,6 +220,8 @@ pub enum HarnessPrompt {
     PlanLostStep,
     /// What a run that dropped or renamed a worker step seeded from its task file is told.
     PlanWorkerStepDropped,
+    /// The seeded title appended to a dropped-worker-step correction so the agent can copy it word for word.
+    PlanWorkerStepTitle,
     /// What a run sent back because steps of its plan name no requirement of its item, or one it does not have, is
     /// told.
     PlanNoRequirement,
@@ -359,6 +361,7 @@ impl HarnessPrompt {
         Self::PlanUnfinished,
         Self::PlanLostStep,
         Self::PlanWorkerStepDropped,
+        Self::PlanWorkerStepTitle,
         Self::PlanNoRequirement,
         Self::PlanNewItem,
         Self::PlanSeeded,
@@ -713,6 +716,11 @@ impl HarnessPrompt {
             Self::PlanWorkerStepDropped => {
                 PromptSpec::new("harness/run/plan-worker-step-dropped.md", Audience::Model, &["step"])
             }
+            Self::PlanWorkerStepTitle => PromptSpec::new(
+                "harness/run/plan-worker-step-title.md",
+                Audience::Model,
+                &["step", "title"],
+            ),
             Self::PlanNoRequirement => PromptSpec::new(
                 "harness/run/plan-no-requirement.md",
                 Audience::Model,

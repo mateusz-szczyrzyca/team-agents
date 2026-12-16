@@ -5379,3 +5379,61 @@ async fn a_check_cut_off_after_its_tests_started_stays_a_mismatch() {
     assert_eq!(judgement.state, agent_core::plan::judge::JudgementState::Mismatch);
     assert_eq!(judgement.reason.as_deref(), Some("ran past 1 seconds"));
 }
+
+#[tokio::test]
+async fn a_dropped_seeded_step_is_told_with_its_seeded_title() {
+    let prompts_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let texts =
+        agent_runtime::harness_prompts::HarnessPrompts::load(&prompts_dir, &agent_core::config::Language::default())
+            .await
+            .unwrap();
+    let step: ItemId = "1.2".parse().unwrap();
+    let reason = PlanReason::WorkerStepDropped(step);
+    let seeded = [agent_core::state::SeededStep {
+        id: step,
+        title: "Write żółć".to_owned(),
+    }];
+
+    let rendered = super::render_correction(&texts, None, &reason, &seeded).unwrap();
+
+    assert!(rendered.contains("Step 1.2 came from the task file"), "{rendered}");
+    assert!(rendered.lines().any(|line| line == "Write żółć"), "{rendered}");
+
+    let base = super::correction(&texts, &reason).unwrap();
+    assert_eq!(super::render_correction(&texts, None, &reason, &[]).unwrap(), base);
+    let other = [agent_core::state::SeededStep {
+        id: "1.1".parse().unwrap(),
+        title: "Other step".to_owned(),
+    }];
+    assert_eq!(super::render_correction(&texts, None, &reason, &other).unwrap(), base);
+}
+
+#[tokio::test]
+async fn the_plan_question_for_a_dropped_seeded_step_shows_its_seeded_title() {
+    let daemon = Daemon::new(&solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(1)).unwrap();
+    let step: ItemId = "1.2".parse().unwrap();
+    owner
+        .member_mut(&task(1))
+        .unwrap()
+        .1
+        .record_seeded_steps(vec![agent_core::state::SeededStep {
+            id: step,
+            title: "Write żółć".to_owned(),
+        }]);
+
+    let written = owner
+        .write_plan_question(&task(1), &located, &PlanReason::WorkerStepDropped(step))
+        .await
+        .unwrap();
+
+    assert_eq!(written, PlanQuestion::Written);
+    let text = std::fs::read_to_string(daemon.questions_file(1, 1)).unwrap();
+    let file = QuestionsFile::parse(&text).unwrap();
+    let [entry] = file.entries() else {
+        panic!("one question expected: {text}");
+    };
+    assert!(entry.body().contains("Step 1.2 came from the task file"), "{text}");
+    assert!(entry.body().lines().any(|line| line == "> Write żółć"), "{text}");
+}

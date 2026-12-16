@@ -246,7 +246,7 @@ the following reasons, each with its own text of the catalog (`prompts/harness/r
 |---|---|---|
 | missing | there is no `.agent/plan.md` | to write it, with every step marked as it is |
 | unreadable | it does not parse | the error with its line, as the table of [Errors](#errors) gives it |
-| worker step dropped | a step actually seeded from the task file no longer has its original number and title | "Step 1.2 came from the task file: keep it, or give it up with `[-]` and the reason" |
+| worker step dropped | a step actually seeded from the task file no longer has its original number and title | "Step 1.2 came from the task file: keep it, or give it up with `[-]` and the reason", then the title the harness seeded for it, to copy word for word |
 | lost step | a step that any version kept from an earlier run had is gone, or its ID names another step than in the newest of them — so the same plan handed in again after a send-back for a lost step goes back again | the step IDs, and that a step is given up, never deleted |
 | unfinished | a step is to do (`[ ]`) or in hand (`[>]`) | the step IDs, and to finish them or give them up with a reason |
 | no requirement | a step that is not given up has no `For:` line, or names a requirement the item does not have | the step IDs of each kind and the requirements the item has |
