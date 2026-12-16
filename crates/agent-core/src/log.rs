@@ -386,6 +386,9 @@ pub enum LogEvent {
     BaseRefMoved,
     /// The captured gate summary does not match the judged commit's runnable test count.
     TestCensusMismatch,
+    /// A member reported DONE again at a tip its coordinator was already told of; no notice was sent.
+    /// Fields: `team`, `task`, `item`, `head`.
+    MemberFinishedRepeat,
 }
 
 impl Keyword for LogEvent {
@@ -475,6 +478,7 @@ impl LogEvent {
             | Self::MembersTraded
             | Self::FindingsShown
             | Self::RunNoToolRetry
+            | Self::MemberFinishedRepeat
             | Self::TeamRemoved
             | Self::RoundChanged
             | Self::ItemPhaseChanged

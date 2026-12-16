@@ -968,14 +968,15 @@ impl Owner {
                 None
             }
         };
-        self.after_run(
-            task,
-            located,
-            &RunEnd::Reported {
-                outcome: RunOutcome::Done,
-            },
-            message.as_deref(),
-        )
+        let done = RunEnd::Reported {
+            outcome: RunOutcome::Done,
+        };
+        let tip = if self.would_queue_member_finished(task, located, &done, message.as_deref())? {
+            self.member_branch_tip(task, located).await
+        } else {
+            None
+        };
+        self.after_run_with_tip(task, located, &done, message.as_deref(), tip)
     }
 }
 

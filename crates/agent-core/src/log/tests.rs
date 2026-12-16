@@ -324,6 +324,7 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::CliSettingsChanged, "cli_settings_changed", LogLevel::Error),
         (LogEvent::BaseRefMoved, "base_ref_moved", LogLevel::Warn),
         (LogEvent::TestCensusMismatch, "test_census_mismatch", LogLevel::Warn),
+        (LogEvent::MemberFinishedRepeat, "member_finished_repeat", LogLevel::Info),
     ];
 
     assert_eq!(LogEvent::ALL.len(), expected.len());

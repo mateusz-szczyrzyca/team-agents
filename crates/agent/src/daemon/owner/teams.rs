@@ -26,7 +26,7 @@ use agent_core::kinds::{Role, Tier};
 use agent_core::log::LogEvent;
 use agent_core::plan::PLAN_FILE;
 use agent_core::protocol::{EventKind, Failure, FailureKind, Reply, RunRequest};
-use agent_core::state::{ItemPhase, RunEnd, Team, Timestamp};
+use agent_core::state::{CommitId, ItemPhase, RunEnd, Team, Timestamp};
 use agent_core::status::{ItemStatus, RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{
     AgentBus, AgentBusError, DelegationRequest, DelegationStatus, DelegationUpdate, FailureClass, MemberState,
@@ -2482,6 +2482,84 @@ impl Owner {
         }
     }
 
+    /// Reads the current HEAD commit of `task`'s worktree for a member's `DONE` notice, returning `None` (after
+    /// warning) when the worktree or HEAD cannot be read so the notice is not dropped.
+    pub(super) async fn member_branch_tip(&self, task: &TaskId, located: &Located) -> Option<CommitId> {
+        let team = self.parts.state.team(&located.team)?;
+        let path = self.parts.store.home().worktree_dir(team.repo(), task);
+        let Some(text) = path.to_str() else {
+            tracing::warn!(
+                team = %located.team,
+                task = %task,
+                path = %path.display(),
+                "member worktree path is not UTF-8; no git call was made; sending MemberFinished notice"
+            );
+            return None;
+        };
+        let worktree = match AbsolutePath::from_str(text) {
+            Ok(worktree) => worktree,
+            Err(error) => {
+                tracing::warn!(
+                    team = %located.team,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "member worktree path is invalid; no git call was made; sending MemberFinished notice"
+                );
+                return None;
+            }
+        };
+        let agent = match AgentName::from_str(&located.agent) {
+            Ok(agent) => agent,
+            Err(error) => {
+                tracing::warn!(
+                    team = %located.team,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "member agent name is invalid; no git call was made; sending MemberFinished notice"
+                );
+                return None;
+            }
+        };
+        let git = self.task_git_for(task, &worktree, &agent);
+        match git.rev_parse(&Revision::Head).await {
+            Ok(head) => Some(head),
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::GitCallFailed.as_str(),
+                    team = %located.team,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "member branch tip could not be read; sending MemberFinished notice"
+                );
+                None
+            }
+        }
+    }
+
+    /// Returns `true` when [`Owner::after_run`] would queue a [`BusNotice::MemberFinished`] notice for `task`,
+    /// so callers read the member's branch tip only when suppression can apply.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when a name of the team is not an agent name.
+    pub(super) fn would_queue_member_finished(
+        &self,
+        task: &TaskId,
+        located: &Located,
+        end: &RunEnd,
+        message: Option<&str>,
+    ) -> Result<bool, OwnerError> {
+        let Some(found) = self.parts.state.find_task(task) else {
+            return Ok(false);
+        };
+        if found.team.crew().coordinator().is_none() || found.member.owes_lead() {
+            return Ok(false);
+        }
+        Ok(matches!(
+            notice_for(found.team, located.role, found.member, end, message)?,
+            Some(told) if matches!(told.notice, BusNotice::MemberFinished { .. })
+        ))
+    }
+
     /// What the end of a run of a team's task means for the others: the coordinator is told about a member, a requester
     /// about its request; and the team is looked at.
     ///
@@ -2493,6 +2571,22 @@ impl Owner {
         located: &Located,
         end: &RunEnd,
         message: Option<&str>,
+    ) -> Result<(), OwnerError> {
+        self.after_run_with_tip(task, located, end, message, None)
+    }
+
+    /// Like [`Owner::after_run`], with `tip` holding the member's branch HEAD read asynchronously before a `DONE`
+    /// notice so a repeat `DONE` at the same tip posts no new `MemberFinished` notice.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when a name of the team is not an agent name.
+    pub(super) fn after_run_with_tip(
+        &mut self,
+        task: &TaskId,
+        located: &Located,
+        end: &RunEnd,
+        message: Option<&str>,
+        tip: Option<CommitId>,
     ) -> Result<(), OwnerError> {
         if let Some(found) = self.parts.state.find_task(task)
             && found.team.crew().coordinator().is_some()
@@ -2515,13 +2609,35 @@ impl Owner {
                 notice_for(found.team, located.role, found.member, end, message)?
             };
             if let Some(told) = told {
-                self.outbox.push_back(Outbound {
-                    team: located.team.clone(),
-                    job: BusJob::Tell {
-                        to: told.to,
-                        notice: told.notice,
-                    },
-                });
+                let suppress = if let BusNotice::MemberFinished { item, .. } = &told.notice
+                    && let Some(head) = tip
+                {
+                    if self.member_finished_tips.get(task) == Some(&head) {
+                        tracing::info!(
+                            event = LogEvent::MemberFinishedRepeat.as_str(),
+                            team = %located.team,
+                            task = %task,
+                            item = item.as_ref().map(tracing::field::display),
+                            head = %head,
+                            "member reported DONE again at the same tip; no notice sent"
+                        );
+                        true
+                    } else {
+                        self.member_finished_tips.insert(task.clone(), head);
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !suppress {
+                    self.outbox.push_back(Outbound {
+                        team: located.team.clone(),
+                        job: BusJob::Tell {
+                            to: told.to,
+                            notice: told.notice,
+                        },
+                    });
+                }
             }
             let served = self.serving.get(task).cloned();
             if let Some(served) = served
