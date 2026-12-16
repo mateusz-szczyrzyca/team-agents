@@ -1731,6 +1731,7 @@ The daemon records teams, rounds, runs and their steps and changes in `history.d
 pull requests, review and fix passes, questions, answers, controls and notifications. See
 [`docs/history.md`](docs/history.md) for `[history]` settings, read-only queries and lost-record reporting in
 `agent status`. Readers reject invalid variant fields even when SQLite constraints were bypassed.
+When one step of the daemon (a look at the teams, a tick, a request) takes longer than 10 seconds, the daemon logs `owner_busy` with the step's name: requests such as `agent status` wait for such a step to end.
 Known values from `secrets.toml` are replaced with `[REDACTED]` before history persistence, including echoed CLI output;
 secret-bearing structured identities cause counted omissions. Raw CLI output files are separate from this protection; Rust tasks no longer write `activity.jsonl`.
 Git attribution may briefly hold a run at its boundaries: each snapshot has a `2`-second budget plus bounded process cleanup;
@@ -2512,7 +2513,10 @@ opened before the relevant protocol update keep their original review rules unti
 
 For new pull requests, the lead's fix message answers every open blocking finding before `STATUS:`:
 `FINDING 3: FIXED`, or, once for a MAJOR, `FINDING 3: EXPLAINED — why the deviation is right`.
-FIXED accepts the same optional reason separators as RESOLVED. Lines for open MINOR findings are optional;
+FIXED accepts the same optional reason separators as RESOLVED. An answer written in Markdown is read too: after a list
+marker (`- `, `* `, `1. `), in bold (`**FINDING 3:** FIXED`), with a label after the number (`FINDING 3 (BLOCKER): FIXED`)
+or as `FIXED.` / `FIXED,` before its reason — but only when FIXED, EXPLAINED, SECOND OPINION or ACCEPTED follows the
+colon, so a heading or list item that only names a finding is not an answer. Lines for open MINOR findings are optional;
 FIXED is recorded, and other answers for MINOR findings are ignored. Unknown finding numbers are refused.
 A correction quotes the refused line, identifies its number and mistake, and lists the allowed forms for open blockers
 that the lead may answer. Findings awaiting an explanation verdict or a second opinion are omitted until that decision

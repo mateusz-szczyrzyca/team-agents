@@ -18,6 +18,7 @@ mod base;
 mod bound;
 mod briefing;
 mod bus_records;
+mod busy;
 mod census;
 mod check_checkout;
 mod checkpoint;
@@ -148,6 +149,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use self::briefing::{Briefed, LastMessage};
+use self::busy::OwnerStep;
 pub(crate) use self::rounds::{Pulls, PullsError};
 use self::start::{Context, Plan, StartProblem, next_number, plan, run_why};
 use self::teams::{BUS_SENDER, Outbound, Served};
@@ -1176,6 +1178,10 @@ impl Owner {
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved or is found inconsistent.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per kind of owner step; each arm carries its own start and end time for owner_busy"
+    )]
     pub(super) async fn run(mut self, mut inbox: mpsc::Receiver<Message>) -> Result<(), OwnerError> {
         self.parts.store.migrate_records().await?;
         let now = Timestamp::now(&self.parts.clock)?;
@@ -1223,24 +1229,71 @@ impl Owner {
             self.team_life().await?;
             self.drain_git_refusals().await?;
             self.start_queued().await?;
+            let pass_ended = Timestamp::now(&self.parts.clock)?;
+            self.note_busy(OwnerStep::Pass, now, pass_ended);
             tokio::select! {
                 () = self.shutdown.cancelled() => break,
-                () = self.task_git.notified() => self.drain_git_refusals().await?,
+                () = self.task_git.notified() => {
+                    let started = Timestamp::now(&self.parts.clock)?;
+                    self.drain_git_refusals().await?;
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::GitRefusals, started, ended);
+                }
                 message = inbox.recv() => match message {
-                    Some(message) => self.handle(message).await?,
+                    Some(message) => {
+                        let started = Timestamp::now(&self.parts.clock)?;
+                        let step = OwnerStep::of(&message);
+                        self.handle(message).await?;
+                        let ended = Timestamp::now(&self.parts.clock)?;
+                        self.note_busy(step, started, ended);
+                    }
                     None => break,
                 },
-                Some(joined) = self.gate_answers.join_next_with_id() => self.gate_answer_done(joined)?,
+                Some(joined) = self.gate_answers.join_next_with_id() => {
+                    let started = Timestamp::now(&self.parts.clock)?;
+                    self.gate_answer_done(joined)?;
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::GateAnswer, started, ended);
+                }
                 Some(joined) = self.census_checks.next() => {
+                    let started = Timestamp::now(&self.parts.clock)?;
                     self.census_checks.complete(joined)?;
                     self.look_at_every_team();
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::Census, started, ended);
                 },
-                Some(joined) = self.runs.join_next_with_id() => self.settle_joined(joined).await?,
-                Some(report) = next_report(&mut self.saved) => self.reported(report).await?,
-                Some(joined) = self.disk_jobs.join_next_with_id() => self.disk_job_done(joined).await,
-                Some(joined) = self.checks.join_next_with_id() => self.check_batch_done(joined).await?,
-                Some(joined) = self.request_checks.join_next_with_id() => self.request_check_done(joined).await?,
+                Some(joined) = self.runs.join_next_with_id() => {
+                    let started = Timestamp::now(&self.parts.clock)?;
+                    self.settle_joined(joined).await?;
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::RunEnd, started, ended);
+                }
+                Some(report) = next_report(&mut self.saved) => {
+                    let started = Timestamp::now(&self.parts.clock)?;
+                    self.reported(report).await?;
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::Report, started, ended);
+                }
+                Some(joined) = self.disk_jobs.join_next_with_id() => {
+                    let started = Timestamp::now(&self.parts.clock)?;
+                    self.disk_job_done(joined).await;
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::DiskJob, started, ended);
+                }
+                Some(joined) = self.checks.join_next_with_id() => {
+                    let started = Timestamp::now(&self.parts.clock)?;
+                    self.check_batch_done(joined).await?;
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::CheckBatch, started, ended);
+                }
+                Some(joined) = self.request_checks.join_next_with_id() => {
+                    let started = Timestamp::now(&self.parts.clock)?;
+                    self.request_check_done(joined).await?;
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::RequestCheck, started, ended);
+                }
                 _ = tick.tick() => {
+                    let started = Timestamp::now(&self.parts.clock)?;
                     let now = Timestamp::now(&self.parts.clock)?;
                     if alive_at.is_none_or(|last| (now.as_utc() - last.as_utc()).whole_seconds() >= HEARTBEAT_SECONDS) {
                         self.write_heartbeat(now, &mut alive_at).await;
@@ -1249,6 +1302,8 @@ impl Owner {
                     self.look_at_every_team();
                     self.judge_refused_saves().await?;
                     self.check_lead_shifts().await?;
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::Tick, started, ended);
                 }
             }
         }

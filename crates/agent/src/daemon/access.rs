@@ -109,7 +109,7 @@ fn log_refusal(request: &Request, refusal: &Refusal) {
 }
 
 /// The name of a command as the protocol writes it, for the log.
-const fn command_name(command: &Command) -> &'static str {
+pub(in crate::daemon) const fn command_name(command: &Command) -> &'static str {
     match command {
         Command::Run(_) => "run",
         Command::Status(_) => "status",
