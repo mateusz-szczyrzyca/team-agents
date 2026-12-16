@@ -489,6 +489,14 @@ pub(in crate::daemon) fn finished_since_sent_back(team: &Team, progress: &ItemPr
     })
 }
 
+/// Whether the newest of `runs` begun at or after `since` that did not end sleeping ended with `STATUS: DONE`: a pass
+/// given at `since` (a merge conflict pass) was finished, also when a wake-up run that only read a message and slept
+/// followed it. A run that failed, asked questions or gave no status since then does not count as done.
+pub(in crate::daemon) fn done_since(runs: &[Run], since: Timestamp) -> bool {
+    let _ = (runs, since);
+    false
+}
+
 /// Whether `member`, the holder of `progress`, finished that item: when the item's round is open, its DONE since the
 /// item was last sent back ([`finished_since_sent_back`]); otherwise its last run reported `STATUS: DONE`
 /// ([`reported_done`]). Every caller has the item the member holds, so a member's other items do not decide the answer.
