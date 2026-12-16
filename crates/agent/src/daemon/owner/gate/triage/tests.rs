@@ -74,11 +74,22 @@ fn write_config(daemon: &Daemon, triage: bool, bus: &str) {
 fn git(dir: &Path, args: &[&str]) {
     let output = Process::new("git")
         .current_dir(dir)
-        .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false"])
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
         .args(args)
         .output()
         .unwrap();
-    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// Gives member task 2 a real worktree on its own branch, with the identity record the bus and the git boundary read.
@@ -91,7 +102,10 @@ fn member_worktree(daemon: &Daemon) {
     let worktree = daemon.home.worktree_dir(&repo_name, &task(2));
     std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
     let branch = format!("agents/claude-2/{}-1.1", task(2));
-    git(&source, &["worktree", "add", "-q", "-b", &branch, worktree.to_str().unwrap()]);
+    git(
+        &source,
+        &["worktree", "add", "-q", "-b", &branch, worktree.to_str().unwrap()],
+    );
     agent_runtime::git::identity::capture(&daemon.home, &worktree).unwrap();
 }
 

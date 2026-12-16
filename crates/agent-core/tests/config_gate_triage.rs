@@ -14,8 +14,8 @@ mod config_gate_triage {
     fn gate_triage_is_off_by_default() {
         let config = Config::from_toml_str(&config_with("")).unwrap_or_else(|error| panic!("{error:?}"));
         assert!(!config.workers().gate_triage());
-        let config = Config::from_toml_str(&config_with("[workers]\ntries = 1\n"))
-            .unwrap_or_else(|error| panic!("{error:?}"));
+        let config =
+            Config::from_toml_str(&config_with("[workers]\ntries = 1\n")).unwrap_or_else(|error| panic!("{error:?}"));
         assert!(!config.workers().gate_triage());
     }
 

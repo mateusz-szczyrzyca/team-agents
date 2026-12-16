@@ -1621,7 +1621,10 @@ async fn an_undelivered_report_is_not_rated() {
 
 /// Settles a report of a request that has no plan step through a fake bus, as `settle_report_through_bus` does for a
 /// step: `helper-rate` answers with `rate_body` and `send` with `send_body`. Returns the history rows and the bus calls.
-async fn settle_look_up_report_through_bus(rate_body: &str, send_body: &str) -> (Vec<agent_core::log::LogEntry>, Vec<String>) {
+async fn settle_look_up_report_through_bus(
+    rate_body: &str,
+    send_body: &str,
+) -> (Vec<agent_core::log::LogEntry>, Vec<String>) {
     use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Arc;
 
