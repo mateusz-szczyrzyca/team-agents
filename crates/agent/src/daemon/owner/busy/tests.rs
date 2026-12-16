@@ -2,6 +2,7 @@
 
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
 
 use agent_core::ids::Clock;
 use agent_core::protocol::{AnswerRequest, Client, Command, StatusRequest};
@@ -162,4 +163,32 @@ async fn the_loop_logs_its_pass_and_a_slow_request_by_its_command() {
     assert!(step("pass").is_some(), "{rows:?}");
     let request = step("request").expect("the slow request is logged as owner_busy");
     assert_eq!(request.get("command").map(String::as_str), Some("status"), "{rows:?}");
+}
+
+#[tokio::test]
+async fn the_loop_logs_its_tick_and_its_gate_answer_steps() {
+    let daemon = Daemon::new(&pair_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.parts.clock = SharedClock::new(ElevenSecondClock(AtomicI64::new(0)));
+    // A finished gate answer that the owner does not track: the loop still times it as a gate_answer step.
+    owner.gate_answers.spawn(async {});
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    let (tx, rx) = mpsc::channel(8);
+    let handle = tokio::spawn(owner.run(rx));
+    // The loop runs while the inbox stays open, so its ready branches (the first tick and the gate answer) are reached in a few turns.
+    let has = |name: &str| {
+        logs.named("owner_busy")
+            .iter()
+            .any(|row| row.get("step").map(String::as_str) == Some(name))
+    };
+    let mut turns = 0;
+    while !(has("tick") && has("gate_answer")) {
+        assert!(turns < 500, "the loop did not log its tick and gate answer steps");
+        turns += 1;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    drop(tx);
+    handle.await.expect("owner task joined").expect("owner exited cleanly");
 }
