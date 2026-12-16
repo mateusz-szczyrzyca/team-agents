@@ -14,7 +14,7 @@ const ROUND: &str = "round-20261111-193900-p7w3";
 /// The history-only worker task.
 const TASK: &str = "task-20261111-193000-0001";
 
-/// Configures a fake bus and one running worker outside the state roster.
+/// Configures a sentinel bus binary and one running worker outside the state roster.
 fn fixture() -> Result<tempfile::TempDir, Box<dyn Error>> {
     let home = tempfile::tempdir()?;
     std::fs::write(
@@ -58,14 +58,15 @@ workers = ["pool-free", "pool-qwen"]
     Ok(home)
 }
 
-/// Records the exact helper-list response consumed by the fake bus.
+/// Records the on-disk helper snapshot without invoking the bus.
 fn records(home: &Path, status: &str, verdict: Option<&str>, step: Option<&str>) -> Result<(), Box<dyn Error>> {
+    std::fs::create_dir_all(home.join("bus"))?;
     std::fs::write(
-        home.join("helpers.json"),
-        serde_json::to_vec(&serde_json::json!([{
+        home.join("bus/state.json"),
+        serde_json::to_vec(&serde_json::json!({"helpers": {"7": {
             "id": 7, "from": "codex-1", "from_task": "task-20261111-193002-k3x9", "repo": "example", "branch": "agents/member/work",
             "status": status, "worker": "pool-qwen", "helper_task": TASK, "step": step, "request": "Implement", "verdict": verdict
-        }]))?,
+        }}}))?,
     )?;
     Ok(())
 }
@@ -120,7 +121,7 @@ async fn get(home: &Path, path: &str) -> Result<(StatusCode, String), Box<dyn Er
 }
 
 #[tokio::test]
-async fn worker_pages_show_step_and_rating_and_read_bus_once() -> Result<(), Box<dyn Error>> {
+async fn worker_pages_show_step_and_rating_without_invoking_the_bus() -> Result<(), Box<dyn Error>> {
     let home = fixture()?;
     for (verdict, expected) in [
         (None, "not rated yet"),
@@ -149,11 +150,7 @@ async fn worker_pages_show_step_and_rating_and_read_bus_once() -> Result<(), Box
                 .ok_or("row end")?;
             assert!(row.contains("step 1.1"), "{path}: {row}");
             assert!(row.contains(expected), "{path}: {row}");
-            assert_eq!(
-                std::fs::read_to_string(home.path().join("bus-calls"))?,
-                "call\n",
-                "{path}"
-            );
+            assert_eq!(std::fs::read_to_string(home.path().join("bus-calls"))?, "", "{path}");
         }
     }
     records(home.path(), "done", None, None)?;
@@ -177,14 +174,14 @@ async fn main_page_lists_pool_in_configuration_order_with_free_and_serving_links
     assert!(pool.find("/model/pool-free") < pool.find("/model/pool-qwen"));
     assert!(pool.contains("free"));
     assert!(pool.contains(&format!("serving <a href=\"/team/{TEAM}\">{TEAM}</a> (step 2.1)")));
-    assert_eq!(std::fs::read_to_string(home.path().join("bus-calls"))?, "call\n");
+    assert!(!home.path().join("bus-calls").exists());
     Ok(())
 }
 
 #[tokio::test]
 async fn bus_failure_keeps_worker_pages_and_adds_one_warning() -> Result<(), Box<dyn Error>> {
     let home = fixture()?;
-    std::fs::write(home.path().join("fail-bus"), "")?;
+    std::fs::write(home.path().join("bus/state.json"), "{")?;
     for path in [
         "/".to_owned(),
         "/fragment/teams-now".to_owned(),
