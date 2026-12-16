@@ -1018,6 +1018,7 @@ fn emit_the_names_of_the_daemon_causes(daemon: &Daemon) {
         LogEvent::PackedRefsNotRelocated,
         LogEvent::CliSettingsChanged,
         LogEvent::BaseRefMoved,
+        LogEvent::OwnerBusy,
     ] {
         daemon.clock.advance(time::Duration::seconds(1));
         match variant.level() {
@@ -1864,6 +1865,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     crate::daemon::owner::records_tests::record_records_moved(&mut observed).await;
     record_gate_dropped(&mut observed).await;
     record_member_finished_repeat(&mut observed).await;
+    record_owner_busy(&mut observed).await;
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
     assert_eq!(
@@ -2668,6 +2670,18 @@ async fn record_gate_dropped(observed: &mut BTreeSet<LogEvent>) {
     assert_eq!(row.task(), Some(&task(4)));
     assert_eq!(row.team(), Some(&team_id(0)));
     observed.insert(LogEvent::GateDropped);
+}
+
+/// Provokes [`LogEvent::OwnerBusy`]: a step of the owner that took 15 seconds is logged by the production
+/// `note_busy`, under the history layer of this test.
+async fn record_owner_busy(observed: &mut BTreeSet<LogEvent>) {
+    let daemon = Daemon::new(&solo_state(), None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let started = agent_core::state::Timestamp::now(&daemon.clock).unwrap();
+    daemon.clock.advance(time::Duration::seconds(15));
+    let ended = agent_core::state::Timestamp::now(&daemon.clock).unwrap();
+    owner.note_busy(crate::daemon::owner::busy::OwnerStep::Tick, started, ended);
+    observed.insert(LogEvent::OwnerBusy);
 }
 
 /// Provokes [`LogEvent::MemberFinishedRepeat`] by running a member that reports DONE twice at the same branch tip.
