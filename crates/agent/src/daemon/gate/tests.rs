@@ -4741,3 +4741,67 @@ async fn a_queue_without_a_merge_lane_takes_the_harness_own_gate_on_its_one_lane
 
     assert_eq!(jobs.try_recv().unwrap().task, task(1));
 }
+
+#[tokio::test]
+async fn a_merge_gate_that_is_ready_with_a_member_gate_starts_before_it_on_a_free_slot() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(2);
+    rig.worktree(3);
+    let order = rig.home.root().join("order");
+    let (queue, lanes) = lanes();
+    let (member_job, member) = rig.job(2, &appending(&order, None), LONG);
+    queue.enqueue(member_job).unwrap();
+    let (own_job, own) = rig.job(3, &appending(&order, None), LONG);
+    queue.enqueue_merge(own_job).unwrap();
+    let service = tokio::spawn(run_with_lanes_under(
+        lanes,
+        rig.parts(),
+        GateConfiguration {
+            build: Build::default(),
+            verify: rig.verify,
+        },
+        rig.shutdown.clone(),
+    ));
+
+    assert_eq!(recorded(own).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(member).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(order_of(&order), vec![task(3).to_string(), task(2).to_string()]);
+    service.abort();
+}
+
+#[tokio::test]
+async fn a_member_gate_that_is_ready_with_a_reviewer_gate_starts_before_it_on_a_free_slot() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(2);
+    rig.worktree(4);
+    let mut state = crate::fixtures::team_state();
+    state
+        .find_task_mut(&task(4))
+        .unwrap()
+        .1
+        .begin_run(crate::fixtures::run(4), crate::fixtures::at(1), None)
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+    let order = rig.home.root().join("order");
+    let (queue, lanes) = lanes();
+    let (reviewer_job, reviewer) = rig.job(4, &appending(&order, None), LONG);
+    queue.enqueue(reviewer_job).unwrap();
+    let (member_job, member) = rig.job(2, &appending(&order, None), LONG);
+    queue.enqueue(member_job).unwrap();
+    let service = tokio::spawn(run_with_lanes_under(
+        lanes,
+        rig.parts(),
+        GateConfiguration {
+            build: Build::default(),
+            verify: rig.verify,
+        },
+        rig.shutdown.clone(),
+    ));
+
+    assert_eq!(recorded(member).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(reviewer).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(order_of(&order), vec![task(2).to_string(), task(4).to_string()]);
+    service.abort();
+}
