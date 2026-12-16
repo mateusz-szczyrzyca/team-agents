@@ -918,6 +918,8 @@ pub(super) struct Owner {
     /// The git results that depend only on commits, computed once per commit while the daemon runs; empty after a
     /// restart.
     git_memo: git_memo::GitMemo,
+    /// The server's base commits read during the current pass of `team_life`; closed outside a pass.
+    base_tips: base::PassBaseTips,
     /// Where what happens is recorded for good; off for an owner that runs without one.
     history: History,
     /// Cancelled when the daemon is to stop: the runs it starts stop with it.
@@ -1079,6 +1081,7 @@ impl Owner {
             github: HashMap::new(),
             watch: Box::default(),
             git_memo: git_memo::GitMemo::default(),
+            base_tips: base::PassBaseTips::default(),
             history: History::disabled(),
             shutdown,
             was_low_space: false,

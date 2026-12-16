@@ -912,6 +912,9 @@ impl Owner {
 pub(super) use self::prompts::{Addition, SectionError, sections_for_in};
 
 #[cfg(test)]
+#[path = "rounds/tests/base_tip_passes.rs"]
+mod base_tip_passes;
+#[cfg(test)]
 #[path = "rounds/tests/checks.rs"]
 mod checks_tests;
 #[cfg(test)]
