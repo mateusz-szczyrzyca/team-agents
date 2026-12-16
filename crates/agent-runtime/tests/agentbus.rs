@@ -19,9 +19,9 @@ mod agentbus_commands {
     use agent_core::ids::{AgentName, BranchName, TaskId, TeamId};
     use agent_runtime::agentbus::{
         AgentBus, AgentBusError, BoardItemId, BoardLevel, BoardStatus, BusCommand, BusMember, BusTier, CheckpointKey,
-        Delegation, DelegationStatus, DelegationUpdate, FailureClass, FieldName, InvTransition, Investigation,
-        InvestigationKind, MemberState, NewBoardItem, NewMember, NewTeam, NoticeKind, Outgoing, Recipient, RequestId,
-        TaskRequest, Woken,
+        Delegation, DelegationStatus, DelegationUpdate, FailureClass, FieldName, HelperRated, HelperVerdict,
+        InvTransition, Investigation, InvestigationKind, MemberState, NewBoardItem, NewMember, NewTeam, NoticeKind,
+        Outgoing, Recipient, RequestId, StepRequest, TaskRequest, Woken,
     };
     use agent_runtime::process::CaptureError;
     use rustix::fs::{FlockOperation, flock};
@@ -1737,5 +1737,71 @@ mod agentbus_commands {
             .unwrap();
         let next = fixture.bus.inv_next(max, slots).await.unwrap().unwrap();
         assert_eq!((next.id, next.from_task), (first, task("1111")));
+    }
+
+    /// A dispatcher that accepts every plan check: it answers `ACCEPTED`, as `agent _delegation-check` does for a
+    /// step of a plan that has its four pieces. Written once, like [`recording_dispatcher`].
+    fn accepting_dispatcher() -> &'static Path {
+        static SCRIPT: OnceLock<PathBuf> = OnceLock::new();
+        SCRIPT.get_or_init(|| {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+
+            let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("accepting-dispatcher");
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o755)
+                .open(&path)
+                .unwrap();
+            file.write_all(b"#!/bin/sh\necho ACCEPTED\n").unwrap();
+            file.sync_all().unwrap();
+            drop(file);
+            path
+        })
+    }
+
+    #[tokio::test]
+    async fn helper_rate_rates_a_request_of_the_harness_once() {
+        // The team's worker is asleep with nothing to read, so it is free for the step.
+        let fixture = with_team().await;
+        read_messages_as(&fixture, "gemini-1", "ccc3").await;
+        fixture
+            .bus
+            .team_set(&team_id(), &agent("gemini-1"), MemberState::Sleeping)
+            .await
+            .unwrap();
+        let worktree = tempfile::tempdir().unwrap();
+        let mut request = delegation("Write the guide.");
+        request.worktree = abs(worktree.path());
+        request.dispatcher = Program::from_str(accepting_dispatcher().to_str().unwrap()).unwrap();
+        request.step = Some(StepRequest {
+            plan: abs(&worktree.path().join(".agent").join("plan.md")),
+            step: "1.1".parse().unwrap(),
+            files: "docs/guide.md".to_owned(),
+            check: "exists docs/guide.md".to_owned(),
+            doing: "Write the guide.".to_owned(),
+            goal: "Explain the guide.".to_owned(),
+            steps: "Write the guide.".to_owned(),
+            returns: "A commit.".to_owned(),
+        });
+        let id = fixture.bus.delegate(&request).await.unwrap();
+
+        let first = fixture.bus.helper_rate(id, HelperVerdict::Used, "n").await.unwrap();
+        let second = fixture
+            .bus
+            .helper_rate(id, HelperVerdict::Discarded, "m")
+            .await
+            .unwrap();
+        let records = fixture.bus.helper_records(true).await.unwrap();
+        let record = records
+            .iter()
+            .find(|record| record.entry.id == id)
+            .expect("the request is listed");
+
+        assert_eq!(first, HelperRated::Rated);
+        assert_eq!(second, HelperRated::Kept);
+        assert_eq!(record.verdict, Some(HelperVerdict::Used));
     }
 }

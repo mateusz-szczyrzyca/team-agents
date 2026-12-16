@@ -1058,6 +1058,16 @@ impl TryFrom<String> for HelperVerdict {
     }
 }
 
+/// What `helper-rate` answered: the request was rated, or it kept the rating it had (an agent's own request, or one
+/// already rated).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelperRated {
+    /// The harness's verdict was recorded.
+    Rated,
+    /// The request was not rated: it was an agent's own, or it had a verdict already.
+    Kept,
+}
+
 /// A worker request as `helper-list --json` lists it, with what [`HelperEntry`] leaves out: the worker's task and the
 /// requester's verdict on the result.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -1662,6 +1672,19 @@ impl AgentBus {
             .flag_if("--task", update.task.as_ref().map(TaskId::as_str))
             .flag_if("--summary", update.summary.as_ref());
         self.run(BusCommand::HelperSet, args, None).await.map(drop)
+    }
+
+    /// Rates a worker request the harness made: `helper-rate`. Stub: RED.
+    ///
+    /// # Errors
+    /// [`AgentBusError`]; [`FailureClass::NotFound`] for a request that does not exist.
+    pub async fn helper_rate(
+        &self,
+        _request: RequestId,
+        _verdict: HelperVerdict,
+        _note: &str,
+    ) -> Result<HelperRated, AgentBusError> {
+        Ok(HelperRated::Kept)
     }
 
     /// Changes an owned request and atomically publishes its final notice on settlement.
