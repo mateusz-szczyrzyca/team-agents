@@ -7,7 +7,7 @@ use agent_core::ids::BranchName;
 use agent_core::kinds::{CliKind, Role, Tier};
 use agent_core::state::CommitId;
 use agent_core::status::TaskStatus;
-use agent_runtime::git::{CommitIdentity, Git};
+use agent_runtime::git::{CommitIdentity, Git, GitError, GitOperation};
 
 use crate::daemon::owner::fixture::{Daemon, pair_state};
 use crate::fixtures::{at, repo, run, task, team_id};
@@ -261,17 +261,27 @@ async fn a_failed_lookup_is_not_kept() {
     owner.base_tips.open();
     let hidden = rig.dir.path().join("hidden.git");
     std::fs::rename(&rig.origin, &hidden).unwrap();
-    owner
+    let error = owner
         .base_tip(&repo(), &rig.git, &main_branch())
         .await
         .expect_err("the origin is unreachable");
+    assert!(
+        matches!(
+            error,
+            GitError::Failed {
+                operation: GitOperation::Fetch,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
 
     std::fs::rename(&hidden, &rig.origin).unwrap();
     assert_eq!(
         owner.base_tip(&repo(), &rig.git, &main_branch()).await.unwrap(),
         rig.first
     );
-    assert_eq!(remote_calls(&rig.trace).0, 2);
+    assert_eq!(remote_calls(&rig.trace), (2, 1));
 }
 
 #[tokio::test]
