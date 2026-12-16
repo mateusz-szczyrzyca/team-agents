@@ -304,3 +304,24 @@ async fn team_life_leaves_the_base_tip_memo_closed_when_it_returns_early() {
     owner.base_tips.keep(&repo(), &main_branch(), &rig.first);
     assert_eq!(owner.base_tips.get(&repo(), &main_branch()), None);
 }
+
+#[test]
+fn forgetting_one_repository_keeps_the_others_and_forgets_every_base_branch_of_it() {
+    let memo = super::PassBaseTips::default();
+    memo.open();
+    let other: agent_core::config::RepoName = "elsewhere".parse().unwrap();
+    let dev: BranchName = "dev".parse().unwrap();
+    let on_main: CommitId = "1".repeat(40).parse().unwrap();
+    let on_dev: CommitId = "2".repeat(40).parse().unwrap();
+    let elsewhere: CommitId = "3".repeat(40).parse().unwrap();
+    memo.keep(&repo(), &main_branch(), &on_main);
+    memo.keep(&repo(), &dev, &on_dev);
+    memo.keep(&other, &main_branch(), &elsewhere);
+    assert_eq!(memo.get(&repo(), &main_branch()), Some(on_main.clone()));
+    assert_eq!(memo.get(&repo(), &dev), Some(on_dev.clone()));
+
+    memo.forget(&repo());
+    assert_eq!(memo.get(&repo(), &main_branch()), None);
+    assert_eq!(memo.get(&repo(), &dev), None);
+    assert_eq!(memo.get(&other, &main_branch()), Some(elsewhere));
+}
