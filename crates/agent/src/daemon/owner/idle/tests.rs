@@ -947,3 +947,54 @@ async fn a_task_that_fails_at_a_git_boundary_loses_its_warm_check_build() {
 }
 
 use std::str::FromStr as _;
+
+/// The ended marker that goes with the warm build directory `warm`, as the runtime writes it.
+fn ended_marker_of(warm: &std::path::Path) -> std::path::PathBuf {
+    let name = warm.file_name().unwrap().to_str().unwrap();
+    warm.with_file_name(format!("{name}.ended"))
+}
+
+/// Waits until `path` has kept its state (present or absent) for a while: the background steps of the status changes
+/// before it have run by then. Returns that state.
+async fn wait_until_settled(path: &std::path::Path) -> bool {
+    let mut last = path.exists();
+    let mut unchanged = 0;
+    for _ in 0..2000 {
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        let now = path.exists();
+        if now != last {
+            last = now;
+            unchanged = 0;
+        } else {
+            unchanged += 1;
+            if unchanged == 50 {
+                return now;
+            }
+        }
+    }
+    panic!("{} keeps changing", path.display());
+}
+
+#[tokio::test]
+async fn a_resume_right_after_an_end_leaves_no_ended_marker() {
+    let state = idle_pair_state();
+    let daemon = Daemon::new(&state, None);
+    let warm = daemon.home.check_build_dir(&task(1));
+    std::fs::create_dir_all(warm.join("target")).unwrap();
+    std::fs::write(warm.join("target/built"), "built").unwrap();
+    let marker = ended_marker_of(&warm);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut events = Vec::new();
+
+    // The task is resumed before the end has finished: the resume must not overtake the end, or the marker that the
+    // end writes stays behind for a task that runs again.
+    owner
+        .move_to(&task(1), &team_id(0), TaskStatus::Stopped, &mut events)
+        .unwrap();
+    owner
+        .move_to(&task(1), &team_id(0), TaskStatus::Queued, &mut events)
+        .unwrap();
+
+    assert!(!wait_until_settled(&marker).await, "the resumed task keeps an ended marker");
+}
+
