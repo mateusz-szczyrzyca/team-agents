@@ -6,6 +6,7 @@
 
 use std::io;
 use std::num::NonZeroU32;
+use std::path::Path;
 
 use agent_core::ids::TaskId;
 use agent_core::log::LogEvent;
@@ -26,6 +27,9 @@ pub(super) enum Unasked {
     Checks,
     /// The run wrote or changed an open questions file at the task's next question number.
     File,
+    /// The run wrote or changed a file at the task's next question number that is not a questions file in the form:
+    /// the questions end sends the agent back to rewrite it.
+    Unparsed,
 }
 
 /// What a task's next questions file held when its run was planned.
@@ -130,20 +134,44 @@ impl Owner {
                 return None;
             }
             Err(error) => {
-                tracing::debug!(
+                if !unparsed_changed(at_start, next, &path).await {
+                    tracing::debug!(
+                        team = %located.team,
+                        task = %task,
+                        path = %path.display(),
+                        error = %error_chain(&error),
+                        "questions file unreadable or invalid while checking for unasked questions"
+                    );
+                    return None;
+                }
+                // The agent believes it asked: put the file through the questions end, which sends it back to rewrite
+                // the file in the form instead of leaving it waiting for an answer nobody was asked for (#923).
+                tracing::warn!(
+                    event = LogEvent::QuestionsFileInvalid.as_str(),
                     team = %located.team,
                     task = %task,
                     path = %path.display(),
                     error = %error_chain(&error),
-                    "questions file unreadable or invalid while checking for unasked questions"
+                    "a run that ended DONE or SLEEPING wrote a questions file that is not in the form: it is handled as questions"
                 );
-                return None;
+                return Some((next, Unasked::Unparsed));
             }
         };
         if loaded.file.is_answered() || !changed_since_start(at_start, next, &loaded.text) {
             return None;
         }
         Some((next, Unasked::File))
+    }
+}
+
+/// Whether a file at `next` that is not a questions file in the form was written or changed since the run was planned:
+/// by its raw text when it reads as text within the limit, otherwise only when no file was there at the start.
+async fn unparsed_changed(at_start: Option<(NonZeroU32, AtStart)>, next: NonZeroU32, path: &Path) -> bool {
+    match read_text_file(path, MAX_QUESTIONS_BYTES).await {
+        Ok(Some(file)) => changed_since_start(at_start, next, &file.text),
+        // The file went away after the read that failed: there is nothing left to ask.
+        Ok(None) => false,
+        Err(_) => at_start.is_none_or(|(number, snapshot)| number == next && snapshot == AtStart::Absent),
     }
 }
 

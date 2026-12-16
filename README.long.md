@@ -2261,7 +2261,8 @@ running and says so. If that run ends without asking them (no status, a crash, a
 already saved is kept for the next run: when it asks the same number again, your answer is taken as soon as it ends with
 its questions. Only a copy you have not changed is removed before the next run. A run that ends `DONE` or `SLEEPING` while the questions file it was told to use is open, and was
 written or changed during that run, is taken as `QUESTIONS` (a stale open file left from before the run is not asked
-and stays untouched). Likewise, a lead woken to put the checks question has it put to you when that run ends `DONE` or
+and stays untouched); so is a file written or changed during that run that is not in the form of a questions file, which
+is then sent back to the agent with the reason like any file the daemon cannot read (log event `questions_file_invalid`, warn). Likewise, a lead woken to put the checks question has it put to you when that run ends `DONE` or
 `SLEEPING`, so any answers saved during the run are adopted too. Answering `a)` to a plan question settles the `DONE` the asked run reported directly — no new run starts, except for a coordinator. An answer such as `ok — a) go on as it is` or `OK, a` counts as option `a)` too, while `ok — b)` still sends the run back once more. A task that waits for answers is not stopped, paused or resumed: answer it first. Every
 control is written to the activity log of each task it reached, with who did it, and `agent status` shows the new status.
 Before the harness writes its own question, any different copy that already has its number is renamed to
