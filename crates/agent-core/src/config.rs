@@ -886,9 +886,18 @@ pub struct WorkerSettings {
     steps_per_task: u32,
     /// Minutes before an unassigned step returns to its holder; zero disables the deadline.
     step_wait_minutes: u64,
+    /// Whether a failed gate that ended after its member's or coordinator's run is given to a worker to read.
+    gate_triage: bool,
 }
 
 impl WorkerSettings {
+    /// Whether a worker reads the log of a failed gate that ended after its member's run and reports the failures; `false`
+    /// keeps the holder's own reading of the log.
+    #[must_use]
+    pub const fn gate_triage(&self) -> bool {
+        false
+    }
+
     /// Maximum automatically assigned unfinished steps of one holder's task; `0` disables assignment.
     #[must_use]
     pub const fn steps_per_task(&self) -> u32 {
@@ -928,6 +937,7 @@ impl Default for WorkerSettings {
             wait_seconds: DEFAULT_WORKERS_WAIT_SECONDS,
             steps_per_task: DEFAULT_WORKERS_STEPS_PER_TASK,
             step_wait_minutes: DEFAULT_WORKERS_STEP_WAIT_MINUTES,
+            gate_triage: false,
         }
     }
 }
@@ -946,6 +956,8 @@ struct RawWorkerSettings {
     steps_per_task: u32,
     /// Minutes before an unassigned step returns to its holder; zero disables the deadline.
     step_wait_minutes: u64,
+    /// See [`WorkerSettings::gate_triage`]; `false` when the key is absent.
+    gate_triage: bool,
 }
 
 impl Default for RawWorkerSettings {
@@ -957,6 +969,7 @@ impl Default for RawWorkerSettings {
             wait_seconds: defaults.wait_seconds,
             steps_per_task: defaults.steps_per_task,
             step_wait_minutes: defaults.step_wait_minutes,
+            gate_triage: defaults.gate_triage,
         }
     }
 }
@@ -1587,6 +1600,7 @@ fn check_workers(workers: RawWorkerSettings) -> Result<WorkerSettings, ConfigErr
         wait_seconds: workers.wait_seconds,
         steps_per_task: workers.steps_per_task,
         step_wait_minutes: workers.step_wait_minutes,
+        gate_triage: workers.gate_triage,
     })
 }
 
