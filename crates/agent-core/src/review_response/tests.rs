@@ -224,3 +224,46 @@ fn invalid_numeric_labels_remain_in_the_refused_source_without_inventing_a_numbe
         );
     }
 }
+
+// #849: a lead that writes its answers as Markdown list items or in bold is read, not refused three times.
+#[test]
+fn answers_in_markdown_list_items_and_emphasis_are_read() {
+    let number = |n| NonZeroU32::new(n).unwrap();
+    let open = [
+        (number(3), Severity::Blocker, false),
+        (number(4), Severity::Blocker, false),
+        (number(5), Severity::Blocker, false),
+        (number(6), Severity::Major, false),
+        (number(7), Severity::Blocker, false),
+    ];
+    let text = "Summary of the fixes:\n\
+                - FINDING 3: FIXED. `skip_task_entry` now logs the path\n\
+                **FINDING 4:** FIXED — the warning names the entry\n\
+                - **FINDING 5 (BLOCKER): FIXED.**\n\
+                1. FINDING 6: EXPLAINED — the spec asks for it\n\
+                * FINDING 7 [BLOCKER]: FIXED, both lanes drain first\n\
+                STATUS: DONE";
+    assert_eq!(
+        parse_lead(text, &open),
+        Ok(vec![
+            (number(3), Response::Fixed),
+            (number(4), Response::Fixed),
+            (number(5), Response::Fixed),
+            (number(6), Response::Explained("the spec asks for it".into())),
+            (number(7), Response::Fixed),
+        ])
+    );
+}
+
+#[test]
+fn prose_and_headings_that_mention_a_finding_are_still_no_answer() {
+    let open = [(NonZeroU32::new(3).unwrap(), Severity::Blocker, false)];
+    for text in [
+        "- FINDING 3 took the longest\nSTATUS: DONE",
+        "## FINDING 3: the lock priority\nSTATUS: DONE",
+        "- **FINDING 3 (BLOCKER):** the lanes were starved\nSTATUS: DONE",
+    ] {
+        let error = parse_lead(text, &open).unwrap_err();
+        assert_eq!(error.detail.mistake, AnswerMistake::Missing, "{text}");
+    }
+}

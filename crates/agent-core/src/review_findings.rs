@@ -377,6 +377,65 @@ fn read_answer(value: &str, severity: Severity, pending: Option<bool>) -> Option
     }
 }
 
+/// The keywords that begin a lead's answer; a line in Markdown form is read as an answer only after one of them, so
+/// that a heading or a list item that merely names a finding stays prose.
+const LEAD_KEYWORDS: [&str; 4] = ["FIXED", "EXPLAINED", "SECOND OPINION", "ACCEPTED"];
+
+/// A lead's answer line in the plain form `FINDING <n>: <answer>` that the readers take, when `line` writes it in
+/// Markdown (#849): after a list marker or heading marks, in bold, with a bracketed label after the number such as
+/// `(BLOCKER)`, or as `FIXED.` / `FIXED,` before its reason. Any other line comes back as it is, so a line the
+/// readers refuse today is refused the same way.
+pub(crate) fn lead_answer_line(line: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = line.trim();
+    let unmarked = strip_list_marker(trimmed.trim_start_matches('#').trim_start());
+    let plain = if unmarked.starts_with("**FINDING ") {
+        unmarked.replace("**", "")
+    } else {
+        unmarked.to_owned()
+    };
+    let Some((label, value)) = plain.strip_prefix("FINDING ").and_then(|rest| rest.split_once(':')) else {
+        return std::borrow::Cow::Borrowed(line);
+    };
+    let label = label.trim();
+    let (number, tag) = label
+        .split_once(' ')
+        .map_or((label, ""), |(number, tag)| (number, tag.trim()));
+    let bracketed = |open: char, close: char| tag.starts_with(open) && tag.ends_with(close);
+    let value = value.trim();
+    let answer = value
+        .strip_prefix("FIXED")
+        .and_then(|tail| tail.strip_prefix('.').or_else(|| tail.strip_prefix(',')))
+        .map_or_else(
+            || value.to_owned(),
+            |reason| match reason.trim() {
+                "" => "FIXED".to_owned(),
+                reason => format!("FIXED — {reason}"),
+            },
+        );
+    let normalized = format!("FINDING {number}: {answer}");
+    if number.is_empty()
+        || !number.bytes().all(|byte| byte.is_ascii_digit())
+        || !(tag.is_empty() || bracketed('(', ')') || bracketed('[', ']'))
+        || !LEAD_KEYWORDS.iter().any(|keyword| answer.starts_with(keyword))
+        || normalized == trimmed
+    {
+        return std::borrow::Cow::Borrowed(line);
+    }
+    std::borrow::Cow::Owned(normalized)
+}
+
+/// `line` without a leading Markdown list marker (`- `, `* `, `+ `, `1. `, `1) `).
+fn strip_list_marker(line: &str) -> &str {
+    if let Some(rest) = ["- ", "* ", "+ "].iter().find_map(|marker| line.strip_prefix(marker)) {
+        return rest.trim_start();
+    }
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    line.get(digits..)
+        .filter(|_| digits > 0)
+        .and_then(|rest| rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")))
+        .map_or(line, str::trim_start)
+}
+
 /// Whether a fixed-outcome keyword is bare or followed by a nonempty optional reason.
 pub(crate) fn accepts_reason(value: &str, keyword: &str) -> bool {
     value == keyword
