@@ -154,6 +154,12 @@ Both parse with `TaskList::parse`.
   `worker_steps_unread` once, so an existing team keeps running. Before the item's first run the harness seeds
   stage `1. Worker steps` in its plan; see [the plan guide](plan.md). A seeded step must keep its number and title,
   or be given up with `[-]` and a reason. A run reporting `STATUS: DONE` that drops or renames one is sent back.
+
+  Good worker steps: a documentation or `changes/next.md` line; a new test written from a description that names
+  its cases (the RED commit that holds it stays the holder's); a mechanical edit (a rename, a regenerated golden
+  file, a prompt text, a catalogue entry); a read-only fact check, whose `Files:` names what the worker reads and
+  whose `Check:` is a command that shows the fact: the worker commits nothing and its answer reaches the holder as
+  a report. Never a design choice, and never a step whose check is `reviewer`.
 - **`Share: TEXT`** — an indented line inside an item (spaces or tabs), after the item line. The text after the label,
   trimmed, is one share of the item, and the shares keep the order of the lines. The line also stays in the item's
   description and parts, where the holder reads it. A line with no text after the label is no share and no error.
