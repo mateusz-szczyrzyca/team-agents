@@ -717,3 +717,39 @@ async fn remove_retained_also_removes_the_ended_marker_of_the_task() {
         .expect("remove the warm build");
     assert!(!marker.exists());
 }
+
+#[test]
+fn if_present_turns_not_found_into_none_and_keeps_other_errors() {
+    let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+    let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+
+    assert_eq!(super::if_present(Ok(7_u8)).expect("a value is kept"), Some(7));
+    assert_eq!(super::if_present::<u8>(Err(missing)).expect("NotFound is not a failure"), None);
+    let kind = super::if_present::<u8>(Err(denied))
+        .expect_err("a denied path is still a failure")
+        .kind();
+    assert_eq!(kind, std::io::ErrorKind::PermissionDenied);
+}
+
+#[tokio::test]
+async fn concurrent_removals_of_one_warm_build_both_succeed() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let warm = dir.path().join("check-build").join("task");
+    let locked = warm.join("target").join("locked");
+    std::fs::create_dir_all(&locked).expect("build directory");
+    std::fs::write(locked.join("file"), "built").expect("build file");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).expect("read-only directory");
+
+    // Which of the two calls removes the tree and which finds it gone depends on how they interleave; both must
+    // succeed in every interleaving.
+    let (first, second) = tokio::join!(
+        super::remove_retained(warm.clone()),
+        super::remove_retained(warm.clone())
+    );
+
+    first.expect("the first removal succeeds");
+    second.expect("the second removal succeeds");
+    assert!(!warm.exists());
+}

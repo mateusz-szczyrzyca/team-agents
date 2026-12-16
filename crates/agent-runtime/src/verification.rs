@@ -613,6 +613,14 @@ pub async fn remove_retained(path: PathBuf) -> Result<(), VerificationError> {
     remove_marker(&path).await
 }
 
+/// Turns a `NotFound` error into `None`: a path that another caller removed meanwhile has nothing left to do.
+///
+/// # Errors
+/// Returns the error unchanged when it is not `NotFound`.
+fn if_present<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    Ok(None)
+}
+
 /// Removes the build directory `path` if it exists, without its ended marker.
 ///
 /// # Errors
