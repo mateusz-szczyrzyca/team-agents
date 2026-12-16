@@ -252,7 +252,11 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   `skills/synced` holds skills the CLI loads. This accepted gap allows ordinary Claude synchronization;
   separating synced state from trusted inputs belongs to a later item. Every other plugin and skill path
   remains protected. Existing retained baseline records remain readable without rewriting them.
-  Codex protects `config.toml`, `AGENTS.md`, rules, skills, prompts, hooks and plugins. Gemini protects
+  Codex protects `config.toml`, `AGENTS.md`, rules, skills, prompts, hooks and plugins. Three trees under
+  `plugins` are left to the CLI: `plugins/cache`, `plugins/.remote-plugin-install-staging` and
+  `plugins/.marketplace-plugin-source-staging`, where Codex (0.166 and later) syncs OpenAI's curated plugins by
+  itself, which would otherwise fail every Codex run. Files there are neither compared nor repaired, so a run can
+  leave content there; `config.toml`, which enables a plugin, stays protected. Gemini protects
   `settings.json`, `GEMINI.md`, extensions, commands, hooks, policies, skills and agents. OpenCode protects
   its XDG configuration directory, plus `OPENCODE_CONFIG_DIR` and `OPENCODE_CONFIG` when set. The `node_modules`
   directory in each OpenCode configuration directory is left to the CLI: OpenCode installs its plugin SDK's
@@ -1399,7 +1403,7 @@ The daemon reads the file at the end of every run and keeps each new version in 
 `[plan] roles` that ends `STATUS: DONE` while its plan is missing, does not parse, has a step still to do or in hand,
 lost a step of its last version, or has a done step whose check failed (`mismatch`, sent back with the step, its check,
 the reason and up to 40 trailing lines of output) goes back to the same agent with the reason, at most `[plan] bounces`
-times per item (default 3; `0` only records); after that you are asked once, in the task's questions file, whether to go
+times in a row (a run whose plan is accepted at `DONE` starts the count again, so a fix pass after review has its own) (default 3; `0` only records); after that you are asked once, in the task's questions file, whether to go
 on as it is or send it back once more. A step whose check matches `[plan] check_refuse` stays `declared`, and the task's
 next run is told once in its prompt that the gate is never a step's check. Tasks created before plans were checked are never
 sent back. The plan belongs to the item: a task's first run for another item (the next item of a member, the next part of a split) is judged as a first plan, with the send-backs and the "go on" of the item before closed, and is told in its prompt that its plan starts anew ([`docs/plan.md`](docs/plan.md)). When the harness seeded worker steps, the prompt instead tells the run to keep stage 1 and extend that plan. A step counts as renamed only when no earlier version gave its ID that title. The plan is kept out of git and out of the pull request: a plan an agent commits by mistake is taken out of

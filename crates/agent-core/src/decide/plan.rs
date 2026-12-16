@@ -214,7 +214,7 @@ pub fn decide_plan_for_item(
     if keeping.stage() == PlanStage::Released {
         return PlanVerdict::Accept;
     }
-    let limit = facts.policy.bounces().saturating_add(keeping.granted());
+    let limit = keeping.limit(facts.policy.bounces());
     if limit == 0 {
         return PlanVerdict::Accept;
     }
@@ -267,7 +267,7 @@ pub fn decide_plan_for_item(
         (None, Some(mismatch)) => mismatch,
         (None, None) => return PlanVerdict::Accept,
     };
-    if keeping.sent_back() < limit {
+    if keeping.spent() < limit {
         PlanVerdict::SendBack(reason)
     } else {
         PlanVerdict::AskHuman(reason)

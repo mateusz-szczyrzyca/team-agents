@@ -9,6 +9,16 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.349.0 · agent-core 0.299.0 — 16.12.2026 — PR #921
+
+### Bug fixes
+- [agent] [agent-core] A fix pass after a review no longer asks you about the plan at its first send-back: once a run's plan was accepted at `DONE`, the next send-back starts a new count of `[plan] bounces`.
+
+## agent-runtime 0.250.0 — 16.12.2026 — PR #922
+
+### Bug fixes
+- [agent-runtime] Codex runs are no longer failed a minute after start because the Codex CLI downloads OpenAI's curated plugins into its own cache; that cache is left to the CLI, while `config.toml` stays protected.
+
 ## agent-core 0.298.0 — 16.12.2026 — PR #920
 
 ### Bug fixes
