@@ -258,6 +258,16 @@ pub(super) struct GateLanes {
     pub(super) merge: mpsc::Receiver<GateJob>,
 }
 
+/// What a service run keeps from the daemon besides its lanes and its gate parts.
+pub(super) struct ServiceSupport {
+    /// The history the gates are recorded in.
+    pub(super) history: History,
+    /// The task git the gates read the task's checkout state with.
+    pub(super) task_git: agent_runtime::git::task::TaskGit,
+    /// The harness's prompt texts; `None` when the run has none and the service keeps its default.
+    pub(super) texts: Option<Arc<HarnessPrompts>>,
+}
+
 /// Puts `job` on `sender` without waiting: a full lane and a closed one are told apart, each with the job back.
 fn send(sender: &mpsc::Sender<GateJob>, job: GateJob) -> Result<(), NotQueued> {
     sender.try_send(job).map_err(|refused| match refused {
@@ -2004,10 +2014,12 @@ pub(super) async fn run_bound(
         GateLanes { jobs, merge },
         census,
         parts,
-        history,
+        ServiceSupport {
+            history,
+            task_git,
+            texts,
+        },
         configuration,
-        task_git,
-        texts,
         shutdown,
     )
     .await;
@@ -2016,20 +2028,19 @@ pub(super) async fn run_bound(
 /// Runs the service: the jobs of both lanes, in the order of their priority ([`GatePriority`]) and the order they were
 /// asked in, and the census requests. It ends when the `jobs` lane closes and no gate is left to start or in flight, or
 /// on shutdown; a closed merge lane is not the end.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the daemon hands over its lanes and each part it owns; a struct of them would only be unpacked here"
-)]
 pub(super) async fn run_lanes(
     lanes: GateLanes,
     census: mpsc::Receiver<census::CensusJob>,
     parts: GateParts,
-    history: History,
+    support: ServiceSupport,
     configuration: impl Into<GateConfiguration>,
-    task_git: agent_runtime::git::task::TaskGit,
-    texts: Option<Arc<HarnessPrompts>>,
     shutdown: CancellationToken,
 ) {
+    let ServiceSupport {
+        history,
+        task_git,
+        texts,
+    } = support;
     let GateLanes {
         jobs: mut queued,
         merge: mut own,
@@ -2110,10 +2121,12 @@ pub(super) async fn run_with_lanes_under(
         lanes,
         census,
         parts,
-        History::disabled(),
+        ServiceSupport {
+            history: History::disabled(),
+            task_git,
+            texts: None,
+        },
         configuration,
-        task_git,
-        None,
         shutdown,
     )
     .await;
