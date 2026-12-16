@@ -1,10 +1,12 @@
-//! The gate service: the repository's gate command, in the order it was asked for, with at most `[verify] gates_at_once`
-//! gates of different tasks at once (one by default) and never two of one task.
+//! The gate service: the repository's gate command, with at most `[verify] gates_at_once` gates of different tasks at
+//! once (one by default) and never two of one task. The gates start by priority: the harness's own gate (Merge), then
+//! the gates of members (Member), then those of reviewers and investigators (Review); within one priority, in the order
+//! they were asked.
 //!
 //! `agent gate` asks the owner, which checks the task and puts a [`GateJob`] on the queue; this service takes the jobs
-//! in order: a job starts when there is room for it and no gate of its task runs, and the job after it does not start
-//! before it. A job runs the gate command in a detached verification checkout under a timeout, records the commit, whether the
-//! tree was clean and how the command ended, and answers the client that waits. A run that waits for its gate holds
+//! into `pending` ordered by priority, and starts the first of them when there is room for it and no gate of its task
+//! runs. A job runs the gate command in a detached verification checkout under a timeout, records the commit, whether
+//! the tree was clean and how the command ended, and answers the client that waits. A run that waits for its gate holds
 //! the watchdog off (`WatchdogHold`), so that its silence is not taken for a hang.
 //!
 //! A gate asked again for what it has an answer for is not run: when the worktree is clean at the commit and the command
@@ -2189,10 +2191,10 @@ impl Running {
         self.pending.insert((priority, self.arrivals), job);
     }
 
-    /// Takes every job that is ready on both lanes into `pending`, without waiting, and only then starts the head jobs:
-    /// a job asked before another is never started after a job that was asked later, even when both are ready at once.
-    /// The merge lane is read in each round as well, so the order of the two lanes is the order the jobs were asked in.
-    /// A lane that is closed is marked so, and not read again.
+    /// Moves every job that is ready on either lane into `pending`, without waiting, and starts none: the caller starts
+    /// the head jobs afterwards, so that a merge gate ready in the same wake-up as a member gate is ranked before it.
+    /// Both lanes are read in each round until neither has a ready job. A lane that is closed is marked so, and not
+    /// read again.
     fn take_ready(
         &mut self,
         queued: &mut mpsc::Receiver<GateJob>,
