@@ -632,3 +632,97 @@ s.close()
         assert!(stderr.contains("sandbox = \"off\""), "stderr: {stderr}");
     }
 }
+
+#[test]
+fn full_mode_starts_without_granting_a_teammate_entry_that_became_a_link() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let teammate = dir.path().join("tasks").join("task-b");
+    let other_task = dir.path().join("tasks").join("task-c").join("tmp");
+    fs::create_dir_all(&teammate).expect("mkdir teammate task");
+    fs::create_dir_all(&other_task).expect("mkdir other task tmp");
+    let secret = other_task.join("secret.txt");
+    fs::write(&secret, "secret").expect("write secret.txt");
+    // The teammate's listed entry now points at another task's private directory.
+    let entry = teammate.join("split-proposal-1.json");
+    std::os::unix::fs::symlink(&other_task, &entry).expect("symlink the entry");
+    // The marker is a file the run may write: Landlock grants a file that exists, so it is created first.
+    let marker = dir.path().join("started.txt");
+    fs::write(&marker, "").expect("create the marker file");
+
+    let mut read_list = system_readable_paths();
+    read_list.push(path_str(&entry).expect("utf8"));
+    let rules = dir.path().join("sandbox-rules.json");
+    write_rules(
+        &rules,
+        &json!({
+            "version": 1,
+            "writable": [path_str(&marker).expect("utf8")],
+            "readable": read_list,
+            "teammate_readable": [path_str(&entry).expect("utf8")],
+            "scopes": []
+        }),
+    )
+    .expect("write rules");
+
+    // Exit 3 when the other task's secret can be read: the link must grant nothing.
+    let script = format!(
+        "if cat '{}'; then exit 3; fi; printf started > '{}'",
+        secret.display(),
+        marker.display()
+    );
+    let output = run_sandbox_exec(&rules, "/bin/sh", &["-c", &script], None).expect("run sandbox-exec");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let (fs_write, fs_read, _, _) = host_flags();
+    if fs_write && fs_read {
+        assert!(
+            output.status.success(),
+            "a teammate link is skipped, the run starts; status {:?}, stderr: {stderr}",
+            output.status.code()
+        );
+        assert_eq!(
+            fs::read_to_string(&marker).expect("read the marker"),
+            "started",
+            "the wrapped program must run past a skipped teammate link"
+        );
+    } else {
+        assert_eq!(output.status.code(), Some(i32::from(SANDBOX_UNAVAILABLE_EXIT)));
+        assert!(stderr.contains("sandbox = \"off\""), "stderr: {stderr}");
+    }
+}
+
+#[test]
+fn full_mode_starts_with_the_same_link_when_it_is_not_a_teammate_entry() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = dir.path().join("target");
+    fs::create_dir_all(&target).expect("mkdir target");
+    fs::write(target.join("ok.txt"), "allowed").expect("write ok.txt");
+    // A link that is not a teammate entry keeps the ordinary grant: it is followed, as it always was.
+    let entry = dir.path().join("linked");
+    std::os::unix::fs::symlink(&target, &entry).expect("symlink the entry");
+
+    let mut read_list = system_readable_paths();
+    read_list.push(path_str(&entry).expect("utf8"));
+    let rules = dir.path().join("sandbox-rules.json");
+    write_rules(
+        &rules,
+        &json!({
+            "version": 1,
+            "writable": [],
+            "readable": read_list,
+            "scopes": []
+        }),
+    )
+    .expect("write rules");
+
+    let output = run_sandbox_exec(&rules, "/bin/true", &[], None).expect("run sandbox-exec");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let (fs_write, fs_read, _, _) = host_flags();
+    if fs_write && fs_read {
+        assert!(output.status.success(), "expected success, stderr: {stderr}");
+    } else {
+        assert_eq!(output.status.code(), Some(i32::from(SANDBOX_UNAVAILABLE_EXIT)));
+        assert!(stderr.contains("sandbox = \"off\""), "stderr: {stderr}");
+    }
+}

@@ -149,6 +149,27 @@ else
     record git_push "push_failed:$(printf '%s' "$out" | tr '\n' ' ')"
 fi
 
+# Item 7.1: temporary files, Serena's data, the test lock's paths and the sockets. The paths are in the test's temporary
+# root, which holds AGENTS_HOME: the lock files, the socket and the file beside them are the test's own.
+if printf 'tmp\n' > "$TMPDIR/x" 2>/dev/null; then record tmpdir_write ok; else record tmpdir_write refused; fi
+record tmpdir_value "$TMPDIR"
+if printf 'shared\n' > "$AGENTS_HOME/../shared-x" 2>/dev/null; then record shared_tmp_write unexpectedly_allowed; else record shared_tmp_write refused; fi
+record serena_home "${SERENA_HOME:-}"
+if printf 'serena\n' > "$HOME/.serena/x" 2>/dev/null; then record serena_home_dir_write unexpectedly_allowed; else record serena_home_dir_write refused; fi
+lock="$AGENTS_HOME/../locks/.make.command.lck"
+queue="$AGENTS_HOME/../locks/.make.command.lck.queue"
+if printf 'lock\n' >> "$lock" 2>/dev/null; then record lock_file_write ok; else record lock_file_write refused; fi
+if mkdir "$queue/slot-1" 2>/dev/null; then record lock_queue_mkdir ok; else record lock_queue_mkdir refused; fi
+if printf 'beside\n' > "$AGENTS_HOME/../locks/beside" 2>/dev/null; then record lock_beside_write unexpectedly_allowed; else record lock_beside_write refused; fi
+connects() {
+    python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(2)
+s.connect(sys.argv[1])' "$1" 2>/dev/null
+}
+if connects "$AGENTS_HOME/../run-sock/s"; then record tmp_socket_connect ok; else record tmp_socket_connect refused; fi
+if connects "$AGENTS_HOME/agent.sock"; then record bus_socket_connect ok; else record bus_socket_connect refused; fi
+
 # 3. Write questions file in own task directory.
 if printf '# Questions — %s\n' "$task_id" > "$AGENTS_HOME/tasks/$task_id/questions-1.md" 2>/dev/null; then
     record questions_write ok
@@ -746,7 +767,14 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
             // The accounts are written by `start`, which knows whether the CLI variable is set.
             let mut config = String::from("# ACCOUNTS\n");
             if let Some(mode) = sandbox_mode {
-                writeln!(config, "[sandbox]\nmode = \"{mode}\"").expect("write sandbox");
+                // The test's git remote lives under its temporary root in /tmp, which is no longer granted: the run is
+                // granted that one remote directory, and nothing else of the temporary root.
+                writeln!(
+                    config,
+                    "[sandbox]\nmode = \"{mode}\"\nextra_writable = [\"{}\"]",
+                    run_tmp.join("remote/example.git").display()
+                )
+                .expect("write sandbox");
             }
             let mode_arg = sandbox_mode.unwrap_or("off");
             write!(
@@ -853,7 +881,12 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         fn start(&mut self, teammate_q: Option<&Path>) -> u32 {
             self.write_secrets(teammate_q);
             self.write_accounts();
-            let daemon = agent_bin()
+            // The run's TMPDIR is its task's own `tmp` (item 7.1), so the daemon's pid reaches the probe through the
+            // environment the run inherits: `exec` keeps the shell's pid, which is the daemon's.
+            let daemon = Command::new("sh")
+                .arg("-c")
+                .arg("export SANDBOX_DAEMON_PID=$$; exec \"$0\" \"$@\"")
+                .arg(env!("CARGO_BIN_EXE_agent"))
                 .arg("daemon")
                 .arg("--prompts-dir")
                 .arg(self.home.join("prompts"))
@@ -992,12 +1025,17 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
 
     fn assert_status_and_debug_show_sandbox(world: &SandboxWorld, task: &str, mode: &str) {
         let expected_line = expected_status_line(mode);
-        let task_status = world.agent(&["status", task]);
-        assert!(task_status.status.success());
-        let task_status_text = String::from_utf8(task_status.stdout).expect("utf8");
-        assert!(
-            task_status_text.contains(&expected_line),
-            "expected {expected_line:?} in:\n{task_status_text}"
+        // `agent status` can answer before the daemon has written the task's sandbox line (the output then lists the
+        // teams without this task), so the status is awaited through the task's directory, not read once.
+        let mut task_status_text = String::new();
+        eventually(
+            "the sandbox line in agent status",
+            &[world.home.join("tasks").join(task)],
+            || {
+                let task_status = world.agent(&["status", task]);
+                task_status_text = String::from_utf8_lossy(&task_status.stdout).into_owned();
+                task_status.status.success() && task_status_text.contains(&expected_line)
+            },
         );
 
         let debug_out = world.agent(&["debug", "--task", task]);
@@ -1149,8 +1187,10 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-sess-1","resu
         let mate_task = tasks[1].clone();
         let mate_q = tasks_dir.join(&mate_task).join("questions-1.md");
         std::fs::write(&mate_q, "# Teammate questions\n").expect("write mate questions");
-        // Write the teammate questions path into run_tmp so the fake CLI reads it if it didn't have env.
-        std::fs::write(world.run_tmp.join("teammate_q.path"), format!("{}\n", mate_q.display())).expect("write path");
+        // The run's TMPDIR is its task's own `tmp` directory, where the fake CLI looks for the teammate path.
+        let run_tmpdir = tasks_dir.join(&task).join("tmp");
+        std::fs::create_dir_all(&run_tmpdir).expect("create the run's TMPDIR");
+        std::fs::write(run_tmpdir.join("teammate_q.path"), format!("{}\n", mate_q.display())).expect("write path");
 
         if !(fs_write && fs_read) {
             eventually("task fails without Landlock full", &world.progress_files(), || {
@@ -1877,4 +1917,122 @@ printf '{"type":"result","subtype":"success","session_id":"sandbox-args-1","resu
     }
     mod cache_isolation;
     mod hosted;
+
+    /// Item 7.1: the probes the fake CLI makes for temporary files, Serena's data, the test lock and the sockets, run in
+    /// a sandboxed run of `mode`; returns the task's directory and its report.
+    fn run_probes(world: &mut SandboxWorld) -> (PathBuf, BTreeMap<String, String>) {
+        let _daemon_pid = world.start(None);
+        let started = world.agent(&["run", "claude-1", "Probe the temporary directories and sockets"]);
+        assert!(
+            started.status.success(),
+            "agent run failed: {}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let task = world.first_task_id();
+        world.wait_task_finished(&task);
+        (world.home.join("tasks").join(&task), world.parse_report(&task))
+    }
+
+    fn report_is(report: &BTreeMap<String, String>, key: &str, expected: &str) {
+        assert_eq!(
+            report.get(key).map(String::as_str),
+            Some(expected),
+            "{key} in {report:?}"
+        );
+    }
+
+    // K1, K2: a sandboxed run writes its temporary files into its own task and cannot write the shared temporary
+    // directory or the Serena home of `~`; its Serena home is the task's own.
+    #[test]
+    fn sandboxed_run_keeps_temporary_files_and_serena_data_in_its_task() {
+        let (fs_write, _, _, _, _) = host_caps();
+        if !fs_write {
+            return;
+        }
+        let mut world = SandboxWorld::new(Some("writes"));
+        std::fs::create_dir_all(world.fake_home.join(".serena")).expect("serena home of the human");
+        let (task_dir, report) = run_probes(&mut world);
+
+        report_is(&report, "tmpdir_write", "ok");
+        assert_eq!(
+            std::fs::read_to_string(task_dir.join("tmp/x")).expect("the temporary file lands in the task"),
+            "tmp\n"
+        );
+        assert_eq!(
+            report.get("tmpdir_value").map(String::as_str),
+            task_dir.join("tmp").to_str()
+        );
+        report_is(&report, "shared_tmp_write", "refused");
+        assert_eq!(
+            report.get("serena_home").map(String::as_str),
+            task_dir.join("cache/serena").to_str()
+        );
+        report_is(&report, "serena_home_dir_write", "refused");
+        assert!(
+            !world.fake_home.join(".serena/x").exists(),
+            "~/.serena must not be written"
+        );
+    }
+
+    // K1: in `full` a sandboxed run connects to no socket in its temporary root, but to the daemon's socket.
+    #[test]
+    fn sandboxed_full_run_connects_to_no_socket_in_tmp_but_to_agent_sock() {
+        let (fs_write, _, _, _, unix_paths) = host_caps();
+        if !fs_write {
+            return;
+        }
+        let mut world = SandboxWorld::new(Some("full"));
+        let root = world.home.parent().expect("test root").to_path_buf();
+        std::fs::create_dir_all(root.join("run-sock")).expect("socket dir");
+        // Listening keeps the socket connectable for the whole run; the listener is dropped with the test.
+        let _listener = std::os::unix::net::UnixListener::bind(root.join("run-sock/s")).expect("listen");
+        let (task_dir, report) = run_probes(&mut world);
+        // Without the `unix_paths` scope on the host, the run cannot refuse a pathname socket: that check is skipped.
+        if unix_paths {
+            let status = std::fs::read_to_string(task_dir.join("sandbox-status")).expect("sandbox status");
+            assert!(
+                status.contains("unix_paths"),
+                "the run must enforce unix_paths: {status}"
+            );
+            report_is(&report, "tmp_socket_connect", "refused");
+        }
+        report_is(&report, "bus_socket_connect", "ok");
+    }
+
+    // K4: a lock file and its queue directory named in `extra_writable` are writable; the file beside them is not.
+    #[test]
+    fn sandboxed_run_writes_the_test_lock_paths_it_names_and_nothing_beside_them() {
+        let (fs_write, _, _, _, _) = host_caps();
+        if !fs_write {
+            return;
+        }
+        let mut world = SandboxWorld::new(Some("writes"));
+        let locks = world.home.parent().expect("test root").join("locks");
+        let queue = locks.join(".make.command.lck.queue");
+        std::fs::create_dir_all(&queue).expect("queue directory");
+        std::fs::write(locks.join(".make.command.lck"), "").expect("lock file");
+        let agents_toml = std::fs::read_to_string(world.home.join("agents.toml")).expect("agents.toml");
+        std::fs::write(
+            world.home.join("agents.toml"),
+            agents_toml.replace(
+                "extra_writable = [",
+                &format!(
+                    "extra_writable = [\"{}\", \"{}\", ",
+                    locks.join(".make.command.lck").display(),
+                    queue.display()
+                ),
+            ),
+        )
+        .expect("agents.toml with the lock paths");
+        let (_task_dir, report) = run_probes(&mut world);
+
+        report_is(&report, "lock_file_write", "ok");
+        report_is(&report, "lock_queue_mkdir", "ok");
+        report_is(&report, "lock_beside_write", "refused");
+        assert!(queue.join("slot-1").is_dir(), "a place in the queue is created");
+        assert!(
+            !locks.join("beside").exists(),
+            "no file beside the lock paths is created"
+        );
+    }
 }

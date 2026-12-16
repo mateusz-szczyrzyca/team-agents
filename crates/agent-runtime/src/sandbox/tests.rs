@@ -679,6 +679,24 @@ fn writes_connectable_places_preserve_writable_rights_without_activating_unix_pa
     }
 }
 
+#[test]
+fn teammate_readable_is_parsed_and_defaults_to_empty() {
+    let listed = rules(
+        r#"{"version":1,"writable":[],"readable":["/usr","/home/dev/agents-home/tasks/task-b/split.json"],"teammate_readable":["/home/dev/agents-home/tasks/task-b/split.json"],"scopes":[]}"#,
+    );
+    assert_eq!(
+        listed.teammate_readable(),
+        [AbsolutePath::try_from("/home/dev/agents-home/tasks/task-b/split.json".to_owned()).expect("absolute")]
+            .as_slice(),
+    );
+
+    let absent = rules(r#"{"version":1,"writable":[],"readable":["/usr"],"scopes":[]}"#);
+    assert!(
+        absent.teammate_readable().is_empty(),
+        "a document without the key has no teammate entries"
+    );
+}
+
 // #875: the rules name the CLI state a run may write although it is a protected CLI directory; older rules have none.
 #[test]
 fn rules_name_the_cli_state_a_run_may_write() {

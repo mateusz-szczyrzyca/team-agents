@@ -606,6 +606,7 @@ mod sandbox_prepare_tests {
         std::fs::create_dir_all(&fake_home).expect("home");
         std::fs::create_dir_all(&mate_task_dir).expect("mate task");
         std::fs::create_dir_all(&mate_wt).expect("mate wt");
+        std::fs::write(mate_task_dir.join("split-proposal-1.json"), "{}").expect("mate proposal");
 
         let (parts, job, mut ctx) =
             setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"full\"\n").await;
@@ -623,14 +624,85 @@ mod sandbox_prepare_tests {
         let rules_json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&rules_file).expect("read rules")).expect("json");
         let readable = rules_json["readable"].as_array().expect("readable list in full mode");
-        assert!(readable.iter().any(|v| v.as_str() == mate_task_dir.to_str()));
+        assert!(
+            readable
+                .iter()
+                .any(|v| v.as_str() == mate_task_dir.join("split-proposal-1.json").to_str())
+        );
         assert!(readable.iter().any(|v| v.as_str() == mate_wt.to_str()));
+        assert!(!readable.iter().any(|v| {
+            v.as_str()
+                .is_some_and(|grant| mate_task_dir.join("tmp").starts_with(grant))
+        }));
+        let writable = rules_json["writable"].as_array().expect("writable list");
+        assert!(!writable.iter().any(|v| v.as_str() == mate_task_dir.to_str()));
 
         let status = std::fs::read_to_string(parts.store.home().sandbox_status_file(&job.task)).expect("status");
         assert_eq!(
             status.trim(),
             "sandbox: full (files, signals, abstract_sockets, unix_paths)"
         );
+    }
+
+    #[tokio::test]
+    async fn prepare_grants_a_teammates_entries_in_full_mode_and_never_its_tmp_or_cache() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        let mate_task_dir = home_root.join("tasks/task-20261209-100000-m1m2");
+        let quiet_task_dir = home_root.join("tasks/task-20261209-100000-q1q2");
+        let mate_wt = dir.path().join("mate-wt");
+        let outside = dir.path().join("outside-secret");
+        std::fs::create_dir_all(&worktree).expect("wt");
+        std::fs::create_dir_all(&fake_home).expect("home");
+        std::fs::create_dir_all(mate_task_dir.join("tmp")).expect("mate tmp");
+        std::fs::create_dir_all(mate_task_dir.join("cache/serena")).expect("mate serena");
+        std::fs::create_dir_all(&quiet_task_dir).expect("quiet task");
+        std::fs::create_dir_all(&mate_wt).expect("mate wt");
+        std::fs::write(mate_task_dir.join("split-proposal-1.json"), "{}").expect("proposal");
+        std::fs::write(mate_task_dir.join("tmp/x"), "another task's temporary file").expect("tmp file");
+        std::fs::write(
+            mate_task_dir.join("cache/serena/serena_config.yml"),
+            "another task's Serena",
+        )
+        .expect("serena file");
+        std::fs::write(quiet_task_dir.join("prompt.md"), "no private directories").expect("prompt");
+        std::fs::write(&outside, "outside the task").expect("outside");
+        std::os::unix::fs::symlink(&outside, mate_task_dir.join("link")).expect("symlink");
+
+        let (parts, job, mut ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"full\"\n").await;
+        ctx.teammate_places.push(TeammatePlaces {
+            task_dir: abs(&mate_task_dir),
+            worktree: Some(abs(&mate_wt)),
+        });
+        ctx.teammate_places.push(TeammatePlaces {
+            task_dir: abs(&quiet_task_dir),
+            worktree: None,
+        });
+
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("full mode prepares");
+
+        let rules_file = parts.store.home().sandbox_rules_file(&job.task);
+        let rules_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&rules_file).expect("read rules")).expect("json");
+        let readable = rules_json["readable"].as_array().expect("readable list in full mode");
+        let granted = |path: &Path| readable.iter().any(|v| v.as_str() == path.to_str());
+        let covered = |path: &Path| {
+            readable
+                .iter()
+                .any(|v| v.as_str().is_some_and(|grant| path.starts_with(grant)))
+        };
+        assert!(granted(&mate_task_dir.join("split-proposal-1.json")));
+        assert!(granted(&quiet_task_dir.join("prompt.md")));
+        assert!(granted(&mate_wt));
+        assert!(!covered(&mate_task_dir.join("tmp/x")));
+        assert!(!covered(&mate_task_dir.join("cache/serena/serena_config.yml")));
+        assert!(!covered(&mate_task_dir.join("link")));
+        assert!(!covered(&outside));
     }
 
     #[tokio::test]
@@ -1459,25 +1531,25 @@ claude = \"/usr/bin/true\"
         env.get(&key).map(String::as_str)
     }
 
-    fn daemon_temp_dir() -> String {
-        std::path::absolute(std::env::temp_dir())
-            .expect("absolute temp dir")
-            .display()
-            .to_string()
-    }
-
     // #771: without TMPDIR, SQLite (and other programs) fall back to /var/tmp, which `access()` reports writable but
-    // the sandbox does not let the run write: the run is told the temporary directory its rules made writable.
+    // the sandbox does not let the run write: the run is told the temporary directory its rules made writable, which
+    // is the task's own `tmp` directory since item 7.1.
     #[tokio::test]
     async fn a_full_launch_names_the_writable_temp_dir_in_tmpdir() {
-        let env = launch_env_in_mode("full", "").await;
-        assert_eq!(temp_dir_env(&env), Some(daemon_temp_dir().as_str()));
+        let launch = launch_task_in_mode("full", "", "").await;
+        assert_eq!(
+            temp_dir_env(&launch.env),
+            Some(launch.task_dir.join("tmp").to_str().expect("utf8"))
+        );
     }
 
     #[tokio::test]
     async fn a_writes_launch_names_the_writable_temp_dir_in_tmpdir() {
-        let env = launch_env_in_mode("writes", "").await;
-        assert_eq!(temp_dir_env(&env), Some(daemon_temp_dir().as_str()));
+        let launch = launch_task_in_mode("writes", "", "").await;
+        assert_eq!(
+            temp_dir_env(&launch.env),
+            Some(launch.task_dir.join("tmp").to_str().expect("utf8"))
+        );
     }
 
     // Without a sandbox every directory the user may write stays writable: the environment is left as it is.
@@ -1487,11 +1559,15 @@ claude = \"/usr/bin/true\"
         assert_eq!(temp_dir_env(&env), None);
     }
 
-    // A temporary directory the human named in `[agent_env]` is the one the rules make writable, and is kept.
+    // Item 7.1: a TMPDIR the human named in `[agent_env]` does not win over the task's own `tmp` directory, the only
+    // temporary place the rules grant; the run's temporary files stay in its task.
     #[tokio::test]
     async fn a_full_launch_keeps_a_tmpdir_named_in_agent_env() {
-        let env = launch_env_in_mode("full", "TMPDIR = \"/opt/agents/tmp\"\n").await;
-        assert_eq!(temp_dir_env(&env), Some("/opt/agents/tmp"));
+        let launch = launch_task_in_mode("full", "", "TMPDIR = \"/opt/agents/tmp\"\n").await;
+        assert_eq!(
+            temp_dir_env(&launch.env),
+            Some(launch.task_dir.join("tmp").to_str().expect("utf8"))
+        );
     }
     #[tokio::test]
     async fn private_cache_variables_override_accounts_and_secrets_only_when_sandboxed() {
@@ -1854,6 +1930,274 @@ claude = \"/usr/bin/true\"
         );
     }
 
+    /// A launch of `mode` with the account's and the secrets' variables given as TOML lines, and what it left behind.
+    struct TaskLaunch {
+        /// The environment the CLI is started with.
+        env: BTreeMap<agent_core::config::EnvName, String>,
+        /// The run's task directory, which holds its private temporary directory and caches.
+        task_dir: std::path::PathBuf,
+        /// Fake `HOME` of the run; `~/.serena` of it must not be created by the launch.
+        fake_home: std::path::PathBuf,
+        /// Keeps the fixture on disk until the assertions are done.
+        _dir: tempfile::TempDir,
+    }
+
+    async fn launch_task_in_mode(mode: &str, account_env: &str, agent_env: &str) -> TaskLaunch {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        std::fs::create_dir_all(&fake_home).expect("home");
+        let (mut parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
+        parts.config = Arc::new(
+            Config::from_toml_str(&format!(
+                "[sandbox]\nmode = \"{mode}\"\n[agents.claude-1]\ncli = \"claude\"\naccount = \"fixture\"\n[tiers]\nnormal = [\"claude-1\"]\n[binaries]\nclaude = \"/usr/bin/true\"\n[accounts.fixture]\nowner = \"claude\"\n[accounts.fixture.env]\nCLAUDE_CONFIG_DIR = \"{}\"\n{account_env}",
+                fake_home.join(".claude-agent").display(),
+            ))
+            .expect("config"),
+        );
+        parts.secrets = Arc::new(
+            Secrets::parse(
+                &format!("[agent_env]\nHOME = \"{}\"\n{agent_env}", fake_home.display()),
+                0o600,
+            )
+            .expect("secrets"),
+        );
+        let account = "fixture".parse().expect("account");
+        let env = prepare(&parts, &job, Some(&account), Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("launch")
+            .process
+            .env;
+        let task_dir = parts.store.home().task_dir(&job.task);
+        TaskLaunch {
+            env,
+            task_dir,
+            fake_home,
+            _dir: dir,
+        }
+    }
+
+    fn env_value<'a>(env: &'a BTreeMap<agent_core::config::EnvName, String>, key: &str) -> Option<&'a str> {
+        let key = agent_core::config::EnvName::from_str(key).expect("env name");
+        env.get(&key).map(String::as_str)
+    }
+
+    // K1: a sandboxed run's temporary files are its own task's, so TMPDIR, TMP and TEMP name the task's `tmp`
+    // directory, which exists before the start and is the only temporary place the rules grant.
+    #[tokio::test]
+    async fn a_sandboxed_launch_names_the_task_tmp_dir_in_all_temp_variables() {
+        for mode in ["writes", "full"] {
+            let launch = launch_task_in_mode(mode, "", "").await;
+            let tmp = launch.task_dir.join("tmp");
+            let tmp_text = tmp.to_str().expect("utf8");
+            for key in ["TMPDIR", "TMP", "TEMP"] {
+                assert_eq!(env_value(&launch.env, key), Some(tmp_text), "{key} in mode {mode}");
+            }
+            assert!(
+                tmp.is_dir(),
+                "the task's tmp directory must exist before the start in mode {mode}"
+            );
+        }
+    }
+
+    // K1: a TMPDIR the account or the secrets name does not win over the task's directory.
+    #[tokio::test]
+    async fn an_account_or_secret_tmpdir_does_not_win_in_a_sandboxed_launch() {
+        let account = launch_task_in_mode("writes", "TMPDIR = \"/account/tmp\"\n", "").await;
+        let secret = launch_task_in_mode("writes", "", "TMPDIR = \"/secret/tmp\"\n").await;
+        // Each launch has its own fixture, so each expects the temporary directory of its own task directory.
+        let account_tmp = account.task_dir.join("tmp");
+        let secret_tmp = secret.task_dir.join("tmp");
+        assert_eq!(env_value(&account.env, "TMPDIR"), account_tmp.to_str());
+        assert_eq!(env_value(&secret.env, "TMPDIR"), secret_tmp.to_str());
+    }
+
+    // K2: Serena's data is the task's own; the launch creates no `~/.serena` for the run.
+    #[tokio::test]
+    async fn a_sandboxed_launch_names_the_task_serena_home_and_creates_no_home_serena() {
+        for mode in ["writes", "full"] {
+            let launch = launch_task_in_mode(mode, "", "").await;
+            let serena = launch.task_dir.join("cache/serena");
+            assert_eq!(
+                env_value(&launch.env, "SERENA_HOME"),
+                serena.to_str(),
+                "SERENA_HOME in mode {mode}"
+            );
+            assert!(
+                serena.is_dir(),
+                "the task's Serena home must exist before the start in mode {mode}"
+            );
+            assert!(
+                !launch.fake_home.join(".serena").exists(),
+                "a sandboxed launch must not create ~/.serena in mode {mode}"
+            );
+        }
+    }
+
+    // K2: the human's Serena settings still hold: the task's Serena home starts with a copy of `~/.serena`'s config.
+    #[tokio::test]
+    async fn the_task_serena_home_starts_with_a_copy_of_the_serena_config() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        std::fs::create_dir_all(fake_home.join(".serena")).expect("serena home");
+        std::fs::write(fake_home.join(".serena/serena_config.yml"), "web_dashboard: false\n").expect("config");
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        let account = "fixture".parse().expect("account");
+        prepare(&parts, &job, Some(&account), Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("launch");
+        let copied = parts
+            .store
+            .home()
+            .task_dir(&job.task)
+            .join("cache/serena/serena_config.yml");
+        assert_eq!(
+            std::fs::read_to_string(copied).expect("copied config"),
+            "web_dashboard: false\n"
+        );
+    }
+
+    // The off mode keeps its environment: no private temporary directory and no Serena home are named.
+    #[tokio::test]
+    async fn an_off_launch_names_no_task_serena_home() {
+        let launch = launch_task_in_mode("off", "", "").await;
+        assert_eq!(env_value(&launch.env, "SERENA_HOME"), None);
+        assert_eq!(env_value(&launch.env, "TMP"), None);
+        assert_eq!(env_value(&launch.env, "TEMP"), None);
+    }
+
+    /// Removes the socket directory a test launch creates under `/tmp`, when the test ends.
+    struct SocketDirGuard(std::path::PathBuf);
+
+    impl Drop for SocketDirGuard {
+        fn drop(&mut self) {
+            // Only a leftover of a failed test is removed here; a missing directory is the expected state.
+            match std::fs::remove_dir_all(&self.0) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => eprintln!("cannot remove the test socket directory {}: {error}", self.0.display()),
+            }
+        }
+    }
+
+    /// Launches `cli` (named `cli_name` in the configuration) for the task `task` in `mode`, with the account's
+    /// variables given as TOML lines after the account's own table.
+    async fn launch_cli_for_task(
+        cli: CliKind,
+        cli_name: &str,
+        task: &str,
+        mode: &str,
+        account_env: &str,
+    ) -> (TaskLaunch, SocketDirGuard) {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        std::fs::create_dir_all(&fake_home).expect("home");
+        let (mut parts, mut job, mut ctx) = setup_parts(&home_root, &worktree, &fake_home, "").await;
+        job.task = TaskId::from_str(task).expect("task id");
+        job.cli = cli;
+        ctx.agent = AgentName::from_str(&format!("{cli_name}-1")).expect("agent name");
+        parts.config = Arc::new(
+            Config::from_toml_str(&format!(
+                "[sandbox]\nmode = \"{mode}\"\n[agents.{cli_name}-1]\ncli = \"{cli_name}\"\naccount = \"fixture\"\n[tiers]\nnormal = [\"{cli_name}-1\"]\n[binaries]\n{cli_name} = \"/usr/bin/true\"\n[accounts.fixture]\nowner = \"{cli_name}\"\n[accounts.fixture.env]\nCLAUDE_CONFIG_DIR = \"{}\"\nCODEX_HOME = \"{}\"\nXDG_CONFIG_HOME = \"{}\"\nXDG_DATA_HOME = \"{}\"\nXDG_STATE_HOME = \"{}\"\n{account_env}",
+                fake_home.join(".claude-agent").display(),
+                fake_home.join(".codex-agent").display(),
+                fake_home.join("xdg-config").display(),
+                fake_home.join("xdg-data").display(),
+                fake_home.join("xdg-state").display(),
+            ))
+            .expect("config"),
+        );
+        let account = "fixture".parse().expect("account");
+        let env = prepare(&parts, &job, Some(&account), Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("launch")
+            .process
+            .env;
+        let task_dir = parts.store.home().task_dir(&job.task);
+        let socket_dir = agent_core::sandbox::cli_socket_root().join(task);
+        (
+            TaskLaunch {
+                env,
+                task_dir,
+                fake_home,
+                _dir: dir,
+            },
+            SocketDirGuard(socket_dir),
+        )
+    }
+
+    // K1: claude binds its sockets under `/tmp` unless its runtime directory is short and its own: the run names
+    // its task's socket directory in XDG_RUNTIME_DIR, which the rules grant and which is created before the start.
+    #[tokio::test]
+    async fn a_sandboxed_claude_launch_names_its_socket_dir_in_xdg_runtime_dir() {
+        for (mode, task) in [
+            ("writes", "task-20261209-100010-c1a1"),
+            ("full", "task-20261209-100011-c1a2"),
+        ] {
+            let (launch, guard) = launch_cli_for_task(CliKind::Claude, "claude", task, mode, "").await;
+            let socket_dir = guard.0.clone();
+            assert_eq!(
+                env_value(&launch.env, "XDG_RUNTIME_DIR"),
+                socket_dir.to_str(),
+                "XDG_RUNTIME_DIR in mode {mode}"
+            );
+            assert!(
+                socket_dir.is_dir(),
+                "the socket directory must exist before the start in mode {mode}"
+            );
+            let mode_bits = std::fs::metadata(&socket_dir)
+                .expect("socket dir metadata")
+                .permissions();
+            let mode_bits = std::os::unix::fs::PermissionsExt::mode(&mode_bits) & 0o777;
+            assert_eq!(mode_bits, 0o700, "the socket directory is private in mode {mode}");
+        }
+    }
+
+    // K1: opencode's pty helper binds under `/tmp` whatever TMPDIR says; its socket directory is the task's own.
+    #[tokio::test]
+    async fn a_sandboxed_opencode_launch_names_its_socket_dir_for_the_pty_helper() {
+        let (launch, guard) =
+            launch_cli_for_task(CliKind::Opencode, "opencode", "task-20261209-100012-o1a1", "writes", "").await;
+        assert_eq!(
+            env_value(&launch.env, "OPENCODE_PTY_SOCKET_DIR"),
+            guard.0.to_str(),
+            "OPENCODE_PTY_SOCKET_DIR"
+        );
+        assert!(guard.0.is_dir(), "the socket directory must exist before the start");
+    }
+
+    // K1: codex keeps its files in its own directories and gets no socket directory in `/tmp`.
+    #[tokio::test]
+    async fn a_sandboxed_codex_launch_names_no_socket_dir() {
+        let (launch, guard) =
+            launch_cli_for_task(CliKind::Codex, "codex", "task-20261209-100013-x1a1", "writes", "").await;
+        assert_eq!(env_value(&launch.env, "XDG_RUNTIME_DIR"), None);
+        assert_eq!(env_value(&launch.env, "OPENCODE_PTY_SOCKET_DIR"), None);
+        assert!(!guard.0.exists(), "codex must not get a socket directory");
+    }
+
+    // K1: an XDG_RUNTIME_DIR the account names does not win over the task's socket directory.
+    #[tokio::test]
+    async fn an_account_xdg_runtime_dir_does_not_win_for_claude() {
+        let (launch, guard) = launch_cli_for_task(
+            CliKind::Claude,
+            "claude",
+            "task-20261209-100014-a1a1",
+            "writes",
+            "XDG_RUNTIME_DIR = \"/account/run\"\n",
+        )
+        .await;
+        assert_eq!(env_value(&launch.env, "XDG_RUNTIME_DIR"), guard.0.to_str());
+    }
+
     // Rule (#889): a sandboxed run keeps the previous `sandbox-status` intact while preparing its next run,
     // replacing it atomically only when the new plan is ready.
     #[tokio::test]
@@ -2030,5 +2374,38 @@ claude = \"/usr/bin/true\"
         );
         assert!(!status_path.exists(), "refused run must remove stale sandbox-status");
         assert!(!rules_path.exists(), "refused run must remove stale sandbox-rules.json");
+    }
+
+    // #901: the gate's tests in a sandboxed run open the test lock named by `TEST_LOCK_FILE`; it lies in the task's tmp,
+    // the only `/tmp` path the run may write, instead of the machine's `/tmp/.make.command.lck`.
+    #[tokio::test]
+    async fn a_sandboxed_launch_names_a_test_lock_file_in_the_task_tmp_dir() {
+        for mode in ["writes", "full"] {
+            let launch = launch_task_in_mode(mode, "", "").await;
+            let lock = launch.task_dir.join("tmp/.make.command.lck");
+            assert_eq!(
+                env_value(&launch.env, "TEST_LOCK_FILE"),
+                lock.to_str(),
+                "TEST_LOCK_FILE in mode {mode}"
+            );
+        }
+    }
+
+    // #901: a `TEST_LOCK_FILE` the account or the secrets name does not move the run's test lock out of its task.
+    #[tokio::test]
+    async fn an_account_or_secret_test_lock_file_does_not_win_in_a_sandboxed_launch() {
+        let account = launch_task_in_mode("full", "TEST_LOCK_FILE = \"/account/lock\"\n", "").await;
+        let secret = launch_task_in_mode("full", "", "TEST_LOCK_FILE = \"/secret/lock\"\n").await;
+        let account_lock = account.task_dir.join("tmp/.make.command.lck");
+        let secret_lock = secret.task_dir.join("tmp/.make.command.lck");
+        assert_eq!(env_value(&account.env, "TEST_LOCK_FILE"), account_lock.to_str());
+        assert_eq!(env_value(&secret.env, "TEST_LOCK_FILE"), secret_lock.to_str());
+    }
+
+    // #901: the off mode keeps the machine's test lock: no private lock file is named.
+    #[tokio::test]
+    async fn an_off_launch_names_no_test_lock_file() {
+        let launch = launch_task_in_mode("off", "", "").await;
+        assert_eq!(env_value(&launch.env, "TEST_LOCK_FILE"), None);
     }
 }

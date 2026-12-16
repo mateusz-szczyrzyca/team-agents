@@ -462,6 +462,13 @@ impl AbsolutePath {
     pub(crate) fn literal(text: &'static str) -> Self {
         Self(PathBuf::from(text))
     }
+
+    /// A path the daemon computed at run time, kept only when it is absolute; `None` otherwise, so that a relative
+    /// path is never granted.
+    #[must_use]
+    pub(crate) fn from_absolute(path: PathBuf) -> Option<Self> {
+        path.is_absolute().then_some(Self(path))
+    }
 }
 
 impl FromStr for AbsolutePath {

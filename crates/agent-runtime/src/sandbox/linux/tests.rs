@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use landlock::PathFd;
 use rustix::fs::{Stat, fstat};
 
-use super::check_protected_cli_places;
+use super::{check_protected_cli_places, open_teammate_entry};
 use crate::sandbox::SandboxApplyError;
 
 /// Opens `path` the way Landlock does, and returns the descriptor with its metadata.
@@ -116,6 +116,28 @@ fn accepts_a_directory_whose_name_only_starts_like_a_protected_one() {
     let Ok(()) = check_protected_cli_places(home, &home.join(".claude-comp"), &fd, &stat) else {
         panic!("a sibling whose name only starts like a protected directory is not one of them");
     };
+}
+
+#[test]
+fn a_teammate_entry_replaced_by_a_link_after_the_listing_is_refused() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let entry = dir.path().join("split-proposal-1.json");
+    fs::create_dir(&entry).expect("the listed entry");
+    assert!(
+        open_teammate_entry(&entry).expect("open the listed entry").is_some(),
+        "the listed entry is opened"
+    );
+
+    let elsewhere = dir.path().join("tmp");
+    fs::create_dir(&elsewhere).expect("the private directory of another task");
+    fs::remove_dir(&entry).expect("remove the listed entry");
+    symlink(&elsewhere, &entry).expect("replace the entry with a link");
+
+    let err = open_teammate_entry(&entry).expect_err("a link is refused");
+    assert!(
+        matches!(&err, SandboxApplyError::TeammateEntryIsLink { path } if *path == entry),
+        "the link is refused by its path, got {err:?}"
+    );
 }
 
 // #875: the run's own CLI state (agy's `~/.gemini`) passes the check, with everything inside it; every other protected
