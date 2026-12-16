@@ -35,6 +35,10 @@ pub const AGENT_BRANCH_LOG_DIR: &str = "logs/refs/heads/agents";
 /// Shared build caches and toolchains that no sandboxed run may modify.
 const SHARED_BUILD_CACHE_DIRS: &[&str] = &[".cargo", ".rustup", "go", ".cache"];
 
+/// The private subdirectories of a task directory (`tmp` for the run's temporary files, `cache` for Serena's home and
+/// the build caches). A run may use its own, never another task's: no teammate entry with one of these names is granted.
+pub const TASK_PRIVATE_DIRS: &[&str] = &["tmp", "cache"];
+
 /// Environment names and task-relative cache paths, shared with the launcher's directory preparation.
 /// Each path is relative to the task's `cache` directory; account and secret variables cannot override it.
 pub const TASK_BUILD_CACHES: &[(&str, &str)] = &[
@@ -128,6 +132,11 @@ pub struct SandboxRules {
     scopes: Vec<SandboxScope>,
     /// Socket paths that grant connection permission without read or write access.
     connectable: Vec<AbsolutePath>,
+    /// The entries of `readable` that come from teammates' task directories. They are a subset of `readable`, opened
+    /// by the runtime without following a link, so a teammate that replaces one with a link after the listing gets
+    /// nothing granted for it. Empty in `writes` mode and when no teammate entry is granted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    teammate_readable: Vec<AbsolutePath>,
 }
 
 impl SandboxRules {
@@ -138,6 +147,7 @@ impl SandboxRules {
         if let Some(readable) = &mut self.readable {
             readable.retain(|entry| entry.as_path() != path);
         }
+        self.teammate_readable.retain(|entry| entry.as_path() != path);
         self
     }
 
@@ -168,6 +178,12 @@ impl SandboxRules {
     #[must_use]
     pub fn connectable(&self) -> &[AbsolutePath] {
         &self.connectable
+    }
+
+    /// Teammate entries granted readable that the runtime must open without following a link.
+    #[must_use]
+    pub fn teammate_readable(&self) -> &[AbsolutePath] {
+        &self.teammate_readable
     }
 
     /// Schema version of the rules document.
@@ -223,9 +239,16 @@ pub struct TaskPlaces {
     pub repo_checkout: Option<AbsolutePath>,
     /// The shared bus directory (`AGENTS_HOME/bus/`).
     pub bus_dir: AbsolutePath,
-    /// Other task directories and worktrees of the same team, granted read-only in `full` mode. For a pool worker
+    /// Worktrees of other tasks of the same team, granted read-only in `full` mode; their task directories are not
+    /// granted as a whole, only the entries listed in `teammate_entries`. For a pool worker
     /// from outside the team, the caller passes the requester's worktree and task directory here.
     pub teammate_places: Vec<TeammatePlaces>,
+    /// Entries of the teammates' task directories, listed by the runtime at the start of the run, granted read-only in
+    /// `full` mode in place of the directories themselves: a directory grant would also expose the teammate's `tmp`
+    /// and `cache`, which Landlock cannot carve out again. [`sandbox_rules`] grants only entries that are direct
+    /// children of a teammate's task directory and are not one of [`TASK_PRIVATE_DIRS`]; the granted ones are also
+    /// listed apart in [`SandboxRules::teammate_readable`], so the runtime can open exactly those without following a link.
+    pub teammate_entries: Vec<AbsolutePath>,
 }
 
 /// Agent-specific sandbox settings passed to [`sandbox_rules`].
@@ -253,7 +276,8 @@ pub struct RunEnvironment {
     pub home: AbsolutePath,
     /// The `AGENTS_HOME` directory of this installation.
     pub agents_home: AbsolutePath,
-    /// The temporary directory (e.g. `/tmp`).
+    /// The run's temporary directory (`TMPDIR`). It is not granted on its own: the runtime places it in the task's
+    /// directory, which is granted, so no grant reaches another agent's temporary files in `/tmp`.
     pub temp_dir: AbsolutePath,
     /// Every directory in the run's `PATH`.
     pub path_dirs: Vec<AbsolutePath>,
@@ -273,7 +297,7 @@ pub fn sandbox_rules(task: &TaskPlaces, agent: &AgentSandboxConfig, env: &RunEnv
 
     let filter = SafetyFilter::new(task, env);
     let writable = build_writable(task, agent, env, &filter);
-    let (readable, scopes) = if full {
+    let (readable, scopes, teammate_readable) = if full {
         (
             Some(build_readable(task, agent, env, &filter)),
             vec![
@@ -281,9 +305,14 @@ pub fn sandbox_rules(task: &TaskPlaces, agent: &AgentSandboxConfig, env: &RunEnv
                 SandboxScope::AbstractSockets,
                 SandboxScope::UnixPaths,
             ],
+            teammate_entry_grants(task, &filter),
         )
     } else {
-        (None, vec![SandboxScope::Signals, SandboxScope::AbstractSockets])
+        (
+            None,
+            vec![SandboxScope::Signals, SandboxScope::AbstractSockets],
+            Vec::new(),
+        )
     };
 
     Some(SandboxRules {
@@ -292,6 +321,7 @@ pub fn sandbox_rules(task: &TaskPlaces, agent: &AgentSandboxConfig, env: &RunEnv
         readable,
         scopes,
         connectable: Vec::new(),
+        teammate_readable,
     })
 }
 
@@ -320,6 +350,11 @@ pub fn verification_rules(places: &VerificationPlaces) -> SandboxRules {
         places.null_device.clone(),
     ];
     writable.extend(places.test_lock.iter().cloned());
+    // The nested test runs of the gate create their tasks' socket directories here (see `cli_socket_root`). A
+    // temporary directory that is not absolute grants nothing; the runtime then fails when it creates the root.
+    if let Some(root) = AbsolutePath::from_absolute(cli_socket_root()) {
+        writable.push(root);
+    }
     SandboxRules {
         version: SANDBOX_RULES_VERSION,
         writable,
@@ -330,11 +365,50 @@ pub fn verification_rules(places: &VerificationPlaces) -> SandboxRules {
             SandboxScope::UnixPaths,
         ],
         connectable: Vec::new(),
+        teammate_readable: Vec::new(),
     }
 }
 
 #[cfg(test)]
 mod verification_tests;
+
+/// Directory of the sockets a CLI binds in its task (item 7.1): `<socket root>/<task name>`, granted only to the CLIs
+/// that bind sockets under the temporary directory; `None` when the task directory has no name.
+#[must_use]
+pub fn cli_socket_dir(task_dir: &AbsolutePath) -> Option<PathBuf> {
+    let name = task_dir.as_path().file_name()?;
+    Some(cli_socket_root().join(name))
+}
+
+/// Whether `cli` binds its sockets under a fixed `/tmp` path and so needs [`cli_socket_dir`] (item 7.1). claude
+/// binds `<TMPDIR>/cc-socks/<pid>.sock` and falls back to `/tmp` for a long path; opencode's helper always binds
+/// under `/tmp`.
+#[must_use]
+pub const fn cli_uses_socket_dir(cli: CliKind) -> bool {
+    match cli {
+        CliKind::Claude | CliKind::Opencode => true,
+        CliKind::Codex | CliKind::Gemini => false,
+    }
+}
+
+/// The directory under `/tmp` that holds the socket directories of all tasks, one per task. The daemon creates it
+/// private before a verification or a run starts, and no run is granted it: only its own task's directory. Short, so
+/// that opencode's socket path (`<dir>/opencode-pty-<uid>/<32 hex>.sock`) fits its length limit.
+/// Root of the CLI socket directories for a daemon whose temporary directory is `temp_dir`: `<temp_dir>/tam`. Derived
+/// from the daemon's own temporary directory, so a nested daemon under the gate writes only where its verification may
+/// write, and the daemon in production keeps `/tmp/tam`. Short, so that opencode's socket path fits its length limit.
+#[must_use]
+pub fn cli_socket_root_in(temp_dir: &Path) -> PathBuf {
+    temp_dir.join("tam")
+}
+
+/// The root of the CLI socket directories of this daemon: [`cli_socket_root_in`] of its temporary directory, which is
+/// `$TMPDIR` or `/tmp`. The daemon creates it private before a verification or a run starts, and no run is granted it:
+/// only its own task's directory.
+#[must_use]
+pub fn cli_socket_root() -> PathBuf {
+    cli_socket_root_in(&std::env::temp_dir())
+}
 
 /// Builds the deduplicated list of writable paths for both `writes` and `full` modes.
 fn build_writable(
@@ -361,12 +435,10 @@ fn build_writable(
         out.push_trusted(git_worktree.as_path());
     }
     out.push_trusted(task.bus_dir.as_path());
-    out.push_trusted(env.temp_dir.as_path());
 
     add_cli_dirs(&mut out, agent, filter, env.home.as_path());
-    let serena = env.home.as_path().join(".serena");
-    if filter.allows_writable(&serena) {
-        out.push_trusted(&serena);
+    if let Some(dir) = cli_socket_dir(&task.task_dir).filter(|_| cli_uses_socket_dir(agent.cli)) {
+        out.push_trusted(&dir);
     }
     for dev in TERMINAL_DEVICES {
         out.push_trusted(Path::new(dev));
@@ -572,14 +644,14 @@ fn build_readable(
         }
     }
     for mate in &task.teammate_places {
-        if filter.allows_teammate(mate.task_dir.as_path()) {
-            out.push_trusted(mate.task_dir.as_path());
-        }
         if let Some(worktree) = &mate.worktree
             && filter.allows_teammate(worktree.as_path())
         {
             out.push_trusted(worktree.as_path());
         }
+    }
+    for entry in teammate_entry_grants(task, filter) {
+        out.push_trusted(entry.as_path());
     }
     // `[git] signing_key` and its `.pub` are explicitly exempt from the `~/.ssh` protection.
     if let Some(key) = &agent.signing_key {
@@ -601,6 +673,35 @@ fn build_readable(
         }
     }
     out.into_vec()
+}
+
+/// The teammate entries a full-mode run may read: the listed entries that are direct children of a teammate's task
+/// directory, not private, and allowed by the safety filter. The same list is the readable entries and the teammate
+/// list of the rules, so the two never differ.
+fn teammate_entry_grants(task: &TaskPlaces, filter: &SafetyFilter) -> Vec<AbsolutePath> {
+    let mut out = PathList::default();
+    for entry in &task.teammate_entries {
+        if is_teammate_entry(entry.as_path(), &task.teammate_places) && filter.allows_teammate(entry.as_path()) {
+            out.push_trusted(entry.as_path());
+        }
+    }
+    out.into_vec()
+}
+
+/// Whether `entry` is a direct child of a teammate's task directory that is not one of [`TASK_PRIVATE_DIRS`]. Anything
+/// else (a private directory, a deeper path, another task's entry) is not granted, whatever the runtime listed.
+fn is_teammate_entry(entry: &Path, mates: &[TeammatePlaces]) -> bool {
+    let norm = normalize_lexical(entry);
+    let Some(parent) = norm.parent() else {
+        return false;
+    };
+    let Some(name) = norm.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    !TASK_PRIVATE_DIRS.contains(&name)
+        && mates
+            .iter()
+            .any(|mate| normalize_lexical(mate.task_dir.as_path()) == parent)
 }
 
 /// Reads an absolute path from `account_env` for `name`, returning `None` when absent or not an absolute path.

@@ -8,6 +8,7 @@ use agent_core::config::{AbsolutePath, EnvName, InvalidValue, Program, Verify};
 use agent_core::sandbox::{VerificationPlaces, verification_rules};
 use agent_core::state::CommitId;
 
+use crate::cli_socket::ensure_private_root;
 use crate::git::{CommitIdentity, Git, GitError, RemoveMode};
 use crate::process::ProcessSpec;
 use crate::sandbox::{KernelSupport, RulesError, SandboxPlan, SandboxRules, SandboxUnavailableError, decide};
@@ -284,6 +285,11 @@ impl VerificationCheckout {
                 .map_err(|source| io("open machine lock", path, source))?;
         }
         let json = rules_json(&self.directory, &self.temporary, lock)?;
+        // The rules grant the shared root of the socket directories (item 7.1); a run cannot create it itself.
+        let socket_root = agent_core::sandbox::cli_socket_root();
+        ensure_private_root(&socket_root, self.directory.as_path())
+            .await
+            .map_err(|source| io("create the CLI socket root", &socket_root, source))?;
         tokio::fs::write(rules_file.as_path(), json)
             .await
             .map_err(|source| io("write sandbox rules", rules_file.as_path(), source))

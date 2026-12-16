@@ -462,6 +462,7 @@ protected_paths = [".github/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "Makefile"
 # mode = "off"
 # more paths a sandboxed run may write, absolute or under ~; each must exist
 # extra_writable = []
+# extra_writable = ["/tmp/.make.command.lck", "/tmp/.make.command.lck.queue", "/tmp/.make.command.lck.progress"]  # lets the agent run make targets that take the test lock
 # more paths a run in full mode may read, absolute or under ~; each must exist
 # extra_readable = []
 

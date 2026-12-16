@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::str::FromStr;
 
+use crate::sandbox::{cli_socket_dir, cli_socket_root, cli_socket_root_in};
+
 use crate::config::{AbsolutePath, EnvName, SandboxMode, SandboxPath};
 use crate::ids::AgentName;
 use crate::kinds::CliKind;
@@ -48,6 +50,7 @@ fn base_task() -> TaskPlaces {
         agent: Some(AgentName::from_str("agent-a").expect("valid agent name")),
         bus_dir: abs("/home/dev/agents-home/bus"),
         teammate_places: Vec::new(),
+        teammate_entries: Vec::new(),
     }
 }
 
@@ -115,7 +118,6 @@ fn writes_mode_includes_all_writable_places_and_no_readable_list() {
             "/home/dev/repos/team-agents/.git/logs/refs/heads/agents/agent-a",
             "/home/dev/repos/team-agents/.git/worktrees/task-a",
             "/home/dev/agents-home/bus",
-            "/tmp",
             {
                 assert_none_present(
                     rules.writable(),
@@ -136,7 +138,6 @@ fn writes_mode_includes_all_writable_places_and_no_readable_list() {
                 }
                 "/home/dev/agents-home/tasks/task-a"
             },
-            "/home/dev/.serena",
             "/dev/null",
             "/dev/tty",
             "/dev/pts",
@@ -309,7 +310,7 @@ fn cli_directories_follow_cli_kind_and_account_env_overrides() {
         (
             CliKind::Claude,
             &[],
-            &["/home/dev/.serena"],
+            &[],
             &[
                 "/home/dev/.claude",
                 "/home/dev/.claude.json",
@@ -321,37 +322,37 @@ fn cli_directories_follow_cli_kind_and_account_env_overrides() {
         (
             CliKind::Claude,
             &[("CLAUDE_CONFIG_DIR", "/home/dev/.claude-comp")],
-            &["/home/dev/.claude-comp", "/home/dev/.serena"],
+            &["/home/dev/.claude-comp"],
             &["/home/dev/.claude"],
         ),
         (
             CliKind::Codex,
             &[],
-            &["/home/dev/.serena"],
+            &[],
             &["/home/dev/.codex", "/home/dev/.claude", "/home/dev/.gemini"],
         ),
         (
             CliKind::Codex,
             &[("CODEX_HOME", "/home/dev/.codex-second")],
-            &["/home/dev/.codex-second", "/home/dev/.serena"],
+            &["/home/dev/.codex-second"],
             &["/home/dev/.codex"],
         ),
         (
             CliKind::Gemini,
             &[],
-            &["/home/dev/.gemini", "/home/dev/.serena"],
+            &["/home/dev/.gemini"],
             &["/home/dev/.claude", "/home/dev/.codex"],
         ),
         (
             CliKind::Gemini,
             &[("GEMINI_CLI_HOME", "/home/dev/.gemini-alt")],
-            &["/home/dev/.gemini", "/home/dev/.serena"],
+            &["/home/dev/.gemini"],
             &["/home/dev/.gemini-alt"],
         ),
         (
             CliKind::Opencode,
             &[],
-            &["/home/dev/.serena"],
+            &[],
             &[
                 "/home/dev/.config/opencode",
                 "/home/dev/.local/share/opencode",
@@ -424,6 +425,7 @@ fn team_and_reviewer_and_worker_teammate_places_are_read_only_in_full_mode() {
     reviewer_task.git_common_dir = None;
     reviewer_task.git_worktree_dir = None;
     reviewer_task.teammate_places = vec![mate.clone()];
+    reviewer_task.teammate_entries = vec![abs("/home/dev/agents-home/tasks/task-b/split-proposal-1.json")];
 
     let reviewer_rules = sandbox_rules(
         &reviewer_task,
@@ -435,10 +437,20 @@ fn team_and_reviewer_and_worker_teammate_places_are_read_only_in_full_mode() {
     assert_all_present(
         rev_read,
         &[
-            "/home/dev/agents-home/tasks/task-b",
+            "/home/dev/agents-home/tasks/task-b/split-proposal-1.json",
             "/home/dev/agents-home/worktrees/team-agents/task-b",
         ],
         "reviewer readable",
+    );
+    assert_eq!(
+        grants_covering(rev_read, "/home/dev/agents-home/tasks/task-b/tmp"),
+        Vec::<String>::new(),
+        "no readable grant covers a teammate's tmp"
+    );
+    assert_eq!(
+        grants_covering(rev_read, "/home/dev/agents-home/tasks/task-b/cache"),
+        Vec::<String>::new(),
+        "no readable grant covers a teammate's cache"
     );
     assert_none_present(
         reviewer_rules.writable(),
@@ -452,6 +464,7 @@ fn team_and_reviewer_and_worker_teammate_places_are_read_only_in_full_mode() {
     // Pool worker with requester's places passed in teammate_places.
     let mut worker_task = base_task();
     worker_task.teammate_places = vec![mate];
+    worker_task.teammate_entries = vec![abs("/home/dev/agents-home/tasks/task-b/split-proposal-1.json")];
     let worker_rules = sandbox_rules(
         &worker_task,
         &base_agent(CliKind::Opencode, SandboxMode::Full),
@@ -462,10 +475,20 @@ fn team_and_reviewer_and_worker_teammate_places_are_read_only_in_full_mode() {
     assert_all_present(
         worker_read,
         &[
-            "/home/dev/agents-home/tasks/task-b",
+            "/home/dev/agents-home/tasks/task-b/split-proposal-1.json",
             "/home/dev/agents-home/worktrees/team-agents/task-b",
         ],
         "worker readable",
+    );
+    assert_eq!(
+        grants_covering(worker_read, "/home/dev/agents-home/tasks/task-b/tmp"),
+        Vec::<String>::new(),
+        "no readable grant covers a teammate's tmp"
+    );
+    assert_eq!(
+        grants_covering(worker_read, "/home/dev/agents-home/tasks/task-b/cache"),
+        Vec::<String>::new(),
+        "no readable grant covers a teammate's cache"
     );
     assert_none_present(
         worker_rules.writable(),
@@ -474,6 +497,90 @@ fn team_and_reviewer_and_worker_teammate_places_are_read_only_in_full_mode() {
             "/home/dev/agents-home/worktrees/team-agents/task-b",
         ],
         "worker writable",
+    );
+}
+
+/// The grants of `list` that cover `target`: equal to it or one of its ancestors.
+fn grants_covering(list: &[AbsolutePath], target: &str) -> Vec<String> {
+    let target = Path::new(target);
+    list.iter()
+        .filter(|grant| target.starts_with(grant.as_path()))
+        .map(|grant| grant.as_path().display().to_string())
+        .collect()
+}
+
+#[test]
+fn full_mode_teammate_grants_its_entries_and_never_its_tmp_or_cache() {
+    let mut reviewer_task = base_task();
+    reviewer_task.worktree = None;
+    reviewer_task.git_common_dir = None;
+    reviewer_task.git_worktree_dir = None;
+    reviewer_task.teammate_places = vec![
+        TeammatePlaces {
+            task_dir: abs("/home/dev/agents-home/tasks/task-b"),
+            worktree: Some(abs("/home/dev/agents-home/worktrees/team-agents/task-b")),
+        },
+        TeammatePlaces {
+            task_dir: abs("/home/dev/agents-home/tasks/task-d"),
+            worktree: None,
+        },
+    ];
+    reviewer_task.teammate_entries = vec![
+        abs("/home/dev/agents-home/tasks/task-b/split-proposal-1.json"),
+        abs("/home/dev/agents-home/tasks/task-d/prompt.md"),
+        // Listed by a caller by mistake: the private directories are refused, whatever the list says.
+        abs("/home/dev/agents-home/tasks/task-b/tmp"),
+        abs("/home/dev/agents-home/tasks/task-b/cache"),
+        // Not a direct child of a teammate's task directory: refused.
+        abs("/home/dev/agents-home/tasks/task-b/cache/serena"),
+        abs("/home/dev/agents-home/tasks/task-c/prompt.md"),
+    ];
+
+    let rules = sandbox_rules(
+        &reviewer_task,
+        &base_agent(CliKind::Gemini, SandboxMode::Full),
+        &base_env(),
+    )
+    .expect("reviewer rules");
+    let read = rules.readable().expect("full readable");
+
+    assert_all_present(
+        read,
+        &[
+            "/home/dev/agents-home/tasks/task-b/split-proposal-1.json",
+            "/home/dev/agents-home/tasks/task-d/prompt.md",
+            "/home/dev/agents-home/worktrees/team-agents/task-b",
+        ],
+        "teammate readable",
+    );
+    assert_none_present(
+        read,
+        &[
+            "/home/dev/agents-home/tasks/task-b",
+            "/home/dev/agents-home/tasks/task-b/tmp",
+            "/home/dev/agents-home/tasks/task-b/cache",
+            "/home/dev/agents-home/tasks/task-b/cache/serena",
+            "/home/dev/agents-home/tasks/task-c/prompt.md",
+        ],
+        "teammate readable",
+    );
+    for private in [
+        "/home/dev/agents-home/tasks/task-b/tmp/x",
+        "/home/dev/agents-home/tasks/task-b/cache/serena/serena_config.yml",
+    ] {
+        assert_eq!(
+            grants_covering(read, private),
+            Vec::<String>::new(),
+            "a teammate's private file {private} is under no readable grant"
+        );
+    }
+    assert_eq!(
+        grants_covering(
+            rules.writable(),
+            "/home/dev/agents-home/tasks/task-b/split-proposal-1.json"
+        ),
+        Vec::<String>::new(),
+        "nothing of a teammate's is writable"
     );
 }
 
@@ -631,6 +738,8 @@ fn allows_teammate_refuses_worktrees_and_tasks_roots() {
         },
     ];
 
+    task.teammate_entries = vec![abs("/home/dev/agents-home/tasks/task-mate/split-proposal-1.json")];
+
     let agent = base_agent(CliKind::Claude, SandboxMode::Full);
     let rules = sandbox_rules(&task, &agent, &base_env()).expect("full rules");
     let readable = rules.readable().expect("readable list");
@@ -638,10 +747,28 @@ fn allows_teammate_refuses_worktrees_and_tasks_roots() {
     assert_all_present(
         readable,
         &[
-            "/home/dev/agents-home/tasks/task-mate",
+            "/home/dev/agents-home/tasks/task-mate/split-proposal-1.json",
             "/home/dev/agents-home/worktrees/team-agents/task-mate",
         ],
         "specific teammate places",
+    );
+    assert_eq!(
+        grants_covering(readable, "/home/dev/agents-home/tasks/task-mate/tmp"),
+        Vec::<String>::new(),
+        "no readable grant covers a teammate's tmp"
+    );
+    assert_eq!(
+        grants_covering(readable, "/home/dev/agents-home/tasks/task-mate/cache"),
+        Vec::<String>::new(),
+        "no readable grant covers a teammate's cache"
+    );
+    assert_eq!(
+        grants_covering(
+            rules.writable(),
+            "/home/dev/agents-home/tasks/task-mate/split-proposal-1.json"
+        ),
+        Vec::<String>::new(),
+        "nothing of a teammate's is writable"
     );
     assert_none_present(
         readable,
@@ -1116,6 +1243,53 @@ fn a_trusted_writable_place_is_added_once() {
     }
 }
 
+// A run's temporary files live in its task, and no mode grants `/tmp` or `~/.serena`: another agent's files there
+// would be readable and writable by this run.
+#[test]
+fn temporary_files_and_serena_data_are_not_granted_outside_the_task() {
+    let mut env = base_env();
+    env.temp_dir = abs("/home/dev/agents-home/tasks/task-a/tmp");
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        let rules = sandbox_rules(&base_task(), &base_agent(CliKind::Claude, mode), &env).expect("sandboxed");
+        for outside in ["/tmp/shared-x", "/tmp/.make.command.lck", "/home/dev/.serena/x"] {
+            let path = Path::new(outside);
+            assert!(
+                !rules.writable().iter().any(|grant| path.starts_with(grant.as_path())),
+                "{outside} must not be writable in {mode:?}"
+            );
+        }
+        let own = Path::new("/home/dev/agents-home/tasks/task-a/tmp/x");
+        assert!(
+            rules.writable().iter().any(|grant| own.starts_with(grant.as_path())),
+            "the task's temporary directory must be writable in {mode:?}"
+        );
+    }
+    assert!(sandbox_rules(&base_task(), &base_agent(CliKind::Claude, SandboxMode::Off), &env).is_none());
+}
+
+// Item 7.1, K1: claude and opencode bind their sockets under a fixed `/tmp` path, so a run of these CLIs gets the
+// socket directory of its own task, and no other CLI gets it.
+#[test]
+fn cli_socket_directory_is_granted_only_to_the_clis_that_bind_sockets_in_tmp() {
+    let task = base_task();
+    let socket_dir = cli_socket_root().join("task-a");
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        for (cli, granted) in [
+            (CliKind::Claude, true),
+            (CliKind::Opencode, true),
+            (CliKind::Codex, false),
+            (CliKind::Gemini, false),
+        ] {
+            let rules = sandbox_rules(&task, &base_agent(cli, mode), &base_env()).expect("sandboxed");
+            let has_grant = rules
+                .writable()
+                .iter()
+                .any(|grant| grant.as_path() == socket_dir.as_path());
+            assert_eq!(has_grant, granted, "socket directory of {cli:?} in {mode:?}");
+        }
+    }
+}
+
 // #875: agy (the `gemini` CLI) keeps its state in `~/.gemini` and no variable moves it, so a gemini run is granted that
 // directory whatever its account sets, and needs no variable at all.
 #[test]
@@ -1177,6 +1351,88 @@ fn only_a_gemini_run_gets_the_gemini_home() {
             );
         }
     }
+}
+
+// The socket directory is a short name derived from the task, so opencode's socket path fits its length limit.
+#[test]
+fn cli_socket_directory_is_named_after_the_task_and_fits_opencode_socket_paths() {
+    let task_dir = abs("/home/dev/agents-home/tasks/task-20261214-134938-6bcx");
+    let dir = cli_socket_dir(&task_dir).expect("a task directory has a name");
+    assert_eq!(dir, cli_socket_root().join("task-20261214-134938-6bcx"));
+    // opencode binds `<dir>/opencode-pty-<uid>/<32 hex digits>.sock`, which must fit a 108-byte `sun_path`.
+    // Measured under the daemon's production temporary directory, `/tmp`, so the bound does not depend on the host
+    // that runs the test (the gate's `TMPDIR` is longer).
+    let production_dir = cli_socket_root_in(Path::new("/tmp")).join("task-20261214-134938-6bcx");
+    let longest_socket = production_dir.as_os_str().len() + "/opencode-pty-1000000/".len() + 32 + ".sock".len();
+    assert!(
+        longest_socket < 108,
+        "socket path of {longest_socket} bytes is too long"
+    );
+    assert_eq!(cli_socket_dir(&abs("/")), None);
+}
+
+// Item 7.1, K1: a run is granted its own socket directory, never the directory that holds the socket directories of
+// all tasks, and never another task's directory.
+#[test]
+fn a_run_is_granted_its_own_socket_directory_and_not_the_root_of_all() {
+    let task = base_task();
+    let root = cli_socket_root();
+    let own = cli_socket_dir(&task.task_dir).expect("a task directory has a name");
+    assert!(own.starts_with(&root), "the own directory {own:?} lies under the root");
+    let other = root.join("task-other");
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        let rules = sandbox_rules(&task, &base_agent(CliKind::Claude, mode), &base_env()).expect("sandboxed");
+        let writable = rules.writable();
+        assert!(
+            !writable.iter().any(|grant| grant.as_path() == root.as_path()),
+            "root in {mode:?}"
+        );
+        assert!(
+            !writable.iter().any(|grant| grant.as_path() == other.as_path()),
+            "another task in {mode:?}"
+        );
+        assert!(
+            writable.iter().any(|grant| grant.as_path() == own.as_path()),
+            "own directory in {mode:?}"
+        );
+    }
+}
+
+#[test]
+fn cli_socket_root_is_a_tam_directory_under_the_given_temporary_directory() {
+    assert_eq!(
+        cli_socket_root_in(Path::new("/var/tmp/scratch")),
+        Path::new("/var/tmp/scratch/tam")
+    );
+}
+
+#[test]
+fn teammate_entries_are_listed_apart_from_the_readable_places() {
+    let mut reviewer_task = base_task();
+    reviewer_task.worktree = None;
+    reviewer_task.git_common_dir = None;
+    reviewer_task.git_worktree_dir = None;
+    reviewer_task.teammate_places = vec![TeammatePlaces {
+        task_dir: abs("/home/dev/agents-home/tasks/task-b"),
+        worktree: None,
+    }];
+    reviewer_task.teammate_entries = vec![
+        abs("/home/dev/agents-home/tasks/task-b/split-proposal-1.json"),
+        // Private: never listed, so it is never opened for a teammate grant.
+        abs("/home/dev/agents-home/tasks/task-b/tmp"),
+    ];
+
+    let rules = sandbox_rules(
+        &reviewer_task,
+        &base_agent(CliKind::Gemini, SandboxMode::Full),
+        &base_env(),
+    )
+    .expect("reviewer rules");
+
+    assert_eq!(
+        rules.teammate_readable(),
+        [abs("/home/dev/agents-home/tasks/task-b/split-proposal-1.json")].as_slice()
+    );
 }
 
 // #875: a sandboxed gemini run is not refused for a missing variable, and the variable it used to need grants nothing.
