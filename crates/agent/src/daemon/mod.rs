@@ -432,6 +432,7 @@ async fn run_with_rng_and_log_layer(
     let (notices, deliveries) = mpsc::channel(notifier::QUEUE);
     let (events, _unused) = broadcast::channel(EVENT_BACKLOG);
     let (gates, gate_jobs) = gate::GateQueue::new();
+    let (gates, own_gate_jobs) = gates.with_merge_lane();
     let mut sides: JoinSet<()> = JoinSet::new();
     let serving = shutdown.clone();
     // The side tasks are scoped, not only polled with the subscriber: one that is still going when the daemon ends is
@@ -456,14 +457,19 @@ async fn run_with_rng_and_log_layer(
         lock_wait_limit: gate::LOCK_WAIT_LIMIT,
     };
     let (census, census_jobs) = gate::CensusQueue::new();
-    let gate_service = gate::run_bound(
-        gate_jobs,
+    let gate_service = gate::run_lanes(
+        gate::GateLanes {
+            jobs: gate_jobs,
+            merge: own_gate_jobs,
+        },
         census_jobs,
         gate_parts,
-        opened.history.clone(),
+        gate::ServiceSupport {
+            history: opened.history.clone(),
+            task_git: task_git.clone(),
+            texts: Some(Arc::clone(&daemon_texts.texts)),
+        },
         gate::GateConfiguration::from(&settings.config),
-        task_git.clone(),
-        Some(Arc::clone(&daemon_texts.texts)),
         shutdown.clone(),
     );
     sides.spawn(Scoped::new(gate_service, dispatch.clone()));

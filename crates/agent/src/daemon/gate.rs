@@ -1,10 +1,12 @@
-//! The gate service: the repository's gate command, in the order it was asked for, with at most `[verify] gates_at_once`
-//! gates of different tasks at once (one by default) and never two of one task.
+//! The gate service: the repository's gate command, with at most `[verify] gates_at_once` gates of different tasks at
+//! once (one by default) and never two of one task. The gates start by priority: the harness's own gate (Merge), then
+//! the gates of members (Member), then those of reviewers and investigators (Review); within one priority, in the order
+//! they were asked.
 //!
 //! `agent gate` asks the owner, which checks the task and puts a [`GateJob`] on the queue; this service takes the jobs
-//! in order: a job starts when there is room for it and no gate of its task runs, and the job after it does not start
-//! before it. A job runs the gate command in a detached verification checkout under a timeout, records the commit, whether the
-//! tree was clean and how the command ended, and answers the client that waits. A run that waits for its gate holds
+//! into `pending` ordered by priority, and starts the first of them when there is room for it and no gate of its task
+//! runs. A job runs the gate command in a detached verification checkout under a timeout, records the commit, whether
+//! the tree was clean and how the command ended, and answers the client that waits. A run that waits for its gate holds
 //! the watchdog off (`WatchdogHold`), so that its silence is not taken for a hang.
 //!
 //! A gate asked again for what it has an answer for is not run: when the worktree is clean at the commit and the command
@@ -150,6 +152,8 @@ pub(super) struct GateJob {
 pub(super) struct GateQueue {
     /// The jobs waiting, oldest first.
     jobs: mpsc::Sender<GateJob>,
+    /// The lane of the harness's own gates; `None` when the queue has none, and then they wait in `jobs`.
+    merge: Option<mpsc::Sender<GateJob>>,
     /// The census listings the service takes too; `None` when the owner was given no census, so that it lists nothing.
     census: Option<CensusQueue>,
 }
@@ -167,7 +171,14 @@ impl GateQueue {
     /// A queue and the end the service takes jobs from.
     pub(super) fn new() -> (Self, mpsc::Receiver<GateJob>) {
         let (jobs, waiting) = mpsc::channel(QUEUE);
-        (Self { jobs, census: None }, waiting)
+        (
+            Self {
+                jobs,
+                merge: None,
+                census: None,
+            },
+            waiting,
+        )
     }
 
     /// The same queue, with the census listings of the rounds' prechecks asked of `census`.
@@ -186,11 +197,85 @@ impl GateQueue {
     /// # Errors
     /// [`NotQueued`], with the job.
     pub(super) fn enqueue(&self, job: GateJob) -> Result<(), NotQueued> {
-        self.jobs.try_send(job).map_err(|refused| match refused {
-            mpsc::error::TrySendError::Full(job) => NotQueued::Full(Box::new(job)),
-            mpsc::error::TrySendError::Closed(job) => NotQueued::Stopped(Box::new(job)),
-        })
+        send(&self.jobs, job)
     }
+
+    /// The same queue with a merge lane for the harness's own gates, and the receiver the service takes them from.
+    pub(super) fn with_merge_lane(mut self) -> (Self, mpsc::Receiver<GateJob>) {
+        let (merge, lane) = mpsc::channel(QUEUE);
+        self.merge = Some(merge);
+        (self, lane)
+    }
+
+    /// Puts the harness's own gate `job` on the merge lane, or behind the others when the queue has no lane.
+    ///
+    /// # Errors
+    /// [`NotQueued`], with the job.
+    pub(super) fn enqueue_merge(&self, job: GateJob) -> Result<(), NotQueued> {
+        match &self.merge {
+            Some(merge) => send(merge, job),
+            None => self.enqueue(job),
+        }
+    }
+}
+
+/// The order in which the service starts the gates it holds: the harness's own gates first, then the gates of members,
+/// coordinators, workers and solo tasks, then those of reviewers and investigators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum GatePriority {
+    /// The harness's own gate: the merge gate of a done lead or of an approved item.
+    Merge,
+    /// The gate of a member, coordinator, worker or solo task.
+    Member,
+    /// The gate of a reviewer or an investigator.
+    Review,
+}
+
+impl GatePriority {
+    /// The priority of a gate asked by a task of `role`: a member, coordinator, worker or solo task is a member; a
+    /// reviewer and an investigator wait behind them.
+    pub(super) fn of_role(role: Role) -> Self {
+        match role {
+            Role::Solo | Role::Coordinator | Role::Member | Role::Worker => Self::Member,
+            Role::Reviewer | Role::Investigator => Self::Review,
+        }
+    }
+
+    /// The value the gate command gets in [`TEST_LOCK_PRIORITY_VARIABLE`]: the machine's test-lock line orders the
+    /// waiters by it. `None` for reviewers and investigators, who get no variable.
+    pub(super) fn lock_value(self) -> Option<&'static str> {
+        match self {
+            Self::Merge => Some("merge"),
+            Self::Member => Some("member"),
+            Self::Review => None,
+        }
+    }
+}
+
+/// The lanes the service takes jobs from: the queue of the gates, and the merge lane of the harness's own gates.
+pub(super) struct GateLanes {
+    /// The jobs of the gates asked for by the tasks, oldest first.
+    pub(super) jobs: mpsc::Receiver<GateJob>,
+    /// The harness's own gates; a closed lane is not the end of the service.
+    pub(super) merge: mpsc::Receiver<GateJob>,
+}
+
+/// What a service run keeps from the daemon besides its lanes and its gate parts.
+pub(super) struct ServiceSupport {
+    /// The history the gates are recorded in.
+    pub(super) history: History,
+    /// The task git the gates read the task's checkout state with.
+    pub(super) task_git: agent_runtime::git::task::TaskGit,
+    /// The harness's prompt texts; `None` when the run has none and the service keeps its default.
+    pub(super) texts: Option<Arc<HarnessPrompts>>,
+}
+
+/// Puts `job` on `sender` without waiting: a full lane and a closed one are told apart, each with the job back.
+fn send(sender: &mpsc::Sender<GateJob>, job: GateJob) -> Result<(), NotQueued> {
+    sender.try_send(job).map_err(|refused| match refused {
+        mpsc::error::TrySendError::Full(job) => NotQueued::Full(Box::new(job)),
+        mpsc::error::TrySendError::Closed(job) => NotQueued::Stopped(Box::new(job)),
+    })
 }
 
 /// The signal numbers are added to this to make the exit code a shell shows for a command that a signal ended.
@@ -212,6 +297,10 @@ const TEST_LOCK_WAIT_VARIABLE: &str = "TEST_LOCK_WAIT";
 /// The variable that names the file `tools/test-lock.sh` marks its wait in, so the daemon can pause the gate's timeout
 /// while it waits for the machine test lock.
 const TEST_LOCK_MARK_VARIABLE: &str = "TEST_LOCK_MARK";
+
+/// The variable that gives the gate command its priority in the machine's test-lock line (`merge`, `member`, or unset),
+/// so that the lock goes to the most urgent waiter first.
+const TEST_LOCK_PRIORITY_VARIABLE: &str = "TEST_LOCK_PRIORITY";
 
 /// The name of the wait mark inside a checkout's temporary directory.
 const TEST_LOCK_MARK_FILE: &str = "test-lock.mark";
@@ -581,6 +670,8 @@ struct LockWatch<'a> {
     task: &'a TaskId,
     /// The file `tools/test-lock.sh` marks its wait in.
     mark: &'a Path,
+    /// The priority the gate runs with, given to the command as [`TEST_LOCK_PRIORITY_VARIABLE`].
+    priority: GatePriority,
 }
 
 /// How long a command may run and what stops it early: the gate job's, or a census listing's own.
@@ -607,11 +698,15 @@ impl<'a> RunControl<'a> {
 
     /// The control the gate `job` runs its gate command with, watching `mark` for a wait in line for the machine test
     /// lock.
-    fn for_gate(job: &'a GateJob, mark: &'a Path) -> Self {
+    fn for_gate(job: &'a GateJob, mark: &'a Path, priority: GatePriority) -> Self {
         Self {
             timeout: job.timeout,
             cancel: &job.cancel,
-            lock_watch: Some(LockWatch { task: &job.task, mark }),
+            lock_watch: Some(LockWatch {
+                task: &job.task,
+                mark,
+                priority,
+            }),
         }
     }
 }
@@ -753,6 +848,8 @@ struct Service {
     task_git: agent_runtime::git::task::TaskGit,
     /// The harness's texts, for the note a failed sandboxed gate gets about refused file access. `None` adds no note.
     texts: Option<Arc<HarnessPrompts>>,
+    /// The priority of the job this clone runs; `None` for the service itself, which runs no job.
+    priority: Option<GatePriority>,
 }
 
 impl Service {
@@ -774,6 +871,7 @@ impl Service {
             last: HashMap::new(),
             task_git,
             texts: None,
+            priority: None,
         }
     }
 
@@ -1180,7 +1278,16 @@ impl Service {
         };
         let mark = checkout.temporary().as_path().join(TEST_LOCK_MARK_FILE);
         let captured = self
-            .checkout_command(RunControl::for_gate(job, &mark), log, checkout, self.spec(job, log)?)
+            .checkout_command(
+                RunControl::for_gate(
+                    job,
+                    &mark,
+                    self.priority.unwrap_or_else(|| GatePriority::of_role(job.role)),
+                ),
+                log,
+                checkout,
+                self.spec(job, log)?,
+            )
             .await?;
         let mut outcome = captured.outcome;
         let listed = match listed {
@@ -1277,6 +1384,14 @@ impl Service {
                 source,
             })?;
             spec.env.insert(mark_name, watch.mark.display().to_string());
+            if let Some(value) = watch.priority.lock_value() {
+                let priority_name =
+                    EnvName::from_str(TEST_LOCK_PRIORITY_VARIABLE).map_err(|source| GateError::EnvName {
+                        name: TEST_LOCK_PRIORITY_VARIABLE,
+                        source,
+                    })?;
+                spec.env.insert(priority_name, value.to_owned());
+            }
         }
         let diagnostics = log.with_extension("sandbox");
         if checkout.sandbox_plan().is_some() {
@@ -1875,18 +1990,19 @@ fn absolute(path: &Path) -> Result<AbsolutePath, GateError> {
 /// Runs gates and census requests until shutdown or the gate queue closes,
 /// using an explicit shared [`agent_runtime::git::task::TaskGit`] factory.
 ///
-/// Up to `[verify] gates_at_once` gates of different tasks run at once, started in the order they were asked; two gates
-/// of one task never run at once. Their tests still take the machine's test lock one at a time.
+/// Up to `[verify] gates_at_once` gates of different tasks run at once, started by priority, and in the order they
+/// were asked within one priority; two gates of one task never run at once. Their tests still take the machine's test lock one at a time.
 ///
 /// Stopped gate jobs keep their queue position and return `conflict` without running.
 /// Active census requests are cancelled and cleaned up before shutdown returns.
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
-    reason = "the daemon's one call site hands over each part it owns; a struct of them would only be unpacked here"
+    reason = "the test wrapper hands over each part it owns; a struct of them would only be unpacked here"
 )]
 pub(super) async fn run_bound(
-    mut jobs: mpsc::Receiver<GateJob>,
-    mut census: mpsc::Receiver<census::CensusJob>,
+    jobs: mpsc::Receiver<GateJob>,
+    census: mpsc::Receiver<census::CensusJob>,
     parts: GateParts,
     history: History,
     configuration: impl Into<GateConfiguration>,
@@ -1894,6 +2010,44 @@ pub(super) async fn run_bound(
     texts: Option<Arc<HarnessPrompts>>,
     shutdown: CancellationToken,
 ) {
+    // The sender is dropped at once: the merge lane is closed from the start, so only `jobs` feeds the service.
+    let (_, merge) = mpsc::channel(QUEUE);
+    run_lanes(
+        GateLanes { jobs, merge },
+        census,
+        parts,
+        ServiceSupport {
+            history,
+            task_git,
+            texts,
+        },
+        configuration,
+        shutdown,
+    )
+    .await;
+}
+
+/// Runs the service: the jobs of both lanes, in the order of their priority ([`GatePriority`]) and the order they were
+/// asked in, and the census requests. It ends when the `jobs` lane closes and no gate is left to start or in flight, or
+/// on shutdown; a closed merge lane is not the end.
+pub(super) async fn run_lanes(
+    lanes: GateLanes,
+    census: mpsc::Receiver<census::CensusJob>,
+    parts: GateParts,
+    support: ServiceSupport,
+    configuration: impl Into<GateConfiguration>,
+    shutdown: CancellationToken,
+) {
+    let ServiceSupport {
+        history,
+        task_git,
+        texts,
+    } = support;
+    let GateLanes {
+        jobs: mut queued,
+        merge: mut own,
+    } = lanes;
+    let mut census = census;
     let configuration = configuration.into();
     let mut service = Service::new(parts)
         .with_history(history)
@@ -1905,17 +2059,23 @@ pub(super) async fn run_bound(
     }
     let mut running = Running::new(service.verify.gates_at_once());
     let mut jobs_open = true;
+    let mut merge_open = true;
     let mut census_open = true;
     loop {
-        running.start_head(&service);
+        running.take_ready(&mut queued, &mut own, &mut jobs_open, &mut merge_open);
+        running.start_ready(&service);
         if !jobs_open && running.idle() {
             break;
         }
         tokio::select! {
             () = shutdown.cancelled() => break,
-            job = jobs.recv(), if jobs_open && running.head.is_none() => match job {
-                Some(job) => running.head = Some(job),
+            job = queued.recv(), if jobs_open && running.waiting() < QUEUE => match job {
+                Some(job) => running.push(job),
                 None => jobs_open = false,
+            },
+            job = own.recv(), if merge_open => match job {
+                Some(job) => running.push_own(job),
+                None => merge_open = false,
             },
             Some(ended) = running.jobs.join_next_with_id(), if !running.jobs.is_empty() => {
                 running.finish(&mut service, ended);
@@ -1943,49 +2103,153 @@ pub(super) async fn run_bound(
     }
 }
 
+/// Runs the service with `lanes` and no census requests, with the default policy, for the tests of the lanes.
+#[cfg(test)]
+pub(super) async fn run_with_lanes(lanes: GateLanes, parts: GateParts, shutdown: CancellationToken) {
+    run_with_lanes_under(lanes, parts, Build::default(), shutdown).await;
+}
+
+/// [`run_with_lanes`] under the policy `configuration` gives: a test whose gates write outside their checkout passes a
+/// verification policy without the sandbox.
+#[cfg(test)]
+pub(super) async fn run_with_lanes_under(
+    lanes: GateLanes,
+    parts: GateParts,
+    configuration: impl Into<GateConfiguration>,
+    shutdown: CancellationToken,
+) {
+    let task_git = agent_runtime::git::task::TaskGit::new(parts.store.home().clone());
+    let (_, census) = mpsc::channel(QUEUE);
+    run_lanes(
+        lanes,
+        census,
+        parts,
+        ServiceSupport {
+            history: History::disabled(),
+            task_git,
+            texts: None,
+        },
+        configuration,
+        shutdown,
+    )
+    .await;
+}
+
 /// The gate jobs that run beside each other: at most `limit` at once, never two of one task, and each one starts
-/// after the jobs asked before it.
+/// after the jobs ranked and asked before it.
 struct Running {
     /// The jobs in flight. Each one gives back its task and the clone of the service it ran on.
     jobs: JoinSet<(TaskId, Service)>,
     /// The task of each job in flight, by its task id: a job that panicked still says whose it was.
     tasks: HashMap<tokio::task::Id, TaskId>,
-    /// The first job that has not started. A later job never overtakes it, so the queue order holds.
-    head: Option<GateJob>,
+    /// The jobs that have not started, by priority and then by the order they were asked in. The first entry is the
+    /// head: a later job never starts before it, so the order holds.
+    pending: BTreeMap<(GatePriority, u64), GateJob>,
+    /// How many jobs were ever put in `pending`: the order key of the next one. A `u64` cannot run out in practice;
+    /// `saturating_add` keeps it from wrapping if it ever does.
+    arrivals: u64,
     /// How many jobs may be in flight at once, from `[verify] gates_at_once`.
     limit: usize,
 }
 
 impl Running {
-    /// No job in flight, at most `limit` at once.
+    /// No job in flight and none waiting, at most `limit` at once.
     fn new(limit: usize) -> Self {
         Self {
             jobs: JoinSet::new(),
             tasks: HashMap::new(),
-            head: None,
+            pending: BTreeMap::new(),
+            arrivals: 0,
             limit,
         }
     }
 
     /// Whether no job is in flight and none waits to start.
     fn idle(&self) -> bool {
-        self.jobs.is_empty() && self.head.is_none()
+        self.jobs.is_empty() && self.pending.is_empty()
     }
 
-    /// Starts the head job on a clone of `service` when there is room and no job of its task is in flight.
-    fn start_head(&mut self, service: &Service) {
-        let Some(job) = self.head.as_ref() else {
-            return;
-        };
-        if self.jobs.len() >= self.limit || self.tasks.values().any(|task| *task == job.task) {
-            return;
+    /// How many jobs wait to start.
+    fn waiting(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Puts `job` behind the jobs waiting in its priority: a gate of a member, reviewer or investigator by its role.
+    fn push(&mut self, job: GateJob) {
+        let priority = GatePriority::of_role(job.role);
+        self.insert(priority, job);
+    }
+
+    /// Puts the harness's own gate `job` first of the jobs waiting.
+    fn push_own(&mut self, job: GateJob) {
+        self.insert(GatePriority::Merge, job);
+    }
+
+    /// Puts `job` in `pending` under `priority`, after the jobs of that priority already waiting.
+    fn insert(&mut self, priority: GatePriority, job: GateJob) {
+        self.arrivals = self.arrivals.saturating_add(1);
+        self.pending.insert((priority, self.arrivals), job);
+    }
+
+    /// Moves every job that is ready on either lane into `pending`, without waiting, and starts none: the caller starts
+    /// the head jobs afterwards, so that a merge gate ready in the same wake-up as a member gate is ranked before it.
+    /// Both lanes are read in each round until neither has a ready job. A lane that is closed is marked so, and not
+    /// read again.
+    fn take_ready(
+        &mut self,
+        queued: &mut mpsc::Receiver<GateJob>,
+        own: &mut mpsc::Receiver<GateJob>,
+        jobs_open: &mut bool,
+        merge_open: &mut bool,
+    ) {
+        loop {
+            let mut moved = false;
+            if *jobs_open && self.waiting() < QUEUE {
+                match queued.try_recv() {
+                    Ok(job) => {
+                        self.push(job);
+                        moved = true;
+                    }
+                    Err(mpsc::error::TryRecvError::Empty) => {}
+                    Err(mpsc::error::TryRecvError::Disconnected) => *jobs_open = false,
+                }
+            }
+            if *merge_open {
+                match own.try_recv() {
+                    Ok(job) => {
+                        self.push_own(job);
+                        moved = true;
+                    }
+                    Err(mpsc::error::TryRecvError::Empty) => {}
+                    Err(mpsc::error::TryRecvError::Disconnected) => *merge_open = false,
+                }
+            }
+            if !moved {
+                break;
+            }
         }
-        let Some(job) = self.head.take() else {
-            return;
+    }
+
+    /// Starts head jobs while there is room and the head's task has none in flight. The head is never overtaken: when it
+    /// may not start, nothing starts.
+    fn start_ready(&mut self, service: &Service) {
+        while self.start_head(service) {}
+    }
+
+    /// Starts the head job on a clone of `service` when there is room and no job of its task is in flight. The head
+    /// is not overtaken: when it may not start, nothing starts.
+    fn start_head(&mut self, service: &Service) -> bool {
+        let Some(entry) = self.pending.first_entry() else {
+            return false;
         };
-        let task = job.task.clone();
+        let task = entry.get().task.clone();
+        if self.jobs.len() >= self.limit || self.tasks.values().any(|running| *running == task) {
+            return false;
+        }
+        let ((priority, _), job) = entry.remove_entry();
         let owner = task.clone();
         let mut copy = service.clone();
+        copy.priority = Some(priority);
         let handle = self.jobs.spawn(
             async move {
                 copy.serve(job).await;
@@ -1994,6 +2258,7 @@ impl Running {
             .with_current_subscriber(),
         );
         self.tasks.insert(handle.id(), task);
+        true
     }
 
     /// Takes back what an ended job did for its task. A job that panicked gave back nothing: it is logged, and its task

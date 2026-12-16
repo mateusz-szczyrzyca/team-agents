@@ -2953,8 +2953,8 @@ named by `Cargo.lock`, with Cargo's checksum checks. Verified code can still rea
 `/run/secrets`; pathname Unix socket connections are also unrestricted, including connections to privileged services.
 These are known limits of write confinement, not additional readable or network restrictions.
 
-The gates of all the tasks wait in one queue in the daemon and are started in the order they were
-asked; the command waits for its turn and then for the gate (at most 16 wait; the next is refused). With `[verify] gates_at_once` above 1, up to that many gates of different tasks run at once, still started in the order they were asked; each one's tests wait for the machine's test lock, so the others build and lint meanwhile. A reviewer's or
+The gates of all the tasks wait in one queue in the daemon and are started by priority, and in the order they were
+asked within one priority; the command waits for its turn and then for the gate (at most 16 wait; the next is refused). The queue goes by priority: the harness's own gate (the merge gate of a done lead or of an approved item) first, then the gates of members, coordinators, workers and solo tasks, then those of reviewers and investigators; within one priority, in the order asked. The gate command gets `TEST_LOCK_PRIORITY` (`merge` for the harness's own gate, `member` for the second group, unset for the third), so it keeps that order in the machine's test-lock line too. With `[verify] gates_at_once` above 1, up to that many gates of different tasks run at once, still started by priority (the harness's own gate, then members, then reviewers), and in the order they were asked within one priority; each one's tests wait for the machine's test lock, so the others build and lint meanwhile. A reviewer's or
 investigator's gate whose run has ended is dropped at its turn without running (logged as `gate_dropped`). The command is stopped,
 with everything it started, after `gate_timeout_minutes` (default 30, counted from the start of the command, not from its
 turn in the queue) and is recorded as failed. The daemon runs the command with `TEST_LOCK_WAIT=1`, so a gate that finds

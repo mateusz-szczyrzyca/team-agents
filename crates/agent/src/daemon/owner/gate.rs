@@ -150,7 +150,7 @@ impl Owner {
             answered_at: planned.answered_at,
             reply: service_reply,
         };
-        queue.enqueue(job).map_err(|not_queued| match not_queued {
+        queue.enqueue_merge(job).map_err(|not_queued| match not_queued {
             NotQueued::Full(_) => Failure {
                 kind: FailureKind::Refused,
                 message: format!("the gate queue is full: {QUEUE} gates are waiting"),

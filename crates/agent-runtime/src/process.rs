@@ -136,8 +136,13 @@ impl From<ExitReport> for agent_core::story::RunExit {
 /// The variables of the supervisor's own environment that no process inherits: the daemon decides them for each
 /// process it starts. `AGENT_PUBLICATION` tells a run that its team publishes every item from its own branch, and a value
 /// the daemon was started with must not make the guard of any other run judge its merges. A process that is to have
-/// one of them gets it in [`ProcessSpec::env`].
-const NOT_INHERITED: [&str; 1] = [PublicationMode::ENVIRONMENT_VARIABLE];
+/// one of them gets it in [`ProcessSpec::env`]. `TEST_LOCK_PRIORITY` is the rank of a gate in the machine's test-lock
+/// line: a gate that is given no rank (a reviewer's or an investigator's) must not inherit one from the daemon.
+const NOT_INHERITED: [&str; 2] = [PublicationMode::ENVIRONMENT_VARIABLE, TEST_LOCK_PRIORITY_VARIABLE];
+
+/// The variable of the gate command that ranks it in the machine's test-lock line. Set only by the daemon, per process,
+/// through [`ProcessSpec::env`]; never inherited from the supervisor's own environment.
+const TEST_LOCK_PRIORITY_VARIABLE: &str = "TEST_LOCK_PRIORITY";
 
 /// What to run, where, and where its output goes.
 #[derive(Clone, PartialEq, Eq)]

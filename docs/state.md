@@ -894,7 +894,7 @@ hand-over is written to the state (the new holder in `agent`, the one before it 
 decision `swap`, with the task and the agent it was taken from as its input and the new agent as its result) and to the
 log (`task_handed_over` with `reason = "swap"`).
 
-Since item 7.3 also `gate`: the daemon queues the gate of the task (one gate at a time on the machine, in the order asked)
+Since item 7.3 also `gate`: the daemon queues the gate of the task (by priority, and in the order asked within one priority; up to `gates_at_once` gates of different tasks at once, one by default)
 and answers `gate_recorded` **when the gate is over**, so a client waits as long as the queue and the gate take
 ([`architecture.md`](architecture.md), "The gate"); `not_found` for an unknown task, `refused` for a repository the
 configuration lost, a worktree git cannot read, a gate command that cannot be started and a full queue (16 waiting),
