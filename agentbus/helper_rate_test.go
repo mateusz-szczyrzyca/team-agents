@@ -81,3 +81,21 @@ func TestTheHarnessRatingLetsTheNextRequestThrough(t *testing.T) {
 	chk(t).ok(toolResult(helperRate(b, 1, "used", "")))
 	chk(t).ok(toolResult(n.delegateFields(fields(t.TempDir()))))
 }
+
+func TestHelperRateRatesOnlyTheNamedRequest(t *testing.T) {
+	b := newBus(t)
+	harnessResult(t, b, 1, true)
+	harnessResult(t, b, 2, true)
+	out := chk(t).ok(toolResult(helperRate(b, 2, "used", "n")))
+	if out != "rated H2" {
+		t.Fatalf("answer = %q, want %q", out, "rated H2")
+	}
+	mustWith(t, b, func(st *State) {
+		if v := st.Helpers[helperKey(2)].Verdict; v != VerdictUsed {
+			t.Errorf("H2 verdict = %q, want used", v)
+		}
+		if v := st.Helpers[helperKey(1)].Verdict; v != "" {
+			t.Errorf("H1 verdict = %q, want none: only the named request is rated", v)
+		}
+	})
+}
