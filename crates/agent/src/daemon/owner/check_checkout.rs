@@ -218,7 +218,14 @@ pub(super) async fn checkout_of_commit_with_git(
             support: settings.support,
         };
         let warm = absolute(&home.check_build_dir(warm_task))?;
-        match VerificationCheckout::prepare_with_git_warm(request, git.clone(), home, warm).await {
+        match Box::pin(VerificationCheckout::prepare_with_git_warm(
+            request,
+            git.clone(),
+            home,
+            warm,
+        ))
+        .await
+        {
             Ok(checkout) => return Ok(checkout),
             Err(VerificationError::Io {
                 operation: "create",
