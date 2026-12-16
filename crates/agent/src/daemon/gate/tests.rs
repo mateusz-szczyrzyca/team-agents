@@ -4444,7 +4444,7 @@ async fn a_panicked_gate_job_is_logged_with_its_task_and_frees_its_slot() {
         .spawn(async move { panic!("a gate job panicked for the test") });
     running.tasks.insert(panicking.id(), task(1));
     let (queued, _answer) = rig.job(2, "true", LONG);
-    running.head = Some(queued);
+    running.insert(GatePriority::Member, queued);
 
     let ended = running.jobs.join_next_with_id().await.expect("the panicked job ended");
     let fields = EventFields::default();
@@ -4462,7 +4462,7 @@ async fn a_panicked_gate_job_is_logged_with_its_task_and_frees_its_slot() {
     );
     assert!(running.tasks.is_empty(), "the panicked job no longer holds its task");
     running.start_head(&service);
-    assert!(running.head.is_none(), "the queued head starts on the freed slot");
+    assert!(running.pending.is_empty(), "the queued head starts on the freed slot");
     assert_eq!(running.jobs.len(), 1);
     running.jobs.shutdown().await;
 }
