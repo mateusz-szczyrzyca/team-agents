@@ -726,3 +726,81 @@ fn an_accepted_finding_with_a_confirmed_opinion_is_kept_across_a_save() {
     let restored: Findings = serde_json::from_str(&saved).expect("the ledger reloads after the acceptance");
     assert_eq!(restored.entries()[0].status, FindingStatus::AcceptedByHuman);
 }
+
+#[test]
+fn a_fix_response_that_answers_a_resolved_minor_finding_is_accepted() {
+    use crate::review_response::opinion::{LeadAnswer, Permission};
+    let n1 = NonZeroU32::MIN;
+    let n2 = NonZeroU32::new(2).unwrap();
+    let mut ledger = ledger(Severity::Blocker);
+    let mut entry2 = ledger.entries()[0].clone();
+    entry2.number = n2;
+    entry2.finding.severity = Severity::Minor;
+    entry2.status = FindingStatus::Resolved;
+    ledger.entries.push(entry2);
+
+    let answers = ledger.answer_opinions(
+        "FINDING 1: FIXED\nFINDING 2 (MINOR): EXPLAINED — café",
+        n1,
+        &request().head,
+        Permission::Enabled,
+    );
+
+    assert_eq!(answers, Ok(vec![(n1, LeadAnswer::Fixed)]));
+    assert_eq!(ledger.entries()[1].status, FindingStatus::Resolved);
+    assert!(
+        ledger
+            .disputes()
+            .is_none_or(|disputes| !disputes.explanations.contains_key(&n2))
+    );
+}
+
+#[test]
+fn an_answer_to_a_finding_waiting_for_an_opinion_is_ignored() {
+    use crate::review_response::opinion::{LeadAnswer, Permission};
+    let n1 = NonZeroU32::MIN;
+    let n2 = NonZeroU32::new(2).unwrap();
+    let mut ledger = ledger(Severity::Blocker);
+    let mut entry2 = ledger.entries()[0].clone();
+    entry2.number = n2;
+    ledger.entries.push(entry2);
+    assert_eq!(ledger.request_opinion(n2, request()), Ok(()));
+
+    let answers = ledger.answer_opinions(
+        "FINDING 1: FIXED\nFINDING 2: FIXED",
+        n1,
+        &request().head,
+        Permission::Enabled,
+    );
+
+    assert_eq!(answers, Ok(vec![(n1, LeadAnswer::Fixed)]));
+}
+
+#[test]
+fn a_number_no_finding_has_is_still_unknown() {
+    use crate::review_findings::AnswerMistake;
+    use crate::review_response::opinion::{OpinionError, Permission};
+    let n1 = NonZeroU32::MIN;
+    let n2 = NonZeroU32::new(2).unwrap();
+    let n9 = NonZeroU32::new(9).unwrap();
+    let mut ledger = ledger(Severity::Blocker);
+    let mut entry2 = ledger.entries()[0].clone();
+    entry2.number = n2;
+    ledger.entries.push(entry2);
+
+    let err = ledger
+        .answer_opinions(
+            "FINDING 1: FIXED\nFINDING 9: FIXED",
+            n1,
+            &request().head,
+            Permission::Enabled,
+        )
+        .unwrap_err();
+
+    assert!(matches!(
+        err,
+        OpinionError::Response(ref response)
+            if response.detail.mistake == AnswerMistake::UnknownNumber
+                && response.detail.number == Some(n9)
+    ));
+}
