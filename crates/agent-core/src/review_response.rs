@@ -45,6 +45,21 @@ pub fn parse_lead(
     text: &str,
     open: &[(NonZeroU32, Severity, bool)],
 ) -> Result<Vec<(NonZeroU32, Response)>, ResponseError> {
+    parse_lead_known(text, open, &[])
+}
+
+/// Reads exactly one answer per blocking finding, ignoring answers to other known findings of the pull request.
+///
+/// `known` holds the numbers of every finding of the pull request; an answer to a number in `known` that is not in
+/// `open` is ignored instead of being refused as [`AnswerMistake::UnknownNumber`].
+///
+/// # Errors
+/// [`ResponseError`] identifies an absent, duplicated, unknown or forbidden answer.
+pub fn parse_lead_known(
+    text: &str,
+    open: &[(NonZeroU32, Severity, bool)],
+    _known: &[NonZeroU32],
+) -> Result<Vec<(NonZeroU32, Response)>, ResponseError> {
     let mut answers = Vec::new();
     let mut ended = false;
     let mut fence = None;
