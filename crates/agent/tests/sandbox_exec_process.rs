@@ -645,7 +645,9 @@ fn full_mode_starts_without_granting_a_teammate_entry_that_became_a_link() {
     // The teammate's listed entry now points at another task's private directory.
     let entry = teammate.join("split-proposal-1.json");
     std::os::unix::fs::symlink(&other_task, &entry).expect("symlink the entry");
+    // The marker is a file the run may write: Landlock grants a file that exists, so it is created first.
     let marker = dir.path().join("started.txt");
+    fs::write(&marker, "").expect("create the marker file");
 
     let mut read_list = system_readable_paths();
     read_list.push(path_str(&entry).expect("utf8"));
@@ -654,7 +656,7 @@ fn full_mode_starts_without_granting_a_teammate_entry_that_became_a_link() {
         &rules,
         &json!({
             "version": 1,
-            "writable": [],
+            "writable": [path_str(&marker).expect("utf8")],
             "readable": read_list,
             "teammate_readable": [path_str(&entry).expect("utf8")],
             "scopes": []
@@ -664,7 +666,7 @@ fn full_mode_starts_without_granting_a_teammate_entry_that_became_a_link() {
 
     // Exit 3 when the other task's secret can be read: the link must grant nothing.
     let script = format!(
-        "if cat '{}' >/dev/null 2>&1; then exit 3; fi; touch '{}'",
+        "if cat '{}'; then exit 3; fi; printf started > '{}'",
         secret.display(),
         marker.display()
     );
@@ -678,7 +680,11 @@ fn full_mode_starts_without_granting_a_teammate_entry_that_became_a_link() {
             "a teammate link is skipped, the run starts; status {:?}, stderr: {stderr}",
             output.status.code()
         );
-        assert!(marker.exists(), "the wrapped program must run past a skipped teammate link");
+        assert_eq!(
+            fs::read_to_string(&marker).expect("read the marker"),
+            "started",
+            "the wrapped program must run past a skipped teammate link"
+        );
     } else {
         assert_eq!(output.status.code(), Some(i32::from(SANDBOX_UNAVAILABLE_EXIT)));
         assert!(stderr.contains("sandbox = \"off\""), "stderr: {stderr}");
