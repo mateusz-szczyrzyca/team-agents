@@ -1468,3 +1468,115 @@ async fn a_verified_child_exits_if_the_daemon_dies_before_recording_it() {
     assert!(!env.worktree.join("ran").exists());
     assert_eq!(std::fs::read_to_string(record).unwrap(), "");
 }
+
+fn build_timeout_fixture(state: JudgementState, reason: &str, tail: &str) -> super::JudgementResult {
+    super::JudgementResult {
+        state,
+        check_line: Some("cargo test".to_owned()),
+        reason: Some(reason.to_owned()),
+        duration_ms: 1000,
+        output_path: Some("checks/r/1.1.log".to_owned()),
+        tail: tail.to_owned(),
+        gate_refused: false,
+    }
+}
+
+#[test]
+fn a_timeout_with_only_build_lines_is_declared_not_judged() {
+    let mut result = build_timeout_fixture(
+        JudgementState::Mismatch,
+        "ran past 120 seconds",
+        "   Compiling serde v1.0.0\n   Compiling agent-core v0.295.0\n    Blocking waiting for file lock on build directory\n",
+    );
+
+    super::declare_build_timeout(&mut result);
+
+    assert_eq!(
+        result,
+        super::JudgementResult {
+            state: JudgementState::Declared,
+            check_line: Some("cargo test".to_owned()),
+            reason: Some("not judged: the build ran past 120 seconds; the gate judges the commit".to_owned()),
+            duration_ms: 1000,
+            output_path: Some("checks/r/1.1.log".to_owned()),
+            tail: String::new(),
+            gate_refused: false,
+        }
+    );
+}
+
+#[test]
+fn a_timeout_after_the_tests_started_stays_a_mismatch() {
+    let mut result = build_timeout_fixture(
+        JudgementState::Mismatch,
+        "ran past 120 seconds",
+        "   Compiling serde v1.0.0\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 98.10s\n     Running unittests src/lib.rs\n",
+    );
+    let expected = result.clone();
+
+    super::declare_build_timeout(&mut result);
+
+    assert_eq!(result, expected);
+}
+
+#[test]
+fn a_timeout_with_a_compiler_error_stays_a_mismatch() {
+    let mut result = build_timeout_fixture(
+        JudgementState::Mismatch,
+        "ran past 120 seconds",
+        "   Compiling x v0.1.0\nerror[E0425]: cannot find value\n",
+    );
+    let expected = result.clone();
+
+    super::declare_build_timeout(&mut result);
+
+    assert_eq!(result, expected);
+}
+
+#[test]
+fn a_timeout_with_no_output_stays_a_mismatch() {
+    for tail in ["", "\n  \n"] {
+        let mut result = build_timeout_fixture(JudgementState::Mismatch, "ran past 120 seconds", tail);
+        let expected = result.clone();
+
+        super::declare_build_timeout(&mut result);
+
+        assert_eq!(result, expected);
+    }
+}
+
+#[test]
+fn a_failure_with_only_build_lines_that_did_not_time_out_stays_a_mismatch() {
+    let mut result = build_timeout_fixture(
+        JudgementState::Mismatch,
+        "exited with status 101",
+        "   Compiling x v0.1.0\n",
+    );
+    let expected = result.clone();
+
+    super::declare_build_timeout(&mut result);
+
+    assert_eq!(result, expected);
+}
+
+#[test]
+fn a_word_that_only_starts_like_a_build_word_does_not_count() {
+    let mut result = build_timeout_fixture(JudgementState::Mismatch, "ran past 120 seconds", "Compilingx\n");
+    let expected = result.clone();
+
+    super::declare_build_timeout(&mut result);
+
+    assert_eq!(result, expected);
+}
+
+#[test]
+fn confirmed_and_declared_results_are_left_as_they_are() {
+    for state in [JudgementState::Confirmed, JudgementState::Declared] {
+        let mut result = build_timeout_fixture(state, "ran past 120 seconds", "   Compiling x v0.1.0\n");
+        let expected = result.clone();
+
+        super::declare_build_timeout(&mut result);
+
+        assert_eq!(result, expected);
+    }
+}

@@ -211,7 +211,7 @@ not checked again. Steps to do, in hand or given up are never judged.
 | no `Check:` line | `declared` |
 | `reviewer` | `declared`; a later item will connect a reviewer's verdict to a step |
 | `exists PATH` | `confirmed` when a file or directory resolves inside the task's worktree; `mismatch` when absent, inaccessible, or resolving outside it |
-| a command | `confirmed` when the command exits with `0` within `[plan] check_seconds`; `mismatch` when it exits non-zero, is ended by a signal, runs past `check_seconds`, or cannot be started; `declared` when `check_seconds = 0` or the command matches a prefix in `[plan] check_refuse` |
+| a command | `confirmed` when the command exits with `0` within `[plan] check_seconds`; `mismatch` when it exits non-zero, is ended by a signal, runs past `check_seconds`, or cannot be started; `declared` when `check_seconds = 0` or when it runs past `check_seconds` while its last output lines are only Cargo build lines (reason `not judged: the build ran past <N> seconds; the gate judges the commit`) or the command matches a prefix in `[plan] check_refuse` |
 
 Existence checks use asynchronous filesystem operations and follow symlinks only to targets inside the worktree.
 The runtime provides `execute_command_check` for executing command checks in the task's worktree with agent environment

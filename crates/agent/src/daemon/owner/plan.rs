@@ -690,6 +690,7 @@ async fn judge_commands(job: &CheckJob, checkout: Option<&JudgedCheckout>, not_j
             envs: &job.envs,
         };
         let mut judged = run_check_until_the_lock_is_free(job, &context, checkout, representative, command).await;
+        agent_runtime::plan::check::declare_build_timeout(&mut judged);
         if let Some(note) = not_judged {
             attach_note(&mut judged, note);
         }
