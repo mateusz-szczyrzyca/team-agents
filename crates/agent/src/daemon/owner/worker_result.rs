@@ -1458,7 +1458,6 @@ impl Owner {
         Ok((status, text, notice))
     }
 
-    /// Records in the history that the check of step `step` of the requester's plan passed on the worker's commit.
     /// Rates the result of a step the harness asked for `used`, when the result is used (see [`harness_rating_note`]).
     /// A rating that fails is logged and left as it is: the holder's next step then waits for a rating as before.
     async fn rate_by_harness(&self, pending: &Pending, settlement: &Settlement, step: Option<ItemId>) {
@@ -1480,6 +1479,7 @@ impl Owner {
         }
     }
 
+    /// Records in the history that the check of step `step` of the requester's plan passed on the worker's commit.
     async fn record_confirmed(
         &mut self,
         pending: &Pending,
