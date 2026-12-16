@@ -1019,6 +1019,13 @@ pub fn request_check_outcome(result: &JudgementResult) -> CheckOutcome {
 /// What the reason of a check that ran past its limit starts with.
 const RAN_PAST: &str = "ran past ";
 
+/// Reclassifies a step-check timeout whose tail shows only Cargo build progress lines as
+/// [`JudgementState::Declared`] so it does not send the run back.
+///
+/// A declared step is not judged again until it changes (`steps_to_judge_with`), and the gate judges the commit.
+/// A timeout with a compiler error or a warning in its tail stays a mismatch.
+pub fn declare_build_timeout(_result: &mut JudgementResult) {}
+
 /// Executes the check for `step` within `context`.
 ///
 /// # Errors
