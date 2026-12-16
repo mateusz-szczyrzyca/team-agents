@@ -1,2 +1,0 @@
-### Bug fixes
-- [agent] [agent-core] A fix pass after a review no longer asks you about the plan at its first send-back: once a run's plan was accepted at `DONE`, the next send-back starts a new count of `[plan] bounces`.
