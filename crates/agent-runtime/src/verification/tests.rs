@@ -724,7 +724,10 @@ fn if_present_turns_not_found_into_none_and_keeps_other_errors() {
     let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
 
     assert_eq!(super::if_present(Ok(7_u8)).expect("a value is kept"), Some(7));
-    assert_eq!(super::if_present::<u8>(Err(missing)).expect("NotFound is not a failure"), None);
+    assert_eq!(
+        super::if_present::<u8>(Err(missing)).expect("NotFound is not a failure"),
+        None
+    );
     let kind = super::if_present::<u8>(Err(denied))
         .expect_err("a denied path is still a failure")
         .kind();

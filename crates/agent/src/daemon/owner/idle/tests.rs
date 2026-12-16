@@ -991,9 +991,11 @@ async fn a_resume_right_after_an_end_leaves_no_ended_marker() {
         .move_to(&task(1), &team_id(0), TaskStatus::Queued, &mut events)
         .unwrap();
 
-    assert!(!wait_until_settled(&marker).await, "the resumed task keeps an ended marker");
+    assert!(
+        !wait_until_settled(&marker).await,
+        "the resumed task keeps an ended marker"
+    );
 }
-
 
 #[tokio::test]
 async fn a_resumed_task_clears_its_ended_marker() {
@@ -1017,5 +1019,8 @@ async fn a_resumed_task_clears_its_ended_marker() {
         .move_to(&task(1), &team_id(0), TaskStatus::Queued, &mut events)
         .unwrap();
 
-    assert!(!wait_until_settled(&marker).await, "the resumed task keeps its ended marker");
+    assert!(
+        !wait_until_settled(&marker).await,
+        "the resumed task keeps its ended marker"
+    );
 }
