@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.350.0 — 16.12.2026 — PR #927
+
+### Bug fixes
+- [agent] A member given an item again whose branch is still in its worktree now goes on on that branch with its commits; before, the item waited for ever on `a branch named … already exists`.
+
 ## agent 0.349.0 · agent-core 0.299.0 — 16.12.2026 — PR #921
 
 ### Bug fixes
