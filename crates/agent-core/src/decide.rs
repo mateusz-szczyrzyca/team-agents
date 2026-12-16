@@ -29,6 +29,7 @@ pub mod description_items;
 pub mod disclosure;
 pub mod findings;
 pub mod fix;
+pub mod gate_wake;
 pub mod foreign_commits;
 pub mod idle;
 pub mod ladder;
