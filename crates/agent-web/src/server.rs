@@ -446,12 +446,15 @@ async fn instances_route(home: Home, readings: Arc<crate::instances::Readings>, 
 async fn main_page(home: Home) -> Response {
     match read_state(&home).await {
         Ok(state) => {
-            let counts = counts_from(&state);
+            let counts = counts_from(&home, &state).await;
             let gauges = crate::gauges::block(&home, &state).await;
-            let teams = crate::teams_now::block(&home, &state).await;
+            let pool = crate::pool::View::load(&home).await;
+            let teams = crate::teams_now::block_with_pool(&home, &state, &pool).await;
+            let availability = pool.block(&home, &state, page_clock()).await;
             page_response(StatusCode::OK, &counts, |html| {
                 html.trusted(&gauges);
                 html.trusted(&teams);
+                html.trusted(&availability);
             })
         }
         Err(error) => unavailable(&error),
@@ -463,7 +466,7 @@ async fn main_page(home: Home) -> Response {
 async fn activity_page(home: Home, zone: Zone) -> Response {
     match read_state(&home).await {
         Ok(state) => {
-            let counts = counts_from(&state);
+            let counts = counts_from(&home, &state).await;
             let running = crate::running_now::block(&home, &state).await;
             let block = crate::current_teams::block(&home, &state).await;
             let pauses = crate::current_pauses::block(&home, &state, zone).await;
@@ -555,7 +558,7 @@ async fn current_actions_fragment(State(home): State<Home>, RawQuery(query): Raw
 async fn teams_route(State(home): State<Home>) -> Response {
     match read_state(&home).await {
         Ok(state) => {
-            let counts = counts_from(&state);
+            let counts = counts_from(&home, &state).await;
             page_response(StatusCode::OK, &counts, |html| {
                 html.trusted(&teams::teams_markup(&state, machine_zone(), page_clock()));
             })
@@ -574,12 +577,13 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
             let Some(team) = state.team(&id) else {
                 return not_found();
             };
-            let counts = counts_from(&state);
+            let counts = counts_from(&home, &state).await;
             let facts = teams::pr_facts(&home, team).await;
             let plans = teams::task_plans(&home, team).await;
             let actions = crate::current_actions::team_block(&home, &state, &id).await;
             let workers = pool_runs::load(&home, &state, Scope::Teams(vec![id.clone()])).await;
-            let pool = pool_runs::block(workers.as_deref(), machine_zone(), page_clock());
+            let snapshot = crate::pool::View::load(&home).await;
+            let pool = pool_runs::block(workers.as_deref(), machine_zone(), page_clock(), &snapshot);
             match teams::team_body_with_pool(
                 &state,
                 &id,
@@ -605,7 +609,7 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
 async fn bus_logs_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Response {
     match read_state(&home).await {
         Ok(state) => {
-            let counts = counts_from(&state);
+            let counts = counts_from(&home, &state).await;
             let filter = crate::bus_logs::team_filter(query.as_deref());
             let page = page_number(query.as_deref());
             let scope = crate::bus_logs::Scope::new(&state, filter, machine_zone(), page);
@@ -622,7 +626,7 @@ async fn bus_logs_route(State(home): State<Home>, RawQuery(query): RawQuery) -> 
 async fn tasks_route(State(home): State<Home>) -> Response {
     match read_state(&home).await {
         Ok(state) => {
-            let counts = counts_from(&state);
+            let counts = counts_from(&home, &state).await;
             let activity = tasks::task_activity(&home, &state).await;
             let workers = pool_runs::load(
                 &home,
@@ -630,9 +634,15 @@ async fn tasks_route(State(home): State<Home>) -> Response {
                 Scope::Teams(state.teams().iter().map(|team| team.id().clone()).collect()),
             )
             .await;
+            let snapshot = crate::pool::View::load(&home).await;
             page_response(StatusCode::OK, &counts, |html| {
                 html.trusted(&tasks::tasks_markup(&state, machine_zone(), page_clock(), &activity));
-                html.trusted(&pool_runs::block(workers.as_deref(), machine_zone(), page_clock()));
+                html.trusted(&pool_runs::block(
+                    workers.as_deref(),
+                    machine_zone(),
+                    page_clock(),
+                    &snapshot,
+                ));
             })
         }
         Err(error) => unavailable(&error),
@@ -668,11 +678,18 @@ async fn task_route(home: Home, sizes: Arc<worktrees::SizeCache>, id: String, qu
             Ok(history) => history,
             Err(error) => return unavailable(&error),
         };
-        return page_response(StatusCode::OK, &counts_from(&state), |html| {
-            html.trusted(&tasks::worker_markup(worker, &history, machine_zone(), page_clock()));
+        let snapshot = crate::pool::View::load(&home).await;
+        return page_response(StatusCode::OK, &counts_from(&home, &state).await, |html| {
+            html.trusted(&tasks::worker_markup(
+                worker,
+                &history,
+                machine_zone(),
+                page_clock(),
+                &snapshot,
+            ));
         });
     };
-    let counts = counts_from(&state);
+    let counts = counts_from(&home, &state).await;
     let history = match tasks::task_history(&home, &id, before).await {
         Ok(history) => history,
         Err(error) => return unavailable(&error),
@@ -794,7 +811,7 @@ async fn worktrees_route(home: Home, sizes: Arc<worktrees::SizeCache>) -> Respon
     let paths: Vec<_> = disk.iter().map(|checkout| checkout.path.clone()).collect();
     worktrees::refresh(&sizes, &paths, now);
     let listing = worktrees::listing(&home, worktrees::named(&state), disk, &sizes);
-    let counts = counts_from(&state);
+    let counts = counts_from(&home, &state).await;
     page_response(StatusCode::OK, &counts, |html| {
         html.trusted(&worktrees::markup_linked(
             &listing,
@@ -878,15 +895,15 @@ async fn info_route(home: Home, cache: Arc<info::Cache>) -> Response {
 }
 
 /// The menu counts derived from an already loaded `state`.
-fn counts_from(state: &agent_core::state::State) -> crate::menu_counts::MenuCounts {
-    crate::menu_counts::menu_counts(state, crate::menu_counts::ANSWERING_HOSTS)
+async fn counts_from(home: &Home, state: &agent_core::state::State) -> crate::menu_counts::MenuCounts {
+    crate::menu_counts::with_pool(home, state).await
 }
 
 /// Reads `state.json` for pages that do not load it themselves. A state that cannot be read leaves the page as it is
 /// and shows its five counts as unknown, never as zero; the answering hosts are still counted.
 async fn menu_counts_for(home: &Home) -> crate::menu_counts::MenuBadges {
     match read_state(home).await {
-        Ok(state) => crate::menu_counts::MenuBadges::Counted(counts_from(&state)),
+        Ok(state) => crate::menu_counts::MenuBadges::Counted(counts_from(home, &state).await),
         Err(error) => {
             // The page says what it is about without the state; the badges say that the state is unreadable.
             tracing::debug!(%error, "state unreadable while building menu counts; showing unknown state counts");
@@ -925,7 +942,7 @@ async fn rounds_route(State(home): State<Home>, RawQuery(query): RawQuery) -> Re
     let page = page_number(query.as_deref());
     match read_state(&home).await {
         Ok(state) => {
-            let counts = counts_from(&state);
+            let counts = counts_from(&home, &state).await;
             let links = pull_links(&home, &state, None).await;
             let mut html = Html::new();
             html.raw("<h1>").text("Rounds").raw("</h1>");
@@ -969,10 +986,11 @@ async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Respon
     let workers = pool_runs::load(&home, &state, Scope::Round(id.clone())).await;
     match round_body_linked(&state, &id, zone, page_clock(), &story, &links) {
         Some(body) => {
-            let counts = counts_from(&state);
+            let counts = counts_from(&home, &state).await;
             let mut html = Html::new();
             html.trusted(&body);
-            html.trusted(&pool_runs::block(workers.as_deref(), zone, page_clock()));
+            let snapshot = crate::pool::View::load(&home).await;
+            html.trusted(&pool_runs::block(workers.as_deref(), zone, page_clock(), &snapshot));
             (StatusCode::OK, ResponseHtml(layout_with(&html.finish(), &counts))).into_response()
         }
         None => not_found(),
@@ -983,7 +1001,7 @@ async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Respon
 async fn models_route(State(dashboard): State<Dashboard>) -> Response {
     match Facts::load(&dashboard.home, dashboard.zone).await {
         Ok(facts) => {
-            let counts = counts_from(&facts.state);
+            let counts = counts_from(&dashboard.home, &facts.state).await;
             (
                 StatusCode::OK,
                 ResponseHtml(layout_with(&models::models_page(&facts).finish(), &counts)),
@@ -998,8 +1016,21 @@ async fn models_route(State(dashboard): State<Dashboard>) -> Response {
 async fn model_route(State(dashboard): State<Dashboard>, Path(name): Path<String>) -> Response {
     match Facts::load(&dashboard.home, dashboard.zone).await {
         Ok(facts) => match models::model_page(&facts, &name) {
-            Some(page) => {
-                let counts = counts_from(&facts.state);
+            Some(mut page) => {
+                let counts = counts_from(&dashboard.home, &facts.state).await;
+                {
+                    let Ok(agent) = name.parse() else {
+                        return not_found();
+                    };
+                    let workers = pool_runs::load(&dashboard.home, &facts.state, Scope::Agent(agent)).await;
+                    let snapshot = crate::pool::View::load(&dashboard.home).await;
+                    page.trusted(&pool_runs::block(
+                        workers.as_deref(),
+                        facts.zone,
+                        Some(facts.now),
+                        &snapshot,
+                    ));
+                }
                 (StatusCode::OK, ResponseHtml(layout_with(&page.finish(), &counts))).into_response()
             }
             None => not_found(),
@@ -1040,7 +1071,7 @@ async fn demon_logs_route(home: Home, query: Option<String>, fragment: bool) -> 
 async fn questions_route(State(home): State<Home>) -> Response {
     match read_state(&home).await {
         Ok(state) => {
-            let counts = counts_from(&state);
+            let counts = counts_from(&home, &state).await;
             let now = page_clock();
             let rows = crate::questions::load(&state, now).await;
             let mut html = Html::new();

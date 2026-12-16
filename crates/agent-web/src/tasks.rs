@@ -264,10 +264,16 @@ pub(crate) fn worker_markup(
     history: &TaskHistory,
     zone: Zone,
     now: Option<Timestamp>,
+    pool: &crate::pool::View,
 ) -> Markup {
     let mut html = Html::new();
     html.raw("<h1>Task ").text(task.task.as_str()).raw("</h1>");
-    html.trusted(&crate::pool_runs::block(Ok(std::slice::from_ref(task)), zone, now));
+    html.trusted(&crate::pool_runs::block(
+        Ok(std::slice::from_ref(task)),
+        zone,
+        now,
+        pool,
+    ));
     actions(&mut html, &history.page, &task.task, zone, now);
     log_fold(&mut html, &task.task);
     html.finish()
