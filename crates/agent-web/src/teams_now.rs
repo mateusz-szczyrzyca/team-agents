@@ -112,7 +112,7 @@ pub(crate) async fn block(home: &Home, state: &State) -> Markup {
         }
         facts.push(TeamFacts { team, repo, drafts });
     }
-    let workers = pool_runs::load(home, Scope::Teams(worker_teams)).await;
+    let workers = pool_runs::load(home, state, Scope::Teams(worker_teams)).await;
     render_with_pool(&facts, &rows, &workers, machine_zone(), page_clock())
 }
 
@@ -139,9 +139,9 @@ fn render_team(
     {
         html.raw("<tr data-role=\"worker\">");
         pool_runs::identity(html, task);
-        html.raw("<td>")
-            .text(task.status())
-            .raw("</td><td class=\"doing\"></td></tr>");
+        html.raw("<td data-label=\"State\">");
+        crate::state_word::state_word(html, task.status());
+        html.raw("</td><td class=\"doing\"></td></tr>");
     }
     html.raw("</tbody></table></div>");
 }

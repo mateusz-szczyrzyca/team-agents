@@ -1186,7 +1186,7 @@ table rows as cards below 640 pixels. Menu controls work independently of htmx.
 The header row of every table has its own background colour and a bold font, in the light and the dark scheme.
 JavaScript is embedded; assets have versioned URLs and a one-day cache lifetime.
 
-A page that reads the state or the history of the home and cannot (a state file that is not JSON, over the size limit or unreadable, a history that is not a database) answers `503` with the layout and the line `The data of the harness cannot be read`, followed by the reason; the reason names no path. The round story and task history retain this error response. An optional pool-worker history read instead leaves Teams now, the team page and the task list available with one line, `pool workers: the history cannot be read (<reason>)`, without a local path.
+A page that reads the state or the history of the home and cannot (a state file that is not JSON, over the size limit or unreadable, a history that is not a database) answers `503` with the layout and the line `The data of the harness cannot be read`, followed by the reason; the reason names no path. The round story and task history retain this error response. An optional pool-worker history read instead leaves Teams now, the team page, the round page and the task list available with one line, `pool workers: the history cannot be read (<reason>)`, without a local path.
 
 **Models** (`/models`) lists every configured agent and investigator: CLI, model, tier, account, the task it works
 on now (a link to `/task/<id>`) and its account's limits line, `5h 62% (resets 15:30:00, read 3 min ago), 7d —`, with a

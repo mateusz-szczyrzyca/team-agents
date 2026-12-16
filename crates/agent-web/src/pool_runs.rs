@@ -7,7 +7,7 @@ use crate::when::shown;
 use agent_core::ids::{AgentName, RoundId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::local_time::Zone;
-use agent_core::state::{RunEnd, Timestamp};
+use agent_core::state::{RunEnd, State, Timestamp};
 use agent_core::status::RunOutcome;
 use agent_runtime::history::{ReadError, Reader, RunRow};
 use agent_runtime::store::Home;
@@ -38,14 +38,11 @@ impl WorkerTask {
 
     /// The dashboard status of the latest run.
     pub(crate) fn status(&self) -> &'static str {
-        if self.ended.is_none() {
-            return "running";
-        }
-        match self.outcome {
-            Some(RunOutcome::Done) => "done",
-            Some(RunOutcome::Failed | RunOutcome::Questions | RunOutcome::Sleeping | RunOutcome::Excluded) | None => {
-                "failed"
-            }
+        use RunOutcome::{Done, Excluded, Failed, Questions, Sleeping};
+        match (self.ended, self.outcome) {
+            (None, _) => "running",
+            (Some(_), Some(Done)) => "done",
+            (Some(_), Some(Failed | Questions | Sleeping | Excluded) | None) => "failed",
         }
     }
 }
@@ -128,13 +125,13 @@ pub(crate) enum LoadError {
     Join(#[from] tokio::task::JoinError),
 }
 
-/// Reads pool history off the runtime; absent or empty history means no workers.
+/// Reads pool history off the runtime, excluding roster tasks; absent or empty history means no workers.
 ///
 /// # Errors
 /// Returns a read error or a blocking-task failure.
-pub(crate) async fn load(home: &Home, scope: Scope) -> Result<Vec<WorkerTask>, LoadError> {
+pub(crate) async fn load(home: &Home, state: &State, scope: Scope) -> Result<Vec<WorkerTask>, LoadError> {
     let path = home.history_file();
-    tokio::task::spawn_blocking(move || {
+    let mut tasks = tokio::task::spawn_blocking(move || {
         if matches!(&scope, Scope::Teams(teams) if teams.is_empty()) {
             return Ok(Vec::new());
         }
@@ -142,7 +139,7 @@ pub(crate) async fn load(home: &Home, scope: Scope) -> Result<Vec<WorkerTask>, L
             Ok(reader) => reader,
             Err(ReadError::Empty { .. }) => return Ok(Vec::new()),
             // A missing history file means the daemon has not recorded a run yet.
-            Err(_) if !path.try_exists()? => return Ok(Vec::new()),
+            Err(ReadError::Open { .. }) if !path.try_exists()? => return Ok(Vec::new()),
             Err(error) => return Err(LoadError::Read(error)),
         };
         Ok(match scope {
@@ -158,7 +155,9 @@ pub(crate) async fn load(home: &Home, scope: Scope) -> Result<Vec<WorkerTask>, L
             Scope::Task(task) => of_task(&reader, &task)?.into_iter().collect(),
         })
     })
-    .await?
+    .await??;
+    tasks.retain(|task| state.find_task(&task.task).is_none());
+    Ok(tasks)
 }
 
 /// A shared link whose dynamic path and label are escaped.
@@ -168,9 +167,9 @@ fn link(html: &mut Html, path: &str, label: &str) {
 
 /// Task, role and agent cells, shared with the Teams now task rows.
 pub(crate) fn identity(html: &mut Html, task: &WorkerTask) {
-    html.raw("<td>");
+    html.raw("<td data-label=\"Task\">");
     link(html, &format!("/task/{}", task.task), task.task.as_str());
-    html.raw("</td><td>worker (pool)</td><td>");
+    html.raw("</td><td data-label=\"Role\">worker (pool)</td><td data-label=\"Agent\">");
     link(html, &format!("/model/{}", task.agent), task.agent.as_str());
     html.raw("</td>");
 }
@@ -190,11 +189,15 @@ pub(crate) fn block(workers: Result<&[WorkerTask], &LoadError>, zone: Zone, now:
             for task in tasks {
                 html.raw("<tr data-role=\"worker\">");
                 identity(&mut html, task);
-                html.raw("<td>").text(&shown(zone, task.started, now)).raw("</td><td>");
+                html.raw("<td data-label=\"Started\">")
+                    .text(&shown(zone, task.started, now))
+                    .raw("</td><td data-label=\"Ended\">");
                 if let Some(ended) = task.ended {
                     html.text(&shown(zone, ended, now));
                 }
-                html.raw("</td><td>").text(task.status()).raw("</td><td>");
+                html.raw("</td><td data-label=\"Result\">");
+                crate::state_word::state_word(&mut html, task.status());
+                html.raw("</td><td data-label=\"Team\">");
                 link(&mut html, &format!("/team/{}", task.team), task.team.as_str());
                 html.raw("</td></tr>");
             }
