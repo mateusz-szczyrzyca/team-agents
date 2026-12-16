@@ -325,6 +325,23 @@ impl PlanKeeping {
         self.granted = self.granted.saturating_add(1);
     }
 
+    /// Marks that the plan of the task's last run was accepted at `DONE`. Stub: not yet recorded.
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired by the next commit"))]
+    #[expect(clippy::unused_self, reason = "stub: the next commit records the mark")]
+    pub(super) fn accept(&mut self) {}
+
+    /// The send-backs that count against the limit now. Stub: always the stored count.
+    #[must_use]
+    pub const fn spent(&self) -> u32 {
+        self.sent_back
+    }
+
+    /// The send-backs the task may take before the human is asked. Stub: ignores accepted passes.
+    #[must_use]
+    pub const fn limit(&self, bounces: u32) -> u32 {
+        bounces.saturating_add(self.granted)
+    }
+
     /// The human said to go on as it is: no run is sent back again, and no reason waits.
     pub(super) fn release(&mut self) {
         self.stage = PlanStage::Released;
