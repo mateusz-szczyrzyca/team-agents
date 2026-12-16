@@ -1236,6 +1236,7 @@ async fn worker_checks_report_the_injected_unavailable_sandbox_before_using_git(
                 .unwrap(),
                 agent_binary_dir: home.clone(),
                 task: "task-20261211-002641-dh30".parse().unwrap(),
+                warm_task: "task-20261211-002641-dh30".parse().unwrap(),
                 head: "1111111111111111111111111111111111111111".parse().unwrap(),
             });
             let found = run_request_check(job).await;
@@ -1246,4 +1247,104 @@ async fn worker_checks_report_the_injected_unavailable_sandbox_before_using_git(
             assert!(!scratch.path().join("verify").exists());
         }
     }
+}
+
+#[tokio::test]
+async fn a_worker_request_check_borrows_the_warm_build_of_the_requesting_task() {
+    use crate::fixtures::{repo, task};
+
+    let (daemon, mut owner) = pair_daemon().await;
+    let worktree = daemon.home.worktree_dir(&repo(), &task(2));
+    crate::recorded_worktree::create(&daemon.home, &worktree, "fixture\n");
+    std::fs::write(worktree.join("marker.txt"), "judged\n").unwrap();
+    git(&worktree, &["add", "-A"]);
+    git(&worktree, &["commit", "-q", "-m", "Judged"]);
+    let head = git(&worktree, &["rev-parse", "HEAD"]).trim().to_owned();
+    let mut captured = checked(&["marker.txt"], &[], None);
+    captured.head = Some(head);
+    let task_dir = daemon.home.task_dir(&task(2));
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    owner.start_request_check(
+        &task_dir,
+        a_matching_pending(),
+        captured,
+        "1.1".parse().unwrap(),
+        "/bin/sh -c 'touch \"$CARGO_TARGET_DIR/warm-marker\"'".to_owned(),
+        None,
+    );
+    let (_, found) = owner.request_checks.join_next_with_id().await.unwrap().unwrap();
+
+    assert_eq!(found.outcome, CheckOutcome::Passed, "{found:?}");
+    assert!(
+        daemon
+            .home
+            .check_build_dir(&task(1))
+            .join("target/warm-marker")
+            .is_file(),
+        "the requesting member's warm build keeps the check's files"
+    );
+    assert!(
+        !daemon.home.check_build_dir(&task(2)).exists(),
+        "the worker's task gets no build directory of its own"
+    );
+}
+
+#[tokio::test]
+async fn a_requester_stopped_during_its_workers_check_leaves_no_build_behind() {
+    use crate::fixtures::{repo, task, team_id};
+    use agent_core::status::TaskStatus;
+
+    let (daemon, mut owner) = pair_daemon().await;
+    let worktree = daemon.home.worktree_dir(&repo(), &task(2));
+    crate::recorded_worktree::create(&daemon.home, &worktree, "fixture\n");
+    std::fs::write(worktree.join("marker.txt"), "judged\n").unwrap();
+    git(&worktree, &["add", "-A"]);
+    git(&worktree, &["commit", "-q", "-m", "Judged"]);
+    let head = git(&worktree, &["rev-parse", "HEAD"]).trim().to_owned();
+    let mut captured = checked(&["marker.txt"], &[], None);
+    captured.head = Some(head);
+    let task_dir = daemon.home.task_dir(&task(2));
+    std::fs::create_dir_all(&task_dir).unwrap();
+    // The check reports that it started, then waits for the test's release file: the requester is stopped while the
+    // check holds its warm build.
+    let started = task_dir.join("started");
+    let release = task_dir.join("release");
+    let command = format!(
+        "/bin/sh -c 'touch \"{}\"; while [ ! -f \"{}\" ]; do sleep 0.05; done; touch \"$CARGO_TARGET_DIR/warm-marker\"'",
+        started.display(),
+        release.display()
+    );
+    owner.start_request_check(
+        &task_dir,
+        a_matching_pending(),
+        captured,
+        "1.1".parse().unwrap(),
+        command,
+        None,
+    );
+    for _ in 0..1000 {
+        if started.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(started.exists(), "the check has started");
+
+    let mut events = Vec::new();
+    owner
+        .move_to(&task(1), &team_id(0), TaskStatus::Stopped, &mut events)
+        .unwrap();
+    std::fs::write(&release, "").unwrap();
+    let (_, found) = owner.request_checks.join_next_with_id().await.unwrap().unwrap();
+    // The removal the stop started runs after the check's own close, or before it: wait for it to finish.
+    if let Some(removal) = owner.check_build_ops.remove(&task(1)) {
+        removal.await.unwrap();
+    }
+
+    assert_eq!(found.outcome, CheckOutcome::Passed, "{found:?}");
+    assert!(
+        !daemon.home.check_build_dir(&task(1)).exists(),
+        "the stopped requester's build stays behind after the check closed"
+    );
 }

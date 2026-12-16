@@ -5258,6 +5258,72 @@ fn a_skipped_entry_is_named_with_its_path_in_a_warning() {
 }
 
 #[tokio::test]
+async fn two_check_batches_of_one_task_share_its_warm_build() {
+    let daemon = with_bounces(&solo_state(), 0);
+    let worktree = daemon.scenario(1, "done");
+    std::fs::write(worktree.join("committed.txt"), "judged").unwrap();
+    for args in [vec!["init", "-q"], vec!["add", "-A"], vec!["commit", "-qm", "Initial"]] {
+        let output = std::process::Command::new("git")
+            .current_dir(&worktree)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let directory = AbsolutePath::from_str(worktree.to_str().unwrap()).unwrap();
+    let batches = [
+        concat!(
+            "1. Checks\n",
+            "[x] 1.1 Leave a marker in the build\n",
+            "    Check: /bin/sh -c 'touch \"$CARGO_TARGET_DIR/warm-marker\"'\n"
+        ),
+        concat!(
+            "1. Checks\n",
+            "[x] 1.1 Find the marker of the earlier check\n",
+            "    Check: test -f \"$CARGO_TARGET_DIR/warm-marker\"\n"
+        ),
+    ];
+    let mut records = Vec::new();
+    for text in batches {
+        let checkout = owner.prepare_judged_checkout(&task(1), &directory).await.unwrap();
+        let job = multi_check_job_with_history(
+            &worktree,
+            &daemon.home.task_dir(&task(1)),
+            text,
+            Duration::ZERO,
+            History::disabled(),
+        );
+        let batch = super::run_command_checks_in_checkout(super::PlanJob { job, checkout })
+            .await
+            .records
+            .unwrap();
+        records.push(batch);
+    }
+    assert_eq!(records.len(), 2);
+    let [first, second] = records.as_slice() else {
+        panic!("two batches were run");
+    };
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(second.len(), 1, "{second:?}");
+    assert_eq!(second[0].state, JudgementState::Confirmed, "{second:?}");
+    assert_eq!(
+        std::fs::read_dir(daemon.home.root().join("verify").join(task(1).as_str()))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[tokio::test]
 async fn a_check_cut_off_while_it_builds_is_declared_and_does_not_send_the_run_back() {
     let mut daemon = with_bounces(&solo_state(), 1);
     let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();

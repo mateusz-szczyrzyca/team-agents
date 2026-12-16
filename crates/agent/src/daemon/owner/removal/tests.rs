@@ -1430,3 +1430,80 @@ async fn forgetting_a_team_discards_its_conflict_base_snapshots_only() {
         std::collections::HashMap::from([((team_id(1), number), tip)])
     );
 }
+
+#[tokio::test]
+async fn removing_a_team_deletes_the_check_build_directories_of_its_tasks() {
+    let state = pair_state();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let _files = make_team_files(&daemon, dir.path(), &state, 1);
+    let warm = daemon.home.check_build_dir(&task(1));
+    let locked = warm.join("target/locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(locked.join("file"), "built").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(!warm.exists(), "the check build directory of the task stays");
+    assert!(removal.freed_bytes > 0);
+    assert!(
+        !removal
+            .left_behind
+            .iter()
+            .any(|left| left.contains("check build directory")),
+        "{:?}",
+        removal.left_behind
+    );
+}
+
+use std::os::unix::fs::PermissionsExt as _;
+
+#[tokio::test]
+async fn removing_a_team_takes_away_the_ended_marker_of_a_task_without_a_build() {
+    let state = pair_state();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let _files = make_team_files(&daemon, dir.path(), &state, 1);
+    let warm = daemon.home.check_build_dir(&task(1));
+    // The task ended before any check built anything: the ended marker is all that is left of it.
+    agent_runtime::verification::retire_retained(warm.clone())
+        .await
+        .unwrap();
+    let marker = warm.with_file_name(format!("{}.ended", task(1).as_str()));
+    assert!(marker.is_file(), "the ended marker is written");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(!marker.exists(), "the ended marker of a removed task stays");
+    assert!(
+        !removal
+            .left_behind
+            .iter()
+            .any(|left| left.contains("check build directory")),
+        "{:?}",
+        removal.left_behind
+    );
+}

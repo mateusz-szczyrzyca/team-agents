@@ -209,6 +209,14 @@ impl Home {
         self.root().join(RECORDS_DIR).join(task.as_str())
     }
 
+    /// The build directory the step checks of `task` share, kept between checks and moved into each checkout while
+    /// it runs. It lives outside the task's own verification directories, so that `verify/<task>` is empty after a
+    /// check.
+    #[must_use]
+    pub fn check_build_dir(&self, task: &TaskId) -> PathBuf {
+        self.root().join("verify").join("check-build").join(task.as_str())
+    }
+
     /// The activity log of `task`.
     #[must_use]
     pub fn activity_log(&self, task: &TaskId) -> PathBuf {

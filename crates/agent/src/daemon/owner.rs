@@ -954,6 +954,9 @@ pub(super) struct Owner {
     request_checks: JoinSet<agent_runtime::worker_request::Found>,
     /// What each of them judges, by its task ID in the runtime.
     request_checking: HashMap<tokio::task::Id, worker_result::Checking>,
+    /// The last background operation on the warm check build of each task, so that the next one of that task runs
+    /// after it. A handle is dropped once it has finished.
+    check_build_ops: HashMap<TaskId, tokio::task::JoinHandle<()>>,
     /// The files of requests of workers that were told as unreadable, so that each is told once.
     unreadable_requests: HashSet<String>,
     /// The requests of workers that were answered by this daemon, so that a file that could not be removed is not answered again.
@@ -1096,6 +1099,7 @@ impl Owner {
             checking: HashMap::new(),
             request_checks: JoinSet::new(),
             request_checking: HashMap::new(),
+            check_build_ops: HashMap::new(),
             unreadable_requests: HashSet::new(),
             human_log_unreadable: false,
             answered_requests: HashSet::new(),
@@ -2459,6 +2463,7 @@ impl Owner {
                 "task status changed"
             );
         }
+        self.forget_check_build(task);
         let now = Timestamp::now(&self.parts.clock)?;
         let events = vec![EventKind::TaskStatus {
             team: located.team.clone(),
@@ -4989,7 +4994,67 @@ impl Owner {
             task: task.clone(),
             status,
         });
+        if matches!(status, TaskStatus::Done | TaskStatus::Stopped | TaskStatus::Failed) {
+            self.forget_check_build(task);
+        } else {
+            self.reopen_check_build(task);
+        }
         Ok(())
+    }
+
+    /// Deletes the warm check build directory of `task` in the background once the task has ended: no check of an
+    /// ended task reads it, and a task resumed later builds from empty. A check that still holds the build when it
+    /// closes removes it then, because the task is marked ended first. A failure is logged and never fails the change
+    /// of status.
+    fn forget_check_build(&mut self, task: &TaskId) {
+        let dir = self.parts.store.home().check_build_dir(task);
+        self.spawn_check_build_operation(
+            task,
+            "cannot remove the check build directory of an ended task",
+            async move { agent_runtime::verification::retire_retained(dir).await },
+        );
+    }
+
+    /// Clears the ended mark of the warm check build of `task` in the background when the task leaves its ended state:
+    /// a check that closes after this must keep the build. A failure is logged and never fails the change of status.
+    fn reopen_check_build(&mut self, task: &TaskId) {
+        let dir = self.parts.store.home().check_build_dir(task);
+        self.spawn_check_build_operation(
+            task,
+            "cannot clear the ended mark of the check build directory of a resumed task",
+            async move { agent_runtime::verification::reopen_retained(dir).await },
+        );
+    }
+
+    /// Runs `operation` in the background, after the operation this owner started earlier for `task`: the ended mark
+    /// and its removal of a task, or its clearing on a resume, happen in the order of the status changes. `failure` is
+    /// the log message of an operation that fails; the change of status it follows is never failed by it.
+    fn spawn_check_build_operation<F>(&mut self, task: &TaskId, failure: &'static str, operation: F)
+    where
+        F: std::future::Future<Output = Result<(), agent_runtime::verification::VerificationError>> + Send + 'static,
+    {
+        self.check_build_ops.retain(|_, handle| !handle.is_finished());
+        let earlier = self.check_build_ops.remove(task);
+        let log_task = task.clone();
+        let handle = tokio::spawn(async move {
+            if let Some(earlier) = earlier
+                && let Err(error) = earlier.await
+            {
+                tracing::warn!(
+                    task = %log_task,
+                    error = %error,
+                    "an earlier check build operation of the task did not finish"
+                );
+            }
+            if let Err(error) = operation.await {
+                tracing::warn!(
+                    task = %log_task,
+                    error = %agent_runtime::process::error_chain(&error),
+                    "{failure}"
+                );
+            }
+        });
+        self.check_build_ops.insert(task.clone(), handle);
     }
 
     /// Records how the run that is going ended, and says so in `events`.

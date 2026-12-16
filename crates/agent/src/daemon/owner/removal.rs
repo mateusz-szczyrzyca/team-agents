@@ -35,6 +35,8 @@ struct Plan {
     worktrees: Vec<(TaskId, AbsolutePath, u64)>,
     /// The task directories of the team that exist, with their tasks and bytes.
     task_dirs: Vec<(TaskId, PathBuf, u64)>,
+    /// The check build directories of the team's tasks, with their bytes (0 when absent: a marker may still be there).
+    check_builds: Vec<(TaskId, PathBuf, u64)>,
     /// Every local branch the team works on or worked on.
     branches: BTreeSet<BranchName>,
     /// The branches that exist in the repository and so are deleted.
@@ -56,6 +58,8 @@ struct Measure {
     worktrees: Vec<(TaskId, AbsolutePath, u64)>,
     /// The task directories of the team that exist, with their tasks and bytes.
     task_dirs: Vec<(TaskId, PathBuf, u64)>,
+    /// The check build directories of the team's tasks, with their bytes (0 when absent: a marker may still be there).
+    check_builds: Vec<(TaskId, PathBuf, u64)>,
 }
 
 /// A failure of a removal step, with the cause in words for the human.
@@ -504,7 +508,11 @@ impl Owner {
             message: format!("team {team_id} has no crew to take its identity from"),
         })?;
         let agent = AgentName::from_str(first.agent().name()).map_err(|error| internal("an agent name", &error))?;
-        let Measure { worktrees, task_dirs } = self.measure(team, &repo).await?;
+        let Measure {
+            worktrees,
+            task_dirs,
+            check_builds,
+        } = self.measure(team, &repo).await?;
         let mut branches = branches_of(team)?;
         // With none of its own worktrees left (the cleanup after a merge takes them), the team's branches are still
         // reached through any other worktree of the same repository: every worktree shares the repository's branches.
@@ -570,6 +578,7 @@ impl Owner {
             checkout,
             worktrees,
             task_dirs,
+            check_builds,
             branches,
             existing,
             bundled,
@@ -732,6 +741,7 @@ impl Owner {
         let home = self.parts.store.home();
         let mut worktrees = Vec::new();
         let mut task_dirs = Vec::new();
+        let mut check_builds = Vec::new();
         for task in tasks_of(team) {
             let dir = home.worktree_dir(repo, &task);
             if exists(&dir).await? {
@@ -744,8 +754,21 @@ impl Owner {
                     task_dirs.push((task.clone(), dir, bytes));
                 }
             }
+            // Every task is listed, not only one with a build: a task that ended before a check built anything keeps
+            // only its ended marker, and the removal takes that away with the directory (`remove_retained`).
+            let dir = home.check_build_dir(&task);
+            let bytes = if exists(&dir).await? {
+                size_of(dir.clone()).await?
+            } else {
+                0
+            };
+            check_builds.push((task.clone(), dir, bytes));
         }
-        Ok(Measure { worktrees, task_dirs })
+        Ok(Measure {
+            worktrees,
+            task_dirs,
+            check_builds,
+        })
     }
 
     /// Git for `dir`, with the identity of `agent`.
@@ -1012,6 +1035,16 @@ impl Owner {
                 Ok(()) => removal.freed_bytes = removal.freed_bytes.saturating_add(*bytes),
                 Err(error) => removal.left_behind.push(format!(
                     "task directory of {task} at {}: {}",
+                    dir.display(),
+                    error_chain(&error)
+                )),
+            }
+        }
+        for (task, dir, bytes) in &plan.check_builds {
+            match agent_runtime::verification::remove_retained(dir.clone()).await {
+                Ok(()) => removal.freed_bytes = removal.freed_bytes.saturating_add(*bytes),
+                Err(error) => removal.left_behind.push(format!(
+                    "check build directory of {task} at {}: {}",
                     dir.display(),
                     error_chain(&error)
                 )),

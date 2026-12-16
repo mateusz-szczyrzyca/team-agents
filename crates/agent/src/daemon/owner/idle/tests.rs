@@ -852,3 +852,160 @@ async fn minute_scans_retry_every_team_when_four_removals_keep_being_refused() {
     assert_eq!(owner.parts.state.teams().len(), 4);
     assert_eq!(daemon.notifications().len(), 4);
 }
+
+/// Waits until `path` is gone; the removal of a task's warm build runs in the background.
+async fn wait_until_gone(path: &std::path::Path) {
+    for _ in 0..500 {
+        if !path.exists() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{} still exists", path.display());
+}
+
+#[tokio::test]
+async fn a_task_that_ends_loses_its_warm_check_build() {
+    for status in [TaskStatus::Done, TaskStatus::Stopped, TaskStatus::Failed] {
+        let state = idle_pair_state();
+        let daemon = Daemon::new(&state, None);
+        let warm = daemon.home.check_build_dir(&task(1));
+        let locked = warm.join("target/locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(locked.join("file"), "built").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        let mut events = Vec::new();
+        if status == TaskStatus::Failed {
+            // A waiting task fails only from a run: it is queued, then running.
+            let (_, mut member) = owner.member_mut(&task(1)).unwrap();
+            member.transition(TaskStatus::Queued).unwrap();
+            member.transition(TaskStatus::Running).unwrap();
+        }
+
+        owner.move_to(&task(1), &team_id(0), status, &mut events).unwrap();
+
+        wait_until_gone(&warm).await;
+    }
+}
+
+#[tokio::test]
+async fn a_paused_task_keeps_its_warm_check_build() {
+    let state = idle_pair_state();
+    let daemon = Daemon::new(&state, None);
+    let warm = daemon.home.check_build_dir(&task(1));
+    std::fs::create_dir_all(warm.join("target")).unwrap();
+    std::fs::write(warm.join("target/kept"), "built").unwrap();
+    // The other task ends, and its build is removed in the background: waiting for that removal shows that the
+    // removal ran, so the paused task's build must survive it.
+    let ended = daemon.home.check_build_dir(&task(2));
+    std::fs::create_dir_all(ended.join("target")).unwrap();
+    std::fs::write(ended.join("target/gone"), "built").unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut events = Vec::new();
+
+    owner
+        .move_to(&task(1), &team_id(0), TaskStatus::Paused, &mut events)
+        .unwrap();
+    owner
+        .move_to(&task(2), &team_id(0), TaskStatus::Stopped, &mut events)
+        .unwrap();
+    for _ in 0..500 {
+        if !ended.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(!ended.exists());
+
+    assert!(warm.join("target/kept").is_file());
+}
+
+use std::os::unix::fs::PermissionsExt as _;
+
+#[tokio::test]
+async fn a_task_that_fails_at_a_git_boundary_loses_its_warm_check_build() {
+    let state = idle_pair_state();
+    let daemon = Daemon::new(&state, None);
+    let warm = daemon.home.check_build_dir(&task(1));
+    std::fs::create_dir_all(warm.join("target")).unwrap();
+    std::fs::write(warm.join("target/built"), "built").unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let refusal = agent_runtime::git::task::TaskGitRefusal {
+        task: task(1),
+        worktree: agent_core::config::AbsolutePath::from_str(
+            daemon.home.worktree_dir(&repo(), &task(1)).to_str().unwrap(),
+        )
+        .unwrap(),
+        issue: agent_runtime::git::task::TaskGitIssue::Inspect,
+        detail: "the protected record cannot be read".to_owned(),
+    };
+
+    owner.fail_task_git_boundary(&refusal).await.unwrap();
+
+    wait_until_gone(&warm).await;
+}
+
+use std::str::FromStr as _;
+
+/// The ended marker that goes with the warm build directory `warm`, as the runtime writes it.
+fn ended_marker_of(warm: &std::path::Path) -> std::path::PathBuf {
+    let name = warm.file_name().unwrap().to_str().unwrap();
+    warm.with_file_name(format!("{name}.ended"))
+}
+
+#[tokio::test]
+async fn a_resume_right_after_an_end_leaves_no_ended_marker() {
+    let state = idle_pair_state();
+    let daemon = Daemon::new(&state, None);
+    let warm = daemon.home.check_build_dir(&task(1));
+    std::fs::create_dir_all(warm.join("target")).unwrap();
+    std::fs::write(warm.join("target/built"), "built").unwrap();
+    let marker = ended_marker_of(&warm);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut events = Vec::new();
+
+    // The task is resumed before the end has finished: the resume must not overtake the end, or the marker that the
+    // end writes stays behind for a task that runs again.
+    owner
+        .move_to(&task(1), &team_id(0), TaskStatus::Stopped, &mut events)
+        .unwrap();
+    owner
+        .move_to(&task(1), &team_id(0), TaskStatus::Queued, &mut events)
+        .unwrap();
+
+    // The operations of the task run one after another: the last one is the handle that finishes last.
+    if let Some(operations) = owner.check_build_ops.remove(&task(1)) {
+        operations.await.unwrap();
+    }
+    assert!(!marker.exists(), "the resumed task keeps an ended marker");
+}
+
+#[tokio::test]
+async fn a_resumed_task_clears_its_ended_marker() {
+    let state = idle_pair_state();
+    let daemon = Daemon::new(&state, None);
+    let warm = daemon.home.check_build_dir(&task(1));
+    std::fs::create_dir_all(warm.join("target")).unwrap();
+    std::fs::write(warm.join("target/built"), "built").unwrap();
+    let marker = ended_marker_of(&warm);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut events = Vec::new();
+
+    owner
+        .move_to(&task(1), &team_id(0), TaskStatus::Stopped, &mut events)
+        .unwrap();
+    // The end removes the build and leaves its marker, which a check still holding the build would act on.
+    wait_until_gone(&warm).await;
+    assert!(marker.is_file(), "the ended task keeps its marker");
+
+    owner
+        .move_to(&task(1), &team_id(0), TaskStatus::Queued, &mut events)
+        .unwrap();
+
+    // The operations of the task run one after another: the last one is the handle that finishes last.
+    if let Some(operations) = owner.check_build_ops.remove(&task(1)) {
+        operations.await.unwrap();
+    }
+    assert!(!marker.exists(), "the resumed task keeps its ended marker");
+}

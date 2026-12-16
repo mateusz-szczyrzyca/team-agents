@@ -692,7 +692,7 @@ What happens when a branch cannot be published to GitHub (push failure, pull req
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `sandbox` | `true` or `false` | `true` | the gate and the checks run in a checkout of the judged commit under `AGENTS_HOME/verify/`, in the sandbox; `false` runs them there without the sandbox, for a kernel without Landlock |
-| `keep_target` | `true` or `false` | `false` | `true` keeps one build directory per task between its gates (faster; an earlier commit's build can then leave files a later gate uses); separate census listings always use fresh artifacts |
+| `keep_target` | `true` or `false` | `false` | `true` keeps one build directory per task between its gates (faster; an earlier commit's build can then leave files a later gate uses); the checks of a plan's steps always keep one build directory per task, `verify/check-build/<task>/`, whatever this key says; separate census listings always use fresh artifacts |
 | `census` | `"off"` or `"nextest"` | `"off"` | `"nextest"` compares the tip's non-ignored test inventory with exactly one nextest summary captured directly from the gate process, and sends back a round whose tip no longer lists a test of its merge base (listings cached per commit under `verify/census/`); a default filter that leaves runnable tests out of the gate fails the census |
 
 ### `[control]`
