@@ -1414,10 +1414,14 @@ pub(in crate::daemon::owner) async fn record_worker_result_rated(
     use std::sync::Arc;
 
     use super::super::fixture::{Daemon, pair_state};
+    use agent_core::config::Secrets;
     use agent_core::history::MaxTextBytes;
-    use agent_core::log::LogEvent;
-    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Reader, Setup};
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup};
     use agent_runtime::worker_request::Stage;
+    use tracing::instrument::WithSubscriber as _;
+    use tracing_subscriber::prelude::*;
 
     let scratch = tempfile::tempdir().unwrap();
     let program = scratch.path().join("bus");
@@ -1445,7 +1449,18 @@ pub(in crate::daemon::owner) async fn record_worker_result_rated(
     std::fs::create_dir_all(&task_dir).unwrap();
     agent_runtime::worker_request::write_pending(&task_dir, &pending).unwrap();
 
-    owner.settle_one(&task_dir, pending, None).await.unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    owner
+        .settle_one(&task_dir, pending, None)
+        .with_subscriber(dispatch)
+        .await
+        .unwrap();
     started.writer.close().unwrap();
 
     let rows: Vec<_> = Reader::open(&path)
