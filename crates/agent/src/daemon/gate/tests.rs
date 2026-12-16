@@ -4585,10 +4585,6 @@ async fn the_harness_own_gate_runs_before_member_gates_asked_before_it() {
     let blocked = format!("touch {started:?}; {}", appending(&order, Some(&release)));
     let (first_job, first) = rig.job(1, &blocked, LONG);
     queue.enqueue(first_job).unwrap();
-    let (member_job, member) = rig.job(2, &appending(&order, None), LONG);
-    queue.enqueue(member_job).unwrap();
-    let (own_job, own) = rig.job(3, &appending(&order, None), LONG);
-    queue.enqueue_merge(own_job).unwrap();
     let service = tokio::spawn(run_with_lanes_under(
         lanes,
         rig.parts(),
@@ -4600,6 +4596,10 @@ async fn the_harness_own_gate_runs_before_member_gates_asked_before_it() {
     ));
 
     eventually("the first gate to start", || started.is_file()).await;
+    let (member_job, member) = rig.job(2, &appending(&order, None), LONG);
+    queue.enqueue(member_job).unwrap();
+    let (own_job, own) = rig.job(3, &appending(&order, None), LONG);
+    queue.enqueue_merge(own_job).unwrap();
     std::fs::write(&release, "").unwrap();
 
     assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
@@ -4675,10 +4675,6 @@ async fn own_gates_keep_the_order_they_were_asked_in() {
     let blocked = format!("touch {started:?}; {}", appending(&order, Some(&release)));
     let (first_job, first) = rig.job(1, &blocked, LONG);
     queue.enqueue(first_job).unwrap();
-    let (second_job, second) = rig.job(2, &appending(&order, None), LONG);
-    queue.enqueue_merge(second_job).unwrap();
-    let (third_job, third) = rig.job(3, &appending(&order, None), LONG);
-    queue.enqueue_merge(third_job).unwrap();
     let service = tokio::spawn(run_with_lanes_under(
         lanes,
         rig.parts(),
@@ -4690,6 +4686,10 @@ async fn own_gates_keep_the_order_they_were_asked_in() {
     ));
 
     eventually("the first gate to start", || started.is_file()).await;
+    let (second_job, second) = rig.job(2, &appending(&order, None), LONG);
+    queue.enqueue_merge(second_job).unwrap();
+    let (third_job, third) = rig.job(3, &appending(&order, None), LONG);
+    queue.enqueue_merge(third_job).unwrap();
     std::fs::write(&release, "").unwrap();
 
     assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
