@@ -22,6 +22,7 @@ use crate::facts::Facts;
 use crate::html::{Html, Markup};
 use crate::info;
 use crate::models;
+use crate::pool_runs::{self, Scope};
 use crate::rounds::story::{StoryError, story_of};
 use crate::rounds::{PAGE_SIZE, is_known, pull_links, round_body_linked, rounds_page_linked};
 use crate::state_view::read_state;
@@ -577,7 +578,17 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
             let facts = teams::pr_facts(&home, team).await;
             let plans = teams::task_plans(&home, team).await;
             let actions = crate::current_actions::team_block(&home, &state, &id).await;
-            match teams::team_body_with_plans(&state, &id, machine_zone(), crate::clock::page_clock(), &facts, &plans) {
+            let workers = pool_runs::load(&home, &state, Scope::Teams(vec![id.clone()])).await;
+            let pool = pool_runs::block(workers.as_deref(), machine_zone(), page_clock());
+            match teams::team_body_with_pool(
+                &state,
+                &id,
+                machine_zone(),
+                crate::clock::page_clock(),
+                &facts,
+                &plans,
+                &pool,
+            ) {
                 Some(body) => page_response(StatusCode::OK, &counts, |html| {
                     html.trusted(&body);
                     html.trusted(&actions);
@@ -607,21 +618,28 @@ async fn bus_logs_route(State(home): State<Home>, RawQuery(query): RawQuery) -> 
     }
 }
 
-/// The list of the tasks of the teams that are not closed, in the state of `home`.
+/// The tasks in state and history-backed pool workers of its teams.
 async fn tasks_route(State(home): State<Home>) -> Response {
     match read_state(&home).await {
         Ok(state) => {
             let counts = counts_from(&state);
             let activity = tasks::task_activity(&home, &state).await;
+            let workers = pool_runs::load(
+                &home,
+                &state,
+                Scope::Teams(state.teams().iter().map(|team| team.id().clone()).collect()),
+            )
+            .await;
             page_response(StatusCode::OK, &counts, |html| {
                 html.trusted(&tasks::tasks_markup(&state, machine_zone(), page_clock(), &activity));
+                html.trusted(&pool_runs::block(workers.as_deref(), machine_zone(), page_clock()));
             })
         }
         Err(error) => unavailable(&error),
     }
 }
 
-/// One task of the state of `home` with its run records from the page `?before=<seq>`; 404 for an unknown task.
+/// A state or history-backed pool-worker task with paged run records; 404 when neither source knows it.
 async fn task_route(home: Home, sizes: Arc<worktrees::SizeCache>, id: String, query: Option<String>) -> Response {
     let Ok(id) = TaskId::from_str(&id) else {
         return not_found();
@@ -639,7 +657,20 @@ async fn task_route(home: Home, sizes: Arc<worktrees::SizeCache>, id: String, qu
         Err(error) => return unavailable(&error),
     };
     let Some(found) = state.find_task(&id) else {
-        return not_found();
+        let workers = match pool_runs::load(&home, &state, Scope::Task(id.clone())).await {
+            Ok(workers) => workers,
+            Err(error) => return unavailable(&error),
+        };
+        let Some(worker) = workers.first() else {
+            return not_found();
+        };
+        let history = match tasks::task_history(&home, &id, before).await {
+            Ok(history) => history,
+            Err(error) => return unavailable(&error),
+        };
+        return page_response(StatusCode::OK, &counts_from(&state), |html| {
+            html.trusted(&tasks::worker_markup(worker, &history, machine_zone(), page_clock()));
+        });
     };
     let counts = counts_from(&state);
     let history = match tasks::task_history(&home, &id, before).await {
@@ -693,7 +724,7 @@ async fn task_route(home: Home, sizes: Arc<worktrees::SizeCache>, id: String, qu
     }
 }
 
-/// `GET /task/<id>/log`: the log of a task the state has, followed as events; 404 for any other ID.
+/// `GET /task/<id>/log`: follows the log of a state or history-backed pool-worker task; 404 for unknown IDs.
 async fn task_log_route(home: Home, logs: TaskLogs, id: String) -> Response {
     let Ok(id) = TaskId::from_str(&id) else {
         return not_found();
@@ -703,7 +734,11 @@ async fn task_log_route(home: Home, logs: TaskLogs, id: String) -> Response {
         Err(error) => return unavailable(&error),
     };
     if state.find_task(&id).is_none() {
-        return not_found();
+        match pool_runs::load(&home, &state, Scope::Task(id.clone())).await {
+            Ok(workers) if workers.is_empty() => return not_found(),
+            Ok(_) => {}
+            Err(error) => return unavailable(&error),
+        }
     }
     task_log::stream(&home, &logs, &id)
 }
@@ -931,11 +966,13 @@ async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Respon
         Ok(Err(error)) => return unavailable(&error),
         Err(source) => return unavailable(&StoryError::Task(source)),
     };
+    let workers = pool_runs::load(&home, &state, Scope::Round(id.clone())).await;
     match round_body_linked(&state, &id, zone, page_clock(), &story, &links) {
         Some(body) => {
             let counts = counts_from(&state);
             let mut html = Html::new();
             html.trusted(&body);
+            html.trusted(&pool_runs::block(workers.as_deref(), zone, page_clock()));
             (StatusCode::OK, ResponseHtml(layout_with(&html.finish(), &counts))).into_response()
         }
         None => not_found(),

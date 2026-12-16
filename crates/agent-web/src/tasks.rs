@@ -258,6 +258,21 @@ pub(crate) fn task_markup(
     Some(html.finish())
 }
 
+/// A history-backed worker task uses the ordinary run records and log fold.
+pub(crate) fn worker_markup(
+    task: &crate::pool_runs::WorkerTask,
+    history: &TaskHistory,
+    zone: Zone,
+    now: Option<Timestamp>,
+) -> Markup {
+    let mut html = Html::new();
+    html.raw("<h1>Task ").text(task.task.as_str()).raw("</h1>");
+    html.trusted(&crate::pool_runs::block(Ok(std::slice::from_ref(task)), zone, now));
+    actions(&mut html, &history.page, &task.task, zone, now);
+    log_fold(&mut html, &task.task);
+    html.finish()
+}
+
 /// The folded Log of a task: the `agent log` of the task, read only while the fold is open (the page script starts
 /// the stream on its `data-log` URL).
 fn log_fold(html: &mut Html, task: &TaskId) {

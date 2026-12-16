@@ -261,6 +261,7 @@ pub(crate) async fn task_plans(home: &agent_runtime::store::Home, team: &Team) -
 }
 
 /// One team's page with optional task plan steps alongside its people.
+#[cfg(test)]
 pub(crate) fn team_body_with_plans(
     state: &State,
     id: &TeamId,
@@ -268,6 +269,19 @@ pub(crate) fn team_body_with_plans(
     now: Option<Timestamp>,
     facts: &PrFacts,
     task_plans: &BTreeMap<TaskId, String>,
+) -> Option<Markup> {
+    team_body_with_pool(state, id, zone, now, facts, task_plans, &Html::new().finish())
+}
+
+/// One team's page with an optional pool-worker table below its people.
+pub(crate) fn team_body_with_pool(
+    state: &State,
+    id: &TeamId,
+    zone: Zone,
+    now: Option<Timestamp>,
+    facts: &PrFacts,
+    task_plans: &BTreeMap<TaskId, String>,
+    pool: &Markup,
 ) -> Option<Markup> {
     let team = state.team(id)?;
     let mut html = Html::new();
@@ -288,7 +302,8 @@ pub(crate) fn team_body_with_plans(
     for (role, member) in people {
         crew_row(&mut html, role, member, task_plans.get(member.task()));
     }
-    html.raw("</tbody></table><h2>Items</h2><table id=\"items\"><thead><tr><th>Item</th><th>Title</th><th>Status</th><th>Plan</th><th>Pull request</th></tr></thead><tbody>");
+    html.raw("</tbody></table>").trusted(pool);
+    html.raw("<h2>Items</h2><table id=\"items\"><thead><tr><th>Item</th><th>Title</th><th>Status</th><th>Plan</th><th>Pull request</th></tr></thead><tbody>");
     for item in team.task_list().list().items() {
         item_row(&mut html, item, team.item(item.id), team, facts);
     }

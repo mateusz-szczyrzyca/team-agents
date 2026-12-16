@@ -2153,7 +2153,7 @@ impl Owner {
                 at: started,
                 agent: agent_identity,
                 role: Role::Worker,
-                rounds: Vec::new(),
+                rounds: vec![workspace.record().requester_round.clone()],
                 why: RunWhy::Request { asked_by },
                 prompt: job.prompt.clone(),
                 worktree: job.working_dir.clone(),

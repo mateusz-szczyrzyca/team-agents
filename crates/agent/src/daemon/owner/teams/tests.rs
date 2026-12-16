@@ -4286,3 +4286,37 @@ async fn a_pre_made_local_branch_at_the_base_tip_with_no_earlier_round_is_switch
         git(&f.repo, &["rev-parse", "main"])
     );
 }
+
+#[tokio::test]
+async fn pool_worker_records_requester_round() {
+    let mut f = Fixture::new(&[
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+        investigator("inv-gemini", "sleep"),
+        normal("claude-1", "sleep"),
+        worker("glm-1", "hold"),
+    ]);
+    f.start().await;
+    let (team, tasks) = f.start_team(&["inv-opus", "claude-1"], CHAIN).await;
+    for task in &tasks {
+        f.status_is(task, TaskStatus::Waiting).await;
+    }
+    let round = rounds_of(&f.state(), &tasks[1], 0)[0].clone();
+    let pair = Pair {
+        team,
+        tasks: vec![tasks[1].clone()],
+        requester: "claude-1",
+        other: "inv-opus",
+        worker: "glm-1",
+    };
+    let request = f.delegate(&pair, "Count the files.").await;
+    let running = f.request_with(request, DelegationStatus::Running).await;
+    let task = running.helper_task.expect("pool worker task");
+    first_run(&f, &task).await;
+    f.stop().await.unwrap();
+    let runs = Reader::open(&f.home.history_file())
+        .unwrap()
+        .runs_of_task(&task)
+        .unwrap();
+    assert_eq!(runs[0].start.value.rounds, vec![round]);
+}
