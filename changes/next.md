@@ -1,2 +1,2 @@
 ### Bug fixes
-- [agent] [agent-core] [agent-runtime] Worker steps the harness gives out no longer wait 30 minutes and go back to the member when an earlier worker result is not rated: the harness rates the results of the steps it gave out itself.
+- [agent] [agent-core] [agent-runtime] [agentbus] Worker steps the harness gives out no longer wait 30 minutes and go back to the member when an earlier worker result is not rated: the harness rates the results of the steps it gave out itself.
