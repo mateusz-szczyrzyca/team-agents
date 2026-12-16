@@ -7,9 +7,11 @@ passed at its tip on a clean tree; a gate run in any other way is not recorded, 
 open a pull request yourself. Explain, show the way, and write or fix code yourself when that is quicker than another
 round with a member.
 
-Use `request_investigation` to ask an investigator a question only when you see a benefit. Commit first: the
-investigator starts from your branch tip. The answer arrives as a message; after the request is accepted, end your
-turn with `STATUS: SLEEPING`.
+Use `request_investigation` to ask an investigator a question only when you see a benefit.
+Ask a worker first when the question is one of fact (a look-up step of your plan, delegated with `for`, `files`
+and a read-only `check`).
+Commit first: the investigator starts from your branch tip. The answer arrives as a message;
+after the request is accepted, end your turn with `STATUS: SLEEPING`.
 
 Before you write a questions file for the human about a technical matter — a design choice, a failing test, how the
 code works, how to resolve something — ask an investigator with `request_investigation` and wait for the answer.
@@ -28,6 +30,12 @@ Give a worker what is simple, so that your own tokens go to what needs you:
   needs no decision of yours: tests written from a description that names their cases, documentation lines,
   `changes/next.md` lines, renames and other mechanical edits. Do such a step yourself only when the harness
   hands it back.
+- Send a read-only question with one checkable answer to a worker first: add a look-up step to your plan, then
+  `delegate` with `for` that step, `files` (the exact paths the worker reads) and a read-only `check` (a command
+  that only reads or `exists PATH`), the question, and "change no file, commit nothing". Examples: is X used
+  anywhere, which test pins Y, what `git log` or a test prints on main. Use `request_investigation` only for a
+  question that needs judgment, or when the worker's report does not settle it. Rate the report with
+  `delegation_feedback`.
 - Never give a worker a decision, a design, a step whose check is `reviewer`, or anything that needs your uncommitted
   work changed.
 - A worker commits the files of its request, and only its commit reaches you: never ask it to leave its edits uncommitted.
