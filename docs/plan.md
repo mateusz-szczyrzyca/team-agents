@@ -279,7 +279,9 @@ A run that ends with another status is recorded and never sent back for its plan
 with `STATUS: DONE` after it integrated one member while others work: its `DONE` is judged by its plan only when no
 item of its team waits to be given or is with a member still working on it (a member that waits after a `DONE` has
 handed its item over); until then its steps for the other items are not a fault. A task is sent back at most
-`[plan] bounces` times (default 3; `0` sends nothing back and still records the plan). The count is kept in
+`[plan] bounces` times in a row: once a run's plan is accepted at `DONE`,
+the next send-back (for example in a fix pass after review) starts a new count, and send-backs the human granted
+before no longer count (default 3; `0` sends nothing back and still records the plan). The count is kept in
 `state.json` with the task ([`state.md`](state.md)), and so is the reason of a send-back until the next run starts: a
 restart of the daemon loses neither.
 
