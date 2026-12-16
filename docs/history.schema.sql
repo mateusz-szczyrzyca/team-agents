@@ -1,4 +1,4 @@
-PRAGMA user_version = 83;
+PRAGMA user_version = 84;
 
 CREATE TABLE teams (
     team TEXT NOT NULL PRIMARY KEY,
@@ -410,7 +410,7 @@ CREATE TABLE daemon_logs (
         'commit_guard_off', 'commit_guard_bypassed', 'questions_self_answered', 'excluded_not_on_bus', 'plan_check_lock_busy', 'publish_foreign_commits', 'commit_refused_foreign_merge', 'commit_refused_worker_step', 'merge_queue_next',
         'merge_base_updated', 'merge_base_gate_failed', 'release_commit_made', 'release_conflict_resolved', 'worker_step_given', 'worker_step_waiting', 'worker_step_handed_back', 'worker_result_rated', 'plan_seeded',
         'coordinator_work_unpublished', 'worker_steps_unread', 'acceptance_copy_unread', 'serena_reminder_refused',
-        'sandbox_applied', 'sandbox_unavailable', 'bus_host_failed', 'cli_settings_changed', 'packed_refs_not_relocated', 'base_ref_moved', 'test_census_mismatch', 'control_refused', 'member_finished_repeat', 'owner_busy'
+        'sandbox_applied', 'sandbox_unavailable', 'bus_host_failed', 'cli_settings_changed', 'packed_refs_not_relocated', 'base_ref_moved', 'test_census_mismatch', 'control_refused', 'member_finished_repeat', 'owner_busy', 'gate_triage_asked', 'gate_triage_not_asked'
     )),
     team TEXT,
     task TEXT,
@@ -435,10 +435,10 @@ CREATE TABLE daemon_logs (
             'commit_guard_off', 'commit_guard_bypassed', 'questions_self_answered', 'excluded_not_on_bus', 'publish_foreign_commits', 'commit_refused_foreign_merge', 'commit_refused_worker_step',
             'merge_base_gate_failed',
             'coordinator_work_unpublished', 'worker_steps_unread', 'acceptance_copy_unread', 'serena_reminder_refused',
-            'packed_refs_not_relocated', 'base_ref_moved', 'test_census_mismatch', 'control_refused', 'owner_busy'
+            'packed_refs_not_relocated', 'base_ref_moved', 'test_census_mismatch', 'control_refused', 'owner_busy', 'gate_triage_not_asked'
         ))
         OR (level = 'info' AND event IN (
-            'gate_finished', 'gate_dropped', 'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed', 'run_started', 'run_ended',
+            'gate_finished', 'gate_triage_asked', 'gate_dropped', 'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed', 'run_started', 'run_ended',
             'daemon_started', 'daemon_outage_recorded', 'records_moved', 'daemon_stop_requested', 'daemon_stopped', 'request_delegated', 'questions_answered',
             'control_used', 'serena_reminded', 'checks_decided', 'reviews_requested', 'review_report_late', 'notification_sent',
             'questions_file_opened', 'build_directory_removed', 'github_step_resumed', 'task_handed_over',
