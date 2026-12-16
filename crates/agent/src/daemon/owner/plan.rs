@@ -2482,20 +2482,40 @@ pub(super) fn correction_for_task(
     render_correction(texts, Some((home, task)), reason, seeded)
 }
 
+/// Renders the correction prompt for a dropped seeded worker step, appending the seeded title when known.
+fn render_worker_step_dropped(
+    texts: &HarnessPrompts,
+    step: ItemId,
+    seeded: &[SeededStep],
+) -> Result<String, ComposeError> {
+    let mut text = texts.render(
+        HarnessPrompt::PlanWorkerStepDropped,
+        &Variables::new().with("step", step.to_string())?,
+    )?;
+    if let Some(entry) = seeded.iter().find(|entry| entry.id == step) {
+        let title = texts.render(
+            HarnessPrompt::PlanWorkerStepTitle,
+            &Variables::new()
+                .with("step", step.to_string())?
+                .with("title", entry.title.as_str())?,
+        )?;
+        text.push('\n');
+        text.push_str(&title);
+    }
+    Ok(text)
+}
+
 /// Renders the correction prompt for `reason`, using `target` to format task-relative paths when available.
 fn render_correction(
     texts: &HarnessPrompts,
     target: Option<(&Home, &TaskId)>,
     reason: &PlanReason,
-    _seeded: &[SeededStep],
+    seeded: &[SeededStep],
 ) -> Result<String, ComposeError> {
     let steps =
         |steps: &[agent_core::ids::ItemId]| steps.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
     let text = match reason {
-        PlanReason::WorkerStepDropped(step) => texts.render(
-            HarnessPrompt::PlanWorkerStepDropped,
-            &Variables::new().with("step", step.to_string())?,
-        )?,
+        PlanReason::WorkerStepDropped(step) => render_worker_step_dropped(texts, *step, seeded)?,
         PlanReason::Missing => texts.render(HarnessPrompt::PlanMissing, &Variables::new())?,
         PlanReason::Unreadable { detail, .. } => texts.render(
             HarnessPrompt::PlanUnreadable,
