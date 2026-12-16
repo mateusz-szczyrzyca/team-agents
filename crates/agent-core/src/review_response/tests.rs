@@ -267,3 +267,22 @@ fn prose_and_headings_that_mention_a_finding_are_still_no_answer() {
         assert_eq!(error.detail.mistake, AnswerMistake::Missing, "{text}");
     }
 }
+
+#[test]
+fn an_answer_to_a_known_finding_that_is_not_open_is_ignored() {
+    let n1 = NonZeroU32::new(1).unwrap();
+    let n2 = NonZeroU32::new(2).unwrap();
+    let text = "FINDING 1: FIXED\nFINDING 2: EXPLAINED — café";
+    let open = [(n1, Severity::Major, false)];
+
+    assert_eq!(
+        parse_lead_known(text, &open, &[n1, n2]),
+        Ok(vec![(n1, Response::Fixed)])
+    );
+
+    let err = parse_lead_known(text, &open, &[n1]).unwrap_err();
+    assert_eq!(err.line, 2);
+    assert_eq!(err.detail.mistake, AnswerMistake::UnknownNumber);
+    assert_eq!(err.detail.number, Some(n2));
+    assert_eq!(Err(err), parse_lead(text, &open));
+}

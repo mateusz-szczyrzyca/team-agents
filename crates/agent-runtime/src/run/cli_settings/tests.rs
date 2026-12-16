@@ -466,6 +466,14 @@ const CLAUDE_SYNC_PATHS: [&str; 5] = [
     "skills/synced",
 ];
 
+/// The three trees Codex 0.166 maintains itself under `plugins` (#900): its cache of the curated remote plugins and the
+/// staging directories it installs them through.
+const CODEX_PLUGIN_CACHE_PATHS: [&str; 3] = [
+    "plugins/cache",
+    "plugins/.remote-plugin-install-staging",
+    "plugins/.marketplace-plugin-source-staging",
+];
+
 #[test]
 fn claude_sync_exclusions_follow_only_the_effective_claude_home() {
     for (cli, variable, expected_home) in [
@@ -487,6 +495,11 @@ fn claude_sync_exclusions_follow_only_the_effective_claude_home() {
                 .collect()
         } else if cli == CliKind::Opencode {
             vec![PathBuf::from("/fake/home/.config/opencode/node_modules")]
+        } else if cli == CliKind::Codex {
+            CODEX_PLUGIN_CACHE_PATHS
+                .iter()
+                .map(|path| Path::new("/fake/home/.codex").join(path))
+                .collect()
         } else {
             Vec::<PathBuf>::new()
         };
@@ -1047,4 +1060,35 @@ fn package_links_outside_an_opencode_configuration_still_fail_the_run() {
         matches!(result, Err(RunError::CliSettings { ref path, .. }) if path == &hooks.join("node_modules/.bin/run")),
         "{result:?}"
     );
+}
+
+#[test]
+fn codex_plugin_cache_writes_are_not_compared_or_repaired_and_config_stays_protected() {
+    for relative in CODEX_PLUGIN_CACHE_PATHS {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let codex = home.join("codex-home");
+        let env = BTreeMap::from([("CODEX_HOME".to_owned(), codex.display().to_string())]);
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::write(codex.join("config.toml"), b"model = \"before\"\n").unwrap();
+        let roots = SettingsRoots::for_cli(CliKind::Codex, home, &env);
+        let copy = SettingsCopy::take(roots, &home.join("backup")).unwrap();
+        let leaf = codex.join(relative).join("openai-curated-remote/gmail/.mcp.json");
+        std::fs::create_dir_all(leaf.parent().unwrap()).unwrap();
+        std::fs::write(&leaf, b"downloaded by the CLI").unwrap();
+        assert_eq!(copy.restore().unwrap(), Vec::<PathBuf>::new(), "{relative}");
+        assert_eq!(std::fs::read(&leaf).unwrap(), b"downloaded by the CLI");
+
+        let copy = SettingsCopy::take(
+            SettingsRoots::for_cli(CliKind::Codex, home, &env),
+            &home.join("backup2"),
+        )
+        .unwrap();
+        std::fs::write(codex.join("config.toml"), b"model = \"changed\"\n").unwrap();
+        assert_eq!(copy.restore().unwrap(), vec![codex.join("config.toml")], "{relative}");
+        assert_eq!(
+            std::fs::read(codex.join("config.toml")).unwrap(),
+            b"model = \"before\"\n"
+        );
+    }
 }
