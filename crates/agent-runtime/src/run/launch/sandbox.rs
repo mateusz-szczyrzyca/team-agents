@@ -37,6 +37,10 @@ const SANDBOX_EXEC_SUBCOMMAND: &str = "sandbox-exec";
 const GIT_CONFIG_GLOBAL_ENV: &str = "GIT_CONFIG_GLOBAL";
 /// The variable that names the directory for temporary files.
 const TMPDIR_ENV: &str = "TMPDIR";
+/// The variable that names the test lock of `tools/test-lock.sh` and of the gate's code (#901).
+const TEST_LOCK_FILE_ENV: &str = "TEST_LOCK_FILE";
+/// The name of a sandboxed run's own test lock inside its task's `tmp`, the machine lock's name.
+const TEST_LOCK_FILE_NAME: &str = ".make.command.lck";
 
 /// Resolved agent identity and team places used to compute `sandbox-rules.json`.
 struct ResolvedContext {
@@ -340,13 +344,20 @@ async fn create_socket_dir(socket: &AbsolutePath, task_dir: &AbsolutePath) -> Re
 }
 
 /// Names the run's private directories in its environment (item 7.1): TMPDIR, TMP and TEMP name the task's `tmp`,
-/// `SERENA_HOME` its Serena home, and the CLI's socket variable its socket directory. They win over the account's and the
-/// secrets' variables of the same names: a variable of the human's must not move the run's files out of its task.
+/// `SERENA_HOME` its Serena home, and the CLI's socket variable its socket directory. `TEST_LOCK_FILE` names a test lock
+/// in the task's `tmp` (#901): the run may not write the machine's `/tmp/.make.command.lck`, and the tests it starts
+/// itself never queue on the machine lock anyway; `agent gate` runs outside the sandbox under the real one. They win
+/// over the account's and the secrets' variables of the same names: a variable of the human's must not move the run's
+/// files out of its task.
 fn name_private_dirs(env: &mut BTreeMap<EnvName, String>, cli: CliKind, dirs: &PrivateDirs) -> Result<(), RunError> {
     let temp = dirs.temp.as_path().display().to_string();
     for key in [TMPDIR_ENV, "TMP", "TEMP"] {
         env.insert(env_name(key)?, temp.clone());
     }
+    env.insert(
+        env_name(TEST_LOCK_FILE_ENV)?,
+        dirs.temp.as_path().join(TEST_LOCK_FILE_NAME).display().to_string(),
+    );
     env.insert(env_name("SERENA_HOME")?, dirs.serena.as_path().display().to_string());
     if let Some(socket) = &dirs.socket {
         let variable = match cli {

@@ -9,6 +9,29 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.342.0 · agent-core 0.294.0 — 16.12.2026 — PR #903
+
+### Enhancements
+- [agent] [agent-core] With `[verify] gates_at_once` above 1, a gate no longer waits for another gate's tests before it starts: it builds and lints beside it, and a gate that fails formatting or lints is answered at once.
+
+### Configuration
+- [agent-core] new: `[verify] gates_at_once` (default `1`, 1 to 3) — how many gates of different tasks the daemon runs at once; their tests still run one at a time on the machine.
+
+## agent-core 0.293.0 — 16.12.2026 — PR #905
+
+### Enhancements
+- [agent-core] An agent in a sandboxed run is told that the `packed-refs.lock: Permission denied` line git prints after a successful commit or checkout is harmless, so it checks its commit and goes on instead of stopping to ask.
+
+## agent-runtime 0.245.0 — 16.12.2026 — PR #902
+
+### Bug fixes
+- [agent-runtime] An agent in a sandboxed run can again run the gate's tests itself: the run now has its own test lock in its temporary directory; before, those tests failed with "Permission denied" on `/tmp/.make.command.lck`.
+
+## agent 0.341.0 — 16.12.2026 — PR #899
+
+### Bug fixes
+- [agent] An approved pull request whose agent merged `main` into it and ended DONE is pushed and merged also when a message wakes the agent right after; before, the harness took the pass for one without a result and the agent asked the human.
+
 ## agent 0.340.0 · agent-core 0.292.0 · agent-runtime 0.244.0 — 16.12.2026 — PR #881
 
 ### Enhancements

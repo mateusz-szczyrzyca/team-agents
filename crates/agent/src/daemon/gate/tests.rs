@@ -4235,3 +4235,314 @@ async fn an_unsandboxed_gate_with_permission_denied_gets_no_note() {
         "the gate log ends with the kept step log: {gate_log:?}"
     );
 }
+
+// ---- gates of different tasks that run at once (`[verify] gates_at_once`) ------------------------------------------
+
+/// The verification policy of a test that runs `gates` gates at once, without the sandbox.
+fn beside(gates: usize) -> Verify {
+    let config = agent_core::config::Config::from_toml_str(&format!(
+        "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\ngates_at_once = {gates}\n"
+    ))
+    .expect("policy with gates at once");
+    *config.verify()
+}
+
+/// A gate script that appends its start and its end to `order`, and ends when `release` exists.
+fn held(order: &Path, release: &Path) -> String {
+    format!(
+        "task=$(basename \"$(dirname \"$(dirname \"$PWD\")\")\"); echo \"start $task\" >> {order:?}; \
+         while [ ! -e {release:?} ]; do sleep 0.05; done; echo \"end $task\" >> {order:?}"
+    )
+}
+
+/// The lines of `order` that say a gate started, in the order they were written.
+fn starts(order: &Path) -> Vec<String> {
+    std::fs::read_to_string(order)
+        .map(|text| {
+            text.lines()
+                .filter(|line| line.starts_with("start "))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn two_gates_of_different_tasks_run_at_once_when_gates_at_once_is_two() {
+    let mut rig = Rig::new().await;
+    rig.verify = beside(2);
+    rig.worktree(1);
+    rig.worktree(2);
+    let order = rig.home.root().join("order");
+    let release = rig.home.root().join("release");
+    let script = held(&order, &release);
+    let first = rig.ask(1, &script, LONG);
+    let second = rig.ask(2, &script, LONG);
+    rig.start();
+
+    eventually("both gates to start", || starts(&order).len() == 2).await;
+    assert!(!release.exists());
+    std::fs::write(&release, "").unwrap();
+
+    assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(second).await.result.outcome, GateOutcome::Passed);
+}
+
+#[tokio::test]
+async fn a_third_gate_waits_while_two_are_in_flight() {
+    let mut rig = Rig::new().await;
+    rig.verify = beside(2);
+    rig.worktree(1);
+    rig.worktree(2);
+    rig.worktree(3);
+    let order = rig.home.root().join("order");
+    let release = rig.home.root().join("release");
+    let script = held(&order, &release);
+    let first = rig.ask(1, &script, LONG);
+    let second = rig.ask(2, &script, LONG);
+    let third = rig.ask(3, &script, LONG);
+    rig.start();
+
+    eventually("two gates to start", || starts(&order).len() == 2).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(starts(&order).len(), 2, "a third gate started while two were in flight");
+    std::fs::write(&release, "").unwrap();
+
+    assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(second).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(third).await.result.outcome, GateOutcome::Passed);
+}
+
+#[tokio::test]
+async fn two_gates_of_one_task_never_run_at_once() {
+    let mut rig = Rig::new().await;
+    rig.verify = beside(2);
+    rig.worktree(1);
+    rig.worktree(2);
+    let order = rig.home.root().join("order");
+    let release = rig.home.root().join("release");
+    let script = held(&order, &release);
+    let first = rig.ask(1, &script, LONG);
+    let again = rig.ask(1, &format!("{script}; echo again"), LONG);
+    let other = rig.ask(2, &script, LONG);
+    rig.start();
+
+    eventually("the first gate to start", || starts(&order).len() == 1).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        starts(&order).len(),
+        1,
+        "a gate started while its task had one in flight, or another task overtook"
+    );
+    std::fs::write(&release, "").unwrap();
+
+    assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(again).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(other).await.result.outcome, GateOutcome::Passed);
+    let started = starts(&order);
+    assert_eq!(started.len(), 3);
+    assert_eq!(started[0], format!("start {}", task(1)));
+}
+
+#[tokio::test]
+async fn a_gate_that_fails_its_static_step_is_answered_while_another_gate_waits() {
+    let mut rig = Rig::new().await;
+    rig.verify = beside(2);
+    rig.worktree(1);
+    rig.worktree(2);
+    let release = rig.home.root().join("release");
+    // The gate of task 2 exits 3 at once; the gate of task 1 waits for the release.
+    let script = format!(
+        "task=$(basename \"$(dirname \"$(dirname \"$PWD\")\")\"); if [ \"$task\" = \"{t2}\" ]; then exit 3; fi; \
+         while [ ! -e {release:?} ]; do sleep 0.05; done",
+        t2 = task(2)
+    );
+    let first = rig.ask(1, &script, LONG);
+    let second = rig.ask(2, &script, LONG);
+    rig.start();
+
+    let failed = recorded(second).await;
+    assert_eq!(
+        failed.result.outcome,
+        GateOutcome::Failed {
+            exit_code: NonZeroI32::new(3).unwrap()
+        }
+    );
+    std::fs::write(&release, "").unwrap();
+    assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
+}
+
+#[tokio::test]
+async fn gates_that_ran_beside_each_other_keep_their_logs_and_are_remembered_for_their_task() {
+    let mut rig = Rig::new().await;
+    rig.verify = beside(2);
+    rig.worktree(1);
+    rig.worktree(2);
+    let count = rig.home.root().join("count");
+    let other_count = rig.home.root().join("other-count");
+    let release = rig.home.root().join("release");
+    let first = rig.ask(1, &counted_held(&count, &release), LONG);
+    let second = rig.ask(2, &counted_held(&other_count, &release), LONG);
+    rig.start();
+    eventually("both gates to start", || runs(&count) == 1 && runs(&other_count) == 1).await;
+    std::fs::write(&release, "").unwrap();
+
+    let (first, second) = (recorded(first).await, recorded(second).await);
+    assert_eq!(first.result.log.as_path(), rig.home.gate_log(&task(1), NonZeroU32::MIN));
+    assert_eq!(
+        second.result.log.as_path(),
+        rig.home.gate_log(&task(2), NonZeroU32::MIN)
+    );
+
+    let again = recorded(rig.ask(1, &counted_held(&count, &release), LONG)).await;
+    assert_eq!(runs(&count), 1, "task 1 ran again on the commit it passed on");
+    assert_eq!(again.result.outcome, GateOutcome::Passed);
+
+    let other = recorded(rig.ask(1, "echo other check", LONG)).await;
+    assert_eq!(
+        other.result.log.as_path(),
+        rig.home.gate_log(&task(1), NonZeroU32::new(3).unwrap())
+    );
+}
+
+/// [`held`] that also counts its runs in `count`.
+fn counted_held(count: &Path, release: &Path) -> String {
+    format!(
+        "echo run >> {count:?}; {}",
+        held(&count.with_extension("order"), release)
+    )
+}
+
+// ---- the dispatcher's ends: a closed queue, a shutdown, a panicked job --------------------------------------------
+
+/// Records every field of every event it sees as `name=value` text, without installing a global subscriber.
+#[derive(Clone, Default)]
+struct EventFields(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for EventFields {
+    fn on_event(&self, event: &tracing::Event<'_>, _context: tracing_subscriber::layer::Context<'_, S>) {
+        event.record(&mut self.clone());
+    }
+}
+
+impl tracing::field::Visit for EventFields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.lock().unwrap().push(format!("{}={value:?}", field.name()));
+    }
+}
+
+#[tokio::test]
+async fn a_panicked_gate_job_is_logged_with_its_task_and_frees_its_slot() {
+    use tracing_subscriber::layer::SubscriberExt;
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    rig.worktree(2);
+    let mut service = Service::new(rig.parts());
+    let mut running = Running::new(1);
+    let panicking = running
+        .jobs
+        .spawn(async move { panic!("a gate job panicked for the test") });
+    running.tasks.insert(panicking.id(), task(1));
+    let (queued, _answer) = rig.job(2, "true", LONG);
+    running.head = Some(queued);
+
+    let ended = running.jobs.join_next_with_id().await.expect("the panicked job ended");
+    let fields = EventFields::default();
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(fields.clone()));
+    tracing::dispatcher::with_default(&dispatch, || running.finish(&mut service, ended));
+
+    let logged = fields.0.lock().unwrap().clone();
+    assert!(
+        logged.contains(&format!("event=\"{}\"", LogEvent::GateCannotStart.as_str())),
+        "the panicked job is logged as gate_cannot_start: {logged:?}"
+    );
+    assert!(
+        logged.contains(&format!("task=\"{}\"", task(1).as_str())),
+        "the log names the task of the panicked job: {logged:?}"
+    );
+    assert!(running.tasks.is_empty(), "the panicked job no longer holds its task");
+    running.start_head(&service);
+    assert!(running.head.is_none(), "the queued head starts on the freed slot");
+    assert_eq!(running.jobs.len(), 1);
+    running.jobs.shutdown().await;
+}
+
+#[tokio::test]
+async fn gates_asked_before_the_queue_closes_all_run_and_the_service_ends() {
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    rig.worktree(2);
+    rig.worktree(3);
+    let order = rig.home.root().join("order");
+    let release = rig.home.root().join("release");
+    let script = held(&order, &release);
+    let (queue, jobs) = GateQueue::new();
+    let (first_job, first) = rig.job(1, &script, LONG);
+    queue.enqueue(first_job).unwrap();
+    let (second_job, second) = rig.job(2, &script, LONG);
+    queue.enqueue(second_job).unwrap();
+    let (third_job, third) = rig.job(3, &script, LONG);
+    queue.enqueue(third_job).unwrap();
+    // The queue closes while the third gate still waits: it must start and finish before the service ends.
+    drop(queue);
+    let service = tokio::spawn(run_configured(
+        jobs,
+        rig.parts(),
+        History::disabled(),
+        GateConfiguration {
+            build: Build::default(),
+            verify: beside(2),
+        },
+        rig.shutdown.clone(),
+    ));
+
+    eventually("two gates to start", || starts(&order).len() == 2).await;
+    std::fs::write(&release, "").unwrap();
+
+    assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(second).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(third).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(starts(&order).len(), 3);
+    tokio::time::timeout(PATIENCE, service)
+        .await
+        .expect("the service ends once the queue is closed and every gate is done")
+        .expect("the service did not panic");
+}
+
+#[tokio::test]
+async fn shutdown_stops_every_gate_in_flight_and_answers_each_one() {
+    let mut rig = Rig::new().await;
+    rig.verify = beside(2);
+    rig.worktree(1);
+    rig.worktree(2);
+    let order = rig.home.root().join("order");
+    let release = rig.home.root().join("release");
+    let script = held(&order, &release);
+    let first = rig.ask(1, &script, LONG);
+    let second = rig.ask(2, &script, LONG);
+    rig.start();
+
+    eventually("both gates to start", || starts(&order).len() == 2).await;
+    rig.shutdown.cancel();
+
+    for answer in [first, second] {
+        let outcome = match tokio::time::timeout(PATIENCE, answer)
+            .await
+            .expect("answered in time")
+            .unwrap()
+        {
+            Ok(Reply::GateRecorded { record }) => Some(record.result.outcome),
+            _ => None,
+        };
+        assert_ne!(
+            outcome,
+            Some(GateOutcome::Passed),
+            "a gate stopped by shutdown does not pass"
+        );
+    }
+    let service = rig.service.take().expect("the service was started");
+    tokio::time::timeout(PATIENCE, service)
+        .await
+        .expect("the service ends on shutdown")
+        .expect("the service did not panic");
+}

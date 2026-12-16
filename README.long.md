@@ -205,8 +205,10 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   and questions; task removal also handles read-only Go module-cache directories. A writable path that reaches a
   shared cache through an alias makes sandbox setup fail.
 - **Temporary files and Serena (item 7.1).** Before each sandboxed start the daemon creates `tmp/` in the task's
-  directory and `cache/serena/`, and gives the run `TMPDIR`, `TMP` and `TEMP` set to `tmp/` and `SERENA_HOME` set to
-  `cache/serena/`, overriding account and secret values of the same names. A new Serena home starts with a copy of
+  directory and `cache/serena/`, and gives the run `TMPDIR`, `TMP` and `TEMP` set to `tmp/`, `TEST_LOCK_FILE` set to
+  `tmp/.make.command.lck` and `SERENA_HOME` set to `cache/serena/`, overriding account and secret values of the same
+  names. The test lock in `tmp/` lets the tests an agent starts itself open a lock it may write; `agent gate` runs outside
+  the sandbox and queues on the machine's `/tmp/.make.command.lck` as before. A new Serena home starts with a copy of
   `~/.serena/serena_config.yml` when that file exists; an existing file is never replaced. The shared `/tmp` and
   `~/.serena` are not writable for a sandboxed run, and in `full` not readable either: a run cannot read or change
   another task's temporary files, nor leave text that another Serena reads. `claude` and `opencode` bind their sockets
@@ -2948,14 +2950,17 @@ named by `Cargo.lock`, with Cargo's checksum checks. Verified code can still rea
 `/run/secrets`; pathname Unix socket connections are also unrestricted, including connections to privileged services.
 These are known limits of write confinement, not additional readable or network restrictions.
 
-The gates of all the tasks wait in one queue in the daemon and run one at a time on the machine, in the order they were
-asked; the command waits for its turn and then for the gate (at most 16 wait; the next is refused). A reviewer's or
+The gates of all the tasks wait in one queue in the daemon and are started in the order they were
+asked; the command waits for its turn and then for the gate (at most 16 wait; the next is refused). With `[verify] gates_at_once` above 1, up to that many gates of different tasks run at once, still started in the order they were asked; each one's tests wait for the machine's test lock, so the others build and lint meanwhile. A reviewer's or
 investigator's gate whose run has ended is dropped at its turn without running (logged as `gate_dropped`). The command is stopped,
 with everything it started, after `gate_timeout_minutes` (default 30, counted from the start of the command, not from its
 turn in the queue) and is recorded as failed. The daemon runs the command with `TEST_LOCK_WAIT=1`, so a gate that finds
 the machine's test lock held by another test run waits in line for it instead of being refused; `tools/test-lock.sh` marks
 the wait in the file the daemon names in `TEST_LOCK_MARK`, and the daemon pauses the gate's timeout while the mark reads
-`waiting`, so the wait does not count against it either. A single wait longer than 90 minutes is stopped and recorded as if
+`waiting`, so the wait does not count against it either. `TEST_LOCK_PRIORITY=merge` or `member` gives a waiter an earlier place in line:
+merge waiters first, then member waiters, then every other waiter, each in the order it came; the daemon sets it for the
+gates it runs. An unknown value is told and waits at the ordinary place. A copy of the script on an older branch keeps
+the same order. A single wait longer than 90 minutes is stopped and recorded as if
 the busy lock had refused it (exit 75): it ran no check and is not a failure of the commit. Only `tools/test-lock.sh` itself holds the lock, not the
 commands it runs, so a process a test leaves behind does not keep it once the gate is over; stopping or pausing the task stops its gate too. A holder of the test lock is taken for hung — its test run stopped and the lock taken over by the next in line — only when it is alive past `TEST_LOCK_STALE_MIN` minutes (default 10) *and* its process group has used no CPU for `TEST_LOCK_IDLE_SEC` seconds (default 60), or when it is past `TEST_LOCK_MAX_MIN` minutes (default 30), whatever it does; a gate that is slow under the load of other teams but works is left alone. The CPU is sampled by whoever asks for the lock, into `<lock file>.progress`, and the stop message says why: `no CPU for <n> s` or `past <m> min`. A holder that runs in another PID namespace — a gate inside the daemon's container — is never stopped from here: the caller names it and waits for the holder to end, because its process-group number means nothing on this side. A waiter is kept in line by an `flock` on its place file, not by a PID, so a waiter that runs in another PID namespace is not dropped either. A test run of a branch whose `tools/test-lock.sh` predates this (it judges waiters and holders by PID) still excludes the others by the `flock` on the lock file, but it judges a holder of another PID namespace by its PID: it can drop a waiter of the container's place or, once the holder looks stale, signal the container holder's process-group number. Update the branch (merge the base branch) before its gates run beside the daemon's container. The result is recorded with the pinned commit
 and whether the live tree was clean before the gate and the verification tree stayed clean, in `records/<task>/gate.json` and the task's activity log, and the full output is
