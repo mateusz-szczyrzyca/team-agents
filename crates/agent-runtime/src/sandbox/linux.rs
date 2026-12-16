@@ -235,14 +235,18 @@ pub(super) fn open_teammate_entry(path: &Path) -> Result<Option<OwnedFd>, Sandbo
     Ok(Some(fd))
 }
 
-/// Adds a rule for a teammate entry opened by [`open_teammate_entry`]; an entry that no longer exists is skipped.
+/// Adds a rule for a teammate entry opened by [`open_teammate_entry`]. An entry that no longer exists, or that is a
+/// link now (a teammate replaced it after the listing), grants nothing and is skipped: a link must not fail the start
+/// of another member's run, and the rule it would get is no wider than the absence of one.
 fn add_teammate_rule(
     created: RulesetCreated,
     path: &Path,
     plan: &SandboxPlan,
 ) -> Result<RulesetCreated, SandboxApplyError> {
-    let Some(fd) = open_teammate_entry(path)? else {
-        return Ok(created);
+    let fd = match open_teammate_entry(path) {
+        Ok(Some(fd)) => fd,
+        Ok(None) | Err(SandboxApplyError::TeammateEntryIsLink { .. }) => return Ok(created),
+        Err(err) => return Err(err),
     };
     let stat = fstat(&fd).map_err(|errno| SandboxApplyError::StatPath {
         path: path.to_owned(),
