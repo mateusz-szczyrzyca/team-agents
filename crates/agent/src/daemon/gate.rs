@@ -191,6 +191,55 @@ impl GateQueue {
             mpsc::error::TrySendError::Closed(job) => NotQueued::Stopped(Box::new(job)),
         })
     }
+
+    /// The same queue with a merge lane: the receiver the service takes the harness's own gates from first.
+    pub(super) fn with_merge_lane(self) -> (Self, mpsc::Receiver<GateJob>) {
+        let (_, merge) = mpsc::channel(QUEUE);
+        (self, merge)
+    }
+
+    /// Puts the harness's own gate `job` on the merge lane. RED stub: the job is dropped.
+    ///
+    /// # Errors
+    /// [`NotQueued`], with the job.
+    pub(super) fn enqueue_merge(&self, job: GateJob) -> Result<(), NotQueued> {
+        drop(job);
+        Ok(())
+    }
+}
+
+/// The order in which the service starts the gates it holds: the harness's own gates first, then the gates of members,
+/// coordinators, workers and solo tasks, then those of reviewers and investigators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum GatePriority {
+    /// The harness's own gate: the merge gate of a done lead or of an approved item.
+    Merge,
+    /// The gate of a member, coordinator, worker or solo task.
+    Member,
+    /// The gate of a reviewer or an investigator.
+    Review,
+}
+
+impl GatePriority {
+    /// The priority of a gate asked by a task of `role`. RED stub: every role is a member.
+    pub(super) fn of_role(role: Role) -> Self {
+        drop(role);
+        Self::Member
+    }
+
+    /// The value the gate command gets in `TEST_LOCK_PRIORITY`, `None` when it gets none. RED stub: always `member`.
+    pub(super) fn lock_value(self) -> Option<&'static str> {
+        drop(self);
+        Some("member")
+    }
+}
+
+/// The lanes the service takes jobs from: the queue of the gates, and the merge lane of the harness's own gates.
+pub(super) struct GateLanes {
+    /// The jobs of the gates asked for by the tasks, oldest first.
+    pub(super) jobs: mpsc::Receiver<GateJob>,
+    /// The harness's own gates; a closed lane is not the end of the service.
+    pub(super) merge: mpsc::Receiver<GateJob>,
 }
 
 /// The signal numbers are added to this to make the exit code a shell shows for a command that a signal ended.
@@ -1941,6 +1990,28 @@ pub(super) async fn run_bound(
     while let Some(ended) = running.jobs.join_next_with_id().await {
         running.finish(&mut service, ended);
     }
+}
+
+/// Runs the service with its lanes. RED stub: the merge lane is ignored.
+pub(super) async fn run_lanes(
+    lanes: GateLanes,
+    census: mpsc::Receiver<census::CensusJob>,
+    parts: GateParts,
+    history: History,
+    configuration: impl Into<GateConfiguration>,
+    task_git: agent_runtime::git::task::TaskGit,
+    texts: Option<Arc<HarnessPrompts>>,
+    shutdown: CancellationToken,
+) {
+    run_bound(lanes.jobs, census, parts, history, configuration, task_git, texts, shutdown).await;
+}
+
+/// Runs the service with `lanes` and no census requests, with the default policy, for the tests of the lanes.
+#[cfg(test)]
+pub(super) async fn run_with_lanes(lanes: GateLanes, parts: GateParts, shutdown: CancellationToken) {
+    let task_git = agent_runtime::git::task::TaskGit::new(parts.store.home().clone());
+    let (_, census) = mpsc::channel(QUEUE);
+    run_lanes(lanes, census, parts, History::disabled(), Build::default(), task_git, None, shutdown).await;
 }
 
 /// The gate jobs that run beside each other: at most `limit` at once, never two of one task, and each one starts

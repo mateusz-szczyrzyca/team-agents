@@ -917,3 +917,39 @@ async fn a_gate_job_carries_the_role_of_its_task_for_a_member_a_reviewer_and_an_
         assert_eq!(job.role, role, "the gate of task {n}");
     }
 }
+
+/// An owner of the home of `daemon` whose queue has a merge lane: the owner's, the queue's and the merge lane's ends.
+async fn merge_queued_owner(
+    daemon: &Daemon,
+) -> (
+    Owner,
+    tokio::sync::mpsc::Receiver<GateJob>,
+    tokio::sync::mpsc::Receiver<GateJob>,
+) {
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let (queue, waiting) = GateQueue::new();
+    let (queue, merge) = queue.with_merge_lane();
+    (owner.with_gate(queue), waiting, merge)
+}
+
+#[tokio::test]
+async fn the_harness_own_gate_is_queued_on_the_merge_lane() {
+    let mut state = pair_state();
+    record_ended_run(
+        &mut state,
+        &task(2),
+        agent_core::status::RunOutcome::Sleeping,
+        TaskStatus::Waiting,
+    );
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, mut waiting, mut merge) = merge_queued_owner(&daemon).await;
+
+    let _answer = owner.own_gate(&task(2)).unwrap();
+
+    let job = merge.try_recv().unwrap();
+    assert_eq!(job.task, task(2));
+    assert!(matches!(
+        waiting.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+}

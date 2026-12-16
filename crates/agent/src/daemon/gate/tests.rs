@@ -4546,3 +4546,160 @@ async fn shutdown_stops_every_gate_in_flight_and_answers_each_one() {
         .expect("the service ends on shutdown")
         .expect("the service did not panic");
 }
+
+// ---- the harness's own gates first, then members, then reviewers (`GatePriority`) ------------------------------------
+
+/// A queue with its merge lane, and the lanes the service takes its jobs from.
+fn lanes() -> (GateQueue, GateLanes) {
+    let (queue, jobs) = GateQueue::new();
+    let (queue, merge) = queue.with_merge_lane();
+    (queue, GateLanes { jobs, merge })
+}
+
+/// A gate script that appends its task to `order`, and waits for `release` first when it is given one.
+fn appending(order: &Path, release: Option<&Path>) -> String {
+    let wait = release.map_or_else(String::new, |release| format!("while [ ! -e {release:?} ]; do sleep 0.05; done; "));
+    format!("task=$(basename \"$(dirname \"$(dirname \"$PWD\")\")\"); {wait}echo \"$task\" >> {order:?}")
+}
+
+/// The tasks in the order they appended themselves to `order`.
+fn order_of(order: &Path) -> Vec<String> {
+    std::fs::read_to_string(order)
+        .map(|text| text.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn the_harness_own_gate_runs_before_member_gates_asked_before_it() {
+    let mut rig = Rig::new().await;
+    rig.worktree(1);
+    rig.worktree(2);
+    rig.worktree(3);
+    let order = rig.home.root().join("order");
+    let release = rig.home.root().join("release");
+    let started = rig.home.root().join("started");
+    let (queue, lanes) = lanes();
+    let blocked = format!("touch {started:?}; {}", appending(&order, Some(&release)));
+    let (first_job, first) = rig.job(1, &blocked, LONG);
+    queue.enqueue(first_job).unwrap();
+    let (member_job, member) = rig.job(2, &appending(&order, None), LONG);
+    queue.enqueue(member_job).unwrap();
+    let (own_job, own) = rig.job(3, &appending(&order, None), LONG);
+    queue.enqueue_merge(own_job).unwrap();
+    let service = tokio::spawn(run_with_lanes(lanes, rig.parts(), rig.shutdown.clone()));
+
+    eventually("the first gate to start", || started.is_file()).await;
+    std::fs::write(&release, "").unwrap();
+
+    assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(own).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(member).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(order_of(&order), vec!["1", "3", "2"]);
+    service.abort();
+}
+
+#[tokio::test]
+async fn member_gates_run_before_reviewer_gates_asked_before_them() {
+    let mut rig = Rig::new().await;
+    rig.worktree(1);
+    rig.worktree(2);
+    rig.worktree(4);
+    let mut state = crate::fixtures::team_state();
+    state
+        .find_task_mut(&task(4))
+        .unwrap()
+        .1
+        .begin_run(crate::fixtures::run(4), crate::fixtures::at(1), None)
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+    let order = rig.home.root().join("order");
+    let release = rig.home.root().join("release");
+    let started = rig.home.root().join("started");
+    let (queue, lanes) = lanes();
+    let blocked = format!("touch {started:?}; {}", appending(&order, Some(&release)));
+    let (first_job, first) = rig.job(1, &blocked, LONG);
+    queue.enqueue(first_job).unwrap();
+    let (reviewer_job, reviewer) = rig.job(4, &appending(&order, None), LONG);
+    queue.enqueue(reviewer_job).unwrap();
+    let (member_job, member) = rig.job(2, &appending(&order, None), LONG);
+    queue.enqueue(member_job).unwrap();
+    let service = tokio::spawn(run_with_lanes(lanes, rig.parts(), rig.shutdown.clone()));
+
+    eventually("the first gate to start", || started.is_file()).await;
+    std::fs::write(&release, "").unwrap();
+
+    assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(member).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(reviewer).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(order_of(&order), vec!["1", "2", "4"]);
+    service.abort();
+}
+
+#[tokio::test]
+async fn own_gates_keep_the_order_they_were_asked_in() {
+    let mut rig = Rig::new().await;
+    rig.worktree(1);
+    rig.worktree(2);
+    rig.worktree(3);
+    let order = rig.home.root().join("order");
+    let release = rig.home.root().join("release");
+    let started = rig.home.root().join("started");
+    let (queue, lanes) = lanes();
+    let blocked = format!("touch {started:?}; {}", appending(&order, Some(&release)));
+    let (first_job, first) = rig.job(1, &blocked, LONG);
+    queue.enqueue(first_job).unwrap();
+    let (second_job, second) = rig.job(2, &appending(&order, None), LONG);
+    queue.enqueue_merge(second_job).unwrap();
+    let (third_job, third) = rig.job(3, &appending(&order, None), LONG);
+    queue.enqueue_merge(third_job).unwrap();
+    let service = tokio::spawn(run_with_lanes(lanes, rig.parts(), rig.shutdown.clone()));
+
+    eventually("the first gate to start", || started.is_file()).await;
+    std::fs::write(&release, "").unwrap();
+
+    assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(second).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(third).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(order_of(&order), vec!["1", "2", "3"]);
+    service.abort();
+}
+
+#[tokio::test]
+async fn the_gate_command_is_told_its_priority_for_the_test_lock_line() {
+    let mut rig = Rig::new().await;
+    rig.worktree(2);
+    rig.worktree(3);
+    rig.worktree(4);
+    let mut state = crate::fixtures::team_state();
+    state
+        .find_task_mut(&task(4))
+        .unwrap()
+        .1
+        .begin_run(crate::fixtures::run(4), crate::fixtures::at(1), None)
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+    let (queue, lanes) = lanes();
+    let (own_job, own) = rig.job(2, r#"test "$TEST_LOCK_PRIORITY" = merge"#, LONG);
+    queue.enqueue_merge(own_job).unwrap();
+    let (member_job, member) = rig.job(3, r#"test "$TEST_LOCK_PRIORITY" = member"#, LONG);
+    queue.enqueue(member_job).unwrap();
+    let (reviewer_job, reviewer) = rig.job(4, r#"test -z "${TEST_LOCK_PRIORITY+x}""#, LONG);
+    queue.enqueue(reviewer_job).unwrap();
+    let service = tokio::spawn(run_with_lanes(lanes, rig.parts(), rig.shutdown.clone()));
+
+    assert_eq!(recorded(own).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(member).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(reviewer).await.result.outcome, GateOutcome::Passed);
+    service.abort();
+}
+
+#[tokio::test]
+async fn a_queue_without_a_merge_lane_takes_the_harness_own_gate_on_its_one_lane() {
+    let rig = Rig::new().await;
+    let (queue, mut jobs) = GateQueue::new();
+    let (job, _answer) = rig.job(1, "true", LONG);
+
+    queue.enqueue_merge(job).unwrap();
+
+    assert_eq!(jobs.try_recv().unwrap().task, task(1));
+}
