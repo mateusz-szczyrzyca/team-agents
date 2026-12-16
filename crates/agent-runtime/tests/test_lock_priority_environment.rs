@@ -22,10 +22,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let spec = ProcessSpec {
             program: Program::from_str("sh").unwrap(),
-            args: vec![
-                "-c".to_owned(),
-                format!("printf '%s' \"${{{VARIABLE}-{UNSET}}}\""),
-            ],
+            args: vec!["-c".to_owned(), format!("printf '%s' \"${{{VARIABLE}-{UNSET}}}\"")],
             env,
             working_dir: AbsolutePath::from_str(dir.path().to_str().unwrap()).unwrap(),
             stdout_file: dir.path().join("out"),
