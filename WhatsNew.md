@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.342.0 · agent-core 0.294.0 — 16.12.2026 — PR #903
+
+### Enhancements
+- [agent] [agent-core] With `[verify] gates_at_once` above 1, a gate no longer waits for another gate's tests before it starts: it builds and lints beside it, and a gate that fails formatting or lints is answered at once.
+
+### Configuration
+- [agent-core] new: `[verify] gates_at_once` (default `1`, 1 to 3) — how many gates of different tasks the daemon runs at once; their tests still run one at a time on the machine.
+
 ## agent-core 0.293.0 — 16.12.2026 — PR #905
 
 ### Enhancements
