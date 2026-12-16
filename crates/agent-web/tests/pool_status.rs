@@ -225,9 +225,12 @@ async fn worker_run_increases_the_task_badge_and_gauge() -> Result<(), Box<dyn E
     assert!(badge.contains(">3</span>"), "{badge}");
     let (_, body) = get(home.path(), "/").await?;
     let gauge = body
-        .split("href=\"/tasks\"")
-        .find(|part| part.contains("gauge-value"))
-        .ok_or("task gauge missing")?;
+        .split("data-gauge=\"tasks\"")
+        .nth(1)
+        .ok_or("task gauge missing")?
+        .split("</a>")
+        .next()
+        .ok_or("gauge end missing")?;
     assert!(gauge.contains(">3</text>"), "{gauge}");
     Ok(())
 }
