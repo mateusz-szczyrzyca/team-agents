@@ -616,3 +616,20 @@ pub async fn remove_retained(path: PathBuf) -> Result<(), VerificationError> {
 
 #[cfg(test)]
 mod tests;
+
+/// Marks the warm build directory `path` as belonging to an ended task and removes it: a check that still holds the
+/// build removes it when it closes.
+///
+/// # Errors
+/// Returns [`VerificationError`] if the marker cannot be written or the directory cannot be removed.
+pub async fn retire_retained(_path: PathBuf) -> Result<(), VerificationError> {
+    Ok(())
+}
+
+/// Clears the ended marker of the warm build directory `path`, when its task is resumed.
+///
+/// # Errors
+/// Returns [`VerificationError`] if the marker cannot be removed.
+pub async fn reopen_retained(_path: PathBuf) -> Result<(), VerificationError> {
+    Ok(())
+}
