@@ -12,6 +12,22 @@ pub struct Verify {
     keep_target: bool,
     /// Test inventory policy for verification.
     census: Census,
+    /// How many gates of different tasks the daemon runs at once.
+    gates_at_once: GatesAtOnce,
+}
+
+/// Number of gates the daemon runs at once, from 1 to 3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "u8")]
+pub struct GatesAtOnce(u8);
+
+impl TryFrom<u8> for GatesAtOnce {
+    type Error = std::convert::Infallible;
+
+    /// Stub for the RED commit: accepts every value.
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        Ok(Self(value))
+    }
 }
 
 impl Default for Verify {
@@ -20,6 +36,7 @@ impl Default for Verify {
             sandbox: true,
             keep_target: false,
             census: Census::Off,
+            gates_at_once: GatesAtOnce(1),
         }
     }
 }
@@ -49,6 +66,12 @@ impl Verify {
     #[must_use]
     pub const fn census(self) -> Census {
         self.census
+    }
+
+    /// Number of gates of different tasks the daemon runs at once.
+    #[must_use]
+    pub const fn gates_at_once(self) -> usize {
+        0
     }
 
     /// Whether the verification sandbox is required.
