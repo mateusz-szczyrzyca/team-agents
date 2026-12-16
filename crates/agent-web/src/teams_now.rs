@@ -20,6 +20,7 @@ use crate::clock::{machine_zone, page_clock};
 use crate::closed::is_closed;
 use crate::current_teams::{origin, pull, recorded_draft};
 use crate::html::{Html, Markup};
+use crate::pool_runs::{self, LoadError, Scope, WorkerTask};
 use crate::running_now::{RunningRow, What, read_rows};
 use crate::state_word::state_word;
 use crate::task_order::{RunTimes, task_order};
@@ -47,7 +48,19 @@ pub(crate) struct TeamFacts<'a> {
 
 /// The section with its three tables per open team, newest team first. `rows` are the newest tool calls of the
 /// running runs; a task without a row shows an empty `Doing` cell.
+#[cfg(test)]
 pub(crate) fn render(teams: &[TeamFacts<'_>], rows: &[RunningRow], zone: Zone, now: Option<Timestamp>) -> Markup {
+    render_with_pool(teams, rows, &Ok(Vec::new()), zone, now)
+}
+
+/// The same section with optional history-backed worker tasks.
+fn render_with_pool(
+    teams: &[TeamFacts<'_>],
+    rows: &[RunningRow],
+    workers: &Result<Vec<WorkerTask>, LoadError>,
+    zone: Zone,
+    now: Option<Timestamp>,
+) -> Markup {
     let mut open: Vec<&TeamFacts<'_>> = teams.iter().filter(|facts| !is_closed(facts.team)).collect();
     open.sort_by_key(|facts| Reverse(facts.team.created_at()));
     let mut html = Html::new();
@@ -55,8 +68,14 @@ pub(crate) fn render(teams: &[TeamFacts<'_>], rows: &[RunningRow], zone: Zone, n
     if open.is_empty() {
         html.raw("<p>").text(NO_TEAM).raw("</p>");
     }
+    let tasks = if let Ok(tasks) = workers {
+        tasks.as_slice()
+    } else {
+        html.trusted(&pool_runs::block(workers.as_deref(), zone, now));
+        &[]
+    };
     for facts in open {
-        render_team(&mut html, facts, rows, zone, now);
+        render_team(&mut html, facts, rows, tasks, zone, now);
     }
     html.raw("</section>");
     html.finish()
@@ -67,6 +86,7 @@ pub(crate) fn render(teams: &[TeamFacts<'_>], rows: &[RunningRow], zone: Zone, n
 pub(crate) async fn block(home: &Home, state: &State) -> Markup {
     let open: Vec<&Team> = state.teams().iter().filter(|team| !is_closed(team)).collect();
     let teams: Vec<TeamId> = open.iter().map(|team| team.id().clone()).collect();
+    let worker_teams = teams.clone();
     let path = home.history_file();
     // SQLite is read off the async runtime. The history is optional: when it cannot be read, the page shows the
     // tasks without their current call. The section refreshes every tick, so the reason goes to the debug log only:
@@ -92,11 +112,19 @@ pub(crate) async fn block(home: &Home, state: &State) -> Markup {
         }
         facts.push(TeamFacts { team, repo, drafts });
     }
-    render(&facts, &rows, machine_zone(), page_clock())
+    let workers = pool_runs::load(home, Scope::Teams(worker_teams)).await;
+    render_with_pool(&facts, &rows, &workers, machine_zone(), page_clock())
 }
 
 /// One team: its counts, its open rounds and its tasks, as three tables.
-fn render_team(html: &mut Html, facts: &TeamFacts<'_>, rows: &[RunningRow], zone: Zone, now: Option<Timestamp>) {
+fn render_team(
+    html: &mut Html,
+    facts: &TeamFacts<'_>,
+    rows: &[RunningRow],
+    workers: &[WorkerTask],
+    zone: Zone,
+    now: Option<Timestamp>,
+) {
     let team = facts.team;
     let summary = TeamSummary::described(team);
     html.raw("<div class=\"team-now\" data-team=\"")
@@ -105,7 +133,17 @@ fn render_team(html: &mut Html, facts: &TeamFacts<'_>, rows: &[RunningRow], zone
     render_counts(html, team, &summary);
     render_rounds(html, facts, zone, now);
     render_tasks(html, team, &summary, rows);
-    html.raw("</div>");
+    for task in workers
+        .iter()
+        .filter(|task| task.team == *team.id() && task.recent(now))
+    {
+        html.raw("<tr data-role=\"worker\">");
+        pool_runs::identity(html, task);
+        html.raw("<td>")
+            .text(task.status())
+            .raw("</td><td class=\"doing\"></td></tr>");
+    }
+    html.raw("</tbody></table></div>");
 }
 
 /// The first table: the team, its repository, its merge mode, its item counts and the task of its lead.
@@ -200,7 +238,7 @@ fn item_word(team: &Team, round: &Round) -> Option<String> {
 }
 
 /// The third table: every member of the team, running tasks first, then by the end of their last run, newest first;
-/// each row with its role, agent, status and current call.
+/// each row with its role, agent, status and current call. The caller appends pool rows and closes the table.
 fn render_tasks(html: &mut Html, team: &Team, summary: &TeamSummary, rows: &[RunningRow]) {
     html.raw("<table class=\"team-tasks\"><thead><tr><th>Task</th><th>Role</th><th>Agent</th><th>Status</th><th>Doing</th></tr></thead><tbody>");
     let mut members: Vec<&MemberSummary> = summary.members.iter().collect();
@@ -208,7 +246,6 @@ fn render_tasks(html: &mut Html, team: &Team, summary: &TeamSummary, rows: &[Run
     for member in members {
         render_task(html, member, rows);
     }
-    html.raw("</tbody></table>");
 }
 
 /// The run times of the task `task` of `team`, oldest first; none when no member of the team has it.

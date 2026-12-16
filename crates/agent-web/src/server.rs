@@ -22,6 +22,7 @@ use crate::facts::Facts;
 use crate::html::{Html, Markup};
 use crate::info;
 use crate::models;
+use crate::pool_runs::{self, Scope};
 use crate::rounds::story::{StoryError, story_of};
 use crate::rounds::{PAGE_SIZE, is_known, pull_links, round_body_linked, rounds_page_linked};
 use crate::state_view::read_state;
@@ -577,7 +578,17 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
             let facts = teams::pr_facts(&home, team).await;
             let plans = teams::task_plans(&home, team).await;
             let actions = crate::current_actions::team_block(&home, &state, &id).await;
-            match teams::team_body_with_plans(&state, &id, machine_zone(), crate::clock::page_clock(), &facts, &plans) {
+            let workers = pool_runs::load(&home, Scope::Teams(vec![id.clone()])).await;
+            let pool = pool_runs::block(workers.as_deref(), machine_zone(), page_clock());
+            match teams::team_body_with_pool(
+                &state,
+                &id,
+                machine_zone(),
+                crate::clock::page_clock(),
+                &facts,
+                &plans,
+                &pool,
+            ) {
                 Some(body) => page_response(StatusCode::OK, &counts, |html| {
                     html.trusted(&body);
                     html.trusted(&actions);
@@ -613,8 +624,14 @@ async fn tasks_route(State(home): State<Home>) -> Response {
         Ok(state) => {
             let counts = counts_from(&state);
             let activity = tasks::task_activity(&home, &state).await;
+            let workers = pool_runs::load(
+                &home,
+                Scope::Teams(state.teams().iter().map(|team| team.id().clone()).collect()),
+            )
+            .await;
             page_response(StatusCode::OK, &counts, |html| {
                 html.trusted(&tasks::tasks_markup(&state, machine_zone(), page_clock(), &activity));
+                html.trusted(&pool_runs::block(workers.as_deref(), machine_zone(), page_clock()));
             })
         }
         Err(error) => unavailable(&error),
@@ -639,7 +656,20 @@ async fn task_route(home: Home, sizes: Arc<worktrees::SizeCache>, id: String, qu
         Err(error) => return unavailable(&error),
     };
     let Some(found) = state.find_task(&id) else {
-        return not_found();
+        let workers = match pool_runs::load(&home, Scope::Task(id.clone())).await {
+            Ok(workers) => workers,
+            Err(error) => return unavailable(&error),
+        };
+        let Some(worker) = workers.first() else {
+            return not_found();
+        };
+        let history = match tasks::task_history(&home, &id, before).await {
+            Ok(history) => history,
+            Err(error) => return unavailable(&error),
+        };
+        return page_response(StatusCode::OK, &counts_from(&state), |html| {
+            html.trusted(&tasks::worker_markup(worker, &history, machine_zone(), page_clock()));
+        });
     };
     let counts = counts_from(&state);
     let history = match tasks::task_history(&home, &id, before).await {
@@ -703,7 +733,11 @@ async fn task_log_route(home: Home, logs: TaskLogs, id: String) -> Response {
         Err(error) => return unavailable(&error),
     };
     if state.find_task(&id).is_none() {
-        return not_found();
+        match pool_runs::load(&home, Scope::Task(id.clone())).await {
+            Ok(workers) if workers.is_empty() => return not_found(),
+            Ok(_) => {}
+            Err(error) => return unavailable(&error),
+        }
     }
     task_log::stream(&home, &logs, &id)
 }
@@ -931,11 +965,16 @@ async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Respon
         Ok(Err(error)) => return unavailable(&error),
         Err(source) => return unavailable(&StoryError::Task(source)),
     };
+    let workers = match pool_runs::load(&home, Scope::Round(id.clone())).await {
+        Ok(workers) => Ok(workers),
+        Err(error) => return unavailable(&error),
+    };
     match round_body_linked(&state, &id, zone, page_clock(), &story, &links) {
         Some(body) => {
             let counts = counts_from(&state);
             let mut html = Html::new();
             html.trusted(&body);
+            html.trusted(&pool_runs::block(workers.as_deref(), zone, page_clock()));
             (StatusCode::OK, ResponseHtml(layout_with(&html.finish(), &counts))).into_response()
         }
         None => not_found(),
