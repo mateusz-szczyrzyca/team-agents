@@ -133,8 +133,8 @@ pub struct SandboxRules {
     /// Socket paths that grant connection permission without read or write access.
     connectable: Vec<AbsolutePath>,
     /// The entries of `readable` that come from teammates' task directories. They are a subset of `readable`, opened
-    /// by the runtime without following a link, so a teammate that replaces one with a link after the listing is
-    /// refused. Empty in `writes` mode and when no teammate entry is granted.
+    /// by the runtime without following a link, so a teammate that replaces one with a link after the listing gets
+    /// nothing granted for it. Empty in `writes` mode and when no teammate entry is granted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     teammate_readable: Vec<AbsolutePath>,
 }

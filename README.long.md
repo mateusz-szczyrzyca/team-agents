@@ -224,8 +224,8 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   and the resolved directories (and parents) of configured binaries (`[binaries]`); other task directories and
   worktrees of the same team (or, for a pool worker, its requester's worktree); the direct entries of the other
   tasks' directories of the same team (or, for a pool worker, of its requester's task directory), listed when the run
-  starts, never the `tmp` and `cache` directories of a task, and never a link, which is refused if it replaced an
-  entry after the listing; `[git] signing_key`
+  starts, never the `tmp` and `cache` directories of a task, and never a link: an entry that a teammate replaced with a
+  link after the listing is skipped, so nothing is granted for it and the run still starts; `[git] signing_key`
   and its `.pub`; the exact files of `AGENTS_HOME` that in-run commands read (`agents.toml`, `agent.sock`, `prompts/`);
   and `[sandbox] extra_readable`.
 - **Never readable (`full`).** `secrets.toml`, `/run/secrets` (the token the container installation mounts as a Podman
