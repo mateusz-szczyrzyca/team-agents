@@ -43,8 +43,14 @@ pub enum GateWakeText {
 /// usual text, so a refused or absent worker never keeps the holder asleep.
 #[must_use]
 pub const fn text_for(end: GateEnd, triage: TriageSetting, workers: WorkerPool) -> GateWakeText {
-    let _ = (end, triage, workers);
-    GateWakeText::Usual
+    match (end, triage, workers) {
+        (GateEnd::Failed, TriageSetting::On, WorkerPool::Configured) => GateWakeText::Triage,
+        (GateEnd::Failed, TriageSetting::On, WorkerPool::Empty)
+        | (GateEnd::Failed, TriageSetting::Off, WorkerPool::Empty | WorkerPool::Configured)
+        | (GateEnd::Passed, TriageSetting::On | TriageSetting::Off, WorkerPool::Empty | WorkerPool::Configured) => {
+            GateWakeText::Usual
+        }
+    }
 }
 
 #[cfg(test)]
