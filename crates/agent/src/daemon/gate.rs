@@ -2060,7 +2060,8 @@ pub(super) async fn run_lanes(
     let mut merge_open = true;
     let mut census_open = true;
     loop {
-        running.take_ready(&service, &mut queued, &mut own, &mut jobs_open, &mut merge_open);
+        running.take_ready(&mut queued, &mut own, &mut jobs_open, &mut merge_open);
+        running.start_ready(&service);
         if !jobs_open && running.idle() {
             break;
         }
@@ -2188,13 +2189,12 @@ impl Running {
         self.pending.insert((priority, self.arrivals), job);
     }
 
-    /// Takes the jobs that are ready on both lanes into `pending`, without waiting, and starts the head after each one
-    /// that arrives: a job asked while a slot is free starts at once, so a job asked first is not overtaken by one that
-    /// reached the lane after it. A gate of the queue is taken before the merge lane in each round, so the order of
-    /// the two lanes is the order they were asked in. A lane that is closed is marked so, and not read again.
+    /// Takes every job that is ready on both lanes into `pending`, without waiting, and only then starts the head jobs:
+    /// a job asked before another is never started after a job that was asked later, even when both are ready at once.
+    /// The merge lane is read in each round as well, so the order of the two lanes is the order the jobs were asked in.
+    /// A lane that is closed is marked so, and not read again.
     fn take_ready(
         &mut self,
-        service: &Service,
         queued: &mut mpsc::Receiver<GateJob>,
         own: &mut mpsc::Receiver<GateJob>,
         jobs_open: &mut bool,
@@ -2212,7 +2212,6 @@ impl Running {
                     Err(mpsc::error::TryRecvError::Disconnected) => *jobs_open = false,
                 }
             }
-            self.start_head(service);
             if *merge_open {
                 match own.try_recv() {
                     Ok(job) => {
@@ -2223,22 +2222,27 @@ impl Running {
                     Err(mpsc::error::TryRecvError::Disconnected) => *merge_open = false,
                 }
             }
-            self.start_head(service);
             if !moved {
                 break;
             }
         }
     }
 
+    /// Starts head jobs while there is room and the head's task has none in flight. The head is never overtaken: when it
+    /// may not start, nothing starts.
+    fn start_ready(&mut self, service: &Service) {
+        while self.start_head(service) {}
+    }
+
     /// Starts the head job on a clone of `service` when there is room and no job of its task is in flight. The head
     /// is not overtaken: when it may not start, nothing starts.
-    fn start_head(&mut self, service: &Service) {
+    fn start_head(&mut self, service: &Service) -> bool {
         let Some(entry) = self.pending.first_entry() else {
-            return;
+            return false;
         };
         let task = entry.get().task.clone();
         if self.jobs.len() >= self.limit || self.tasks.values().any(|running| *running == task) {
-            return;
+            return false;
         }
         let ((priority, _), job) = entry.remove_entry();
         let owner = task.clone();
@@ -2252,6 +2256,7 @@ impl Running {
             .with_current_subscriber(),
         );
         self.tasks.insert(handle.id(), task);
+        true
     }
 
     /// Takes back what an ended job did for its task. A job that panicked gave back nothing: it is logged, and its task
