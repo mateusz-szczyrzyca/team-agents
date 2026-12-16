@@ -96,6 +96,10 @@ impl OwnerStep {
 
 impl Owner {
     /// Logs `owner_busy` when the step that ran from `started` to `ended` took more than [`OWNER_BUSY_SECONDS`].
+    #[expect(
+        clippy::unused_self,
+        reason = "the step is timed by the owner's loop and logged through the owner, as the other owner events are"
+    )]
     pub(super) fn note_busy(&self, step: OwnerStep, started: Timestamp, ended: Timestamp) {
         let seconds = (ended.as_utc() - started.as_utc()).whole_seconds();
         if seconds <= OWNER_BUSY_SECONDS {
