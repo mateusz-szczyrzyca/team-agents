@@ -4,7 +4,7 @@ use agent_core::ids::AgentName;
 use agent_core::kinds::Role;
 use agent_core::protocol::TeamSummary;
 use agent_core::status::TaskStatus;
-use agent_runtime::agentbus::{DelegationStatus, HelperEntry};
+use agent_runtime::agentbus::{HelperEntry, HelperRecord};
 
 #[cfg(test)]
 mod tests;
@@ -91,13 +91,17 @@ fn find_serving(
     unsettled: Option<&[UnsettledWorker]>,
 ) -> Option<String> {
     if let Some(helpers) = helpers {
-        for helper in helpers {
-            if !matches!(helper.status, DelegationStatus::Running | DelegationStatus::Starting) {
-                continue;
-            }
-            if helper.worker.as_ref() != Some(worker) {
-                continue;
-            }
+        let records: Vec<_> = helpers
+            .iter()
+            .cloned()
+            .map(|entry| HelperRecord {
+                entry,
+                helper_task: None,
+                verdict: None,
+            })
+            .collect();
+        if let Some(record) = agent_runtime::pool_view::serving(worker, &records) {
+            let helper = &record.entry;
             let from_task = helper.from_task.as_str();
             let team_id = teams
                 .iter()
