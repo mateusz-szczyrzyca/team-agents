@@ -167,3 +167,116 @@ async fn availability_remains_visible_with_unknown_counts_when_history_cannot_be
     assert!(body.contains("data-label=\"Availability\">free</td>"));
     assert!(body.contains("data-label=\"Requests in 24 hours\">unknown</td>"));
 }
+
+#[tokio::test]
+async fn snapshot_reads_disk_records_without_running_the_bus_or_changing_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().to_str().unwrap().parse().unwrap();
+    std::fs::write(
+        directory.path().join("agents.toml"),
+        "[binaries]\nagentbus = \"/nonexistent/agentbus\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir(directory.path().join("bus")).unwrap();
+    let bytes = br#"{"helpers":{"7":{"id":7,"from":"codex-1","from_task":"task-20261201-120000-0002","repo":"example","branch":"agents/member/work","status":"done","worker":"pool-qwen","helper_task":"task-20261201-120000-0001","step":"1.1","verdict":"used"}}}"#;
+    let path = directory.path().join("bus/state.json");
+    std::fs::write(&path, bytes).unwrap();
+    let view = View::load(&Home::new(&root)).await;
+    assert!(
+        matches!(&view.records, Ok(records) if records.len() == 1),
+        "{:?}",
+        view.records
+    );
+    let records = view.records.as_ref().unwrap();
+    assert_eq!(records[0].entry.step.as_deref(), Some("1.1"));
+    assert_eq!(records[0].verdict, Some(HelperVerdict::Used));
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+    let mut names = std::fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names, ["agents.toml", "bus"]);
+}
+
+#[tokio::test]
+async fn snapshot_missing_or_invalid_files_warn_without_creating_directories() {
+    for contents in [None, Some("{"), Some("{\"helpers\":{\"1\":{\"status\":\"unknown\"}}}")] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_str().unwrap().parse().unwrap();
+        std::fs::write(directory.path().join("agents.toml"), "").unwrap();
+        if let Some(contents) = contents {
+            std::fs::create_dir(directory.path().join("bus")).unwrap();
+            std::fs::write(directory.path().join("bus/state.json"), contents).unwrap();
+        }
+        let view = View::load(&Home::new(&root)).await;
+        let mut html = Html::new();
+        view.warning(&mut html);
+        assert_eq!(
+            html.finish()
+                .into_string()
+                .matches("pool: the bus cannot be read (")
+                .count(),
+            1
+        );
+        assert_eq!(directory.path().join("bus").exists(), contents.is_some());
+        assert!(!directory.path().join("logs").exists());
+    }
+}
+
+#[tokio::test]
+async fn snapshot_empty_legacy_maps_are_an_empty_pool() {
+    for contents in ["{}", "{\"helpers\":null}", "{\"helpers\":{}}"] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_str().unwrap().parse().unwrap();
+        std::fs::write(directory.path().join("agents.toml"), "").unwrap();
+        std::fs::create_dir(directory.path().join("bus")).unwrap();
+        std::fs::write(directory.path().join("bus/state.json"), contents).unwrap();
+        let view = View::load(&Home::new(&root)).await;
+        assert_eq!(view.records.unwrap().len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn snapshot_empty_roster_and_pool_do_not_open_history_or_create_sidecars() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().to_str().unwrap().parse().unwrap();
+    let home = Home::new(&root);
+    drop(HistoryDb::open(&home.history_file(), MaxTextBytes::default()).unwrap());
+    let before = std::fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(before, ["history.db"]);
+    let state = State::default();
+    let html = View::default()
+        .block(&home, &state, Some("2026-12-01T12:00:00Z".parse().unwrap()))
+        .await;
+    assert!(html.into_string().contains("<h2>Pool</h2>"));
+    let tasks = crate::pool_runs::load(&home, &state, crate::pool_runs::Scope::Running(Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(tasks.len(), 0);
+    let after = std::fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn snapshot_size_limit_warns_instead_of_loading_an_unbounded_state() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().to_str().unwrap().parse().unwrap();
+    std::fs::write(directory.path().join("agents.toml"), "").unwrap();
+    std::fs::create_dir(directory.path().join("bus")).unwrap();
+    std::fs::write(
+        directory.path().join("bus/state.json"),
+        format!("{{\"other\":\"{}\"}}", "x".repeat(8 * 1024 * 1024)),
+    )
+    .unwrap();
+    let view = View::load(&Home::new(&root)).await;
+    let mut html = Html::new();
+    view.warning(&mut html);
+    assert!(html.finish().into_string().contains("the bus snapshot exceeds 8 MiB"));
+}
