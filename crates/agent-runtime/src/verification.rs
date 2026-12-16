@@ -549,8 +549,12 @@ async fn restore_owner_access(root: PathBuf) -> Result<(), VerificationError> {
     tokio::task::spawn_blocking(move || {
         let mut pending = vec![root];
         while let Some(directory) = pending.pop() {
-            let metadata =
-                std::fs::symlink_metadata(&directory).map_err(|source| io("inspect directory", &directory, source))?;
+            // A directory another caller removed since it was listed has nothing left to restore.
+            let Some(metadata) = if_present(std::fs::symlink_metadata(&directory))
+                .map_err(|source| io("inspect directory", &directory, source))?
+            else {
+                continue;
+            };
             // A root the command replaced with a link or a file is left for its removal to report.
             if !metadata.is_dir() {
                 continue;
@@ -558,16 +562,23 @@ async fn restore_owner_access(root: PathBuf) -> Result<(), VerificationError> {
             let mut permissions = metadata.permissions();
             if permissions.mode() & OWNER_ACCESS != OWNER_ACCESS {
                 permissions.set_mode(permissions.mode() | OWNER_ACCESS);
-                std::fs::set_permissions(&directory, permissions)
+                // Gone since the inspection above: the next lines find nothing to restore either.
+                if_present(std::fs::set_permissions(&directory, permissions))
                     .map_err(|source| io("make removable", &directory, source))?;
             }
-            let entries = std::fs::read_dir(&directory).map_err(|source| io("list directory", &directory, source))?;
+            let Some(entries) = if_present(std::fs::read_dir(&directory))
+                .map_err(|source| io("list directory", &directory, source))?
+            else {
+                continue;
+            };
             for entry in entries {
                 let entry = entry.map_err(|source| io("list directory", &directory, source))?;
                 // The type of the entry itself: a symlink to a directory is not one.
-                let kind = entry
-                    .file_type()
-                    .map_err(|source| io("inspect entry", &entry.path(), source))?;
+                let Some(kind) = if_present(entry.file_type())
+                    .map_err(|source| io("inspect entry", &entry.path(), source))?
+                else {
+                    continue;
+                };
                 if kind.is_dir() {
                     pending.push(entry.path());
                 }
@@ -618,7 +629,11 @@ pub async fn remove_retained(path: PathBuf) -> Result<(), VerificationError> {
 /// # Errors
 /// Returns the error unchanged when it is not `NotFound`.
 fn if_present<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
-    Ok(None)
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(source),
+    }
 }
 
 /// Removes the build directory `path` if it exists, without its ended marker.
@@ -634,7 +649,10 @@ async fn remove_build_directory(path: &Path) -> Result<(), VerificationError> {
     }
     // A command may have left read-only directories in the build: give the owner access before removing them.
     restore_owner_access(path.to_owned()).await?;
-    remove_directory(path).await
+    // Another caller may have removed the tree since the inspection above: a tree that is gone is removed.
+    if_present(tokio::fs::remove_dir_all(path).await)
+        .map(|_| ())
+        .map_err(|source| io("remove directory", path, source))
 }
 
 /// The marker that says the task of the warm build directory `warm` has ended: `<warm>.ended`, next to it. `None`
