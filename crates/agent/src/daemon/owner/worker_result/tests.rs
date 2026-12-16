@@ -1566,7 +1566,7 @@ async fn the_rating_of_a_delivered_report_comes_after_its_answer() {
 /// A bus that refuses `helper-rate` does not stop the settlement: the result stays unrated, and the refusal is logged.
 #[tokio::test]
 async fn a_failing_rating_leaves_the_result_unrated_and_logs_bus_down() {
-    use agent_core::log::LogEvent;
+    use agent_core::log::{LogEvent, LogLevel};
 
     let (rows, calls) = settle_report_through_bus(
         "echo \"the bus is down\" >&2; exit 1",
@@ -1575,16 +1575,30 @@ async fn a_failing_rating_leaves_the_result_unrated_and_logs_bus_down() {
     .await;
 
     assert!(calls.iter().any(|call| call == "helper-rate"), "{calls:?}");
+    assert!(calls.iter().any(|call| call == "send"), "{calls:?}");
     let rated = rows
         .iter()
         .filter(|row| row.event() == LogEvent::WorkerResultRated)
         .count();
     assert_eq!(rated, 0, "{rows:?}");
-    let down = rows
+    let downs: Vec<_> = rows
         .iter()
         .filter(|row| row.event() == LogEvent::BusDown && row.message().contains("could not rate the result"))
-        .count();
-    assert_eq!(down, 1, "{rows:?}");
+        .collect();
+    assert_eq!(downs.len(), 1, "{rows:?}");
+    let [down] = downs.as_slice() else {
+        panic!("exactly one bus_down row is expected: {rows:?}");
+    };
+    assert_eq!(down.level(), LogLevel::Warn);
+    assert_eq!(down.fields().get("request"), Some(&serde_json::json!("H1")));
+    assert!(
+        down.fields()
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|error| error.contains("the bus is down")),
+        "{:?}",
+        down.fields()
+    );
 }
 
 /// A report that the requester could not be told is not rated: the next step waits for the answer to be retried.
