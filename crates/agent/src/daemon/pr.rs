@@ -493,8 +493,29 @@ pub(in crate::daemon) fn finished_since_sent_back(team: &Team, progress: &ItemPr
 /// given at `since` (a merge conflict pass) was finished, also when a wake-up run that only read a message and slept
 /// followed it. A run that failed, asked questions or gave no status since then does not count as done.
 pub(in crate::daemon) fn done_since(runs: &[Run], since: Timestamp) -> bool {
-    let _ = (runs, since);
-    false
+    let newest = runs.iter().rfind(|run| {
+        run.started_at() >= since
+            && !matches!(
+                run.state(),
+                RunState::Ended {
+                    end: RunEnd::Reported {
+                        outcome: RunOutcome::Sleeping
+                    },
+                    ..
+                }
+            )
+    });
+    newest.is_some_and(|run| {
+        matches!(
+            run.state(),
+            RunState::Ended {
+                end: RunEnd::Reported {
+                    outcome: RunOutcome::Done
+                },
+                ..
+            }
+        )
+    })
 }
 
 /// Whether `member`, the holder of `progress`, finished that item: when the item's round is open, its DONE since the
