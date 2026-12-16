@@ -7,7 +7,7 @@ use agent_core::state::Timestamp;
 use tokio::sync::oneshot;
 use tracing_subscriber::layer::SubscriberExt;
 
-use super::{OWNER_BUSY_SECONDS, OwnerStep};
+use super::OwnerStep;
 use crate::daemon::owner::Message;
 use crate::daemon::owner::fixture::{Daemon, LogEvents, answers, pair_state};
 use crate::fixtures::task;
@@ -38,7 +38,7 @@ async fn a_step_of_ten_seconds_or_less_logs_nothing() {
     let logs = LogEvents::default();
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
     let started = Timestamp::now(&daemon.clock).unwrap();
-    daemon.clock.advance(time::Duration::seconds(OWNER_BUSY_SECONDS));
+    daemon.clock.advance(time::Duration::seconds(10));
     let at_limit = Timestamp::now(&daemon.clock).unwrap();
 
     owner.note_busy(OwnerStep::Pass, started, at_limit);
