@@ -1357,8 +1357,21 @@ impl Owner {
                 notice,
             },
         ];
-        // The rating says the result was passed on: it is written only when every job below was carried out.
-        let mut all_carried = true;
+        match self.carry_answer_jobs(pending, jobs).await? {
+            AnswerJobs::Retry => return Ok(false),
+            AnswerJobs::Carried => self.rate_by_harness(pending, settlement, checked.step).await,
+            AnswerJobs::Dropped => {}
+        }
+        if let (Settlement::Brought { commit }, Some(step)) = (settlement, checked.step) {
+            self.record_confirmed(pending, checked, step, commit).await?;
+        }
+        Ok(true)
+    }
+
+    /// Carries out the jobs that answer a request, in order, and says how they went. A job the bus refuses for good is
+    /// dropped and the rest still run; a transient failure stops the jobs, so that the answer is tried again later.
+    async fn carry_answer_jobs(&mut self, pending: &Pending, jobs: [BusJob; 2]) -> Result<AnswerJobs, OwnerError> {
+        let mut outcome = AnswerJobs::Carried;
         for job in jobs {
             let outbound = Outbound {
                 team: pending.team.clone(),
@@ -1368,7 +1381,7 @@ impl Owner {
                 Ok(()) => self.note_carried(&outbound),
                 // What the bus refuses for good would be asked for ever: it is told and let go.
                 Err(error) if !is_transient(&error) => {
-                    all_carried = false;
+                    outcome = AnswerJobs::Dropped;
                     tracing::warn!(
                         event = LogEvent::BusDown.as_str(),
                         request = %pending.request,
@@ -1383,17 +1396,11 @@ impl Owner {
                         error = %error_chain(&error),
                         "the bus does not answer: the answer to a request is tried again at the next look"
                     );
-                    return Ok(false);
+                    return Ok(AnswerJobs::Retry);
                 }
             }
         }
-        if all_carried {
-            self.rate_by_harness(pending, settlement, checked.step).await;
-        }
-        if let (Settlement::Brought { commit }, Some(step)) = (settlement, checked.step) {
-            self.record_confirmed(pending, checked, step, commit).await?;
-        }
-        Ok(true)
+        Ok(outcome)
     }
 
     /// The status, the summary and the notice of the answer.
@@ -1800,4 +1807,14 @@ pub(super) fn rejection_causes(checked: &Checked, ending: WorkerEnding, seconds:
         Verdict::GiveToAnother { wrong } | Verdict::Return { wrong } => wrong,
         Verdict::Accept => vec![Wrong::NoCommit],
     }
+}
+
+/// How the jobs that answer a request went on the bus.
+enum AnswerJobs {
+    /// Every job was carried out: the answer and the notice reached the bus.
+    Carried,
+    /// A job was refused for good and dropped: the requester does not get all of its answer.
+    Dropped,
+    /// The bus did not answer: the jobs stop here and the answer is tried again at the next look.
+    Retry,
 }
