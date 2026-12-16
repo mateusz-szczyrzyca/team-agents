@@ -1333,7 +1333,6 @@ impl Owner {
             }
             return Ok(true);
         }
-        self.rate_by_harness(pending, settlement, checked.step).await;
         tracing::info!(
             event = LogEvent::RequestDelegated.as_str(),
             request = %pending.request,
@@ -1358,6 +1357,8 @@ impl Owner {
                 notice,
             },
         ];
+        // The rating says the result was passed on: it is written only when every job below was carried out.
+        let mut all_carried = true;
         for job in jobs {
             let outbound = Outbound {
                 team: pending.team.clone(),
@@ -1367,6 +1368,7 @@ impl Owner {
                 Ok(()) => self.note_carried(&outbound),
                 // What the bus refuses for good would be asked for ever: it is told and let go.
                 Err(error) if !is_transient(&error) => {
+                    all_carried = false;
                     tracing::warn!(
                         event = LogEvent::BusDown.as_str(),
                         request = %pending.request,
@@ -1384,6 +1386,9 @@ impl Owner {
                     return Ok(false);
                 }
             }
+        }
+        if all_carried {
+            self.rate_by_harness(pending, settlement, checked.step).await;
         }
         if let (Settlement::Brought { commit }, Some(step)) = (settlement, checked.step) {
             self.record_confirmed(pending, checked, step, commit).await?;
