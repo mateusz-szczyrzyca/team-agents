@@ -79,5 +79,5 @@ func TestTheHarnessRatingLetsTheNextRequestThrough(t *testing.T) {
 	n := server(b, "n1")
 	failsWith(t, DelegateUnratedResult)(n.delegateFields(fields(t.TempDir())))
 	chk(t).ok(toolResult(helperRate(b, 1, "used", "")))
-	chk(t).ok(n.delegateFields(fields(t.TempDir())))
+	chk(t).ok(toolResult(n.delegateFields(fields(t.TempDir()))))
 }
