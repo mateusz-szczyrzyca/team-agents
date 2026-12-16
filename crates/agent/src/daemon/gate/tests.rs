@@ -4558,7 +4558,9 @@ fn lanes() -> (GateQueue, GateLanes) {
 
 /// A gate script that appends its task to `order`, and waits for `release` first when it is given one.
 fn appending(order: &Path, release: Option<&Path>) -> String {
-    let wait = release.map_or_else(String::new, |release| format!("while [ ! -e {release:?} ]; do sleep 0.05; done; "));
+    let wait = release.map_or_else(String::new, |release| {
+        format!("while [ ! -e {release:?} ]; do sleep 0.05; done; ")
+    });
     format!("task=$(basename \"$(dirname \"$(dirname \"$PWD\")\")\"); {wait}echo \"$task\" >> {order:?}")
 }
 
@@ -4603,7 +4605,10 @@ async fn the_harness_own_gate_runs_before_member_gates_asked_before_it() {
     assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
     assert_eq!(recorded(own).await.result.outcome, GateOutcome::Passed);
     assert_eq!(recorded(member).await.result.outcome, GateOutcome::Passed);
-    assert_eq!(order_of(&order), vec![task(1).to_string(), task(3).to_string(), task(2).to_string()]);
+    assert_eq!(
+        order_of(&order),
+        vec![task(1).to_string(), task(3).to_string(), task(2).to_string()]
+    );
     service.abort();
 }
 
@@ -4649,7 +4654,10 @@ async fn member_gates_run_before_reviewer_gates_asked_before_them() {
     assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
     assert_eq!(recorded(member).await.result.outcome, GateOutcome::Passed);
     assert_eq!(recorded(reviewer).await.result.outcome, GateOutcome::Passed);
-    assert_eq!(order_of(&order), vec![task(1).to_string(), task(2).to_string(), task(4).to_string()]);
+    assert_eq!(
+        order_of(&order),
+        vec![task(1).to_string(), task(2).to_string(), task(4).to_string()]
+    );
     service.abort();
 }
 
@@ -4687,7 +4695,10 @@ async fn own_gates_keep_the_order_they_were_asked_in() {
     assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
     assert_eq!(recorded(second).await.result.outcome, GateOutcome::Passed);
     assert_eq!(recorded(third).await.result.outcome, GateOutcome::Passed);
-    assert_eq!(order_of(&order), vec![task(1).to_string(), task(2).to_string(), task(3).to_string()]);
+    assert_eq!(
+        order_of(&order),
+        vec![task(1).to_string(), task(2).to_string(), task(3).to_string()]
+    );
     service.abort();
 }
 
