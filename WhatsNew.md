@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.344.0 · agent-core 0.295.0 · agent-runtime 0.246.0 — 16.12.2026 — PR #904
+
+### Enhancements
+- [agent] [agent-core] [agent-runtime] A step of the daemon that takes longer than 10 seconds is now logged as `owner_busy` with the step's name (for example `step=pass` or `step=request command=status`), so a slow `agent status` shows its cause in `agent log` and `agent debug`.
+
 ## agent 0.343.0 — 16.12.2026 — PR #906
 
 ### Bug fixes
