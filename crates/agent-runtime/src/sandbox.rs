@@ -108,6 +108,9 @@ struct RawRules {
     connectable: Vec<String>,
     /// Raw optional scope names.
     scopes: Vec<String>,
+    /// Raw teammate entries among `readable`, opened without following a link; absent in older documents.
+    #[serde(default)]
+    teammate_readable: Vec<String>,
     /// Protected CLI directories that are the run's own CLI state (#875); absent in rules written before it.
     #[serde(default)]
     cli_state: Vec<String>,
@@ -142,6 +145,8 @@ pub struct SandboxRules {
     connectable: Vec<AbsolutePath>,
     /// Deduplicated optional kernel scopes in canonical order.
     scopes: Vec<SandboxScope>,
+    /// Entries of `readable` that are teammates' entries, opened without following a link.
+    teammate_readable: Vec<AbsolutePath>,
     /// Protected CLI directories that the run may write because they are its own CLI's fixed state, such as agy's
     /// `~/.gemini` (#875). Each is also listed in `writable`; empty for every other CLI.
     cli_state: Vec<AbsolutePath>,
@@ -152,6 +157,12 @@ impl SandboxRules {
     #[must_use]
     pub fn connectable(&self) -> &[AbsolutePath] {
         &self.connectable
+    }
+
+    /// Teammate entries among the readable paths, opened without following a link.
+    #[must_use]
+    pub fn teammate_readable(&self) -> &[AbsolutePath] {
+        &self.teammate_readable
     }
 
     /// The protected CLI directories that this run may write because they are its own CLI's fixed state (#875).
@@ -177,6 +188,7 @@ impl SandboxRules {
             .readable
             .map(|paths| validate_paths("readable", paths))
             .transpose()?;
+        let teammate_readable = validate_paths("teammate_readable", raw.teammate_readable)?;
         let mut scope_set = BTreeSet::new();
         for scope in &raw.scopes {
             scope_set.insert(SandboxScope::parse(scope)?);
@@ -186,6 +198,7 @@ impl SandboxRules {
             readable,
             connectable,
             scopes: scope_set.into_iter().collect(),
+            teammate_readable,
             cli_state,
         })
     }
@@ -258,7 +271,7 @@ pub enum RulesError {
     /// A path in `writable`, `readable` or `connectable` is not absolute.
     #[error("sandbox rules {field} entry {path:?} must be an absolute path")]
     RelativePath {
-        /// Field name (`"writable"`, `"readable"` or `"connectable"`).
+        /// Field name (`"writable"`, `"readable"`, `"teammate_readable"` or `"connectable"`).
         field: &'static str,
         /// The offending raw path string.
         path: String,
@@ -266,7 +279,7 @@ pub enum RulesError {
     /// A path in `writable`, `readable` or `connectable` failed path validation (for example, contains NUL or exceeds length limit).
     #[error("invalid sandbox rules {field} entry {path:?}")]
     InvalidPath {
-        /// Field name (`"writable"`, `"readable"` or `"connectable"`).
+        /// Field name (`"writable"`, `"readable"`, `"teammate_readable"` or `"connectable"`).
         field: &'static str,
         /// The offending raw path string.
         path: String,
@@ -405,6 +418,13 @@ pub enum SandboxApplyError {
         /// Underlying OS error.
         #[source]
         source: io::Error,
+    },
+    /// A teammate entry was replaced by a link after it was listed: it is not followed to its target, and the apply
+    /// step grants nothing for it.
+    #[error("teammate entry {path:?} is a link, not a file or directory")]
+    TeammateEntryIsLink {
+        /// Entry that is a link at the time it was opened.
+        path: PathBuf,
     },
     /// Inspecting an opened sandbox path failed.
     #[error("cannot inspect sandbox path {path:?}")]
