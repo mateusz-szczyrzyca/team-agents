@@ -26,9 +26,7 @@ fn every_role_with_a_plan_is_told_to_give_simple_steps_first() {
             "the {role}'s text does not tell it to mark a simple step `By: worker` before it starts it"
         );
         assert!(
-            text.contains(
-                "Rate every done result of your own `delegate` request at once with `delegation_feedback`"
-            ),
+            text.contains("Rate every done result of your own `delegate` request at once with `delegation_feedback`"),
             "the {role}'s text does not tell it to rate its own `delegate` results at once"
         );
     }
@@ -61,10 +59,7 @@ fn the_plan_prompt_names_by_and_after() {
 #[test]
 fn the_team_context_does_not_send_a_bare_lookup_with_a_plan() {
     for (context, text) in [
-        (
-            "context",
-            include_str!("../../../prompts/harness/team/context.md"),
-        ),
+        ("context", include_str!("../../../prompts/harness/team/context.md")),
         (
             "context-per-item",
             include_str!("../../../prompts/harness/team/context-per-item.md"),
