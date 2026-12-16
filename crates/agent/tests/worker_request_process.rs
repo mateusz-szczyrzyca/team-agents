@@ -5896,4 +5896,157 @@ git commit -qm 'Complete retained work'
         assert!(!directory.exists() || std::fs::read_dir(directory).unwrap().next().is_none());
         world.stop();
     }
+
+    /// The plan of a holder whose steps the harness gives to workers, `1.2` after `1.1`. Each step names its files and
+    /// a check a machine runs.
+    const WORKER_PLAN: &str = "\
+Write the guide in two steps.
+
+1. Guide
+[ ] 1.1 Write the walkthrough
+    By: worker
+    Files: docs/guide.md
+    Check: exists docs/guide.md
+[ ] 1.2 List the questions
+    By: worker
+    After: 1.1
+    Files: docs/questions.md
+    Check: exists docs/questions.md
+";
+
+    /// The plan of a holder whose steps the harness gives to workers, as [`WORKER_PLAN`], but whose checks pass on the
+    /// base: a worker that commits nothing has its answer passed on as a report.
+    const READ_ONLY_PLAN: &str = "\
+Read the guide in two steps.
+
+1. Read
+[ ] 1.1 Read the walkthrough
+    By: worker
+    Files: docs/guide.md
+    Check: test -f README.md
+[ ] 1.2 Read the questions
+    By: worker
+    After: 1.1
+    Files: docs/questions.md
+    Check: test -f README.md
+";
+
+    /// Marks the step `step` of the plan of `task` done, as its agent does once the result is in its branch: a step
+    /// that names it in `After:` waits for that mark. The stand-in `member` copies its plan again at every run of the
+    /// holder, so its plan file is marked too.
+    fn mark_done(world: &World, task: &str, step: &str) {
+        let open = format!("[ ] {step} ");
+        let done = format!("[x] {step} ");
+        for path in [
+            world.worktree(task).join(".agent/plan.md"),
+            world.home.join("fake-plans/member.md"),
+        ] {
+            let plan = std::fs::read_to_string(&path).unwrap();
+            assert!(plan.contains(&open), "{plan}");
+            std::fs::write(&path, plan.replace(&open, &done)).unwrap();
+        }
+    }
+
+    /// The `worker_result_rated` records of the history of `world`, oldest first. Stops the daemon first, as
+    /// [`ended_records`] does, so that the history holds every record the daemon wrote.
+    fn rated_records(world: &mut World) -> Vec<agent_core::log::LogEntry> {
+        world.stop();
+        agent_runtime::history::Reader::open(&world.home.join("history.db"))
+            .unwrap()
+            .daemon_logs()
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.event() == agent_core::log::LogEvent::WorkerResultRated)
+            .collect()
+    }
+
+    #[test]
+    fn a_brought_result_is_rated_and_the_next_step_goes_out() {
+        let mut world = World::new(&[
+            ("inv-opus", "investigator", "sleep"),
+            ("claude-1", "agent", "plan-sleep:member"),
+            ("glm-1", "worker", "sleep,script:guide"),
+        ]);
+        world.script("guide", &commit_script("the walkthrough", &[]));
+        world.asks("member", Some(WORKER_PLAN), &[]);
+        world.start();
+        let tasks = world.run(&["claude-1", "inv-opus", "glm-1"]);
+        let member = task(&tasks, "claude-1");
+        world.ended(task(&tasks, "glm-1"), 1);
+        world.sleeps_on_the_bus("glm-1");
+
+        world.request_is("1", "done");
+        eventually("the harness to rate request H1", || {
+            world
+                .requests()
+                .get("1")
+                .is_some_and(|request| request["verdict"] == "used")
+        });
+        assert_eq!(
+            world.requests()["1"]["verdict_note"],
+            "rated by the harness: its check passed and its commit was brought in"
+        );
+        assert_eq!(world.file(member, "docs/guide.md"), "the walkthrough\n");
+        mark_done(&world, member, "1.1");
+        eventually("the step 1.2 to be given out", || world.requests().len() == 2);
+        assert_eq!(world.requests()["2"]["step"], "1.2");
+        let rated = rated_records(&mut world);
+        assert_eq!(rated.len(), 1, "{rated:?}");
+        assert_eq!(field(&rated[0], "request"), "H1");
+    }
+
+    #[test]
+    fn a_report_of_a_given_step_is_rated_and_the_next_step_goes_out() {
+        let mut world = World::new(&[
+            ("inv-opus", "investigator", "sleep"),
+            ("claude-1", "agent", "plan-sleep:member"),
+            ("glm-1", "worker", "sleep,done:Result: read it."),
+        ]);
+        world.asks("member", Some(READ_ONLY_PLAN), &[]);
+        world.start();
+        let tasks = world.run(&["claude-1", "inv-opus", "glm-1"]);
+        let member = task(&tasks, "claude-1");
+        world.ended(task(&tasks, "glm-1"), 1);
+        world.sleeps_on_the_bus("glm-1");
+
+        world.request_is("1", "done");
+        world.told("claude-1", "Result: read it.");
+        eventually("the harness to rate request H1", || {
+            world
+                .requests()
+                .get("1")
+                .is_some_and(|request| request["verdict"] == "used")
+        });
+        assert_eq!(
+            world.requests()["1"]["verdict_note"],
+            "rated by the harness: its check passed and its report was passed on"
+        );
+        assert!(!world.worktree(member).join("docs/guide.md").exists());
+        mark_done(&world, member, "1.1");
+        eventually("the step 1.2 to be given out", || world.requests().len() == 2);
+        assert_eq!(world.requests()["2"]["step"], "1.2");
+        let rated = rated_records(&mut world);
+        assert_eq!(rated.len(), 1, "{rated:?}");
+        assert_eq!(field(&rated[0], "request"), "H1");
+    }
+
+    #[test]
+    fn an_own_delegate_result_is_not_rated_by_the_harness() {
+        let mut world = World::new(&[
+            ("inv-opus", "investigator", "sleep"),
+            ("claude-1", "agent", "ask-worker-after:member,sleep"),
+            ("glm-1", "worker", "sleep,script:guide"),
+        ]);
+        world.script("guide", &commit_script("the walkthrough", &[]));
+        let tasks = answered_request(&mut world, MEMBER_REQUEST);
+        let member = task(&tasks, "claude-1");
+        std::fs::write(world.worktree(member).join(".fake-ask"), "").unwrap();
+
+        world.request_is("1", "done");
+        world.told("claude-1", "did step 1.1 of your plan, and its commit");
+        assert_eq!(world.file(member, "docs/guide.md"), "the walkthrough\n");
+        assert_eq!(world.requests()["1"].get("verdict"), None);
+        let rated = rated_records(&mut world);
+        assert!(rated.is_empty(), "{rated:?}");
+    }
 }
