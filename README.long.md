@@ -3412,11 +3412,12 @@ prompts tell an agent to mark every step that has exact files, a check a machine
 `delegation_feedback`.
 
 **Questions for a worker.** A read-only question with one answer that can be checked — is a function used
-anywhere, which test pins a behaviour, what a command prints on `main` — goes to a worker first, as a
-`delegate` with no plan step, naming the paths to look at. The worker changes nothing and its answer reaches
-the agent as a report, which the agent rates with `delegation_feedback`. A question that needs judgment (a
-design, the meaning of a rule, whether a test is right) goes to an investigator with `request_investigation`,
-and so does a question the worker's report does not settle.
+anywhere, which test pins a behaviour, what a command prints on `main` — goes to a worker first: add a look-up
+step to the plan, then `delegate` with `for` that step, `files` (the paths the worker reads) and a read-only
+`check` (a command that only reads, or `exists PATH`), and say "change no file, commit nothing". The worker
+changes nothing and its answer reaches the agent as a report, which the agent rates with `delegation_feedback`.
+A question that needs judgment (a design, the meaning of a rule, whether a test is right) goes to an
+investigator with `request_investigation`, and so does a question the worker's report does not settle.
 
 The task file's author can put a `Worker steps:` block inside an item's indented description, before its
 `Expected result:` and `Checks:` parts. Each `- W<n> Title` has `Files:` and a machine `Check:`, with optional
