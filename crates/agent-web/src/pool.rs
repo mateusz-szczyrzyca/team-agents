@@ -4,10 +4,12 @@ use crate::pool_runs::{LoadError, link};
 use agent_core::ids::{AgentName, TaskId};
 use agent_core::kinds::Role;
 use agent_core::state::{State, Timestamp};
-use agent_runtime::agentbus::{AgentBus, AgentBusError, DelegationStatus, HelperRecord, HelperVerdict};
+use agent_runtime::agentbus::{DelegationStatus, HelperRecord, HelperVerdict};
 use agent_runtime::history::{ReadError, Reader};
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
+use std::collections::BTreeMap;
+use tokio::io::AsyncReadExt;
 
 /// One configured pool and its optional bus snapshot.
 #[derive(Debug)]
@@ -21,12 +23,38 @@ pub(crate) struct View {
 /// Why the bus snapshot cannot be loaded.
 #[derive(Debug, thiserror::Error)]
 enum ReadPoolError {
-    /// The bus program or configured workers cannot be determined.
+    /// The configured workers cannot be determined.
     #[error("the settings cannot be read")]
     Settings(#[source] Box<SettingsError>),
-    /// The configured bus refused or could not return helper records.
-    #[error(transparent)]
-    Bus(#[from] AgentBusError),
+    /// The snapshot could not be opened or read.
+    #[error("the bus snapshot cannot be read")]
+    Read(#[from] std::io::Error),
+    /// The snapshot does not contain valid helper records.
+    #[error("the bus snapshot is invalid")]
+    Decode(#[from] serde_json::Error),
+    /// The snapshot exceeds the bounded read budget.
+    #[error("the bus snapshot exceeds 8 MiB")]
+    TooLarge,
+}
+
+/// Maximum bus state size accepted by one page, in bytes.
+const MAX_SNAPSHOT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Opens the existing snapshot without running the bus or creating its directories.
+async fn read_snapshot(home: &Home) -> Result<Vec<HelperRecord>, ReadPoolError> {
+    let file = tokio::fs::File::open(home.root().join("bus/state.json")).await?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SNAPSHOT_BYTES + 1).read_to_end(&mut bytes).await?;
+    if bytes.len() > 8 * 1024 * 1024 {
+        return Err(ReadPoolError::TooLarge);
+    }
+    let mut snapshot: BTreeMap<String, serde_json::Value> = serde_json::from_slice(&bytes)?;
+    // Missing and null helper maps are valid in older or empty bus snapshots.
+    let helpers: BTreeMap<String, HelperRecord> = match snapshot.remove("helpers") {
+        None | Some(serde_json::Value::Null) => BTreeMap::new(),
+        Some(value) => serde_json::from_value(value)?,
+    };
+    Ok(helpers.into_values().collect())
 }
 
 impl Default for View {
@@ -44,13 +72,7 @@ impl View {
         match Settings::load(home).await {
             Ok(settings) => Self {
                 workers: settings.config.worker_agents().to_vec(),
-                records: AgentBus::new(
-                    settings.config.binaries().agentbus.clone(),
-                    home.absolute_root().clone(),
-                )
-                .helper_records(true)
-                .await
-                .map_err(ReadPoolError::Bus),
+                records: read_snapshot(home).await,
             },
             Err(source) => Self {
                 workers: Vec::new(),
@@ -95,6 +117,9 @@ impl View {
         let workers = self.workers.clone();
         let path = home.history_file();
         let counts = tokio::task::spawn_blocking(move || {
+            if workers.is_empty() {
+                return Ok(Vec::new());
+            }
             Ok::<_, LoadError>(match crate::pool_runs::optional_reader(&path)? {
                 Some(reader) => match now {
                     Some(now) => recent_counts(&reader, &workers, now)?,

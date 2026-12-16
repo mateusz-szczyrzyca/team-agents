@@ -136,7 +136,7 @@ pub(crate) enum LoadError {
 pub(crate) async fn load(home: &Home, state: &State, scope: Scope) -> Result<Vec<WorkerTask>, LoadError> {
     let path = home.history_file();
     let mut tasks = tokio::task::spawn_blocking(move || -> Result<Vec<WorkerTask>, LoadError> {
-        if matches!(&scope, Scope::Teams(teams) if teams.is_empty()) {
+        if matches!(&scope, Scope::Teams(teams) | Scope::Running(teams) if teams.is_empty()) {
             return Ok(Vec::new());
         }
         let Some(reader) = optional_reader(&path)? else {
