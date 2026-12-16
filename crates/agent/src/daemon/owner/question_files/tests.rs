@@ -1295,6 +1295,37 @@ async fn unusable_questions_release_watches_for_failure_and_send_back() {
 }
 
 #[tokio::test]
+async fn unusable_questions_after_an_accepted_plan_are_sent_back_from_a_fresh_count() {
+    use crate::daemon::notice::Notice;
+
+    // The stored count is at the limit of `bounces = 1`: only a plan accepted at `DONE` starts its count again.
+    for (accepted, expected) in [(false, TaskStatus::Failed), (true, TaskStatus::Queued)] {
+        let mut state = solo_state();
+        {
+            let (_, mut member) = state.find_task_mut(&task(1)).unwrap();
+            member.send_back(PlanReason::Missing);
+            if accepted {
+                member.accept_plan();
+            }
+        }
+        let daemon = with_bounces(&state, 1);
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        std::fs::create_dir_all(daemon.home.records_dir(&task(1))).unwrap();
+        std::fs::create_dir_all(daemon.home.task_dir(&task(1))).unwrap();
+        let notice = Notice::QuestionsMissing {
+            file: daemon.run_questions_file(1, 1),
+            reason: "missing run question".to_owned(),
+        };
+
+        let (status, _) = owner
+            .unusable_questions(&task(1), nz(1), "missing run question".to_owned(), notice)
+            .unwrap();
+
+        assert_eq!(status, expected, "accepted plan: {accepted}");
+    }
+}
+
+#[tokio::test]
 async fn a_missing_run_source_is_still_a_run_question_without_a_harness_marker() {
     use crate::daemon::owner::QuestionOrigin;
 
