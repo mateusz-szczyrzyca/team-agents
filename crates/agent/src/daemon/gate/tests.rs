@@ -179,25 +179,31 @@ impl Rig {
     /// A job of task `n` that runs `script`, and the client's end of its answer.
     fn job(&self, n: u32, script: &str, timeout: Duration) -> (GateJob, Answer) {
         let (reply, answer) = oneshot::channel();
-        let answered_at = std::fs::read_to_string(self.home.state_file())
+        let state = std::fs::read_to_string(self.home.state_file())
             .ok()
-            .and_then(|text| serde_json::from_str::<agent_core::state::State>(&text).ok())
-            .and_then(|state| {
-                state.find_task(&task(n)).and_then(|found| {
-                    found
-                        .member
-                        .questions()
-                        .iter()
-                        .filter_map(|q| match q.state() {
-                            QuestionState::Answered { at, .. } => Some(*at),
-                            QuestionState::Open => None,
-                        })
-                        .max()
-                })
-            });
+            .and_then(|text| serde_json::from_str::<agent_core::state::State>(&text).ok());
+        let answered_at = state.as_ref().and_then(|state| {
+            state.find_task(&task(n)).and_then(|found| {
+                found
+                    .member
+                    .questions()
+                    .iter()
+                    .filter_map(|q| match q.state() {
+                        QuestionState::Answered { at, .. } => Some(*at),
+                        QuestionState::Open => None,
+                    })
+                    .max()
+            })
+        });
+        // A task the test did not save is not a reviewer or an investigator: its gate runs as it did before the drop.
+        let role = state
+            .as_ref()
+            .and_then(|state| state.find_task(&task(n)).map(|found| found.role))
+            .unwrap_or(Role::Solo);
         let job = GateJob {
             task: task(n),
             team: team_id(1),
+            role,
             worktree: abs(&self.home.worktree_dir(&repo(), &task(n))),
             command: sh(script),
             timeout,
@@ -602,6 +608,7 @@ async fn a_gate_command_that_cannot_be_started_refuses_the_gate() {
         .enqueue(GateJob {
             task: task(1),
             team: team_id(1),
+            role: Role::Solo,
             worktree: abs(&rig.home.worktree_dir(&repo(), &task(1))),
             command: CommandLine::try_from(vec!["/nonexistent/gate".to_owned()]).unwrap(),
             timeout: LONG,
@@ -631,6 +638,7 @@ async fn a_sandboxed_gate_whose_wrapper_is_missing_is_refused_at_once_and_names_
         .enqueue(GateJob {
             task: task(1),
             team: team_id(1),
+            role: Role::Solo,
             worktree: abs(&rig.home.worktree_dir(&repo(), &task(1))),
             command: CommandLine::try_from(vec!["/bin/true".to_owned()]).unwrap(),
             timeout: LONG,
@@ -3548,5 +3556,682 @@ async fn the_end_of_a_gate_is_logged_with_its_outcome_and_head() {
         text_field(row, "log"),
         Some(record.result.log.as_path().display().to_string().as_str()),
         "{row:?}"
+    );
+}
+
+/// Starts `rig`'s gate service wired to a history database and `HistoryLayer` so daemon logs and gate records can be inspected.
+fn start_rig_with_history(rig: &mut Rig) -> agent_runtime::history::Writer {
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::LogLevel;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Setup, TracingReporter};
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let db = HistoryDb::open(&rig.home.history_file(), MaxTextBytes::default()).unwrap();
+    let started_history = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(rig.clock.clone()),
+        Secrets::default(),
+        Some(started_history.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+    let parts = rig.parts();
+    let waiting = rig.waiting.take().unwrap();
+    let configuration = GateConfiguration {
+        build: Build::default(),
+        verify: rig.verify,
+    };
+    rig.service = Some(tokio::spawn(
+        run_configured(
+            waiting,
+            parts,
+            started_history.history,
+            configuration,
+            rig.shutdown.clone(),
+        )
+        .with_subscriber(dispatch),
+    ));
+    started_history.writer
+}
+
+#[tokio::test]
+async fn a_queued_gate_of_a_reviewer_whose_run_ended_is_dropped_and_the_next_gate_runs() {
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+    use agent_runtime::history::Reader;
+
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.worktree(2);
+    rig.worktree(4);
+
+    let mut state = crate::fixtures::team_state();
+    state
+        .find_task_mut(&task(4))
+        .unwrap()
+        .1
+        .begin_run(crate::fixtures::run(4), crate::fixtures::at(1), None)
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+    let history_writer = start_rig_with_history(&mut rig);
+
+    let started = rig.home.root().join("gate1.started");
+    let release = rig.home.root().join("gate1.release");
+    let reviewer_ran = rig.home.root().join("reviewer.ran");
+
+    let answer1 = rig.ask(
+        1,
+        &format!("touch {started:?}; while [ ! -f {release:?} ]; do sleep 0.05; done"),
+        LONG,
+    );
+    eventually("the first gate to start", || started.is_file()).await;
+
+    let answer4 = rig.ask(4, &format!("touch {reviewer_ran:?}"), LONG);
+
+    state
+        .find_task_mut(&task(4))
+        .unwrap()
+        .1
+        .end_run(
+            crate::fixtures::at(2),
+            RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+
+    let answer2 = rig.ask(2, "echo member_ok", LONG);
+    std::fs::write(&release, "").unwrap();
+
+    let _first = recorded(answer1).await;
+    let failure = refused(answer4).await;
+    let member_record = recorded(answer2).await;
+
+    rig.shutdown.cancel();
+    if let Some(handle) = rig.service.take() {
+        handle.await.unwrap();
+    }
+    history_writer.close().unwrap();
+
+    assert_eq!(failure.kind, FailureKind::Conflict);
+    assert_eq!(
+        failure.message,
+        "the run that asked for this gate has ended; the gate was not run"
+    );
+    assert!(!reviewer_ran.exists(), "the ended reviewer's gate must not run");
+    assert!(!rig.record_file(4).exists(), "no gate.json for a dropped gate");
+    assert_eq!(member_record.result.outcome, GateOutcome::Passed);
+    assert!(rig.record_file(2).exists(), "the member's gate record must be written");
+
+    let reader = Reader::open(&rig.home.history_file()).unwrap();
+    let dropped_logs: Vec<_> = reader
+        .daemon_logs()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.event() == LogEvent::GateDropped)
+        .collect();
+    assert_eq!(dropped_logs.len(), 1, "{dropped_logs:?}");
+    assert_eq!(dropped_logs[0].level(), LogLevel::Info);
+    assert_eq!(dropped_logs[0].task(), Some(&task(4)));
+    assert_eq!(dropped_logs[0].team(), Some(&team_id(1)));
+
+    let gate_events: Vec<_> = reader
+        .team_records(&team_id(1))
+        .unwrap()
+        .into_iter()
+        .filter(|stored| {
+            matches!(
+                &stored.record,
+                Record::Event(event)
+                    if matches!(&event.event, HistoryEvent::Gate { task: recorded_task, .. } if *recorded_task == task(4))
+            )
+        })
+        .collect();
+    assert!(
+        gate_events.is_empty(),
+        "no history gate record for dropped reviewer gate: {gate_events:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_queued_gate_of_a_member_whose_run_ended_still_runs() {
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.worktree(2);
+
+    let mut state = crate::fixtures::team_state();
+    state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .begin_run(crate::fixtures::run(2), crate::fixtures::at(1), None)
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+    rig.start();
+
+    let started = rig.home.root().join("gate1.started");
+    let release = rig.home.root().join("gate1.release");
+
+    let answer1 = rig.ask(
+        1,
+        &format!("touch {started:?}; while [ ! -f {release:?} ]; do sleep 0.05; done"),
+        LONG,
+    );
+    eventually("the first gate to start", || started.is_file()).await;
+
+    let answer2 = rig.ask(2, "echo member_still_runs", LONG);
+
+    state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .end_run(
+            crate::fixtures::at(2),
+            RunEnd::Reported {
+                outcome: RunOutcome::Sleeping,
+            },
+        )
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+    std::fs::write(&release, "").unwrap();
+
+    let _first = recorded(answer1).await;
+    let member_record = recorded(answer2).await;
+
+    assert_eq!(member_record.result.outcome, GateOutcome::Passed);
+    assert!(rig.record_file(2).exists());
+}
+
+#[tokio::test]
+async fn a_queued_gate_of_an_investigator_whose_run_ended_is_dropped() {
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.worktree(5);
+
+    let mut state = crate::fixtures::team_state();
+    state
+        .add_reviewer(
+            &team_id(0),
+            crate::fixtures::member(5, crate::fixtures::investigator("inv-gemini")).with_role(Role::Investigator),
+        )
+        .unwrap();
+    state
+        .find_task_mut(&task(5))
+        .unwrap()
+        .1
+        .begin_run(crate::fixtures::run(5), crate::fixtures::at(1), None)
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+    rig.start();
+
+    let started = rig.home.root().join("gate1.started");
+    let release = rig.home.root().join("gate1.release");
+    let inv_ran = rig.home.root().join("inv.ran");
+
+    let answer1 = rig.ask(
+        1,
+        &format!("touch {started:?}; while [ ! -f {release:?} ]; do sleep 0.05; done"),
+        LONG,
+    );
+    eventually("the first gate to start", || started.is_file()).await;
+
+    let answer5 = rig.ask(5, &format!("touch {inv_ran:?}"), LONG);
+
+    state
+        .find_task_mut(&task(5))
+        .unwrap()
+        .1
+        .end_run(
+            crate::fixtures::at(2),
+            RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+    std::fs::write(&release, "").unwrap();
+
+    let _first = recorded(answer1).await;
+    let failure = refused(answer5).await;
+
+    assert_eq!(failure.kind, FailureKind::Conflict);
+    assert_eq!(
+        failure.message,
+        "the run that asked for this gate has ended; the gate was not run"
+    );
+    assert!(!inv_ran.exists(), "the ended investigator's gate must not run");
+    assert!(!rig.record_file(5).exists());
+}
+
+#[tokio::test]
+async fn a_queued_gate_of_a_coordinator_whose_run_ended_still_runs() {
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.worktree(2);
+
+    let mut state = crate::fixtures::team_state();
+    state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .begin_run(crate::fixtures::run(1), crate::fixtures::at(1), None)
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+    rig.start();
+
+    let started = rig.home.root().join("gate2.started");
+    let release = rig.home.root().join("gate2.release");
+
+    let answer2 = rig.ask(
+        2,
+        &format!("touch {started:?}; while [ ! -f {release:?} ]; do sleep 0.05; done"),
+        LONG,
+    );
+    eventually("the first gate to start", || started.is_file()).await;
+
+    let answer1 = rig.ask(1, "echo coordinator_still_runs", LONG);
+
+    state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .end_run(
+            crate::fixtures::at(2),
+            RunEnd::Reported {
+                outcome: RunOutcome::Sleeping,
+            },
+        )
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+    std::fs::write(&release, "").unwrap();
+
+    let _first = recorded(answer2).await;
+    let coord_record = recorded(answer1).await;
+
+    assert_eq!(coord_record.result.outcome, GateOutcome::Passed);
+    assert!(rig.record_file(1).exists());
+}
+
+#[tokio::test]
+async fn a_queued_gate_of_a_reviewer_whose_run_is_live_still_runs() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.worktree(4);
+
+    let mut state = crate::fixtures::team_state();
+    state
+        .find_task_mut(&task(4))
+        .unwrap()
+        .1
+        .begin_run(crate::fixtures::run(4), crate::fixtures::at(1), None)
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+    rig.start();
+
+    let started = rig.home.root().join("gate1.started");
+    let release = rig.home.root().join("gate1.release");
+
+    let answer1 = rig.ask(
+        1,
+        &format!("touch {started:?}; while [ ! -f {release:?} ]; do sleep 0.05; done"),
+        LONG,
+    );
+    eventually("the first gate to start", || started.is_file()).await;
+
+    let answer4 = rig.ask(4, "echo reviewer_still_runs", LONG);
+    std::fs::write(&release, "").unwrap();
+
+    let _first = recorded(answer1).await;
+    let reviewer_record = recorded(answer4).await;
+
+    assert_eq!(reviewer_record.result.outcome, GateOutcome::Passed);
+    assert!(rig.record_file(4).exists(), "the live reviewer's gate must be recorded");
+}
+
+#[tokio::test]
+async fn a_queued_gate_of_an_investigator_whose_run_is_live_still_runs() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.worktree(5);
+
+    let mut state = crate::fixtures::team_state();
+    state
+        .add_reviewer(
+            &team_id(0),
+            crate::fixtures::member(5, crate::fixtures::investigator("inv-gemini")).with_role(Role::Investigator),
+        )
+        .unwrap();
+    state
+        .find_task_mut(&task(5))
+        .unwrap()
+        .1
+        .begin_run(crate::fixtures::run(5), crate::fixtures::at(1), None)
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+    rig.start();
+
+    let started = rig.home.root().join("gate1.started");
+    let release = rig.home.root().join("gate1.release");
+
+    let answer1 = rig.ask(
+        1,
+        &format!("touch {started:?}; while [ ! -f {release:?} ]; do sleep 0.05; done"),
+        LONG,
+    );
+    eventually("the first gate to start", || started.is_file()).await;
+
+    let answer5 = rig.ask(5, "echo investigator_still_runs", LONG);
+    std::fs::write(&release, "").unwrap();
+
+    let _first = recorded(answer1).await;
+    let investigator_record = recorded(answer5).await;
+
+    assert_eq!(investigator_record.result.outcome, GateOutcome::Passed);
+    assert!(
+        rig.record_file(5).exists(),
+        "the live investigator's gate must be recorded"
+    );
+}
+
+#[tokio::test]
+async fn a_queued_gate_of_a_reviewer_whose_run_ended_still_runs_when_the_state_cannot_be_read() {
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(4);
+
+    let mut state = crate::fixtures::team_state();
+    state
+        .find_task_mut(&task(4))
+        .unwrap()
+        .1
+        .begin_run(crate::fixtures::run(4), crate::fixtures::at(1), None)
+        .unwrap();
+    state
+        .find_task_mut(&task(4))
+        .unwrap()
+        .1
+        .end_run(
+            crate::fixtures::at(2),
+            RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .unwrap();
+    rig.store.save(&state).await.unwrap();
+
+    let (job, answer) = rig.job(4, "echo reviewer_runs_without_state", LONG);
+    std::fs::write(rig.home.state_file(), "{ this is not a state file").unwrap();
+    rig.start();
+    rig.queue.enqueue(job).unwrap();
+
+    let record = recorded(answer).await;
+
+    assert_eq!(record.result.outcome, GateOutcome::Passed);
+    assert!(
+        rig.record_file(4).exists(),
+        "a gate whose state cannot be read is run, not dropped"
+    );
+}
+
+/// Checkouts of tasks `ns` that all hold the same commit: one README with the same text, author and date.
+fn same_commit_worktrees(rig: &Rig, ns: &[u32]) {
+    for &n in ns {
+        let dir = rig.home.worktree_dir(&repo(), &task(n));
+        recorded_worktree::create_on_branch(
+            &rig.home,
+            &dir,
+            "main",
+            Some(recorded_worktree::FIXTURE_COMMIT_DATE),
+            "the same commit\n",
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_pass_of_another_task_on_the_same_commit_answers_the_gate_without_running() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    same_commit_worktrees(&rig, &[1, 2]);
+    rig.start();
+    let count = rig.home.root().join("count");
+    let script = counted(&count, "echo all passed");
+
+    let first = recorded(rig.ask(1, &script, LONG)).await;
+    let other = recorded(rig.ask(2, &script, LONG)).await;
+
+    assert_eq!(runs(&count), 1, "the gate of task 2 must not run");
+    assert_eq!(
+        other.result.head, first.result.head,
+        "the fixture gives both tasks one commit"
+    );
+    assert_eq!(other.result.outcome, GateOutcome::Passed);
+    assert_eq!(other.tree, GateTree::Clean);
+    assert_eq!(
+        other.result.finished_at, first.result.finished_at,
+        "the pass told is the one that ran"
+    );
+    assert_ne!(other.result.log, first.result.log, "the answer has a log of its own");
+    let told = told(&other);
+    assert!(told.starts_with("all passed\n"), "{told}");
+    let note = told.lines().last().unwrap();
+    assert!(
+        note.contains("not run again") && note.contains(task(1).as_str()),
+        "the note names the task whose gate ran: {told}"
+    );
+    assert_eq!(rig.saved_record(2), other);
+}
+
+#[tokio::test]
+async fn a_failure_of_another_task_on_the_same_commit_does_not_answer_the_gate() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    same_commit_worktrees(&rig, &[1, 2]);
+    rig.start();
+    let count = rig.home.root().join("count");
+    let script = counted(&count, "exit 3");
+    recorded(rig.ask(1, &script, LONG)).await;
+    recorded(rig.ask(1, &script, LONG)).await;
+
+    let other = recorded(rig.ask(2, &script, LONG)).await;
+
+    assert_eq!(
+        runs(&count),
+        3,
+        "a failure is reused only for the task whose gate failed"
+    );
+    assert!(!told(&other).contains("not run again"), "{}", told(&other));
+}
+
+#[tokio::test]
+async fn a_pass_of_another_task_with_another_command_does_not_answer_the_gate() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    same_commit_worktrees(&rig, &[1, 2]);
+    rig.start();
+    let count = rig.home.root().join("count");
+    recorded(rig.ask(1, &counted(&count, "true"), LONG)).await;
+
+    recorded(rig.ask(2, &counted(&count, "echo other"), LONG)).await;
+
+    assert_eq!(runs(&count), 2);
+}
+
+#[tokio::test]
+async fn a_pass_of_another_task_does_not_answer_a_gate_on_a_tree_that_is_not_clean() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    same_commit_worktrees(&rig, &[1, 2]);
+    rig.start();
+    let count = rig.home.root().join("count");
+    let script = counted(&count, "true");
+    recorded(rig.ask(1, &script, LONG)).await;
+    std::fs::write(rig.home.worktree_dir(&repo(), &task(2)).join("new.txt"), "new\n").unwrap();
+
+    let other = recorded(rig.ask(2, &script, LONG)).await;
+
+    assert_eq!(runs(&count), 2);
+    assert_eq!(other.tree, GateTree::NotClean);
+}
+
+#[tokio::test]
+async fn a_pass_of_a_task_of_another_team_on_the_same_commit_does_not_answer_the_gate() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    same_commit_worktrees(&rig, &[1, 2]);
+    rig.start();
+    let count = rig.home.root().join("count");
+    let script = counted(&count, "echo all passed");
+    recorded(rig.ask(1, &script, LONG)).await;
+    let (mut job, answer) = rig.job(2, &script, LONG);
+    job.team = team_id(2);
+    rig.queue.enqueue(job).unwrap();
+
+    let other = recorded(answer).await;
+
+    assert_eq!(
+        runs(&count),
+        2,
+        "a pass is shared only within the team: separate agents gate for themselves"
+    );
+    assert!(!told(&other).contains("not run again"), "{}", told(&other));
+}
+
+/// The harness's texts as the daemon loads them, from the repository's `prompts/`.
+async fn harness_texts() -> Arc<HarnessPrompts> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    Arc::new(
+        HarnessPrompts::load(&dir, &agent_core::config::Language::default())
+            .await
+            .expect("harness texts"),
+    )
+}
+
+/// The note a failed sandboxed gate's log ends with when the full logs of `steps` show refused file access.
+fn refusal_note(texts: &HarnessPrompts, steps: &str) -> String {
+    let values = agent_core::prompt::Variables::new()
+        .with("steps", steps)
+        .expect("variables");
+    texts
+        .render(agent_core::prompt::HarnessPrompt::GateSandboxRefusals, &values)
+        .expect("note")
+}
+
+/// Whether the kernel can run a sandboxed gate here; a test of one is moot where it cannot.
+fn sandbox_runs_here() -> bool {
+    matches!(probe_kernel(), KernelSupport::Landlock(capabilities) if capabilities.fs_write)
+}
+
+/// The script of a gate whose `rust-tests` step logs `text` to its full log and fails.
+fn failing_step_script(text: &str) -> String {
+    format!("mkdir -p build/gate && printf '{text}\\n' > build/gate/rust-tests.log; exit 1")
+}
+
+// Rule (#876): a failed sandboxed gate whose step log shows refused file access ends its log, which `agent gate`
+// shows last, with the sandbox's contract: the gate's rules are the daemon's and what a test may write.
+#[tokio::test]
+async fn a_failed_sandboxed_gate_with_a_refused_write_ends_with_the_sandbox_contract() {
+    if !sandbox_runs_here() {
+        return;
+    }
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let texts = harness_texts().await;
+    let (job, _answer) = rig.job(1, &failing_step_script("Permission denied (os error 13)"), LONG);
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_texts(Arc::clone(&texts));
+
+    let record = service.execute(&job).await.expect("gate record");
+
+    assert!(!record.counts_as_pass());
+    let gate_log = std::fs::read_to_string(record.result.log.as_path()).expect("gate log");
+    let note = refusal_note(&texts, "rust-tests");
+    assert!(
+        gate_log.ends_with(&note),
+        "the gate log ends with the note: {gate_log:?}"
+    );
+    assert!(
+        gate_log.contains(&format!("full log: tasks/{}/gate-1.rust-tests.log\n", task(1).as_str())),
+        "the kept step log is still named: {gate_log:?}"
+    );
+    assert!(
+        note.contains("$TMPDIR"),
+        "the note names what a test may write: {note:?}"
+    );
+}
+
+// Rule (#876): a failed sandboxed gate whose step logs show no refused file access gets no note.
+#[tokio::test]
+async fn a_failed_sandboxed_gate_without_a_refusal_gets_no_note() {
+    if !sandbox_runs_here() {
+        return;
+    }
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let (job, _answer) = rig.job(1, &failing_step_script("assertion failed"), LONG);
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_texts(harness_texts().await);
+
+    let record = service.execute(&job).await.expect("gate record");
+
+    let gate_log = std::fs::read_to_string(record.result.log.as_path()).expect("gate log");
+    assert!(
+        gate_log.ends_with(&format!("full log: tasks/{}/gate-1.rust-tests.log\n", task(1).as_str())),
+        "the gate log ends with the kept step log: {gate_log:?}"
+    );
+}
+
+// Rule (#876): a gate the human runs without the sandbox was not refused by it, so its log gets no note.
+#[tokio::test]
+async fn an_unsandboxed_gate_with_permission_denied_gets_no_note() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let (job, _answer) = rig.job(1, &failing_step_script("Permission denied (os error 13)"), LONG);
+    let mut service = Service::new(rig.parts())
+        .with_verification(rig.verify, probe_kernel())
+        .with_texts(harness_texts().await);
+
+    let record = service.execute(&job).await.expect("gate record");
+
+    let gate_log = std::fs::read_to_string(record.result.log.as_path()).expect("gate log");
+    assert!(
+        gate_log.ends_with(&format!("full log: tasks/{}/gate-1.rust-tests.log\n", task(1).as_str())),
+        "the gate log ends with the kept step log: {gate_log:?}"
     );
 }

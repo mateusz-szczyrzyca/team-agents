@@ -3268,6 +3268,305 @@ async fn a_member_in_a_team_is_sent_back_for_its_plan_and_its_coordinator_is_tol
 }
 
 #[tokio::test]
+async fn a_second_done_at_the_same_tip_posts_no_new_notice() {
+    let mut f = Fixture::new(&[
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+        investigator("inv-gemini", "sleep"),
+        normal("claude-1", "done,done"),
+        normal("claude-2", "sleep"),
+    ]);
+    f.start().await;
+
+    let (team, tasks) = f.start_team(&["inv-opus", "claude-1", "claude-2"], PARALLEL).await;
+    f.state_where("the first DONE to finish and wake the coordinator", |state| {
+        let coordinator = state.find_task(&tasks[0]).unwrap().member;
+        let member = state.find_task(&tasks[1]).unwrap().member;
+        member.status() == TaskStatus::Waiting
+            && member.runs().len() == 1
+            && coordinator.status() == TaskStatus::Waiting
+            && coordinator.runs().len() == 2
+    })
+    .await;
+    f.bus()
+        .send(
+            &agent("inv-opus"),
+            &Recipient::Agent(agent("claude-1")),
+            &Outgoing::Chat {
+                text: "Please check once more.".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    f.state_where("the member to wait after its second DONE", |state| {
+        let member = state.find_task(&tasks[1]).unwrap().member;
+        member.status() == TaskStatus::Waiting && member.runs().len() == 2
+    })
+    .await;
+    f.answered().await;
+    f.stop().await.unwrap();
+
+    let messages = f.messages();
+    let finished = messages
+        .lines()
+        .filter(|line| line.contains("\"notice\":\"member_finished\""))
+        .count();
+    assert_eq!(finished, 1, "{messages}");
+    assert_eq!(f.runs(&tasks[0]), 2);
+
+    let head = git(&f.worktree(&tasks[1]), &["rev-parse", "HEAD"]);
+    let logs = Reader::open(&f.home.history_file()).unwrap().daemon_logs().unwrap();
+    let repeats: Vec<_> = logs
+        .iter()
+        .filter(|row| row.event() == LogEvent::MemberFinishedRepeat)
+        .collect();
+    assert_eq!(repeats.len(), 1, "{repeats:?}");
+    assert_eq!(repeats[0].team(), Some(&team));
+    assert_eq!(repeats[0].task(), Some(&tasks[1]));
+    let fields = repeats[0].fields();
+    assert_eq!(fields.get("item").and_then(|value| value.as_str()), Some("1.1"));
+    assert_eq!(fields.get("head").and_then(|value| value.as_str()), Some(head.as_str()));
+}
+
+#[tokio::test]
+async fn a_done_after_new_commits_posts_a_new_notice() {
+    let mut f = Fixture::new(&[
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+        investigator("inv-gemini", "sleep"),
+        normal("claude-1", "done,commit"),
+        normal("claude-2", "sleep"),
+    ]);
+    f.start().await;
+
+    let (_, tasks) = f.start_team(&["inv-opus", "claude-1", "claude-2"], PARALLEL).await;
+    f.state_where("the first DONE to finish and wake the coordinator", |state| {
+        let coordinator = state.find_task(&tasks[0]).unwrap().member;
+        let member = state.find_task(&tasks[1]).unwrap().member;
+        member.status() == TaskStatus::Waiting
+            && member.runs().len() == 1
+            && coordinator.status() == TaskStatus::Waiting
+            && coordinator.runs().len() == 2
+    })
+    .await;
+    f.bus()
+        .send(
+            &agent("inv-opus"),
+            &Recipient::Agent(agent("claude-1")),
+            &Outgoing::Chat {
+                text: "Please add another commit.".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    f.state_where("the second DONE after a new commit to wake the coordinator", |state| {
+        let coordinator = state.find_task(&tasks[0]).unwrap().member;
+        let member = state.find_task(&tasks[1]).unwrap().member;
+        member.status() == TaskStatus::Waiting
+            && member.runs().len() == 2
+            && coordinator.status() == TaskStatus::Waiting
+            && coordinator.runs().len() == 3
+    })
+    .await;
+    f.stop().await.unwrap();
+
+    let messages = f.messages();
+    let finished = messages
+        .lines()
+        .filter(|line| line.contains("\"notice\":\"member_finished\""))
+        .count();
+    assert_eq!(finished, 2, "{messages}");
+
+    let logs = Reader::open(&f.home.history_file()).unwrap().daemon_logs().unwrap();
+    let repeats: Vec<_> = logs
+        .iter()
+        .filter(|row| row.event() == LogEvent::MemberFinishedRepeat)
+        .collect();
+    assert!(repeats.is_empty(), "{repeats:?}");
+}
+
+#[tokio::test]
+async fn a_plan_answer_settled_done_suppresses_a_repeat_done_at_the_same_tip() {
+    use std::num::NonZeroU32;
+
+    use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest};
+    use agent_core::questions::Verdict;
+
+    let mut f = Fixture::new(&[
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+        investigator("inv-gemini", "sleep"),
+        normal("claude-1", "script:bad,script:bad,done"),
+        normal("claude-2", "sleep"),
+    ]);
+    held_to_plans(&f, 1, &[("bad", "1. Work\nnot a step — zażółć\n")]);
+    f.start().await;
+
+    let (team, tasks) = f.start_team(&["inv-opus", "claude-1", "claude-2"], PARALLEL).await;
+    f.state_where("the member to ask a plan question after one bounce", |state| {
+        let member = state.find_task(&tasks[1]).unwrap().member;
+        member.status() == TaskStatus::Questions && member.runs().len() == 2
+    })
+    .await;
+
+    let one = NonZeroU32::new(1).unwrap();
+    let request = AnswerRequest {
+        task: tasks[1].clone(),
+        number: one,
+        answers: AnswerList::try_from(vec![AnswerInput {
+            question: one,
+            verdict: Verdict::from_text("a").unwrap().unwrap(),
+        }])
+        .unwrap(),
+    };
+    let reply = Connection::connect(&f.home.socket_file())
+        .await
+        .unwrap()
+        .request(Client::Cli, Command::Answer(request))
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+
+    f.state_where("the settled DONE to wake the coordinator once", |state| {
+        let coordinator = state.find_task(&tasks[0]).unwrap().member;
+        let member = state.find_task(&tasks[1]).unwrap().member;
+        member.status() == TaskStatus::Waiting
+            && member.runs().len() == 2
+            && coordinator.status() == TaskStatus::Waiting
+            && coordinator.runs().len() == 2
+    })
+    .await;
+
+    f.bus()
+        .send(
+            &agent("inv-opus"),
+            &Recipient::Agent(agent("claude-1")),
+            &Outgoing::Chat {
+                text: "Please check once more.".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    f.state_where("the member to wait after its repeat DONE at the same tip", |state| {
+        let member = state.find_task(&tasks[1]).unwrap().member;
+        member.status() == TaskStatus::Waiting && member.runs().len() == 3
+    })
+    .await;
+    f.answered().await;
+    f.stop().await.unwrap();
+
+    let messages = f.messages();
+    let finished = messages
+        .lines()
+        .filter(|line| line.contains("\"notice\":\"member_finished\""))
+        .count();
+    assert_eq!(finished, 1, "{messages}");
+    assert_eq!(f.runs(&tasks[0]), 2);
+
+    let head = git(&f.worktree(&tasks[1]), &["rev-parse", "HEAD"]);
+    let logs = Reader::open(&f.home.history_file()).unwrap().daemon_logs().unwrap();
+    let repeats: Vec<_> = logs
+        .iter()
+        .filter(|row| row.event() == LogEvent::MemberFinishedRepeat)
+        .collect();
+    assert_eq!(repeats.len(), 1, "{repeats:?}");
+    assert_eq!(repeats[0].team(), Some(&team));
+    assert_eq!(repeats[0].task(), Some(&tasks[1]));
+    let fields = repeats[0].fields();
+    assert_eq!(fields.get("item").and_then(|value| value.as_str()), Some("1.1"));
+    assert_eq!(fields.get("head").and_then(|value| value.as_str()), Some(head.as_str()));
+}
+
+#[tokio::test]
+async fn an_unreadable_worktree_head_still_posts_member_finished() {
+    use std::num::NonZeroU32;
+
+    use agent_core::log::LogLevel;
+    use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest};
+    use agent_core::questions::Verdict;
+
+    let mut f = Fixture::new(&[
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+        investigator("inv-gemini", "sleep"),
+        normal("claude-1", "script:bad,script:bad,done"),
+        normal("claude-2", "sleep"),
+    ]);
+    held_to_plans(&f, 1, &[("bad", "1. Work\nnot a step — zażółć\n")]);
+    f.start().await;
+
+    let (team, tasks) = f.start_team(&["inv-opus", "claude-1", "claude-2"], PARALLEL).await;
+    f.state_where("the member to ask a plan question after one bounce", |state| {
+        let member = state.find_task(&tasks[1]).unwrap().member;
+        member.status() == TaskStatus::Questions && member.runs().len() == 2
+    })
+    .await;
+
+    // Make the worktree's HEAD unreadable before the plan answer settles DONE.
+    let dot_git = std::fs::read_to_string(f.worktree(&tasks[1]).join(".git")).unwrap();
+    let gitdir = PathBuf::from(dot_git.trim().strip_prefix("gitdir: ").unwrap());
+    let head_file = gitdir.join("HEAD");
+    let original_head = std::fs::read_to_string(&head_file).unwrap();
+    std::fs::write(&head_file, "ref: refs/heads/unborn-branch\n").unwrap();
+
+    let one = NonZeroU32::new(1).unwrap();
+    let request = AnswerRequest {
+        task: tasks[1].clone(),
+        number: one,
+        answers: AnswerList::try_from(vec![AnswerInput {
+            question: one,
+            verdict: Verdict::from_text("a").unwrap().unwrap(),
+        }])
+        .unwrap(),
+    };
+    let reply = Connection::connect(&f.home.socket_file())
+        .await
+        .unwrap()
+        .request(Client::Cli, Command::Answer(request))
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+
+    f.state_where("the DONE with unreadable HEAD to still wake the coordinator", |state| {
+        let coordinator = state.find_task(&tasks[0]).unwrap().member;
+        let member = state.find_task(&tasks[1]).unwrap().member;
+        member.status() == TaskStatus::Waiting
+            && member.runs().len() == 2
+            && coordinator.status() == TaskStatus::Waiting
+            && coordinator.runs().len() == 2
+    })
+    .await;
+
+    // Restore HEAD before stopping so the worktree is clean and verify the notice and warning.
+    std::fs::write(&head_file, original_head).unwrap();
+    f.stop().await.unwrap();
+
+    let messages = f.messages();
+    let finished = messages
+        .lines()
+        .filter(|line| line.contains("\"notice\":\"member_finished\""))
+        .count();
+    assert_eq!(finished, 1, "{messages}");
+
+    let logs = Reader::open(&f.home.history_file()).unwrap().daemon_logs().unwrap();
+    let warnings: Vec<_> = logs
+        .iter()
+        .filter(|row| {
+            row.event() == LogEvent::GitCallFailed
+                && row.level() == LogLevel::Warn
+                && row.team() == Some(&team)
+                && row.task() == Some(&tasks[1])
+        })
+        .collect();
+    assert!(!warnings.is_empty(), "{logs:?}");
+    let repeats: Vec<_> = logs
+        .iter()
+        .filter(|row| row.event() == LogEvent::MemberFinishedRepeat)
+        .collect();
+    assert!(repeats.is_empty(), "{repeats:?}");
+}
+
+#[tokio::test]
 async fn a_plan_the_base_branch_tracks_is_left_on_the_branch() {
     let mut f = Fixture::new(&[
         normal("claude-1", "script:edit-plan"),

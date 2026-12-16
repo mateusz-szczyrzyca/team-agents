@@ -620,7 +620,11 @@ of a run that started before — and counts them.
 
 ## Versions and migrations
 
+Migration `81` admits the `member_finished_repeat` info event while retaining `cli_settings_changed` and preserving log IDs, round links, search entries and cursors.
+
 Migration `73` admits the `gate_lock_wait_expired` warn event; it preserves existing log IDs, round links, search entries and cursors.
+
+Migration `79` admits the `gate_dropped` info event while retaining `gate_finished` and preserving log IDs, round links, search entries and cursors.
 
 Migration `78` admits the `gate_finished` info event while retaining `base_ref_moved` and preserving log IDs, round links, search entries and cursors.
 

@@ -463,6 +463,7 @@ async fn run_with_rng_and_log_layer(
         opened.history.clone(),
         gate::GateConfiguration::from(&settings.config),
         task_git.clone(),
+        Some(Arc::clone(&daemon_texts.texts)),
         shutdown.clone(),
     );
     sides.spawn(Scoped::new(gate_service, dispatch.clone()));

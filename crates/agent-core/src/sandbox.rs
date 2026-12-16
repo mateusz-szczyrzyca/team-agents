@@ -436,7 +436,7 @@ fn build_writable(
     }
     out.push_trusted(task.bus_dir.as_path());
 
-    add_cli_dirs(&mut out, agent, filter);
+    add_cli_dirs(&mut out, agent, filter, env.home.as_path());
     if let Some(dir) = cli_socket_dir(&task.task_dir).filter(|_| cli_uses_socket_dir(agent.cli)) {
         out.push_trusted(&dir);
     }
@@ -455,30 +455,55 @@ fn build_writable(
     out.into_vec()
 }
 
-/// Adds the session/login directories of `agent.cli` that its account environment redirects.
+/// Adds the session/login directories of `agent.cli`: those its account environment redirects, and its fixed state.
 ///
-/// A CLI's default directory is never granted: a run without the variable is refused before its rules are built, and
-/// a variable that points into a protected directory is refused as well (see [`protected_cli_directories`]).
-fn add_cli_dirs(out: &mut PathList, agent: &AgentSandboxConfig, filter: &SafetyFilter) {
+/// The default directory of a CLI that a variable moves is never granted: a run without the variable is refused before
+/// its rules are built, and a variable that points into a protected directory is refused as well (see
+/// [`protected_cli_directories`]). A CLI that no variable moves (agy, `gemini`) is granted its fixed directory, which
+/// is a protected directory for every other CLI: it bypasses the filter for that CLI's own runs only (see
+/// [`cli_fixed_state`]).
+fn add_cli_dirs(out: &mut PathList, agent: &AgentSandboxConfig, filter: &SafetyFilter, home: &Path) {
     for (_, path) in cli_granted_paths(agent.cli, &agent.account_env) {
         if filter.allows_writable(&path) {
             out.push_trusted(&path);
         }
+    }
+    for path in cli_fixed_state(agent.cli, home) {
+        out.push_trusted(&path);
     }
 }
 
 /// A variable of a CLI that moves its session or login state out of its default directory, with that default.
 ///
 /// The default is relative to `HOME`. Opencode keeps its state in three XDG directories, each of which a run must
-/// redirect.
+/// redirect. Agy (`gemini`) has no such variable: it always uses `~/.gemini` (see [`CLI_FIXED_STATE`]).
 const CLI_STATE_VARIABLES: &[(CliKind, &str, &str)] = &[
     (CliKind::Claude, "CLAUDE_CONFIG_DIR", ".claude"),
     (CliKind::Codex, "CODEX_HOME", ".codex"),
-    (CliKind::Gemini, "GEMINI_CLI_HOME", ".gemini"),
     (CliKind::Opencode, "XDG_CONFIG_HOME", ".config/opencode"),
     (CliKind::Opencode, "XDG_DATA_HOME", ".local/share/opencode"),
     (CliKind::Opencode, "XDG_STATE_HOME", ".local/state/opencode"),
 ];
+
+/// A directory under `HOME` that a CLI always uses for its session and login state, because no variable moves it.
+///
+/// Agy (`gemini`) ignores `GEMINI_CLI_HOME` and keeps its installation ID, login and sessions in
+/// `~/.gemini/antigravity-cli` (#875). All gemini accounts of a host therefore share this directory.
+const CLI_FIXED_STATE: &[(CliKind, &str)] = &[(CliKind::Gemini, ".gemini")];
+
+/// The directories under `home` that a run of `cli` always writes, because no variable moves them.
+///
+/// A sandboxed run of `cli` is granted them writable although they are protected CLI directories: they are protected
+/// from the runs of every other CLI only.
+#[must_use]
+pub fn cli_fixed_state(cli: CliKind, home: &Path) -> Vec<PathBuf> {
+    let home = normalize_lexical(home);
+    CLI_FIXED_STATE
+        .iter()
+        .filter(|(kind, _)| *kind == cli)
+        .map(|(_, rel)| home.join(rel))
+        .collect()
+}
 
 /// A variable of a CLI that a run may use for a directory of its own, without a default to be missing.
 const CLI_OPTIONAL_VARIABLES: &[(CliKind, &str)] = &[(CliKind::Opencode, "OPENCODE_CONFIG_DIR")];
@@ -540,7 +565,8 @@ pub fn cli_granted_paths(cli: CliKind, account_env: &BTreeMap<EnvName, String>) 
 
 /// The directories a CLI writes when no variable moves them: a sandboxed run never writes these, and no grant may
 /// overlap them (not by a variable, not by an extra writable path, and not by a symbolic link: the runtime resolves
-/// the granted paths before it starts a run).
+/// the granted paths before it starts a run). The one exception is a CLI's own fixed state ([`cli_fixed_state`]),
+/// granted to the runs of that CLI only.
 ///
 /// The list holds the session and login directories of each CLI, the Claude state file beside them, and `~/.opencode`,
 /// which holds the opencode binary.

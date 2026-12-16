@@ -6,8 +6,8 @@ use std::path::Path;
 use agent_core::config::{AbsolutePath, Language};
 use agent_core::ids::{BranchName, ItemId};
 use agent_core::state::{
-    CommitId, Crew, GateOutcome, GateRecord, GateResult, GateTree, ItemPhase, MergeMode, PrNumber, PullRequest,
-    TaskListText, Team, TeamMembers,
+    CommitId, Crew, GateOutcome, GateRecord, GateResult, GateTree, ItemPhase, MergeMode, PrNumber, PullRequest, RunEnd,
+    TaskListText, Team, TeamMembers, Timestamp,
 };
 use agent_core::status::TaskStatus;
 use agent_runtime::autopilot_prompts::AutopilotPrompts;
@@ -805,4 +805,367 @@ fn solo_team_publication_publisher_is_solo_task() {
         publisher_of_pr(&team, &pr(7, "agents/claude-1/task-1-1.1")),
         Some(task(1))
     );
+}
+
+/// The round the item 1.1 of the tests of the window is served in.
+fn item_round() -> agent_core::ids::RoundId {
+    "round-20261119-090000-one1".parse().unwrap()
+}
+
+/// A team on `PARALLEL` whose item 1.1 is in progress with `claude-1` (task 2) in the round [`item_round`].
+fn working_on_round() -> Team {
+    let mut team = led(PARALLEL);
+    team.open_round(item_round(), Some(item("1.1")), at(1)).unwrap();
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    team
+}
+
+/// Task `n` began run `run_id` at `began` in the round [`item_round`]. It ended as `end`, and waits again when it ended;
+/// `None` leaves the run going.
+fn ran(team: &mut Team, n: u32, run_id: u32, began: Timestamp, end: Option<RunEnd>) {
+    use agent_core::state::NewRun;
+    team.begin_run(
+        &task(n),
+        NewRun {
+            id: crate::fixtures::run(run_id),
+            at: began,
+            session: None,
+            rounds: vec![item_round()],
+        },
+    )
+    .unwrap();
+    let (_, mut found) = team.find_mut(&task(n)).unwrap();
+    if found.status() == TaskStatus::Waiting {
+        found.transition(TaskStatus::Queued).unwrap();
+    }
+    found.transition(TaskStatus::Running).unwrap();
+    if let Some(end) = end {
+        found.end_run(at(299), end).unwrap();
+        found.transition(TaskStatus::Waiting).unwrap();
+    }
+}
+
+/// The end of a run that reported `outcome`.
+fn reported(outcome: agent_core::status::RunOutcome) -> RunEnd {
+    RunEnd::Reported { outcome }
+}
+
+/// Whether the member of task 2 finished item 1.1 of `team` since it was last sent back.
+fn finished(team: &Team) -> bool {
+    let progress = team.item(item("1.1")).unwrap();
+    let (_, member) = team.find(&task(2)).unwrap();
+    super::finished_since_sent_back(team, progress, member.runs())
+}
+
+#[test]
+fn finished_since_sent_back_is_true_when_the_only_run_ended_done() {
+    use agent_core::status::RunOutcome;
+    let mut team = working_on_round();
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
+
+    assert!(finished(&team));
+}
+
+#[test]
+fn finished_since_sent_back_is_true_when_a_sleeping_run_follows_the_done_run() {
+    use agent_core::status::RunOutcome;
+    let mut team = working_on_round();
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
+    ran(&mut team, 2, 3, at(20), Some(reported(RunOutcome::Sleeping)));
+
+    assert!(finished(&team));
+}
+
+#[test]
+fn finished_since_sent_back_is_false_when_a_failed_run_follows_the_done_run() {
+    use agent_core::status::RunOutcome;
+    let mut team = working_on_round();
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
+    ran(&mut team, 2, 3, at(20), Some(reported(RunOutcome::Failed)));
+
+    assert!(!finished(&team));
+}
+
+#[test]
+fn finished_since_sent_back_is_false_when_a_questions_run_follows_the_done_run() {
+    use agent_core::status::RunOutcome;
+    let mut team = working_on_round();
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
+    ran(&mut team, 2, 3, at(20), Some(reported(RunOutcome::Questions)));
+
+    assert!(!finished(&team));
+}
+
+#[test]
+fn finished_since_sent_back_is_false_when_a_run_without_status_follows_the_done_run() {
+    use agent_core::status::RunOutcome;
+    let mut team = working_on_round();
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
+    ran(&mut team, 2, 3, at(20), Some(RunEnd::NoStatus { exit_code: Some(0) }));
+
+    assert!(!finished(&team));
+}
+
+#[test]
+fn finished_since_sent_back_is_false_when_a_run_still_going_follows_the_done_run() {
+    use agent_core::status::RunOutcome;
+    let mut team = working_on_round();
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
+    ran(&mut team, 2, 3, at(20), None);
+
+    assert!(!finished(&team));
+}
+
+#[test]
+fn finished_since_sent_back_is_false_when_only_sleeping_runs_are_left() {
+    use agent_core::status::RunOutcome;
+    let mut team = working_on_round();
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Sleeping)));
+
+    assert!(!finished(&team));
+}
+
+#[test]
+fn finished_since_sent_back_is_false_for_a_done_run_before_the_item_was_sent_back() {
+    use agent_core::status::RunOutcome;
+    let mut team = working_on_round();
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
+    review(&mut team, "1.1", 7, "agents/claude-1/task-2-1.1");
+    fix(
+        &mut team,
+        "1.1",
+        "claude-1",
+        "agents/claude-1/task-2-1.1",
+        7,
+        "agents/claude-1/task-2-1.1",
+    );
+
+    assert!(!finished(&team));
+}
+
+#[test]
+fn finished_since_sent_back_is_true_for_a_done_run_after_the_item_was_sent_back() {
+    use agent_core::status::RunOutcome;
+    let mut team = working_on_round();
+    review(&mut team, "1.1", 7, "agents/claude-1/task-2-1.1");
+    fix(
+        &mut team,
+        "1.1",
+        "claude-1",
+        "agents/claude-1/task-2-1.1",
+        7,
+        "agents/claude-1/task-2-1.1",
+    );
+    ran(&mut team, 2, 2, at(200), Some(reported(RunOutcome::Done)));
+
+    assert!(finished(&team));
+}
+
+/// The round of item 2.1 in the tests that hold two items of one member.
+fn other_round() -> agent_core::ids::RoundId {
+    "round-20261119-090001-oth2".parse().unwrap()
+}
+
+/// Task `n` began run `run_id` at `began` in the rounds `rounds`, the empty list for a run in no round. It ended as `end`,
+/// and waits again when it ended; `None` leaves the run going.
+fn ran_in(
+    team: &mut Team,
+    n: u32,
+    run_id: u32,
+    began: Timestamp,
+    rounds: Vec<agent_core::ids::RoundId>,
+    end: Option<RunEnd>,
+) {
+    use agent_core::state::NewRun;
+    team.begin_run(
+        &task(n),
+        NewRun {
+            id: crate::fixtures::run(run_id),
+            at: began,
+            session: None,
+            rounds,
+        },
+    )
+    .unwrap();
+    let (_, mut found) = team.find_mut(&task(n)).unwrap();
+    if found.status() == TaskStatus::Waiting {
+        found.transition(TaskStatus::Queued).unwrap();
+    }
+    found.transition(TaskStatus::Running).unwrap();
+    if let Some(end) = end {
+        found.end_run(at(299), end).unwrap();
+        found.transition(TaskStatus::Waiting).unwrap();
+    }
+}
+
+#[test]
+fn holder_reported_done_judges_the_item_in_hand_not_the_first_item_the_member_holds() {
+    use agent_core::status::RunOutcome;
+    let mut team = led(PARALLEL);
+    team.open_round(item_round(), Some(item("1.1")), at(1)).unwrap();
+    team.open_round(other_round(), Some(item("2.1")), at(1)).unwrap();
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    start(&mut team, "2.1", "claude-1", "agents/claude-1/task-2-2.1");
+    review(&mut team, "2.1", 8, "agents/inv-opus/task-1");
+    fix(
+        &mut team,
+        "2.1",
+        "claude-1",
+        "agents/claude-1/task-2-2.1",
+        8,
+        "agents/inv-opus/task-1",
+    );
+    ran_in(
+        &mut team,
+        2,
+        2,
+        at(200),
+        vec![other_round()],
+        Some(reported(RunOutcome::Done)),
+    );
+    let (_, member) = team.find(&task(2)).unwrap();
+    let progress = team.item(item("2.1")).unwrap();
+
+    assert!(super::holder_reported_done(&team, progress, member));
+}
+
+#[test]
+fn holder_reported_done_reads_the_last_run_when_the_items_round_is_closed() {
+    use agent_core::state::RoundEnd;
+    use agent_core::status::RunOutcome;
+    let mut team = working_on_round();
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
+    ran(&mut team, 2, 3, at(20), Some(reported(RunOutcome::Sleeping)));
+    team.close_round(&item_round(), at(30), RoundEnd::Abandoned).unwrap();
+    let (_, member) = team.find(&task(2)).unwrap();
+    let progress = team.item(item("1.1")).unwrap();
+
+    assert!(!super::holder_reported_done(&team, progress, member));
+}
+
+#[test]
+fn finished_since_sent_back_is_false_for_a_done_run_in_no_round() {
+    use agent_core::status::RunOutcome;
+    let mut team = working_on_round();
+    ran_in(&mut team, 2, 2, at(10), Vec::new(), Some(reported(RunOutcome::Done)));
+
+    assert!(!finished(&team));
+}
+
+#[test]
+fn finished_since_sent_back_is_false_for_a_done_run_of_another_items_round() {
+    use agent_core::status::RunOutcome;
+    let mut team = working_on_round();
+    team.open_round(other_round(), Some(item("2.1")), at(1)).unwrap();
+    ran_in(
+        &mut team,
+        2,
+        2,
+        at(10),
+        vec![other_round()],
+        Some(reported(RunOutcome::Done)),
+    );
+
+    assert!(!finished(&team));
+}
+
+#[test]
+fn a_fix_pass_is_updated_when_its_holder_slept_after_the_done_that_follows_the_fix_request() {
+    use agent_core::status::RunOutcome;
+    let head = format!("agents/inv-opus/{}", task(1));
+    let mut team = led(PARALLEL);
+    team.open_round(item_round(), Some(item("1.1")), at(1)).unwrap();
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    review(&mut team, "1.1", 7, &head);
+    fix(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1", 7, &head);
+    ran(&mut team, 2, 2, at(200), Some(reported(RunOutcome::Done)));
+    ran(&mut team, 2, 3, at(250), Some(reported(RunOutcome::Sleeping)));
+    waits(&mut team, 1);
+
+    let plan = plan_publications(&team).unwrap();
+
+    assert_eq!(
+        plan,
+        [Publication {
+            head_branch: branch(&head),
+            publisher: task(1),
+            publish: Publish::Update {
+                pr: pr(7, &head),
+                fixing: vec![item("1.1")],
+                joining: Vec::new(),
+            },
+        }]
+    );
+}
+
+#[test]
+fn a_fix_pass_is_not_updated_when_its_holder_failed_after_a_done_of_another_held_item() {
+    use agent_core::status::RunOutcome;
+    let head = format!("agents/inv-opus/{}", task(1));
+    let mut team = led(PARALLEL);
+    team.open_round(item_round(), Some(item("2.1")), at(1)).unwrap();
+    team.open_round(other_round(), Some(item("1.1")), at(1)).unwrap();
+    start(&mut team, "2.1", "claude-1", "agents/claude-1/task-2-2.1");
+    review(&mut team, "2.1", 7, &head);
+    fix(&mut team, "2.1", "claude-1", "agents/claude-1/task-2-2.1", 7, &head);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    ran_in(
+        &mut team,
+        2,
+        2,
+        at(10),
+        vec![other_round()],
+        Some(reported(RunOutcome::Done)),
+    );
+    ran_in(
+        &mut team,
+        2,
+        3,
+        at(200),
+        vec![item_round()],
+        Some(reported(RunOutcome::Failed)),
+    );
+    waits(&mut team, 1);
+
+    assert_eq!(plan_publications(&team).unwrap(), []);
+}
+
+#[test]
+fn a_fix_pass_is_not_updated_when_a_done_before_the_fix_request_is_followed_by_a_failed_fix_run() {
+    use agent_core::status::RunOutcome;
+    let head = format!("agents/inv-opus/{}", task(1));
+    let mut team = led(PARALLEL);
+    team.open_round(item_round(), Some(item("2.1")), at(1)).unwrap();
+    team.open_round(other_round(), Some(item("1.1")), at(1)).unwrap();
+    start(&mut team, "2.1", "claude-1", "agents/claude-1/task-2-2.1");
+    ran_in(
+        &mut team,
+        2,
+        2,
+        at(10),
+        vec![item_round()],
+        Some(reported(RunOutcome::Done)),
+    );
+    review(&mut team, "2.1", 7, &head);
+    fix(&mut team, "2.1", "claude-1", "agents/claude-1/task-2-2.1", 7, &head);
+    start(&mut team, "1.1", "claude-1", "agents/claude-1/task-2-1.1");
+    ran_in(
+        &mut team,
+        2,
+        3,
+        at(150),
+        vec![other_round()],
+        Some(reported(RunOutcome::Done)),
+    );
+    ran_in(
+        &mut team,
+        2,
+        4,
+        at(200),
+        vec![item_round()],
+        Some(reported(RunOutcome::Failed)),
+    );
+    waits(&mut team, 1);
+
+    assert_eq!(plan_publications(&team).unwrap(), []);
 }

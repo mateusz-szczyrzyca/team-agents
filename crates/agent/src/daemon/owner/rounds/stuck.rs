@@ -10,7 +10,7 @@ use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::plan::StepState;
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
-use agent_core::state::{ItemPhase, ItemProgress, Rejection, ReviewOutcome, Run, RunEnd, RunState, Team, Timestamp};
+use agent_core::state::{ItemPhase, ItemProgress, Run, RunEnd, RunState, Team, Timestamp};
 use agent_core::status::{RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{AgentBusError, DelegationStatus, InvestigationStatus, Outgoing};
 use agent_runtime::team_prompts::RenderTeamTextError;
@@ -18,6 +18,7 @@ use agent_runtime::team_prompts::RenderTeamTextError;
 use super::super::{Owner, OwnerError};
 use super::asleep::Found;
 use super::{Announcement, AutopilotNotice, Lead, Pulls};
+use crate::daemon::pr::sent_back_at;
 
 /// Why the text of a step cannot be made.
 #[derive(Debug, thiserror::Error)]
@@ -125,17 +126,7 @@ fn reported_done(team: &Team, progress: &ItemProgress, runs: &[Run]) -> bool {
     let Some(round) = team.round_of(progress.id()) else {
         return false;
     };
-    let fix_pass = progress
-        .fix_passes()
-        .last()
-        .into_iter()
-        .flat_map(|pass| &pass.requested_by)
-        .map(|review| match review.outcome {
-            ReviewOutcome::Submitted { at, .. } => at,
-            ReviewOutcome::Pending => review.requested_at,
-        });
-    let returned = progress.rejections().and_then(<[Rejection]>::last).map(Rejection::at);
-    let sent_back = fix_pass.chain(returned).max();
+    let sent_back = sent_back_at(progress);
     runs.iter().any(|run| {
         run.rounds().contains(round.id())
             && sent_back.is_none_or(|at| run.started_at() >= at)

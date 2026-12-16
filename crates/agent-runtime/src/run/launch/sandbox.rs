@@ -12,8 +12,8 @@ use agent_core::kinds::CliKind;
 use agent_core::log::LogEvent;
 use agent_core::sandbox::{
     AGENT_BRANCH_LOG_DIR, AGENT_BRANCH_REF_DIR, AgentSandboxConfig, RunEnvironment, TASK_BUILD_CACHES,
-    TASK_PRIVATE_DIRS, TaskPlaces, TeammatePlaces, cli_granted_paths, cli_socket_dir, cli_uses_socket_dir,
-    missing_cli_state, overlaps_any, protected_cli_directories, sandbox_rules,
+    TASK_PRIVATE_DIRS, TaskPlaces, TeammatePlaces, cli_fixed_state, cli_granted_paths, cli_socket_dir,
+    cli_uses_socket_dir, missing_cli_state, overlaps_any, protected_cli_directories, sandbox_rules,
 };
 use agent_core::state::Team;
 use tokio::io::AsyncWriteExt as _;
@@ -54,13 +54,15 @@ struct ResolvedContext {
 
 /// Applies the configured Landlock sandbox to `process` if the agent's effective mode is not [`SandboxMode::Off`].
 ///
-/// Clears any stale `sandbox-status` and `sandbox-rules.json` from an earlier run before checking the effective mode
-/// or host kernel support. When the effective mode is `Off`, `process` is left untouched and no sandbox files remain.
+/// Leaves any previous `sandbox-status` and `sandbox-rules.json` intact until a sandboxed run atomically replaces
+/// them, so `agent status` never loses a task's `sandbox:` line while its next run is prepared. When the effective
+/// mode is `Off`, `process` is left untouched and any stale sandbox files are removed; when preparation fails or is
+/// refused, stale sandbox files are cleared on a best-effort basis and the original error is returned.
 ///
 /// # Errors
-/// [`RunError`] if stale sandbox files cannot be removed, `state.json` cannot be read, `HOME` is missing, CLI state
-/// paths cannot be prepared, rules cannot be serialized or validated, the host lacks the required Landlock support
-/// ([`RunError::SandboxUnavailable`]), or files cannot be written.
+/// [`RunError`] if stale sandbox files cannot be removed on an unsandboxed run, `state.json` cannot be read, `HOME`
+/// is missing, CLI state paths cannot be prepared, rules cannot be serialized or validated, the host lacks the
+/// required Landlock support ([`RunError::SandboxUnavailable`]), or files cannot be written.
 #[cfg(test)]
 pub(super) async fn apply_sandbox(
     parts: &EngineParts,
@@ -78,9 +80,13 @@ pub(super) async fn apply_sandbox(
         process,
     )
     .await
+    .map(|_| ())
 }
 
 /// Applies the Landlock sandbox wrapper using `git` for worktree metadata lookups.
+///
+/// Any previous `sandbox-status` and `sandbox-rules.json` stay in place until a sandboxed run replaces them
+/// atomically, and are cleared only when the run is unsandboxed or preparation fails (#889).
 pub(super) async fn apply_sandbox_with_git(
     parts: &EngineParts,
     job: &RunJob,
@@ -88,11 +94,38 @@ pub(super) async fn apply_sandbox_with_git(
     sandbox: Option<&SandboxRunContext>,
     kernel_support: Option<KernelSupport>,
     process: &mut ProcessSpec,
-) -> Result<(), RunError> {
-    clear_sandbox_files(parts.store.home(), &job.task).await?;
+) -> Result<Option<super::super::cli_settings::SettingsPlan>, RunError> {
+    match prepare_sandbox(parts, job, git, sandbox, kernel_support, process).await {
+        Ok(Some(plan)) => Ok(Some(plan)),
+        Ok(None) => {
+            clear_sandbox_files(parts.store.home(), &job.task).await?;
+            Ok(None)
+        }
+        Err(error) => {
+            if let Err(cleanup_error) = clear_sandbox_files(parts.store.home(), &job.task).await {
+                // Cleanup is best-effort while another error is already being returned; preserve the original refusal.
+                tracing::warn!(
+                    error = %cleanup_error,
+                    task = %job.task,
+                    "failed to clear stale sandbox files after a refused run"
+                );
+            }
+            Err(error)
+        }
+    }
+}
 
+/// Computes the sandbox rules, writes `sandbox-rules.json` and `sandbox-status`, and wraps `process`.
+async fn prepare_sandbox(
+    parts: &EngineParts,
+    job: &RunJob,
+    git: &crate::git::Git,
+    sandbox: Option<&SandboxRunContext>,
+    kernel_support: Option<KernelSupport>,
+    process: &mut ProcessSpec,
+) -> Result<Option<super::super::cli_settings::SettingsPlan>, RunError> {
     if initial_sandbox_mode(parts, job, sandbox) == Some(SandboxMode::Off) {
-        return Ok(());
+        return Ok(None);
     }
 
     let context = resolve_context(parts, job, sandbox).await?;
@@ -101,7 +134,7 @@ pub(super) async fn apply_sandbox_with_git(
         |name| parts.config.sandbox_mode_of(name),
     );
     if mode == SandboxMode::Off {
-        return Ok(());
+        return Ok(None);
     }
 
     let private = private_dirs(parts, job)?;
@@ -131,7 +164,7 @@ pub(super) async fn apply_sandbox_with_git(
         signing_key: parts.config.git().signing_key.clone(),
     };
     let Some(core_rules) = sandbox_rules(&task_places, &agent_config, &run_env) else {
-        return Ok(());
+        return Ok(None);
     };
     let core_rules = owner_places
         .into_iter()
@@ -143,16 +176,13 @@ pub(super) async fn apply_sandbox_with_git(
     decide_or_refuse(
         job,
         &context.agent_label,
-        &runtime_rules_of(job, &core_rules)?,
+        &runtime_rules_of(job, &core_rules, run_env.home.as_path())?,
         support,
         mode,
     )?;
     let core_rules = hosted_rules(parts, job, &task_places, core_rules)?;
-    let runtime_rules = runtime_rules_of(job, &core_rules)?;
-    let rules_json = serde_json::to_string_pretty(&core_rules).map_err(|source| RunError::SandboxRulesSerialize {
-        task: job.task.clone(),
-        source,
-    })?;
+    let runtime_rules = runtime_rules_of(job, &core_rules, run_env.home.as_path())?;
+    let rules_json = rules_document(job, &core_rules, run_env.home.as_path())?;
     let plan = decide_or_refuse(job, &context.agent_label, &runtime_rules, support, mode)?;
     prepare_private_dirs(&private, run_env.home.as_path()).await?;
     prepare_cli_state_paths(job.cli, core_rules.writable(), run_env.home.as_path(), &grant_env).await?;
@@ -176,7 +206,13 @@ pub(super) async fn apply_sandbox_with_git(
     if plan.mode() == crate::sandbox::SandboxMode::Full {
         isolate_global_git_config(&mut process.env)?;
     }
-    wrap_process_spec(parts, &rules_path, process)
+    wrap_process_spec(parts, &rules_path, process)?;
+    Ok(Some(super::super::cli_settings::SettingsPlan::new(
+        job,
+        parts.store.home(),
+        run_env.home.as_path(),
+        &process.env,
+    )))
 }
 
 /// Points git's global configuration at `/dev/null` unless `env` names one already (from `[agent_env]`).
@@ -340,12 +376,43 @@ async fn prepare_build_caches(env: &mut BTreeMap<EnvName, String>, task_dir: &Ab
     Ok(())
 }
 
+/// The rules file of a sandboxed run: the core rules, with the run's own CLI state that they grant.
+#[derive(serde::Serialize)]
+struct RulesDocument<'a> {
+    /// The rules the core built for the run.
+    #[serde(flatten)]
+    rules: &'a agent_core::sandbox::SandboxRules,
+    /// The writable paths that are the fixed state of the run's CLI (agy's `~/.gemini`, #875), which the wrapper lets the
+    /// run write although they are protected CLI directories. Left out when empty: the rules of every other CLI are
+    /// written as before.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    cli_state: Vec<AbsolutePath>,
+}
+
+/// Writes the rules document of `rules` for a run of `job.cli` whose `HOME` is `home`, as the wrapper reads it.
+fn rules_document(job: &RunJob, rules: &agent_core::sandbox::SandboxRules, home: &Path) -> Result<String, RunError> {
+    let fixed = cli_fixed_state(job.cli, home);
+    let cli_state = rules
+        .writable()
+        .iter()
+        .filter(|path| fixed.iter().any(|dir| dir.as_path() == path.as_path()))
+        .cloned()
+        .collect();
+    serde_json::to_string_pretty(&RulesDocument { rules, cli_state }).map_err(|source| {
+        RunError::SandboxRulesSerialize {
+            task: job.task.clone(),
+            source,
+        }
+    })
+}
+
 /// Parses the rules as the sandbox applies them, so a refusal names the rules that would be applied.
-fn runtime_rules_of(job: &RunJob, rules: &agent_core::sandbox::SandboxRules) -> Result<RuntimeRules, RunError> {
-    let json = serde_json::to_string_pretty(rules).map_err(|source| RunError::SandboxRulesSerialize {
-        task: job.task.clone(),
-        source,
-    })?;
+fn runtime_rules_of(
+    job: &RunJob,
+    rules: &agent_core::sandbox::SandboxRules,
+    home: &Path,
+) -> Result<RuntimeRules, RunError> {
+    let json = rules_document(job, rules, home)?;
     RuntimeRules::parse(&json).map_err(|source| RunError::SandboxRulesInvalid {
         task: job.task.clone(),
         source,
@@ -600,7 +667,8 @@ async fn prepare_cli_state_paths(
             dirs.push(effective_env_path(effective_env, "CODEX_HOME").unwrap_or_else(|| home.join(".codex")));
         }
         CliKind::Gemini => {
-            dirs.push(effective_env_path(effective_env, "GEMINI_CLI_HOME").unwrap_or_else(|| home.join(".gemini")));
+            // Agy ignores `GEMINI_CLI_HOME` and keeps its state in `~/.gemini` (#875).
+            dirs.extend(cli_fixed_state(cli, home));
         }
         CliKind::Opencode => {
             dirs.push(

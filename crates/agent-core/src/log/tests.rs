@@ -138,6 +138,7 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::GateDirtyTree, "gate_dirty_tree", LogLevel::Warn),
         (LogEvent::GateLogCopyFailed, "gate_log_copy_failed", LogLevel::Warn),
         (LogEvent::GateFinished, "gate_finished", LogLevel::Info),
+        (LogEvent::GateDropped, "gate_dropped", LogLevel::Info),
         (LogEvent::StateSaveFailed, "state_save_failed", LogLevel::Error),
         (LogEvent::QuestionsFileInvalid, "questions_file_invalid", LogLevel::Warn),
         (
@@ -320,8 +321,10 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
             "packed_refs_not_relocated",
             LogLevel::Warn,
         ),
+        (LogEvent::CliSettingsChanged, "cli_settings_changed", LogLevel::Error),
         (LogEvent::BaseRefMoved, "base_ref_moved", LogLevel::Warn),
         (LogEvent::TestCensusMismatch, "test_census_mismatch", LogLevel::Warn),
+        (LogEvent::MemberFinishedRepeat, "member_finished_repeat", LogLevel::Info),
     ];
 
     assert_eq!(LogEvent::ALL.len(), expected.len());
@@ -617,6 +620,15 @@ fn gate_finished_event_has_snake_case_name_and_info_level() {
     let event = "gate_finished".parse::<LogEvent>();
     assert!(
         matches!(&event, Ok(LogEvent::GateFinished) if LogEvent::GateFinished.as_str() == "gate_finished" && LogEvent::GateFinished.level() == LogLevel::Info),
+        "{event:?}"
+    );
+}
+
+#[test]
+fn gate_dropped_event_has_snake_case_name_and_info_level() {
+    let event = "gate_dropped".parse::<LogEvent>();
+    assert!(
+        matches!(&event, Ok(LogEvent::GateDropped) if LogEvent::GateDropped.as_str() == "gate_dropped" && LogEvent::GateDropped.level() == LogLevel::Info),
         "{event:?}"
     );
 }

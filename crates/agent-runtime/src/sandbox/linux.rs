@@ -4,6 +4,7 @@ use std::io;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
+use agent_core::config::AbsolutePath;
 use landlock::{
     ABI, AccessFs, BitFlags, CompatLevel, Compatible, PathBeneath, PathFd, PathFdError, Ruleset, RulesetAttr,
     RulesetCreated, RulesetCreatedAttr, RulesetStatus, Scope,
@@ -125,15 +126,21 @@ pub(crate) fn probe_kernel() -> KernelSupport {
 /// Checks a writable grant against the places a run must never write, through the opened inode Landlock grants.
 ///
 /// The rules name the lexical path of a grant, and Landlock follows its links, so a link can lead to a protected place
-/// that the lexical rules do not show: the check uses the descriptor that receives the rights.
-fn check_writable_grant(path: &Path, fd: &PathFd, metadata: &Stat) -> Result<(), SandboxApplyError> {
+/// that the lexical rules do not show: the check uses the descriptor that receives the rights. `own` names the run's own
+/// CLI state, which the run may write although it is a protected CLI directory.
+fn check_writable_grant(
+    path: &Path,
+    fd: &PathFd,
+    metadata: &Stat,
+    own: &[AbsolutePath],
+) -> Result<(), SandboxApplyError> {
     let Some(home) = std::env::var_os("HOME") else {
         // The daemon already requires HOME; standalone rules without it have no home-cache policy.
         return Ok(());
     };
     let home = Path::new(&home);
     check_shared_caches(home, path, fd, metadata)?;
-    check_protected_cli_places(home, path, fd, metadata)
+    check_protected_cli_places_except(home, path, fd, metadata, own)
 }
 
 /// A place that a writable grant reaches, with the target of the descriptor that would receive the rights.
@@ -194,9 +201,28 @@ fn check_shared_caches(home: &Path, path: &Path, fd: &PathFd, metadata: &Stat) -
 }
 
 /// Refuses a writable grant that reaches a directory a CLI writes by default (`~/.claude`, `~/.opencode`, ...), by the
-/// same inode and resolved-location comparison as [`check_shared_caches`].
+/// same inode and resolved-location comparison as [`check_shared_caches`]. The check of a run whose rules name no own CLI
+/// state; a run applies [`check_protected_cli_places_except`] with its own.
+#[cfg(test)]
 fn check_protected_cli_places(home: &Path, path: &Path, fd: &PathFd, metadata: &Stat) -> Result<(), SandboxApplyError> {
-    let places = agent_core::sandbox::protected_cli_directories(home);
+    check_protected_cli_places_except(home, path, fd, metadata, &[])
+}
+
+/// Refuses a writable grant that reaches a directory a CLI writes by default (`~/.claude`, `~/.opencode`, ...), by the
+/// same comparison as [`check_shared_caches`], except the directories named in `own`: the run's own CLI state, such
+/// as agy's `~/.gemini` (#875). Every other protected directory is still refused,
+/// also when it is reached through a link inside an own directory.
+fn check_protected_cli_places_except(
+    home: &Path,
+    path: &Path,
+    fd: &PathFd,
+    metadata: &Stat,
+    own: &[AbsolutePath],
+) -> Result<(), SandboxApplyError> {
+    let places: Vec<PathBuf> = agent_core::sandbox::protected_cli_directories(home)
+        .into_iter()
+        .filter(|place| !own.iter().any(|own| own.as_path() == place.as_path()))
+        .collect();
     match reached_place(path, fd, metadata, &places)? {
         None => Ok(()),
         Some(hit) => Err(SandboxApplyError::ProtectedCliDirectory {
@@ -256,12 +282,14 @@ fn add_teammate_rule(
 }
 
 /// Adds a single `PathBeneath` rule to `created`, skipping paths that do not exist and narrowing directory-only rights
-/// for non-directory files so `HardRequirement` never fails on files such as `/dev/null` or `~/.claude.json`.
+/// for non-directory files so `HardRequirement` never fails on files such as `/dev/null` or `~/.claude.json`. `own` is
+/// the run's own CLI state ([`SandboxRules::cli_state`]), which a writable grant may reach.
 fn add_path_rule(
     created: RulesetCreated,
     path: &Path,
     plan: &SandboxPlan,
     kind: EntryKind,
+    own: &[AbsolutePath],
 ) -> Result<RulesetCreated, SandboxApplyError> {
     let fd = match PathFd::new(path) {
         Ok(fd) => fd,
@@ -288,7 +316,7 @@ fn add_path_rule(
         source: io::Error::from(errno),
     })?;
     if kind == EntryKind::Writable {
-        check_writable_grant(path, &fd, &stat)?;
+        check_writable_grant(path, &fd, &stat, own)?;
     }
     add_beneath(created, fd, &stat, plan, kind)
 }
@@ -360,7 +388,7 @@ pub(crate) fn apply(rules: &SandboxRules, plan: &SandboxPlan) -> Result<(), Sand
     })?;
 
     for path in rules.writable() {
-        created = add_path_rule(created, path.as_path(), plan, EntryKind::Writable)?;
+        created = add_path_rule(created, path.as_path(), plan, EntryKind::Writable, rules.cli_state())?;
     }
 
     if let Some(readable) = rules.readable() {
@@ -368,14 +396,14 @@ pub(crate) fn apply(rules: &SandboxRules, plan: &SandboxPlan) -> Result<(), Sand
             created = if rules.teammate_readable().contains(path) {
                 add_teammate_rule(created, path.as_path(), plan)?
             } else {
-                add_path_rule(created, path.as_path(), plan, EntryKind::Readable)?
+                add_path_rule(created, path.as_path(), plan, EntryKind::Readable, rules.cli_state())?
             };
         }
     }
 
     if plan.has_scope(SandboxScope::UnixPaths) {
         for path in rules.connectable() {
-            created = add_path_rule(created, path.as_path(), plan, EntryKind::Connectable)?;
+            created = add_path_rule(created, path.as_path(), plan, EntryKind::Connectable, rules.cli_state())?;
         }
     }
 

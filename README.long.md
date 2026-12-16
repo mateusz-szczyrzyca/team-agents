@@ -191,8 +191,8 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   delete a branch, and it can only read them in `full` (`git fsck` reports `badRefFiletype` for that symlink;
   `git config fsck.badRefFiletype ignore` silences it). Git in a sandboxed run gets `maintenance.auto=false` because
   automatic maintenance would write `packed-refs` at that top level (run `git maintenance` or `git gc` outside the
-  sandbox if you want it). Also writable: the task's temporary directory `tasks/<task>/tmp/` and, for `claude` and `opencode` only, the socket directory `/tmp/tam/<task>`; private build caches and Serena's home under `tasks/<task>/cache/`; the CLI's session/login directories named by its variables in the account environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GEMINI_CLI_HOME`, or for opencode `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`), `/dev/null`, `/dev/tty`, and terminal devices; and
-  `[sandbox] extra_writable`. A sandboxed run never writes the CLI's default directory (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`, `~/.config/opencode`, `~/.local/share/opencode`, `~/.local/state/opencode`, `~/.opencode`), which holds the human's own sessions and settings: an account of a sandboxed `claude`, `codex`, `agy` or `opencode` agent that does not set its variable makes the agent's task fail before the CLI starts, and the failure names the variable. `~/.opencode` (the opencode binary) is readable in `full` and never writable. A variable, an extra path or a symbolic link that leads into one of these directories is refused or not granted.
+  sandbox if you want it). Also writable: the task's temporary directory `tasks/<task>/tmp/` and, for `claude` and `opencode` only, the socket directory `/tmp/tam/<task>`; private build caches and Serena's home under `tasks/<task>/cache/`; the CLI's session/login directories named by its variables in the account environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, or for opencode `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`), for `agy` its fixed `~/.gemini`, `/dev/null`, `/dev/tty`, and terminal devices; and
+  `[sandbox] extra_writable`. A sandboxed run never writes the CLI's default directory (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`, `~/.config/opencode`, `~/.local/share/opencode`, `~/.local/state/opencode`, `~/.opencode`), which holds the human's own sessions and settings: an account of a sandboxed `claude`, `codex` or `opencode` agent that does not set its variable makes the agent's task fail before the CLI starts, and the failure names the variable. The one exception is `~/.gemini` for `agy` (`cli = "gemini"`): agy has no variable that moves its state, so its own runs (and no other CLI's) may write `~/.gemini`, all agy accounts of a host share that directory and its login, and `GEMINI_CLI_HOME` is not needed — an account that still sets it loads as before and the sandbox ignores it. `~/.opencode` (the opencode binary) is readable in `full` and never writable. A variable, an extra path or a symbolic link that leads into one of these directories is refused or not granted.
 - **Private build caches.** Before each sandboxed start the daemon creates `cache/cargo`, `cache/go`,
   `cache/go/pkg/mod`, `cache/go-build` and `cache/xdg` in the task's directory and sets `CARGO_HOME`, `GOPATH`,
   `GOMODCACHE`, `GOCACHE` and `XDG_CACHE_HOME` to those paths, overriding both account and secret environment values.
@@ -216,6 +216,56 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   task yet and stays in `/tmp` as an empty directory. `make` targets that take the test lock need its three paths
   granted by name: `[sandbox] extra_writable = ["/tmp/.make.command.lck", "/tmp/.make.command.lck.queue",
   "/tmp/.make.command.lck.progress"]` (a file entry is granted as one file; the queue is a directory).
+- **CLI settings repair.** Before each sandboxed run, the daemon copies executable CLI settings to
+  `records/<task>/runs/<run>/cli-settings/`, outside the writable task directory. Backup files have mode `0600`.
+  A retained baseline for each settings root is kept in `records/cli-settings-trusted/` (directories `0700`,
+  files `0600`). Short locks serialize baseline capture, checking and repair; runs sharing an account can execute
+  concurrently against the same trusted baseline. Before each launch, the daemon checks that baseline again;
+  late writes from detached processes are repaired and that launch fails before starting its CLI. These baselines
+  survive daemon restarts. The check is a point-in-time comparison: a detached process that survives its run
+  retains its sandbox write permissions and can change settings after the check but before the next CLI reads
+  them. The daemon does not contain all descendants with a PID namespace or subreaper, so settings repair
+  does not prevent that race.
+  To authorize intentional settings changes, finish all runs using those roots, remove
+  their retained baseline records (each JSON record names its root), and then edit the settings before launching
+  another sandboxed run. Do not remove a record while its run is active.
+  After the CLI stops, including cancellation or a process failure, changed settings are restored, new settings
+  are removed, and the run fails with `cli_settings_changed` and the affected paths in its failure reason.
+  Each such failure, including a refused launch after repairing late writes, records an error-level
+  `cli_settings_changed` log event with `task`, `run`, `agent` and `files`. The human receives one notification
+  naming the agent and the affected settings paths, with the usual failed status, repository, task title,
+  event time and team context. It tells the human to check the agent and resume with `agent resume <task>`.
+  This replaces the generic settings-failure notice; if a Git boundary refusal replaces that failure, the
+  refusal receives its own notice. A run that leaves these settings unchanged produces neither the settings
+  event nor its notification.
+  Claude protects `settings.json`, `settings.local.json`, `CLAUDE.md`, hooks, commands, agents, plugins and skills;
+  `.claude.json` protects only `mcpServers` and `projects.*.mcpServers`, retaining other session metadata.
+  These five paths relative to the effective Claude configuration directory are excluded:
+  `plugins/synced`, `plugins/store`, `plugins/.last_inuse_sweep`,
+  `plugins/plugin-directory-cache-v2.json` and `skills/synced`. Files under these paths are neither compared
+  nor repaired, including when neighboring protected files are repaired. The in-use markers of a plugin version,
+  `plugins/cache/<marketplace>/<plugin>/<version>/.in_use`, are left to the CLI as well: every Claude session
+  writes one there at start and removes it at exit, so runs of one account can overlap. A `.in_use` name at any
+  other place stays protected. A run can leave content there;
+  `skills/synced` holds skills the CLI loads. This accepted gap allows ordinary Claude synchronization;
+  separating synced state from trusted inputs belongs to a later item. Every other plugin and skill path
+  remains protected. Existing retained baseline records remain readable without rewriting them.
+  Codex protects `config.toml`, `AGENTS.md`, rules, skills, prompts, hooks and plugins. Gemini protects
+  `settings.json`, `GEMINI.md`, extensions, commands, hooks, policies, skills and agents. OpenCode protects
+  its XDG configuration directory, plus `OPENCODE_CONFIG_DIR` and `OPENCODE_CONFIG` when set. The `node_modules`
+  directory in each OpenCode configuration directory is left to the CLI: OpenCode installs its plugin SDK's
+  dependencies there, with npm's executable links in `node_modules/.bin`, which would otherwise fail every run.
+  Files there are neither compared nor repaired, so a run can leave content there that later OpenCode runs load
+  (the same accepted gap as Claude's synced plugins). `package.json` beside it, which names what the CLI installs,
+  stays protected.
+  Account directory overrides use trimmed, non-empty absolute paths, matching the sandbox. Invalid optional
+  OpenCode overrides are ignored. With `CLAUDE_CONFIG_DIR` set to an absolute path, only that directory's
+  `.claude.json` is protected; the human's `~/.claude.json` is left alone. Empty Claude MCP server maps
+  are equivalent to absent maps, including within project entries.
+  Session files outside these roots are retained, and `off` does not
+  copy, compare or restore settings. Baseline settings containing symlinks or exceeding 64 MiB, 8192 entries or
+  32 directory levels refuse launch. Whole-root oversized or unreadable additions are restored from the original copy.
+  Partial plugin and skill repair shares these limits and stops on comparison errors; launches require a clean baseline check.
 - **Readable places (`full` only, besides writable places).** System directories (`/usr`, `/bin`, `/sbin`, `/lib*`,
   `/etc`, `/opt`, `/proc`, `/sys`, `/dev`, `/var`, `/snap` where present) and the useful subdirectories of `/run`
   (`/run/systemd`, `/run/resolvconf`, `/run/NetworkManager`, `/run/dbus`, `/run/lock`; `/run` as a whole and
@@ -249,6 +299,9 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   `writes` and `full`; it grants no file read, write or execute rights. `writes` keeps pathname socket connections
   unrestricted; adding a connect-only place does not activate `unix_paths` there. Old rules files without the list
   still load. Sandboxed runs connect to their daemon-owned bus socket through this list.
+- **A CLI's own fixed state.** The internal sandbox rules format also accepts an optional `cli_state` list: the
+  protected CLI directories that the run may write because its CLI cannot move them (only `~/.gemini` for `agy`).
+  The daemon writes it only for an `agy` run; old rules files without it still load.
 - **Never a silent unrestricted fallback.** If the host OS is not Linux, or the kernel lacks the Landlock level needed
   for `writes` (or for `full`), the run does not start: the task fails with a message naming what is missing and how to
   set `sandbox = "off"` for that agent. A missing optional scope does not stop the run; `agent status <task>` and
@@ -2186,7 +2239,9 @@ task's directory to `records/<task>/` when the daemon starts; an open question k
 word without them (`ANSWERED`, `*ANSWERED*`) stays unanswered, and the daemon sends a notification that names the file and
 the right form, once for each saved version. Answers saved in the file while the run that asked is still going — the file is there from the
 moment the agent wrote it — are taken up when that run ends with its questions; `agent answer` refuses a task that is still
-running and says so. A run that ends `DONE` or `SLEEPING` while the questions file it was told to use is open, and was
+running and says so. If that run ends without asking them (no status, a crash, a restart of the daemon), a copy you
+already saved is kept for the next run: when it asks the same number again, your answer is taken as soon as it ends with
+its questions. Only a copy you have not changed is removed before the next run. A run that ends `DONE` or `SLEEPING` while the questions file it was told to use is open, and was
 written or changed during that run, is taken as `QUESTIONS` (a stale open file left from before the run is not asked
 and stays untouched). Likewise, a lead woken to put the checks question has it put to you when that run ends `DONE` or
 `SLEEPING`, so any answers saved during the run are adopted too. Answering `a)` to a plan question settles the `DONE` the asked run reported directly — no new run starts, except for a coordinator. An answer such as `ok — a) go on as it is` or `OK, a` counts as option `a)` too, while `ok — b)` still sends the run back once more. A task that waits for answers is not stopped, paused or resumed: answer it first. Every
@@ -2317,7 +2372,7 @@ The daemon logs its selection as `merge_queue_next`, with `repo`, `pr`, and the 
 
 Before the merge, the daemon brings an approved per-item PR up to the current base itself, without a model: when the base moved, it merges the base into the item's branch (`Merge <base> into <branch> before merging #<pr>`), pushes the merge commit, and starts the harness's own gate on that head (`merge_base_updated` records the old and the new head). While the holder's task runs, or its worktree has a change to a tracked file, nothing is merged: the daemon waits and logs the reason once. Without a release table, the approval stays valid across this clean merge only: a commit the holder adds after the approval, or a merge of the base that carries a change of its own (a conflict resolution, an edited file), sends the item back to review. A merge conflict is aborted, leaves the branch as it was and goes to the conflict flow with the holder, whose worktree has the branch out, in place of the lead. GitHub is asked to merge exactly the head the gate passed on; a refusal because the head moved is not retried blindly, the next look reads the branch and the gate again.
 
-For checks before review, round descriptions, approved base updates, delivery checks and the start of each new item, the daemon reads the base directly from the repository's `origin` with `git ls-remote origin refs/heads/<base>` and fetches that exact commit. These decisions use the commit ID throughout, even if a run moves a local ref meanwhile. `refs/remotes/origin/<base>` is only a cache: a different cached commit is set back and logged as `base_ref_moved`, with `repo`, `base`, `found`, `remote` and the `task` that last ran in that repository when known, including pool workers whose requests have already settled. A missing cache is initialised without a warning. A missing remote branch or a failed remote lookup stops that decision through the existing git failure path; there is no fallback to a local base branch. This applies with the sandbox off too. A merge-conflict cycle retains one authoritative base commit across its automatic passes, including publication ancestry checks and pull-request description refreshes. A merge whose second parent is outside that snapshot causes one fresh remote lookup before its changes are classified; only clean merges of confirmed base commits are exempt from review. The snapshot is discarded when the cycle merges, reopens review or asks the human, when the PR is observed closed, or when the team is removed; a daemon restart also resolves it afresh.
+For checks before review, round descriptions, approved base updates, delivery checks and the start of each new item, the daemon reads the base directly from the repository's `origin` with `git ls-remote origin refs/heads/<base>` and fetches that exact commit. These decisions use the commit ID throughout, even if a run moves a local ref meanwhile. `refs/remotes/origin/<base>` is only a cache: a cached commit that is merely behind the remote (the base advanced by a merge) is brought forward silently; any other cached commit is set back and logged as `base_ref_moved`, with `repo`, `base`, `found`, `remote` and the `task` that last ran in that repository when known, including pool workers whose requests have already settled. A missing cache is initialised without a warning. A missing remote branch or a failed remote lookup stops that decision through the existing git failure path; there is no fallback to a local base branch. This applies with the sandbox off too. A merge-conflict cycle retains one authoritative base commit across its automatic passes, including publication ancestry checks and pull-request description refreshes. A merge whose second parent is outside that snapshot causes one fresh remote lookup before its changes are classified; only clean merges of confirmed base commits are exempt from review. The snapshot is discarded when the cycle merges, reopens review or asks the human, when the PR is observed closed, or when the team is removed; a daemon restart also resolves it afresh.
 
 When an approved per-item PR fails its gate after the harness merges the base, its holder receives a fix pass before the fix is reviewed again. The saved state records the failed gate separately from the real review approvals. These passes use the gate send-back allowance and do not consume the review-fix allowance. Older state files remain readable and begin with no recorded base-gate fixes.
 
@@ -2893,7 +2948,8 @@ named by `Cargo.lock`, with Cargo's checksum checks. Verified code can still rea
 These are known limits of write confinement, not additional readable or network restrictions.
 
 The gates of all the tasks wait in one queue in the daemon and run one at a time on the machine, in the order they were
-asked; the command waits for its turn and then for the gate (at most 16 wait; the next is refused). The command is stopped,
+asked; the command waits for its turn and then for the gate (at most 16 wait; the next is refused). A reviewer's or
+investigator's gate whose run has ended is dropped at its turn without running (logged as `gate_dropped`). The command is stopped,
 with everything it started, after `gate_timeout_minutes` (default 30, counted from the start of the command, not from its
 turn in the queue) and is recorded as failed. The daemon runs the command with `TEST_LOCK_WAIT=1`, so a gate that finds
 the machine's test lock held by another test run waits in line for it instead of being refused; `tools/test-lock.sh` marks
@@ -2906,7 +2962,7 @@ in `tasks/<task>/gate-<n>.log`. That log contains only the command’s output. T
 `gate-<n>.verification.json` records the judged `head` and `sandbox` mode (`writes` or `off`) without changing the
 strict `gate.json` format; reused results retain their original mode. Missing companions on old gates mean the mode
 is unknown. The daemon also logs sandboxed gates as `sandbox_applied`; private wrapper diagnostics are kept outside
-the command’s writable paths in `gate-<n>.sandbox`. A gate that does not pass also keeps the full output of each of its steps: the daemon copies the `build/gate/<step>.log` files of its checkout, which is removed when the gate ends, to `tasks/<task>/gate-<n>.<step>.log`, and names each copy in the last lines of `gate-<n>.log` as `full log: tasks/<task>/gate-<n>.<step>.log`. A file over 20 MiB keeps its last 20 MiB after a first line `[first <k> bytes cut]`. Symbolic links and other files that are not regular files are not copied, and a file is never read through a link or past its length at the open. A step named `list` is copied as `gate-<n>._list.log`, because `gate-<n>.list.log` is the gate's own census listing; a step whose name starts with `_` is copied with one more `_` in front, so that no two copies share a name. A copy that fails is logged as `gate_log_copy_failed` and does not change the result. The preceding record is kept in `tasks/<task>/gate-previous.json` to disclose a
+the command’s writable paths in `gate-<n>.sandbox`. A gate that does not pass also keeps the full output of each of its steps: the daemon copies the `build/gate/<step>.log` files of its checkout, which is removed when the gate ends, to `tasks/<task>/gate-<n>.<step>.log`, and names each copy in the last lines of `gate-<n>.log` as `full log: tasks/<task>/gate-<n>.<step>.log`. A file over 20 MiB keeps its last 20 MiB after a first line `[first <k> bytes cut]`. Symbolic links and other files that are not regular files are not copied, and a file is never read through a link or past its length at the open. A step named `list` is copied as `gate-<n>._list.log`, because `gate-<n>.list.log` is the gate's own census listing; a step whose name starts with `_` is copied with one more `_` in front, so that no two copies share a name. A copy that fails is logged as `gate_log_copy_failed` and does not change the result. When the gate ran in the sandbox and a kept step log shows refused file access (`Permission denied` or `PermissionDenied`), the daemon ends `gate-<n>.log` with a note for the agent, which `agent gate` shows last (`prompts/harness/run/gate-sandbox-refusals.md`): the gate's sandbox is the daemon's and no branch changes it, a test may write only inside the checkout and under `$TMPDIR`, test paths come from `TMPDIR` or the checkout, and a change that needs a new grant is split — the grant first, merged and running in the daemon, then the code that uses it — through a question to the human. The note does not change the result; a note that cannot be written is logged as `gate_log_copy_failed`. The preceding record is kept in `tasks/<task>/gate-previous.json` to disclose a
 second-run pass; older task directories without that optional file remain readable. A tree is not clean when a file is changed or untracked, when a merge waits to be committed
 or when the gate itself changed the tree or `HEAD`: such a gate may run, but its pass is not a pass of the commit. A run
 that waits for its own gate is never cut by the watchdog. The command succeeds for a pass and fails (status 1) for a
@@ -2918,8 +2974,12 @@ there twice in a row is answered with its last failure: the command says the sam
 `gate-<n>.log` holds that gate's output and ends with a line `gate: not run again: ...` that says why and what to do (for
 a failure: fix the cause and commit, or, when the failure is not caused by the change, say so in the questions file; once
 the human answers a question of the task, the next gate runs, and a failure before that answer is not answered with
-again: the failures count from 1 after the answer). A gate that the busy test lock still refused (a gate command that does not wait in line exits with 75 and says "another tests are running now") ran no check and does not count: it is neither a failure nor a pass of the commit, it does not reset the count of the failures before it, and the next gate runs. A new commit, a changed tree or a changed command runs the gate again. The daemon logs each such
-answer as `checks_decided` with `outcome` `gate_reused`, the `head`, the `gate` it repeats (`passed`, `failed` or
+again: the failures count from 1 after the answer). A pass is shared between the tasks of a team: when the last gate of another task of the same team
+passed on the same commit with the same command, a gate asked on a clean tree at that commit is answered with that pass,
+and its last line names the task whose gate ran (`... in the gate of task <task> ...`); a failure is answered only to
+the task whose gate failed. A gate that the busy test lock still refused (a gate command that does not wait in line exits with 75 and says "another tests are running now") ran no check and does not count: it is neither a failure nor a pass of the commit, it does not reset the count of the failures before it, and the next gate runs. A new commit, a changed tree or a changed command runs the gate again. The daemon logs each such
+answer as `checks_decided` with `outcome` `gate_reused`, the `head`, `from_task` (the task whose pass it repeats, empty
+for the task's own gate), the `gate` it repeats (`passed`, `failed` or
 `timed_out`) and the `failures` in a row. The daemon remembers the last gates in memory only: after a restart of the
 daemon the first gate of each task runs again. Details: [`docs/architecture.md`](docs/architecture.md), "The gate".
 

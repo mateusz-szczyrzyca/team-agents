@@ -31,7 +31,11 @@ fn gate_finished_event_upgrade_preserves_old_logs_links_search_and_cursor() {
 
     let raw = Connection::open(&path).unwrap();
     let version_after: i64 = raw.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
-    assert_eq!(version_after, 78);
+    assert_eq!(
+        version_after,
+        i64::from(agent_runtime::history::schema::MIGRATIONS.last().unwrap().version)
+    );
+    assert!(version_after >= 78);
 
     let links: (i64, i64, String) = raw
         .query_row("SELECT * FROM daemon_log_rounds", [], |row| {

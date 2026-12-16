@@ -111,6 +111,9 @@ struct RawRules {
     /// Raw teammate entries among `readable`, opened without following a link; absent in older documents.
     #[serde(default)]
     teammate_readable: Vec<String>,
+    /// Protected CLI directories that are the run's own CLI state (#875); absent in rules written before it.
+    #[serde(default)]
+    cli_state: Vec<String>,
 }
 
 /// Validates a list of raw path strings from `field` as [`AbsolutePath`]s.
@@ -144,6 +147,9 @@ pub struct SandboxRules {
     scopes: Vec<SandboxScope>,
     /// Entries of `readable` that are teammates' entries, opened without following a link.
     teammate_readable: Vec<AbsolutePath>,
+    /// Protected CLI directories that the run may write because they are its own CLI's fixed state, such as agy's
+    /// `~/.gemini` (#875). Each is also listed in `writable`; empty for every other CLI.
+    cli_state: Vec<AbsolutePath>,
 }
 
 impl SandboxRules {
@@ -159,6 +165,12 @@ impl SandboxRules {
         &self.teammate_readable
     }
 
+    /// The protected CLI directories that this run may write because they are its own CLI's fixed state (#875).
+    #[must_use]
+    pub fn cli_state(&self) -> &[AbsolutePath] {
+        &self.cli_state
+    }
+
     /// Parses and validates a JSON rules document.
     ///
     /// # Errors
@@ -170,6 +182,7 @@ impl SandboxRules {
             return Err(RulesError::UnsupportedVersion { version: raw.version });
         }
         let connectable = validate_paths("connectable", raw.connectable)?;
+        let cli_state = validate_paths("cli_state", raw.cli_state)?;
         let writable = validate_paths("writable", raw.writable)?;
         let readable = raw
             .readable
@@ -186,6 +199,7 @@ impl SandboxRules {
             connectable,
             scopes: scope_set.into_iter().collect(),
             teammate_readable,
+            cli_state,
         })
     }
 

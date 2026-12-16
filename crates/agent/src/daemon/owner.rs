@@ -21,6 +21,7 @@ mod bus_records;
 mod census;
 mod check_checkout;
 mod checkpoint;
+mod cli_settings;
 mod commit_reminder;
 mod context_reminder;
 mod controls;
@@ -866,6 +867,10 @@ pub(super) struct Owner {
     done_exempt: HashSet<TaskId>,
     /// Member-wait notices already logged for each lead and item; rearmed when that lead's next run starts.
     waits_told: HashSet<(TaskId, agent_core::ids::ItemId)>,
+    /// The last branch tip told to the coordinator for each member task's `MemberFinished` notice, so a repeat DONE at
+    /// the same tip posts no new notice and wakes nobody. Held in memory only: after a restart one repeated notice may
+    /// come again.
+    member_finished_tips: HashMap<TaskId, CommitId>,
     /// The file of the machine's test lock (`TEST_LOCK_FILE`, read when the daemon starts); a test run started in a
     /// task's worktree holds its run from being cut.
     test_lock_file: PathBuf,
@@ -1050,6 +1055,7 @@ impl Owner {
             overdue_cuts: HashMap::new(),
             done_exempt: HashSet::new(),
             waits_told: HashSet::new(),
+            member_finished_tips: HashMap::new(),
             commit_cut: HashSet::new(),
             logged_tip_folds: HashSet::new(),
             test_lock_file: std::env::var_os("TEST_LOCK_FILE")
@@ -2135,6 +2141,13 @@ impl Owner {
         sandbox: Option<SandboxRunContext>,
         run_span: tracing::Span,
     ) {
+        let settings_reporter = cli_settings::Reporter::new(
+            self,
+            &task,
+            sandbox
+                .as_ref()
+                .map_or(job.identity.name(), |context| context.agent.as_str()),
+        );
         self.request_runs.insert(task.clone(), job.run.clone());
         let engine = self.parts.engine.clone();
         let cancel = self.shutdown.child_token();
@@ -2165,6 +2178,9 @@ impl Owner {
                 let result = engine
                     .run_held_with_sandbox(job, account.as_ref(), sandbox.as_ref(), &cancel, &hold)
                     .await;
+                if let Err(EngineError::CliSettingsChanged { files }) = &result {
+                    settings_reporter.report(&cleanup_job, files).await;
+                }
                 super::bus_host::finish(host, &cleanup_job, &home, &bus_failures).await;
                 result
             }
@@ -2213,6 +2229,10 @@ impl Owner {
         &mut self,
         joined: Result<(JoinId, Result<RunVerdict, EngineError>), JoinError>,
     ) -> Result<(), OwnerError> {
+        let mut failure_notice = match &joined {
+            Ok((_, Err(EngineError::CliSettingsChanged { .. }))) => cli_settings::FailureNotice::SettingsReported,
+            _ => cli_settings::FailureNotice::Generic,
+        };
         let (id, outcome) = match joined {
             Ok((id, Ok(verdict))) => (id, Outcome::Verdict(Box::new(verdict))),
             Ok((id, Err(error))) => (id, Outcome::Failed(error_chain(&error))),
@@ -2226,6 +2246,8 @@ impl Owner {
         let outcome = match self.task_git.check(&task) {
             Err(refusal) => {
                 self.task_git.acknowledge(&task);
+                // The replacement failure has not been reported by the settings reporter.
+                failure_notice = cli_settings::FailureNotice::Generic;
                 Outcome::Failed(refusal.failure_reason())
             }
             Ok(()) => outcome,
@@ -2281,7 +2303,7 @@ impl Owner {
                 RunVerdict::Finished(run) => self.finished(&task, *run).await,
                 RunVerdict::Interrupted { session } => self.interrupted(&task, session).await,
             },
-            Outcome::Failed(reason) => self.failed(&task, reason).await,
+            Outcome::Failed(reason) => self.fail_run(&task, reason, failure_notice).await,
         };
         if !self.parked.contains_key(&task) {
             self.release_run_worktree_targets(&task);
@@ -2400,6 +2422,16 @@ impl Owner {
 
     /// A run that could not be carried out: its task fails.
     async fn failed(&mut self, task: &TaskId, reason: String) -> Result<(), OwnerError> {
+        self.fail_run(task, reason, cli_settings::FailureNotice::Generic).await
+    }
+
+    /// Fails a run; a settings failure already sent its specific notice before joining.
+    async fn fail_run(
+        &mut self,
+        task: &TaskId,
+        reason: String,
+        notice: cli_settings::FailureNotice,
+    ) -> Result<(), OwnerError> {
         // Ordinary tasks remain failed; an unanswered opinion retains its bounded replacement request.
         self.halts.remove(task);
         let located = self.locate(task)?;
@@ -2426,8 +2458,17 @@ impl Owner {
         )?;
         self.move_to(task, &located.team, TaskStatus::Failed, &mut events)?;
         self.hangs.remove(task);
-        self.commit(task, &located, now, events, Some(Notice::RunFailed { reason }))
-            .await?;
+        self.commit(
+            task,
+            &located,
+            now,
+            events,
+            match notice {
+                cli_settings::FailureNotice::Generic => Some(Notice::RunFailed { reason }),
+                cli_settings::FailureNotice::SettingsReported => None,
+            },
+        )
+        .await?;
         if let Some(pulls) = self.pulls.clone() {
             self.retry_opinion(&pulls, &located.team, task, agent_core::state::OpinionFailure::Failed)
                 .await?;
@@ -3140,7 +3181,12 @@ impl Owner {
             self.look_at(&located.team);
             return Ok(());
         }
-        self.after_run(task, located, end, message)
+        let tip = if self.would_queue_member_finished(task, located, end, message)? {
+            self.member_branch_tip(task, located).await
+        } else {
+            None
+        };
+        self.after_run_with_tip(task, located, end, message, tip)
     }
 
     /// Sends the answer of investigation `inv`, given by the investigator `located` runs, to the agent that holds the task

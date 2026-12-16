@@ -942,6 +942,8 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::FindingsShown,
             LogEvent::RecordsMoved,
             LogEvent::GateFinished,
+            LogEvent::GateDropped,
+            LogEvent::MemberFinishedRepeat,
         ] {
             daemon.clock.advance(time::Duration::seconds(1));
             tracing::info!(event = variant.as_str(), variant_name = variant.as_str(), "info event");
@@ -1014,6 +1016,7 @@ fn emit_the_names_of_the_daemon_causes(daemon: &Daemon) {
         LogEvent::SandboxUnavailable,
         LogEvent::BusHostFailed,
         LogEvent::PackedRefsNotRelocated,
+        LogEvent::CliSettingsChanged,
         LogEvent::BaseRefMoved,
     ] {
         daemon.clock.advance(time::Duration::seconds(1));
@@ -1370,6 +1373,7 @@ async fn record_gate_failure_events(dir: &Path, history: History) {
             .enqueue(crate::daemon::gate::GateJob {
                 task: task(1),
                 team: team_id(0),
+                role: agent_core::kinds::Role::Solo,
                 worktree: wt,
                 command: cmd(script),
                 timeout,
@@ -1450,6 +1454,7 @@ async fn record_gate_lock_wait_event(history: History) {
         .enqueue(crate::daemon::gate::GateJob {
             task: task(1),
             team: team_id(0),
+            role: agent_core::kinds::Role::Solo,
             worktree: abs(&worktree),
             command: agent_core::config::CommandLine::try_from(vec![
                 "sh".to_owned(),
@@ -1544,6 +1549,7 @@ echo '{"rust-suites":{"fixture":{"testcases":{"a":{"ignored":false}}}}}'
         .enqueue(crate::daemon::gate::GateJob {
             task: task(1),
             team: team_id(0),
+            role: agent_core::kinds::Role::Solo,
             worktree: abs(&worktree),
             command: cmd("echo 'Summary [0.1s] 0 tests run: 0 passed, 0 skipped'"),
             timeout: Duration::from_secs(5),
@@ -1851,10 +1857,13 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     record_sandbox_events(&mut observed).await;
     bus_host_events::record_bus_host_failed(&mut observed).await;
     packed_refs_events::record_packed_refs_not_relocated(&mut observed).await;
+    cli_settings_events::record_cli_settings_changed(&mut observed).await;
     super::base_ref_tests::record_base_ref_moved(&mut observed).await;
     git_boundary_events::record_git_boundary_refused(&mut observed).await;
 
     crate::daemon::owner::records_tests::record_records_moved(&mut observed).await;
+    record_gate_dropped(&mut observed).await;
+    record_member_finished_repeat(&mut observed).await;
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
     assert_eq!(
@@ -2135,6 +2144,7 @@ async fn record_gate_plan_unreadable(observed: &mut BTreeSet<LogEvent>) {
         .enqueue(crate::daemon::gate::GateJob {
             task: task(1),
             team: team_id(0),
+            role: agent_core::kinds::Role::Solo,
             worktree: abs(&tree),
             command: agent_core::config::CommandLine::try_from(vec!["true".to_owned()]).unwrap(),
             timeout: Duration::from_secs(5),
@@ -2333,6 +2343,7 @@ impl SandboxEventFixture {
 }
 
 mod bus_host_events;
+mod cli_settings_events;
 mod git_boundary_events;
 mod packed_refs_events;
 
@@ -2476,6 +2487,7 @@ async fn record_gate_log_copy_failure(history: History) {
         .enqueue(crate::daemon::gate::GateJob {
             task: task(1),
             team: team_id(0),
+            role: agent_core::kinds::Role::Solo,
             worktree: abs(&worktree),
             command,
             timeout: Duration::from_secs(30),
@@ -2542,6 +2554,178 @@ fn assert_gate_log_copy_failure(logs: &[agent_core::log::LogEntry], observed: &m
     assert_eq!(finished.task(), Some(&task(1)));
     assert_eq!(finished.team(), Some(&team_id(0)));
     observed.insert(LogEvent::GateFinished);
+}
+
+/// A team state whose reviewer task 4 ran and ended with `DONE`.
+fn ended_reviewer_state() -> agent_core::state::State {
+    let mut state = crate::fixtures::team_state();
+    let (_, mut reviewer) = state.find_task_mut(&task(4)).unwrap();
+    reviewer
+        .begin_run(crate::fixtures::run(4), crate::fixtures::at(1), None)
+        .unwrap();
+    reviewer
+        .end_run(
+            crate::fixtures::at(2),
+            agent_core::state::RunEnd::Reported {
+                outcome: agent_core::status::RunOutcome::Done,
+            },
+        )
+        .unwrap();
+    state
+}
+
+/// Provokes [`LogEvent::GateDropped`] by queuing a reviewer's gate whose run has ended in the shared state.
+async fn record_gate_dropped(observed: &mut BTreeSet<LogEvent>) {
+    use std::str::FromStr;
+
+    use agent_core::config::{AbsolutePath, Secrets};
+    use agent_core::history::MaxTextBytes;
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup, TracingReporter};
+    use agent_runtime::store::Home;
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let abs = |path: &Path| AbsolutePath::from_str(path.to_str().unwrap()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&abs(&dir.path().canonicalize().unwrap()));
+    let store = Arc::new(agent_runtime::store::StateStore::open(home.clone()).await.unwrap());
+    store.save(&ended_reviewer_state()).await.unwrap();
+
+    let clock = crate::testing::ManualClock::new(crate::fixtures::at(0));
+    let db = HistoryDb::open(&home.history_file(), MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+    let (gate_queue, gate_rx) = crate::daemon::gate::GateQueue::new();
+    let (events, _unused) = tokio::sync::broadcast::channel(16);
+    let gate_shutdown = tokio_util::sync::CancellationToken::new();
+    let gate_parts = crate::daemon::gate::GateParts {
+        store,
+        clock: SharedClock::new(clock),
+        events,
+        agent_binary_dir: abs(dir.path()),
+        agent_path: vec![abs(Path::new("/usr/bin")), abs(Path::new("/bin"))],
+        stop_grace: Duration::from_secs(5),
+        lock_wait_limit: crate::daemon::gate::LOCK_WAIT_LIMIT,
+    };
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    gate_queue
+        .enqueue(crate::daemon::gate::GateJob {
+            task: task(4),
+            team: team_id(0),
+            role: agent_core::kinds::Role::Reviewer,
+            worktree: abs(&home.worktree_dir(&crate::fixtures::repo(), &task(4))),
+            command: agent_core::config::CommandLine::try_from(vec!["true".to_owned()]).unwrap(),
+            timeout: Duration::from_secs(30),
+            answered_at: None,
+            cancel: tokio_util::sync::CancellationToken::new(),
+            hold: None,
+            reply,
+        })
+        .unwrap();
+    let policy = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\n",
+    )
+    .unwrap();
+    let gate_task = tokio::spawn(
+        crate::daemon::gate::run_configured(
+            gate_rx,
+            gate_parts,
+            started.history.clone(),
+            crate::daemon::gate::GateConfiguration::from(&policy),
+            gate_shutdown.clone(),
+        )
+        .with_subscriber(dispatch),
+    );
+    let failure = answer
+        .await
+        .unwrap()
+        .expect_err("an ended reviewer's gate must be dropped");
+    assert_eq!(failure.kind, agent_core::protocol::FailureKind::Conflict);
+    gate_shutdown.cancel();
+    gate_task.await.unwrap();
+    started.writer.close().unwrap();
+
+    let logs = Reader::open(&home.history_file()).unwrap().daemon_logs().unwrap();
+    let row = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::GateDropped)
+        .expect("a dropped reviewer gate must be recorded as gate_dropped");
+    assert_eq!(row.level(), LogLevel::Info);
+    assert_eq!(row.task(), Some(&task(4)));
+    assert_eq!(row.team(), Some(&team_id(0)));
+    observed.insert(LogEvent::GateDropped);
+}
+
+/// Provokes [`LogEvent::MemberFinishedRepeat`] by running a member that reports DONE twice at the same branch tip.
+async fn record_member_finished_repeat(observed: &mut BTreeSet<LogEvent>) {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "sleep"),
+            normal("claude-1", "done,done"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        true,
+    )
+    .await;
+    rig.wake_sleeping_teams();
+    rig.start().await;
+    let (team, tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+        .await;
+
+    rig.state_where("first DONE to finish and wake the coordinator", |state| {
+        let coordinator = state.find_task(&tasks[0]).unwrap().member;
+        let member = state.find_task(&tasks[1]).unwrap().member;
+        member.status() == agent_core::status::TaskStatus::Waiting
+            && member.runs().len() == 1
+            && coordinator.status() == agent_core::status::TaskStatus::Waiting
+            && coordinator.runs().len() == 2
+    })
+    .await;
+
+    let request = agent_core::protocol::SayRequest {
+        target: Target::Task(tasks[1].clone()),
+        text: agent_core::protocol::SayText::try_from("Please check once more.".to_owned()).unwrap(),
+    };
+    crate::Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(Client::Cli, Command::Say(request))
+        .await
+        .unwrap();
+
+    rig.state_where("member to finish its second DONE at the same tip", |state| {
+        let member = state.find_task(&tasks[1]).unwrap().member;
+        member.status() == agent_core::status::TaskStatus::Waiting && member.runs().len() == 2
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let row = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::MemberFinishedRepeat)
+        .expect("a repeat DONE at the same tip must be recorded as member_finished_repeat");
+    assert_eq!(row.level(), LogLevel::Info);
+    assert_eq!(row.team(), Some(&team));
+    assert_eq!(row.task(), Some(&tasks[1]));
+    observed.insert(LogEvent::MemberFinishedRepeat);
 }
 
 /// Records the names of the events that reach the subscriber, for the test of a warning that has no daemon history.

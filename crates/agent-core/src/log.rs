@@ -147,6 +147,8 @@ pub enum LogEvent {
     GateLogCopyFailed,
     /// A gate ended with a record (`task`, `team`, `head`, `outcome`, `log`).
     GateFinished,
+    /// A queued gate was not run because the reviewer's or investigator's run that asked for it has ended (`task`, `team`).
+    GateDropped,
     /// The daemon's state file or the activity log of a task cannot be saved.
     StateSaveFailed,
     /// A questions file is missing or not valid, or cannot be prepared, watched or opened.
@@ -377,10 +379,16 @@ pub enum LogEvent {
     /// the run proceeds anyway. Fields: `task`, `run`, `common`, `reason` (`busy`, `unexpected`, `io_error`,
     /// `task_failed`), and optionally `operation` and `error`.
     PackedRefsNotRelocated,
+    /// A sandboxed run changed protected CLI settings and the changes were undone. Fields: `task`, `run`,
+    /// `agent`, `files`.
+    CliSettingsChanged,
     /// A base cache differed from the server and was repaired. Fields: `repo`, `base`, `found`, `remote`, `task`.
     BaseRefMoved,
     /// The captured gate summary does not match the judged commit's runnable test count.
     TestCensusMismatch,
+    /// A member reported DONE again at a tip its coordinator was already told of; no notice was sent.
+    /// Fields: `team`, `task`, `item`, `head`.
+    MemberFinishedRepeat,
 }
 
 impl Keyword for LogEvent {
@@ -412,6 +420,7 @@ impl LogEvent {
             | Self::TeamNotStarted
             | Self::NotificationFailed
             | Self::SandboxUnavailable
+            | Self::CliSettingsChanged
             | Self::BusHostFailed => LogLevel::Error,
             Self::CliOutputUnreadable
             | Self::RunEndedWithoutStatus
@@ -469,11 +478,13 @@ impl LogEvent {
             | Self::MembersTraded
             | Self::FindingsShown
             | Self::RunNoToolRetry
+            | Self::MemberFinishedRepeat
             | Self::TeamRemoved
             | Self::RoundChanged
             | Self::ItemPhaseChanged
             | Self::TaskStatusChanged
             | Self::GateFinished
+            | Self::GateDropped
             | Self::RunStarted
             | Self::RunEnded
             | Self::TaskWaitsForAgent

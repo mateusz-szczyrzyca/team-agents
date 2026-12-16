@@ -33,6 +33,10 @@ const LISTING_BUFFER_BYTES: usize = 8192;
 /// The most of a step's log that is kept. The end of a long log holds the failure, so the start is what is cut.
 const KEPT_BYTES: u64 = 20 * 1024 * 1024;
 
+/// What a kept step log says when the sandbox refused a file access: the message of `EACCES` and the name Rust's
+/// `io::ErrorKind` gives it in a `Debug` print.
+const REFUSAL_MARKERS: [&[u8]; 2] = [b"Permission denied", b"PermissionDenied"];
+
 /// Why one step log could not be kept. Each variant names the file the failure happened to.
 #[derive(Debug, thiserror::Error)]
 enum KeepError {
@@ -78,6 +82,15 @@ enum KeepError {
         #[source]
         source: io::Error,
     },
+    /// The copy cannot be read back to look for refused file access.
+    #[error("cannot read the kept step log {path:?}")]
+    Scan {
+        /// The kept copy.
+        path: PathBuf,
+        /// The operating system's reason.
+        #[source]
+        source: io::Error,
+    },
     /// The copy is not named at the end of the gate log.
     #[error("cannot name the kept step log in the gate log {path:?}")]
     AppendLine {
@@ -107,6 +120,7 @@ impl KeepError {
             | Self::Open { path, .. }
             | Self::Name { path }
             | Self::Copy { path, .. }
+            | Self::Scan { path, .. }
             | Self::AppendLine { path, .. }
             | Self::Worker { path, .. } => path,
         }
@@ -116,9 +130,11 @@ impl KeepError {
 /// Copies the step logs of the checkout at `checkout` into the directory of `task`, as `<stem>.<step>.log` next to
 /// `log` (the gate's own log, `<stem>.log`), and names each copy at the end of `log`.
 ///
+/// Returns the steps whose kept log shows refused file access ([`REFUSAL_MARKERS`]), in the order they were kept.
+///
 /// A failure is logged and the rest is still kept: the gate's outcome does not depend on the copies, and the cause of
 /// a failed gate is already in its own log. A checkout with no `build/gate/` has no step logs to keep.
-pub(super) async fn keep(checkout: &Path, log: &Path, task: &TaskId) {
+pub(super) async fn keep(checkout: &Path, log: &Path, task: &TaskId) -> Vec<String> {
     let worker_checkout = checkout.to_path_buf();
     let worker_log = log.to_path_buf();
     let worker_task = task.clone();
@@ -126,59 +142,75 @@ pub(super) async fn keep(checkout: &Path, log: &Path, task: &TaskId) {
     // reported here, not on that thread: a blocking thread does not carry this task's log subscriber or span.
     let kept = tokio::task::spawn_blocking(move || keep_all(&worker_checkout, &worker_log, &worker_task)).await;
     match kept {
-        Ok(errors) => {
+        Ok(Kept { refused, errors }) => {
             for error in &errors {
                 report(task, error);
             }
+            refused
         }
-        Err(source) => report(
-            task,
-            &KeepError::Worker {
-                path: log.to_path_buf(),
-                source,
-            },
-        ),
+        Err(source) => {
+            report(
+                task,
+                &KeepError::Worker {
+                    path: log.to_path_buf(),
+                    source,
+                },
+            );
+            Vec::new()
+        }
     }
 }
 
-/// Keeps every step log of the checkout and returns the failures, in the order they happened. A failure of one is
-/// returned and the others are still kept.
-fn keep_all(checkout: &Path, log: &Path, task: &TaskId) -> Vec<KeepError> {
+/// What keeping the step logs of a checkout came to.
+#[derive(Debug, Default)]
+struct Kept {
+    /// The steps whose kept log shows refused file access, in the order they were kept.
+    refused: Vec<String>,
+    /// The failures, in the order they happened.
+    errors: Vec<KeepError>,
+}
+
+/// Keeps every step log of the checkout and returns the steps whose log shows refused file access and the failures. A
+/// failure of one is returned and the others are still kept.
+fn keep_all(checkout: &Path, log: &Path, task: &TaskId) -> Kept {
     let directory_path = STEP_LOG_DIRS
         .iter()
         .fold(checkout.to_path_buf(), |path, part| path.join(part));
     let directory = match open_step_directory(checkout) {
         Ok(Some(directory)) => directory,
         // A script that wrote no step log has none to keep.
-        Ok(None) => return Vec::new(),
+        Ok(None) => return Kept::default(),
         Err(source) => {
-            return vec![KeepError::Directory {
-                path: directory_path,
-                source,
-            }];
+            return Kept {
+                refused: Vec::new(),
+                errors: vec![KeepError::Directory {
+                    path: directory_path,
+                    source,
+                }],
+            };
         }
     };
-    let mut errors = Vec::new();
+    let mut kept = Kept::default();
     let mut buffer = [MaybeUninit::<u8>::uninit(); LISTING_BUFFER_BYTES];
     let mut entries = RawDir::new(&directory, &mut buffer[..]);
     while let Some(entry) = entries.next() {
         match entry {
-            Ok(entry) => {
-                if let Err(error) = keep_one(&directory, &directory_path, &entry, log, task) {
-                    errors.push(error);
-                }
-            }
+            Ok(entry) => match keep_one(&directory, &directory_path, &entry, log, task) {
+                Ok(Some(step)) => kept.refused.push(step),
+                Ok(None) => {}
+                Err(error) => kept.errors.push(error),
+            },
             Err(source) => {
                 // The listing cannot go on past a failed read: the entries not yet listed are not kept.
-                errors.push(KeepError::List {
+                kept.errors.push(KeepError::List {
                     path: directory_path,
                     source: source.into(),
                 });
-                return errors;
+                return kept;
             }
         }
     }
-    errors
+    kept
 }
 
 /// Opens `build/gate` of the checkout, each component from the descriptor of the one before, with no link followed.
@@ -219,27 +251,28 @@ fn report(task: &TaskId, error: &KeepError) {
     );
 }
 
-/// Copies one entry of the step-log directory when it is a `<step>.log` regular file.
+/// Copies one entry of the step-log directory when it is a `<step>.log` regular file. Returns the step when its kept
+/// log shows refused file access.
 fn keep_one(
     directory: &OwnedFd,
     directory_path: &Path,
     entry: &RawDirEntry<'_>,
     log: &Path,
     task: &TaskId,
-) -> Result<(), KeepError> {
+) -> Result<Option<String>, KeepError> {
     // A directory or a link is not a step log. An entry whose type the file system does not give is decided by the
     // open handle below.
     if !matches!(entry.file_type(), FileType::RegularFile | FileType::Unknown) {
-        return Ok(());
+        return Ok(None);
     }
     let file_name = entry.file_name();
     // A name that is not UTF-8 is not of the form `<step>.log`, so it is not a step log.
     let Ok(name) = file_name.to_str() else {
-        return Ok(());
+        return Ok(None);
     };
     // Only `<step>.log` files are step logs; anything else in the directory is not part of the gate's output.
     let Some(step) = name.strip_suffix(".log").filter(|step| !step.is_empty()) else {
-        return Ok(());
+        return Ok(None);
     };
     let log_stem = log
         .file_stem()
@@ -253,7 +286,8 @@ fn keep_one(
         path: step_path.clone(),
         source,
     })?;
-    copy_open_capped(&mut input, length, &log.with_file_name(&kept_name)).map_err(|source| KeepError::Copy {
+    let kept_path = log.with_file_name(&kept_name);
+    copy_open_capped(&mut input, length, &kept_path).map_err(|source| KeepError::Copy {
         path: step_path,
         source,
     })?;
@@ -261,7 +295,22 @@ fn keep_one(
     append(log, &line).map_err(|source| KeepError::AppendLine {
         path: log.to_path_buf(),
         source,
-    })
+    })?;
+    // The copy is read back, not the checkout's file: the copy is the daemon's own and holds what the agent will read.
+    let refused = shows_refusals(&kept_path).map_err(|source| KeepError::Scan {
+        path: kept_path,
+        source,
+    })?;
+    Ok(refused.then(|| step.to_owned()))
+}
+
+/// Whether the file at `path` holds one of the [`REFUSAL_MARKERS`].
+fn shows_refusals(path: &Path) -> io::Result<bool> {
+    // The copy is at most [`KEPT_BYTES`] and is read on a blocking thread: reading it whole keeps the search simple.
+    let bytes = std::fs::read(path)?;
+    Ok(REFUSAL_MARKERS
+        .iter()
+        .any(|marker| bytes.windows(marker.len()).any(|window| window == *marker)))
 }
 
 /// The part of a kept step-log name that stands for `step`, so that the names of the copies are distinct and none is

@@ -5,7 +5,9 @@ use agent_core::ids::{AgentName, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::Variables;
-use agent_core::state::{ItemPhase, Member, MergeMode, OpinionStage, PrNumber, Round, RoundLife, Team, Timestamp};
+use agent_core::state::{
+    ItemPhase, ItemProgress, Member, MergeMode, OpinionStage, PrNumber, Round, RoundLife, Team, Timestamp,
+};
 use agent_core::status::TaskStatus;
 use agent_runtime::github::{GitHubError, Outlook};
 use agent_runtime::process::error_chain;
@@ -539,7 +541,7 @@ impl Owner {
             },
             Some(ItemPhase::InProgress { assignee, .. })
                 if assignee.as_str() != lead.agent().name()
-                    && finished_member(team, assignee).is_some()
+                    && item.is_some_and(|progress| finished_member(team, assignee, progress).is_some())
                     && let Some(pr) = lead_branch_pr(team, lead) =>
             {
                 // The member finished while a pull request of the lead's branch was open: the round waits for that
@@ -603,27 +605,19 @@ impl Owner {
     }
 }
 
-/// The member `assignee` of `team` with its role when it ended its newest run with DONE: it finished the work of its
-/// item and waits for the lead. `None` for another member, or one whose newest run ended otherwise.
+/// The member `assignee` of `team` with its role when it finished `progress`, the item it holds, and waits for the lead:
+/// its DONE since the item was last sent back, see `crate::daemon::pr::holder_reported_done`. `None` for another member,
+/// or one that did not finish.
 pub(super) fn finished_member<'team>(
     team: &'team Team,
     assignee: &AgentName,
+    progress: &ItemProgress,
 ) -> Option<(agent_core::kinds::Role, &'team Member)> {
     team.crew()
         .roster()
         .into_iter()
         .find(|(_, member)| member.agent().agent_name().as_str() == assignee.as_str())
-        .filter(|(_, member)| {
-            matches!(
-                member.runs().last().map(agent_core::state::Run::state),
-                Some(agent_core::state::RunState::Ended {
-                    end: agent_core::state::RunEnd::Reported {
-                        outcome: agent_core::status::RunOutcome::Done
-                    },
-                    ..
-                })
-            )
-        })
+        .filter(|(_, member)| crate::daemon::pr::holder_reported_done(team, progress, member))
 }
 
 /// The pull request of an item of the lead's branch that is in review or approved: the branch its head is on. `None`

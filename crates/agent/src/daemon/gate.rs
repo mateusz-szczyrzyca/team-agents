@@ -21,11 +21,13 @@ use std::time::Duration;
 use agent_core::config::{AbsolutePath, Build, CommandLine, EnvName, InvalidValue, Program, Verify};
 use agent_core::history::{EventRecord, HistoryEvent, LostCause, LostKind, Record};
 use agent_core::ids::{TaskId, TeamId};
+use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::protocol::{Event, EventKind, Failure, FailureKind, Reply};
 use agent_core::state::{CommitId, GateOutcome, GateRecord, GateResult, GateTree, InvalidTimestamp, Timestamp};
 use agent_runtime::clock::SharedClock;
 use agent_runtime::git::{CommitIdentity, Git, GitError, MergeState, Revision, TreeState};
+use agent_runtime::harness_prompts::HarnessPrompts;
 use agent_runtime::history::{CaptureKind, History, log_outside_call};
 use agent_runtime::process::{ExitReport, ProcessError, ProcessSpec, Supervisor, error_chain};
 use agent_runtime::run::HoldGuard;
@@ -117,6 +119,9 @@ pub(super) struct GateJob {
     pub(super) task: TaskId,
     /// The task's team.
     pub(super) team: TeamId,
+    /// The task's role in its team. A reviewer's or an investigator's gate is dropped at its turn when the run that
+    /// asked for it has ended; the other roles always run.
+    pub(super) role: Role,
     /// The live worktree from which the judged commit is read.
     pub(super) worktree: AbsolutePath,
     /// The repository's gate command.
@@ -288,6 +293,9 @@ pub(super) enum GateError {
     /// The task was stopped, or the daemon is shutting down, before the gate was over.
     #[error("the gate was cancelled: its task was stopped or the daemon is shutting down")]
     Cancelled,
+    /// The reviewer or investigator run that asked for this queued gate has ended before its turn came.
+    #[error("the run that asked for this gate has ended; the gate was not run")]
+    RunEnded,
     /// Git cannot say what the worktree has out.
     #[error("the gate cannot run in {worktree:?}: git cannot read the worktree")]
     Git {
@@ -417,10 +425,10 @@ pub(super) enum GateError {
 
 impl GateError {
     /// What the client is told: a refusal when the gate itself or its configuration is wrong, a conflict when it was
-    /// cancelled, an internal failure for the rest.
+    /// cancelled or dropped because the run that asked for it has ended, an internal failure for the rest.
     fn failure(&self) -> Failure {
         let kind = match self {
-            Self::Cancelled => FailureKind::Conflict,
+            Self::Cancelled | Self::RunEnded => FailureKind::Conflict,
             Self::PlanUnreadable { .. }
             | Self::Git { .. }
             | Self::Start { .. }
@@ -457,6 +465,7 @@ impl GateError {
                 // The refusal already includes the parser text in the required repair instruction.
                 Self::PlanUnreadable { .. } => self.to_string(),
                 Self::Cancelled
+                | Self::RunEnded
                 | Self::Output { .. }
                 | Self::OutputLimit
                 | Self::CensusQueueFull
@@ -537,6 +546,8 @@ fn answer_allows_reuse(outcome: GateOutcome, answered_at: Option<Timestamp>, fin
 /// The last gate of a task that gated its commit (the tree was clean before and after it), as far as a gate asked again
 /// is concerned.
 struct LastGate {
+    /// The team of the task whose gate it is: a pass answers the gates of other tasks of that team only.
+    team: TeamId,
     /// The commit it gated.
     head: CommitId,
     /// The command it ran: a gate asked with another command (`agents.toml` changed) is run.
@@ -545,6 +556,16 @@ struct LastGate {
     record: GateRecord,
     /// How many gates ran and failed in a row on `head` with `command`, this one included; 0 when it passed.
     failures: u32,
+}
+
+/// A gate that answers a gate asked again without running, as [`Service::reusable`] found it.
+struct Reused {
+    /// The record of the gate that ran, with its log.
+    record: GateRecord,
+    /// How many gates ran and failed in a row on its commit; 0 when it passed.
+    failures: u32,
+    /// The other task whose gate passed on the same commit; `None` when the gate was the asking task's own.
+    from: Option<TaskId>,
 }
 
 /// The task and wait-mark path watched for a gate command that may wait in line for the machine test lock.
@@ -723,6 +744,8 @@ struct Service {
     last: HashMap<TaskId, LastGate>,
     /// Shared daemon factory binding task and verification Git commands to recorded creation identities.
     task_git: agent_runtime::git::task::TaskGit,
+    /// The harness's texts, for the note a failed sandboxed gate gets about refused file access. `None` adds no note.
+    texts: Option<Arc<HarnessPrompts>>,
 }
 
 impl Service {
@@ -743,7 +766,15 @@ impl Service {
             next_log: HashMap::new(),
             last: HashMap::new(),
             task_git,
+            texts: None,
         }
+    }
+
+    /// The same service, ending the log of a failed sandboxed gate whose step logs show refused file access with the
+    /// sandbox's contract from `texts`.
+    fn with_texts(mut self, texts: Arc<HarnessPrompts>) -> Self {
+        self.texts = Some(texts);
+        self
     }
 
     /// Uses the daemon's shared [`agent_runtime::git::task::TaskGit`] factory so refusals fail the owning task as well as the gate.
@@ -775,7 +806,13 @@ impl Service {
     async fn serve(&mut self, job: GateJob) {
         let span = tracing::error_span!("gate", team = %job.team, task = %job.task);
         let outcome = self.execute(&job).instrument(span.clone()).await;
-        let GateJob { task, reply, hold, .. } = job;
+        let GateJob {
+            task,
+            team,
+            reply,
+            hold,
+            ..
+        } = job;
         // The run's silence is counted from here on: whatever the client does with the answer is the run's own.
         drop(hold);
         let answer = match outcome {
@@ -788,6 +825,13 @@ impl Service {
                         task = %task,
                         error = %error_chain(&error),
                         "a gate was not run or not recorded"
+                    );
+                } else if matches!(error, GateError::RunEnded) {
+                    tracing::info!(
+                        event = LogEvent::GateDropped.as_str(),
+                        task = %task,
+                        team = %team,
+                        "a queued gate was dropped because its run has ended"
                     );
                 } else if let GateError::Verification {
                     source: VerificationError::SandboxUnavailable { .. },
@@ -828,11 +872,39 @@ impl Service {
         }
     }
 
+    /// Drops a queued reviewer or investigator gate when the shared state shows its task has no live run.
+    async fn check_asking_run_live(&self, job: &GateJob) -> Result<(), GateError> {
+        if !matches!(job.role, Role::Reviewer | Role::Investigator) {
+            return Ok(());
+        }
+        match self.parts.store.load().await {
+            Ok(state) => {
+                if state
+                    .find_task(&job.task)
+                    .and_then(|found| found.member.current_run())
+                    .is_none()
+                {
+                    return Err(GateError::RunEnded);
+                }
+            }
+            Err(error) => {
+                // A state-read failure falls back to running the gate so a live run's gate is not dropped.
+                tracing::warn!(
+                    task = %job.task,
+                    error = %error_chain(&error),
+                    "could not read shared state to check whether the asking run is still live; the gate will run"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Runs the gate of `job`: looks at the worktree, runs the command and records the result.
     async fn execute(&mut self, job: &GateJob) -> Result<GateRecord, GateError> {
         if job.cancel.is_cancelled() {
             return Err(GateError::Cancelled);
         }
+        self.check_asking_run_live(job).await?;
         match try_read_plan(&job.worktree).await {
             Ok(None | Some(_)) => {}
             Err(PlanFileError::Parse { source, .. }) => {
@@ -859,9 +931,8 @@ impl Service {
             })
             .inspect_err(|error| self.record_capture_loss_or_clock(job, started_at.as_ref().ok().copied(), error))?;
         let answered_at = job.answered_at;
-        if let Some(last) = self.reusable(job, &before, answered_at) {
-            let (record, failures) = (last.record.clone(), last.failures);
-            return self.reuse(job, record, failures).await;
+        if let Some(reused) = self.reusable(job, &before, answered_at) {
+            return self.reuse(job, reused).await;
         }
         let (log, log_text) = self.open_log(&job.task).await?;
         let (mode, mut outcome, finished_at, after) = self
@@ -1128,9 +1199,34 @@ impl Service {
             .inspect_err(|error| self.record_capture_loss(job, finished_at, error))?;
         // The step logs are read from the checkout, which the caller removes once this returns.
         if !matches!(outcome, GateOutcome::Passed) {
-            step_logs::keep(checkout.checkout().as_path(), log, &job.task).await;
+            let refused = step_logs::keep(checkout.checkout().as_path(), log, &job.task).await;
+            if checkout.sandbox_plan().is_some() && !refused.is_empty() {
+                self.explain_refusals(job, log, &refused).await;
+            }
         }
         Ok((outcome, finished_at, after))
+    }
+
+    /// Ends the log `log` of a failed sandboxed gate with the sandbox's contract, for the `steps` whose full log shows
+    /// refused file access. The note only explains the failure: when it cannot be written, that is logged and the gate's
+    /// outcome stands.
+    async fn explain_refusals(&self, job: &GateJob, log: &Path, steps: &[String]) {
+        let Some(texts) = &self.texts else {
+            return;
+        };
+        let written = match refusal_note(texts, steps) {
+            Ok(note) => append_note(log, &note).await.map_err(RefusalNoteError::Write),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = written {
+            tracing::warn!(
+                event = LogEvent::GateLogCopyFailed.as_str(),
+                task = %job.task,
+                path = %log.display(),
+                error = %error_chain(&error),
+                "the note about refused file access is not added to the gate log"
+            );
+        }
     }
 
     /// Executes one step and checks the daemon-owned sandbox diagnostics before trusting its output.
@@ -1198,15 +1294,57 @@ impl Service {
         Ok(result)
     }
 
-    /// The last gate of `job`'s task, when `job` is answered with it without running: the worktree is clean at the
-    /// commit that gate gated, the command is the same, and the gate passed or failed there [`FAILED_RUNS_PER_COMMIT`]
-    /// times in a row.
-    fn reusable(&self, job: &GateJob, before: &Inspected, answered_at: Option<Timestamp>) -> Option<&LastGate> {
-        let last = self.last.get(&job.task)?;
-        let same = before.tree == GateTree::Clean && last.head == before.head && last.command == job.command;
-        let settled = last.record.result.outcome == GateOutcome::Passed || last.failures >= FAILED_RUNS_PER_COMMIT;
-        let allowed = answer_allows_reuse(last.record.result.outcome, answered_at, last.record.result.finished_at);
-        (same && settled && allowed).then_some(last)
+    /// The gate `job` is answered with without running, and the other task whose gate it was (`None` when it is
+    /// `job`'s own). The worktree must be clean at the commit that gate gated and the command the same. `job`'s own last
+    /// gate is used when it passed or failed there [`FAILED_RUNS_PER_COMMIT`] times in a row; otherwise the last gate of
+    /// another task of the same team is used only when it passed: the same commit and command give the same result in
+    /// its verification checkout, while a failure of another task is that task's to settle. Separate teams and solo
+    /// agents each gate for themselves.
+    fn reusable(&self, job: &GateJob, before: &Inspected, answered_at: Option<Timestamp>) -> Option<Reused> {
+        if before.tree != GateTree::Clean {
+            return None;
+        }
+        let same = |last: &LastGate| last.head == before.head && last.command == job.command;
+        if let Some(last) = self.last.get(&job.task).filter(|last| same(last)) {
+            let settled = last.record.result.outcome == GateOutcome::Passed || last.failures >= FAILED_RUNS_PER_COMMIT;
+            let allowed = answer_allows_reuse(last.record.result.outcome, answered_at, last.record.result.finished_at);
+            if settled && allowed {
+                return Some(Reused {
+                    record: last.record.clone(),
+                    failures: last.failures,
+                    from: None,
+                });
+            }
+        }
+        self.last
+            .iter()
+            .filter(|(task, last)| {
+                **task != job.task
+                    && last.team == job.team
+                    && same(last)
+                    && last.record.result.outcome == GateOutcome::Passed
+            })
+            .max_by_key(|(_, last)| last.record.result.finished_at)
+            .map(|(task, last)| Reused {
+                record: last.record.clone(),
+                failures: 0,
+                from: Some(task.clone()),
+            })
+    }
+
+    /// Keeps `record`, the pass of another task on the commit `job` gates, as `job`'s task's last gate: its next gate on
+    /// the commit is answered by it even when the other task has moved on.
+    fn adopt_pass(&mut self, job: &GateJob, record: &GateRecord) {
+        self.last.insert(
+            job.task.clone(),
+            LastGate {
+                team: job.team.clone(),
+                head: record.result.head.clone(),
+                command: job.command.clone(),
+                record: record.clone(),
+                failures: 0,
+            },
+        );
     }
 
     /// Keeps `record` of a gate of `job` that ran, when it gated its commit: a gate that did not (the tree was not
@@ -1239,6 +1377,7 @@ impl Service {
         self.last.insert(
             job.task.clone(),
             LastGate {
+                team: job.team.clone(),
                 head: record.result.head.clone(),
                 command: job.command.clone(),
                 record: record.clone(),
@@ -1250,10 +1389,25 @@ impl Service {
     /// Answers `job` with `record` of the gate that ran, without running it: the answer gets a log of its own with the
     /// output of that gate and, as its last line, why it was not run again and what to do. The answer is saved as the
     /// task's record and told to the subscribers, as a gate that ran would be; the history keeps the gate that ran.
-    async fn reuse(&mut self, job: &GateJob, mut record: GateRecord, failures: u32) -> Result<GateRecord, GateError> {
+    /// A pass of another task is kept as this task's last gate too.
+    async fn reuse(&mut self, job: &GateJob, reused: Reused) -> Result<GateRecord, GateError> {
+        let Reused {
+            mut record,
+            failures,
+            from,
+        } = reused;
+        if from.is_some() {
+            self.adopt_pass(job, &record);
+        }
+        let from = from.as_ref();
         let (log, log_text) = self.open_log(&job.task).await?;
         let head = record.result.head.as_str().to_owned();
-        let note = if failures == 0 {
+        let note = if let Some(from) = from {
+            format!(
+                "gate: not run again: it passed on commit {head} at {} with the same command in the gate of task {from}, and the tree has not changed since; the output above is that gate's. A new commit is gated again.",
+                record.result.finished_at
+            )
+        } else if failures == 0 {
             format!(
                 "gate: not run again: it passed on commit {head} at {} with the same command, and the tree has not changed since; the output above is that gate's. A new commit is gated again.",
                 record.result.finished_at
@@ -1314,6 +1468,7 @@ impl Service {
             event = LogEvent::ChecksDecided.as_str(),
             outcome = "gate_reused",
             task = %job.task,
+            from_task = from.map_or("", TaskId::as_str),
             head = head.as_str(),
             gate = outcome_name(record.result.outcome),
             failures,
@@ -1576,6 +1731,39 @@ impl Service {
     }
 }
 
+/// Why the note about refused file access could not be added to a gate log.
+#[derive(Debug, thiserror::Error)]
+enum RefusalNoteError {
+    /// The names of the steps are not a value the text can take.
+    #[error("cannot name the steps in the note")]
+    Variables(#[source] agent_core::prompt::VariablesError),
+    /// The text of the note does not render.
+    #[error("cannot render the note")]
+    Render(#[source] agent_runtime::harness_prompts::RenderTextError),
+    /// The gate log cannot be appended to.
+    #[error("cannot append the note to the gate log")]
+    Write(#[source] io::Error),
+}
+
+/// The note for a gate whose `steps` show refused file access, rendered from `texts`.
+fn refusal_note(texts: &HarnessPrompts, steps: &[String]) -> Result<String, RefusalNoteError> {
+    let values = agent_core::prompt::Variables::new()
+        .with("steps", steps.join(", "))
+        .map_err(RefusalNoteError::Variables)?;
+    texts
+        .render(agent_core::prompt::HarnessPrompt::GateSandboxRefusals, &values)
+        .map_err(RefusalNoteError::Render)
+}
+
+/// Appends `note` to the gate log at `log`.
+async fn append_note(log: &Path, note: &str) -> io::Result<()> {
+    use tokio::io::AsyncWriteExt as _;
+
+    let mut file = tokio::fs::OpenOptions::new().append(true).open(log).await?;
+    file.write_all(note.as_bytes()).await?;
+    file.flush().await
+}
+
 /// What git says about the worktree at one moment: the commit it has out, and whether the tree is clean.
 struct Inspected {
     /// The commit the worktree has out.
@@ -1660,6 +1848,10 @@ fn absolute(path: &Path) -> Result<AbsolutePath, GateError> {
 ///
 /// Stopped gate jobs keep their queue position and return `conflict` without running.
 /// Active census requests are cancelled and cleaned up before shutdown returns.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the daemon's one call site hands over each part it owns; a struct of them would only be unpacked here"
+)]
 pub(super) async fn run_bound(
     mut jobs: mpsc::Receiver<GateJob>,
     mut census: mpsc::Receiver<census::CensusJob>,
@@ -1667,6 +1859,7 @@ pub(super) async fn run_bound(
     history: History,
     configuration: impl Into<GateConfiguration>,
     task_git: agent_runtime::git::task::TaskGit,
+    texts: Option<Arc<HarnessPrompts>>,
     shutdown: CancellationToken,
 ) {
     let configuration = configuration.into();
@@ -1675,6 +1868,9 @@ pub(super) async fn run_bound(
         .with_build(configuration.build)
         .with_verification(configuration.verify, probe_kernel())
         .with_task_git(task_git);
+    if let Some(texts) = texts {
+        service = service.with_texts(texts);
+    }
     let mut census_open = true;
     loop {
         tokio::select! {
@@ -1713,7 +1909,7 @@ pub(super) async fn run_configured_with_census(
     shutdown: CancellationToken,
 ) {
     let task_git = agent_runtime::git::task::TaskGit::new(parts.store.home().clone());
-    run_bound(jobs, census, parts, history, configuration, task_git, shutdown).await;
+    run_bound(jobs, census, parts, history, configuration, task_git, None, shutdown).await;
 }
 
 /// Runs the gate service without census requests for callers testing gate jobs alone.
