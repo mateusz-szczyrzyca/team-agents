@@ -2308,10 +2308,10 @@ async fn an_item_whose_branch_cannot_be_started_waits_and_the_daemon_goes_on() {
     f.status_is(&tasks[1], TaskStatus::Waiting).await;
     f.status_is(&tasks[0], TaskStatus::Waiting).await;
     f.stop().await.unwrap();
-    // The branch of the next item exists already, so git cannot start it again.
+    // A ref under the next item's branch name blocks git from creating it.
     git(
         &f.repo,
-        &["branch", &format!("agents/claude-1/{}-2.1", tasks[1]), "main"],
+        &["branch", &format!("agents/claude-1/{}-2.1/block", tasks[1]), "main"],
     );
     let mut state = f.state();
     {
@@ -2364,9 +2364,10 @@ async fn an_item_whose_branch_could_not_be_started_is_given_out_when_the_branch_
     })
     .await;
     f.stop().await.unwrap();
-    // The branch of the next item exists already, so git cannot start it until it is removed.
+    // A ref under the next item's branch name blocks git from creating it until it is removed.
     let next_branch = format!("agents/claude-1/{}-2.1", tasks[1]);
-    git(&f.repo, &["branch", &next_branch, "main"]);
+    let blocker = format!("{next_branch}/block");
+    git(&f.repo, &["branch", &blocker, "main"]);
     let mut state = f.state();
     {
         let mut team_mut = state.team_mut(&team).unwrap();
@@ -2389,7 +2390,7 @@ async fn an_item_whose_branch_could_not_be_started_is_given_out_when_the_branch_
     assert_eq!(f.runs(&tasks[1]), 1, "the item cannot start yet");
     assert_eq!(f.runs(&tasks[0]), 2, "the coordinator has nothing to do");
 
-    git(&f.repo, &["branch", "-D", &next_branch]);
+    git(&f.repo, &["branch", "-D", &blocker]);
     let prompt = f.prompt(&tasks[1], 2).await;
     f.stop().await.unwrap();
 
@@ -4227,4 +4228,61 @@ impl Fixture {
             return;
         }
     }
+}
+
+#[tokio::test]
+async fn a_pre_made_local_branch_at_the_base_tip_with_no_earlier_round_is_switched_to_and_starts_the_item() {
+    let mut f = Fixture::new(&[
+        investigator("inv-opus", "sleep"),
+        investigator("inv-codex", "sleep"),
+        investigator("inv-gemini", "sleep"),
+        normal("claude-1", "done"),
+    ]);
+    base_origin(&f);
+    f.start().await;
+    let (team, tasks) = f.start_team(&["inv-opus", "claude-1"], PARALLEL).await;
+    f.status_is(&tasks[1], TaskStatus::Waiting).await;
+    f.status_is(&tasks[0], TaskStatus::Waiting).await;
+    f.stop().await.unwrap();
+
+    let next_branch = format!("agents/claude-1/{}-2.1", tasks[1]);
+    git(&f.repo, &["branch", &next_branch, "main"]);
+    let mut state = f.state();
+    assert!(
+        state.team(&team).unwrap().round_of("2.1".parse().unwrap()).is_none(),
+        "item 2.1 has no earlier round"
+    );
+    {
+        let mut team_mut = state.team_mut(&team).unwrap();
+        let mut item = team_mut.item_mut("1.1".parse().unwrap()).unwrap();
+        item.advance(ItemPhase::InReview {
+            pr: PullRequest {
+                number: PrNumber::new(std::num::NonZeroU32::new(5).unwrap()),
+                branch: format!("agents/claude-1/{}-1.1", tasks[1]).parse().unwrap(),
+                opened_at: Timestamp::now(&agent_runtime::clock::SystemClock).unwrap(),
+            },
+            reviews: Vec::new(),
+        })
+        .unwrap();
+    }
+    std::fs::write(f.home.state_file(), state.to_json().unwrap()).unwrap();
+
+    f.start().await;
+    let prompt = f.prompt(&tasks[1], 2).await;
+    f.stop().await.unwrap();
+
+    assert!(
+        prompt
+            .strip_prefix("# YOUR SESSION GOES ON\n")
+            .is_some_and(|rest| rest.contains("# A NEW ITEM FOR YOU: 2.1")),
+        "{prompt}"
+    );
+    assert_eq!(
+        git(&f.worktree(&tasks[1]), &["rev-parse", "--abbrev-ref", "HEAD"]),
+        next_branch
+    );
+    assert_eq!(
+        git(&f.worktree(&tasks[1]), &["rev-parse", "HEAD"]),
+        git(&f.repo, &["rev-parse", "main"])
+    );
 }

@@ -1340,7 +1340,9 @@ impl Owner {
     }
 
     /// Starts the branch of an item in the worktree of the member that is given it. A revert or cherry-pick that the run
-    /// before left finished is quit first; one with changes in the tree is kept, and the item waits for it.
+    /// before left finished is quit first; one with changes in the tree is kept, and the item waits for it. A branch of
+    /// the item that the worktree still has, from an earlier assignment of the same item, is switched to and keeps its
+    /// commits; it is not brought up to the base.
     async fn switch_branch(
         &self,
         repo: &agent_core::config::RepoName,
@@ -1379,6 +1381,22 @@ impl Owner {
                 "a finished revert or cherry-pick was cleared before the next item"
             ),
             PickCleared::Kept(kind) => return Ok(SwitchStep::Kept(kind)),
+        }
+        let kept = git
+            .local_branches()
+            .await
+            .map_err(SwitchError::Git)?
+            .contains(&assigned.branch);
+        if kept {
+            git.switch_branch(&assigned.branch).await.map_err(SwitchError::Git)?;
+            tracing::info!(
+                event = LogEvent::WorktreeSwitched.as_str(),
+                task = %assigned.task,
+                item = %assigned.item,
+                kept = "branch",
+                "the item's branch was kept in the worktree and is switched to"
+            );
+            return Ok(SwitchStep::Switched);
         }
         let start = Revision::Commit(self.base_tip(repo, &git, &base).await.map_err(SwitchError::Git)?);
         git.switch_new_branch(&assigned.branch, &start)

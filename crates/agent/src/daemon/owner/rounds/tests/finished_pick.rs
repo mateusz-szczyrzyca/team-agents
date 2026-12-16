@@ -295,3 +295,56 @@ async fn a_switch_that_goes_through_forgets_the_refusals_warned_for_its_task() {
     assert_eq!(cleared.len(), 1, "{cleared:#?}");
     assert_eq!(field(&cleared[0], "cleared"), "revert");
 }
+
+/// The first run of the member: commits its item, then creates the branch of item 1.2 with a commit and switches back,
+/// leaving that branch kept in the worktree as from an earlier assignment.
+const LEAVE_THE_NEXT_BRANCH: &str = r#"set -eu
+export GIT_AUTHOR_NAME=Fake GIT_AUTHOR_EMAIL=fake@example.com GIT_COMMITTER_NAME=Fake GIT_COMMITTER_EMAIL=fake@example.com
+commit() { git -c commit.gpgsign=false commit -q "$@"; }
+exclude="$(git rev-parse --git-path info/exclude)"
+mkdir -p "$(dirname "$exclude")"
+echo '.fake-*' >> "$exclude"
+echo item > work-1.txt
+git add work-1.txt
+commit -m 'Work of the item'
+cur="$(git rev-parse --abbrev-ref HEAD)"
+next="${cur%-1.1}-1.2"
+git switch -q -c "$next"
+echo kept > kept.txt
+git add kept.txt
+commit -m 'Kept work'
+git switch -q "$cur"
+"#;
+
+// Rule: when the branch of a member's next item already exists in its worktree, the daemon switches to it and keeps
+// its commits instead of failing with `already exists`.
+#[tokio::test]
+async fn the_branch_an_item_kept_in_the_worktree_is_switched_to_with_its_commits() {
+    let mut rig = rig_running("script:leave,work", LEAVE_THE_NEXT_BRANCH).await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], CHAIN, MergeMode::Autopilot, None).await;
+    let next = rig.prompt(&tasks[0], 2).await;
+    rig.stop().await.unwrap();
+
+    assert!(!next.is_empty(), "the next item was not started");
+    let failed = rows(&rig, LogEvent::GitCallFailed);
+    assert!(
+        !failed
+            .iter()
+            .any(|row| row.fields().get("item").and_then(serde_json::Value::as_str) == Some("1.2")),
+        "unexpected GitCallFailed for item 1.2: {failed:#?}"
+    );
+    let switched = rows(&rig, LogEvent::WorktreeSwitched);
+    assert_eq!(switched.len(), 1, "{switched:#?}");
+    assert_eq!(switched[0].level(), LogLevel::Info);
+    assert_eq!(switched[0].task(), Some(&tasks[0]));
+    assert_eq!(field(&switched[0], "item"), "1.2");
+    assert_eq!(field(&switched[0], "kept"), "branch");
+    let branch = agent_core::decide::assign::dispatch::item_branch_name(
+        &"claude-1".parse().unwrap(),
+        &tasks[0],
+        "1.2".parse().unwrap(),
+    );
+    let log = git(&rig.worktree(&tasks[0]), &["log", "--format=%s", &branch]);
+    assert!(log.contains("Kept work"), "kept commit missing from {branch}:\n{log}");
+}
