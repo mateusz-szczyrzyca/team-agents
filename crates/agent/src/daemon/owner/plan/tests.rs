@@ -5322,3 +5322,60 @@ async fn two_check_batches_of_one_task_share_its_warm_build() {
         0
     );
 }
+
+#[tokio::test]
+async fn a_check_cut_off_while_it_builds_is_declared_and_does_not_send_the_run_back() {
+    let mut daemon = with_bounces(&solo_state(), 1);
+    let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+    std::fs::write(
+        daemon.home.config_file(),
+        config.replace("[plan]\nbounces = 1\n", "[plan]\nbounces = 1\ncheck_seconds = 1\n"),
+    )
+    .unwrap();
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(
+        dir.join(".agent/plan.md"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Build\n    Check: /bin/sh -c 'printf \"Compiling foo v0.1.0\\n\"; sleep 30'\n",
+    )
+    .unwrap();
+    daemon.start().await;
+
+    let state = daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+
+    let member = state.find_task(&task(1)).unwrap().member;
+    assert_eq!(member.runs().len(), 1);
+    let judgement = judgement_of(&daemon, "1.1");
+    assert_eq!(judgement.state, agent_core::plan::judge::JudgementState::Declared);
+    assert_eq!(
+        judgement.reason.as_deref(),
+        Some("not judged: the build ran past 1 seconds; the gate judges the commit")
+    );
+}
+
+#[tokio::test]
+async fn a_check_cut_off_after_its_tests_started_stays_a_mismatch() {
+    let mut daemon = with_bounces(&solo_state(), 0);
+    let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+    std::fs::write(
+        daemon.home.config_file(),
+        config.replace("[plan]\nbounces = 0\n", "[plan]\nbounces = 0\ncheck_seconds = 1\n"),
+    )
+    .unwrap();
+    let dir = daemon.scenario(1, "done-with-committed-inputs");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(
+        dir.join(".agent/plan.md"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Test\n    Check: /bin/sh -c 'printf \"running 1 test\\n\"; sleep 30'\n",
+    )
+    .unwrap();
+    daemon.start().await;
+
+    let _state = daemon.status_is(1, TaskStatus::Done).await;
+    daemon.stop().await.unwrap();
+
+    let judgement = judgement_of(&daemon, "1.1");
+    assert_eq!(judgement.state, agent_core::plan::judge::JudgementState::Mismatch);
+    assert_eq!(judgement.reason.as_deref(), Some("ran past 1 seconds"));
+}

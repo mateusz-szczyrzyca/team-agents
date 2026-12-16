@@ -1019,6 +1019,61 @@ pub fn request_check_outcome(result: &JudgementResult) -> CheckOutcome {
 /// What the reason of a check that ran past its limit starts with.
 const RAN_PAST: &str = "ran past ";
 
+/// First words of Cargo progress lines emitted while building before any test runs.
+///
+/// Output lines starting with `Finished`, `Running`, `Doc-tests`, `warning`, `error`, or anything
+/// else are intentionally excluded so that timeouts after compilation or with compiler diagnostics
+/// remain mismatches.
+const CARGO_BUILD_WORDS: &[&str] = &[
+    "Compiling",
+    "Checking",
+    "Downloading",
+    "Downloaded",
+    "Blocking",
+    "Updating",
+    "Locking",
+    "Adding",
+    "Building",
+];
+
+/// Reclassifies a step-check timeout whose tail shows only Cargo build progress lines as
+/// [`JudgementState::Declared`] so it does not send the run back.
+///
+/// A declared step is not judged again until it changes (`steps_to_judge_with`), and the gate judges the commit.
+/// A timeout with a compiler error or a warning in its tail stays a mismatch.
+pub fn declare_build_timeout(result: &mut JudgementResult) {
+    if result.state != JudgementState::Mismatch {
+        return;
+    }
+    let Some(reason) = result.reason.as_deref() else {
+        return;
+    };
+    if !reason.starts_with(RAN_PAST) {
+        return;
+    }
+    let mut has_non_empty_line = false;
+    for line in result.tail.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        has_non_empty_line = true;
+        let is_build_line = CARGO_BUILD_WORDS
+            .iter()
+            .any(|word| trimmed.strip_prefix(word).is_some_and(|rest| rest.starts_with(' ')));
+        if !is_build_line {
+            return;
+        }
+    }
+    if !has_non_empty_line {
+        return;
+    }
+    let new_reason = format!("not judged: the build {reason}; the gate judges the commit");
+    result.state = JudgementState::Declared;
+    result.reason = Some(new_reason);
+    result.tail = String::new();
+}
+
 /// Executes the check for `step` within `context`.
 ///
 /// # Errors
