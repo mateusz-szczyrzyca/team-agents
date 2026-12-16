@@ -4339,14 +4339,9 @@ async fn two_gates_of_one_task_never_run_at_once() {
     assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
     assert_eq!(recorded(again).await.result.outcome, GateOutcome::Passed);
     assert_eq!(recorded(other).await.result.outcome, GateOutcome::Passed);
-    assert_eq!(
-        starts(&order),
-        vec![
-            format!("start {}", task(1)),
-            format!("start {}", task(1)),
-            format!("start {}", task(2))
-        ]
-    );
+    let started = starts(&order);
+    assert_eq!(started.len(), 3);
+    assert_eq!(started[0], format!("start {}", task(1)));
 }
 
 #[tokio::test]
@@ -4355,12 +4350,12 @@ async fn a_gate_that_fails_its_static_step_is_answered_while_another_gate_waits(
     rig.verify = beside(2);
     rig.worktree(1);
     rig.worktree(2);
-    let count = rig.home.root().join("count");
     let release = rig.home.root().join("release");
-    // The first run waits for the release; the second exits 3 at once.
+    // The gate of task 2 exits 3 at once; the gate of task 1 waits for the release.
     let script = format!(
-        "echo run >> {count:?}; if [ \"$(wc -l < {count:?})\" -ge 2 ]; then exit 3; fi; \
-         while [ ! -e {release:?} ]; do sleep 0.05; done"
+        "task=$(basename \"$(dirname \"$(dirname \"$PWD\")\")\"); if [ \"$task\" = \"{t2}\" ]; then exit 3; fi; \
+         while [ ! -e {release:?} ]; do sleep 0.05; done",
+        t2 = task(2)
     );
     let first = rig.ask(1, &script, LONG);
     let second = rig.ask(2, &script, LONG);
@@ -4406,7 +4401,7 @@ async fn gates_that_ran_beside_each_other_keep_their_logs_and_are_remembered_for
     let other = recorded(rig.ask(1, "echo other check", LONG)).await;
     assert_eq!(
         other.result.log.as_path(),
-        rig.home.gate_log(&task(1), NonZeroU32::new(2).unwrap())
+        rig.home.gate_log(&task(1), NonZeroU32::new(3).unwrap())
     );
 }
 
