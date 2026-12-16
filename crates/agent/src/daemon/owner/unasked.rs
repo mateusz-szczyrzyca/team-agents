@@ -26,6 +26,9 @@ pub(super) enum Unasked {
     Checks,
     /// The run wrote or changed an open questions file at the task's next question number.
     File,
+    /// The run wrote or changed a file at the task's next question number that is not a questions file in the form:
+    /// the questions end sends the agent back to rewrite it.
+    Unparsed,
 }
 
 /// What a task's next questions file held when its run was planned.

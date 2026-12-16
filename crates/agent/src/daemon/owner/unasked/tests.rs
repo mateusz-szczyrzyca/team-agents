@@ -449,3 +449,99 @@ async fn an_already_adopted_checks_question_is_not_relayed_again() {
 
     assert_eq!(result, None);
 }
+
+/// A questions file in free form, without a `## 1.` question or a `**Verdict:**` field, as the agent of #923 wrote it.
+const UNPARSED_QUESTIONS: &str = "# Question on #918\n\nMay the exhaustive log-event test get one new entry?\n";
+
+/// Another free-form questions file whose text differs from [`UNPARSED_QUESTIONS`].
+const OTHER_UNPARSED_QUESTIONS: &str = "# Question on #918, again\n\nMay the test get the new entry, yes or no?\n";
+
+/// Ends a run of task 1 with `DONE` and returns what [`Owner::unasked_question`] finds, after `before` (if any) was on
+/// disk when the run was planned and `after` (if any) when it ended.
+async fn unasked_after_done(before: Option<&str>, after: &str) -> Option<(std::num::NonZeroU32, super::Unasked)> {
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let path = daemon.run_questions_file(1, 1);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    if let Some(before) = before {
+        std::fs::write(&path, before).unwrap();
+    }
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(1)).unwrap();
+    owner.remember_questions_at_start(&task(1)).await;
+    std::fs::write(&path, after).unwrap();
+
+    owner
+        .unasked_question(
+            &task(1),
+            &located,
+            &RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_questions_file_that_does_not_parse_written_during_a_done_run_is_unasked() {
+    use std::num::NonZeroU32;
+
+    use super::Unasked;
+
+    assert_eq!(
+        unasked_after_done(None, UNPARSED_QUESTIONS).await,
+        Some((NonZeroU32::MIN, Unasked::Unparsed))
+    );
+}
+
+#[tokio::test]
+async fn a_questions_file_that_does_not_parse_changed_during_a_done_run_is_unasked() {
+    use std::num::NonZeroU32;
+
+    use super::Unasked;
+
+    assert_eq!(
+        unasked_after_done(Some(UNPARSED_QUESTIONS), OTHER_UNPARSED_QUESTIONS).await,
+        Some((NonZeroU32::MIN, Unasked::Unparsed))
+    );
+}
+
+#[tokio::test]
+async fn an_unchanged_questions_file_that_does_not_parse_is_not_asked() {
+    assert_eq!(
+        unasked_after_done(Some(UNPARSED_QUESTIONS), UNPARSED_QUESTIONS).await,
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_questions_file_that_is_not_utf8_written_during_a_done_run_is_unasked() {
+    use std::num::NonZeroU32;
+
+    use agent_core::state::RunEnd;
+    use agent_core::status::RunOutcome;
+
+    use super::Unasked;
+
+    let daemon = Daemon::new(&solo_state(), None);
+    let path = daemon.run_questions_file(1, 1);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let located = owner.locate(&task(1)).unwrap();
+    owner.remember_questions_at_start(&task(1)).await;
+    std::fs::write(&path, [0xff_u8, 0xfe]).unwrap();
+
+    let result = owner
+        .unasked_question(
+            &task(1),
+            &located,
+            &RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .await;
+
+    assert_eq!(result, Some((NonZeroU32::MIN, Unasked::Unparsed)));
+}
