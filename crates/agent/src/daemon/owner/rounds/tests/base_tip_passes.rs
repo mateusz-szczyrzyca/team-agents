@@ -117,9 +117,12 @@ async fn a_team_life_pass_asks_the_server_once_for_the_base_of_a_merged_pr() {
     owner.look_at(&team);
     rig.github.merged_by_a_human(1);
 
-    let calls = recorded_calls(owner.parts.clock.clone(), async {
-        owner.team_life().await.unwrap();
-    })
+    let calls = recorded_calls(
+        owner.parts.clock.clone(),
+        Box::pin(async {
+            owner.team_life().await.unwrap();
+        }),
+    )
     .await;
 
     // The merge completes the item in this pass: fetching the merged base and carrying the round after it both read the
@@ -149,12 +152,15 @@ async fn a_merged_pr_completion_reads_the_base_tip_after_the_merge_within_a_pass
     let merged: CommitId = rig.remote_tip("main").parse().unwrap();
     assert_ne!(merged, before);
 
-    let calls = recorded_calls(owner.parts.clock.clone(), async {
-        owner
-            .complete_merged_elsewhere(&pulls, &team, &mut Look::default())
-            .await
-            .unwrap();
-    })
+    let calls = recorded_calls(
+        owner.parts.clock.clone(),
+        Box::pin(async {
+            owner
+                .complete_merged_elsewhere(&pulls, &team, &mut Look::default())
+                .await
+                .unwrap();
+        }),
+    )
     .await;
     assert_eq!(
         git(&tree, &["rev-parse", "refs/remotes/origin/main"]),
@@ -193,10 +199,13 @@ async fn a_pr_the_owner_merges_from_approval_fetches_the_base_tip_after_the_merg
 
     owner.base_tips.open();
     let before: CommitId = rig.remote_tip("main").parse().unwrap();
-    let calls = recorded_calls(owner.parts.clock.clone(), async {
-        assert_eq!(owner.base_tip(&lead.repo, &lead_git, &main).await.unwrap(), before);
-        owner.merge_approved(&pulls, &team, &mut Look::default()).await.unwrap();
-    })
+    let calls = recorded_calls(
+        owner.parts.clock.clone(),
+        Box::pin(async {
+            assert_eq!(owner.base_tip(&lead.repo, &lead_git, &main).await.unwrap(), before);
+            owner.merge_approved(&pulls, &team, &mut Look::default()).await.unwrap();
+        }),
+    )
     .await;
     let merged: CommitId = rig.remote_tip("main").parse().unwrap();
     assert_ne!(merged, before);
