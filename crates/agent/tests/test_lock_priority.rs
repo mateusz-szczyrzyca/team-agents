@@ -359,4 +359,28 @@ mod test_lock_priority {
         holder.release_and_wait();
         waiter_b.wait_stderr();
     }
+
+    #[test]
+    fn without_wait_the_priority_variable_has_no_effect() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let lock = dir.path().join("test.lck");
+        let held = dir.path().join("held");
+        let release = dir.path().join("release");
+
+        let holder = Holder::start(&lock, &held, &release);
+        let output = lock_script(&lock, None)
+            .env("TEST_LOCK_PRIORITY", "urgent")
+            .args(["runner", "true"])
+            .output()
+            .expect("run the lock without wait");
+
+        holder.release_and_wait();
+
+        assert_eq!(output.status.code(), Some(75), "expected busy exit 75");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stderr.contains("unknown TEST_LOCK_PRIORITY"),
+            "expected no priority warning without TEST_LOCK_WAIT, got: {stderr:?}"
+        );
+    }
 }
