@@ -453,3 +453,209 @@ async fn verification_checks_out_the_captured_commit_when_the_source_has_moved_o
     );
     verification.close().await.expect("cleanup");
 }
+
+use std::os::unix::fs::PermissionsExt as _;
+
+use agent_core::config::Verify;
+
+use crate::git::{CommitIdentity, Git};
+
+/// Creates a repository with one commit below `fixture/source` and returns its path and its head.
+async fn committed_source(fixture: &Path) -> (PathBuf, CommitId) {
+    let source = fixture.join("source");
+    std::fs::create_dir(&source).expect("source directory");
+    git(&source, &["init", "-q"]).await;
+    std::fs::write(source.join("README"), "pinned").expect("tracked source");
+    git(&source, &["add", "README"]).await;
+    git(&source, &["commit", "-qm", "Initial"]).await;
+    let head: CommitId = git(&source, &["rev-parse", "HEAD"]).await.parse().expect("commit");
+    (source, head)
+}
+
+/// The verification policy of a fixture without sandbox and with the given `keep_target`.
+fn unsandboxed_policy(keep_target: bool) -> Verify {
+    let config = Config::from_toml_str(&format!(
+        "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\nkeep_target = {keep_target}\n"
+    ))
+    .expect("policy");
+    *config.verify()
+}
+
+/// Prepares a checkout of `head` in `directory` whose build directory is the shared `warm` one.
+async fn prepare_warm(
+    fixture: &Path,
+    source: &Path,
+    head: &CommitId,
+    policy: Verify,
+    directory: &Path,
+    warm: &Path,
+) -> VerificationCheckout {
+    let request = VerificationRequest {
+        directory: absolute(directory),
+        source: absolute(source),
+        head: head.clone(),
+        policy,
+        test_lock: absolute(&fixture.join("test.lock")),
+        temporary_root: absolute(fixture),
+        support: KernelSupport::NoLandlock,
+    };
+    let git = Git::new(
+        absolute(source),
+        CommitIdentity::new("Verification".into(), "verification@example.com".into(), None),
+    );
+    VerificationCheckout::prepare_inner(request, git, None, Some(absolute(warm)))
+        .await
+        .expect("prepare with warm build")
+}
+
+/// The private environment of a checkout, as the commands of its check receive it.
+fn environment_of(verification: &VerificationCheckout, fixture: &Path) -> BTreeMap<&'static str, PathBuf> {
+    let spec = verification
+        .process_spec(
+            ProcessSpec {
+                program: Program::from_str("/bin/true").expect("program"),
+                args: vec![],
+                env: BTreeMap::new(),
+                working_dir: absolute(fixture),
+                stdout_file: fixture.join("stdout"),
+                stderr_file: fixture.join("stderr"),
+            },
+            &absolute(Path::new("/bin")),
+        )
+        .expect("spec");
+    let root = verification
+        .directory()
+        .as_path()
+        .parent()
+        .expect("task directory")
+        .to_path_buf();
+    checked_environment(&spec, &root, verification.directory().as_path())
+}
+
+#[tokio::test]
+async fn a_warm_build_directory_moves_into_each_checkout_and_back() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let (source, head) = committed_source(fixture.path()).await;
+    let root = fixture.path().join("verify/task");
+    let warm = fixture.path().join("verify/check-build/task");
+    let policy = unsandboxed_policy(false);
+
+    let first = prepare_warm(fixture.path(), &source, &head, policy, &root.join("0"), &warm).await;
+    let directory = first.directory().as_path().to_path_buf();
+    let paths = environment_of(&first, fixture.path());
+    assert_eq!(paths["CARGO_TARGET_DIR"], directory.join("build/target"));
+    std::fs::write(paths["CARGO_TARGET_DIR"].join("previous-build"), "build").expect("build marker");
+    std::fs::write(paths["CARGO_HOME"].join("previous-download"), "download").expect("download marker");
+    first.close().await.expect("cleanup");
+    assert!(!directory.exists());
+    assert!(warm.join("target/previous-build").exists());
+    assert!(warm.join("cargo-home/previous-download").exists());
+
+    let second = prepare_warm(fixture.path(), &source, &head, policy, &root.join("1"), &warm).await;
+    let paths = environment_of(&second, fixture.path());
+    assert!(paths["CARGO_TARGET_DIR"].join("previous-build").exists());
+    assert!(paths["CARGO_HOME"].join("previous-download").exists());
+    second.close().await.expect("cleanup");
+    assert!(warm.join("target/previous-build").exists());
+    assert_eq!(std::fs::read_dir(&root).expect("task directory").count(), 0);
+}
+
+#[tokio::test]
+async fn a_warm_build_directory_wins_over_keep_target() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let (source, head) = committed_source(fixture.path()).await;
+    let root = fixture.path().join("verify/task");
+    let warm = fixture.path().join("verify/check-build/task");
+    let policy = unsandboxed_policy(true);
+
+    for round in 0..2 {
+        let checkout = prepare_warm(
+            fixture.path(),
+            &source,
+            &head,
+            policy,
+            &root.join(round.to_string()),
+            &warm,
+        )
+        .await;
+        let paths = environment_of(&checkout, fixture.path());
+        assert_eq!(paths["CARGO_TARGET_DIR"].join("previous-build").exists(), round == 1);
+        std::fs::write(paths["CARGO_TARGET_DIR"].join("previous-build"), "build").expect("build marker");
+        checkout.close().await.expect("cleanup");
+        assert!(!root.join("kept").exists());
+        assert!(warm.join("target/previous-build").exists());
+    }
+}
+
+#[tokio::test]
+async fn a_second_checkout_while_the_first_holds_the_warm_build_starts_empty_and_closes_cleanly() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let (source, head) = committed_source(fixture.path()).await;
+    let root = fixture.path().join("verify/task");
+    let warm = fixture.path().join("verify/check-build/task");
+    std::fs::create_dir_all(warm.join("target/first")).expect("warm build");
+    std::fs::create_dir_all(warm.join("cargo-home")).expect("warm download cache");
+    let policy = unsandboxed_policy(false);
+
+    let first = prepare_warm(fixture.path(), &source, &head, policy, &root.join("a"), &warm).await;
+    let first_paths = environment_of(&first, fixture.path());
+    assert!(first_paths["CARGO_TARGET_DIR"].join("first").exists());
+    let second = prepare_warm(fixture.path(), &source, &head, policy, &root.join("b"), &warm).await;
+    let second_paths = environment_of(&second, fixture.path());
+    assert!(!second_paths["CARGO_TARGET_DIR"].join("first").exists());
+    std::fs::write(second_paths["CARGO_TARGET_DIR"].join("second"), "build").expect("second marker");
+
+    let first_directory = first.directory().as_path().to_path_buf();
+    let second_directory = second.directory().as_path().to_path_buf();
+    first.close().await.expect("close first");
+    second.close().await.expect("close second");
+    assert!(warm.join("target/first").exists());
+    assert!(!warm.join("target/second").exists());
+    assert!(!first_directory.exists());
+    assert!(!second_directory.exists());
+}
+
+#[tokio::test]
+async fn the_first_checkout_to_close_keeps_the_warm_build() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let (source, head) = committed_source(fixture.path()).await;
+    let root = fixture.path().join("verify/task");
+    let warm = fixture.path().join("verify/check-build/task");
+    std::fs::create_dir_all(warm.join("target/first")).expect("warm build");
+    std::fs::create_dir_all(warm.join("cargo-home")).expect("warm download cache");
+    let policy = unsandboxed_policy(false);
+
+    let first = prepare_warm(fixture.path(), &source, &head, policy, &root.join("a"), &warm).await;
+    let second = prepare_warm(fixture.path(), &source, &head, policy, &root.join("b"), &warm).await;
+    let second_paths = environment_of(&second, fixture.path());
+    std::fs::write(second_paths["CARGO_TARGET_DIR"].join("second"), "build").expect("second marker");
+
+    second.close().await.expect("close second");
+    first.close().await.expect("close first");
+    assert!(warm.join("target/second").exists());
+    assert!(!warm.join("target/first").exists());
+}
+
+#[tokio::test]
+async fn remove_retained_removes_a_read_only_warm_build_and_accepts_an_absent_one() {
+    let fixture = tempfile::tempdir().expect("fixture");
+    let (source, head) = committed_source(fixture.path()).await;
+    let root = fixture.path().join("verify/task");
+    let warm = fixture.path().join("verify/check-build/task");
+    let policy = unsandboxed_policy(false);
+
+    let checkout = prepare_warm(fixture.path(), &source, &head, policy, &root.join("0"), &warm).await;
+    let paths = environment_of(&checkout, fixture.path());
+    let locked = paths["CARGO_TARGET_DIR"].join("locked");
+    std::fs::create_dir(&locked).expect("locked directory");
+    std::fs::write(locked.join("file"), "content").expect("locked file");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).expect("read-only directory");
+    checkout.close().await.expect("close");
+    assert!(warm.join("target/locked/file").exists());
+
+    super::remove_retained(warm.clone()).await.expect("remove warm build");
+    assert!(!warm.exists());
+    super::remove_retained(warm.clone())
+        .await
+        .expect("remove absent warm build");
+}

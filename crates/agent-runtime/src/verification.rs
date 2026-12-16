@@ -140,7 +140,7 @@ impl VerificationCheckout {
         source_git: Git,
         home: &crate::store::Home,
     ) -> Result<Self, VerificationError> {
-        Self::prepare_inner(request, source_git, Some(home)).await
+        Self::prepare_inner(request, source_git, Some(home), None).await
     }
 
     /// Creates a fresh workspace for precisely the requested commit.
@@ -152,7 +152,7 @@ impl VerificationCheckout {
             request.source.clone(),
             CommitIdentity::new("Verification".into(), "verification@example.com".into(), None),
         );
-        Self::prepare_inner(request, source_git, None).await
+        Self::prepare_inner(request, source_git, None, None).await
     }
 
     /// Shared workspace creation for standalone and bound-Git daemon verification.
@@ -160,6 +160,7 @@ impl VerificationCheckout {
         request: VerificationRequest,
         git: Git,
         home: Option<&crate::store::Home>,
+        _warm: Option<AbsolutePath>,
     ) -> Result<Self, VerificationError> {
         let plan = if request.policy.sandbox() {
             let json = rules_json(&request.directory, &request.temporary_root, &request.test_lock)?;
@@ -551,6 +552,16 @@ async fn remove_directory(path: &Path) -> Result<(), VerificationError> {
     tokio::fs::remove_dir_all(path)
         .await
         .map_err(|source| io("remove directory", path, source))
+}
+
+/// Removes a task's warm build directory, if it exists.
+///
+/// # Errors
+/// Returns [`VerificationError`] if the directory cannot be made removable or removed.
+pub async fn remove_retained(_path: PathBuf) -> Result<(), VerificationError> {
+    // Stub: the warm directory is left in place until the removal is implemented.
+    tokio::task::yield_now().await;
+    Ok(())
 }
 
 #[cfg(test)]
