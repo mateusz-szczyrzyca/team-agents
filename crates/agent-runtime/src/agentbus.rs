@@ -3064,6 +3064,20 @@ mod tests {
             }
         ));
     }
+
+    // Rule: the answer of `helper-rate` ends after the request number; text after it is malformed output.
+    #[test]
+    fn a_rated_answer_with_text_after_the_number_is_unexpected_output() {
+        assert_eq!(parse_rated("rated H1\n").ok(), Some(HelperRated::Rated));
+        assert_eq!(parse_rated("kept H12").ok(), Some(HelperRated::Kept));
+        assert!(matches!(
+            parse_rated("rated H1 garbage"),
+            Err(AgentBusError::Unexpected {
+                command: BusCommand::HelperRate,
+                ..
+            })
+        ));
+    }
 }
 
 #[cfg(test)]
