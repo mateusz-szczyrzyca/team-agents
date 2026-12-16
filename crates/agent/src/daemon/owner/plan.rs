@@ -1409,7 +1409,18 @@ impl Owner {
         };
         log_decision("plan", &task.as_str(), &format!("{verdict:?}"));
         Ok(match verdict {
-            PlanVerdict::Accept => (settled, PlanHeld::No),
+            PlanVerdict::Accept => {
+                // Only a run that reports DONE settles the plan: the next send-back then starts a new count.
+                if matches!(
+                    end,
+                    RunEnd::Reported {
+                        outcome: RunOutcome::Done
+                    }
+                ) {
+                    self.member_mut(task)?.1.accept_plan();
+                }
+                (settled, PlanHeld::No)
+            }
             PlanVerdict::SendBack(reason) => {
                 self.member_mut(task)?.1.send_back(reason);
                 (Settled::Status(TaskStatus::Queued), PlanHeld::Yes)
