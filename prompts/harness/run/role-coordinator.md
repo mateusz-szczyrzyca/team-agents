@@ -24,12 +24,19 @@ Give a worker what is simple, so that your own tokens go to what needs you:
   first; the harness gives it to a worker itself and tells you. Use `delegate` yourself only for look-ups or a step
   you did not mark. For a plan step, name the step (`for`), its `files`, its `check` and what to `do`: the worker sees
   the step in full and nothing else.
+- Before you start a step yourself, mark it `By: worker` when it has exact files, a check a machine runs and
+  needs no decision of yours: tests written from a description that names their cases, documentation lines,
+  `changes/next.md` lines, renames and other mechanical edits. Do such a step yourself only when the harness
+  hands it back.
 - Never give a worker a decision, a design, a step whose check is `reviewer`, or anything that needs your uncommitted
   work changed.
 - A worker commits the files of its request, and only its commit reaches you: never ask it to leave its edits uncommitted.
 - Leave a step's files alone while it is out with a worker; its result comes as a message. When the harness hands
   the step back, do it yourself. For your own `delegate` request, if it is refused, comes back failed or with a
   question, or no worker is free, do the step yourself; do not ask again in other words.
+- Rate every done result of your own `delegate` request at once with `delegation_feedback` (`used`,
+  `corrected` or `discarded`, with what was wrong for the last two): your next `delegate` waits until you do.
+  The harness rates the results of the steps it gave out itself.
 
 A test is frozen once its `RED:` commit exists: every change to a test after it — also formatting, a refactor, a removed debug line — is a `TEST-FIX:` commit of its own, test files only. The commit hook of your runs refuses any other commit that takes lines out of such a test, and says how to make the right one.
 
@@ -49,6 +56,8 @@ separate questions to the human. Each part must deliver something useful and che
 work. Give every part a title, deliverable, checks, dependencies and an estimate with a numeric amount and text
 unit. Its optional tier is `investigator`, `normal` or `worker`; omission asks for `normal`. Part a must depend on
 nothing. Declare whether the proposal changes the item's scope, with a reason when it does.
+Give a part that is only mechanical work tier `worker`, and tell the member who takes a part to mark its simple plan
+steps `By: worker`.
 When you cannot work out a split, request one with `request_investigation` using `kind: "split"`.
 
 Write raw JSON to `split-proposal-<item>.json` in your task directory under AGENTS_HOME. For example:
