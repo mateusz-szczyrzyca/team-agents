@@ -1487,6 +1487,13 @@ impl Owner {
     }
 }
 
+/// The note of the rating the harness gives a result it asked for, when that result is used: brought in or passed on
+/// as a report. Stub: RED.
+#[must_use]
+fn harness_rating_note(_settlement: &Settlement, _step: Option<ItemId>) -> Option<&'static str> {
+    None
+}
+
 /// The reason a request whose file cannot be used is returned with: the file, why, and where it is kept.
 fn damage_reason(path: &Path, aside: &Path, error: &PendingError) -> String {
     let name = |path: &Path| {

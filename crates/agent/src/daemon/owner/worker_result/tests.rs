@@ -3,14 +3,14 @@
 #![cfg(test)]
 
 use agent_core::decide::worker_result::{CheckOutcome, Elsewhere, Scope, WorkerEnding, Wrong};
-use agent_runtime::worker_request::{Checked, Found};
+use agent_runtime::worker_request::{Checked, Found, Settlement};
 
 use std::path::Path;
 
 use agent_core::ids::{AgentName, TaskId};
 use agent_runtime::agentbus::{DelegationRequest, DelegationStatus};
 
-use super::{RequestCheck, facts_of, is_running_for, reasons_of, run_request_check, scope_of};
+use super::{RequestCheck, facts_of, harness_rating_note, is_running_for, reasons_of, run_request_check, scope_of};
 
 /// Runs git in `dir` with a fixed identity and returns its standard output, so a test can build the worktree a release
 /// of a workspace needs.
@@ -1347,4 +1347,60 @@ async fn a_requester_stopped_during_its_workers_check_leaves_no_build_behind() {
         !daemon.home.check_build_dir(&task(1)).exists(),
         "the stopped requester's build stays behind after the check closed"
     );
+}
+
+#[test]
+fn a_brought_result_of_a_step_is_rated_used_by_the_harness() {
+    let step = Some("1.1".parse().unwrap());
+    let settlement = Settlement::Brought {
+        commit: "abc123".to_owned(),
+    };
+
+    assert_eq!(
+        harness_rating_note(&settlement, step),
+        Some("rated by the harness: its check passed and its commit was brought in")
+    );
+}
+
+#[test]
+fn a_report_of_a_step_is_rated_used_by_the_harness() {
+    let step = Some("1.1".parse().unwrap());
+
+    assert_eq!(
+        harness_rating_note(&Settlement::Report, step),
+        Some("rated by the harness: its check passed and its report was passed on")
+    );
+}
+
+#[test]
+fn a_report_or_a_brought_result_without_a_step_is_not_rated() {
+    let brought = Settlement::Brought {
+        commit: "abc123".to_owned(),
+    };
+
+    assert_eq!(harness_rating_note(&Settlement::Report, None), None);
+    assert_eq!(harness_rating_note(&brought, None), None);
+}
+
+#[test]
+fn a_result_that_is_not_used_is_not_rated() {
+    let step = Some("1.1".parse().unwrap());
+    let unused = [
+        Settlement::Conflict {
+            files: vec!["docs/guide.md".to_owned()],
+        },
+        Settlement::Again {
+            reasons: vec!["the check failed".to_owned()],
+        },
+        Settlement::Returned {
+            reasons: vec!["the check failed".to_owned()],
+        },
+        Settlement::ReturnedAfterTries {
+            reasons: vec!["the check failed".to_owned()],
+        },
+    ];
+
+    for settlement in &unused {
+        assert_eq!(harness_rating_note(settlement, step), None, "{settlement:?}");
+    }
 }
