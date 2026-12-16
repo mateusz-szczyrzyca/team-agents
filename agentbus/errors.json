@@ -1082,6 +1082,23 @@
    ]
   },
   {
+   "type": "CmdHelperRate",
+   "op": "helper-rate",
+   "what": "the subcommand helper-rate",
+   "causes": [
+    {
+     "name": "InvalidVerdict",
+     "class": "InvalidArgument",
+     "doc": "--verdict is not used, corrected or discarded"
+    },
+    {
+     "name": "NoSuchRequest",
+     "class": "NotFound",
+     "doc": "there is no worker request with this number"
+    }
+   ]
+  },
+  {
    "type": "CmdHelperGet",
    "op": "helper-get",
    "what": "the subcommand helper-get",

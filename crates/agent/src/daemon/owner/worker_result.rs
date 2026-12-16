@@ -22,7 +22,8 @@ use agent_core::plan::Check;
 use agent_core::plan::judge::{CheckRun, JudgementState, check_run};
 use agent_core::state::{CommitId, InvalidCommitId, Timestamp};
 use agent_runtime::agentbus::{
-    DelegationRequest, DelegationStatus, DelegationUpdate, FailureClass, OwnedOutcome, RequestId,
+    DelegationRequest, DelegationStatus, DelegationUpdate, FailureClass, HelperRated, HelperVerdict, OwnedOutcome,
+    RequestId,
 };
 use agent_runtime::git::{BringOver, Git, Revision};
 use agent_runtime::plan::check::{
@@ -1325,6 +1326,7 @@ impl Owner {
             if matches!(outcome, OwnedOutcome::Applied | OwnedOutcome::Replay) {
                 // The bus put the notice on the requester's session itself: a waiting solo task is woken to read it.
                 self.note_message_to(&pending.requester_task);
+                self.rate_by_harness(pending, settlement, checked.step).await;
                 if let (Settlement::Brought { commit }, Some(step)) = (settlement, checked.step) {
                     self.record_confirmed(pending, checked, step, commit).await?;
                 }
@@ -1355,6 +1357,21 @@ impl Owner {
                 notice,
             },
         ];
+        match self.carry_answer_jobs(pending, jobs).await? {
+            AnswerJobs::Retry => return Ok(false),
+            AnswerJobs::Carried => self.rate_by_harness(pending, settlement, checked.step).await,
+            AnswerJobs::Dropped => {}
+        }
+        if let (Settlement::Brought { commit }, Some(step)) = (settlement, checked.step) {
+            self.record_confirmed(pending, checked, step, commit).await?;
+        }
+        Ok(true)
+    }
+
+    /// Carries out the jobs that answer a request, in order, and says how they went. A job the bus refuses for good is
+    /// dropped and the rest still run; a transient failure stops the jobs, so that the answer is tried again later.
+    async fn carry_answer_jobs(&mut self, pending: &Pending, jobs: [BusJob; 2]) -> Result<AnswerJobs, OwnerError> {
+        let mut outcome = AnswerJobs::Carried;
         for job in jobs {
             let outbound = Outbound {
                 team: pending.team.clone(),
@@ -1364,6 +1381,7 @@ impl Owner {
                 Ok(()) => self.note_carried(&outbound),
                 // What the bus refuses for good would be asked for ever: it is told and let go.
                 Err(error) if !is_transient(&error) => {
+                    outcome = AnswerJobs::Dropped;
                     tracing::warn!(
                         event = LogEvent::BusDown.as_str(),
                         request = %pending.request,
@@ -1378,14 +1396,11 @@ impl Owner {
                         error = %error_chain(&error),
                         "the bus does not answer: the answer to a request is tried again at the next look"
                     );
-                    return Ok(false);
+                    return Ok(AnswerJobs::Retry);
                 }
             }
         }
-        if let (Settlement::Brought { commit }, Some(step)) = (settlement, checked.step) {
-            self.record_confirmed(pending, checked, step, commit).await?;
-        }
-        Ok(true)
+        Ok(outcome)
     }
 
     /// The status, the summary and the notice of the answer.
@@ -1456,6 +1471,39 @@ impl Owner {
         Ok((status, text, notice))
     }
 
+    /// Rates the result of a step the harness asked for `used`, when the result is used (see [`harness_rating_note`]).
+    /// A rating that fails is logged and left as it is: the holder's next step then waits for a rating as before. A rating
+    /// the holder gave first is kept by the bus and is not logged.
+    async fn rate_by_harness(&self, pending: &Pending, settlement: &Settlement, step: Option<ItemId>) {
+        let Some(note) = harness_rating_note(settlement, step) else {
+            return;
+        };
+        match self
+            .parts
+            .bus
+            .helper_rate(pending.request, HelperVerdict::Used, note)
+            .await
+        {
+            Ok(HelperRated::Rated) => {
+                tracing::info!(
+                    event = LogEvent::WorkerResultRated.as_str(),
+                    task = %pending.requester_task,
+                    request = %pending.request,
+                    "the harness rated the worker result it brought in"
+                );
+            }
+            Ok(HelperRated::Kept) => {}
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::BusDown.as_str(),
+                    request = %pending.request,
+                    error = %error_chain(&error),
+                    "the harness could not rate the result of a worker's step: the holder's next step waits for a rating"
+                );
+            }
+        }
+    }
+
     /// Records in the history that the check of step `step` of the requester's plan passed on the worker's commit.
     async fn record_confirmed(
         &mut self,
@@ -1484,6 +1532,21 @@ impl Owner {
         self.record_judgements(&pending.requester_task, vec![record])
             .await
             .map(drop)
+    }
+}
+
+/// The note of the rating the harness gives a result it asked for, when that result is used: brought in or passed on
+/// as a report. A result without a step of a plan, or one that is not used, gets no rating from the harness.
+#[must_use]
+fn harness_rating_note(settlement: &Settlement, step: Option<ItemId>) -> Option<&'static str> {
+    step?;
+    match settlement {
+        Settlement::Brought { .. } => Some("rated by the harness: its check passed and its commit was brought in"),
+        Settlement::Report => Some("rated by the harness: its check passed and its report was passed on"),
+        Settlement::Conflict { .. }
+        | Settlement::Again { .. }
+        | Settlement::Returned { .. }
+        | Settlement::ReturnedAfterTries { .. } => None,
     }
 }
 
@@ -1744,4 +1807,14 @@ pub(super) fn rejection_causes(checked: &Checked, ending: WorkerEnding, seconds:
         Verdict::GiveToAnother { wrong } | Verdict::Return { wrong } => wrong,
         Verdict::Accept => vec![Wrong::NoCommit],
     }
+}
+
+/// How the jobs that answer a request went on the bus.
+enum AnswerJobs {
+    /// Every job was carried out: the answer and the notice reached the bus.
+    Carried,
+    /// A job was refused for good and dropped: the requester does not get all of its answer.
+    Dropped,
+    /// The bus did not answer: the jobs stop here and the answer is tried again at the next look.
+    Retry,
 }

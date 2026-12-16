@@ -108,7 +108,8 @@ is `[x]`. It skips steps with an outstanding bus request or a previous hand-back
 per look and respects `[workers] steps_per_task`. It tells the holder when a worker takes a step; leave that
 step's files alone while the request is queued, starting or running. The commit guard refuses commits touching
 those files. When no worker takes the step before the waiting deadline, or its worker tries fail, the harness
-tells the holder to finish it and never gives it out automatically again. See
+tells the holder to finish it and never gives it out automatically again. A result the harness asked for, brought in
+or passed on as a report, is rated `used` by the harness, so a later step is not held back by `unrated_result`. See
 [Requests to workers](../README.long.md#requests-to-workers) for records, recovery and settings.
 
 Two words of a `Check:` line are not commands, and how a command is told from them:

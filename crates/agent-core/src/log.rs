@@ -290,6 +290,9 @@ pub enum LogEvent {
     WorkerStepWaiting,
     /// A marked step returned permanently to its holder after waiting or failed tries.
     WorkerStepHandedBack,
+    /// The harness rated `used` the result of a worker's step it asked for, when that result was brought in or passed on
+    /// as a report; a rating the holder gave first is kept and not logged.
+    WorkerResultRated,
     /// A worker's request ended: its result was settled (or the request went back to the queue or was returned for its
     /// interruptions), with who asked, who served, the try, the outcome, the time it took and what it cost.
     WorkerRequestEnded,
@@ -522,6 +525,7 @@ impl LogEvent {
             | Self::WorkerStepGiven
             | Self::WorkerStepWaiting
             | Self::WorkerStepHandedBack
+            | Self::WorkerResultRated
             | Self::WorkerWaitReturned
             | Self::WorkerRequestEnded
             | Self::WorktreeSwitched
