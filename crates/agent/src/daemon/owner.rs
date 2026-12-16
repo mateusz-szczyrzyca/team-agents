@@ -906,8 +906,9 @@ pub(super) struct Owner {
     gate_triages: JoinSet<Result<agent_runtime::agentbus::RequestId, gate::triage::TriageRefusal>>,
     /// The member of each triage in `gate_triages`, by the id of its task.
     gate_triage_members: HashMap<tokio::task::Id, gate::triage::TriageMember>,
-    /// Listings and results keyed by the exact round commits, without blocking the owner loop.
-    census_checks: census::Comparisons,
+    /// Listings and results keyed by the exact round commits, without blocking the owner loop. Boxed to keep owner
+    /// lifecycle futures compact.
+    census_checks: Box<census::Comparisons>,
     /// Gate and shift bookkeeping is boxed to keep lifecycle futures compact.
     shift_tracking: Box<shift::Tracking>,
     /// The queue of the gate service; `None` for an owner that runs without one, which refuses every gate.
@@ -1084,7 +1085,7 @@ impl Owner {
             gate_answers: JoinSet::new(),
             gate_triages: JoinSet::new(),
             gate_triage_members: HashMap::new(),
-            census_checks: census::Comparisons::default(),
+            census_checks: Box::new(census::Comparisons::default()),
             shift_tracking: Box::default(),
             gate: None,
             pulls: None,
