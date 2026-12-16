@@ -170,7 +170,8 @@ pub(super) async fn judge_worktree_with_git(
         worktree: worktree.as_path().to_path_buf(),
         source,
     })?;
-    let checkout = checkout_of_commit_with_git(settings, task, worktree.as_path(), git.clone(), home, &head).await?;
+    let checkout =
+        checkout_of_commit_with_git(settings, task, task, worktree.as_path(), git.clone(), home, &head).await?;
     let not_judged = match tree {
         TreeState::Clean => None,
         TreeState::Dirty(entries) => {
@@ -187,12 +188,14 @@ pub(super) async fn judge_worktree_with_git(
 
 /// The checkout of `head`, a commit of the repository of `source`, for a check of `task`: a detached worktree below the
 /// daemon's `verify/<task>` directory, prepared through `git` and with its protected identity recorded under `home`.
+/// Its build directory is the task's warm one, `verify/check-build/<warm_task>`, shared by the checks of that task.
 ///
 /// # Errors
 /// [`JudgedCheckoutError`] when a path cannot be named or the checkout cannot be prepared.
 pub(super) async fn checkout_of_commit_with_git(
     settings: &CheckoutSettings,
     task: &TaskId,
+    warm_task: &TaskId,
     source: &Path,
     git: Git,
     home: &Home,
@@ -214,7 +217,8 @@ pub(super) async fn checkout_of_commit_with_git(
             temporary_root: absolute(&std::env::temp_dir())?,
             support: settings.support,
         };
-        match VerificationCheckout::prepare_with_git(request, git.clone(), home).await {
+        let warm = absolute(&home.check_build_dir(warm_task))?;
+        match VerificationCheckout::prepare_with_git_warm(request, git.clone(), home, warm).await {
             Ok(checkout) => return Ok(checkout),
             Err(VerificationError::Io {
                 operation: "create",
@@ -258,7 +262,7 @@ async fn checkout_of_commit(
 ) -> Result<VerificationCheckout, JudgedCheckoutError> {
     let git = git_at(absolute(source)?);
     let home = Home::new(&settings.home);
-    checkout_of_commit_with_git(settings, task, source, git, &home, head).await
+    checkout_of_commit_with_git(settings, task, task, source, git, &home, head).await
 }
 
 /// The git of a standalone non-task repository in `check_checkout::tests`.

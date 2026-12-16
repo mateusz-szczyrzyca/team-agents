@@ -1095,6 +1095,7 @@ impl Owner {
             config.plan().check_refuse().to_vec(),
         );
         job.verification = verification;
+        job.warm_task = Some(pending.requester_task.clone());
         job.task_git = Some(self.task_git.clone());
         let abort = self.request_checks.spawn(run_request_check(job));
         self.request_checking.insert(
@@ -1603,6 +1604,9 @@ struct RequestCheck {
     seconds: u64,
     /// `[plan] check_refuse`.
     refuse: Vec<String>,
+    /// The requesting member's task, whose warm build directory the check borrows; absent when the verification was
+    /// given directly, and the check then borrows the worker's own task's.
+    warm_task: Option<TaskId>,
 }
 
 impl RequestCheck {
@@ -1624,6 +1628,7 @@ impl RequestCheck {
             text,
             seconds,
             refuse,
+            warm_task: None,
         }
     }
 }
@@ -1664,6 +1669,7 @@ async fn run_request_check(job: RequestCheck) -> Found {
         match checkout_of_commit_with_git(
             &verification.settings,
             &verification.task,
+            job.warm_task.as_ref().unwrap_or(&verification.task),
             worktree,
             source_git,
             &home,

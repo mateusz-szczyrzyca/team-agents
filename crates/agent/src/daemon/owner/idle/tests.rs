@@ -876,6 +876,12 @@ async fn a_task_that_ends_loses_its_warm_check_build() {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
         let (mut owner, _sinks) = daemon.bare_owner().await;
         let mut events = Vec::new();
+        if status == TaskStatus::Failed {
+            // A waiting task fails only from a run: it is queued, then running.
+            let (_, mut member) = owner.member_mut(&task(1)).unwrap();
+            member.transition(TaskStatus::Queued).unwrap();
+            member.transition(TaskStatus::Running).unwrap();
+        }
 
         owner.move_to(&task(1), &team_id(0), status, &mut events).unwrap();
 
