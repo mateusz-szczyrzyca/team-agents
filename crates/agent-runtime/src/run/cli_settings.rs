@@ -106,7 +106,9 @@ fn settings_paths(cli: CliKind, home: &Path, env: &BTreeMap<String, String>) -> 
 struct SettingsRoots {
     /// Files and trees whose command-bearing contents are protected.
     paths: Vec<PathBuf>,
-    /// Exact subtrees left to the CLI: Claude's sync paths and `OpenCode`'s package trees.
+    /// Exact subtrees left to the CLI: Claude's sync paths, Codex's plugin cache and its staging directories (the
+    /// CLI syncs the curated remote plugins there by itself; `config.toml`, which enables a plugin, stays protected), and
+    /// `OpenCode`'s package trees.
     excluded: Vec<PathBuf>,
 }
 
@@ -128,6 +130,15 @@ impl SettingsRoots {
                 .collect()
             } else if cli == CliKind::Opencode {
                 opencode_package_trees(home, env)
+            } else if cli == CliKind::Codex {
+                [
+                    "plugins/cache",
+                    "plugins/.remote-plugin-install-staging",
+                    "plugins/.marketplace-plugin-source-staging",
+                ]
+                .iter()
+                .map(|path| cli_home(home, env, "CODEX_HOME", ".codex").join(path))
+                .collect()
             } else {
                 Vec::new()
             },

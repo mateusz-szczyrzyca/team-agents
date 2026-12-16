@@ -252,7 +252,11 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   `skills/synced` holds skills the CLI loads. This accepted gap allows ordinary Claude synchronization;
   separating synced state from trusted inputs belongs to a later item. Every other plugin and skill path
   remains protected. Existing retained baseline records remain readable without rewriting them.
-  Codex protects `config.toml`, `AGENTS.md`, rules, skills, prompts, hooks and plugins. Gemini protects
+  Codex protects `config.toml`, `AGENTS.md`, rules, skills, prompts, hooks and plugins. Three trees under
+  `plugins` are left to the CLI: `plugins/cache`, `plugins/.remote-plugin-install-staging` and
+  `plugins/.marketplace-plugin-source-staging`, where Codex (0.166 and later) syncs OpenAI's curated plugins by
+  itself, which would otherwise fail every Codex run. Files there are neither compared nor repaired, so a run can
+  leave content there; `config.toml`, which enables a plugin, stays protected. Gemini protects
   `settings.json`, `GEMINI.md`, extensions, commands, hooks, policies, skills and agents. OpenCode protects
   its XDG configuration directory, plus `OPENCODE_CONFIG_DIR` and `OPENCODE_CONFIG` when set. The `node_modules`
   directory in each OpenCode configuration directory is left to the CLI: OpenCode installs its plugin SDK's
