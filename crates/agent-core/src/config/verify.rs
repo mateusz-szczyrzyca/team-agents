@@ -16,17 +16,27 @@ pub struct Verify {
     gates_at_once: GatesAtOnce,
 }
 
-/// Number of gates the daemon runs at once, from 1 to 3.
+/// Number of gates of different tasks the daemon runs at once, from 1 to 3.
+/// The field is private: every value was checked by [`TryFrom`], so the daemon can use it without a check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "u8")]
-pub struct GatesAtOnce(u8);
+pub(super) struct GatesAtOnce(u8);
+
+/// Why a `gates_at_once` value was refused.
+#[derive(Debug, thiserror::Error)]
+#[error("[verify] gates_at_once must be from 1 to 3, not {0}")]
+pub(super) struct GatesAtOnceError(u8);
 
 impl TryFrom<u8> for GatesAtOnce {
-    type Error = std::convert::Infallible;
+    type Error = GatesAtOnceError;
 
-    /// Stub for the RED commit: accepts every value.
+    /// Accepts 1, 2 and 3: more than three gates at once would leave the machine's test lock
+    /// with too little headroom for the builds beside it.
     fn try_from(value: u8) -> Result<Self, Self::Error> {
-        Ok(Self(value))
+        match value {
+            1..=3 => Ok(Self(value)),
+            _ => Err(GatesAtOnceError(value)),
+        }
     }
 }
 
@@ -70,8 +80,8 @@ impl Verify {
 
     /// Number of gates of different tasks the daemon runs at once.
     #[must_use]
-    pub const fn gates_at_once(self) -> usize {
-        0
+    pub fn gates_at_once(self) -> usize {
+        usize::from(self.gates_at_once.0)
     }
 
     /// Whether the verification sandbox is required.
