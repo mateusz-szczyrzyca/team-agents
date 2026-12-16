@@ -2938,7 +2938,7 @@ holds at the end of its run (or the commit a worker left, for a worker's step), 
 worktree. The daemon checks that commit out into `AGENTS_HOME/verify/<task>/check-<pid>-<n>/<task>/` with the same `[verify]`
 policy as the gate: a command runs there under `agent sandbox-exec` (writes confined to that directory and its temporary directory),
 and an `exists` check reads that checkout. The sandbox is decided before the check starts: a kernel that cannot apply it
-fails the check with `sandbox_unavailable`. The checkout and its temporary directory are removed when the check has ended.
+fails the check with `sandbox_unavailable`. The checkout and its temporary directory are removed when the check has ended. Unlike the gate, the checks of one task share one build directory, `AGENTS_HOME/verify/check-build/<task>/` (Cargo target and Cargo home), whatever `[verify] keep_target` says: a check moves it into its checkout before it starts and back when it ends, so only the running check can write it, and a second check of the same task that starts meanwhile builds from nothing. An earlier commit's build can leave files that a later check uses; the gate still builds the commit on its own. The daemon deletes the directory when the task is done, stopped or failed, and `agent remove` deletes it with the task's other files. A worker's checks use the build directory of the member that asked for them.
 A check of a run that ends with uncommitted changes in its worktree is still judged on the commit, and its judgement
 names the paths left out: `uncommitted, not judged: <paths>; commit them`. A check that passes on the commit still passes.
 
