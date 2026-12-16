@@ -44,7 +44,7 @@ struct ResolvedContext {
     agent: Option<AgentName>,
     /// Display name for logs and errors when the agent is not a configured [`AgentName`].
     agent_label: String,
-    /// Other tasks' directories and worktrees granted read-only in `full` mode.
+    /// Other tasks' worktrees granted read-only in `full` mode, and the task directories whose listed entries are granted.
     teammate_places: Vec<TeammatePlaces>,
     /// Repository main checkout outside its git directory (never granted readable or writable).
     repo_checkout: Option<AbsolutePath>,

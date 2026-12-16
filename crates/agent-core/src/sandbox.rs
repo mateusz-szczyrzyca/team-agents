@@ -245,7 +245,8 @@ pub struct TaskPlaces {
     /// Entries of the teammates' task directories, listed by the runtime at the start of the run, granted read-only in
     /// `full` mode in place of the directories themselves: a directory grant would also expose the teammate's `tmp`
     /// and `cache`, which Landlock cannot carve out again. [`sandbox_rules`] grants only entries that are direct
-    /// children of a teammate's task directory and are not one of [`TASK_PRIVATE_DIRS`].
+    /// children of a teammate's task directory and are not one of [`TASK_PRIVATE_DIRS`]; the granted ones are also
+    /// listed apart in [`SandboxRules::teammate_readable`], so the runtime can open exactly those without following a link.
     pub teammate_entries: Vec<AbsolutePath>,
 }
 
