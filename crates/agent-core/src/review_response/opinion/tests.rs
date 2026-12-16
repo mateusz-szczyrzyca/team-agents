@@ -344,3 +344,43 @@ fn an_accepted_line_is_refused_by_parse_lead() {
         "{result:?}"
     );
 }
+
+// #849: the second-opinion and acceptance readers take the same Markdown forms as the legacy answers.
+#[test]
+fn markdown_requests_and_answers_are_read_and_counted_as_answered() {
+    let text = "- **FINDING 21 (BLOCKER): ACCEPTED — questions-8: known limitation**\n\
+                - FINDING 1: SECOND OPINION — café is unreachable\n\
+                - FINDING 2: FIXED. both lanes drain";
+    let open = [
+        finding(Severity::Blocker, false),
+        OpenFinding {
+            number: NonZeroU32::new(2).unwrap(),
+            ..finding(Severity::Blocker, false)
+        },
+        blocker_21(),
+    ];
+    assert_eq!(
+        parse_lead_accepting(text, &open, Permission::Enabled, &accepted_by(8, &[21])),
+        Ok(vec![
+            (
+                NonZeroU32::new(21).unwrap(),
+                LeadAnswer::Accepted {
+                    questions: NonZeroU32::new(8).unwrap(),
+                    why: "known limitation".to_owned(),
+                }
+            ),
+            (
+                NonZeroU32::MIN,
+                LeadAnswer::SecondOpinion("café is unreachable".to_owned().try_into().unwrap())
+            ),
+            (NonZeroU32::new(2).unwrap(), LeadAnswer::Fixed),
+        ])
+    );
+    assert_eq!(
+        answered_numbers(text)
+            .into_iter()
+            .map(NonZeroU32::get)
+            .collect::<Vec<_>>(),
+        vec![1, 2, 21]
+    );
+}
