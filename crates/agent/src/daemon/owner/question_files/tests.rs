@@ -1325,7 +1325,7 @@ async fn unusable_questions_after_an_accepted_plan_are_sent_back_from_a_fresh_co
         if accepted {
             assert!(retry_notice.is_none(), "a send-back raises no notice");
             let (_, member) = owner.member_mut(&task(1)).unwrap();
-            assert_eq!(member.plan().map(|keeping| keeping.sent_back()), Some(1));
+            assert_eq!(member.plan().map(agent_core::state::PlanKeeping::sent_back), Some(1));
         }
     }
 }
