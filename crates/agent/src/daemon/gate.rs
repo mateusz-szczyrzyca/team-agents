@@ -1988,7 +1988,7 @@ fn absolute(path: &Path) -> Result<AbsolutePath, GateError> {
 /// Runs gates and census requests until shutdown or the gate queue closes,
 /// using an explicit shared [`agent_runtime::git::task::TaskGit`] factory.
 ///
-/// Up to `[verify] gates_at_once` gates of different tasks run at once, started in the order they were asked; two gates
+/// Up to `[verify] gates_at_once` gates of different tasks run at once, started by priority, and in the order they were asked within one priority; two gates
 /// of one task never run at once. Their tests still take the machine's test lock one at a time.
 ///
 /// Stopped gate jobs keep their queue position and return `conflict` without running.
