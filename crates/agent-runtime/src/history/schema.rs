@@ -684,4 +684,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 81,
         sql: include_str!("081-member-finished-repeat-event.sql"),
     },
+    Migration {
+        version: 82,
+        sql: include_str!("082-owner-busy-event.sql"),
+    },
 ];

@@ -389,6 +389,10 @@ pub enum LogEvent {
     /// A member reported DONE again at a tip its coordinator was already told of; no notice was sent.
     /// Fields: `team`, `task`, `item`, `head`.
     MemberFinishedRepeat,
+    /// One step of the daemon's owner took longer than ten seconds, and requests waited for it. Fields: `step` (the
+    /// step's name, such as `tick` or `request`), `command` (requests only: the protocol name, such as `status`),
+    /// `seconds`.
+    OwnerBusy,
 }
 
 impl Keyword for LogEvent {
@@ -472,7 +476,8 @@ impl LogEvent {
             | Self::SerenaReminderRefused
             | Self::PackedRefsNotRelocated
             | Self::BaseRefMoved
-            | Self::AcceptanceCopyUnread => LogLevel::Warn,
+            | Self::AcceptanceCopyUnread
+            | Self::OwnerBusy => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
             | Self::MembersTraded

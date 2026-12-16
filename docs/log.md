@@ -551,3 +551,9 @@ that were shown to the agent. These events are recorded in both the daemon's std
 | Event | Level | Meaning |
 |---|---|---|
 | `member_finished_repeat` | `info` | A member reported DONE again at a tip its coordinator was already told of; no notice was sent. Fields: `team`, `task`, `item`, `head`. Stored in daemon history from schema 81. |
+
+### Owner loop events
+
+| Event | Level | Meaning |
+|---|---|---|
+| `owner_busy` | `warn` | One step of the daemon's owner took longer than 10 seconds; socket requests such as `agent status` waited meanwhile. Fields: `step` (`pass`, `tick`, `request`, `answer`, `subscribe`, `git_refusals`, `gate_answer`, `census`, `run_end`, `report`, `disk_job`, `check_batch`, `request_check`), `command` (for `request` only: the command's protocol name, e.g. `status`), `seconds`. Stored in daemon history from schema 82. |
