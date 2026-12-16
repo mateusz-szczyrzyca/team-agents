@@ -3468,6 +3468,12 @@ The refusal names the step, current request (for example `H42`) and path; wait f
 to return before changing that file. A done, unclear, failed or absent request releases the files even if the record still says
 `Out`. Waiting and returned steps do not reserve files. The daemon can still bring the worker's commit onto
 the holder's branch; after its request finishes, the holder can commit corrections on those files.
+
+A result of a step the harness gave out, whose check passed, is rated `used` by the harness when its commit is brought into
+the holder's branch or its answer is passed on as a report (note `rated by the harness: its check passed and its
+commit was brought in` or `… and its report was passed on`), unless the holder rated it first.
+An agent rates the results of its own `delegate` requests with `delegation_feedback`; its next `delegate` waits
+until it does.
 A missing, damaged or unreadable `worker-steps.json` skips worker-file protection. A worker check that cannot
 read the bus, plan or index, or cannot load its refusal prompt, warns and skips only worker-file protection;
 other checks, including frozen tests, foreign merges and `Step:` trailers, still apply. Plan and prompt errors
