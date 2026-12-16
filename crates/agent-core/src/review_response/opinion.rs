@@ -217,7 +217,7 @@ pub fn parse_lead_accepting(
     permission: Permission,
     accepted: &HumanAcceptances,
 ) -> Result<Vec<(NonZeroU32, LeadAnswer)>, OpinionError> {
-    without_missing_reason(parse_lead_located_accepting(text, open, permission, accepted))
+    without_missing_reason(parse_lead_located_accepting(text, open, permission, accepted, &[]))
 }
 
 /// Reads a missing reason of a legacy answer as missing evidence, the form that the legacy protocol reports.
@@ -283,7 +283,7 @@ pub(crate) fn parse_lead_located(
     open: &[OpenFinding],
     permission: Permission,
 ) -> Result<Vec<(NonZeroU32, LeadAnswer)>, OpinionError> {
-    parse_lead_located_accepting(text, open, permission, &HumanAcceptances::new())
+    parse_lead_located_accepting(text, open, permission, &HumanAcceptances::new(), &[])
 }
 
 /// Reads a response with precise source locations for the daemon's correction, and the acceptances that `accepted`
@@ -293,6 +293,7 @@ pub(crate) fn parse_lead_located_accepting(
     open: &[OpenFinding],
     permission: Permission,
     accepted: &HumanAcceptances,
+    known: &[NonZeroU32],
 ) -> Result<Vec<(NonZeroU32, LeadAnswer)>, OpinionError> {
     let mut requests = std::collections::BTreeMap::new();
     let mut normalized = String::new();
@@ -354,7 +355,7 @@ pub(crate) fn parse_lead_located_accepting(
         .iter()
         .map(|entry| (entry.number, entry.severity, entry.explained))
         .collect();
-    super::parse_lead(&normalized, &legacy)
+    super::parse_lead_known(&normalized, &legacy, known)
         .map_err(|mut error| {
             // Normalization must never replace the source evidence shown to the lead.
             error.detail.source_line = text.lines().nth(error.line.saturating_sub(1)).map(str::to_owned);

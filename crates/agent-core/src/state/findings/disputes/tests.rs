@@ -192,3 +192,20 @@ fn lead_state_accepts_open_minor_numbers_with_blockers() {
         ])
     );
 }
+
+#[test]
+fn answer_lead_ignores_a_known_closed_finding() {
+    let n1 = NonZeroU32::MIN;
+    let n2 = NonZeroU32::new(2).unwrap();
+    let (mut ledger, _) = ledger();
+    let mut closed = ledger.entries()[0].clone();
+    closed.number = n2;
+    closed.status = FindingStatus::Resolved;
+    ledger.entries.push(closed);
+
+    assert_eq!(
+        ledger.answer_lead("FINDING 1: FIXED\nFINDING 2: EXPLAINED — why", 1),
+        Ok(vec![(n1, Response::Fixed)])
+    );
+    assert!(!ledger.disputes().unwrap().explanations.contains_key(&n2));
+}
