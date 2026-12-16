@@ -896,12 +896,27 @@ async fn a_paused_task_keeps_its_warm_check_build() {
     let warm = daemon.home.check_build_dir(&task(1));
     std::fs::create_dir_all(warm.join("target")).unwrap();
     std::fs::write(warm.join("target/kept"), "built").unwrap();
+    // The other task ends, and its build is removed in the background: waiting for that removal shows that the
+    // removal ran, so the paused task's build must survive it.
+    let ended = daemon.home.check_build_dir(&task(2));
+    std::fs::create_dir_all(ended.join("target")).unwrap();
+    std::fs::write(ended.join("target/gone"), "built").unwrap();
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let mut events = Vec::new();
 
     owner
         .move_to(&task(1), &team_id(0), TaskStatus::Paused, &mut events)
         .unwrap();
+    owner
+        .move_to(&task(2), &team_id(0), TaskStatus::Stopped, &mut events)
+        .unwrap();
+    for _ in 0..500 {
+        if !ended.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(!ended.exists());
 
     assert!(warm.join("target/kept").is_file());
 }
