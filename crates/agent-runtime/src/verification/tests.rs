@@ -671,7 +671,9 @@ async fn a_retired_warm_build_held_by_a_checkout_is_removed_when_the_checkout_cl
     let checkout = prepare_warm(fixture.path(), &source, &head, policy, &root.join("0"), &warm).await;
     let paths = environment_of(&checkout, fixture.path());
     std::fs::write(paths["CARGO_TARGET_DIR"].join("marker"), "build").expect("marker");
-    super::retire_retained(warm.clone()).await.expect("retire the warm build");
+    super::retire_retained(warm.clone())
+        .await
+        .expect("retire the warm build");
     checkout.close().await.expect("close the checkout that holds the build");
     assert!(!warm.exists());
 }
@@ -688,9 +690,13 @@ async fn a_reopened_warm_build_survives_the_close_of_its_checkout() {
     let checkout = prepare_warm(fixture.path(), &source, &head, policy, &root.join("0"), &warm).await;
     let paths = environment_of(&checkout, fixture.path());
     std::fs::write(paths["CARGO_TARGET_DIR"].join("marker"), "build").expect("marker");
-    super::retire_retained(warm.clone()).await.expect("retire the warm build");
+    super::retire_retained(warm.clone())
+        .await
+        .expect("retire the warm build");
     assert!(marker.exists());
-    super::reopen_retained(warm.clone()).await.expect("reopen the warm build");
+    super::reopen_retained(warm.clone())
+        .await
+        .expect("reopen the warm build");
     checkout.close().await.expect("close the checkout");
     assert!(warm.join("target/marker").exists());
     assert!(!marker.exists());
@@ -702,8 +708,12 @@ async fn remove_retained_also_removes_the_ended_marker_of_the_task() {
     let warm = fixture.path().join("verify/check-build/task");
     let marker = fixture.path().join("verify/check-build/task.ended");
 
-    super::retire_retained(warm.clone()).await.expect("retire an absent warm build");
+    super::retire_retained(warm.clone())
+        .await
+        .expect("retire an absent warm build");
     assert!(marker.exists());
-    super::remove_retained(warm.clone()).await.expect("remove the warm build");
+    super::remove_retained(warm.clone())
+        .await
+        .expect("remove the warm build");
     assert!(!marker.exists());
 }
