@@ -205,8 +205,10 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   and questions; task removal also handles read-only Go module-cache directories. A writable path that reaches a
   shared cache through an alias makes sandbox setup fail.
 - **Temporary files and Serena (item 7.1).** Before each sandboxed start the daemon creates `tmp/` in the task's
-  directory and `cache/serena/`, and gives the run `TMPDIR`, `TMP` and `TEMP` set to `tmp/` and `SERENA_HOME` set to
-  `cache/serena/`, overriding account and secret values of the same names. A new Serena home starts with a copy of
+  directory and `cache/serena/`, and gives the run `TMPDIR`, `TMP` and `TEMP` set to `tmp/`, `TEST_LOCK_FILE` set to
+  `tmp/.make.command.lck` and `SERENA_HOME` set to `cache/serena/`, overriding account and secret values of the same
+  names. The test lock in `tmp/` lets the tests an agent starts itself open a lock it may write; `agent gate` runs outside
+  the sandbox and queues on the machine's `/tmp/.make.command.lck` as before. A new Serena home starts with a copy of
   `~/.serena/serena_config.yml` when that file exists; an existing file is never replaced. The shared `/tmp` and
   `~/.serena` are not writable for a sandboxed run, and in `full` not readable either: a run cannot read or change
   another task's temporary files, nor leave text that another Serena reads. `claude` and `opencode` bind their sockets

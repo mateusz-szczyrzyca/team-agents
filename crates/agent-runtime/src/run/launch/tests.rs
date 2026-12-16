@@ -2375,4 +2375,37 @@ claude = \"/usr/bin/true\"
         assert!(!status_path.exists(), "refused run must remove stale sandbox-status");
         assert!(!rules_path.exists(), "refused run must remove stale sandbox-rules.json");
     }
+
+    // #901: the gate's tests in a sandboxed run open the test lock named by `TEST_LOCK_FILE`; it lies in the task's tmp,
+    // the only `/tmp` path the run may write, instead of the machine's `/tmp/.make.command.lck`.
+    #[tokio::test]
+    async fn a_sandboxed_launch_names_a_test_lock_file_in_the_task_tmp_dir() {
+        for mode in ["writes", "full"] {
+            let launch = launch_task_in_mode(mode, "", "").await;
+            let lock = launch.task_dir.join("tmp/.make.command.lck");
+            assert_eq!(
+                env_value(&launch.env, "TEST_LOCK_FILE"),
+                lock.to_str(),
+                "TEST_LOCK_FILE in mode {mode}"
+            );
+        }
+    }
+
+    // #901: a `TEST_LOCK_FILE` the account or the secrets name does not move the run's test lock out of its task.
+    #[tokio::test]
+    async fn an_account_or_secret_test_lock_file_does_not_win_in_a_sandboxed_launch() {
+        let account = launch_task_in_mode("full", "TEST_LOCK_FILE = \"/account/lock\"\n", "").await;
+        let secret = launch_task_in_mode("full", "", "TEST_LOCK_FILE = \"/secret/lock\"\n").await;
+        let account_lock = account.task_dir.join("tmp/.make.command.lck");
+        let secret_lock = secret.task_dir.join("tmp/.make.command.lck");
+        assert_eq!(env_value(&account.env, "TEST_LOCK_FILE"), account_lock.to_str());
+        assert_eq!(env_value(&secret.env, "TEST_LOCK_FILE"), secret_lock.to_str());
+    }
+
+    // #901: the off mode keeps the machine's test lock: no private lock file is named.
+    #[tokio::test]
+    async fn an_off_launch_names_no_test_lock_file() {
+        let launch = launch_task_in_mode("off", "", "").await;
+        assert_eq!(env_value(&launch.env, "TEST_LOCK_FILE"), None);
+    }
 }
