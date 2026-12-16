@@ -4297,19 +4297,11 @@ async fn pool_worker_records_requester_round() {
         worker("glm-1", "hold"),
     ]);
     f.start().await;
-    let (team, tasks) = f.start_team(&["inv-opus", "claude-1"], PLAIN).await;
+    let (team, tasks) = f.start_team(&["inv-opus", "claude-1"], CHAIN).await;
     for task in &tasks {
         f.status_is(task, TaskStatus::Waiting).await;
     }
-    let round = f
-        .state()
-        .team(&team)
-        .unwrap()
-        .open_rounds()
-        .next()
-        .unwrap()
-        .id()
-        .clone();
+    let round = rounds_of(&f.state(), &tasks[1], 0)[0].clone();
     let pair = Pair {
         team,
         tasks: vec![tasks[1].clone()],
