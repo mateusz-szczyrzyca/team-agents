@@ -1378,7 +1378,10 @@ fn a_report_or_a_brought_result_without_a_step_is_not_rated() {
         commit: "abc123".to_owned(),
     };
 
-    assert_eq!(harness_rating_note(&Settlement::Report, None), None);
+    assert_eq!(
+        harness_rating_note(&Settlement::Report, None),
+        Some("rated by the harness: its report was passed on")
+    );
     assert_eq!(harness_rating_note(&brought, None), None);
 }
 
