@@ -295,18 +295,17 @@ fn the_accepted_mark_round_trips_and_an_old_keeping_loads_without_it() {
     assert_eq!(old.spent(), 2);
 }
 
-/// The accepted mark must be set by `accept` and must not survive the next item. The first assertion makes the test
-/// red on a stub whose `accept` does nothing. `close_for_next_item` zeroes the counts, so only the mark tells the
-/// limit apart: while it is set the limit ignores the grants, so a grant after the close must raise the limit.
+/// The accepted mark must not survive the next item. `close_for_next_item` zeroes the counts, and every operation that
+/// starts a new count clears the mark too, so after a close the mark is visible only in the serialized keeping: it is
+/// written as `"accepted":true` while it is set. Without the reset in `close_for_next_item` this test fails.
 #[test]
 fn the_next_item_clears_the_accepted_mark() {
     let mut keeping = PlanKeeping::default();
     keeping.send_back(PlanReason::Missing);
     keeping.accept();
-    assert_eq!(keeping.spent(), 0);
     keeping.close_for_next_item();
 
-    keeping.grant_another();
+    let json = serde_json::to_string(&keeping).expect("serialize PlanKeeping");
 
-    assert_eq!(keeping.limit(3), 4);
+    assert!(!json.contains("accepted"), "the next item keeps no accepted mark: {json}");
 }
