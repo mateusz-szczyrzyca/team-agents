@@ -1872,8 +1872,11 @@ fn absolute(path: &Path) -> Result<AbsolutePath, GateError> {
     })
 }
 
-/// Runs gates and census requests one at a time until shutdown or the gate queue closes,
+/// Runs gates and census requests until shutdown or the gate queue closes,
 /// using an explicit shared [`agent_runtime::git::task::TaskGit`] factory.
+///
+/// Up to `[verify] gates_at_once` gates of different tasks run at once, started in the order they were asked; two gates
+/// of one task never run at once. Their tests still take the machine's test lock one at a time.
 ///
 /// Stopped gate jobs keep their queue position and return `conflict` without running.
 /// Active census requests are cancelled and cleaned up before shutdown returns.
@@ -2014,7 +2017,7 @@ impl Running {
     }
 }
 
-/// Runs gates and census requests one at a time until shutdown or the gate queue closes.
+/// Runs gates and census requests as [`run_bound`] does, for callers that supply their own census channel.
 #[cfg(test)]
 pub(super) async fn run_configured_with_census(
     jobs: mpsc::Receiver<GateJob>,

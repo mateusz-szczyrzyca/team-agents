@@ -2947,7 +2947,7 @@ named by `Cargo.lock`, with Cargo's checksum checks. Verified code can still rea
 `/run/secrets`; pathname Unix socket connections are also unrestricted, including connections to privileged services.
 These are known limits of write confinement, not additional readable or network restrictions.
 
-The gates of all the tasks wait in one queue in the daemon and run one at a time on the machine, in the order they were
+The gates of all the tasks wait in one queue in the daemon and are started in the order they were
 asked; the command waits for its turn and then for the gate (at most 16 wait; the next is refused). With `[verify] gates_at_once` above 1, up to that many gates of different tasks run at once, still started in the order they were asked; each one's tests wait for the machine's test lock, so the others build and lint meanwhile. A reviewer's or
 investigator's gate whose run has ended is dropped at its turn without running (logged as `gate_dropped`). The command is stopped,
 with everything it started, after `gate_timeout_minutes` (default 30, counted from the start of the command, not from its
