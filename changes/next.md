@@ -1,2 +1,0 @@
-### Bug fixes
-- [agent] [agent-runtime] The checks of a plan's steps and of a worker's steps no longer build from nothing every time: each task keeps one build directory for its checks, so a `cargo test` check no longer runs out of `[plan] check_seconds` while it compiles.
