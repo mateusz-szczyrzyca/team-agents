@@ -4235,3 +4235,185 @@ async fn an_unsandboxed_gate_with_permission_denied_gets_no_note() {
         "the gate log ends with the kept step log: {gate_log:?}"
     );
 }
+
+// ---- gates of different tasks that run at once (`[verify] gates_at_once`) ------------------------------------------
+
+/// The verification policy of a test that runs `gates` gates at once, without the sandbox.
+fn beside(gates: usize) -> Verify {
+    let config = agent_core::config::Config::from_toml_str(&format!(
+        "[agents.codex]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex\"]\n[verify]\nsandbox = false\ngates_at_once = {gates}\n"
+    ))
+    .expect("policy with gates at once");
+    *config.verify()
+}
+
+/// A gate script that appends its start and its end to `order`, and ends when `release` exists.
+fn held(order: &Path, release: &Path) -> String {
+    format!(
+        "task=$(basename \"$(dirname \"$(dirname \"$PWD\")\")\"); echo \"start $task\" >> {order:?}; \
+         while [ ! -e {release:?} ]; do sleep 0.05; done; echo \"end $task\" >> {order:?}"
+    )
+}
+
+/// The lines of `order` that say a gate started, in the order they were written.
+fn starts(order: &Path) -> Vec<String> {
+    std::fs::read_to_string(order)
+        .map(|text| {
+            text.lines()
+                .filter(|line| line.starts_with("start "))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn two_gates_of_different_tasks_run_at_once_when_gates_at_once_is_two() {
+    let mut rig = Rig::new().await;
+    rig.verify = beside(2);
+    rig.worktree(1);
+    rig.worktree(2);
+    let order = rig.home.root().join("order");
+    let release = rig.home.root().join("release");
+    let script = held(&order, &release);
+    let first = rig.ask(1, &script, LONG);
+    let second = rig.ask(2, &script, LONG);
+    rig.start();
+
+    eventually("both gates to start", || starts(&order).len() == 2).await;
+    assert!(!release.exists());
+    std::fs::write(&release, "").unwrap();
+
+    assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(second).await.result.outcome, GateOutcome::Passed);
+}
+
+#[tokio::test]
+async fn a_third_gate_waits_while_two_are_in_flight() {
+    let mut rig = Rig::new().await;
+    rig.verify = beside(2);
+    rig.worktree(1);
+    rig.worktree(2);
+    rig.worktree(3);
+    let order = rig.home.root().join("order");
+    let release = rig.home.root().join("release");
+    let script = held(&order, &release);
+    let first = rig.ask(1, &script, LONG);
+    let second = rig.ask(2, &script, LONG);
+    let third = rig.ask(3, &script, LONG);
+    rig.start();
+
+    eventually("two gates to start", || starts(&order).len() == 2).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(starts(&order).len(), 2, "a third gate started while two were in flight");
+    std::fs::write(&release, "").unwrap();
+
+    assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(second).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(third).await.result.outcome, GateOutcome::Passed);
+}
+
+#[tokio::test]
+async fn two_gates_of_one_task_never_run_at_once() {
+    let mut rig = Rig::new().await;
+    rig.verify = beside(2);
+    rig.worktree(1);
+    rig.worktree(2);
+    let order = rig.home.root().join("order");
+    let release = rig.home.root().join("release");
+    let script = held(&order, &release);
+    let first = rig.ask(1, &script, LONG);
+    let again = rig.ask(1, &format!("{script}; echo again"), LONG);
+    let other = rig.ask(2, &script, LONG);
+    rig.start();
+
+    eventually("the first gate to start", || starts(&order).len() == 1).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        starts(&order).len(),
+        1,
+        "a gate started while its task had one in flight, or another task overtook"
+    );
+    std::fs::write(&release, "").unwrap();
+
+    assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(again).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(recorded(other).await.result.outcome, GateOutcome::Passed);
+    assert_eq!(
+        starts(&order),
+        vec![
+            format!("start {}", task(1)),
+            format!("start {}", task(1)),
+            format!("start {}", task(2))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_gate_that_fails_its_static_step_is_answered_while_another_gate_waits() {
+    let mut rig = Rig::new().await;
+    rig.verify = beside(2);
+    rig.worktree(1);
+    rig.worktree(2);
+    let count = rig.home.root().join("count");
+    let release = rig.home.root().join("release");
+    // The first run waits for the release; the second exits 3 at once.
+    let script = format!(
+        "echo run >> {count:?}; if [ \"$(wc -l < {count:?})\" -ge 2 ]; then exit 3; fi; \
+         while [ ! -e {release:?} ]; do sleep 0.05; done"
+    );
+    let first = rig.ask(1, &script, LONG);
+    let second = rig.ask(2, &script, LONG);
+    rig.start();
+
+    let failed = recorded(second).await;
+    assert_eq!(
+        failed.result.outcome,
+        GateOutcome::Failed {
+            exit_code: NonZeroI32::new(3).unwrap()
+        }
+    );
+    std::fs::write(&release, "").unwrap();
+    assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
+}
+
+#[tokio::test]
+async fn gates_that_ran_beside_each_other_keep_their_logs_and_are_remembered_for_their_task() {
+    let mut rig = Rig::new().await;
+    rig.verify = beside(2);
+    rig.worktree(1);
+    rig.worktree(2);
+    let count = rig.home.root().join("count");
+    let other_count = rig.home.root().join("other-count");
+    let release = rig.home.root().join("release");
+    let first = rig.ask(1, &counted_held(&count, &release), LONG);
+    let second = rig.ask(2, &counted_held(&other_count, &release), LONG);
+    rig.start();
+    eventually("both gates to start", || runs(&count) == 1 && runs(&other_count) == 1).await;
+    std::fs::write(&release, "").unwrap();
+
+    let (first, second) = (recorded(first).await, recorded(second).await);
+    assert_eq!(first.result.log.as_path(), rig.home.gate_log(&task(1), NonZeroU32::MIN));
+    assert_eq!(
+        second.result.log.as_path(),
+        rig.home.gate_log(&task(2), NonZeroU32::MIN)
+    );
+
+    let again = recorded(rig.ask(1, &counted_held(&count, &release), LONG)).await;
+    assert_eq!(runs(&count), 1, "task 1 ran again on the commit it passed on");
+    assert_eq!(again.result.outcome, GateOutcome::Passed);
+
+    let other = recorded(rig.ask(1, "echo other check", LONG)).await;
+    assert_eq!(
+        other.result.log.as_path(),
+        rig.home.gate_log(&task(1), NonZeroU32::new(2).unwrap())
+    );
+}
+
+/// [`held`] that also counts its runs in `count`.
+fn counted_held(count: &Path, release: &Path) -> String {
+    format!(
+        "echo run >> {count:?}; {}",
+        held(&count.with_extension("order"), release)
+    )
+}
