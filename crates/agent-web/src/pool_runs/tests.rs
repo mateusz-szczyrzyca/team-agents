@@ -123,3 +123,50 @@ fn a_resumed_task_is_running_and_member_and_unknown_tasks_are_absent() -> Result
     assert_eq!(of_task(&reader, &"task-20261111-193000-9999".parse()?)?, None);
     Ok(())
 }
+
+#[test]
+fn recent_workers_include_running_and_the_two_hour_boundary_only() -> Result<(), Box<dyn Error>> {
+    let mut task = WorkerTask {
+        task: FIRST.parse()?,
+        agent: "pool-qwen".parse()?,
+        team: TEAM.parse()?,
+        started: "2026-11-11T12:00:00Z".parse()?,
+        ended: None,
+        outcome: None,
+    };
+    let now = Some("2026-11-11T20:00:00Z".parse()?);
+    assert!(task.recent(now));
+    assert!(task.recent(None));
+    task.ended = Some("2026-11-11T18:00:00Z".parse()?);
+    assert!(task.recent(now));
+    task.ended = Some("2026-11-11T17:00:00Z".parse()?);
+    assert!(!task.recent(now));
+    assert!(!task.recent(None));
+    Ok(())
+}
+
+#[test]
+fn worker_status_distinguishes_running_done_and_all_unsuccessful_outcomes() -> Result<(), Box<dyn Error>> {
+    let mut task = WorkerTask {
+        task: FIRST.parse()?,
+        agent: "pool-qwen".parse()?,
+        team: TEAM.parse()?,
+        started: "2026-11-11T12:00:00Z".parse()?,
+        ended: None,
+        outcome: None,
+    };
+    assert_eq!(task.status(), "running");
+    task.ended = Some(task.started);
+    for (outcome, expected) in [
+        (Some(RunOutcome::Done), "done"),
+        (Some(RunOutcome::Failed), "failed"),
+        (Some(RunOutcome::Questions), "failed"),
+        (Some(RunOutcome::Sleeping), "failed"),
+        (Some(RunOutcome::Excluded), "failed"),
+        (None, "failed"),
+    ] {
+        task.outcome = outcome;
+        assert_eq!(task.status(), expected);
+    }
+    Ok(())
+}

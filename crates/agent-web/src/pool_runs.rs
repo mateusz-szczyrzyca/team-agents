@@ -25,6 +25,18 @@ pub(crate) struct WorkerTask {
     pub(crate) outcome: Option<RunOutcome>,
 }
 
+impl WorkerTask {
+    /// Whether a task is running or ended within the last two hours.
+    pub(crate) fn recent(&self, _now: Option<Timestamp>) -> bool {
+        false
+    }
+
+    /// The dashboard status of the latest run.
+    pub(crate) fn status(&self) -> &'static str {
+        "failed"
+    }
+}
+
 /// Reads the worker tasks of a team, newest first.
 ///
 /// # Errors
