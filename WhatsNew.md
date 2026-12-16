@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.293.0 — 16.12.2026 — PR #905
+
+### Enhancements
+- [agent-core] An agent in a sandboxed run is told that the `packed-refs.lock: Permission denied` line git prints after a successful commit or checkout is harmless, so it checks its commit and goes on instead of stopping to ask.
+
 ## agent-runtime 0.245.0 — 16.12.2026 — PR #902
 
 ### Bug fixes
