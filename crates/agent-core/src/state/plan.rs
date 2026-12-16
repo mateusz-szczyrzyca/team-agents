@@ -188,9 +188,11 @@ impl PlanReason {
 /// What a task keeps of its plan: the count of its send-backs, what the human granted, the stage, and a reason that
 /// waits for the run it goes to.
 ///
-/// Made only by this module (private fields), through the operations below, so that within one item the counts never go
-/// back and a released plan keeps no reason. The plan belongs to the item: when a run starts another item, the keeping
-/// is closed and the counts, the stage and what waits for a run start again (`close_for_next_item`).
+/// Made only by this module (private fields), through the operations below, so that within one pass of an item the
+/// counts never go back and a released plan keeps no reason. A pass ends when the plan of its last run is accepted at
+/// `DONE` (`accept`): the next send-back then starts a new pass with a count of its own, and the grants of the old pass
+/// are dropped with it. The plan belongs to the item: when a run starts another item, the keeping is closed and the
+/// counts, the stage and what waits for a run start again (`close_for_next_item`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct PlanKeeping {
@@ -198,6 +200,10 @@ pub struct PlanKeeping {
     sent_back: u32,
     /// Send-backs the human granted beyond `[plan] bounces`.
     granted: u32,
+    /// Whether the plan of the task's last run was accepted at `DONE`: the count of send-backs then belongs to a pass
+    /// that is over, and the next send-back starts a new one. Not written when `false`, so older states stay as they are.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    accepted: bool,
     /// Where the task is with its plan.
     stage: PlanStage,
     /// Whether the task was created under step judging (`#163` or newer) and therefore bounces on a step check
@@ -311,6 +317,7 @@ impl PlanKeeping {
 
     /// Counts a send-back of the task, which its next run delivers with `reason`.
     pub(super) fn send_back(&mut self, reason: PlanReason) {
+        self.start_count_again_if_accepted();
         self.sent_back = self.sent_back.saturating_add(1);
         self.pending = Some(reason);
     }
@@ -323,6 +330,38 @@ impl PlanKeeping {
     /// Counts one send-back the human granted beyond `[plan] bounces`.
     pub(super) fn grant_another(&mut self) {
         self.granted = self.granted.saturating_add(1);
+    }
+
+    /// Marks that the plan of the task's last run was accepted at `DONE`: the next send-back starts a new count.
+    pub(super) fn accept(&mut self) {
+        self.accepted = true;
+    }
+
+    /// The send-backs that count against the limit now: none once the plan was accepted, as its pass is over.
+    #[must_use]
+    pub const fn spent(&self) -> u32 {
+        if self.accepted { 0 } else { self.sent_back }
+    }
+
+    /// The send-backs the task may take before the human is asked: `bounces` plus the grants of the current pass,
+    /// and `bounces` alone once the plan was accepted (the grants of that pass are dropped with it).
+    #[must_use]
+    pub const fn limit(&self, bounces: u32) -> u32 {
+        if self.accepted {
+            bounces
+        } else {
+            bounces.saturating_add(self.granted)
+        }
+    }
+
+    /// Starts a new count of send-backs when the plan of the last run was accepted: the count and the grants of the
+    /// pass that is over are dropped, and the mark is cleared.
+    fn start_count_again_if_accepted(&mut self) {
+        if self.accepted {
+            self.sent_back = 0;
+            self.granted = 0;
+            self.accepted = false;
+        }
     }
 
     /// The human said to go on as it is: no run is sent back again, and no reason waits.
@@ -338,6 +377,7 @@ impl PlanKeeping {
 
     /// One more send-back, granted and counted, with the stage open again.
     pub(super) fn once_more(&mut self) {
+        self.start_count_again_if_accepted();
         self.granted = self.granted.saturating_add(1);
         self.sent_back = self.sent_back.saturating_add(1);
         self.stage = PlanStage::Open;
@@ -387,6 +427,7 @@ impl PlanKeeping {
     pub(super) fn close_for_next_item(&mut self) {
         self.sent_back = 0;
         self.granted = 0;
+        self.accepted = false;
         self.stage = PlanStage::Open;
         self.pending = None;
         self.unread_answers = None;
