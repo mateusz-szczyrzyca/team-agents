@@ -4992,23 +4992,43 @@ impl Owner {
         });
         if matches!(status, TaskStatus::Done | TaskStatus::Stopped | TaskStatus::Failed) {
             self.forget_check_build(task);
+        } else {
+            self.reopen_check_build(task);
         }
         Ok(())
     }
 
     /// Deletes the warm check build directory of `task` in the background once the task has ended: no check of an
-    /// ended task reads it, and a task resumed later builds from empty. A failure is logged and never fails the change
+    /// ended task reads it, and a task resumed later builds from empty. A check that still holds the build when it
+    /// closes removes it then, because the task is marked ended first. A failure is logged and never fails the change
     /// of status.
     fn forget_check_build(&self, task: &TaskId) {
         let dir = self.parts.store.home().check_build_dir(task);
         let task = task.clone();
         tokio::spawn(async move {
-            if let Err(error) = agent_runtime::verification::remove_retained(dir.clone()).await {
+            if let Err(error) = agent_runtime::verification::retire_retained(dir.clone()).await {
                 tracing::warn!(
                     %task,
                     dir = %dir.display(),
                     error = %agent_runtime::process::error_chain(&error),
                     "cannot remove the check build directory of an ended task"
+                );
+            }
+        });
+    }
+
+    /// Clears the ended mark of the warm check build of `task` in the background when the task leaves its ended state:
+    /// a check that closes after this must keep the build. A failure is logged and never fails the change of status.
+    fn reopen_check_build(&self, task: &TaskId) {
+        let dir = self.parts.store.home().check_build_dir(task);
+        let task = task.clone();
+        tokio::spawn(async move {
+            if let Err(error) = agent_runtime::verification::reopen_retained(dir.clone()).await {
+                tracing::warn!(
+                    %task,
+                    dir = %dir.display(),
+                    error = %agent_runtime::process::error_chain(&error),
+                    "cannot clear the ended mark of the check build directory of a resumed task"
                 );
             }
         });
