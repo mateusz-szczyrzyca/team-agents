@@ -515,9 +515,23 @@ impl Owner {
 
     /// What the bus is told and what the teams that were wanted need.
     ///
+    /// The base commits read from the server are kept for this one pass only: the memo is open while the pass runs and
+    /// closed on every way out, so the owner's other paths read the server every time.
+    ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved or is found inconsistent.
     pub(super) async fn team_life(&mut self) -> Result<(), OwnerError> {
+        self.base_tips.open();
+        let result = self.team_life_pass().await;
+        self.base_tips.close();
+        result
+    }
+
+    /// One pass of [`Owner::team_life`]: the bus, the looks at the teams, and the pool requests.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state cannot be saved or is found inconsistent.
+    async fn team_life_pass(&mut self) -> Result<(), OwnerError> {
         // The steps of a round call GitHub, which a stopping daemon does not wait for: the teams stay in `looks`.
         if self.shutdown.is_cancelled() {
             return Ok(());
