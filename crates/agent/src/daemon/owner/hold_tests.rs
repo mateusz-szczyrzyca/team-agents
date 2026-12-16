@@ -112,6 +112,9 @@ fn prepare(daemon: &Daemon, n: u32, scenario: &str) {
             .current_dir(&worktree)
             .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"])
             .args(args)
+            // The three tasks share one repository name, so their `Start` commits must be the same commit (#915).
+            .env("GIT_AUTHOR_DATE", crate::recorded_worktree::FIXTURE_COMMIT_DATE)
+            .env("GIT_COMMITTER_DATE", crate::recorded_worktree::FIXTURE_COMMIT_DATE)
             .output()
             .unwrap();
         assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
