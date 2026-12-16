@@ -1169,3 +1169,57 @@ fn a_fix_pass_is_not_updated_when_a_done_before_the_fix_request_is_followed_by_a
 
     assert_eq!(plan_publications(&team).unwrap(), []);
 }
+
+/// Whether the member of task 2 reported DONE in its newest run begun at or after `since` that did not end sleeping.
+fn done_since_for(team: &Team, since: Timestamp) -> bool {
+    let (_, member) = team.find(&task(2)).unwrap();
+    super::done_since(member.runs(), since)
+}
+
+#[test]
+fn done_since_is_true_for_a_done_run_begun_at_the_time() {
+    use agent_core::status::RunOutcome;
+    let mut team = working_on_round();
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
+
+    assert!(done_since_for(&team, at(10)));
+}
+
+#[test]
+fn done_since_is_true_when_a_sleeping_wake_up_follows_the_done_run() {
+    use agent_core::status::RunOutcome;
+    let mut team = working_on_round();
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
+    ran(&mut team, 2, 3, at(20), Some(reported(RunOutcome::Sleeping)));
+
+    assert!(done_since_for(&team, at(5)));
+}
+
+#[test]
+fn done_since_is_false_for_a_done_run_begun_before_the_time() {
+    use agent_core::status::RunOutcome;
+    let mut team = working_on_round();
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
+
+    assert!(!done_since_for(&team, at(15)));
+}
+
+#[test]
+fn done_since_is_false_when_only_sleeping_runs_began_since_the_time() {
+    use agent_core::status::RunOutcome;
+    let mut team = working_on_round();
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
+    ran(&mut team, 2, 3, at(20), Some(reported(RunOutcome::Sleeping)));
+
+    assert!(!done_since_for(&team, at(15)));
+}
+
+#[test]
+fn done_since_is_false_when_a_questions_run_follows_the_done_run() {
+    use agent_core::status::RunOutcome;
+    let mut team = working_on_round();
+    ran(&mut team, 2, 2, at(10), Some(reported(RunOutcome::Done)));
+    ran(&mut team, 2, 3, at(20), Some(reported(RunOutcome::Questions)));
+
+    assert!(!done_since_for(&team, at(5)));
+}

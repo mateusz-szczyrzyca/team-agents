@@ -1,7 +1,7 @@
 //! Linux-specific Landlock probe and ruleset application.
 
 use std::io;
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 use agent_core::config::AbsolutePath;
@@ -9,7 +9,8 @@ use landlock::{
     ABI, AccessFs, BitFlags, CompatLevel, Compatible, PathBeneath, PathFd, PathFdError, Ruleset, RulesetAttr,
     RulesetCreated, RulesetCreatedAttr, RulesetStatus, Scope,
 };
-use rustix::fs::{FileType, Stat, fstat};
+use rustix::fs::{FileType, Mode, OFlags, Stat, fstat, open};
+use rustix::io::Errno;
 use thiserror::Error;
 
 use super::{
@@ -232,6 +233,54 @@ fn check_protected_cli_places_except(
     }
 }
 
+/// Opens a teammate entry without following a link, for the rules of `full` mode. `Ok(None)` when the entry does not
+/// exist; a link found in its place is [`SandboxApplyError::TeammateEntryIsLink`].
+pub(super) fn open_teammate_entry(path: &Path) -> Result<Option<OwnedFd>, SandboxApplyError> {
+    // `O_PATH` gives a descriptor of the entry itself, so a link is seen as a link (`fstat`) instead of being followed.
+    let fd = match open(path, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(None),
+        // `ELOOP` is what `O_NOFOLLOW` reports for a link in some kernels: the same refusal.
+        Err(Errno::LOOP) => {
+            return Err(SandboxApplyError::TeammateEntryIsLink { path: path.to_owned() });
+        }
+        Err(errno) => {
+            return Err(SandboxApplyError::OpenPath {
+                path: path.to_owned(),
+                source: io::Error::from(errno),
+            });
+        }
+    };
+    let stat = fstat(&fd).map_err(|errno| SandboxApplyError::StatPath {
+        path: path.to_owned(),
+        source: io::Error::from(errno),
+    })?;
+    if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink {
+        return Err(SandboxApplyError::TeammateEntryIsLink { path: path.to_owned() });
+    }
+    Ok(Some(fd))
+}
+
+/// Adds a rule for a teammate entry opened by [`open_teammate_entry`]. An entry that no longer exists, or that is a
+/// link now (a teammate replaced it after the listing), grants nothing and is skipped: a link must not fail the start
+/// of another member's run, and the rule it would get is no wider than the absence of one.
+fn add_teammate_rule(
+    created: RulesetCreated,
+    path: &Path,
+    plan: &SandboxPlan,
+) -> Result<RulesetCreated, SandboxApplyError> {
+    let fd = match open_teammate_entry(path) {
+        Ok(Some(fd)) => fd,
+        Ok(None) | Err(SandboxApplyError::TeammateEntryIsLink { .. }) => return Ok(created),
+        Err(err) => return Err(err),
+    };
+    let stat = fstat(&fd).map_err(|errno| SandboxApplyError::StatPath {
+        path: path.to_owned(),
+        source: io::Error::from(errno),
+    })?;
+    add_beneath(created, fd, &stat, plan, EntryKind::Readable)
+}
+
 /// Adds a single `PathBeneath` rule to `created`, skipping paths that do not exist and narrowing directory-only rights
 /// for non-directory files so `HardRequirement` never fails on files such as `/dev/null` or `~/.claude.json`. `own` is
 /// the run's own CLI state ([`SandboxRules::cli_state`]), which a writable grant may reach.
@@ -269,6 +318,17 @@ fn add_path_rule(
     if kind == EntryKind::Writable {
         check_writable_grant(path, &fd, &stat, own)?;
     }
+    add_beneath(created, fd, &stat, plan, kind)
+}
+
+/// Adds the `PathBeneath` rule of an opened grant with the access its kind and type allow, if any.
+fn add_beneath<F: AsFd>(
+    created: RulesetCreated,
+    fd: F,
+    stat: &Stat,
+    plan: &SandboxPlan,
+    kind: EntryKind,
+) -> Result<RulesetCreated, SandboxApplyError> {
     let target = if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
         InodeKind::Directory
     } else {
@@ -333,7 +393,11 @@ pub(crate) fn apply(rules: &SandboxRules, plan: &SandboxPlan) -> Result<(), Sand
 
     if let Some(readable) = rules.readable() {
         for path in readable {
-            created = add_path_rule(created, path.as_path(), plan, EntryKind::Readable, rules.cli_state())?;
+            created = if rules.teammate_readable().contains(path) {
+                add_teammate_rule(created, path.as_path(), plan)?
+            } else {
+                add_path_rule(created, path.as_path(), plan, EntryKind::Readable, rules.cli_state())?
+            };
         }
     }
 

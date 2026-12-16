@@ -507,7 +507,7 @@ impl Owner {
         if !self.check_lead_conflict_status(&lead, &pass, look)? {
             return Ok(());
         }
-        if pass.origin != ConflictPassOrigin::Recovered && !lead.done {
+        if pass.origin != ConflictPassOrigin::Recovered && !self.conflict_pass_done(&lead.task, pass.at)? {
             return self
                 .handle_undone_lead(team, &pass.items, pass.pr.number, &pass.approved_head, now, look)
                 .await;
@@ -568,6 +568,22 @@ impl Owner {
             look,
         )
         .await
+    }
+
+    /// Whether the lead `task` finished the conflict pass begun at `at`: its newest run since then that did not end
+    /// sleeping reported `STATUS: DONE`. A wake-up run for a message that only sleeps right after the DONE leaves it
+    /// standing (#897), so the resolved tip is pushed instead of the human being asked.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTask`] when `task` is not in the state.
+    fn conflict_pass_done(&self, task: &TaskId, at: Timestamp) -> Result<bool, OwnerError> {
+        let member = self
+            .parts
+            .state
+            .find_task(task)
+            .map(|found| found.member)
+            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+        Ok(crate::daemon::pr::done_since(member.runs(), at))
     }
 
     /// Handles an undone conflict lead by logging the decision, refunding the pass and escalating to the human.

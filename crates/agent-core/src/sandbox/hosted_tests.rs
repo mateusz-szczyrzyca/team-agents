@@ -12,6 +12,7 @@ fn hosted_bus_is_neither_a_writable_nor_a_readable_place() {
             readable: (mode == SandboxMode::Full).then(|| vec![bus.clone()]),
             scopes: vec![],
             connectable: vec![],
+            teammate_readable: vec![],
         }
         .without_place(bus.as_path())
         .with_connectable(socket.clone());

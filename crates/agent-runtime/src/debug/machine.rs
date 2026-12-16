@@ -1163,7 +1163,7 @@ fn parse_and_redact_cmdline(raw_bytes: &[u8], cut: &SecretsCut) -> Vec<String> {
 /// Maximum number of directory entries to inspect when calculating directory sizes.
 const MAX_DIRECTORY_SIZE_ENTRIES: usize = 100_000;
 
-async fn directory_size(path: &Path) -> Result<u64, MachineError> {
+pub(super) async fn directory_size(path: &Path) -> Result<u64, MachineError> {
     directory_size_bounded(path, MAX_DIRECTORY_SIZE_ENTRIES).await
 }
 

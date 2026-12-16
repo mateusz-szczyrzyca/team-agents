@@ -11,6 +11,7 @@ pub mod agentbus;
 pub mod autopilot_prompts;
 pub mod checks_prompts;
 pub mod cli;
+mod cli_socket;
 pub mod clock;
 pub mod commit_guard;
 pub mod contained_file;
