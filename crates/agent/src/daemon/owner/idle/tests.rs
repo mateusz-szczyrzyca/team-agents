@@ -994,3 +994,28 @@ async fn a_resume_right_after_an_end_leaves_no_ended_marker() {
     assert!(!wait_until_settled(&marker).await, "the resumed task keeps an ended marker");
 }
 
+
+#[tokio::test]
+async fn a_resumed_task_clears_its_ended_marker() {
+    let state = idle_pair_state();
+    let daemon = Daemon::new(&state, None);
+    let warm = daemon.home.check_build_dir(&task(1));
+    std::fs::create_dir_all(warm.join("target")).unwrap();
+    std::fs::write(warm.join("target/built"), "built").unwrap();
+    let marker = ended_marker_of(&warm);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut events = Vec::new();
+
+    owner
+        .move_to(&task(1), &team_id(0), TaskStatus::Stopped, &mut events)
+        .unwrap();
+    // The end removes the build and leaves its marker, which a check still holding the build would act on.
+    wait_until_gone(&warm).await;
+    assert!(marker.is_file(), "the ended task keeps its marker");
+
+    owner
+        .move_to(&task(1), &team_id(0), TaskStatus::Queued, &mut events)
+        .unwrap();
+
+    assert!(!wait_until_settled(&marker).await, "the resumed task keeps its ended marker");
+}
