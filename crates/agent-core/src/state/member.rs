@@ -980,9 +980,13 @@ impl Member {
         }
     }
 
-    /// The plan of the task's last run was accepted at `DONE`: the next send-back starts a new count. Stub: records
-    /// nothing yet.
-    pub fn accept_plan(&mut self) {}
+    /// The plan of the task's last run was accepted at `DONE`: the next send-back starts a new count; nothing for a
+    /// task created before plans.
+    pub fn accept_plan(&mut self) {
+        if let Some(keeping) = &mut self.plan {
+            keeping.accept();
+        }
+    }
 
     /// The finished run whose command checks or plan settlement are in progress, when one is.
     #[must_use]

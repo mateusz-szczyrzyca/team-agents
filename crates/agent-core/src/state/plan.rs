@@ -331,7 +331,6 @@ impl PlanKeeping {
     }
 
     /// Marks that the plan of the task's last run was accepted at `DONE`: the next send-back starts a new count.
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired by the next commit"))]
     pub(super) fn accept(&mut self) {
         self.accepted = true;
     }
