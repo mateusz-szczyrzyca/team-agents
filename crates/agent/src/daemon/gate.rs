@@ -1266,7 +1266,16 @@ impl Service {
         };
         let mark = checkout.temporary().as_path().join(TEST_LOCK_MARK_FILE);
         let captured = self
-            .checkout_command(RunControl::for_gate(job, &mark, self.priority.unwrap_or_else(|| GatePriority::of_role(job.role))), log, checkout, self.spec(job, log)?)
+            .checkout_command(
+                RunControl::for_gate(
+                    job,
+                    &mark,
+                    self.priority.unwrap_or_else(|| GatePriority::of_role(job.role)),
+                ),
+                log,
+                checkout,
+                self.spec(job, log)?,
+            )
             .await?;
         let mut outcome = captured.outcome;
         let listed = match listed {
@@ -1364,10 +1373,11 @@ impl Service {
             })?;
             spec.env.insert(mark_name, watch.mark.display().to_string());
             if let Some(value) = watch.priority.lock_value() {
-                let priority_name = EnvName::from_str(TEST_LOCK_PRIORITY_VARIABLE).map_err(|source| GateError::EnvName {
-                    name: TEST_LOCK_PRIORITY_VARIABLE,
-                    source,
-                })?;
+                let priority_name =
+                    EnvName::from_str(TEST_LOCK_PRIORITY_VARIABLE).map_err(|source| GateError::EnvName {
+                        name: TEST_LOCK_PRIORITY_VARIABLE,
+                        source,
+                    })?;
                 spec.env.insert(priority_name, value.to_owned());
             }
         }
@@ -2039,8 +2049,7 @@ pub(super) async fn run_lanes(
     let mut merge_open = true;
     let mut census_open = true;
     loop {
-        running.take_ready(&mut queued, &mut own, &mut jobs_open, &mut merge_open);
-        running.start_head(&service);
+        running.take_ready(&service, &mut queued, &mut own, &mut jobs_open, &mut merge_open);
         if !jobs_open && running.idle() {
             break;
         }
@@ -2083,9 +2092,31 @@ pub(super) async fn run_lanes(
 /// Runs the service with `lanes` and no census requests, with the default policy, for the tests of the lanes.
 #[cfg(test)]
 pub(super) async fn run_with_lanes(lanes: GateLanes, parts: GateParts, shutdown: CancellationToken) {
+    run_with_lanes_under(lanes, parts, Build::default(), shutdown).await;
+}
+
+/// [`run_with_lanes`] under the policy `configuration` gives: a test whose gates write outside their checkout passes a
+/// verification policy without the sandbox.
+#[cfg(test)]
+pub(super) async fn run_with_lanes_under(
+    lanes: GateLanes,
+    parts: GateParts,
+    configuration: impl Into<GateConfiguration>,
+    shutdown: CancellationToken,
+) {
     let task_git = agent_runtime::git::task::TaskGit::new(parts.store.home().clone());
     let (_, census) = mpsc::channel(QUEUE);
-    run_lanes(lanes, census, parts, History::disabled(), Build::default(), task_git, None, shutdown).await;
+    run_lanes(
+        lanes,
+        census,
+        parts,
+        History::disabled(),
+        configuration,
+        task_git,
+        None,
+        shutdown,
+    )
+    .await;
 }
 
 /// The gate jobs that run beside each other: at most `limit` at once, never two of one task, and each one starts
@@ -2144,27 +2175,44 @@ impl Running {
         self.pending.insert((priority, self.arrivals), job);
     }
 
-    /// Takes the jobs that are ready on both lanes into `pending`, without waiting: all the harness's own gates, and the
-    /// gates asked for while `pending` has room. A lane that is closed is marked so, and not read again.
+    /// Takes the jobs that are ready on both lanes into `pending`, without waiting, and starts the head after each one
+    /// that arrives: a job asked while a slot is free starts at once, so a job asked first is not overtaken by one that
+    /// reached the lane after it. A gate of the queue is taken before the merge lane in each round, so the order of
+    /// the two lanes is the order they were asked in. A lane that is closed is marked so, and not read again.
     fn take_ready(
         &mut self,
+        service: &Service,
         queued: &mut mpsc::Receiver<GateJob>,
         own: &mut mpsc::Receiver<GateJob>,
         jobs_open: &mut bool,
         merge_open: &mut bool,
     ) {
-        while *merge_open {
-            match own.try_recv() {
-                Ok(job) => self.push_own(job),
-                Err(mpsc::error::TryRecvError::Empty) => break,
-                Err(mpsc::error::TryRecvError::Disconnected) => *merge_open = false,
+        loop {
+            let mut moved = false;
+            if *jobs_open && self.waiting() < QUEUE {
+                match queued.try_recv() {
+                    Ok(job) => {
+                        self.push(job);
+                        moved = true;
+                    }
+                    Err(mpsc::error::TryRecvError::Empty) => {}
+                    Err(mpsc::error::TryRecvError::Disconnected) => *jobs_open = false,
+                }
             }
-        }
-        while *jobs_open && self.waiting() < QUEUE {
-            match queued.try_recv() {
-                Ok(job) => self.push(job),
-                Err(mpsc::error::TryRecvError::Empty) => break,
-                Err(mpsc::error::TryRecvError::Disconnected) => *jobs_open = false,
+            self.start_head(service);
+            if *merge_open {
+                match own.try_recv() {
+                    Ok(job) => {
+                        self.push_own(job);
+                        moved = true;
+                    }
+                    Err(mpsc::error::TryRecvError::Empty) => {}
+                    Err(mpsc::error::TryRecvError::Disconnected) => *merge_open = false,
+                }
+            }
+            self.start_head(service);
+            if !moved {
+                break;
             }
         }
     }
