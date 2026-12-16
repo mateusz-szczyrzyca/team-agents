@@ -392,6 +392,12 @@ pub enum SandboxApplyError {
         #[source]
         source: io::Error,
     },
+    /// A teammate entry was replaced by a link after it was listed: it is refused rather than followed to its target.
+    #[error("teammate entry {path:?} is a link, not a file or directory")]
+    TeammateEntryIsLink {
+        /// Entry that is a link at the time it was opened.
+        path: PathBuf,
+    },
     /// Inspecting an opened sandbox path failed.
     #[error("cannot inspect sandbox path {path:?}")]
     StatPath {

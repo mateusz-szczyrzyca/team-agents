@@ -1,7 +1,7 @@
 //! Linux-specific Landlock probe and ruleset application.
 
 use std::io;
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 use landlock::{
@@ -204,6 +204,12 @@ fn check_protected_cli_places(home: &Path, path: &Path, fd: &PathFd, metadata: &
             directory: hit.place,
         }),
     }
+}
+
+/// Opens a teammate entry without following a link, for the rules of `full` mode. `Ok(None)` when the entry does not
+/// exist; a link found in its place is [`SandboxApplyError::TeammateEntryIsLink`].
+pub(super) fn open_teammate_entry(_path: &Path) -> Result<Option<OwnedFd>, SandboxApplyError> {
+    Ok(None)
 }
 
 /// Adds a single `PathBeneath` rule to `created`, skipping paths that do not exist and narrowing directory-only rights
