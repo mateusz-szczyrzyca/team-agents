@@ -2673,14 +2673,48 @@ async fn record_gate_dropped(observed: &mut BTreeSet<LogEvent>) {
 }
 
 /// Provokes [`LogEvent::OwnerBusy`]: a step of the owner that took 15 seconds is logged by the production
-/// `note_busy`, under the history layer of this test.
+/// `note_busy` under a history layer, and the persisted warn row must name its step before the event counts.
 async fn record_owner_busy(observed: &mut BTreeSet<LogEvent>) {
+    use agent_core::state::Timestamp;
+    use agent_runtime::history::TracingReporter;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let db = HistoryDb::open(&path, MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
     let daemon = Daemon::new(&solo_state(), None);
     let (owner, _sinks) = daemon.bare_owner().await;
-    let started = agent_core::state::Timestamp::now(&daemon.clock).unwrap();
-    daemon.clock.advance(time::Duration::seconds(15));
-    let ended = agent_core::state::Timestamp::now(&daemon.clock).unwrap();
-    owner.note_busy(crate::daemon::owner::busy::OwnerStep::Tick, started, ended);
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+    async {
+        let step_started = Timestamp::now(&daemon.clock).unwrap();
+        daemon.clock.advance(time::Duration::seconds(15));
+        let step_ended = Timestamp::now(&daemon.clock).unwrap();
+        owner.note_busy(crate::daemon::owner::busy::OwnerStep::Tick, step_started, step_ended);
+    }
+    .with_subscriber(dispatch)
+    .await;
+    started.writer.close().unwrap();
+
+    let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let row = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::OwnerBusy)
+        .expect("a slow owner step must be recorded as owner_busy");
+    assert_eq!(row.level(), LogLevel::Warn);
+    assert_eq!(row.fields().get("step").and_then(|v| v.as_str()), Some("tick"));
     observed.insert(LogEvent::OwnerBusy);
 }
 
