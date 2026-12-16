@@ -307,7 +307,11 @@ pub fn sandbox_rules(task: &TaskPlaces, agent: &AgentSandboxConfig, env: &RunEnv
             teammate_entry_grants(task, &filter),
         )
     } else {
-        (None, vec![SandboxScope::Signals, SandboxScope::AbstractSockets], Vec::new())
+        (
+            None,
+            vec![SandboxScope::Signals, SandboxScope::AbstractSockets],
+            Vec::new(),
+        )
     };
 
     Some(SandboxRules {

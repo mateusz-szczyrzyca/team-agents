@@ -211,18 +211,12 @@ fn check_protected_cli_places(home: &Path, path: &Path, fd: &PathFd, metadata: &
 /// exist; a link found in its place is [`SandboxApplyError::TeammateEntryIsLink`].
 pub(super) fn open_teammate_entry(path: &Path) -> Result<Option<OwnedFd>, SandboxApplyError> {
     // `O_PATH` gives a descriptor of the entry itself, so a link is seen as a link (`fstat`) instead of being followed.
-    let fd = match open(
-        path,
-        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
+    let fd = match open(path, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()) {
         Ok(fd) => fd,
         Err(Errno::NOENT) => return Ok(None),
         // `ELOOP` is what `O_NOFOLLOW` reports for a link in some kernels: the same refusal.
         Err(Errno::LOOP) => {
-            return Err(SandboxApplyError::TeammateEntryIsLink {
-                path: path.to_owned(),
-            });
+            return Err(SandboxApplyError::TeammateEntryIsLink { path: path.to_owned() });
         }
         Err(errno) => {
             return Err(SandboxApplyError::OpenPath {
@@ -236,9 +230,7 @@ pub(super) fn open_teammate_entry(path: &Path) -> Result<Option<OwnedFd>, Sandbo
         source: io::Error::from(errno),
     })?;
     if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink {
-        return Err(SandboxApplyError::TeammateEntryIsLink {
-            path: path.to_owned(),
-        });
+        return Err(SandboxApplyError::TeammateEntryIsLink { path: path.to_owned() });
     }
     Ok(Some(fd))
 }
