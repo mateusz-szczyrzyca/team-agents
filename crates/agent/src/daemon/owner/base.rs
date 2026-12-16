@@ -32,9 +32,10 @@ pub(super) struct RepositoryRun {
 /// next pass.
 #[derive(Debug, Default)]
 pub(super) struct PassBaseTips {
-    /// The kept commits while a pass is open; `None` while closed, which is the default. Locked only inside the methods,
-    /// never across an `.await`.
-    entries: Mutex<Option<Tips>>,
+    /// The kept commits while a pass is open; `None` while closed, which is the default. Boxed so that the memo adds
+    /// one pointer to the owner: the futures of its callers hold the owner, and the `large_futures` size limit is
+    /// otherwise crossed. Locked only inside the methods, never across an `.await`.
+    entries: Mutex<Option<Box<Tips>>>,
 }
 
 /// The commits kept by a pass, by repository and base branch.
@@ -43,7 +44,7 @@ type Tips = BTreeMap<(RepoName, BranchName), CommitId>;
 impl PassBaseTips {
     /// Opens a pass with no commit kept yet.
     pub(super) fn open(&self) {
-        *self.entries() = Some(Tips::new());
+        *self.entries() = Some(Box::new(Tips::new()));
     }
 
     /// Closes the pass and drops what it kept, so that the next read asks the server.
@@ -72,7 +73,7 @@ impl PassBaseTips {
     }
 
     /// The entries, locked until the guard is dropped.
-    fn entries(&self) -> MutexGuard<'_, Option<Tips>> {
+    fn entries(&self) -> MutexGuard<'_, Option<Box<Tips>>> {
         // A poisoned lock is taken as it is: the kept commits are only a cache of the server's answers, and at worst
         // one is read again.
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
