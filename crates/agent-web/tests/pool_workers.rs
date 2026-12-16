@@ -242,3 +242,137 @@ async fn round_story_history_errors_still_return_503_without_a_local_path() -> R
     assert!(!body.contains(home.path().to_str().ok_or("non-UTF-8 path")?));
     Ok(())
 }
+
+/// Adds a worker history row with independently selected identity and round.
+fn extra_worker(home: &Path, task: &str, agent: &str) -> Result<(), Box<dyn Error>> {
+    let mut db = HistoryDb::open(&home.join("history.db"), MaxTextBytes::default())?;
+    db.write(&[Record::Run(Box::new(RunStart {
+        run: "run-20261111-193000-0003".parse()?,
+        task: task.parse()?,
+        team: TEAM.parse()?,
+        at: "2026-11-11T19:01:00Z".parse()?,
+        agent: AgentIdentity {
+            name: agent.into(),
+            tier: Tier::Worker,
+            cli: CliKind::Codex,
+            model: None,
+        },
+        role: Role::Worker,
+        rounds: vec![ROUND.parse()?],
+        why: RunWhy::FirstRun,
+        prompt: String::new(),
+        worktree: "/work/example".parse()?,
+        branch: "agents/pool/request".parse()?,
+        session: None,
+    }))])?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn round_keeps_its_story_when_only_pool_identity_is_invalid() -> Result<(), Box<dyn Error>> {
+    let home = fixture(true)?;
+    extra_worker(home.path(), UNKNOWN, "invalid agent name")?;
+    let (status, body) = get(home.path(), &format!("/round/{ROUND}")).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.matches("pool workers: the history cannot be read (").count(), 1);
+    let story = body
+        .split("<pre id=\"story\">")
+        .nth(1)
+        .ok_or("missing story")?
+        .split("</pre>")
+        .next()
+        .ok_or("missing story end")?;
+    assert!(story.contains("pool-qwen"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn pool_tables_label_every_cell_and_color_the_result() -> Result<(), Box<dyn Error>> {
+    let home = fixture(true)?;
+    for path in [
+        format!("/team/{TEAM}"),
+        "/tasks".into(),
+        format!("/round/{ROUND}"),
+        format!("/task/{OLD}"),
+    ] {
+        let (status, body) = get(home.path(), &path).await?;
+        assert_eq!(status, StatusCode::OK);
+        let table = body
+            .split("<section class=\"pool-workers\">")
+            .nth(1)
+            .ok_or("missing pool table")?
+            .split("</section>")
+            .next()
+            .ok_or("missing section end")?;
+        for label in ["Task", "Role", "Agent", "Started", "Ended", "Result", "Team"] {
+            assert!(
+                table.contains(&format!("<td data-label=\"{label}\">")),
+                "{path}: {label}"
+            );
+        }
+        assert!(table.contains("data-state-word="), "{path}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn teams_now_places_a_pool_worker_only_in_its_own_team() -> Result<(), Box<dyn Error>> {
+    let home = fixture(true)?;
+    let (status, body) = get(home.path(), "/fragment/teams-now").await?;
+    assert_eq!(status, StatusCode::OK);
+    let mut teams = 0;
+    for block in body.split("<div class=\"team-now\" data-team=\"").skip(1) {
+        let (team, content) = block.split_once('"').ok_or("missing team attribute end")?;
+        assert_eq!(content.contains(RUNNING), team == TEAM, "{team}");
+        teams += 1;
+    }
+    assert!(teams > 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn roster_workers_are_not_repeated_as_pool_workers() -> Result<(), Box<dyn Error>> {
+    let home = fixture(true)?;
+    let roster = "task-20261111-193003-k3x9";
+    extra_worker(home.path(), roster, "worker-1")?;
+    for path in [
+        "/fragment/teams-now".to_owned(),
+        format!("/team/{TEAM}"),
+        "/tasks".into(),
+    ] {
+        let (status, body) = get(home.path(), &path).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body.matches(&format!("href=\"/task/{roster}\"")).count(), 1, "{path}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_same_origin_link_reachable_from_home_avoids_404() -> Result<(), Box<dyn Error>> {
+    let home = fixture(true)?;
+    std::fs::write(
+        home.path().join("agents.toml"),
+        "[agents.claude-1]\ncli = \"claude\"\n[agents.codex-1]\ncli = \"codex\"\n[agents.worker-1]\ncli = \"codex\"\n[agents.pool-qwen]\ncli = \"codex\"\n[investigators.inv-opus]\ncli = \"claude\"\n[investigators.inv-codex]\ncli = \"codex\"\n[investigators.inv-gemini]\ncli = \"gemini\"\n[tiers]\nnormal = [\"claude-1\", \"codex-1\"]\nworkers = [\"worker-1\", \"pool-qwen\"]\n",
+    )?;
+    let mut pending = std::collections::VecDeque::from(["/".to_owned()]);
+    let mut visited = std::collections::BTreeSet::new();
+    while let Some(path) = pending.pop_front() {
+        if !visited.insert(path.clone()) {
+            continue;
+        }
+        assert!(visited.len() <= 1000, "crawl did not terminate");
+        let (status, body) = get(home.path(), &path).await?;
+        assert_ne!(status, StatusCode::NOT_FOUND, "{path}");
+        for attribute in body.split("href=\"").skip(1) {
+            let target = attribute.split('"').next().ok_or("unclosed href")?;
+            if target.starts_with('/') && !target.starts_with("//") {
+                pending.push_back(target.replace("&amp;", "&"));
+            }
+        }
+    }
+    assert!(visited.contains(&format!("/task/{RUNNING}")));
+    assert!(visited.contains(&format!("/task/{OLD}")));
+    assert!(visited.contains(&format!("/round/{ROUND}")));
+    assert!(visited.contains("/tasks"));
+    Ok(())
+}

@@ -170,3 +170,46 @@ fn worker_status_distinguishes_running_done_and_all_unsuccessful_outcomes() -> R
     }
     Ok(())
 }
+
+#[test]
+fn abnormal_run_ends_are_failed_worker_outcomes() -> Result<(), Box<dyn Error>> {
+    for reason in [
+        RunEnd::NoStatus { exit_code: Some(1) },
+        RunEnd::NoStatus { exit_code: None },
+        RunEnd::QuotaExhausted { resets_at: None },
+        RunEnd::RateLimited,
+        RunEnd::Hung,
+        RunEnd::TurnLimit,
+        RunEnd::Stopped,
+    ] {
+        let (_dir, reader) = history(&[
+            start(1, FIRST, TEAM, Role::Worker, "2026-11-11T19:00:00Z")?,
+            Record::RunEnd(Box::new(RunEndRecord {
+                run: "run-20261111-193000-0001".parse()?,
+                at: "2026-11-11T19:10:00Z".parse()?,
+                end: reason,
+                final_message: None,
+            })),
+        ])?;
+        assert_eq!(
+            of_task(&reader, &FIRST.parse()?)?.map(|task| task.outcome),
+            Some(Some(RunOutcome::Failed))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_stored_agent_name_reports_the_value_location() -> Result<(), Box<dyn Error>> {
+    let mut record = start(1, FIRST, TEAM, Role::Worker, "2026-11-11T19:00:00Z")?;
+    let Record::Run(run) = &mut record else {
+        return Err("expected run".into());
+    };
+    run.agent.name = "invalid agent name".into();
+    let (_dir, reader) = history(&[record])?;
+    let error = of_team(&reader, &TEAM.parse()?).expect_err("invalid agent must fail");
+    assert!(
+        matches!(error, ReadError::Value { table: "runs", column: "agent", key, source: agent_runtime::history::ValueProblem::Name(_) } if key == "run-20261111-193000-0001")
+    );
+    Ok(())
+}
