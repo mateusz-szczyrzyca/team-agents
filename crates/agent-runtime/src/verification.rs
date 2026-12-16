@@ -121,8 +121,10 @@ pub struct VerificationCheckout {
     git: Git,
     /// Independent temporary filesystem directory.
     temporary: AbsolutePath,
-    /// Task cache destination when the human enabled retention.
+    /// Task cache destination when the human enabled retention, or the shared warm build directory of the task.
     retained: Option<PathBuf>,
+    /// Whether `retained` is a shared warm build directory of the task rather than the gate's `kept` directory.
+    warm: bool,
     /// Daemon-written sandbox rules, absent only on an explicit human opt-out.
     sandbox: Option<(AbsolutePath, SandboxPlan)>,
     /// Whether this checkout was prepared with a bound source handle and recorded identity.
@@ -143,6 +145,27 @@ impl VerificationCheckout {
         Self::prepare_inner(request, source_git, Some(home), None).await
     }
 
+    /// Creates a fresh workspace for precisely the requested commit whose build directory is the shared warm one at
+    /// `warm`, kept by the daemon between the checks of a task.
+    ///
+    /// The build directory at `warm` is moved into this checkout's `build` while the checkout exists and moved back
+    /// at [`Self::close`]. When it is absent (the first check of the task, or another checkout of the task holds it
+    /// now), the build starts empty. Its contents are untrusted, as for `kept`. An earlier commit's build can leave
+    /// files that a later check uses: the gate judges the commit on a fresh build unless `keep_target` says otherwise.
+    /// A check that runs past its limit leaves its partial build warm, so the next check of the task continues it.
+    /// Nothing deletes the warm directory while the task lives; it holds one build per task.
+    ///
+    /// # Errors
+    /// Returns [`VerificationError`] if its workspace cannot be prepared or its identity cannot be recorded.
+    pub async fn prepare_with_git_warm(
+        request: VerificationRequest,
+        source_git: Git,
+        home: &crate::store::Home,
+        warm: AbsolutePath,
+    ) -> Result<Self, VerificationError> {
+        Self::prepare_inner(request, source_git, Some(home), Some(warm)).await
+    }
+
     /// Creates a fresh workspace for precisely the requested commit.
     ///
     /// # Errors
@@ -160,7 +183,7 @@ impl VerificationCheckout {
         request: VerificationRequest,
         git: Git,
         home: Option<&crate::store::Home>,
-        _warm: Option<AbsolutePath>,
+        warm: Option<AbsolutePath>,
     ) -> Result<Self, VerificationError> {
         let plan = if request.policy.sandbox() {
             let json = rules_json(&request.directory, &request.temporary_root, &request.test_lock)?;
@@ -215,7 +238,12 @@ impl VerificationCheckout {
                 source,
             });
         }
-        let retained = request.policy.keep_target().then(|| parent.join("kept"));
+        // A warm build directory wins over `keep_target`: the checks of a task never touch the gate's `kept`.
+        let warm_directory = warm.is_some();
+        let retained = match warm {
+            Some(warm) => Some(warm.as_path().to_owned()),
+            None => request.policy.keep_target().then(|| parent.join("kept")),
+        };
         let sandbox = plan
             .map(|plan| absolute(&request.directory.as_path().join("sandbox-rules.json")).map(|path| (path, plan)))
             .transpose()?;
@@ -225,6 +253,7 @@ impl VerificationCheckout {
             git,
             temporary,
             retained,
+            warm: warm_directory,
             sandbox,
             recorded_identity: home.is_some(),
         };
@@ -376,10 +405,25 @@ impl VerificationCheckout {
         {
             record_cleanup(&mut failure, error);
         }
-        if let Some(retained) = &self.retained
-            && let Err(source) = tokio::fs::rename(self.directory.as_path().join("build"), retained).await
-        {
-            record_cleanup(&mut failure, io("retain build directory", retained, source));
+        if let Some(retained) = &self.retained {
+            // The warm directory's parent is made only now, so that a refused sandbox creates nothing below `verify`.
+            if self.warm
+                && let Some(parent) = retained.parent()
+                && let Err(error) = create_directory(parent).await
+            {
+                record_cleanup(&mut failure, error);
+            }
+            if let Err(source) = tokio::fs::rename(self.directory.as_path().join("build"), retained).await {
+                // Another checkout of the task put its build back first: this build is removed with the checkout.
+                let held_by_another = self.warm
+                    && matches!(
+                        source.kind(),
+                        std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::AlreadyExists
+                    );
+                if !held_by_another {
+                    record_cleanup(&mut failure, io("retain build directory", retained, source));
+                }
+            }
         }
         for path in [self.directory.as_path(), self.temporary.as_path()] {
             if let Err(error) = restore_owner_access(path.to_owned()).await {
@@ -554,14 +598,20 @@ async fn remove_directory(path: &Path) -> Result<(), VerificationError> {
         .map_err(|source| io("remove directory", path, source))
 }
 
-/// Removes a task's warm build directory, if it exists.
+/// Removes a task's warm build directory, if it exists: the daemon's removal of a task's build when the task ends.
 ///
 /// # Errors
-/// Returns [`VerificationError`] if the directory cannot be made removable or removed.
-pub async fn remove_retained(_path: PathBuf) -> Result<(), VerificationError> {
-    // Stub: the warm directory is left in place until the removal is implemented.
-    tokio::task::yield_now().await;
-    Ok(())
+/// Returns [`VerificationError`] if the directory cannot be inspected, made removable or removed.
+pub async fn remove_retained(path: PathBuf) -> Result<(), VerificationError> {
+    match tokio::fs::symlink_metadata(&path).await {
+        Ok(_) => {}
+        // Nothing was retained: the task has never had a check, or its build is already gone.
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(io("inspect retained build directory", &path, source)),
+    }
+    // A command may have left read-only directories in the build: give the owner access before removing them.
+    restore_owner_access(path.clone()).await?;
+    remove_directory(&path).await
 }
 
 #[cfg(test)]
