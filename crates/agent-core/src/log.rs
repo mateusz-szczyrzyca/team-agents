@@ -149,6 +149,8 @@ pub enum LogEvent {
     GateFinished,
     /// A queued gate was not run because the reviewer's or investigator's run that asked for it has ended (`task`, `team`).
     GateDropped,
+    /// A gate job ended without an answer, because the job panicked (`task`, `error`); its task keeps what it had.
+    GatePanicked,
     /// The daemon's state file or the activity log of a task cannot be saved.
     StateSaveFailed,
     /// A questions file is missing or not valid, or cannot be prepared, watched or opened.
@@ -485,6 +487,7 @@ impl LogEvent {
             | Self::TaskStatusChanged
             | Self::GateFinished
             | Self::GateDropped
+            | Self::GatePanicked
             | Self::RunStarted
             | Self::RunEnded
             | Self::TaskWaitsForAgent
