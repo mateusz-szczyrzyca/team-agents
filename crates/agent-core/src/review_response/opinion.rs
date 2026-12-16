@@ -183,7 +183,7 @@ pub(crate) fn answered_numbers(text: &str) -> std::collections::BTreeSet<NonZero
             (Some(marker), Some(end)) if end.closes(marker) => fence = None,
             (Some(_), _) => {}
             (None, None) => {
-                let number: Option<NonZeroU32> = line
+                let number: Option<NonZeroU32> = crate::review_findings::lead_answer_line(line)
                     .trim()
                     .strip_prefix("FINDING ")
                     .and_then(|value| value.split_once(':'))
@@ -297,17 +297,19 @@ pub(crate) fn parse_lead_located_accepting(
     let mut requests = std::collections::BTreeMap::new();
     let mut normalized = String::new();
     let mut fence = None;
-    for (index, line) in text.lines().enumerate() {
+    // The requests borrow their reasons from the plain form of each line, which must outlive the loop.
+    let answers: Vec<_> = text.lines().map(crate::review_findings::lead_answer_line).collect();
+    for (index, (line, answer)) in text.lines().zip(&answers).enumerate() {
         match (fence, crate::review_findings::fence_marker(line)) {
             (None, Some(marker)) => fence = Some(marker),
             (Some(marker), Some(end)) if end.closes(marker) => fence = None,
             _ => {}
         }
         let request = if fence.is_none() {
-            opinion_request(line, open)
+            opinion_request(answer, open)
                 .map(|(number, reason)| (number, Request::Opinion(reason)))
                 .or_else(|| {
-                    accepted_request(line, open)
+                    accepted_request(answer, open)
                         .map(|(number, questions, why)| (number, Request::Accepted { questions, why }))
                 })
         } else {

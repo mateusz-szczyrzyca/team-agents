@@ -62,7 +62,8 @@ pub fn parse_lead(
             (None, None) => {}
         }
         let source_line = line;
-        let line = line.trim();
+        let answer = crate::review_findings::lead_answer_line(line);
+        let line = answer.trim();
         if line.starts_with("STATUS:") {
             ended = true;
         }
