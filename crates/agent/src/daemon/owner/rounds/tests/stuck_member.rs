@@ -33,7 +33,9 @@ fn harness_messages(rig: &Rig) -> Vec<(String, String)> {
     let Ok(text) = std::fs::read_to_string(rig.home.root().join("bus/messages.jsonl")) else {
         return Vec::new();
     };
-    text.lines()
+    // Only whole lines: the daemon under test may still be writing the last one (#914).
+    text.split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .filter(|message| message["from"] == "agentbus")
         .map(|message| {
