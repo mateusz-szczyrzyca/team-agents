@@ -4572,6 +4572,7 @@ fn order_of(order: &Path) -> Vec<String> {
 #[tokio::test]
 async fn the_harness_own_gate_runs_before_member_gates_asked_before_it() {
     let mut rig = Rig::new().await;
+    rig.without_sandbox();
     rig.worktree(1);
     rig.worktree(2);
     rig.worktree(3);
@@ -4586,7 +4587,15 @@ async fn the_harness_own_gate_runs_before_member_gates_asked_before_it() {
     queue.enqueue(member_job).unwrap();
     let (own_job, own) = rig.job(3, &appending(&order, None), LONG);
     queue.enqueue_merge(own_job).unwrap();
-    let service = tokio::spawn(run_with_lanes(lanes, rig.parts(), rig.shutdown.clone()));
+    let service = tokio::spawn(run_with_lanes_under(
+        lanes,
+        rig.parts(),
+        GateConfiguration {
+            build: Build::default(),
+            verify: rig.verify,
+        },
+        rig.shutdown.clone(),
+    ));
 
     eventually("the first gate to start", || started.is_file()).await;
     std::fs::write(&release, "").unwrap();
@@ -4594,13 +4603,14 @@ async fn the_harness_own_gate_runs_before_member_gates_asked_before_it() {
     assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
     assert_eq!(recorded(own).await.result.outcome, GateOutcome::Passed);
     assert_eq!(recorded(member).await.result.outcome, GateOutcome::Passed);
-    assert_eq!(order_of(&order), vec!["1", "3", "2"]);
+    assert_eq!(order_of(&order), vec![task(1).to_string(), task(3).to_string(), task(2).to_string()]);
     service.abort();
 }
 
 #[tokio::test]
 async fn member_gates_run_before_reviewer_gates_asked_before_them() {
     let mut rig = Rig::new().await;
+    rig.without_sandbox();
     rig.worktree(1);
     rig.worktree(2);
     rig.worktree(4);
@@ -4623,7 +4633,15 @@ async fn member_gates_run_before_reviewer_gates_asked_before_them() {
     queue.enqueue(reviewer_job).unwrap();
     let (member_job, member) = rig.job(2, &appending(&order, None), LONG);
     queue.enqueue(member_job).unwrap();
-    let service = tokio::spawn(run_with_lanes(lanes, rig.parts(), rig.shutdown.clone()));
+    let service = tokio::spawn(run_with_lanes_under(
+        lanes,
+        rig.parts(),
+        GateConfiguration {
+            build: Build::default(),
+            verify: rig.verify,
+        },
+        rig.shutdown.clone(),
+    ));
 
     eventually("the first gate to start", || started.is_file()).await;
     std::fs::write(&release, "").unwrap();
@@ -4631,13 +4649,14 @@ async fn member_gates_run_before_reviewer_gates_asked_before_them() {
     assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
     assert_eq!(recorded(member).await.result.outcome, GateOutcome::Passed);
     assert_eq!(recorded(reviewer).await.result.outcome, GateOutcome::Passed);
-    assert_eq!(order_of(&order), vec!["1", "2", "4"]);
+    assert_eq!(order_of(&order), vec![task(1).to_string(), task(2).to_string(), task(4).to_string()]);
     service.abort();
 }
 
 #[tokio::test]
 async fn own_gates_keep_the_order_they_were_asked_in() {
     let mut rig = Rig::new().await;
+    rig.without_sandbox();
     rig.worktree(1);
     rig.worktree(2);
     rig.worktree(3);
@@ -4652,7 +4671,15 @@ async fn own_gates_keep_the_order_they_were_asked_in() {
     queue.enqueue_merge(second_job).unwrap();
     let (third_job, third) = rig.job(3, &appending(&order, None), LONG);
     queue.enqueue_merge(third_job).unwrap();
-    let service = tokio::spawn(run_with_lanes(lanes, rig.parts(), rig.shutdown.clone()));
+    let service = tokio::spawn(run_with_lanes_under(
+        lanes,
+        rig.parts(),
+        GateConfiguration {
+            build: Build::default(),
+            verify: rig.verify,
+        },
+        rig.shutdown.clone(),
+    ));
 
     eventually("the first gate to start", || started.is_file()).await;
     std::fs::write(&release, "").unwrap();
@@ -4660,7 +4687,7 @@ async fn own_gates_keep_the_order_they_were_asked_in() {
     assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
     assert_eq!(recorded(second).await.result.outcome, GateOutcome::Passed);
     assert_eq!(recorded(third).await.result.outcome, GateOutcome::Passed);
-    assert_eq!(order_of(&order), vec!["1", "2", "3"]);
+    assert_eq!(order_of(&order), vec![task(1).to_string(), task(2).to_string(), task(3).to_string()]);
     service.abort();
 }
 
