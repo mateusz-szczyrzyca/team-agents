@@ -108,6 +108,9 @@ struct RawRules {
     connectable: Vec<String>,
     /// Raw optional scope names.
     scopes: Vec<String>,
+    /// Raw teammate entries among `readable`, opened without following a link; absent in older documents.
+    #[serde(default)]
+    teammate_readable: Vec<String>,
 }
 
 /// Validates a list of raw path strings from `field` as [`AbsolutePath`]s.
@@ -139,6 +142,8 @@ pub struct SandboxRules {
     connectable: Vec<AbsolutePath>,
     /// Deduplicated optional kernel scopes in canonical order.
     scopes: Vec<SandboxScope>,
+    /// Entries of `readable` that are teammates' entries, opened without following a link.
+    teammate_readable: Vec<AbsolutePath>,
 }
 
 impl SandboxRules {
@@ -146,6 +151,12 @@ impl SandboxRules {
     #[must_use]
     pub fn connectable(&self) -> &[AbsolutePath] {
         &self.connectable
+    }
+
+    /// Teammate entries among the readable paths, opened without following a link.
+    #[must_use]
+    pub fn teammate_readable(&self) -> &[AbsolutePath] {
+        &self.teammate_readable
     }
 
     /// Parses and validates a JSON rules document.
@@ -164,6 +175,7 @@ impl SandboxRules {
             .readable
             .map(|paths| validate_paths("readable", paths))
             .transpose()?;
+        let teammate_readable = validate_paths("teammate_readable", raw.teammate_readable)?;
         let mut scope_set = BTreeSet::new();
         for scope in &raw.scopes {
             scope_set.insert(SandboxScope::parse(scope)?);
@@ -173,6 +185,7 @@ impl SandboxRules {
             readable,
             connectable,
             scopes: scope_set.into_iter().collect(),
+            teammate_readable,
         })
     }
 
@@ -244,7 +257,7 @@ pub enum RulesError {
     /// A path in `writable`, `readable` or `connectable` is not absolute.
     #[error("sandbox rules {field} entry {path:?} must be an absolute path")]
     RelativePath {
-        /// Field name (`"writable"`, `"readable"` or `"connectable"`).
+        /// Field name (`"writable"`, `"readable"`, `"teammate_readable"` or `"connectable"`).
         field: &'static str,
         /// The offending raw path string.
         path: String,
@@ -252,7 +265,7 @@ pub enum RulesError {
     /// A path in `writable`, `readable` or `connectable` failed path validation (for example, contains NUL or exceeds length limit).
     #[error("invalid sandbox rules {field} entry {path:?}")]
     InvalidPath {
-        /// Field name (`"writable"`, `"readable"` or `"connectable"`).
+        /// Field name (`"writable"`, `"readable"`, `"teammate_readable"` or `"connectable"`).
         field: &'static str,
         /// The offending raw path string.
         path: String,
