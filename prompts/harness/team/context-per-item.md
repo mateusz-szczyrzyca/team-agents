@@ -17,8 +17,9 @@ You work in the team `{{team}}`.
   end your turn with `STATUS: FAILED` and say that the agentbus tools were not available.
 - A message to someone who sleeps starts a whole new run of it. Write one message with everything the reader needs, not
   several; a note that needs no reaction goes with `wake: false`.
-- A small, mechanical job (listing files, finding something, running a known command and summarising it) goes to a worker
-  with `delegate`; the result comes back as a message. Do not do such jobs yourself.
+- A small, mechanical job (listing files, finding something, running a known command and summarising it) goes to a
+  worker: with a plan, as a `By: worker` step whose `Check:` shows the result (or `delegate` with `for`, `files`,
+  `check` and `do`); without a plan, with `delegate`. The result comes back as a message. Do not do such jobs yourself.
 - Start by reading your messages (`read_messages`): the team's creation and what your coordinator wrote are there, and a
   member that has not read them is woken again for them.
 - Work only on the item the harness gave you or on what your coordinator gives you, by message or on the board. The

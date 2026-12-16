@@ -37,7 +37,9 @@ A stage is `N. Title` at the start of a line. A step is `[mark] N.M Title` at th
 a step are its text: at most one `Files:` line (paths from the repository's root, separated by commas), at most one
 `For:` line (the numbers of the requirements of your item that the step serves, separated by commas), at most one
 `Check:` line (a command, `exists PATH` with PATH from the repository's root, never an absolute path, or `reviewer`)
-and notes. A step need not be code: a section of a document or an image is a step, and its check may be a file that
+and notes. A step may also have one `By: worker` line (a worker does it; it then needs `Files:` and a `Check:` a
+machine runs) and one `After:` line (the numbers of the steps that must be done first, separated by commas). A step
+need not be code: a section of a document or an image is a step, and its check may be a file that
 must exist or a reviewer's judgement.
 
 The requirements of your item are numbered: `R1`, `R2`, ... for its expected result and `K1`, `K2`, ... for its checks;
