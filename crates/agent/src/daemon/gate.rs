@@ -2004,7 +2004,7 @@ impl Running {
             Err(error) => {
                 let task = self.tasks.remove(&error.id());
                 tracing::error!(
-                    event = LogEvent::GatePanicked.as_str(),
+                    event = LogEvent::GateCannotStart.as_str(),
                     task = task.map_or_else(|| "unknown".to_owned(), |task| task.to_string()),
                     error = %error,
                     "a gate job ended without an answer"
