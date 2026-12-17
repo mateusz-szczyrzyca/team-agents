@@ -2327,8 +2327,8 @@ is closed with how long it took (`took 3h 01m`). A round that goes on also says 
 | `PR approved` | the reviews approve; the pull request waits for its merge (with `--no-merge`, yours) |
 
 The draft is told from the history (`history.db`), the rest from the daemon. When the history cannot be read — it is
-turned off, or its file is missing — such a round says `only local or PR draft`, and a last line says why. A round whose runs cannot be read is told in a line of its own, naming
-the round, and its worker time is left out.
+turned off, or its file is missing — such a round says `only local or PR draft`, and a last line says why. When the history can be read but the runs of an open round cannot, its
+worker time is left out and one last line names the first such round, `the runs of round <id> cannot be read, so its worker time is left out: <cause>`; when the history cannot be read at all, that line is not added, because the line that says why the draft cannot be told already says it.
 
 An open round's line names what it waits for only while the team listing agrees on the round's tasks: the daemon's round
 reply carries the status of each task of the round when it was made, and a round whose task the listing shows as still
