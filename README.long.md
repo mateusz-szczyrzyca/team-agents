@@ -1064,7 +1064,7 @@ member working on the item, its start, its duration, its pull request and its ou
 facts with links to the team, and the story of the round as `agent log --round` prints it. A round shows `PR #<n>`
 as a link to the pull request on GitHub, with `(draft)` when it is a draft, and `local only` when no pull request delivers it.
 When the repository is known, a merged outcome links to its pull request on both pages.
-A round also lists its Pool workers with task links; new worker runs belong to the requester’s round and appear in its story, while older rows without a round remain unchanged.
+A round also lists its Pool workers with task links; new worker runs belong to the requester’s round and appear in its story, while older rows without a round remain unchanged. The page also says how much of the round's coding time workers did (`Worker time: 8m of 48m (16%)`), as `agent status` does.
 The Questions page (`/questions`) lists the questions files of every task of every team that is not closed, and of
 the closed teams' files asked in the last seven days. Unanswered files come first, newest first, then the answered
 ones, newest first. Each file shows its task (a link to `/task/<id>`), its team, its number, the time it was asked
