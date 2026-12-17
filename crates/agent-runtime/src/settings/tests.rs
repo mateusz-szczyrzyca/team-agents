@@ -131,7 +131,7 @@ fn github_access_keys_default_and_validate_the_read_secret() {
         );
         let secrets = Secrets::parse("github_read_token = 'read-credential-λ'", 0o600).unwrap();
         assert_eq!(
-            secrets.github_read_token().map(|value| value.expose()),
+            secrets.github_read_token().map(agent_core::config::Secret::expose),
             Some("read-credential-λ")
         );
         assert_eq!(config.github().check_secrets(&secrets), Ok(()));
