@@ -84,21 +84,18 @@ impl Owner {
                     continue;
                 }
             }
-            let task = match name.parse::<TaskId>() {
-                Ok(task) => Some(task),
+            let Ok(task) = name.parse::<TaskId>() else {
                 // A directory whose name is not a task id has no known repository.
-                Err(_) => None,
+                sweep_task_directory(&directory, name, None, None).await;
+                continue;
             };
-            let repo = task
-                .as_ref()
-                .and_then(|task| self.parts.state.find_task(task))
-                .map(|found| found.team.repo().clone());
-            let checkout = match (repo.as_ref(), task.as_ref()) {
-                (Some(repo), Some(task)) => repository_for(home, repo, task).await,
-                _ => None,
+            let repo = self.parts.state.find_task(&task).map(|found| found.team.repo().clone());
+            let checkout = match repo.as_ref() {
+                Some(repo) => repository_for(home, repo, &task).await,
+                None => None,
             };
             let git = checkout.map(|checkout| Git::new(checkout, verification_identity()));
-            sweep_task_directory(&directory, name, task.as_ref(), git.as_ref()).await;
+            sweep_task_directory(&directory, name, Some(&task), git.as_ref()).await;
         }
     }
 }
