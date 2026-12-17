@@ -157,7 +157,7 @@ fn add_git_config_refuses_a_full_table_or_a_bad_count() {
     use agent_core::config::EnvName;
 
     let name = |s: &str| EnvName::from_str(s).expect("env name");
-    for bad_count in ["5", "x"] {
+    for bad_count in ["8", "x"] {
         let mut env = BTreeMap::from([
             (name("GIT_CONFIG_COUNT"), bad_count.to_owned()),
             (name("GIT_CONFIG_KEY_0"), "commit.gpgsign".to_owned()),
