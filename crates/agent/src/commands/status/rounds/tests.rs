@@ -6,10 +6,14 @@ use std::str::FromStr;
 use time::UtcOffset;
 
 use agent_core::config::AbsolutePath;
+use agent_core::history::{AgentIdentity, RunEndRecord, RunStart, RunWhy};
 use agent_core::history::{
     EventRecord, HistoryEvent, ItemText, MaxTextBytes, Record, RoundOpening, RoundSubject, TeamStart,
 };
+use agent_core::ids::{BranchName, RunId, TaskId};
+use agent_core::kinds::{CliKind, Tier};
 use agent_core::protocol::{Command, Frame, Reply, Response, RoundDetail, StatusRequest, Target};
+use agent_core::state::RunEnd;
 use agent_core::state::{ItemPhase, MergeMode, PrNumber, RoundEnd, State};
 use agent_core::status::TaskStatus;
 use agent_runtime::history::{HistoryDb, Store};
@@ -215,6 +219,42 @@ fn history(dir: &Path, events: Vec<HistoryEvent>) {
     database.write(&records).unwrap();
 }
 
+/// Writes the runs `(run, role, start, end)` of the round 2 of [`rounds_state`] into the history in `dir`, after
+/// [`history`] wrote the round.
+fn runs(dir: &Path, runs: &[(&str, Role, &str, &str)]) {
+    let mut records = Vec::new();
+    for (run, role, start, end) in runs {
+        let run = RunId::from_str(run).unwrap();
+        records.push(Record::Run(Box::new(RunStart {
+            run: run.clone(),
+            team: team_id(0),
+            task: TaskId::from_str("task-20261111-153001-k3x9").unwrap(),
+            at: start.parse().unwrap(),
+            agent: AgentIdentity {
+                name: "claude-1".to_owned(),
+                tier: Tier::Normal,
+                cli: CliKind::Claude,
+                model: None,
+            },
+            role: *role,
+            rounds: vec![round_id(2)],
+            why: RunWhy::FirstRun,
+            prompt: String::new(),
+            worktree: AbsolutePath::from_str("/home/you/agents/worktrees/example/one").unwrap(),
+            branch: BranchName::from_str("agents/claude-1/task-20261111-153001-k3x9-1.2").unwrap(),
+            session: None,
+        })));
+        records.push(Record::RunEnd(Box::new(RunEndRecord {
+            run,
+            at: end.parse().unwrap(),
+            end: RunEnd::Stopped,
+            final_message: None,
+        })));
+    }
+    let mut database = HistoryDb::open(&home(dir).history_file(), MaxTextBytes::default()).unwrap();
+    database.write(&records).unwrap();
+}
+
 fn pull_opened() -> HistoryEvent {
     HistoryEvent::PullOpened {
         number: PrNumber::new(NonZeroU32::new(7).unwrap()),
@@ -271,6 +311,39 @@ team-20261111-153000-t5m8  team-agents  autopilot  1 pending, 1 in progress, 0 i
                 target: Target::Round(round_id(2)),
             }),
         ]
+    );
+}
+
+// Rule: an open round's line says how much of its coding run time its workers did, from the runs in the history.
+#[tokio::test]
+async fn an_open_round_line_says_how_much_of_its_coding_time_workers_did() {
+    let dir = tempfile::tempdir().unwrap();
+    history(dir.path(), Vec::new());
+    runs(
+        dir.path(),
+        &[
+            (
+                "run-20261111-190000-aaa1",
+                Role::Member,
+                "2026-11-11T19:00:00Z",
+                "2026-11-11T19:40:00Z",
+            ),
+            (
+                "run-20261111-200000-aaa2",
+                Role::Worker,
+                "2026-11-11T20:00:00Z",
+                "2026-11-11T20:08:00Z",
+            ),
+        ],
+    );
+
+    let (text, _) = running(dir.path()).await;
+
+    assert_eq!(
+        text.lines().nth(1),
+        Some(
+            "  round-20261111-153002-q1w2  item 1.2  open, only local  started 2026-11-11 20:15, workers 8m of 48m (16%)"
+        )
     );
 }
 
@@ -526,4 +599,128 @@ async fn a_round_keeps_its_wait_line_only_when_the_listing_agrees_on_its_task_st
             "the listing said {listed:?} and the round {snapshot:?}: {text}"
         );
     }
+}
+
+// Rule: an open round's line ends with the workers' share of its coding run time, when it has coding run time.
+#[test]
+fn an_open_round_line_ends_with_its_worker_time() {
+    let round = round_of(&rounds_state(), 2);
+    let told = told_with_worker_time(
+        &round,
+        WorkerTime {
+            worker_seconds: 480,
+            coding_seconds: 2880,
+        },
+    );
+
+    assert_eq!(told.of(&round), "  started 2026-11-11 19:15, workers 8m of 48m (16%)");
+}
+
+#[test]
+fn a_round_without_coding_runs_has_no_worker_time() {
+    let round = round_of(&rounds_state(), 2);
+    let told = told_with_worker_time(
+        &round,
+        WorkerTime {
+            worker_seconds: 0,
+            coding_seconds: 0,
+        },
+    );
+
+    assert_eq!(told.of(&round), "  started 2026-11-11 19:15");
+}
+
+/// What `told` holds for `round` when its runs have the worker time `time`, in UTC.
+fn told_with_worker_time(round: &Round, time: WorkerTime) -> Told {
+    Told {
+        tasks: HashSet::new(),
+        waiting: HashMap::new(),
+        works: HashMap::new(),
+        opinions: HashMap::new(),
+        zone: Zone::Fixed(UtcOffset::UTC),
+        unread: None,
+        runs_unread: None,
+        worker_time: HashMap::from([(round.id().clone(), time)]),
+    }
+}
+
+/// Removes `table` from the history of `dir`, so that every read of that table fails; the foreign keys are off for
+/// the drop, because a table that other tables refer to cannot be dropped otherwise.
+fn drop_table(dir: &Path, table: &str) {
+    let connection = rusqlite::Connection::open(home(dir).history_file()).unwrap();
+    connection
+        .execute_batch(&format!("PRAGMA foreign_keys = OFF; DROP TABLE {table};"))
+        .unwrap();
+}
+
+/// Moves the end of every run of `dir` to 18:00 UTC on the day of the test runs, before their start at 19:00: the
+/// writer refuses such a run, so the record is changed in the database, where the reader finds it.
+fn end_every_run_before_its_start(dir: &Path) {
+    let connection = rusqlite::Connection::open(home(dir).history_file()).unwrap();
+    connection
+        .execute("UPDATE run_ends SET at = '2026-11-11T18:00:00Z'", [])
+        .unwrap();
+}
+
+// Rule: a history that cannot be read adds nothing for the worker time: the line that says why the draft cannot be
+// told is the only one, and it is told once.
+#[tokio::test]
+async fn an_unreadable_history_adds_no_worker_time_line() {
+    let dir = tempfile::tempdir().unwrap();
+    history(dir.path(), Vec::new());
+    runs(
+        dir.path(),
+        &[(
+            "run-20261111-190000-aaa1",
+            Role::Member,
+            "2026-11-11T19:00:00Z",
+            "2026-11-11T19:40:00Z",
+        )],
+    );
+    drop_table(dir.path(), "history_records");
+
+    end_every_run_before_its_start(dir.path());
+
+    let (text, _) = running(dir.path()).await;
+
+    assert_eq!(
+        text.matches("the history cannot say whether a draft pull request is open: ")
+            .count(),
+        1
+    );
+    assert!(!text.contains("worker time is left out"));
+}
+
+// Rule: runs that cannot be read are told once, naming their round; the draft of the round still reads, so its line is
+// not touched. The end of the run is moved before its start in the run's own table and in the ledger, which the draft
+// reads without checking the order.
+#[tokio::test]
+async fn unreadable_runs_name_their_round_once_and_leave_the_draft_line_out() {
+    let dir = tempfile::tempdir().unwrap();
+    history(dir.path(), Vec::new());
+    runs(
+        dir.path(),
+        &[(
+            "run-20261111-190000-aaa1",
+            Role::Member,
+            "2026-11-11T19:00:00Z",
+            "2026-11-11T19:40:00Z",
+        )],
+    );
+    let connection = rusqlite::Connection::open(home(dir.path()).history_file()).unwrap();
+    connection
+        .execute_batch(
+            "UPDATE run_ends SET at = '2026-11-11T18:00:00Z'; \
+             UPDATE history_records SET at = '2026-11-11T18:00:00Z' WHERE kind = 'run_end';",
+        )
+        .unwrap();
+
+    let (text, _) = running(dir.path()).await;
+
+    assert_eq!(
+        text.matches("the runs of round round-20261111-153002-q1w2 cannot be read, so its worker time is left out: ")
+            .count(),
+        1
+    );
+    assert!(!text.contains("the history cannot say whether a draft pull request is open"));
 }

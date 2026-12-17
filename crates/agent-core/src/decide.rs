@@ -70,6 +70,7 @@ pub mod visible;
 pub mod wait;
 pub mod worker_result;
 pub mod worker_steps;
+pub mod worker_time;
 pub mod worker_wait;
 
 /// Deterministic assignment of investigators to any team activity.
