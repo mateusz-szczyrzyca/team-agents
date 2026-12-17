@@ -25,8 +25,17 @@ pub struct WorkerTime {
 
 impl WorkerTime {
     /// The text `agent status` adds to a round's line, or `None` when the round has no coding run time.
+    #[must_use]
     pub fn text(&self) -> Option<String> {
-        Some(String::new())
+        if self.coding_seconds == 0 {
+            return None;
+        }
+        let percent = self.worker_seconds.saturating_mul(100) / self.coding_seconds;
+        Some(format!(
+            "workers {}m of {}m ({percent}%)",
+            self.worker_seconds / 60,
+            self.coding_seconds / 60
+        ))
     }
 }
 
@@ -34,11 +43,35 @@ impl WorkerTime {
 ///
 /// Only the coding roles count: solo tasks, coordinators, members and workers. A run that ends before
 /// it starts counts as zero seconds instead of a negative length.
-pub fn worker_time(_runs: &[RunSpan], _now: Timestamp) -> WorkerTime {
-    WorkerTime {
+#[must_use]
+pub fn worker_time(runs: &[RunSpan], now: Timestamp) -> WorkerTime {
+    let mut time = WorkerTime {
         worker_seconds: 0,
-        coding_seconds: 1,
+        coding_seconds: 0,
+    };
+    for run in runs {
+        if !is_coding(run.role) {
+            continue;
+        }
+        let seconds = seconds_of(run, now);
+        time.coding_seconds = time.coding_seconds.saturating_add(seconds);
+        if run.role == Role::Worker {
+            time.worker_seconds = time.worker_seconds.saturating_add(seconds);
+        }
     }
+    time
+}
+
+/// Whether a run with `role` is coding time of its round.
+fn is_coding(role: Role) -> bool {
+    matches!(role, Role::Solo | Role::Coordinator | Role::Member | Role::Worker)
+}
+
+/// Seconds a run took, or takes so far; zero when it ends before it starts.
+fn seconds_of(run: &RunSpan, now: Timestamp) -> u64 {
+    let end = run.end.unwrap_or(now);
+    let length = (end.as_utc() - run.start.as_utc()).whole_seconds();
+    u64::try_from(length).unwrap_or(0)
 }
 
 #[cfg(test)]
