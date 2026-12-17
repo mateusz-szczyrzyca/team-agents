@@ -1921,6 +1921,22 @@ async fn a_triage_report_is_rated_by_the_harness_through_the_real_bus() {
         "Write files.\n\n1. Work\n[ ] 1.1 Write the first file\n    By: worker\n    Files: first.txt\n    Check: exists first.txt\n",
     )
     .unwrap();
+    the_holders_next_step_goes_out(&owner, daemon.home.root(), &worktree, &delegation, request).await;
+}
+
+/// Once the triage report is rated and its worker is done, the holder's next plan step is queued by the bus.
+async fn the_holders_next_step_goes_out(
+    owner: &super::super::Owner,
+    root: &std::path::Path,
+    worktree: &std::path::Path,
+    delegation: &agent_runtime::agentbus::Delegation,
+    request: agent_runtime::agentbus::RequestId,
+) {
+    use std::str::FromStr;
+
+    use agent_core::config::{AbsolutePath, Program};
+    use agent_runtime::agentbus::Delegation;
+
     // The worker hands its request back as done, which frees it for the next step.
     owner
         .parts
@@ -1935,7 +1951,8 @@ async fn a_triage_report_is_rated_by_the_harness_through_the_real_bus() {
         .await
         .unwrap();
     // The bus asks the dispatcher whether the plan step is valid: a fake that accepts it, as the daemon's own check does.
-    let fake = daemon.home.root().join("agent-check");
+    let plan = worktree.join(".agent/plan.md");
+    let fake = root.join("agent-check");
     std::fs::write(&fake, "#!/bin/sh\ncase \"$1\" in\n_delegation-check) printf 'ACCEPTED\\nThe marked step.\\n';;\n_dispatch-helpers) exit 0;;\nesac\n").unwrap();
     std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let next = Delegation {
