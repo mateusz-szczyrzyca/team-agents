@@ -3981,6 +3981,25 @@ mod tests {
         (dir, git)
     }
 
+    // Whitespace-only output is not the empty result from `ls-remote`.
+    #[tokio::test]
+    async fn remote_has_branch_rejects_whitespace_only_output() {
+        let (_dir, git) = scripted_git("printf ' \\t\\n'");
+
+        let result = git.remote_has_branch(&branch("topic")).await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(GitError::Unexpected {
+                    operation: GitOperation::Fetch,
+                    output
+                }) if output == " \\t\\n"
+            ),
+            "{result:?}"
+        );
+    }
+
     // Rule: what git prints for a revision must be a commit ID.
     #[tokio::test]
     async fn a_revision_that_prints_no_commit_id_is_an_error() {
