@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-runtime 0.259.0 — 17.12.2026 — PR #944
+
+### Bug fixes
+- [agent-runtime] A sandboxed run no longer loses the right to commit when another team's branch is deleted: the agent's branch directories are kept, so the run does not have to ask you.
+
 ## agent 0.360.0 · agent-core 0.306.0 · agent-runtime 0.258.0 — 17.12.2026 — PR #943
 
 ### Enhancements
