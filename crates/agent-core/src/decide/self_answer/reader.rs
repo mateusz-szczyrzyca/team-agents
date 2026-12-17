@@ -193,13 +193,19 @@ pub(super) fn reads_only(line: &str, names: impl Fn(&str) -> bool) -> bool {
 
 /// Returns `line` without its unquoted words that only duplicate stdout or stderr or send a descriptor to `/dev/null`
 /// (see [`is_harmless_redirection`]), so that [`OPAQUE`] does not count them as writes. A word counts only when it
-/// stands alone: a space, `;`, `|` or `&` (or the line's start or end) on both sides. Anything else is copied as it is,
-/// so a `>` that is quoted, glued to a word or followed by another `>` still refuses the line.
+/// stands alone as a whole word: whitespace (or the line's start or end) on both sides, and no quote, backslash or
+/// other operator touching it. Anything else is copied as it is, so a `>` that is quoted, escaped, glued to another
+/// word or operator, or followed by another `>` still refuses the line. The whitespace around a dropped word stays in
+/// the line, so the words on its two sides stay apart.
 fn without_harmless_redirections(line: &str) -> String {
     let mut kept = String::with_capacity(line.len());
     let mut quote = Quote::None;
+    // Whether the character before the current one is an unquoted, unescaped whitespace (or the line's start): only
+    // then can a word that follows stand alone.
+    let mut after_space = true;
     let mut chars = line.chars().peekable();
     while let Some(ch) = chars.next() {
+        let space_before = std::mem::replace(&mut after_space, false);
         match quote {
             Quote::Single => {
                 kept.push(ch);
@@ -239,13 +245,15 @@ fn without_harmless_redirections(line: &str) -> String {
                     while let Some(next) = chars.next_if(|next| is_word_char(*next)) {
                         word.push(next);
                     }
-                    let alone_before = kept.chars().last().is_none_or(is_boundary);
-                    let alone_after = chars.peek().is_none_or(|next| is_boundary(*next));
-                    if !(alone_before && alone_after && is_harmless_redirection(&word)) {
+                    let alone_after = chars.peek().is_none_or(|next| next.is_whitespace());
+                    if !(space_before && alone_after && is_harmless_redirection(&word)) {
                         kept.push_str(&word);
                     }
                 }
-                _ => kept.push(ch),
+                _ => {
+                    after_space = ch.is_whitespace();
+                    kept.push(ch);
+                }
             },
         }
     }
@@ -256,11 +264,6 @@ fn without_harmless_redirections(line: &str) -> String {
 /// whitespace, quotes, a backslash and the operators `;`, `|`, `(` and `)`.
 fn is_word_char(ch: char) -> bool {
     !ch.is_whitespace() && !matches!(ch, '\'' | '"' | '\\' | ';' | '|' | '(' | ')')
-}
-
-/// Whether `ch` ends a word on its own: whitespace, or one of the operators `;`, `|` and `&`.
-fn is_boundary(ch: char) -> bool {
-    ch.is_whitespace() || matches!(ch, ';' | '|' | '&')
 }
 
 /// Whether `word` is one of the redirections that cannot write: an optional descriptor of one digit, then `>&1`,
