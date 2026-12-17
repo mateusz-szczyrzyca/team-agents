@@ -6,13 +6,11 @@ use agent_runtime::history::schema::MIGRATIONS;
 use rusqlite::Connection;
 
 /// Complete persisted log rows, independent of the database connection.
-fn logs(raw: &Connection) -> Vec<String> {
+fn logs(raw: &Connection) -> Result<Vec<String>, rusqlite::Error> {
     raw.prepare("SELECT json_array(id,first_at,at,level,module,event,team,task,run,message,fields,count,cut) FROM daemon_logs ORDER BY id")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
+        ?
+        .query_map([], |row| row.get(0))?
+        .collect()
 }
 
 #[test]
@@ -34,13 +32,13 @@ fn worker_quality_migration_preserves_history_and_accepts_new_events() {
            UPDATE history_cursors SET value=500 WHERE name='daemon_logs';"#,
     )
     .unwrap();
-    let before = logs(&raw);
+    let before = logs(&raw).unwrap();
     drop(raw);
 
     drop(HistoryDb::open(&path, MaxTextBytes::default()).unwrap());
 
     let raw = Connection::open(&path).unwrap();
-    assert_eq!(logs(&raw), before);
+    assert_eq!(logs(&raw).unwrap(), before);
     let links: Vec<(i64, i64, String)> = raw
         .prepare("SELECT log,position,round FROM daemon_log_rounds")
         .unwrap()
