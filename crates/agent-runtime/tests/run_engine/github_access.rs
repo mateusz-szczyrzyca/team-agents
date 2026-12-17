@@ -43,7 +43,11 @@ async fn github_access_fake_cli_gets_effective_account_policy_without_internal_m
         let mut names =
             "env-names GH_TOKEN GITHUB_TOKEN GH_CONFIG_DIR AGENT_INTERNAL_REMOVE_ENV GIT_CONFIG_COUNT".to_owned();
         for slot in 0..8 {
-            names.push_str(&format!(" GIT_CONFIG_KEY_{slot} GIT_CONFIG_VALUE_{slot}"));
+            std::fmt::Write::write_fmt(
+                &mut names,
+                format_args!(" GIT_CONFIG_KEY_{slot} GIT_CONFIG_VALUE_{slot}"),
+            )
+            .expect("write to string");
         }
         let job = env.job(&names, Env::new_session());
         let verdict = env

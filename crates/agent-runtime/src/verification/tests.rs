@@ -259,7 +259,7 @@ async fn verification_names_its_temporary_directory_for_sqlite_too() {
                 working_dir: absolute(fixture.path()),
                 stdout_file: fixture.path().join("stdout"),
                 stderr_file: fixture.path().join("stderr"),
-                remove: Default::default(),
+                remove: Vec::new(),
             },
             &absolute(Path::new("/bin")),
         )
