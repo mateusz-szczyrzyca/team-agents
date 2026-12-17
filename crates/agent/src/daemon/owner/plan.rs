@@ -1567,7 +1567,7 @@ impl Owner {
             judged.close().await;
             return self.known_judgements(task, located, run, inline).await;
         }
-        let envs = match self.check_environment(located) {
+        let envs = match self.check_environment(task, located).await {
             Ok(envs) => envs,
             Err(error) => {
                 judged.close().await;
@@ -1668,20 +1668,27 @@ impl Owner {
     ///
     /// # Errors
     /// [`CheckEnvError`] when the agent's name, the daemon's executable, the `PATH` or the home cannot be resolved.
-    fn check_environment(&self, located: &Located) -> Result<Vec<(String, String)>, CheckEnvError> {
+    async fn check_environment(
+        &self,
+        task: &TaskId,
+        located: &Located,
+    ) -> Result<Vec<(String, String)>, CheckEnvError> {
         let agent: AgentName = located.agent.parse().map_err(|source| CheckEnvError::AgentName {
             name: located.agent.clone(),
             source,
         })?;
         let identity = CommitIdentity::for_agent(self.parts.settings.config.git(), &agent);
         let binary_dir = crate::daemon::resolve_agent_binary_dir()?;
-        let mut envs = agent_runtime::run::check_environment(
+        let mut envs = agent_runtime::run::check_environment_with_access(
             &self.parts.settings.secrets,
             &binary_dir,
             &self.parts.settings.config.binaries().agent_path,
             self.parts.store.home().root(),
             &identity,
-        )?;
+            self.parts.settings.config.github().agent_access,
+            &self.parts.store.home().task_dir(task),
+        )
+        .await?;
         let incremental = if self.parts.settings.config.build().incremental {
             "1"
         } else {

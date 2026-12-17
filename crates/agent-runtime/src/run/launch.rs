@@ -8,7 +8,7 @@ use std::str::FromStr;
 
 use agent_core::cli::{OutputParser, RunMode, RunRequest};
 use agent_core::config::{
-    AbsolutePath, AccountName, CommitGuard, EnvName, EnvValue, PublicationMode, RepoName, Secret,
+    AbsolutePath, AccountName, AgentAccess, CommitGuard, EnvName, EnvValue, PublicationMode, RepoName, Secret,
 };
 use agent_core::ids::TaskId;
 use agent_core::log::{GuardOff, LogEvent};
@@ -90,12 +90,15 @@ fn env_name(name: &'static str) -> Result<EnvName, RunError> {
 
 /// The names of the environment variables that carry the `n`th item of the configuration given to git: its key and its
 /// value. Git reads as many as `GIT_CONFIG_COUNT` says.
-const CONFIG_VARIABLES: [(&str, &str); 5] = [
+const CONFIG_VARIABLES: [(&str, &str); 8] = [
     ("GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"),
     ("GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1"),
     ("GIT_CONFIG_KEY_2", "GIT_CONFIG_VALUE_2"),
     ("GIT_CONFIG_KEY_3", "GIT_CONFIG_VALUE_3"),
     ("GIT_CONFIG_KEY_4", "GIT_CONFIG_VALUE_4"),
+    ("GIT_CONFIG_KEY_5", "GIT_CONFIG_VALUE_5"),
+    ("GIT_CONFIG_KEY_6", "GIT_CONFIG_VALUE_6"),
+    ("GIT_CONFIG_KEY_7", "GIT_CONFIG_VALUE_7"),
 ];
 
 /// The configuration of the `git` of a run, given in its environment so that it wins over the files of the human and of
@@ -480,12 +483,19 @@ async fn prepare_unsandboxed_with_git(
         Err(_not_made) => None,
     };
     let account = account.map(|name| account_variables(parts, name)).transpose()?;
+    let task_dir = parts.store.home().task_dir(&job.task);
+    let access = parts.config.github().agent_access;
+    github_access::prepare_directory(access, &task_dir).await?;
     let mut env = base_agent_environment(
         &parts.secrets,
         account.as_ref(),
         &parts.agent_binary_dir,
         &parts.config.binaries().agent_path,
-        parts.store.home().root(),
+        EnvironmentLocation {
+            home: parts.store.home().root(),
+            task_dir: &task_dir,
+            access,
+        },
         &job.identity,
         hooks_path,
     )?;
@@ -650,6 +660,16 @@ impl AccountVariables<'_> {
     }
 }
 
+/// Locations and credential access shared by run and command-check environments.
+struct EnvironmentLocation<'a> {
+    /// The daemon home exposed to agent commands.
+    home: &'a Path,
+    /// Task-private files, including the empty gh login directory.
+    task_dir: &'a Path,
+    /// Credential policy applied after configured environment values.
+    access: AgentAccess,
+}
+
 /// The base environment of a run or command check of an agent with `identity`: the agents' secrets, `PATH`,
 /// `AGENTS_HOME`, and the commit identity (with optional `hooks`).
 fn base_agent_environment(
@@ -657,7 +677,7 @@ fn base_agent_environment(
     account: Option<&AccountVariables<'_>>,
     agent_binary_dir: &AbsolutePath,
     agent_path: &[AbsolutePath],
-    home: &Path,
+    location: EnvironmentLocation<'_>,
     identity: &CommitIdentity,
     hooks: Option<&Path>,
 ) -> Result<BTreeMap<EnvName, String>, RunError> {
@@ -675,11 +695,12 @@ fn base_agent_environment(
         .map_err(|path| RunError::PathNotUtf8 { path: path.into() })?;
     env.insert(env_name(PATH_VARIABLE)?, path);
     // The `agent` commands the run starts (`agent gate`) find the daemon of this home.
-    env.insert(env_name(HOME_VARIABLE)?, utf8(home)?.to_owned());
+    env.insert(env_name(HOME_VARIABLE)?, utf8(location.home)?.to_owned());
     // The commits of the run are the agent's: this wins over a secret of the same name.
     for (name, value) in identity_env(identity, hooks)? {
         env.insert(env_name(name)?, value);
     }
+    github_access::environment(location.access, secrets, location.task_dir)?.apply(&mut env)?;
     Ok(env)
 }
 
@@ -695,7 +716,19 @@ pub fn check_environment(
     home: &Path,
     identity: &CommitIdentity,
 ) -> Result<Vec<(String, String)>, RunError> {
-    let env = base_agent_environment(secrets, None, agent_binary_dir, agent_path, home, identity, None)?;
+    let env = base_agent_environment(
+        secrets,
+        None,
+        agent_binary_dir,
+        agent_path,
+        EnvironmentLocation {
+            home,
+            task_dir: home,
+            access: AgentAccess::Inherit,
+        },
+        identity,
+        None,
+    )?;
     Ok(env.into_iter().map(|(k, v)| (k.as_str().to_owned(), v)).collect())
 }
 
@@ -709,10 +742,23 @@ pub async fn check_environment_with_access(
     agent_path: &[AbsolutePath],
     home: &Path,
     identity: &CommitIdentity,
-    _access: agent_core::config::AgentAccess,
-    _task_dir: &Path,
+    access: AgentAccess,
+    task_dir: &Path,
 ) -> Result<Vec<(String, String)>, RunError> {
-    check_environment(secrets, agent_binary_dir, agent_path, home, identity)
+    github_access::prepare_directory(access, task_dir).await?;
+    let env = base_agent_environment(
+        secrets,
+        None,
+        agent_binary_dir,
+        agent_path,
+        EnvironmentLocation { home, task_dir, access },
+        identity,
+        None,
+    )?;
+    Ok(env
+        .into_iter()
+        .map(|(name, value)| (name.as_str().to_owned(), value))
+        .collect())
 }
 
 #[cfg(test)]
