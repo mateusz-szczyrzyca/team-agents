@@ -213,14 +213,16 @@ mod sandbox_prepare_tests {
     use std::path::Path;
     use std::process::Command;
     use std::str::FromStr;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use agent_core::cli::{RunMode, SessionId};
     use agent_core::config::{AbsolutePath, CliArgs, Config, Language, Secrets};
-    use agent_core::ids::{AgentName, RunId, TaskId};
+    use agent_core::ids::{AgentName, BranchName, RunId, TaskId};
     use agent_core::kinds::CliKind;
     use agent_core::sandbox::TeammatePlaces;
+    use tracing::field::{Field, Visit};
+    use tracing_subscriber::layer::{Context, SubscriberExt};
 
     use crate::clock::SharedClock;
     use crate::git::CommitIdentity;
@@ -468,6 +470,337 @@ mod sandbox_prepare_tests {
             let path = worktree.join(".git").join(root).join(ctx.agent.as_str());
             assert!(path.is_dir(), "{} must exist before the start", path.display());
         }
+    }
+
+    /// The branch a run of a task works on.
+    const RUN_BRANCH: &str = "agents/claude-1/task-20261209-100000-a1b2-1.1";
+
+    /// The name of the event, empty when the record carries none.
+    fn event_name(event: &Logged) -> &str {
+        event.fields.get("event").map_or("", String::as_str)
+    }
+
+    /// The git operation the event names, empty when it names none.
+    fn operation_name(event: &Logged) -> &str {
+        event.fields.get("operation").map_or("", String::as_str)
+    }
+
+    /// One logged event: its level and its fields.
+    #[derive(Debug, Clone)]
+    struct Logged {
+        /// The level of the event.
+        level: tracing::Level,
+        /// The fields of the event, `message`, `event` and `operation` among them.
+        fields: BTreeMap<String, String>,
+    }
+
+    impl Logged {
+        /// The message of the event, empty when it carries none.
+        fn message(&self) -> &str {
+            self.fields.get("message").map_or("", String::as_str)
+        }
+    }
+
+    impl Visit for Logged {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.fields.insert(
+                field.name().to_owned(),
+                format!("{value:?}").trim_matches('"').to_owned(),
+            );
+        }
+    }
+
+    /// Collects the events logged while a run is prepared, as `run/refusals/tests.rs` records them.
+    #[derive(Debug, Clone, Default)]
+    struct Recorder {
+        /// Every event the layer has seen, in order.
+        events: Arc<Mutex<Vec<Logged>>>,
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Recorder {
+        fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+            let mut logged = Logged {
+                level: *event.metadata().level(),
+                fields: BTreeMap::new(),
+            };
+            event.record(&mut logged);
+            self.events.lock().expect("lock the events").push(logged);
+        }
+    }
+
+    /// Prepares the run of `job` in the sandbox and returns the events it logged.
+    async fn prepare_logging(parts: &EngineParts, job: &RunJob, ctx: &SandboxRunContext) -> Vec<Logged> {
+        let recorder = Recorder::default();
+        let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(recorder.clone()));
+        tracing::instrument::WithSubscriber::with_subscriber(
+            prepare(parts, job, None, Some(ctx), Some(full_kernel())),
+            dispatch,
+        )
+        .await
+        .expect("writes mode prepares");
+        recorder.events.lock().expect("lock the events").clone()
+    }
+
+    /// The branch of the name.
+    fn branch_name(name: &str) -> BranchName {
+        BranchName::from_str(name).expect("branch name")
+    }
+
+    /// The events as one line each: their level and their message.
+    fn summary(events: &[Logged]) -> String {
+        events
+            .iter()
+            .map(|event| format!("{}: {}", event.level, event.message()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The arguments that let the fixture commit without a configured identity.
+    fn identity() -> [&'static str; 4] {
+        ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
+    }
+
+    /// Makes a worktree with one commit on `master` and an `origin` that has `master` too.
+    fn worktree_with_origin(dir: &Path, origin: &Path, worktree: &Path) {
+        let origin_str = origin.to_str().expect("utf8");
+        git_out(
+            dir,
+            &["init", "--quiet", "--bare", "--initial-branch=master", origin_str],
+        );
+        git_out(worktree, &["init", "--quiet", "--initial-branch=master"]);
+        git_out(
+            worktree,
+            &identity()
+                .iter()
+                .chain(["commit", "--allow-empty", "--quiet", "-m", "first"].iter())
+                .copied()
+                .collect::<Vec<_>>(),
+        );
+        git_out(worktree, &["remote", "add", "origin", origin_str]);
+        git_out(worktree, &["push", "--quiet", "origin", "master"]);
+    }
+
+    /// Gives the worktree the run's branch, with one commit of its own.
+    fn run_branch(worktree: &Path) {
+        git_out(worktree, &["checkout", "--quiet", "-b", RUN_BRANCH]);
+        git_out(
+            worktree,
+            &identity()
+                .iter()
+                .chain(["commit", "--allow-empty", "--quiet", "-m", "work"].iter())
+                .copied()
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    // Rule (#868): a run whose branch was never pushed to origin starts without a failed git call.
+    #[tokio::test]
+    async fn a_start_whose_branch_was_never_pushed_logs_no_git_failure() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let origin = dir.path().join("origin.git");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        worktree_with_origin(dir.path(), &origin, &worktree);
+        run_branch(&worktree);
+        let origin_tip = git_out(&origin, &["rev-parse", "refs/heads/master"]);
+
+        let (parts, job, mut ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        ctx.base_branch = Some(branch_name("master"));
+
+        let events = prepare_logging(&parts, &job, &ctx).await;
+
+        assert!(
+            !events.iter().any(|event| event_name(event) == "git_call_failed"),
+            "no git call may fail when the branch is not on origin:\n{}",
+            summary(&events)
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| event.level == tracing::Level::WARN && event.message().contains("fetch")),
+            "no warning may name a fetch when the branch is not on origin:\n{}",
+            summary(&events)
+        );
+        assert_eq!(
+            git_out(&worktree, &["rev-parse", "refs/remotes/origin/master"]),
+            origin_tip,
+            "the base branch is still fetched"
+        );
+    }
+
+    // Rule (#868): a run whose branch is on origin fetches it: the tracking ref follows origin's tip.
+    #[tokio::test]
+    async fn a_start_whose_branch_is_on_origin_fetches_it() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let origin = dir.path().join("origin.git");
+        let worktree = dir.path().join("wt");
+        let other = dir.path().join("other");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &other, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        worktree_with_origin(dir.path(), &origin, &worktree);
+        run_branch(&worktree);
+        git_out(&worktree, &["push", "--quiet", "origin", RUN_BRANCH]);
+        // Another clone pushes a commit of its own: origin's branch is ahead of the tracking ref here.
+        git_out(
+            dir.path(),
+            &[
+                "clone",
+                "--quiet",
+                origin.to_str().expect("utf8"),
+                other.to_str().expect("utf8"),
+            ],
+        );
+        git_out(&other, &["checkout", "--quiet", RUN_BRANCH]);
+        git_out(
+            &other,
+            &identity()
+                .iter()
+                .chain(["commit", "--allow-empty", "--quiet", "-m", "second"].iter())
+                .copied()
+                .collect::<Vec<_>>(),
+        );
+        git_out(&other, &["push", "--quiet", "origin", RUN_BRANCH]);
+        let origin_tip = git_out(&origin, &["rev-parse", &format!("refs/heads/{RUN_BRANCH}")]);
+        assert_ne!(
+            git_out(&worktree, &["rev-parse", &format!("refs/remotes/origin/{RUN_BRANCH}")]),
+            origin_tip,
+            "the tracking ref must be behind origin before the start"
+        );
+
+        let (parts, job, mut ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        ctx.base_branch = Some(branch_name("master"));
+
+        prepare_logging(&parts, &job, &ctx).await;
+
+        assert_eq!(
+            git_out(&worktree, &["rev-parse", &format!("refs/remotes/origin/{RUN_BRANCH}")]),
+            origin_tip,
+            "the branch that is on origin is fetched"
+        );
+    }
+
+    // Rule (#868): a repository without origin still logs the failure of the fetch.
+    #[tokio::test]
+    async fn a_start_without_origin_still_warns() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        git_out(&worktree, &["init", "--quiet", "--initial-branch=master"]);
+        git_out(
+            &worktree,
+            &identity()
+                .iter()
+                .chain(["commit", "--allow-empty", "--quiet", "-m", "first"].iter())
+                .copied()
+                .collect::<Vec<_>>(),
+        );
+        git_out(&worktree, &["checkout", "--quiet", "-b", RUN_BRANCH]);
+
+        let (parts, job, mut ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        ctx.base_branch = Some(branch_name("master"));
+
+        let events = prepare_logging(&parts, &job, &ctx).await;
+
+        assert!(
+            events
+                .iter()
+                .any(|event| event_name(event) == "git_call_failed" && operation_name(event) == "fetch"),
+            "the failed fetch of the base branch must be logged:\n{}",
+            summary(&events)
+        );
+    }
+
+    // Rule (#868): a repository without origin warns once for the run's branch: the fetch of that branch failed.
+    #[tokio::test]
+    async fn a_start_without_origin_warns_once_for_the_run_branch() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        git_out(&worktree, &["init", "--quiet", "--initial-branch=master"]);
+        git_out(
+            &worktree,
+            &identity()
+                .iter()
+                .chain(["commit", "--allow-empty", "--quiet", "-m", "first"].iter())
+                .copied()
+                .collect::<Vec<_>>(),
+        );
+        git_out(&worktree, &["checkout", "--quiet", "-b", RUN_BRANCH]);
+
+        let (parts, job, mut ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        ctx.base_branch = Some(branch_name("master"));
+
+        let events = prepare_logging(&parts, &job, &ctx).await;
+
+        let warnings = events
+            .iter()
+            .filter(|event| {
+                event.level == tracing::Level::WARN
+                    && event.fields.get("branch").map(String::as_str) == Some(RUN_BRANCH)
+                    && event.message() == "fetch before a sandboxed start failed"
+            })
+            .count();
+        assert_eq!(
+            warnings,
+            1,
+            "the failed fetch of the run's branch must be warned once:\n{}",
+            summary(&events)
+        );
+    }
+
+    // Rule (#868): a branch that origin does not have is noted once, as a debug record of the run's branch.
+    #[tokio::test]
+    async fn a_start_whose_branch_is_not_on_origin_notes_the_absence_once() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let origin = dir.path().join("origin.git");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        worktree_with_origin(dir.path(), &origin, &worktree);
+        run_branch(&worktree);
+
+        let (parts, job, mut ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        ctx.base_branch = Some(branch_name("master"));
+
+        let events = prepare_logging(&parts, &job, &ctx).await;
+
+        let notes = events
+            .iter()
+            .filter(|event| {
+                event.level == tracing::Level::DEBUG
+                    && event.fields.get("branch").map(String::as_str) == Some(RUN_BRANCH)
+                    && event.message() == "branch is not on origin yet"
+            })
+            .count();
+        assert_eq!(
+            notes,
+            1,
+            "the branch that origin does not have must be noted once:\n{}",
+            summary(&events)
+        );
     }
 
     #[tokio::test]
