@@ -1009,3 +1009,73 @@ async fn a_resumed_task_clears_its_ended_marker() {
     }
     assert!(!marker.exists(), "the resumed task keeps its ended marker");
 }
+
+#[tokio::test]
+async fn a_team_whose_member_the_harness_stopped_is_removed_when_idle() {
+    use agent_core::state::{IdleCause, StopCause};
+    let mut state = idle_pair_state();
+    {
+        let (_, mut member) = state.find_task_mut(&task(1)).unwrap();
+        member.transition(TaskStatus::Stopped).unwrap();
+        member.set_idle(Some(IdleCause::Stopped(StopCause::OutsideRound)));
+    }
+    let daemon = Daemon::new(&state, None);
+    files(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7200));
+
+    owner.check_idle_teams().await.unwrap();
+
+    assert_eq!(owner.parts.state.teams().len(), 0);
+    for n in [1, 2] {
+        assert!(!daemon.home.worktree_dir(&repo(), &task(n)).exists());
+    }
+    assert_eq!(daemon.notifications().len(), 1);
+}
+
+#[tokio::test]
+async fn a_member_the_human_stopped_still_keeps_the_team() {
+    use agent_core::state::{IdleCause, StopCause};
+    let mut state = idle_pair_state();
+    {
+        let (_, mut member) = state.find_task_mut(&task(1)).unwrap();
+        member.transition(TaskStatus::Stopped).unwrap();
+        member.set_idle(Some(IdleCause::Stopped(StopCause::Human)));
+    }
+    let daemon = Daemon::new(&state, None);
+    files(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7200));
+
+    owner.check_idle_teams().await.unwrap();
+
+    assert_eq!(owner.parts.state.teams().len(), 1);
+    assert!(daemon.home.worktree_dir(&repo(), &task(1)).exists());
+    assert_eq!(daemon.notifications(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_member_the_harness_stopped_keeps_a_team_with_an_open_round() {
+    use agent_core::ids::RoundId;
+    use agent_core::state::{IdleCause, StopCause};
+    let mut state = idle_pair_state();
+    {
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        team.open_round(RoundId::derive(&team_id(0), 1), None, at(0)).unwrap();
+    }
+    {
+        let (_, mut member) = state.find_task_mut(&task(1)).unwrap();
+        member.transition(TaskStatus::Stopped).unwrap();
+        member.set_idle(Some(IdleCause::Stopped(StopCause::OutsideRound)));
+    }
+    let daemon = Daemon::new(&state, None);
+    files(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7200));
+
+    owner.check_idle_teams().await.unwrap();
+
+    assert_eq!(owner.parts.state.teams().len(), 1);
+    assert!(daemon.home.worktree_dir(&repo(), &task(1)).exists());
+    assert_eq!(daemon.notifications(), Vec::<String>::new());
+}
