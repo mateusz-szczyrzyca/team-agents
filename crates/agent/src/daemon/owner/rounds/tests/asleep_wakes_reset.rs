@@ -5,7 +5,7 @@ use agent_core::protocol::{Client, Command, ControlRequest, Reply, Target};
 use agent_core::state::{ItemPhase, MergeMode, RunEnd, RunState};
 use agent_core::status::RunOutcome;
 
-use super::rig::{CHAIN, Rig, investigator, normal};
+use super::rig::{CHAIN, ONE, Rig, investigator, normal};
 
 /// A reviewer that approves every pull request.
 const APPROVING: &str = "verify:VERDICT: APPROVE\\nSUMMARY: fine";
@@ -88,6 +88,31 @@ async fn a_merged_pull_request_clears_the_sleep_wakes() {
     rig.start().await;
     rig.item_where("1.1", "merged", |phase| {
         matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+    rig.kill().await;
+
+    assert_eq!(rig.state().escalations().asleep_wakes(&team), 0);
+}
+
+#[tokio::test]
+async fn an_opened_pull_request_clears_the_sleep_wakes() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "sleep,sleep,work-sleep"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.wake_sleeping_teams();
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+    rig.prompt(&tasks[0], 3).await;
+    rig.item_where("1.1", "in review or approved", |phase| {
+        matches!(phase, ItemPhase::InReview { .. } | ItemPhase::Approved { .. })
     })
     .await;
     rig.kill().await;
