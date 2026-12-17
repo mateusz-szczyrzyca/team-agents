@@ -25,7 +25,11 @@ pub(super) fn line(
 
 /// Reports only configured credentials because this CLI cannot observe the daemon's inherited environment.
 pub(super) fn configured_line(config: &Config, secrets: &Secrets) -> String {
-    line(config, secrets, std::iter::empty())
+    let mut summary = line(config, secrets, std::iter::empty());
+    if config.github().agent_access == AgentAccess::Inherit {
+        summary.push_str("; configured credentials only");
+    }
+    summary
 }
 
 /// Compares effective agent credentials after account overrides, including inherited variables.
