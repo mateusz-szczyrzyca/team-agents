@@ -690,3 +690,39 @@ async fn an_unreadable_history_adds_no_worker_time_line() {
     );
     assert!(!text.contains("worker time is left out"));
 }
+
+// Rule: runs that cannot be read are told once, naming their round; the draft of the round still reads, so its line is
+// not touched. The end of the run is moved before its start in the run's own table and in the ledger, which the draft
+// reads without checking the order.
+#[tokio::test]
+async fn unreadable_runs_name_their_round_once_and_leave_the_draft_line_out() {
+    let dir = tempfile::tempdir().unwrap();
+    history(dir.path(), Vec::new());
+    runs(
+        dir.path(),
+        &[(
+            "run-20261111-190000-aaa1",
+            Role::Member,
+            "2026-11-11T19:00:00Z",
+            "2026-11-11T19:40:00Z",
+        )],
+    );
+    let connection = rusqlite::Connection::open(home(dir.path()).history_file()).unwrap();
+    connection
+        .execute_batch(
+            "UPDATE run_ends SET at = '2026-11-11T18:00:00Z'; \
+             UPDATE history_records SET at = '2026-11-11T18:00:00Z' WHERE kind = 'run_end';",
+        )
+        .unwrap();
+
+    let (text, _) = running(dir.path()).await;
+
+    assert_eq!(
+        text.matches(
+            "the runs of round round-20261111-153002-q1w2 cannot be read, so its worker time is left out: "
+        )
+        .count(),
+        1
+    );
+    assert!(!text.contains("the history cannot say whether a draft pull request is open"));
+}
