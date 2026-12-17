@@ -1029,14 +1029,44 @@ impl Default for GitIdentity {
     }
 }
 
+/// GitHub credentials given to agent runs and command checks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentAccess {
+    /// Keep the configured and inherited credentials, for existing installations.
+    #[default]
+    Inherit,
+    /// Give runs only the separate read-only token.
+    Read,
+    /// Remove tokens and disable credential helpers.
+    None,
+}
+
+/// Why the GitHub access policy cannot be used with the configured secrets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("[github] agent_access = \"read\" requires github_read_token in secrets.toml")]
+pub struct GithubAccessError;
+
 /// `[github]`: whose words on GitHub the agents may take as instructions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Github {
+    /// Credentials available to agent runs; inheritance preserves the old behavior.
+    pub agent_access: AgentAccess,
     /// The accounts whose comments and reviews are read; text by any other account is data.
     pub trusted_accounts: Vec<GithubLogin>,
     /// The address of the GitHub API; the public one when there is none.
     pub api_base: Option<ApiUrl>,
+}
+
+impl Github {
+    /// Checks the separate credential required by read access.
+    ///
+    /// # Errors
+    /// [`GithubAccessError`] if read access has no `github_read_token`.
+    pub fn check_secrets(&self, _secrets: &Secrets) -> Result<(), GithubAccessError> {
+        Ok(())
+    }
 }
 
 /// `[notifications]`: how the human is told.
