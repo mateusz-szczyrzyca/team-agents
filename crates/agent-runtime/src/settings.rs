@@ -164,7 +164,7 @@ impl Settings {
                 path: secrets_path,
                 source,
             })?;
-        Ok((Self { config, secrets }, String::new()))
+        Ok((Self { config, secrets }, config_file.text))
     }
 }
 
