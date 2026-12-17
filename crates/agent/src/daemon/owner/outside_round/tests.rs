@@ -1726,3 +1726,56 @@ async fn a_worker_first_idle_run_is_bounded_too() {
     assert_eq!(records[0]["task"], task(2).to_string());
     assert_eq!(records[0]["when"], "running");
 }
+
+#[tokio::test]
+async fn a_first_idle_run_is_stopped_at_the_exact_idle_run_minutes_cutoff() {
+    let state = idle_admission_state(false, false);
+    let daemon = Daemon::new(&state, None);
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+
+    daemon.clock.advance(time::Duration::minutes(5));
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Stopped);
+
+    let records = events.named("run_outside_round");
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["task"], task(2).to_string());
+    assert_eq!(records[0]["when"], "running");
+}
+
+#[tokio::test]
+async fn a_first_idle_run_honours_a_non_default_idle_run_minutes_bound() {
+    let state = idle_admission_state(false, false);
+    let daemon = Daemon::new(&state, None);
+    daemon.configure("[limits]\nidle_run_minutes = 10\n");
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+
+    daemon.clock.advance(time::Duration::minutes(9));
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+    assert_eq!(
+        events.named("run_outside_round"),
+        Vec::<BTreeMap<String, String>>::new()
+    );
+
+    daemon.clock.advance(time::Duration::minutes(1));
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Stopped);
+
+    let records = events.named("run_outside_round");
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["task"], task(2).to_string());
+    assert_eq!(records[0]["when"], "running");
+}
