@@ -123,7 +123,7 @@ const DEFAULT_ROUND_MINUTES: u32 = 0;
 
 /// Minutes of the current run for which a member's or worker's first run with no round may go on while its team has an
 /// open round, by default; `0` gives no bound.
-const DEFAULT_IDLE_RUN_MINUTES: u32 = 0;
+const DEFAULT_IDLE_RUN_MINUTES: u32 = 5;
 /// The minutes a member has to answer a share: one period, then the reminder; the return follows after two.
 const DEFAULT_SHARE_ANSWER_MINUTES: u32 = 60;
 
