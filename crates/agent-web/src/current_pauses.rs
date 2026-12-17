@@ -107,7 +107,7 @@ pub(crate) async fn block(home: &Home, state: &State, zone: Zone) -> Markup {
 /// Why the configuration could not be read, without the path of the home: the page may be read from another machine.
 pub(crate) fn settings_reason(error: &SettingsError) -> &'static str {
     match error {
-        SettingsError::GithubAccess(_) => "",
+        SettingsError::GithubAccess(_) => "[github] agent_access = read requires github_read_token in secrets.toml",
         SettingsError::MissingConfig { .. } => "there is no agents.toml",
         SettingsError::Read { .. } => "a configuration file cannot be read",
         SettingsError::NotUtf8 { .. } => "a configuration file is not UTF-8 text",
