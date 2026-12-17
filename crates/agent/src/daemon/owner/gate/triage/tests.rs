@@ -212,6 +212,9 @@ async fn a_failed_gate_is_given_to_a_worker_and_the_member_waits_when_the_bus_ta
     );
     let given = bus.helper_next(&"glm-1".parse().unwrap()).await.unwrap().unwrap();
     assert!(given.request.starts_with("Gate triage of"), "{}", given.request);
+    assert_eq!(given.from_task, task(2));
+    assert!(text.contains(&format!("as request H{}", given.id.number())), "{text}");
+    assert!(bus.helper_next(&"glm-1".parse().unwrap()).await.unwrap().is_none());
 }
 
 #[tokio::test]
