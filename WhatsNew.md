@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.356.0 · agent-core 0.302.0 — 17.12.2026 — PR #938
+
+### Bug fixes
+- [agent] [agent-core] The checks no longer ask again about a test file the human allowed when a fix pass only reworks the round's own lines in it: they ask again only when another line of main is taken out or a test is weakened.
+
 ## agent 0.355.0 · agent-core 0.301.0 · agent-runtime 0.253.0 — 17.12.2026 — PR #934
 
 ### New features

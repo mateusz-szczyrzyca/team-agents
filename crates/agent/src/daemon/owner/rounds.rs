@@ -919,6 +919,9 @@ pub(super) use self::prompts::{Addition, SectionError, sections_for_in};
 #[path = "rounds/tests/base_tip_passes.rs"]
 mod base_tip_passes;
 #[cfg(test)]
+#[path = "rounds/tests/checks_allowance_kept.rs"]
+mod checks_allowance_kept_tests;
+#[cfg(test)]
 #[path = "rounds/tests/checks.rs"]
 mod checks_tests;
 #[cfg(test)]
