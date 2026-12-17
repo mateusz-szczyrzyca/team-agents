@@ -18,9 +18,6 @@ use super::rig::{ONE, PATIENCE, Rig, git, investigator, normal};
 /// The first line of the request the daemon makes for the checklist of a round's first pass.
 const TITLE: &str = "Checklist before the review of 1.1, first round";
 
-/// The summary of a worker that flags one line of the diff.
-const FLAGGED: &str = "FLAGS: 1\n8. src/a.txt:1 — the changed test file is not listed";
-
 /// The member's script: it commits code and its test in one commit, and records no gate of its own.
 const BOTH: &str = "echo 'fn a() {}' > src/a.txt\ngit add src/a.txt\necho case > tests/new.txt\ngit add tests/new.txt\n\
 commit -m 'Add code and its test' -m 'Test-First: not possible — stand-in'\n";
@@ -45,7 +42,10 @@ async fn checklist_rig(checklist: bool, minutes: u32) -> Rig {
         ""
     };
     let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
-    let config = config.replace("[tiers]\n", "[agents.glm-1]\ncli = \"claude\"\n[tiers]\nworkers = [\"glm-1\"]\n");
+    let config = config.replace(
+        "[tiers]\n",
+        "[agents.glm-1]\ncli = \"claude\"\n[tiers]\nworkers = [\"glm-1\"]\n",
+    );
     std::fs::write(
         rig.home.config_file(),
         format!(
@@ -57,7 +57,10 @@ async fn checklist_rig(checklist: bool, minutes: u32) -> Rig {
     for (name, text) in [
         ("tests/existing.txt", "a\nb\nc\n"),
         ("src/code.txt", "code\n"),
-        ("docs/review-checklist.md", "# Checklist before the review\n\n1. A config key has its docs.\n"),
+        (
+            "docs/review-checklist.md",
+            "# Checklist before the review\n\n1. A config key has its docs.\n",
+        ),
     ] {
         let file = rig.repo.join(name);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -75,6 +78,25 @@ async fn checklist_rig(checklist: bool, minutes: u32) -> Rig {
     )
     .unwrap();
     rig
+}
+
+/// The scenario of a pool worker that reads the checklist and flags one line of the diff: the stand-in CLI ends its run
+/// with this report and `STATUS: DONE`, as a worker does.
+const REPORTING: &str = "done:FLAGS: 1 — 8. src/a.txt:1 the changed test file is not listed";
+
+/// Gives the pool worker the stand-in CLI with `scenario`, so that the daemon runs it for the checklist request and settles
+/// its report as it settles the report of any pool worker.
+fn run_worker(rig: &Rig, scenario: &str) {
+    let root = rig.home.root().display();
+    let table = format!(
+        "[agents.glm-1]\ncli = \"claude\"\nargs = [\"--scenario\", \"{scenario}\", \"--as\", \"glm-1\", \"--home\", \"{root}\", \
+         \"--bus-bin\", \"{}\", \"--bus-dir\", \"{root}/bus\"]\n",
+        crate::daemon::owner::fixture::agentbus_binary().display(),
+    );
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    let changed = config.replace("[agents.glm-1]\ncli = \"claude\"\n", &table);
+    assert_ne!(changed, config, "the pool worker is in the configuration");
+    std::fs::write(rig.home.config_file(), changed).unwrap();
 }
 
 /// Starts the rig with a history, so that the daemon's log events can be read back.
@@ -191,27 +213,35 @@ async fn publication_waits_for_the_checklist_and_asks_once() {
     wake(&rig, &tasks[1]).await;
     rig.prompt(&tasks[1], 2).await;
     rig.status_is(&tasks[1], agent_core::status::TaskStatus::Waiting).await;
-    assert!(no_checklist_request(&rig).await, "a second look asks no second checklist");
+    assert!(
+        no_checklist_request(&rig).await,
+        "a second look asks no second checklist"
+    );
     rig.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn a_checklist_report_reaches_the_lead_and_the_round_goes_to_review() {
     let mut rig = checklist_rig(true, 15).await;
+    run_worker(&rig, REPORTING);
     start_logged(&mut rig).await;
-    rig
+    let (_, tasks) = rig
         .run(&["inv-lead", "claude-1"], ONE, MergeMode::NoMerge, Some("inv-lead"))
         .await;
 
-    let request = checklist_request(&rig).await;
-    answer(&rig, &request, DelegationStatus::Done, FLAGGED).await;
-
-    rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
-        .await;
     rig.wait_for("the report to be sent to the lead", || {
         bus_messages(&rig).contains("The worker's checklist before the review")
     })
     .await;
+    let state = rig
+        .item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
+        .await;
+    // The report woke the member that publishes the item: the round went to its review only after that run ended DONE.
+    let runs = state.find_task(&tasks[1]).expect("the member").member.runs().len();
+    assert!(
+        runs >= 2,
+        "the member ran again on the report before the review: {runs} runs"
+    );
     let report = bus_messages(&rig);
     assert!(report.contains("the changed test file is not listed"), "{report}");
     assert!(no_checklist_request(&rig).await, "the checklist is asked once per pass");
@@ -226,7 +256,13 @@ async fn a_failed_checklist_does_not_hold_the_round() {
         .await;
 
     let request = checklist_request(&rig).await;
-    answer(&rig, &request, DelegationStatus::Failed, "Result: the worker ran out of turns.").await;
+    answer(
+        &rig,
+        &request,
+        DelegationStatus::Failed,
+        "Result: the worker ran out of turns.",
+    )
+    .await;
 
     rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
         .await;
@@ -251,8 +287,10 @@ async fn the_round_goes_on_after_checklist_minutes() {
 
     rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
         .await;
-    rig.wait_for("the timeout to be logged", || logged(&rig, LogEvent::ReviewChecklistEnded))
-        .await;
+    rig.wait_for("the timeout to be logged", || {
+        logged(&rig, LogEvent::ReviewChecklistEnded)
+    })
+    .await;
     rig.stop().await.unwrap();
 }
 
@@ -265,19 +303,30 @@ async fn without_the_key_publication_is_unchanged() {
 
     rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
         .await;
-    assert!(no_checklist_request(&rig).await, "no request goes to the bus without the key");
+    assert!(
+        no_checklist_request(&rig).await,
+        "no request goes to the bus without the key"
+    );
     assert!(!logged(&rig, LogEvent::ReviewChecklistAsked));
     rig.stop().await.unwrap();
 }
 
 /// Runs the round of an asked checklist that the worker answers, and records the two checklist events it logs.
-pub(in crate::daemon::owner) async fn record_review_checklist_events(observed: &mut std::collections::BTreeSet<LogEvent>) {
+pub(in crate::daemon::owner) async fn record_review_checklist_events(
+    observed: &mut std::collections::BTreeSet<LogEvent>,
+) {
     let mut rig = checklist_rig(true, 15).await;
     start_logged(&mut rig).await;
     rig.run(&["inv-lead", "claude-1"], ONE, MergeMode::NoMerge, Some("inv-lead"))
         .await;
     let request = checklist_request(&rig).await;
-    answer(&rig, &request, DelegationStatus::Failed, "Result: the worker ran out of turns.").await;
+    answer(
+        &rig,
+        &request,
+        DelegationStatus::Failed,
+        "Result: the worker ran out of turns.",
+    )
+    .await;
     rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
         .await;
     rig.wait_for("the checklist events to be logged", || {
