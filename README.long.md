@@ -395,7 +395,7 @@ it as `history_record_incomplete` and the run still ends.
 
 ### GitHub tokens
 
-The daemon pushes and writes on GitHub with `github_token` from `secrets.toml`. HTTPS Git operations use the same
+The daemon pushes and writes on GitHub with `github_token` from `secrets.toml`. HTTPS GitHub operations use the same
 token when it is set, so neither the user's `gh` login nor the container's Podman secret is needed for them. The account
 this token belongs to is your choice — see [Repositories and GitHub](#repositories-and-github).
 

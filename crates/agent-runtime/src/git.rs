@@ -2239,14 +2239,15 @@ impl Git {
                     effective.limits = self.limits;
                     effective.deadline = self.deadline;
                     effective.ambient_config = self.ambient_config;
-                    effective.command(args)
+                    effective.command(&[])
                 }
-                _ => self.command(args),
+                _ => self.command(&[]),
             };
             for (name, value) in feed.env {
                 process.env(name, value);
             }
             self.network_environment(operation, reach, &mut process).await?;
+            process.args(args);
             let attempt =
                 crate::history::calls::Attempt::new(crate::history::calls::Tool::Git, operation.to_string(), &process);
             let started = std::time::Instant::now();

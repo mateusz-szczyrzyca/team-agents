@@ -3,7 +3,7 @@
 use agent_core::config::Secret;
 use tokio::process::Command;
 
-use super::{Git, GitError, GitOperation, REMOTE, Reach, arg, whole_text};
+use super::{Git, GitError, GitOperation, Reach};
 
 #[cfg(test)]
 mod tests;
@@ -20,37 +20,27 @@ impl Git {
         self
     }
 
-    /// Applies credentials after resolving the network operation's effective remote.
-    pub(super) async fn network_environment(
+    /// Lets Git match HTTPS github.com credentials without querying the remote URL.
+    pub(super) fn network_environment(
         &self,
-        operation: GitOperation,
+        _operation: GitOperation,
         reach: Reach,
         process: &mut Command,
-    ) -> Result<(), GitError> {
-        let Some(token) = self.github_token.as_ref().filter(|_| reach == Reach::Network) else {
-            return Ok(());
-        };
-        // get-url expands insteadOf/pushInsteadOf and respects pushurl. Never hand a credential to
-        // a local inspection process or change authentication for an SSH or filesystem remote.
-        let mut args = vec![arg("remote"), arg("get-url")];
-        if operation == GitOperation::Push {
-            args.push(arg("--push"));
-        }
-        args.push(arg(REMOTE));
-        let captured = self.run_ok(GitOperation::OriginUrl, Reach::Local, &args).await?;
-        let remote = whole_text(GitOperation::OriginUrl, &captured.stdout, self.limits)?;
-        if remote.trim_end().starts_with("https://") {
-            // Reset the helper list before adding ours, including URL-specific helpers. Parameters
-            // otherwise override COUNT and could reintroduce a user login or the Podman helper.
+    ) -> std::future::Ready<Result<(), GitError>> {
+        self.configure_network_credentials(reach, process);
+        std::future::ready(Ok(()))
+    }
+
+    /// Adds the host-scoped helper before the Git subcommand, with the credential only in the environment.
+    pub(super) fn configure_network_credentials(&self, reach: Reach, process: &mut Command) {
+        if let Some(token) = self.github_token.as_ref().filter(|_| reach == Reach::Network) {
+            // Command-line configuration follows inherited configuration, including PARAMETERS.
+            // The empty helper resets user/Podman helpers only for this HTTPS host. Git applies
+            // URL rewrites and push URLs itself, so no additional origin lookup is needed.
             process
-                .env_remove("GIT_CONFIG_PARAMETERS")
-                .env("GIT_CONFIG_COUNT", "2")
-                .env("GIT_CONFIG_KEY_0", "credential.helper")
-                .env("GIT_CONFIG_VALUE_0", "")
-                .env("GIT_CONFIG_KEY_1", "credential.helper")
-                .env("GIT_CONFIG_VALUE_1", HELPER)
+                .args(["-c", "credential.https://github.com.helper=", "-c"])
+                .arg(format!("credential.https://github.com.helper={HELPER}"))
                 .env("AGENT_GIT_TOKEN", token.expose());
         }
-        Ok(())
     }
 }
