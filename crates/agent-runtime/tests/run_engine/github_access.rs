@@ -40,10 +40,12 @@ async fn github_env(access: &str) -> Env {
 async fn github_access_fake_cli_gets_effective_account_policy_without_internal_metadata() {
     for access in ["inherit", "read", "none"] {
         let env = github_env(access).await;
-        let job = env.job(
-            "env-names GH_TOKEN GITHUB_TOKEN GH_CONFIG_DIR AGENT_INTERNAL_REMOVE_ENV",
-            Env::new_session(),
-        );
+        let mut names =
+            "env-names GH_TOKEN GITHUB_TOKEN GH_CONFIG_DIR AGENT_INTERNAL_REMOVE_ENV GIT_CONFIG_COUNT".to_owned();
+        for slot in 0..8 {
+            names.push_str(&format!(" GIT_CONFIG_KEY_{slot} GIT_CONFIG_VALUE_{slot}"));
+        }
+        let job = env.job(&names, Env::new_session());
         let verdict = env
             .engine
             .run_held_as(
@@ -72,11 +74,39 @@ async fn github_access_fake_cli_gets_effective_account_policy_without_internal_m
                 .to_owned()
         };
         assert_eq!(
-            env.recorded(".fake-env-names"),
+            env.recorded(".fake-env-names")
+                .lines()
+                .take(4)
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n",
             format!(
                 "GH_TOKEN={token}\nGITHUB_TOKEN={token}\nGH_CONFIG_DIR={gh_dir}\nAGENT_INTERNAL_REMOVE_ENV=<unset>\n"
             )
         );
+        let recorded = env.recorded(".fake-env-names");
+        let variables: std::collections::BTreeMap<_, _> =
+            recorded.lines().map(|line| line.split_once('=').unwrap()).collect();
+        let count: usize = variables.get("GIT_CONFIG_COUNT").unwrap().parse().unwrap();
+        let helpers: Vec<_> = (0..count)
+            .filter_map(|slot| {
+                let key = format!("GIT_CONFIG_KEY_{slot}");
+                let value = format!("GIT_CONFIG_VALUE_{slot}");
+                let name = variables.get(key.as_str()).unwrap();
+                let value = variables.get(value.as_str()).unwrap();
+                (*name == "credential.helper").then_some(*value)
+            })
+            .collect();
+        let expected_helpers = match access {
+            "inherit" => vec![],
+            "read" => vec![
+                "",
+                "!f() { if test \"$1\" = get; then printf '%s\\n' 'username=x-access-token' \"password=$GH_TOKEN\"; fi; }; f",
+            ],
+            "none" => vec![""],
+            other => panic!("unexpected mode {other}"),
+        };
+        assert_eq!(helpers, expected_helpers);
         if access != "inherit" {
             assert_eq!(std::fs::read_dir(gh_dir).unwrap().count(), 0);
         }
