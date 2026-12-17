@@ -27,7 +27,8 @@ use agent_runtime::agentbus::{
 };
 use agent_runtime::git::{BringOver, Git, Revision};
 use agent_runtime::plan::check::{
-    CheckContext, execute_request_check, execute_verified_request_check, read_check_tail, request_check_outcome,
+    CheckContext, JudgementResult, execute_request_check, execute_verified_request_check, read_check_tail,
+    request_check_outcome,
 };
 use agent_runtime::process::error_chain;
 use agent_runtime::request_workspace::{self, CompleteError, RequestWorkspace, WorkspaceError};
@@ -1098,7 +1099,27 @@ impl Owner {
         );
         job.verification = verification;
         job.task_git = Some(self.task_git.clone());
-        let abort = self.request_checks.spawn(run_request_check(job));
+        let settings = std::sync::Arc::clone(&self.parts.settings);
+        let home = self.parts.store.home().clone();
+        let agent_binary_dir = self.parts.engine.agent_binary_dir().clone();
+        let identity = agent_runtime::git::CommitIdentity::for_agent(config.git(), &pending.worker);
+        let abort = self.request_checks.spawn(async move {
+            // Worker checks are agent commands too: remove inherited write credentials before
+            // applying the same access policy as runs and ordinary plan checks.
+            job.environment = agent_runtime::run::check_environment_with_access(
+                &settings.secrets,
+                &agent_binary_dir,
+                &settings.config.binaries().agent_path,
+                agent_runtime::run::EnvironmentLocation {
+                    home: home.root(),
+                    task_dir: &job.task_dir,
+                    access: settings.config.github().agent_access,
+                },
+                &identity,
+            )
+            .await;
+            run_request_check(job).await
+        });
         self.request_checking.insert(
             abort.id(),
             Checking {
@@ -1659,6 +1680,8 @@ fn request_check_needs_checkout(check: &Check, seconds: u64, refuse: &[String]) 
 /// What a check in the background needs: it runs without the owner.
 #[derive(Debug)]
 struct RequestCheck {
+    /// Agent credentials and inherited removals, or the cause that prevents running the check.
+    environment: Result<agent_runtime::run::AgentEnvironment, agent_runtime::run::RunError>,
     /// The verification inputs, or the cause retained in the failed result.
     verification: Result<RequestVerification, RequestVerificationError>,
     /// Shared daemon Git boundary factory; falls back to one rooted at the settings home when omitted in unit tests.
@@ -1688,6 +1711,10 @@ impl RequestCheck {
         refuse: Vec<String>,
     ) -> Self {
         Self {
+            environment: Ok(agent_runtime::run::AgentEnvironment {
+                env: std::collections::BTreeMap::new(),
+                remove: Vec::new(),
+            }),
             verification: Err(RequestVerificationError::MissingHead),
             task_git: None,
             worktree,
@@ -1713,6 +1740,15 @@ async fn run_request_check(job: RequestCheck) -> Found {
     let Ok(check) = Check::from_str(&job.text) else {
         return failed("the check is not one the harness can run".to_owned());
     };
+    let environment = match job.environment {
+        Ok(environment) => environment,
+        Err(error) => return failed(error_chain(&error)),
+    };
+    let envs: Vec<_> = environment
+        .env
+        .into_iter()
+        .map(|(name, value)| (name.as_str().to_owned(), value))
+        .collect();
     let checkout = if request_check_needs_checkout(&check, job.seconds, &job.refuse) {
         let worktree = match &job.worktree {
             Ok(path) => path,
@@ -1751,7 +1787,7 @@ async fn run_request_check(job: RequestCheck) -> Found {
         None
     };
     let context = CheckContext {
-        remove: &[],
+        remove: &environment.remove,
         worktree: checkout
             .as_ref()
             .map_or(job.task_dir.as_path(), |(checkout, _)| checkout.checkout().as_path()),
@@ -1759,7 +1795,7 @@ async fn run_request_check(job: RequestCheck) -> Found {
         run: None,
         check_seconds: job.seconds,
         check_refuse: &job.refuse,
-        envs: &[],
+        envs: &envs,
     };
     let result = match &checkout {
         Some((checkout, agent_binary_dir)) => {
@@ -1772,21 +1808,7 @@ async fn run_request_check(job: RequestCheck) -> Found {
     }
     match result {
         Ok(result) => {
-            let tail = match &result.output_path {
-                Some(path) => match read_check_tail(&job.task_dir.join(path)).await {
-                    Ok(tail) => tail,
-                    Err(error) => {
-                        tracing::warn!(
-                            event = LogEvent::WorkerRequestDamaged.as_str(),
-                            path = ?path,
-                            error = %error_chain(&error),
-                            "the output of a request's check cannot be read: the requester is told without its end"
-                        );
-                        String::new()
-                    }
-                },
-                None => result.tail.clone(),
-            };
+            let tail = request_check_tail(&job.task_dir, &result).await;
             Found {
                 outcome: request_check_outcome(&result),
                 line: result.check_line.clone().unwrap_or_else(|| job.text.clone()),
@@ -1797,6 +1819,25 @@ async fn run_request_check(job: RequestCheck) -> Found {
             }
         }
         Err(error) => failed(error_chain(&error)),
+    }
+}
+
+/// Reads the check's recorded output without withholding its judgement if the log is unavailable.
+async fn request_check_tail(task_dir: &Path, result: &JudgementResult) -> String {
+    match &result.output_path {
+        Some(path) => match read_check_tail(&task_dir.join(path)).await {
+            Ok(tail) => tail,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::WorkerRequestDamaged.as_str(),
+                    path = ?path,
+                    error = %error_chain(&error),
+                    "the output of a request's check cannot be read: the requester is told without its end"
+                );
+                String::new()
+            }
+        },
+        None => result.tail.clone(),
     }
 }
 

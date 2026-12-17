@@ -293,7 +293,8 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   in every run. A `GIT_CONFIG_GLOBAL` you set in `secrets.toml` `[agent_env]` is kept — grant its file in
   `[sandbox] extra_readable`. `writes` and `off` keep your `~/.gitconfig`.
   `[github] agent_access` defaults to `"inherit"`, which preserves configured and inherited GitHub credentials and
-  the user's `gh` login. With `"read"`, runs and command checks receive only `github_read_token` from `secrets.toml`
+  the user's `gh` login. With `"read"`, runs and command checks (including checks of worker requests) receive only
+  `github_read_token` from `secrets.toml`
   as `GH_TOKEN` and `GITHUB_TOKEN`; this fine-grained token needs read-only Contents, Pull requests, Issues and
   Metadata permissions. `"read"` without this secret is refused when configuration loads. `"none"` removes both
   token variables. Restricted modes clear Git credential helpers, discard `GIT_CONFIG_PARAMETERS`, and give `gh`
