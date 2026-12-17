@@ -453,6 +453,7 @@ mod verify_cleanup_process {
         fs::create_dir(&readonly).expect("readonly dir");
         fs::write(readonly.join("file"), "readonly bytes").expect("readonly file");
         fs::set_permissions(&readonly, fs::Permissions::from_mode(0o500)).expect("read-only subdir");
+        let _restore = RestorePermissions(readonly.clone());
 
         let _daemon = spawn_daemon(&home);
 
