@@ -2989,7 +2989,7 @@ async fn record_round_nothing_woken(observed: &mut BTreeSet<LogEvent>) {
     assert_eq!(row.level(), LogLevel::Warn);
     assert_eq!(row.team(), Some(&team));
     assert_eq!(row.task(), Some(&task(2)));
-    assert_eq!(row.fields().get("round"), Some(&json!(round.as_str())));
+    assert_eq!(row.rounds(), std::slice::from_ref(&round));
     assert_eq!(row.fields().get("count"), Some(&json!(1)));
     observed.insert(LogEvent::RoundNothingWoken);
 }
