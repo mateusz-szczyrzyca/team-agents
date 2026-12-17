@@ -718,10 +718,8 @@ async fn unreadable_runs_name_their_round_once_and_leave_the_draft_line_out() {
     let (text, _) = running(dir.path()).await;
 
     assert_eq!(
-        text.matches(
-            "the runs of round round-20261111-153002-q1w2 cannot be read, so its worker time is left out: "
-        )
-        .count(),
+        text.matches("the runs of round round-20261111-153002-q1w2 cannot be read, so its worker time is left out: ")
+            .count(),
         1
     );
     assert!(!text.contains("the history cannot say whether a draft pull request is open"));
