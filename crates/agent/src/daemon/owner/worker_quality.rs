@@ -1,14 +1,14 @@
 //! Refreshes pool worker quality from recent request outcomes and holder ratings.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use agent_core::decide::worker_quality::{self, Judged, Outcome};
 use agent_core::ids::AgentName;
 use agent_core::log::LogEvent;
 use agent_core::state::Timestamp;
 use agent_runtime::agentbus::HelperVerdict;
-use agent_runtime::history::{Reader, WorkerRequestOutcome};
+use agent_runtime::history::{ReadError, Reader, WorkerRequestOutcome};
 use agent_runtime::process::error_chain;
 
 use super::Owner;
@@ -31,7 +31,14 @@ impl Owner {
         }
         // A failed evidence read keeps the current judgement and is retried at the same bounded interval.
         self.pool_dispatch.poor_checked = Some(now);
-        let workers = self.parts.settings.config.worker_agents();
+        let workers: BTreeMap<_, _> = self
+            .parts
+            .settings
+            .config
+            .worker_agents()
+            .iter()
+            .map(|worker| (worker.as_str(), worker))
+            .collect();
         let newest = match usize::try_from(last) {
             Ok(last) => last.saturating_mul(workers.len()).saturating_mul(4),
             Err(error) => {
@@ -40,17 +47,21 @@ impl Owner {
                 return;
             }
         };
-        let Some(rows) = read_outcomes(&self.parts.store.home().history_file(), newest).await else {
-            return;
+        let rows = match read_outcomes(&self.parts.store.home().history_file(), newest).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), error = %error_chain(&error),
+                    "the pool worker outcomes cannot be read from history");
+                return;
+            }
         };
         let mut outcomes = Vec::new();
         for row in rows {
-            if let (Some(worker), Some(judged)) = (
-                workers.iter().find(|worker| worker.as_str() == row.worker),
-                worker_quality::judged(&row.outcome),
-            ) {
+            if let (Some(worker), Some(judged)) =
+                (workers.get(row.worker.as_str()), worker_quality::judged(&row.outcome))
+            {
                 outcomes.push(Outcome {
-                    worker: worker.clone(),
+                    worker: (*worker).clone(),
                     request: row.request,
                     judged,
                 });
@@ -88,26 +99,43 @@ impl Owner {
     }
 }
 
-/// Reads the history away from the daemon loop; unreadable evidence leaves its prior judgement intact.
-async fn read_outcomes(path: &Path, newest: usize) -> Option<Vec<WorkerRequestOutcome>> {
+/// Failures while reading recent pool-worker evidence off the daemon loop.
+#[derive(Debug, thiserror::Error)]
+enum OutcomeReadError {
+    /// The history could not be opened or queried.
+    #[error("cannot read pool worker outcomes from history {path:?}")]
+    History {
+        /// History whose outcomes were requested.
+        path: PathBuf,
+        /// Failure opening or querying the history.
+        #[source]
+        source: Box<ReadError>,
+    },
+    /// The blocking reader failed to complete.
+    #[error("pool worker history reader did not complete")]
+    Join {
+        /// Reader task failure.
+        #[source]
+        source: tokio::task::JoinError,
+    },
+}
+
+/// Reads the history away from the daemon loop.
+///
+/// # Errors
+/// Returns the history failure with its path, or the blocking reader's task failure.
+async fn read_outcomes(path: &Path, newest: usize) -> Result<Vec<WorkerRequestOutcome>, OutcomeReadError> {
     let path = path.to_path_buf();
-    match tokio::task::spawn_blocking(move || {
-        Reader::open(&path).and_then(|reader| reader.worker_request_outcomes(newest))
+    tokio::task::spawn_blocking(move || {
+        Reader::open(&path)
+            .and_then(|reader| reader.worker_request_outcomes(newest))
+            .map_err(|source| OutcomeReadError::History {
+                path,
+                source: Box::new(source),
+            })
     })
     .await
-    {
-        Ok(Ok(rows)) => Some(rows),
-        Ok(Err(error)) => {
-            tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), error = %error_chain(&error),
-                "the pool worker outcomes cannot be read from history");
-            None
-        }
-        Err(error) => {
-            tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), error = %error_chain(&error),
-                "the pool worker history reader did not complete");
-            None
-        }
-    }
+    .map_err(|source| OutcomeReadError::Join { source })?
 }
 
 /// Bad and judged counts from the same latest-result windows used by the pure decision.
