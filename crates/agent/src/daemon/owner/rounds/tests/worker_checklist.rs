@@ -25,17 +25,22 @@ commit -m 'Add code and its test' -m 'Test-First: not possible — stand-in'\n";
 /// A round with a lead and a member that commits once, reports DONE, and reports DONE again when it is woken; the
 /// checklist is on when `checklist` is set, and its publication waits `minutes` minutes for the report.
 async fn checklist_rig(checklist: bool, minutes: u32) -> Rig {
-    checklist_rig_with(checklist, minutes, "script:both,done:Fixed,sleep", "sleep").await
+    checklist_rig_with(checklist, minutes, "script:both,done:Fixed,sleep", ("sleep", "sleep")).await
 }
 
-/// The rig of [`checklist_rig`], with the member's scenario `member` and the first reviewer's scenario `reviewer`.
-async fn checklist_rig_with(checklist: bool, minutes: u32, member: &'static str, reviewer: &'static str) -> Rig {
+/// The rig of [`checklist_rig`], with the member's scenario `member` and the two reviewers' scenarios `reviewers`.
+async fn checklist_rig_with(
+    checklist: bool,
+    minutes: u32,
+    member: &'static str,
+    reviewers: (&'static str, &'static str),
+) -> Rig {
     let rig = Rig::new(
         &[
             investigator("inv-lead", "sleep"),
             normal("claude-1", member),
-            investigator("inv-r1", reviewer),
-            investigator("inv-r2", "sleep"),
+            investigator("inv-r1", reviewers.0),
+            investigator("inv-r2", reviewers.1),
         ],
         5,
         true,
@@ -316,12 +321,14 @@ async fn without_the_key_publication_is_unchanged() {
     rig.stop().await.unwrap();
 }
 
-/// Runs the round of an asked checklist that the worker answers, and records the two checklist events it logs.
 /// The first line of the request for the checklist of the fix pass of the round.
 const FIX_TITLE: &str = "Checklist before the review of 1.1, fix pass 1";
 
-/// The first reviewer asks for one change to the diff; the reviewers after it sleep.
+/// The first reviewer asks for one change to the diff.
 const CHANGES_ONCE: &str = "verify:VERDICT: REQUEST_CHANGES\\nFINDINGS\\n1. [MAJOR] TDD-2 src/a.txt:1 — the case is untested → add coverage\\n   CHECK: read src/a.txt:1\\nSUMMARY: changes";
+
+/// The second reviewer approves the round, so the review pass closes with the first reviewer's finding.
+const APPROVE_ONCE: &str = "verify:VERDICT: APPROVE\\nSUMMARY: fine";
 
 #[tokio::test]
 async fn a_fix_pass_gets_its_own_checklist() {
@@ -329,34 +336,39 @@ async fn a_fix_pass_gets_its_own_checklist() {
         true,
         15,
         "script:both,done:Fixed,fix-work,done:Fixed,sleep",
-        CHANGES_ONCE,
+        (CHANGES_ONCE, APPROVE_ONCE),
     )
     .await;
+    run_worker(&rig, "done:NO FLAGS");
     start_logged(&mut rig).await;
     rig.run(&["inv-lead", "claude-1"], ONE, MergeMode::NoMerge, Some("inv-lead"))
         .await;
 
-    let first = checklist_request(&rig).await;
-    assert_eq!(first.request.lines().next(), Some(TITLE), "{}", first.request);
-    answer(&rig, &first, DelegationStatus::Done, "FLAGS: 0").await;
-
     let bus = bus(&rig);
     let fix = tokio::time::timeout(PATIENCE, async {
         loop {
-            if let Some(request) = bus.helper_next(&worker()).await.unwrap() {
-                if request.request.lines().next() == Some(FIX_TITLE) {
-                    return request;
-                }
+            let entries = bus.helper_list(true).await.unwrap();
+            if let Some(entry) = entries
+                .into_iter()
+                .find(|entry| entry.request.lines().next() == Some(FIX_TITLE))
+            {
+                return entry;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .expect("a checklist request for the fix pass");
+    let entries = bus.helper_list(true).await.unwrap();
+    assert!(
+        entries.iter().any(|entry| entry.request.lines().next() == Some(TITLE)),
+        "the first pass had its own checklist request too"
+    );
     assert_eq!(fix.request.lines().next(), Some(FIX_TITLE), "{}", fix.request);
     rig.stop().await.unwrap();
 }
 
+/// Runs the round of an asked checklist that the worker answers, and records the two checklist events it logs.
 pub(in crate::daemon::owner) async fn record_review_checklist_events(
     observed: &mut std::collections::BTreeSet<LogEvent>,
 ) {
