@@ -932,7 +932,13 @@ impl Service {
     /// Runs `job` and answers its client.
     async fn serve(&mut self, job: GateJob) {
         let span = tracing::error_span!("gate", team = %job.team, task = %job.task);
-        let outcome = self.execute(&job).instrument(span.clone()).await;
+        let outcome = match self.execute(&job).instrument(span.clone()).await {
+            Err(GateError::PlanUnreadable { error }) => {
+                refuse_unreadable_plan(job, error);
+                return;
+            }
+            outcome => outcome,
+        };
         let GateJob {
             task,
             team,
@@ -970,13 +976,6 @@ impl Service {
                         cause = "sandbox_unavailable",
                         error = %error_chain(&error),
                         "gate sandbox unavailable: the gate is refused before its command starts"
-                    );
-                } else if let GateError::PlanUnreadable { error } = &error {
-                    tracing::warn!(
-                        event = LogEvent::GatePlanUnreadable.as_str(),
-                        task = %task,
-                        error = %error,
-                        "a gate was refused because its plan does not parse"
                     );
                 } else {
                     tracing::error!(
@@ -1876,6 +1875,38 @@ impl Service {
     }
 }
 
+/// Answers `job`'s client that its plan does not parse: drops the job's hold, logs the refusal at warn and sends the
+/// failure. Both the queue, when a requested gate arrives with a broken plan, and `serve`, when a plan changes while
+/// the gate waits, refuse through here.
+fn refuse_unreadable_plan(job: GateJob, error: agent_core::plan::PlanError) {
+    let GateJob {
+        task,
+        team,
+        reply,
+        hold,
+        ..
+    } = job;
+    // The run's silence is counted from here on: whatever the client does with the answer is the run's own.
+    drop(hold);
+    let span = tracing::error_span!("gate", team = %team, task = %task);
+    let _entered = span.enter();
+    tracing::warn!(
+        event = LogEvent::GatePlanUnreadable.as_str(),
+        task = %task,
+        error = %error,
+        "a gate was refused because its plan does not parse"
+    );
+    let failure = GateError::PlanUnreadable { error }.failure();
+    if reply.send(Err(failure)).is_err() {
+        // The client went away while it waited: nobody is left to tell.
+        tracing::debug!(
+            event = LogEvent::PeerGone.as_str(),
+            task = %task,
+            "the client of a gate went away before its answer"
+        );
+    }
+}
+
 /// Why the note about refused file access could not be added to a gate log.
 #[derive(Debug, thiserror::Error)]
 enum RefusalNoteError {
@@ -2063,7 +2094,9 @@ pub(super) async fn run_lanes(
     let mut merge_open = true;
     let mut census_open = true;
     loop {
-        running.take_ready(&mut queued, &mut own, &mut jobs_open, &mut merge_open);
+        running
+            .take_ready(&mut queued, &mut own, &mut jobs_open, &mut merge_open)
+            .await;
         running.start_ready(&service);
         if !jobs_open && running.idle() {
             break;
@@ -2071,7 +2104,10 @@ pub(super) async fn run_lanes(
         tokio::select! {
             () = shutdown.cancelled() => break,
             job = queued.recv(), if jobs_open && running.waiting() < QUEUE => match job {
-                Some(job) => running.push(job),
+                Some(job) => match try_read_plan(&job.worktree).await {
+                    Ok(_) | Err(PlanFileError::Read(_)) => running.push(job),
+                    Err(PlanFileError::Parse { source, .. }) => refuse_unreadable_plan(job, source),
+                },
                 None => jobs_open = false,
             },
             job = own.recv(), if merge_open => match job {
@@ -2196,7 +2232,7 @@ impl Running {
     /// the head jobs afterwards, so that a merge gate ready in the same wake-up as a member gate is ranked before it.
     /// Both lanes are read in each round until neither has a ready job. A lane that is closed is marked so, and not
     /// read again.
-    fn take_ready(
+    async fn take_ready(
         &mut self,
         queued: &mut mpsc::Receiver<GateJob>,
         own: &mut mpsc::Receiver<GateJob>,
@@ -2208,7 +2244,12 @@ impl Running {
             if *jobs_open && self.waiting() < QUEUE {
                 match queued.try_recv() {
                     Ok(job) => {
-                        self.push(job);
+                        match try_read_plan(&job.worktree).await {
+                            Ok(_) | Err(PlanFileError::Read(_)) => self.push(job),
+                            Err(PlanFileError::Parse { source, .. }) => {
+                                refuse_unreadable_plan(job, source);
+                            }
+                        }
                         moved = true;
                     }
                     Err(mpsc::error::TryRecvError::Empty) => {}
