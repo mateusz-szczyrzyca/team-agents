@@ -177,3 +177,29 @@ func TestReleaseWakesWaiterWithDifferentResourceName(t *testing.T) {
 
 	assertWaiterWokenWithFreed(t, b, sb, woken, "probe-1")
 }
+
+func TestReleaseWakesEveryWaiterAcrossTeams(t *testing.T) {
+	b := newBus(t)
+	woken := captureWakes(t)
+	sa, sb := setupCrossTeamContention(t, b, "rust-tests")
+	createTeam(t, b, "C", map[string][3]string{"c": {"normal", "", "sleeping"}})
+	sc := server(b, "c", inTeam("C"))
+	if out := chk(t).ok(toolResult(sc.reserve("rust-tests", "tests", 0))); !strings.HasPrefix(out, "TAKEN") {
+		t.Fatalf("second waiter reserve should be TAKEN, got: %s", out)
+	}
+
+	chk(t).ok(toolResult(sa.release("rust-tests")))
+
+	for _, waiter := range []*Server{sb, sc} {
+		freed := unreadFreedMessages(t, b, waiter)
+		if len(freed) != 1 {
+			t.Fatalf("got %d unread KindFreed messages for %s (%+v), want 1", len(freed), waiter.info.Task, freed)
+		}
+		if freed[0].Text != "rust-tests is free now" || freed[0].Task != waiter.info.Task || freed[0].To != waiter.me {
+			t.Fatalf("freed message = %+v, want to=%q task=%q text=%q", freed[0], waiter.me, waiter.info.Task, "rust-tests is free now")
+		}
+	}
+	if len(*woken) != 2 || (*woken)[0] != sb.info.Task || (*woken)[1] != sc.info.Task {
+		t.Fatalf("woken = %v, want [%s %s]", *woken, sb.info.Task, sc.info.Task)
+	}
+}
