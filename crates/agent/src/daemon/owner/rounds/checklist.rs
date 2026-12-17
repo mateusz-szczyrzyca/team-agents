@@ -55,6 +55,12 @@ fn minutes_since(now: Timestamp, asked: Timestamp) -> Option<u64> {
     Some(elapsed.as_secs() / 60)
 }
 
+/// Whole minutes waited from `asked` to `now`; `0` when the clock went back.
+#[cfg_attr(not(test), expect(dead_code, reason = "wired in the GREEN commit for finding 13"))]
+fn waited_minutes(_now: Timestamp, _asked: Timestamp) -> u64 {
+    u64::MAX
+}
+
 /// The outcome a finished request has, or `None` while it is still out.
 const fn finished(status: DelegationStatus) -> Option<Outcome> {
     match status {
@@ -318,3 +324,6 @@ impl Owner {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

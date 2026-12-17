@@ -173,6 +173,24 @@ fn logged(rig: &Rig, event: LogEvent) -> bool {
         .any(|entry| entry.event() == event)
 }
 
+/// The `outcome` field of every `review_checklist_ended` entry in the history, in order.
+fn ended_outcomes(rig: &Rig) -> Vec<String> {
+    Reader::open(&rig.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.event() == LogEvent::ReviewChecklistEnded)
+        .filter_map(|entry| {
+            entry
+                .fields()
+                .get("outcome")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
 /// Wakes the task of `task` with the same command as `agent say`, so that it runs again.
 async fn wake(rig: &Rig, task: &TaskId) {
     use agent_core::protocol::{Client, Command, Reply, SayRequest, SayText, Target};
@@ -365,6 +383,81 @@ async fn a_fix_pass_gets_its_own_checklist() {
         "the first pass had its own checklist request too"
     );
     assert_eq!(fix.request.lines().next(), Some(FIX_TITLE), "{}", fix.request);
+    rig.stop().await.unwrap();
+}
+
+/// Commits production code without a test so `check_before_review` sends the member back for a second look.
+const CODE_ONLY: &str = "echo 'fn a() {}' > src/a.txt\ngit add src/a.txt\ncommit -m 'Add code'\n";
+
+/// Adds the missing test so the second publication look passes `check_before_review` and enters review.
+const ADD_TEST: &str = "echo case > tests/new.txt\ngit add tests/new.txt\ncommit -m 'Add a test' -m 'Test-First: not possible — stand-in'\n";
+
+/// Sets the repository's `worker_checklist` key to `path` and writes `code-only.sh` and `add-test.sh`.
+fn configure_held_checklist_rig(rig: &Rig, path: &str, create_file: bool) {
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    let updated = config.replace(
+        "worker_checklist = \"docs/review-checklist.md\"",
+        &format!("worker_checklist = \"{path}\""),
+    );
+    assert_ne!(updated, config, "worker_checklist key must be present");
+    std::fs::write(rig.home.config_file(), updated).unwrap();
+    if create_file {
+        let file = rig.repo.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "# Checklist\n\n1. Check.\n").unwrap();
+        git(&rig.repo, &["add", "-A"]);
+        git(&rig.repo, &["commit", "-q", "-m", "Add custom checklist path"]);
+        git(&rig.repo, &["push", "-q", "origin", "main"]);
+    }
+    let scripts = rig.home.root().join("fake-scripts");
+    for (name, body) in [("code-only", CODE_ONLY), ("add-test", ADD_TEST)] {
+        std::fs::write(
+            scripts.join(format!("{name}.sh")),
+            format!(
+                "set -eu\ncommit() {{ git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false commit -q \"$@\"; }}\n{body}"
+            ),
+        )
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn missing_checklist_file_logs_not_asked_once_while_checks_hold_the_round() {
+    let mut rig = checklist_rig_with(true, 15, "script:code-only,script:add-test,sleep", ("sleep", "sleep")).await;
+    configure_held_checklist_rig(&rig, "docs/missing-checklist.md", false);
+    start_logged(&mut rig).await;
+    let (_, tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::NoMerge, Some("inv-lead"))
+        .await;
+
+    // Run 1 is held by check_before_review (missing test); run 2 adds the test and triggers a second publication look.
+    rig.prompt(&tasks[1], 2).await;
+    rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
+        .await;
+    rig.wait_for("not_asked to be logged", || !ended_outcomes(&rig).is_empty())
+        .await;
+    assert_eq!(ended_outcomes(&rig), vec!["not_asked".to_owned()]);
+    assert!(no_checklist_request(&rig).await);
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn refused_checklist_request_logs_not_asked_once_per_pass() {
+    let mut rig = checklist_rig_with(true, 15, "script:code-only,script:add-test,sleep", ("sleep", "sleep")).await;
+    // Naming `board_claim` in the checklist path makes `agentbus delegate` refuse with DelegateBoardInstruction.
+    configure_held_checklist_rig(&rig, "docs/board_claim.md", true);
+    start_logged(&mut rig).await;
+    let (_, tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::NoMerge, Some("inv-lead"))
+        .await;
+
+    rig.prompt(&tasks[1], 2).await;
+    rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
+        .await;
+    rig.wait_for("not_asked to be logged", || !ended_outcomes(&rig).is_empty())
+        .await;
+    assert_eq!(ended_outcomes(&rig), vec!["not_asked".to_owned()]);
+    assert!(no_checklist_request(&rig).await);
     rig.stop().await.unwrap();
 }
 
