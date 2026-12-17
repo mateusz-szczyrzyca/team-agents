@@ -239,6 +239,8 @@ pub enum LogEvent {
     QuestionsFileOpened,
     /// A build directory was removed to release disk space.
     BuildDirectoryRemoved,
+    /// A leftover checkout or a task's verify directory under `verify/<task>/` was removed.
+    VerifyCheckoutRemoved,
     /// A pure decision of `agent_core::decide` takes action, with its input and result.
     DecisionTaken,
     /// An outside call (`git`, `agentbus`, GitHub API, model CLI) completes, with its duration and outcome.
@@ -534,6 +536,7 @@ impl LogEvent {
             | Self::NotificationSent
             | Self::QuestionsFileOpened
             | Self::BuildDirectoryRemoved
+            | Self::VerifyCheckoutRemoved
             | Self::CommitReminded
             | Self::CommitFollowed
             | Self::WorkerRequestReturned
