@@ -162,8 +162,8 @@ async fn the_next_sleep_after_a_merge_wakes_the_lead_first() {
     assert!(
         prompt
             .as_deref()
-            .is_some_and(|text| text.contains("woken for it 1 of 2")),
-        "the lead was not woken for the sleeping team; runs: {runs}, log: {log}, notifications: {notifications:?}"
+            .is_some_and(|text| text.contains("# NOBODY IN YOUR TEAM IS WORKING (team ")),
+        "the lead was not woken for the sleeping team; runs: {runs}, prompt: {prompt:?}, log: {log}, notifications: {notifications:?}"
     );
     assert!(
         notifications
