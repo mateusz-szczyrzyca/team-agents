@@ -76,6 +76,8 @@ human, failed, sleeping.
 Files in `AGENTS_HOME` include:
 
 - `daemon.alive` — the time the daemon was last seen running, rewritten every minute.
+- `run-config/agents.toml` — the copy of `agents.toml` the daemon wrote at its start; the commit guard and the
+  other in-run checks read it; do not edit it — edit `agents.toml` and restart the daemon.
 
 With `[limits] lead_shift_minutes` enabled, a team's coordinator task passes between its agents in turns.
 The outgoing coordinator takes the incoming agent's member task; each task keeps its worktree, branch and
