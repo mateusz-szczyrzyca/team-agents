@@ -52,43 +52,41 @@ fi
 
 #[tokio::test]
 async fn daemon_credentials_network_environment_table() {
-    for (remote, token, restricted) in [
-        ("https://github.com/example/repo.git", true, true),
-        ("ssh://git@github.com/example/repo.git", true, false),
-        ("git@github.com:example/repo.git", true, false),
-        ("/local/repo.git", true, false),
-        ("http://example.com/repo.git", true, false),
-        ("https://github.com/example/repo.git", false, false),
+    for (remote, token) in [
+        ("https://github.com/example/repo.git", true),
+        ("ssh://git@github.com/example/repo.git", true),
+        ("git@github.com:example/repo.git", true),
+        ("/local/repo.git", true),
+        ("http://example.com/repo.git", true),
+        ("https://example.com/repo.git", true),
+        ("https://github.com/example/repo.git", false),
     ] {
         let (root, git) = fixture(remote, token);
         git.run(GitOperation::Fetch, Reach::Network, &[arg("fetch"), arg("origin")])
             .await
             .unwrap();
-        let text = std::fs::read_to_string(root.path().join("token")).unwrap();
-        assert_eq!(text, if restricted { TOKEN } else { "" }, "{remote}, token={token}");
-        let config = std::fs::read_to_string(root.path().join("config")).unwrap();
-        if restricted {
-            let lines: Vec<_> = config.lines().collect();
-            assert_eq!(&lines[..4], ["2", "credential.helper", "", "credential.helper"]);
-            assert!(lines[4].contains("$AGENT_GIT_TOKEN"));
-            assert_eq!(
-                std::fs::read_to_string(root.path().join("parameters")).unwrap(),
-                "unset"
-            );
-        } else {
-            assert_eq!(config, "1\ncredential.helper\nold-helper\n\n\n");
-            assert_eq!(
-                std::fs::read_to_string(root.path().join("parameters")).unwrap(),
-                "'credential.helper=old-helper'"
-            );
-        }
+        // Git receives the credential privately and chooses the helper by its host-scoped key.
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("token")).unwrap(),
+            if token { TOKEN } else { "" }
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("config")).unwrap(),
+            "1\ncredential.helper\nold-helper\n\n\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("parameters")).unwrap(),
+            "'credential.helper=old-helper'"
+        );
         let argv = std::fs::read_to_string(root.path().join("argv")).unwrap();
         assert!(!argv.contains(TOKEN));
-        if !token {
-            assert_eq!(
-                argv, "-c\ncommit.gpgsign=false\nfetch\norigin\n",
-                "no-token baseline must not add a remote query"
-            );
+        assert!(!argv.contains("get-url"), "{argv}");
+        if token {
+            assert!(argv.contains("credential.https://github.com.helper=\n"), "{argv}");
+            assert!(argv.contains("credential.https://github.com.helper=!"), "{argv}");
+            assert!(argv.contains("$AGENT_GIT_TOKEN"), "{argv}");
+        } else {
+            assert_eq!(argv, "-c\ncommit.gpgsign=false\nfetch\norigin\n");
         }
         assert!(!format!("{git:?}").contains(TOKEN));
     }
@@ -108,51 +106,59 @@ async fn daemon_credentials_local_commands_and_push_url_selection() {
     git.run(GitOperation::Push, Reach::Network, &[arg("push"), arg("origin")])
         .await
         .unwrap();
-    assert!(
-        std::fs::read_to_string(root.path().join("argv"))
-            .unwrap()
-            .contains("remote\nget-url\n--push\norigin\n")
-    );
+    let argv = std::fs::read_to_string(root.path().join("argv")).unwrap();
+    assert!(!argv.contains("get-url"), "{argv}");
+    assert!(argv.contains("credential.https://github.com.helper=!"), "{argv}");
+    assert!(argv.ends_with("push\norigin\n"), "{argv}");
     assert_eq!(std::fs::read_to_string(root.path().join("token")).unwrap(), TOKEN);
 }
 
 #[tokio::test]
 async fn daemon_credentials_real_helper_resets_old_credentials() {
-    let (_root, git) = fixture("https://github.com/example/repo.git", true);
-    let mut command = tokio::process::Command::new("/usr/bin/git");
-    command
-        .args(["credential", "fill"])
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env(
-            "GIT_CONFIG_PARAMETERS",
-            "'credential.helper=!echo old-helper >&2; exit 1'",
+    for (protocol, host, expected) in [
+        ("https", "github.com", TOKEN),
+        ("http", "github.com", "old-token"),
+        ("https", "example.com", "old-token"),
+        ("https", "github.com.example.com", "old-token"),
+        ("ssh", "github.com", "old-token"),
+    ] {
+        let (_root, git) = fixture("https://github.com/example/repo.git", true);
+        let mut command = tokio::process::Command::new("/usr/bin/git");
+        command
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env_remove("GIT_CONFIG_COUNT")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env(
+                "GIT_CONFIG_PARAMETERS",
+                "'credential.helper=!printf \"%s\\n\" username=x-access-token password=old-token'",
+            );
+        git.network_environment(GitOperation::Push, Reach::Network, &mut command)
+            .await
+            .unwrap();
+        let env: BTreeMap<_, _> = command.as_std().get_envs().collect();
+        assert_eq!(env.get(OsStr::new("AGENT_GIT_TOKEN")), Some(&Some(OsStr::new(TOKEN))));
+        command
+            .args(["credential", "fill"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("protocol={protocol}\nhost={host}\n\n").as_bytes())
+            .await
+            .unwrap();
+        let result = child.wait_with_output().await.unwrap();
+        assert!(result.status.success(), "{protocol} {host}: {result:?}");
+        assert_eq!(
+            String::from_utf8(result.stdout).unwrap(),
+            format!("protocol={protocol}\nhost={host}\nusername=x-access-token\npassword={expected}\n")
         );
-    git.network_environment(GitOperation::Push, Reach::Network, &mut command)
-        .await
-        .unwrap();
-    let env: BTreeMap<_, _> = command.as_std().get_envs().collect();
-    assert_eq!(env.get(OsStr::new("AGENT_GIT_TOKEN")), Some(&Some(OsStr::new(TOKEN))));
-    command
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut child = command.spawn().unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"protocol=https\nhost=github.com\n\n")
-        .await
-        .unwrap();
-    let result = child.wait_with_output().await.unwrap();
-    assert!(result.status.success(), "{result:?}");
-    assert_eq!(
-        String::from_utf8(result.stdout).unwrap(),
-        format!("protocol=https\nhost=github.com\nusername=x-access-token\npassword={TOKEN}\n")
-    );
-    assert_eq!(result.stderr, [] as [u8; 0]);
+        assert_eq!(result.stderr, [] as [u8; 0]);
+    }
 }
 
 #[derive(Clone, Default)]
