@@ -2543,7 +2543,8 @@ The count survives a restart of the daemon. The hold also survives a restart.
 `agent say <task>` ends the hold and wakes the lead; its send-backs start again from zero.
 
 A team that sleeps with unfinished work has its lead woken at most twice before the human is told.
-The count survives a restart of the daemon.
+The count survives a restart of the daemon. Opening a pull request of the team or merging one resets the count to zero,
+so the team's next sleep wakes its lead twice again before the human is told.
 
 A member that sleeps while the team does not (two members that wait for each other, or one that waits for a teammate who
 failed, while the lead or a third member works) is found too. A member is stuck when its last run ended with

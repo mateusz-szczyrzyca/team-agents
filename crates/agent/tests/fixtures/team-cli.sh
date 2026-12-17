@@ -1134,6 +1134,11 @@ case $action in
     record_gate
     result 'Finished the item.\nSTATUS: DONE'
     ;;
+  work-sleep)
+    commit_work
+    record_gate
+    result 'Finished the item.\nSTATUS: SLEEPING'
+    ;;
   work-hidden)
     # Like `work`, and keeps the stand-in's own files out of git's sight, so that a gate the daemon runs later in this
     # worktree (the base gate of a per-item PR) sees a clean tree.
