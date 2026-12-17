@@ -12,7 +12,11 @@ use agent_core::ids::{AgentName, InvalidName, ItemId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
-use agent_core::state::{ItemPhase, ReturnReason, ShareError, ShareState, Team, TeamMut, Timestamp};
+use agent_core::protocol::{Client, Reply, Target};
+use agent_core::state::{
+    IdleCause, ItemPhase, ReturnReason, ShareError, ShareState, StopCause, Team, TeamMut, Timestamp,
+};
+use agent_core::status::TaskStatus;
 use agent_core::task_list::ShareId;
 use agent_runtime::agentbus::Outgoing;
 use agent_runtime::process::error_chain;
@@ -21,6 +25,7 @@ use agent_runtime::text_file::read_text_file;
 
 use super::teams::{Look, Outbound};
 use super::{Located, Owner, OwnerError};
+use crate::daemon::control::Steer;
 use crate::daemon::team::BusJob;
 
 /// Why one message of a share could not be put on the bus.
@@ -114,7 +119,8 @@ impl Owner {
     }
 
     /// Gives the waiting share `id` to member `to` in its task `task`: the member is told to do it and where to write
-    /// its answer, and the holder of the item is told who does it.
+    /// its answer, and the holder of the item is told who does it. An outside-round stopped member is resumed only
+    /// after the share is Given, so the share permits its next run.
     async fn give(
         &mut self,
         team: &TeamId,
@@ -176,6 +182,32 @@ impl Owner {
             task = %given_task,
             "a share of an item was given to a free member, who is told to answer it in its share file"
         );
+        let found = self
+            .parts
+            .state
+            .find_task(&given_task)
+            .ok_or_else(|| OwnerError::LostTask {
+                task: given_task.clone(),
+            })?;
+        if found.member.status() == TaskStatus::Stopped
+            && found.member.idle() == Some(IdleCause::Stopped(StopCause::OutsideRound))
+        {
+            let reply = self
+                .control_request(&Client::Cli, Steer::Resume, &Target::Task(given_task.clone()))
+                .await?;
+            let Ok(Reply::Applied { .. }) = &reply else {
+                // A refusal leaves the share Given: the existing share rules return it when its member is gone.
+                tracing::warn!(
+                    event = LogEvent::ShareGiven.as_str(),
+                    team = %team,
+                    share = %id,
+                    task = %given_task,
+                    ?reply,
+                    "the member given a share could not be resumed"
+                );
+                return Ok(());
+            };
+        }
         Ok(())
     }
 

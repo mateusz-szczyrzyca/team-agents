@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.362.0 · agent-core 0.308.0 — 17.12.2026 — PR #947
+
+### Bug fixes
+- [agent] [agent-core] A member stopped for running outside a round takes another member's shares again; giving it a share starts it.
+
 ## agent 0.361.0 · agent-core 0.307.0 — 17.12.2026 — PR #945
 
 ### Bug fixes

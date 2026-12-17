@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use crate::config::Minutes;
 use crate::ids::{AgentName, ItemId, TaskId};
 use crate::kinds::Role;
-use crate::state::{ItemPhase, ItemProgress, Member, ReturnReason, ShareRecord, ShareState, Team, Timestamp};
+use crate::state::{
+    IdleCause, ItemPhase, ItemProgress, Member, ReturnReason, ShareRecord, ShareState, StopCause, Team, Timestamp,
+};
 use crate::status::TaskStatus;
 use crate::task_list::ShareId;
 
@@ -151,10 +153,13 @@ fn period_seconds(period: Minutes) -> i64 {
 }
 
 /// Whether `member` is free to take work: its status is [`TaskStatus::Queued`] or [`TaskStatus::Waiting`],
-/// it holds no item in progress or being fixed, and its provider has not refused it.
+/// or it was stopped by the harness outside an open round. It holds no item in progress or being fixed,
+/// and its provider has not refused it. Other stopped members are not free.
 #[must_use]
 pub fn is_free_member(member: &Member, team: &Team, refused: &[AgentName]) -> bool {
-    matches!(member.status(), TaskStatus::Queued | TaskStatus::Waiting)
+    (matches!(member.status(), TaskStatus::Queued | TaskStatus::Waiting)
+        || (member.status() == TaskStatus::Stopped
+            && member.idle() == Some(IdleCause::Stopped(StopCause::OutsideRound))))
         && !is_busy_with_item(member.agent().name(), team.items())
         && !refused.iter().any(|name| name.as_str() == member.agent().name())
 }

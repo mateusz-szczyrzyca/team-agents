@@ -1255,3 +1255,119 @@ async fn record_answer_events(observed: &mut BTreeSet<LogEvent>) {
     );
     observed.insert(LogEvent::RequestRefused);
 }
+
+/// A team with a closed round and only its share helper queued, so starting it records an outside-round stop.
+fn share_team_before_member_stop() -> State {
+    use agent_core::state::RoundEnd;
+
+    let mut state = team_state();
+    let round: agent_core::ids::RoundId = "round-20261111-153001-q1w2".parse().unwrap();
+    state
+        .open_round(&team_id(0), round.clone(), Some("1.2".parse().unwrap()), at(1))
+        .unwrap();
+    state.close_round(&round, at(2), RoundEnd::Abandoned).unwrap();
+    for number in [1, 2] {
+        state
+            .find_task_mut(&task(number))
+            .unwrap()
+            .1
+            .transition(TaskStatus::Stopped)
+            .unwrap();
+    }
+    state
+}
+
+#[tokio::test]
+async fn a_member_stopped_outside_a_round_gets_a_share_and_runs() {
+    use agent_core::state::{IdleCause, StopCause};
+
+    let daemon = Daemon::new(&share_team_before_member_stop(), None);
+    daemon.scenario(3, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+    owner.start_queued().await.unwrap();
+    let stopped = owner.parts.state.find_task(&task(3)).unwrap().member;
+    assert_eq!(stopped.status(), TaskStatus::Stopped);
+    assert_eq!(stopped.idle(), Some(IdleCause::Stopped(StopCause::OutsideRound)));
+    work_on(&mut owner.parts.state, "1.1", "claude-1");
+
+    let path = daemon.home.root().join("share-resume-log.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(QuietReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    Box::pin(async {
+        look(&mut owner).await;
+        look(&mut owner).await;
+        assert!(matches!(share(&owner, "1.1#1"), Some(ShareState::Given { task: holder, .. }) if holder == task(3)));
+        assert_eq!(
+            owner.parts.state.find_task(&task(3)).unwrap().member.status(),
+            TaskStatus::Queued
+        );
+        owner.start_queued().await.unwrap();
+        daemon.wait_for_init(&task(3), 1).await;
+        assert_eq!(
+            owner.parts.state.find_task(&task(3)).unwrap().member.status(),
+            TaskStatus::Running
+        );
+
+        team_look(&mut owner).await;
+
+        assert_eq!(
+            owner.parts.state.find_task(&task(3)).unwrap().member.status(),
+            TaskStatus::Running
+        );
+        assert!(matches!(share(&owner, "1.1#1"), Some(ShareState::Given { task: holder, .. }) if holder == task(3)));
+        owner.stop_runs().await.unwrap();
+    })
+    .with_subscriber(dispatch)
+    .await;
+    started.writer.close().unwrap();
+    let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    assert_eq!(
+        logs.iter()
+            .filter(|entry| entry.event() == LogEvent::RunOutsideRound)
+            .count(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_member_stopped_by_the_human_gets_no_share() {
+    use crate::daemon::control::Steer;
+    use agent_core::protocol::{Client, Reply, Target};
+    use agent_core::state::{IdleCause, StopCause};
+
+    let daemon = Daemon::new(&share_team_before_member_stop(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+    assert_eq!(
+        owner
+            .control_request(&Client::Cli, Steer::Stop, &Target::Task(task(3)))
+            .await
+            .unwrap(),
+        Ok(Reply::Applied { tasks: vec![task(3)] })
+    );
+    work_on(&mut owner.parts.state, "1.1", "claude-1");
+
+    look(&mut owner).await;
+    look(&mut owner).await;
+    owner.start_queued().await.unwrap();
+
+    assert!(matches!(share(&owner, "1.1#1"), Some(ShareState::Waiting { .. })));
+    let stopped = owner.parts.state.find_task(&task(3)).unwrap().member;
+    assert_eq!(stopped.status(), TaskStatus::Stopped);
+    assert_eq!(stopped.idle(), Some(IdleCause::Stopped(StopCause::Human)));
+    assert_eq!(stopped.runs().len(), 0);
+}
