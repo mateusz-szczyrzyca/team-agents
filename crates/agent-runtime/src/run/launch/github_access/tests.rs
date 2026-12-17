@@ -41,14 +41,18 @@ fn github_access_environment_table_preserves_inherit_and_replaces_restricted_cre
             }
             assert_eq!(
                 changes.remove,
-                vec![env_name("GH_TOKEN").unwrap(), env_name("GITHUB_TOKEN").unwrap()]
+                vec![
+                    env_name("GH_TOKEN").unwrap(),
+                    env_name("GITHUB_TOKEN").unwrap(),
+                    env_name("GIT_CONFIG_PARAMETERS").unwrap()
+                ]
             );
             assert_eq!(changes.git.len(), if access == AgentAccess::Read { 2 } else { 1 });
             let mut env = BTreeMap::from([
                 (env_name("GH_TOKEN").unwrap(), "account-write".to_owned()),
                 (env_name("GITHUB_TOKEN").unwrap(), "account-write".to_owned()),
             ]);
-            changes.apply(&mut env).unwrap();
+            assert_eq!(changes.apply(&mut env).unwrap(), changes.remove);
             for variable in ["GH_TOKEN", "GITHUB_TOKEN"] {
                 assert_eq!(env.get(&env_name(variable).unwrap()).map(String::as_str), expected);
             }
@@ -98,12 +102,23 @@ async fn github_access_command_checks_follow_policy_and_create_empty_gh_director
     .unwrap();
     for access in [AgentAccess::Inherit, AgentAccess::Read, AgentAccess::None] {
         let task = dir.path().join(format!("{access:?}"));
-        let env: BTreeMap<_, _> =
-            super::super::check_environment_with_access(&secrets, &binary, &[], dir.path(), &identity, access, &task)
-                .await
-                .unwrap()
-                .into_iter()
-                .collect();
+        let env: BTreeMap<_, _> = super::super::check_environment_with_access(
+            &secrets,
+            &binary,
+            &[],
+            super::super::EnvironmentLocation {
+                home: dir.path(),
+                task_dir: &task,
+                access,
+            },
+            &identity,
+        )
+        .await
+        .unwrap()
+        .env
+        .into_iter()
+        .map(|(name, value)| (name.as_str().to_owned(), value))
+        .collect();
         let expected = match access {
             AgentAccess::Inherit => Some("write-token"),
             AgentAccess::Read => Some("read-token"),
@@ -147,11 +162,7 @@ fn github_access_effective_helpers_clear_global_and_url_scoped_credentials_witho
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", &config)
             .env("GIT_TERMINAL_PROMPT", "0");
-        command.envs(
-            env.iter()
-                .filter(|(key, _)| key.as_str() != crate::process::REMOVE_ENVIRONMENT)
-                .map(|(key, value)| (key.as_str(), value)),
-        );
+        command.envs(env.iter().map(|(key, value)| (key.as_str(), value)));
         let mut child = command
             .args(["credential", "fill"])
             .stdin(Stdio::piped())
