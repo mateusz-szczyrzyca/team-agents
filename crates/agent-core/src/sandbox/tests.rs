@@ -234,8 +234,8 @@ fn full_mode_includes_system_path_binaries_git_common_signing_key_and_agents_hom
             // Signing key and its .pub (exempt from ~/.ssh protection).
             "/home/dev/.ssh/signing",
             "/home/dev/.ssh/signing.pub",
-            // Exact AGENTS_HOME files read by in-run commands.
-            "/home/dev/agents-home/agents.toml",
+            // Entries of AGENTS_HOME read by in-run commands.
+            "/home/dev/agents-home/run-config",
             "/home/dev/agents-home/agent.sock",
             "/home/dev/agents-home/prompts",
             // extra_readable (absolute and ~).
