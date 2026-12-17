@@ -615,6 +615,21 @@ async fn remove_directory(path: &Path) -> Result<(), VerificationError> {
         .map_err(|source| io("remove directory", path, source))
 }
 
+/// Removes the verification directory tree at `path`, giving the owner access to read-only directories first: used for
+/// leftover verification checkouts and a task's verify directory.
+///
+/// # Errors
+/// Returns [`VerificationError`] if the directory cannot be inspected, made removable or removed.
+pub async fn remove_verification_tree(path: PathBuf) -> Result<(), VerificationError> {
+    match tokio::fs::symlink_metadata(&path).await {
+        Ok(_) => {}
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(io("inspect verification directory", &path, source)),
+    }
+    restore_owner_access(path.clone()).await?;
+    remove_tree(&path).await
+}
+
 /// Removes a task's warm build directory, if it exists: the daemon's removal of a task's build when the task ends.
 ///
 /// # Errors
