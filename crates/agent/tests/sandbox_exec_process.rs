@@ -283,10 +283,10 @@ except OSError as e:
 #[test]
 fn a_run_reads_the_copy_after_it_is_replaced() {
     use std::collections::BTreeMap;
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::fs::MetadataExt;
     use std::process::Stdio;
     use std::str::FromStr;
-    use std::time::{Duration, Instant};
 
     use agent_core::config::{AbsolutePath, SandboxMode};
     use agent_core::kinds::CliKind;
@@ -341,42 +341,47 @@ fn a_run_reads_the_copy_after_it_is_replaced() {
     let rules_path = dir.path().join("sandbox-rules.json");
     fs::write(&rules_path, serde_json::to_string(&rules).expect("serialize rules")).expect("write rules");
 
-    let ready = task_dir.join("ready");
-    let go = task_dir.join("go");
-    let script = r#"touch "$1"; while [ ! -f "$2" ]; do sleep 0.02; done; cat "$3""#;
-    let child = Command::new(env!("CARGO_BIN_EXE_agent"))
-        .arg("sandbox-exec")
-        .arg("--rules")
-        .arg(&rules_path)
-        .arg("--")
-        .arg("/bin/sh")
-        .arg("-c")
-        .arg(script)
-        .arg("sh")
-        .arg(&ready)
-        .arg(&go)
-        .arg(&copy)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start sandboxed process");
+    let script = r#"printf 'ready\n'; read -r _line; cat "$1""#;
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_agent"))
+            .arg("sandbox-exec")
+            .arg("--rules")
+            .arg(&rules_path)
+            .arg("--")
+            .arg("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .arg("sh")
+            .arg(&copy)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start sandboxed process"),
+    );
+    let mut stdout = BufReader::new(child.0.stdout.take().expect("child stdout"));
+    let mut ready = String::new();
+    stdout.read_line(&mut ready).expect("read readiness line");
+    assert_eq!(ready, "ready\n", "the sandboxed process must announce that it started");
 
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !ready.exists() {
-        assert!(Instant::now() < deadline, "the sandboxed process did not start");
-        std::thread::sleep(Duration::from_millis(10));
-    }
     let replacement = run_config.join("replacement.toml");
     fs::write(&replacement, "after\n").expect("write replacement");
     fs::rename(&replacement, &copy).expect("rename replacement over the copy");
     let new_inode = fs::metadata(&copy).expect("metadata").ino();
     assert_ne!(old_inode, new_inode, "the rename must replace the inode");
-    fs::write(&go, "go").expect("release the sandboxed process");
 
-    let output = child.wait_with_output().expect("wait for sandboxed process");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "sandboxed read failed: {stderr}");
-    assert_eq!(String::from_utf8(output.stdout).expect("utf8 stdout"), "after\n");
+    let mut stdin = child.0.stdin.take().expect("child stdin");
+    stdin.write_all(b"go\n").expect("release the sandboxed process");
+    drop(stdin);
+
+    let mut output = Vec::new();
+    stdout.read_to_end(&mut output).expect("read sandboxed output");
+    let status = child.0.wait().expect("wait for sandboxed process");
+    let mut stderr = String::new();
+    let mut stderr_pipe = child.0.stderr.take().expect("child stderr");
+    stderr_pipe.read_to_string(&mut stderr).expect("read sandboxed stderr");
+    assert!(status.success(), "sandboxed read failed: {stderr}");
+    assert_eq!(String::from_utf8(output).expect("utf8 stdout"), "after\n");
 }
 
 #[test]
