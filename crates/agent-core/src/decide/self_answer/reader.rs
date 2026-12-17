@@ -13,9 +13,9 @@ const OPAQUE: [&str; 5] = [">", "$(", "<(", "`", "\n"];
 /// of the shell that runs the line, and builtins that set nothing. Any other command counts as a write, because the
 /// builtins and keywords of a shell (`printf -v`, `read`, `for`, `export`, a function, `zsh`'s `print -v` and more)
 /// can change what a later reader on the line runs, and no list of them covers every shell.
-const COMMANDS: [&str; 23] = [
-    ":", "[", "cat", "cut", "date", "diff", "echo", "false", "git", "grep", "head", "ls", "nl", "pwd", "rg", "sed",
-    "sort", "tail", "test", "tr", "true", "uniq", "wc",
+const COMMANDS: [&str; 24] = [
+    ":", "[", "cat", "cd", "cut", "date", "diff", "echo", "false", "git", "grep", "head", "ls", "nl", "pwd", "rg",
+    "sed", "sort", "tail", "test", "tr", "true", "uniq", "wc",
 ];
 
 /// A shell word with its quotes and escapes removed.
@@ -163,10 +163,11 @@ impl Splitter {
 /// one of [`COMMANDS`], no `test` or `[` on it has `-v` ([`tests_a_variable`]), and in every pipeline the first command naming the file and every command after it is a reader
 /// ([`reads`]).
 pub(super) fn reads_only(line: &str, names: impl Fn(&str) -> bool) -> bool {
+    let line = without_harmless_redirections(line);
     if OPAQUE.iter().any(|text| line.contains(text)) {
         return false;
     }
-    let Line::Pipelines(pipelines) = Splitter::default().split(line) else {
+    let Line::Pipelines(pipelines) = Splitter::default().split(&line) else {
         return false;
     };
     let mut words = pipelines.iter().flatten().flatten();
@@ -186,6 +187,85 @@ pub(super) fn reads_only(line: &str, names: impl Fn(&str) -> bool) -> bool {
             .position(|stage| stage.iter().any(|word| names(&word.text)));
         first.is_none_or(|first| pipeline.iter().skip(first).all(|stage| reads(stage)))
     })
+}
+
+/// Returns `line` without its unquoted words that only duplicate stdout or stderr or send a descriptor to `/dev/null`
+/// (see [`is_harmless_redirection`]), so that [`OPAQUE`] does not count them as writes. A word counts only when it
+/// stands alone: a space, `;`, `|` or `&` (or the line's start or end) on both sides. Anything else is copied as it is,
+/// so a `>` that is quoted, glued to a word or followed by another `>` still refuses the line.
+fn without_harmless_redirections(line: &str) -> String {
+    let mut kept = String::with_capacity(line.len());
+    let mut quote = Quote::None;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Quote::Single => {
+                kept.push(ch);
+                if ch == '\'' {
+                    quote = Quote::None;
+                }
+            }
+            Quote::Double => {
+                kept.push(ch);
+                match ch {
+                    '"' => quote = Quote::None,
+                    '\\' => {
+                        if let Some(next) = chars.next() {
+                            kept.push(next);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Quote::None => match ch {
+                '\'' => {
+                    quote = Quote::Single;
+                    kept.push(ch);
+                }
+                '"' => {
+                    quote = Quote::Double;
+                    kept.push(ch);
+                }
+                '\\' => {
+                    kept.push(ch);
+                    if let Some(next) = chars.next() {
+                        kept.push(next);
+                    }
+                }
+                _ if is_word_char(ch) => {
+                    let mut word = String::from(ch);
+                    while let Some(next) = chars.next_if(|next| is_word_char(*next)) {
+                        word.push(next);
+                    }
+                    let alone_before = kept.chars().last().is_none_or(is_boundary);
+                    let alone_after = chars.peek().is_none_or(|next| is_boundary(*next));
+                    if !(alone_before && alone_after && is_harmless_redirection(&word)) {
+                        kept.push_str(&word);
+                    }
+                }
+                _ => kept.push(ch),
+            },
+        }
+    }
+    kept
+}
+
+/// Whether `ch` can be part of a word that [`without_harmless_redirections`] takes as one unit: anything but
+/// whitespace, quotes, a backslash and the operators `;`, `|`, `(` and `)`.
+fn is_word_char(ch: char) -> bool {
+    !ch.is_whitespace() && !matches!(ch, '\'' | '"' | '\\' | ';' | '|' | '(' | ')')
+}
+
+/// Whether `ch` ends a word on its own: whitespace, or one of the operators `;`, `|` and `&`.
+fn is_boundary(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, ';' | '|' | '&')
+}
+
+/// Whether `word` is one of the redirections that cannot write: an optional descriptor of one digit, then `>&1`,
+/// `>&2` (stdout and stderr duplicated into each other) or `>/dev/null`. `&>`, `>&3`, `>>` and `>|` are not in the list.
+fn is_harmless_redirection(word: &str) -> bool {
+    let body = word.strip_prefix(|ch: char| ch.is_ascii_digit()).unwrap_or(word);
+    matches!(body, ">&1" | ">&2" | ">/dev/null")
 }
 
 /// Whether `stage` is a `test` or `[` with `-v`: bash evaluates the subscript of `-v NAME[sub]` as arithmetic, and
