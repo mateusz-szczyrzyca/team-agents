@@ -26,6 +26,9 @@ pub struct Settings {
 /// Why the settings of a home cannot be used.
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
+    /// Read-only run access has no separate credential.
+    #[error(transparent)]
+    GithubAccess(#[from] agent_core::config::GithubAccessError),
     /// There is no `agents.toml` in the home.
     #[error("there is no configuration file {path:?}: copy config/agents.example.toml there and edit it")]
     MissingConfig {
