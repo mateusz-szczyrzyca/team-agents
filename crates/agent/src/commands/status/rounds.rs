@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use agent_core::decide::worker_time::WorkerTime;
 use agent_core::history::Record;
 use agent_core::ids::{RoundId, TaskId};
 use agent_core::kinds::Role;
@@ -48,6 +49,8 @@ pub(super) struct Told {
     zone: Zone,
     /// Why the history could not say whether a draft is open, when it could not.
     unread: Option<String>,
+    /// The worker time of each open round that has coding run time; a round without any has no entry.
+    worker_time: HashMap<RoundId, WorkerTime>,
 }
 
 impl Told {
@@ -134,6 +137,7 @@ pub(super) async fn told(
         opinions: HashMap::new(),
         zone: activity.zone,
         unread: None,
+        worker_time: HashMap::new(),
     };
     let going = teams
         .iter()

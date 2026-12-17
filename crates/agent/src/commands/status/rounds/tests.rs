@@ -527,3 +527,48 @@ async fn a_round_keeps_its_wait_line_only_when_the_listing_agrees_on_its_task_st
         );
     }
 }
+
+// Rule: an open round's line ends with the workers' share of its coding run time, when it has coding run time.
+#[test]
+fn an_open_round_line_ends_with_its_worker_time() {
+    let round = round_of(&rounds_state(), 2);
+    let told = told_with_worker_time(
+        &round,
+        WorkerTime {
+            worker_seconds: 480,
+            coding_seconds: 2880,
+        },
+    );
+
+    assert_eq!(
+        told.of(&round),
+        "  started 2026-11-11 19:15, workers 8m of 48m (16%)"
+    );
+}
+
+#[test]
+fn a_round_without_coding_runs_has_no_worker_time() {
+    let round = round_of(&rounds_state(), 2);
+    let told = told_with_worker_time(
+        &round,
+        WorkerTime {
+            worker_seconds: 0,
+            coding_seconds: 0,
+        },
+    );
+
+    assert_eq!(told.of(&round), "  started 2026-11-11 19:15");
+}
+
+/// What `told` holds for `round` when its runs have the worker time `time`, in UTC.
+fn told_with_worker_time(round: &Round, time: WorkerTime) -> Told {
+    Told {
+        tasks: HashSet::new(),
+        waiting: HashMap::new(),
+        works: HashMap::new(),
+        opinions: HashMap::new(),
+        zone: Zone::Fixed(UtcOffset::UTC),
+        unread: None,
+        worker_time: HashMap::from([(round.id().clone(), time)]),
+    }
+}
