@@ -260,10 +260,10 @@ fn without_harmless_redirections(line: &str) -> String {
     kept
 }
 
-/// Whether `ch` can be part of a word that [`without_harmless_redirections`] takes as one unit: anything but
-/// whitespace, quotes, a backslash and the operators `;`, `|`, `(` and `)`.
+/// Whether `ch` can be part of a word that [`without_harmless_redirections`] takes as one unit: anything but a blank,
+/// a newline, quotes, a backslash and the operators `;`, `|`, `(` and `)`.
 fn is_word_char(ch: char) -> bool {
-    !ch.is_whitespace() && !matches!(ch, '\'' | '"' | '\\' | ';' | '|' | '(' | ')')
+    !is_blank(ch) && ch != '\n' && !matches!(ch, '\'' | '"' | '\\' | ';' | '|' | '(' | ')')
 }
 
 /// Whether `word` is one of the redirections that cannot write: an optional descriptor of one digit, then `>&1`,
