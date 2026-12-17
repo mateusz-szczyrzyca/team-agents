@@ -3271,6 +3271,9 @@ Git configuration environment variables or D-Bus address reach the hosted proces
 | `board_add`, `board_list`, `board_claim`, `board_progress`, `board_done`, `board_release` | the team board (`board_add` with `for=<member>`: only that member may claim the item; `board_progress` records how far the claimed item got) |
 | `consult_start`, `consult_reply`, `consult_results` | ask the other normal members with a time limit (e.g. for recommendations); silence is shown as NO ANSWER |
 
+a caller answered `TAKEN` is woken with `<resource> is free now` when the reservation is freed, in any team, so it may end `STATUS: SLEEPING` and wait.
+
+
 `wait_for_message` and `reserve` with `wait_seconds` do not wait for a member who is out. When `from` of
 `wait_for_message` names a member of the caller's team whose state is `done` (a task that failed ends as `done` too),
 `stopped`, `hung` or `excluded`, and it has written nothing, the call returns at once — at every poll, so also when the
