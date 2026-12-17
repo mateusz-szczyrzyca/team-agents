@@ -1,8 +1,9 @@
 //! A merged or opened pull request of a team clears the team's count of sleeping-team wakes.
 
 use agent_core::ids::{TaskId, TeamId};
-use agent_core::state::{ItemPhase, MergeMode, RunState};
-use agent_core::status::TaskStatus;
+use agent_core::protocol::{Client, Command, ControlRequest, Reply, Target};
+use agent_core::state::{ItemPhase, MergeMode, RunEnd, RunState};
+use agent_core::status::RunOutcome;
 
 use super::rig::{CHAIN, Rig, investigator, normal};
 
@@ -17,15 +18,46 @@ fn seed_sleep_wakes(rig: &Rig, team: &TeamId) {
     std::fs::write(rig.home.state_file(), state.to_json().unwrap()).unwrap();
 }
 
-/// Resumes the lead of an approved item and waits until its resumed run ends asleep, so the team has a quiet task.
+/// Resumes the lead of an approved item and waits until its second run ends asleep, so the team has a quiet task.
 async fn resume_lead_and_let_it_sleep(rig: &Rig, lead: &TaskId) {
-    rig.status_is(lead, TaskStatus::Waiting).await;
-    rig.resume(lead).await;
+    rig.state_where("the lead's first run to end", |state| {
+        state.find_task(lead).is_some_and(|found| {
+            found.member.runs().len() >= 1
+                && matches!(
+                    found.member.runs().last().map(|run| run.state()),
+                    Some(RunState::Ended { .. })
+                )
+        })
+    })
+    .await;
+    let reply = crate::client::Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Resume(ControlRequest {
+                target: Target::Task(lead.clone()),
+            }),
+        )
+        .await;
+    match reply {
+        Ok(Reply::Applied { .. }) => {}
+        Err(crate::client::ClientError::Refused(failure)) if failure.message.contains("it is already going") => {}
+        other => panic!("unexpected reply: {other:?}"),
+    }
     rig.prompt(lead, 2).await;
-    rig.state_where("the resumed lead's run to end", |state| {
+    rig.state_where("the lead's second run to end asleep", |state| {
         state.find_task(lead).is_some_and(|found| {
             found.member.runs().len() >= 2
-                && matches!(found.member.runs().last().map(|run| run.state()), Some(RunState::Ended { .. }))
+                && matches!(
+                    found.member.runs().last().map(|run| run.state()),
+                    Some(RunState::Ended {
+                        end: RunEnd::Reported {
+                            outcome: RunOutcome::Sleeping
+                        },
+                        ..
+                    })
+                )
         })
     })
     .await;
