@@ -1,1 +1,2 @@
-- [agent] A team whose pull request was merged or opened has its sleeping-team wake count cleared: wakes from an earlier item were counted against the new item, and the lead could be woken for a team that is not asleep.
+### Bug fixes
+- [agent] A team that sleeps on a new item gets its lead woken again before the human is told; before, wakes from an earlier item were counted.
