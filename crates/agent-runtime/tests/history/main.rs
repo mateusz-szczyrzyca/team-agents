@@ -149,6 +149,7 @@ mod outside_round;
 mod plan_unreadable;
 mod refused_foreign_merge;
 mod self_answer_events;
+mod review_checklist_events;
 #[cfg(test)]
 mod share_events;
 #[cfg(test)]

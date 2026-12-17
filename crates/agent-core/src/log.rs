@@ -302,6 +302,12 @@ pub enum LogEvent {
     /// A failed gate was not given to a worker because the bus refused or failed; the holder is woken with the usual
     /// text (`task`, `head`, `error`).
     GateTriageNotAsked,
+    /// A worker was asked to run the repository's checklist on a round's diff before the review (`task`, `request`,
+    /// `items`, `stage`).
+    ReviewChecklistAsked,
+    /// The checklist of a round ended, was not waited for or could not be asked, and the round goes on (`task`,
+    /// `request` when asked, `outcome`, and `error` when it was not asked).
+    ReviewChecklistEnded,
     /// The daemon switched a task's worktree to the branch of the item the run works on, because another branch (or a
     /// detached HEAD) was out and the tree was clean.
     WorktreeSwitched,
@@ -536,6 +542,8 @@ impl LogEvent {
             | Self::WorkerWaitReturned
             | Self::WorkerRequestEnded
             | Self::GateTriageAsked
+            | Self::ReviewChecklistAsked
+            | Self::ReviewChecklistEnded
             | Self::WorktreeSwitched
             | Self::ContextReminded
             | Self::CommitCut
