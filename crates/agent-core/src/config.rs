@@ -454,6 +454,7 @@ impl From<RawRepoConfig> for RepoConfig {
             .checks
             .as_ref()
             .map_or_else(PathPatterns::default, |checks| checks.versioned_dirs.clone());
+        let worker_checklist = raw.checks.as_ref().and_then(|checks| checks.worker_checklist.clone());
         Self {
             base_branch: raw.base_branch,
             release: raw.release,
@@ -466,7 +467,7 @@ impl From<RawRepoConfig> for RepoConfig {
             }),
             commit_guard,
             versioned_dirs,
-            worker_checklist: None,
+            worker_checklist,
             publication: raw.publication,
         }
     }
@@ -954,7 +955,7 @@ impl Default for WorkerSettings {
             steps_per_task: DEFAULT_WORKERS_STEPS_PER_TASK,
             step_wait_minutes: DEFAULT_WORKERS_STEP_WAIT_MINUTES,
             gate_triage: false,
-            checklist_minutes: 0,
+            checklist_minutes: DEFAULT_WORKERS_CHECKLIST_MINUTES,
         }
     }
 }
@@ -1005,6 +1006,9 @@ const DEFAULT_WORKERS_STEPS_PER_TASK: u32 = 2;
 
 /// Default wait for a worker before a step returns to its holder, in minutes.
 const DEFAULT_WORKERS_STEP_WAIT_MINUTES: u64 = 30;
+
+/// Default time publication of a round waits for the worker's checklist report, in minutes.
+const DEFAULT_WORKERS_CHECKLIST_MINUTES: u32 = 15;
 
 /// How many times a task's runs go back for its plan before the human is asked, by default.
 const DEFAULT_PLAN_BOUNCES: u32 = 3;
