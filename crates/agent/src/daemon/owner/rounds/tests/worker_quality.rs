@@ -342,3 +342,37 @@ pub(in crate::daemon::owner) async fn record_worker_quality_events(observed: &mu
         }
     }
 }
+
+#[tokio::test]
+async fn worker_quality_is_not_refreshed_when_only_running_requests_exist() {
+    for history_missing in [false, true] {
+        let mut rig = Rig::new(10).await;
+        let root = rig.daemon.home.root().to_path_buf();
+        std::fs::write(root.join("queued.json"), r#"[{"id":99,"from":"claude-1","from_task":"task-20261122-120000-aaaa","repo":"team-agents","branch":"main","status":"running","worker":"w-poor"}]"#).unwrap();
+        std::fs::rename(root.join("quality-bus"), root.join("quality-bus-inner")).unwrap();
+        let bus = root.join("quality-bus");
+        std::fs::write(
+            &bus,
+            r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+printf '%s\n' "$*" >> quality-calls || exit 1
+exec ./quality-bus-inner "$@"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bus, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if history_missing {
+            std::fs::rename(rig.daemon.home.history_file(), root.join("held-history.db")).unwrap();
+        }
+
+        rig.pass().await;
+
+        assert_eq!(rig.owner.pool_dispatch.poor_checked, None);
+        assert_eq!(rig.changes(LogEvent::HistoryRecordIncomplete.as_str()), Vec::new());
+        let calls = std::fs::read_to_string(root.join("quality-calls")).unwrap();
+        let rating_reads: Vec<_> = calls.lines().filter(|call| call.contains("--all")).collect();
+        assert_eq!(rating_reads, Vec::<&str>::new());
+        assert_eq!(calls.lines().count(), 1);
+        assert!(calls.contains("helper-list"));
+    }
+}
