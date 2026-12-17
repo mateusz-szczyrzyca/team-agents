@@ -2067,7 +2067,7 @@ impl Git {
             )
             .await?;
         let output = whole_text(operation, &captured.stdout, self.limits)?;
-        if output.trim().is_empty() {
+        if output.is_empty() {
             // `origin` has no such branch: git printed nothing.
             return Ok(false);
         }
