@@ -5,7 +5,7 @@ use agent_core::decide::wait::Obligation;
 use agent_core::ids::TeamId;
 use agent_core::prompt::{HarnessPrompt, Variables};
 use agent_core::protocol::{Client, Failure, RemoveRequest};
-use agent_core::state::{IdleWatch, RoundLife, RunState, Team, Timestamp};
+use agent_core::state::{IdleCause, IdleWatch, RoundLife, RunState, StopCause, Team, Timestamp};
 use agent_core::status::TaskStatus;
 use std::collections::BTreeMap;
 mod activity;
@@ -136,7 +136,14 @@ impl Owner {
             }
             match member.status() {
                 TaskStatus::Running => return Ok(Hold::Running),
-                TaskStatus::Paused | TaskStatus::Stopped => return Ok(Hold::Human),
+                TaskStatus::Paused => return Ok(Hold::Human),
+                TaskStatus::Stopped => {
+                    let stopped_by_human = matches!(member.idle(), None | Some(IdleCause::Stopped(StopCause::Human)));
+                    let round_open = team.rounds().iter().any(|round| *round.life() == RoundLife::Open);
+                    if stopped_by_human || round_open {
+                        return Ok(Hold::Human);
+                    }
+                }
                 TaskStatus::Queued => return Ok(Hold::Queued),
                 TaskStatus::Waiting | TaskStatus::Questions | TaskStatus::Failed | TaskStatus::Done => {}
             }
