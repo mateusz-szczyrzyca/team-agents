@@ -8,6 +8,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use agent_core::config::{AbsolutePath, RepoName, Secrets};
+use agent_core::ids::AgentName;
 use agent_core::history::MaxTextBytes;
 use agent_core::log::{LogEvent, LogLevel};
 use agent_core::protocol::{Client, Command, GateRequest, Reply};
@@ -25,6 +26,8 @@ use super::super::super::{Message, Owner};
 use crate::daemon::gate::GateJob;
 use crate::daemon::team::BusJob;
 use crate::fixtures::{task, team_id};
+
+use super::TriageRefusal;
 
 /// The reply of a gate command, which the test answers by hand.
 type Answer = oneshot::Receiver<Result<Reply, agent_core::protocol::Failure>>;
@@ -210,6 +213,11 @@ async fn a_failed_gate_is_given_to_a_worker_and_the_member_waits_when_the_bus_ta
         agent_core::config::Program::from_str(agentbus_binary().to_str().unwrap()).unwrap(),
         AbsolutePath::from_str(daemon.home.root().to_str().unwrap()).unwrap(),
     );
+    let listed = bus.helper_list(true).await.unwrap();
+    assert_eq!(listed.len(), 1, "exactly one request, the triage, is queued");
+    assert_eq!(listed[0].from, "claude-2".parse::<AgentName>().unwrap());
+    assert_eq!(listed[0].from_task, task(2));
+    assert_eq!(listed[0].step, None, "a triage is not a plan step");
     let given = bus.helper_next(&"glm-1".parse().unwrap()).await.unwrap().unwrap();
     assert!(given.request.starts_with("Gate triage of"), "{}", given.request);
     assert_eq!(given.from_task, task(2));
@@ -355,6 +363,24 @@ fn move_member(owner: &mut Owner, path: &[TaskStatus]) {
     for status in path {
         member.transition(*status).unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_triage_answer_with_no_waiting_member_is_logged_and_wakes_nobody() {
+    let mut state = pair_state();
+    record_sleeping_member(&mut state);
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    write_config(&daemon, true, agentbus_binary().to_str().unwrap());
+    let (mut owner, _waiting) = queued_owner(&daemon).await;
+    let events = LogEvents::default();
+    let _logged = capture(&events);
+    owner.gate_triages.spawn(async { Err(TriageRefusal::NoBranch) });
+    let joined = owner.gate_triages.join_next_with_id().await.unwrap();
+
+    owner.gate_triage_done(joined).unwrap();
+
+    assert!(owner.outbox.is_empty(), "{:?}", owner.outbox);
+    assert_eq!(events.named("gate_triage_not_asked").len(), 1);
 }
 
 #[tokio::test]
