@@ -133,9 +133,7 @@ async fn daemon_credentials_real_helper_resets_old_credentials() {
                 "GIT_CONFIG_PARAMETERS",
                 "'credential.helper=!f() { printf \"%s\\n\" username=x-access-token password=old-token; }; f'",
             );
-        git.network_environment(GitOperation::Push, Reach::Network, &mut command)
-            .await
-            .unwrap();
+        git.configure_network_credentials(Reach::Network, &mut command);
         let env: BTreeMap<_, _> = command.as_std().get_envs().collect();
         assert_eq!(env.get(OsStr::new("AGENT_GIT_TOKEN")), Some(&Some(OsStr::new(TOKEN))));
         command
