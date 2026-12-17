@@ -22,6 +22,7 @@ use crate::process::{ProcessSpec, error_chain};
 use crate::store::{HOME_VARIABLE, PROMPTS_DIR_VARIABLE, StateStore};
 use tokio::io::AsyncWriteExt;
 
+mod github_access;
 mod packed_refs;
 mod sandbox;
 

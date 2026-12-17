@@ -248,6 +248,9 @@ pub enum RunVerdict {
 /// Why a run could not be carried out.
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    /// Read-only run access has no separate credential.
+    #[error(transparent)]
+    GithubAccess(#[from] agent_core::config::GithubAccessError),
     /// The daemon could not copy or restore executable CLI settings.
     #[error("cannot copy or restore CLI settings at {path:?}")]
     CliSettings {
