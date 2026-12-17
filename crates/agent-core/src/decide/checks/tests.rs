@@ -1488,6 +1488,45 @@ fn an_allowance_holds_only_while_the_file_gains_lines() {
     }
 }
 
+// Rule: an allowance of a test file holds while the round takes out of it no base line beyond those the human allowed,
+// and adds no weakening line.
+#[test]
+fn an_allowance_is_kept_while_no_more_base_lines_are_taken_out() {
+    type Case<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [&'a str], bool);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "the same lines out, lines added",
+            &["a", "b"],
+            &["a", "b"],
+            &["x"],
+            true,
+        ),
+        ("fewer lines out", &["a", "b"], &["a"], &[], true),
+        ("another line out", &["a", "b"], &["a", "c"], &[], false),
+        ("a line out twice", &["a", "b"], &["a", "a"], &[], false),
+        ("no line out now", &["a", "b"], &[], &[], true),
+        (
+            "a weakening line added",
+            &["a", "b"],
+            &["a", "b"],
+            &["    #[ignore]"],
+            false,
+        ),
+        ("a return added", &["a", "b"], &["a", "b"], &["return;"], false),
+    ];
+    for (case, at_allowance, now, added, kept) in cases {
+        assert_eq!(allowance_kept(at_allowance, now, added), kept, "{case}");
+    }
+}
+
+/// Two identical base lines taken out at the allowance cover two identical lines taken out now: the count of each line
+/// text counts, not only its presence.
+#[test]
+fn an_allowance_counts_identical_base_lines_taken_out() {
+    assert!(allowance_kept(&["a", "a"], &["a", "a"], &[]));
+    assert!(!allowance_kept(&["a", "a"], &["a", "a", "a"], &[]));
+}
+
 // The version rule: a round that changes the code of a versioned directory raises its version by one minor.
 
 use super::versions::{package_version, version_candidates, version_issues};
