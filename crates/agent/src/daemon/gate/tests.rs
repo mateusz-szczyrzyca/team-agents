@@ -4827,6 +4827,55 @@ async fn an_unreadable_plan_is_refused_before_the_queue() {
 }
 
 #[tokio::test]
+async fn an_unreadable_plan_already_buffered_is_refused_before_the_queue() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let broken = rig.worktree(2);
+    std::fs::create_dir_all(broken.join(".agent")).unwrap();
+    std::fs::write(
+        broken.join(".agent/plan.md"),
+        "1. Work\n[>] 1.1 Fix\n    Files: /abs/path\n",
+    )
+    .unwrap();
+    let started = rig.home.root().join("started");
+    let release = rig.home.root().join("release");
+    let (queue, lanes) = lanes();
+    let blocked = format!("touch {started:?}; while [ ! -e {release:?} ]; do sleep 0.05; done");
+    let (first_job, mut first) = rig.job(1, &blocked, LONG);
+    let (broken_job, broken_answer) = rig.job(2, "true", LONG);
+    queue.enqueue(first_job).unwrap();
+    queue.enqueue(broken_job).unwrap();
+    let service = tokio::spawn(run_with_lanes_under(
+        lanes,
+        rig.parts(),
+        GateConfiguration {
+            build: Build::default(),
+            verify: rig.verify,
+        },
+        rig.shutdown.clone(),
+    ));
+
+    let failure = refused(broken_answer).await;
+    assert_eq!(failure.kind, FailureKind::Refused);
+    assert!(
+        failure.message.contains(".agent/plan.md does not read"),
+        "{}",
+        failure.message
+    );
+    assert!(!release.exists());
+    eventually("the first gate to start", || started.is_file()).await;
+    assert!(
+        matches!(first.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
+        "the first gate must still be running when the buffered broken plan is refused"
+    );
+
+    std::fs::write(&release, "").unwrap();
+    assert_eq!(recorded(first).await.result.outcome, GateOutcome::Passed);
+    service.abort();
+}
+
+#[tokio::test]
 async fn a_readable_plan_still_waits_its_turn() {
     let mut rig = Rig::new().await;
     rig.without_sandbox();
