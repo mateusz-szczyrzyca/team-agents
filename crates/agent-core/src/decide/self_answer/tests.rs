@@ -117,14 +117,14 @@ fn the_same_file_name_of_another_task_is_no_self_answer() {
 
 #[test]
 fn the_first_matching_step_is_the_evidence() {
-    let mut first = step(ActivityEvent::Command(format!("cat {FILE}")));
+    let mut first = step(ActivityEvent::Command(format!("sed -i 's/a/b/' {FILE}")));
     first.at = "2026-12-02T20:01:00Z".parse().unwrap();
     let mut later = step(ActivityEvent::FileEdit { path: FILE.into() });
     later.run = "run-20261202-195901-efgh".parse().unwrap();
     let steps = [step(ActivityEvent::Info(FILE.into())), first.clone(), later];
     assert_eq!(
         written_by_a_run(&steps, Path::new(FILE), at()),
-        Some(expected(&first, &format!("cat {FILE}")))
+        Some(expected(&first, &format!("sed -i 's/a/b/' {FILE}")))
     );
 }
 
