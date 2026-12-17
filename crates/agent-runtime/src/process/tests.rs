@@ -58,3 +58,68 @@ fn github_access_spawn_removes_inherited_tokens_through_typed_removals() {
         Some(&Some(std::ffi::OsStr::new("kept")))
     );
 }
+
+#[tokio::test]
+async fn github_access_spawn_blocks_inherited_git_parameters_before_credential_fill() {
+    use crate::git::CommitIdentity;
+    use crate::run::{EnvironmentLocation, check_environment_with_access};
+    use agent_core::config::{AgentAccess, Secrets};
+    let dir = tempfile::tempdir().unwrap();
+    let binary = AbsolutePath::from_str("/usr/bin").unwrap();
+    let secrets = Secrets::parse("github_read_token = 'read-token'", 0o600).unwrap();
+    let identity = CommitIdentity::new("Agent".into(), "agent@example.com".into(), None);
+    for access in [AgentAccess::Read, AgentAccess::None] {
+        let environment = check_environment_with_access(
+            &secrets,
+            &binary,
+            &[],
+            EnvironmentLocation {
+                home: dir.path(),
+                task_dir: dir.path(),
+                access,
+            },
+            &identity,
+        )
+        .await
+        .unwrap();
+        let mut command = Command::new("git");
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GH_TOKEN", "daemon-write")
+            .env("GITHUB_TOKEN", "daemon-write")
+            .env(
+                "GIT_CONFIG_PARAMETERS",
+                "'credential.helper=!printf \"username=user\\npassword=parameter-write\\n\"'",
+            );
+        apply_environment(&mut command, &environment.env, &environment.remove);
+        let mut child = command
+            .args(["credential", "fill"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(b"protocol=https\nhost=example.com\n\n").await.unwrap();
+        drop(input);
+        let output = child.wait_with_output().await.unwrap();
+        match access {
+            AgentAccess::Read => {
+                assert_eq!(output.status.code(), Some(0));
+                assert_eq!(
+                    String::from_utf8(output.stdout).unwrap(),
+                    "protocol=https\nhost=example.com\nusername=x-access-token\npassword=read-token\n"
+                );
+            }
+            AgentAccess::None => {
+                assert_eq!(output.status.code(), Some(128));
+                assert_eq!(output.stdout, b"");
+            }
+            AgentAccess::Inherit => panic!("restricted modes only"),
+        }
+    }
+}
