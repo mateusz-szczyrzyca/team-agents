@@ -355,6 +355,7 @@ A restart while the request waits for its second worker does not lose it.
 | `steps_per_task` | `2` | how many `By: worker` steps of one holder's task may be out with workers at once; `0` disables automatic assignment |
 | `step_wait_minutes` | `30` | how many minutes a step waits for a free worker before it returns to its holder; `0` disables this deadline |
 | `gate_triage` | `false` | when `true`, a gate that fails after its member's or coordinator's run has ended is given to a worker to read; the worker reports the failing tests and checks to the holder, who is told to wait for the report. Nothing is sent when no worker is configured |
+| `checklist_minutes` | `15` | how long the publication of a round waits for the worker's checklist report (see `worker_checklist`); after it the round goes on without the report. `0` does not wait: the checklist is off |
 
 A file without `[workers]`, or without `wait_seconds`, gets these defaults, so existing configurations need no change.
 
@@ -567,6 +568,7 @@ names a repository or its layout: these lists are all it has.
 | `protected_paths` | `[]` | the files that judge a round: the gate's scripts, lint and CI configuration, the repository's rules. Changing one is for the human to allow |
 | `versioned_dirs` | `[]` | the directories that are versioned crates, as path patterns (`["crates/*"]`); `[]` switches the version rule off. A directory with a `Cargo.toml` whose `[package]` has a line `version = "X.Y.Z"` is a versioned crate. A round that changes a file of it other than a test (`test_paths`) and its `Cargo.toml` has to leave its version at the merge base's with the minor + 1 and the patch 0 (major unchanged) — or the target branch tip's, when that one is newer; a round that changes its version and nothing else in it but tests is sent back too. Both go back to the team, never to the human as a question, like a lint suppression. The versions are read with `git show` at the merge base, at the tip of the target branch and at the head; a directory with no `Cargo.toml`, or one that inherits its version, is left alone |
 | `commit_guard` | `true` | `false` turns off the early refusal of a commit that changes a frozen test (below); the checks before a review stay on |
+| `worker_checklist` | none | a path in the repository: the checklist a pool worker runs on a round's diff before the round goes to its review; the report goes to the lead. Absent: no checklist |
 
 The manual version rule above applies when the release table is absent and to `integration` teams. With
 [`[repos.NAME.release]`](#reposnamerelease), a `per-item` PR carries a notes fragment and leaves its versions unchanged;

@@ -2914,6 +2914,8 @@ the same `commit-msg` hook refuses a commit whose message has no `Step: N.M` lin
 `git commit --no-verify` skips the check. Git runs no commit hook for a plain cherry-pick, revert or rebase.
 It is "Round checks before the review" in [`docs/architecture.md`](docs/architecture.md).
 
+**The worker's checklist.** With `[repos.<name>.checks] worker_checklist` set to a file of the repository, the harness gives a pool worker the round's diff and that checklist before the round goes to its review, once for each pass. The worker changes nothing; it lists what the diff misses, one line per flag, or `NO FLAGS`. The report goes to the lead, which fixes the flags that are right (commit, `agent gate`, `STATUS: DONE`) or ends with `STATUS: DONE` at once. The report is rated `used` by the harness, so it does not block the lead's next `By: worker` step. The round waits for the report at most `[workers] checklist_minutes` (default 15); without a free worker, or after a failed worker run, it goes on without it. The checklist never replaces the review or the checks before it. Two log events record it: `review_checklist_asked` and `review_checklist_ended` (`info`), stored in daemon history from schema 85 (`085-review-checklist-events.sql` adds the two event names to the history table; existing history is kept).
+
 ### The gate
 
 A gate is run with `agent gate`, by an agent in its worktree (the human can run it too):

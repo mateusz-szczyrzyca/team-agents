@@ -210,6 +210,8 @@ steps_per_task = 2
 step_wait_minutes = 30
 # A worker reads the log of a failed gate that ended after its member's run, and reports the failures.
 # gate_triage = false
+# How long publication waits for the checklist report.
+# checklist_minutes = 15
 
 # Coordinator proposals are approved whole when valid and unchanged in scope.
 # Estimates are compared only when their unit matches the repository unit (case, spaces and a plural s are ignored).
@@ -445,6 +447,8 @@ test_paths = ["**/tests/", "**/tests.rs", "*_tests.rs", "*_test.go", "*.bats"]
 code_paths = ["bin/", "agentbus/", "live/", "crates/", "tools/"]
 commit_guard = true
 protected_paths = [".github/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "Makefile", "tools/gate.sh", "tools/test-lock.sh", "Cargo.toml", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml"]
+# A worker runs this checklist on a round's diff before the review and tells the lead what is missing.
+# worker_checklist = "docs/review-checklist.md"
 
 # Optional release table for `publication = "per-item"` teams (off when absent; integration teams keep their behavior).
 # Set publication = "per-item" in [repos.team-agents] and versioned_dirs = ["crates/*"] in its checks table to use it.
