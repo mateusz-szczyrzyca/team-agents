@@ -1589,6 +1589,14 @@ impl Owner {
             return Ok(());
         }
 
+        let now = Timestamp::now(&self.parts.clock)?;
+        if open_requests
+            .iter()
+            .any(|request| request.status == DelegationStatus::Queued)
+        {
+            self.refresh_poor_workers(now).await;
+        }
+
         // Recover stranded Starting helpers that have no active serving task
         for req in &open_requests {
             if req.status == DelegationStatus::Starting
@@ -1614,7 +1622,6 @@ impl Owner {
             }
         }
 
-        let now = Timestamp::now(&self.parts.clock)?;
         let refused = self.unavailable_agents_at(now);
         let free = self.not_of_paused_accounts(&pool, now);
         let mut pool_workers_data = Vec::new();
