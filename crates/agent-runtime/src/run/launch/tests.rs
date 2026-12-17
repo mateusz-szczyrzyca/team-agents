@@ -612,6 +612,16 @@ mod sandbox_prepare_tests {
             branch
         );
         assert_eq!(git_out(&worktree, &["branch", "--list", "agents/*"]), branch);
+        // Isolate .keep validation from the separately tested packed-refs symlink (#760).
+        let packed = worktree.join(".git/packed-refs");
+        assert_eq!(
+            std::fs::read_link(&packed).expect("prepared packed-refs symlink"),
+            std::path::Path::new("packed-refs.d/packed-refs")
+        );
+        assert!(!worktree.join(".git/packed-refs.d/packed-refs").exists());
+        std::fs::remove_file(&packed).expect("remove fixture symlink");
+        std::fs::write(&packed, b"# pack-refs with: peeled fully-peeled sorted\n")
+            .expect("write regular fixture packed-refs");
         git_out(&worktree, &["fsck", "--no-progress"]);
         git_out(&worktree, &["refs", "verify"]);
     }
