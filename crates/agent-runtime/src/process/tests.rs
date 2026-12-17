@@ -35,3 +35,27 @@ async fn supervised_output_goes_to_the_daemons_pipe_instead_of_checkout_files() 
     assert!(!spec.stderr_file.try_exists()?);
     Ok(())
 }
+
+#[test]
+fn github_access_spawn_removes_inherited_tokens_and_consumes_metadata() {
+    let mut command = Command::new("env");
+    command
+        .env("GH_TOKEN", "daemon-write")
+        .env("GITHUB_TOKEN", "daemon-write");
+    let env = BTreeMap::from([
+        (
+            EnvName::from_str(REMOVE_ENVIRONMENT).unwrap(),
+            "GH_TOKEN GITHUB_TOKEN".to_owned(),
+        ),
+        (EnvName::from_str("SAFE").unwrap(), "kept".to_owned()),
+    ]);
+    apply_environment(&mut command, &env);
+    let actual: BTreeMap<_, _> = command.as_std().get_envs().collect();
+    assert_eq!(actual.get(std::ffi::OsStr::new("GH_TOKEN")), Some(&None));
+    assert_eq!(actual.get(std::ffi::OsStr::new("GITHUB_TOKEN")), Some(&None));
+    assert_eq!(actual.get(std::ffi::OsStr::new(REMOVE_ENVIRONMENT)), None);
+    assert_eq!(
+        actual.get(std::ffi::OsStr::new("SAFE")),
+        Some(&Some(std::ffi::OsStr::new("kept")))
+    );
+}

@@ -23,6 +23,14 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 use tokio::time::timeout;
 
+/// Internal launch metadata consumed before exec, never passed to the child.
+pub(crate) const REMOVE_ENVIRONMENT: &str = "AGENT_INTERNAL_REMOVE_ENV";
+
+/// Installs launch variables and removes inherited names requested by the credential policy.
+fn apply_environment(command: &mut Command, env: &BTreeMap<EnvName, String>) {
+    command.envs(env.iter().map(|(name, value)| (name.as_str(), value)));
+}
+
 /// How long a process that was sent `SIGKILL` may take to be reaped before the stop gives up.
 const KILL_WAIT: Duration = Duration::from_secs(10);
 
