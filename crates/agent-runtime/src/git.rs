@@ -699,8 +699,8 @@ pub struct Git {
     identity: CommitIdentity,
     /// Daemon credential, exposed only to HTTPS network commands.
     github_token: Option<Secret>,
-    /// Variables added to the environment of every command.
-    env: BTreeMap<EnvName, String>,
+    /// Variables added to every command; shared until changed to keep cloned async handles small.
+    env: std::sync::Arc<BTreeMap<EnvName, String>>,
     /// The bounds of a command.
     limits: GitLimits,
     /// Absolute end of a best-effort snapshot, shared by clones and scratch handles.
@@ -752,7 +752,7 @@ impl Git {
             binding: WorktreeBinding::Unbound,
             identity,
             github_token: None,
-            env: BTreeMap::new(),
+            env: std::sync::Arc::default(),
             limits: GitLimits::default(),
             deadline: None,
             ambient_config: AmbientConfig::Kept,
@@ -797,7 +797,7 @@ impl Git {
     /// a git configuration a test pins.
     #[must_use]
     pub fn with_env(mut self, name: EnvName, value: impl Into<String>) -> Self {
-        self.env.insert(name, value.into());
+        std::sync::Arc::make_mut(&mut self.env).insert(name, value.into());
         self
     }
 
@@ -2161,7 +2161,7 @@ impl Git {
             .env("GIT_TERMINAL_PROMPT", "0")
             // Messages that are matched or shown are in one language.
             .env("LC_ALL", "C");
-        for (name, value) in &self.env {
+        for (name, value) in self.env.iter() {
             command.env(name.as_str(), value);
         }
         if let WorktreeBinding::Bound(identity) = &self.binding {

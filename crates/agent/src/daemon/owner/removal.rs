@@ -773,7 +773,7 @@ impl Owner {
 
     /// Git for `dir`, with the identity of `agent`.
     pub(super) fn git_at(&self, dir: &AbsolutePath, agent: &AgentName) -> Git {
-        Git::new(
+        self.task_git.checkout(
             dir.clone(),
             CommitIdentity::for_agent(self.parts.settings.config.git(), agent),
         )

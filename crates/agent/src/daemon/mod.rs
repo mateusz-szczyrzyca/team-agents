@@ -412,7 +412,7 @@ async fn run_with_rng_and_log_layer(
     let agent_binary_dir = binary_dir_of_setup(setup.agent_binary_dir.clone())?;
     let (owner_token, run_tokens) = control_credentials(&log_layer)?;
     let access = access_gate(&settings, owner_token.clone(), run_tokens.clone());
-    let task_git = agent_runtime::git::task::TaskGit::new(store.home().clone());
+    let task_git = agent_runtime::git::task::TaskGit::from_settings(store.home().clone(), &settings);
     let engine = build_run_engine(
         (&store, &daemon_texts, &settings, &setup),
         timings.run,
