@@ -1373,12 +1373,15 @@ fn a_report_of_a_step_is_rated_used_by_the_harness() {
 }
 
 #[test]
-fn a_report_or_a_brought_result_without_a_step_is_not_rated() {
+fn a_brought_result_without_a_step_is_not_rated() {
     let brought = Settlement::Brought {
         commit: "abc123".to_owned(),
     };
 
-    assert_eq!(harness_rating_note(&Settlement::Report, None), None);
+    assert_eq!(
+        harness_rating_note(&Settlement::Report, None),
+        Some("rated by the harness: its report was passed on")
+    );
     assert_eq!(harness_rating_note(&brought, None), None);
 }
 
@@ -1614,4 +1617,342 @@ async fn an_undelivered_report_is_not_rated() {
         .filter(|row| row.event() == LogEvent::WorkerResultRated)
         .count();
     assert_eq!(rated, 0, "{rows:?}");
+}
+
+/// Settles a report of a request that has no plan step through a fake bus, as `settle_report_through_bus` does for a
+/// step: `helper-rate` answers with `rate_body` and `send` with `send_body`. Returns the history rows and the bus calls.
+async fn settle_look_up_report_through_bus(
+    rate_body: &str,
+    send_body: &str,
+) -> (Vec<agent_core::log::LogEntry>, Vec<String>) {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Arc;
+
+    use super::super::fixture::{Daemon, pair_state};
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::LogLevel;
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup};
+    use agent_runtime::worker_request::Stage;
+    use tracing::instrument::WithSubscriber as _;
+    use tracing_subscriber::prelude::*;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let program = scratch.path().join("bus");
+    let calls = scratch.path().join("calls.txt");
+    let script = format!(
+        "#!/bin/sh\necho \"$1\" >> '{calls}'\ncase \"$1\" in\nhelper-rate) {rate_body} ;;\nsend) {send_body} ;;\n*) exit 0 ;;\nesac\n",
+        calls = calls.display(),
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = scratch.path().join("history.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(MuteReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let daemon = Daemon::new(&pair_state(), Some(&program));
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let mut owner = owner.with_history(started.history.clone());
+    let mut pending = a_matching_pending();
+    pending.stage = Stage::Checked(Box::new(Checked {
+        step: None,
+        ..checked(&[], &[], None)
+    }));
+    let task_dir = daemon.home.task_dir(&pending.worker_task);
+    std::fs::create_dir_all(&task_dir).unwrap();
+    agent_runtime::worker_request::write_pending(&task_dir, &pending).unwrap();
+
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    owner
+        .settle_one(&task_dir, pending, None)
+        .with_subscriber(dispatch)
+        .await
+        .unwrap();
+    started.writer.close().unwrap();
+
+    let rows = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let calls = std::fs::read_to_string(&calls)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    (rows, calls)
+}
+
+/// A report of a request without a step that the harness made is rated used, as a report of a step is: the triage of a
+/// failed gate is such a request, and its rating lets the holder's next worker step go out.
+#[tokio::test]
+async fn a_harness_request_report_without_a_step_is_rated_by_the_harness() {
+    use agent_core::log::LogEvent;
+
+    let (rows, calls) = settle_look_up_report_through_bus(
+        "echo \"rated H1\"",
+        "echo \"[#1 2026-11-12 10:00:00] harness → claude-1: report\"",
+    )
+    .await;
+
+    assert!(calls.iter().any(|call| call == "helper-rate"), "{calls:?}");
+    let count = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::WorkerResultRated)
+        .count();
+    assert_eq!(count, 1, "{rows:?}");
+}
+
+/// A look-up an agent made itself is kept by the bus, so the harness records no rating for it: the bus protects a
+/// request the agent made from the harness's rating.
+#[tokio::test]
+async fn an_agents_own_look_up_report_is_not_rated_by_the_harness() {
+    use agent_core::log::LogEvent;
+
+    let (rows, calls) = settle_look_up_report_through_bus(
+        "echo \"kept H1\"",
+        "echo \"[#1 2026-11-12 10:00:00] harness → claude-1: report\"",
+    )
+    .await;
+
+    assert!(calls.iter().any(|call| call == "helper-rate"), "{calls:?}");
+    let count = rows
+        .iter()
+        .filter(|row| row.event() == LogEvent::WorkerResultRated)
+        .count();
+    assert_eq!(count, 0, "{rows:?}");
+}
+
+/// Registers the team of the pair in the bus: `claude-1` leads it and `claude-2` is its member, so the bus delivers to the
+/// requester.
+async fn register_pair_team(owner: &super::super::Owner, daemon: &super::super::fixture::Daemon) {
+    use agent_runtime::agentbus::{BusTier, MemberState, NewMember, NewTeam};
+
+    use crate::fixtures::{repo, task, team_id};
+    owner
+        .parts
+        .bus
+        .team_create(&NewTeam {
+            id: team_id(0),
+            repo: repo(),
+            lead: Some("claude-1".parse().unwrap()),
+            members: [("claude-1", task(1)), ("claude-2", task(2))]
+                .into_iter()
+                .map(|(name, member_task)| {
+                    (
+                        name.parse().unwrap(),
+                        NewMember {
+                            task: member_task.clone(),
+                            branch: "main".parse().unwrap(),
+                            worktree: daemon
+                                .home
+                                .worktree_dir(&repo(), &member_task)
+                                .to_str()
+                                .unwrap()
+                                .parse()
+                                .unwrap(),
+                            tier: BusTier::Normal,
+                            state: MemberState::Active,
+                            provider: None,
+                        },
+                    )
+                })
+                .collect(),
+        })
+        .await
+        .unwrap();
+}
+
+/// Gives member task 1 a real worktree on its own branch, with the identity record the bus reads, and returns the path.
+fn member_worktree_on_its_branch(daemon: &super::super::fixture::Daemon) -> std::path::PathBuf {
+    use crate::fixtures::{repo, task};
+
+    let source = daemon.home.root().join("source-repo");
+    std::fs::create_dir_all(&source).unwrap();
+    git(&source, &["init", "-q", "-b", "main"]);
+    git(&source, &["commit", "-q", "--allow-empty", "-m", "Start"]);
+    let worktree = daemon.home.worktree_dir(&repo(), &task(1));
+    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+    let branch = format!("agents/claude-1/{}-1.1", task(1));
+    git(
+        &source,
+        &["worktree", "add", "-q", "-b", &branch, worktree.to_str().unwrap()],
+    );
+    agent_runtime::git::identity::capture(&daemon.home, &worktree).unwrap();
+    worktree
+}
+
+/// A step-less request that the harness made, answered by its worker through the real agentbus, is rated used by the
+/// harness: the bus takes the rating, and the owner logs `worker_result_rated`. The triage of a failed gate is such a
+/// request.
+#[tokio::test]
+async fn a_triage_report_is_rated_by_the_harness_through_the_real_bus() {
+    use std::str::FromStr;
+    use std::sync::Arc;
+
+    use super::super::fixture::{Daemon, agentbus_binary, pair_state};
+    use crate::fixtures::{repo, task, team_id};
+    use agent_core::config::{AbsolutePath, Program, Secrets};
+    use agent_core::history::MaxTextBytes;
+    use agent_core::ids::BranchName;
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_runtime::agentbus::Delegation;
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup};
+    use agent_runtime::worker_request::{Stage, write_pending};
+    use tracing::instrument::WithSubscriber as _;
+    use tracing_subscriber::prelude::*;
+
+    let daemon = Daemon::new(&pair_state(), Some(agentbus_binary()));
+    let history_path = daemon.home.history_file();
+    let started = History::start(
+        HistoryDb::open(&history_path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(MuteReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let mut owner = owner.with_history(started.history.clone());
+    register_pair_team(&owner, &daemon).await;
+
+    let worktree = member_worktree_on_its_branch(&daemon);
+    let branch = format!("agents/claude-1/{}-1.1", task(1));
+
+    let delegation = Delegation {
+        step: None,
+        team: team_id(0),
+        requester: "claude-1".parse().unwrap(),
+        task: task(1),
+        repo: repo(),
+        branch: BranchName::from_str(&branch).unwrap(),
+        worktree: AbsolutePath::from_str(worktree.to_str().unwrap()).unwrap(),
+        dispatcher: Program::from_str(agentbus_binary().to_str().unwrap()).unwrap(),
+        request: "Gate triage of task-1: read the log of a failed gate and report what failed.".to_owned(),
+        context: String::new(),
+    };
+    let worker: AgentName = "claude-2".parse().unwrap();
+    let request = owner
+        .parts
+        .bus
+        .delegate_with_workers(&delegation, std::slice::from_ref(&worker))
+        .await
+        .unwrap();
+    let taken = owner.parts.bus.helper_next(&worker).await.unwrap();
+    assert!(taken.is_some(), "the worker takes the triage request");
+    let mut pending = a_matching_pending();
+    pending.request = request;
+    pending.summary = "FAILED: tests".to_owned();
+    pending.stage = Stage::Checked(Box::new(Checked {
+        step: None,
+        ..checked(&[], &[], None)
+    }));
+    let task_dir = daemon.home.task_dir(&pending.worker_task);
+    std::fs::create_dir_all(&task_dir).unwrap();
+    write_pending(&task_dir, &pending).unwrap();
+
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    owner
+        .settle_one(&task_dir, pending, None)
+        .with_subscriber(dispatch)
+        .await
+        .unwrap();
+    started.writer.close().unwrap();
+
+    let rows = Reader::open(&history_path).unwrap().daemon_logs().unwrap();
+    assert!(
+        rows.iter().any(|entry| entry.event() == LogEvent::WorkerResultRated),
+        "the harness must rate the triage report: {rows:?}"
+    );
+    let records = owner.parts.bus.helper_records(true).await.unwrap();
+    let record = records
+        .iter()
+        .find(|record| record.entry.id == request)
+        .expect("the triage request is on the bus");
+    assert!(
+        matches!(record.verdict, Some(agent_runtime::agentbus::HelperVerdict::Used)),
+        "the request's verdict is used: {:?}",
+        record.verdict
+    );
+
+    // The holder's next plan step goes out once the report is rated: the bus refuses a step while a result of the
+    // requester is unrated.
+    let plan = worktree.join(".agent/plan.md");
+    std::fs::create_dir_all(worktree.join(".agent")).unwrap();
+    std::fs::write(
+        &plan,
+        "Write files.\n\n1. Work\n[ ] 1.1 Write the first file\n    By: worker\n    Files: first.txt\n    Check: exists first.txt\n",
+    )
+    .unwrap();
+    the_holders_next_step_goes_out(&owner, daemon.home.root(), &worktree, &delegation, request).await;
+}
+
+/// Once the triage report is rated and its worker is done, the holder's next plan step is queued by the bus.
+async fn the_holders_next_step_goes_out(
+    owner: &super::super::Owner,
+    root: &std::path::Path,
+    worktree: &std::path::Path,
+    delegation: &agent_runtime::agentbus::Delegation,
+    request: agent_runtime::agentbus::RequestId,
+) {
+    use std::str::FromStr;
+
+    use agent_core::config::{AbsolutePath, Program};
+    use agent_runtime::agentbus::Delegation;
+
+    // The worker hands its request back as done, which frees it for the next step.
+    owner
+        .parts
+        .bus
+        .helper_set(
+            request,
+            &agent_runtime::agentbus::DelegationUpdate {
+                status: Some(DelegationStatus::Done),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    // The bus asks the dispatcher whether the plan step is valid: a fake that accepts it, as the daemon's own check does.
+    let plan = worktree.join(".agent/plan.md");
+    let fake = root.join("agent-check");
+    std::fs::write(&fake, "#!/bin/sh\ncase \"$1\" in\n_delegation-check) printf 'ACCEPTED\\nThe marked step.\\n';;\n_dispatch-helpers) exit 0;;\nesac\n").unwrap();
+    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let next = Delegation {
+        dispatcher: Program::from_str(fake.to_str().unwrap()).unwrap(),
+        step: Some(agent_runtime::agentbus::StepRequest {
+            plan: AbsolutePath::from_str(plan.to_str().unwrap()).unwrap(),
+            step: "1.1".parse().unwrap(),
+            files: "first.txt".to_owned(),
+            check: "exists first.txt".to_owned(),
+            doing: "Write the first file".to_owned(),
+            goal: "Work".to_owned(),
+            steps: "Write first.txt".to_owned(),
+            returns: "The file".to_owned(),
+        }),
+        request: "Work on 1.1".to_owned(),
+        ..delegation.clone()
+    };
+    let next_request = owner
+        .parts
+        .bus
+        .delegate_with_workers(&next, &["glm-2".parse().unwrap()])
+        .await
+        .expect("the holder's next step goes out after its report is rated");
+    assert_ne!(next_request, request);
 }

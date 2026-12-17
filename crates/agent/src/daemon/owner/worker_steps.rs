@@ -493,7 +493,7 @@ fn request_fact(request: &agent_runtime::agentbus::TaskRequest) -> worker_steps:
 }
 
 /// Converts a filesystem path at the validated configuration boundary.
-fn path_text(path: &Path) -> Result<&str, WorkerStepsError> {
+pub(super) fn path_text(path: &Path) -> Result<&str, WorkerStepsError> {
     path.to_str().ok_or_else(|| WorkerStepsError::Path(path.to_path_buf()))
 }
 

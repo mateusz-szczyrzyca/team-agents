@@ -239,6 +239,8 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         ),
         (LogEvent::WorkerResultRated, "worker_result_rated", LogLevel::Info),
         (LogEvent::WorkerRequestEnded, "worker_request_ended", LogLevel::Info),
+        (LogEvent::GateTriageAsked, "gate_triage_asked", LogLevel::Info),
+        (LogEvent::GateTriageNotAsked, "gate_triage_not_asked", LogLevel::Warn),
         (LogEvent::WorktreeSwitched, "worktree_switched", LogLevel::Info),
         (
             LogEvent::WorktreeSwitchRefused,

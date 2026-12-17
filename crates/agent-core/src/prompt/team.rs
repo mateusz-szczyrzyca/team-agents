@@ -187,6 +187,12 @@ pub enum TeamPrompt {
     CoordinatorWorkUnpublished,
     /// The message to a member or coordinator whose gate ended after its run did.
     GateEndedAfterRun,
+    /// The request a worker gets to read the log of a failed gate that ended after its member's run, and to report the
+    /// failures (`task`, `head`, `log`).
+    GateTriageRequest,
+    /// The message to a member whose failed gate is given to a worker to read: it waits for the worker's report
+    /// (`head`, `log`, `request`).
+    GateEndedTriage,
 }
 
 impl TeamPrompt {
@@ -276,6 +282,8 @@ impl TeamPrompt {
         Self::ShareNoFile,
         Self::CoordinatorWorkUnpublished,
         Self::GateEndedAfterRun,
+        Self::GateTriageRequest,
+        Self::GateEndedTriage,
     ];
 
     /// Where the text is, who reads it and which variables it uses.
@@ -549,6 +557,16 @@ impl TeamPrompt {
                 "harness/team/gate-ended-after-run.md",
                 Audience::Model,
                 &["outcome", "head", "log"],
+            ),
+            Self::GateTriageRequest => PromptSpec::new(
+                "harness/team/gate-triage-request.md",
+                Audience::Model,
+                &["task", "head", "log"],
+            ),
+            Self::GateEndedTriage => PromptSpec::new(
+                "harness/team/gate-ended-triage.md",
+                Audience::Model,
+                &["head", "log", "request"],
             ),
         }
     }

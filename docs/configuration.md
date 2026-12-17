@@ -354,6 +354,7 @@ A restart while the request waits for its second worker does not lose it.
 | `wait_seconds` | `600` | how long a request waits in the queue for a free worker of the pool, in seconds. A request nobody takes for that long is answered `failed` with the words `Nobody took your request H3 (step 2) for 10 minutes: no worker of the pool was free. Do the step yourself now.`, and its requester does the step itself. `0` has no limit |
 | `steps_per_task` | `2` | how many `By: worker` steps of one holder's task may be out with workers at once; `0` disables automatic assignment |
 | `step_wait_minutes` | `30` | how many minutes a step waits for a free worker before it returns to its holder; `0` disables this deadline |
+| `gate_triage` | `false` | when `true`, a gate that fails after its member's or coordinator's run has ended is given to a worker to read; the worker reports the failing tests and checks to the holder, who is told to wait for the report. Nothing is sent when no worker is configured |
 
 A file without `[workers]`, or without `wait_seconds`, gets these defaults, so existing configurations need no change.
 

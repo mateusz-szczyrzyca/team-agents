@@ -30,6 +30,7 @@ pub mod disclosure;
 pub mod findings;
 pub mod fix;
 pub mod foreign_commits;
+pub mod gate_wake;
 pub mod idle;
 pub mod ladder;
 pub mod last_step;

@@ -9,6 +9,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use agent_core::config::{AbsolutePath, CommandLine};
+use agent_core::decide::gate_wake::{GateEnd, GateWakeText, TriageSetting, WorkerPool, text_for};
 use agent_core::decide::round_limit::HumanWait;
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::kinds::Role;
@@ -261,23 +262,35 @@ impl Owner {
         Ok(())
     }
 
-    /// Queues a chat to wake `task` with `gate` when it is a team member or coordinator that needs to act on the
-    /// finished gate.
-    fn wake_after_gate(&mut self, task: &TaskId, gate: &GateResult) -> Result<(), OwnerError> {
+    /// Tells whether a finished gate of `task` may wake its agent: a team member or coordinator that is not cancelled,
+    /// has no open question, and is not running, asking, stopped or paused. Checked when a gate ends and again when a
+    /// gate triage answers, because the bus answer can arrive after the member changed.
+    pub(super) fn gate_wake_wanted(&self, task: &TaskId) -> bool {
         let Some(found) = self.parts.state.find_task(task) else {
-            return Ok(());
+            return false;
         };
         match found.role {
             Role::Coordinator | Role::Member => {}
-            Role::Solo | Role::Worker | Role::Reviewer | Role::Investigator => return Ok(()),
+            Role::Solo | Role::Worker | Role::Reviewer | Role::Investigator => return false,
         }
         if self.cancels.contains_key(task) || found.member.open_question().is_some() {
-            return Ok(());
+            return false;
         }
         match found.member.status() {
-            TaskStatus::Running | TaskStatus::Questions | TaskStatus::Stopped | TaskStatus::Paused => return Ok(()),
-            TaskStatus::Queued | TaskStatus::Waiting | TaskStatus::Failed | TaskStatus::Done => {}
+            TaskStatus::Running | TaskStatus::Questions | TaskStatus::Stopped | TaskStatus::Paused => false,
+            TaskStatus::Queued | TaskStatus::Waiting | TaskStatus::Failed | TaskStatus::Done => true,
         }
+    }
+
+    /// Queues a chat to wake `task` with `gate` when it is a team member or coordinator that needs to act on the
+    /// finished gate.
+    fn wake_after_gate(&mut self, task: &TaskId, gate: &GateResult) -> Result<(), OwnerError> {
+        if !self.gate_wake_wanted(task) {
+            return Ok(());
+        }
+        let Some(found) = self.parts.state.find_task(task) else {
+            return Ok(());
+        };
         let outcome_word = match gate.outcome {
             GateOutcome::Passed => {
                 let ended_sleeping = matches!(
@@ -298,6 +311,33 @@ impl Owner {
         };
         let team = found.team.id().clone();
         let to = found.member.agent().agent_name();
+        let end = match gate.outcome {
+            GateOutcome::Passed => GateEnd::Passed,
+            GateOutcome::Failed { .. } | GateOutcome::TimedOut | GateOutcome::TestCensusMismatch { .. } => {
+                GateEnd::Failed
+            }
+        };
+        let setting = if self.parts.settings.config.workers().gate_triage() {
+            TriageSetting::On
+        } else {
+            TriageSetting::Off
+        };
+        let pool = if self.parts.settings.config.worker_agents().is_empty() {
+            WorkerPool::Empty
+        } else {
+            WorkerPool::Configured
+        };
+        if text_for(end, setting, pool) == GateWakeText::Triage {
+            let repo = found.team.repo().clone();
+            let member = triage::TriageMember {
+                task: task.clone(),
+                team,
+                to,
+                head: gate.head.as_str().to_owned(),
+                log: gate.log.as_path().display().to_string(),
+            };
+            return self.start_gate_triage(member, &repo, gate);
+        }
         let text = self.parts.team_texts.render(
             TeamPrompt::GateEndedAfterRun,
             &Variables::new()
@@ -390,6 +430,8 @@ fn answer(reply: oneshot::Sender<Result<Reply, Failure>>, failure: Failure) {
         );
     }
 }
+
+pub(super) mod triage;
 
 #[cfg(test)]
 mod tests;

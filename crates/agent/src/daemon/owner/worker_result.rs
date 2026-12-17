@@ -1536,13 +1536,19 @@ impl Owner {
 }
 
 /// The note of the rating the harness gives a result it asked for, when that result is used: brought in or passed on
-/// as a report. A result without a step of a plan, or one that is not used, gets no rating from the harness.
+/// as a report. A brought result without a step of a plan, or one that is not used, gets no rating from the harness;
+/// a report without a step is the triage of a failed gate and is rated.
 #[must_use]
 fn harness_rating_note(settlement: &Settlement, step: Option<ItemId>) -> Option<&'static str> {
-    step?;
     match settlement {
-        Settlement::Brought { .. } => Some("rated by the harness: its check passed and its commit was brought in"),
-        Settlement::Report => Some("rated by the harness: its check passed and its report was passed on"),
+        Settlement::Brought { .. } => {
+            step?;
+            Some("rated by the harness: its check passed and its commit was brought in")
+        }
+        Settlement::Report => Some(match step {
+            Some(_) => "rated by the harness: its check passed and its report was passed on",
+            None => "rated by the harness: its report was passed on",
+        }),
         Settlement::Conflict { .. }
         | Settlement::Again { .. }
         | Settlement::Returned { .. }

@@ -296,6 +296,12 @@ pub enum LogEvent {
     /// A worker's request ended: its result was settled (or the request went back to the queue or was returned for its
     /// interruptions), with who asked, who served, the try, the outcome, the time it took and what it cost.
     WorkerRequestEnded,
+    /// A failed gate that ended after a member's or coordinator's run is given to a worker to read: the worker was asked
+    /// (`task`, `request`, `head`, `log`).
+    GateTriageAsked,
+    /// A failed gate was not given to a worker because the bus refused or failed; the holder is woken with the usual
+    /// text (`task`, `head`, `error`).
+    GateTriageNotAsked,
     /// The daemon switched a task's worktree to the branch of the item the run works on, because another branch (or a
     /// detached HEAD) was out and the tree was clean.
     WorktreeSwitched,
@@ -447,6 +453,7 @@ impl LogEvent {
             | Self::GateLockWaitExpired
             | Self::GateDirtyTree
             | Self::GateLogCopyFailed
+            | Self::GateTriageNotAsked
             | Self::QuestionsFileInvalid
             | Self::RestartCorrected
             | Self::WorkerRequestDamaged
@@ -528,6 +535,7 @@ impl LogEvent {
             | Self::WorkerResultRated
             | Self::WorkerWaitReturned
             | Self::WorkerRequestEnded
+            | Self::GateTriageAsked
             | Self::WorktreeSwitched
             | Self::ContextReminded
             | Self::CommitCut
