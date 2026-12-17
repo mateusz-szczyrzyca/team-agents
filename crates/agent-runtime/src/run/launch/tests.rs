@@ -1190,6 +1190,7 @@ claude = \"/usr/bin/true\"
             working_dir: abs(&worktree),
             stdout_file: home_root.join("stdout.log"),
             stderr_file: home_root.join("stderr.log"),
+            remove: Default::default(),
         };
         let err = super::super::sandbox::apply_sandbox(
             &parts,
@@ -1218,6 +1219,7 @@ claude = \"/usr/bin/true\"
             working_dir: abs(&worktree),
             stdout_file: home_root.join("stdout.log"),
             stderr_file: home_root.join("stderr.log"),
+            remove: Default::default(),
         };
         super::super::sandbox::apply_sandbox(&parts, &job, None, Some(full_kernel()), &mut full_spec)
             .await
@@ -1294,6 +1296,7 @@ claude = \"/usr/bin/true\"
             working_dir: abs(&worktree),
             stdout_file: home_root.join("stdout.log"),
             stderr_file: home_root.join("stderr.log"),
+            remove: Default::default(),
         };
         let err = super::super::sandbox::apply_sandbox(
             &parts,
@@ -1322,6 +1325,7 @@ claude = \"/usr/bin/true\"
             working_dir: abs(&worktree),
             stdout_file: home_root.join("stdout.log"),
             stderr_file: home_root.join("stderr.log"),
+            remove: Default::default(),
         };
         super::super::sandbox::apply_sandbox(&parts, &job, None, Some(full_kernel()), &mut full_spec)
             .await
@@ -2254,6 +2258,7 @@ claude = \"/usr/bin/true\"
             working_dir: job.working_dir.clone(),
             stdout_file: dir.path().join("stdout.log"),
             stderr_file: dir.path().join("stderr.log"),
+            remove: Default::default(),
         };
 
         let apply_fut = super::super::sandbox::apply_sandbox_with_git(
