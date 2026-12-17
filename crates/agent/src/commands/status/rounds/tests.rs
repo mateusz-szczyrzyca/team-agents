@@ -639,6 +639,54 @@ fn told_with_worker_time(round: &Round, time: WorkerTime) -> Told {
         opinions: HashMap::new(),
         zone: Zone::Fixed(UtcOffset::UTC),
         unread: None,
+        runs_unread: None,
         worker_time: HashMap::from([(round.id().clone(), time)]),
     }
+}
+
+/// Removes `table` from the history of `dir`, so that every read of that table fails; the foreign keys are off for
+/// the drop, because a table that other tables refer to cannot be dropped otherwise.
+fn drop_table(dir: &Path, table: &str) {
+    let connection = rusqlite::Connection::open(home(dir).history_file()).unwrap();
+    connection
+        .execute_batch(&format!("PRAGMA foreign_keys = OFF; DROP TABLE {table};"))
+        .unwrap();
+}
+
+/// Moves the end of every run of `dir` to 18:00 UTC on the day of the test runs, before their start at 19:00: the
+/// writer refuses such a run, so the record is changed in the database, where the reader finds it.
+fn end_every_run_before_its_start(dir: &Path) {
+    let connection = rusqlite::Connection::open(home(dir).history_file()).unwrap();
+    connection
+        .execute("UPDATE run_ends SET at = '2026-11-11T18:00:00Z'", [])
+        .unwrap();
+}
+
+// Rule: a history that cannot be read adds nothing for the worker time: the line that says why the draft cannot be
+// told is the only one, and it is told once.
+#[tokio::test]
+async fn an_unreadable_history_adds_no_worker_time_line() {
+    let dir = tempfile::tempdir().unwrap();
+    history(dir.path(), Vec::new());
+    runs(
+        dir.path(),
+        &[(
+            "run-20261111-190000-aaa1",
+            Role::Member,
+            "2026-11-11T19:00:00Z",
+            "2026-11-11T19:40:00Z",
+        )],
+    );
+    drop_table(dir.path(), "history_records");
+
+    end_every_run_before_its_start(dir.path());
+
+    let (text, _) = running(dir.path()).await;
+
+    assert_eq!(
+        text.matches("the history cannot say whether a draft pull request is open: ")
+            .count(),
+        1
+    );
+    assert!(!text.contains("worker time is left out"));
 }

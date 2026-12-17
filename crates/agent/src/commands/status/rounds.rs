@@ -47,9 +47,11 @@ pub(super) struct Told {
     opinions: HashMap<RoundId, String>,
     /// The zone of the process: the times are local.
     zone: Zone,
-    /// Why the history could not say whether a draft is open, when it could not, and which rounds' runs could not be
-    /// read for their worker time: one line each, the draft's first.
+    /// Why the history could not say whether a draft is open, when it could not: one line, naming the cause.
     unread: Option<String>,
+    /// Why the runs of a round could not be read for its worker time: one line, naming the first such round. Set only
+    /// when the history reads, because an unreadable history adds nothing (its draft line says why).
+    runs_unread: Option<String>,
     /// The worker time of each open round that has coding run time; a round without any has no entry.
     worker_time: HashMap<RoundId, WorkerTime>,
 }
@@ -77,9 +79,14 @@ impl Told {
         }
     }
 
-    /// The line that says why a draft cannot be told from local work, or nothing when the history was read.
+    /// The lines that say why a draft cannot be told from local work and why a round's worker time is left out, or
+    /// nothing when both were read. The draft's line comes first.
     pub(super) fn unread(&self) -> String {
-        self.unread.clone().unwrap_or_default()
+        let mut text = self.unread.clone().unwrap_or_default();
+        if let Some(runs) = &self.runs_unread {
+            text.push_str(runs);
+        }
+        text
     }
 }
 
@@ -156,6 +163,7 @@ pub(super) async fn told(
         opinions: HashMap::new(),
         zone: activity.zone,
         unread: None,
+        runs_unread: None,
         worker_time: HashMap::new(),
     };
     let going = teams
@@ -169,8 +177,8 @@ pub(super) async fn told(
         .map(|member| (member.task.clone(), member.status))
         .collect();
     let mut drafts: Option<Drafts> = None;
-    // A round's runs that cannot be read are told after the loop, so the draft's line, set during it, comes first.
-    let mut runs_unread = Vec::new();
+    // The first round whose runs cannot be read, kept apart from the draft's line and told once after the loop.
+    let mut first_runs_unread: Option<String> = None;
     for round in going {
         let detail = round_detail(connection, round.id().clone()).await?;
         told.tasks.extend(detail.tasks.iter().map(|task| task.task.clone()));
@@ -192,10 +200,14 @@ pub(super) async fn told(
                     told.worker_time.insert(round.id().clone(), time);
                 }
             }
-            Err(cause) => runs_unread.push(format!(
-                "the runs of round {} cannot be read, so its worker time is left out: {cause}\n",
-                round.id()
-            )),
+            Err(cause) => {
+                first_runs_unread.get_or_insert_with(|| {
+                    format!(
+                        "the runs of round {} cannot be read, so its worker time is left out: {cause}\n",
+                        round.id()
+                    )
+                });
+            }
         }
         if let Some(work) = round_work(&detail, draft) {
             told.works.insert(round.id().clone(), work);
@@ -203,8 +215,10 @@ pub(super) async fn told(
                 .insert(round.id().clone(), opinion_waits(&detail, activity.zone));
         }
     }
-    for missing in runs_unread {
-        told.unread.get_or_insert_with(String::new).push_str(&missing);
+    // An unreadable history adds nothing: when the draft history could not be read, its line says why and the
+    // worker-time line is left out.
+    if told.unread.is_none() {
+        told.runs_unread = first_runs_unread;
     }
     Ok(told)
 }
