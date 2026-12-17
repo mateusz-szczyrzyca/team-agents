@@ -270,11 +270,25 @@ pub(crate) fn team_body_with_plans(
     facts: &PrFacts,
     task_plans: &BTreeMap<TaskId, String>,
 ) -> Option<Markup> {
+    team_body_with_pool(state, id, zone, now, facts, task_plans, &Html::new().finish())
+}
+
+/// One team's page with an optional pool-worker table below its people.
+#[cfg(test)]
+pub(crate) fn team_body_with_pool(
+    state: &State,
+    id: &TeamId,
+    zone: Zone,
+    now: Option<Timestamp>,
+    facts: &PrFacts,
+    task_plans: &BTreeMap<TaskId, String>,
+    pool: &Markup,
+) -> Option<Markup> {
     let history = HistoryBlocks {
-        pool: Html::new().finish(),
+        pool: pool.clone(),
         worker_time: BTreeMap::new(),
     };
-    team_body_with_pool(state, id, zone, now, facts, task_plans, &history)
+    team_body_with_history(state, id, zone, now, facts, task_plans, &history)
 }
 
 /// Optional history-backed blocks loaded once for a team page.
@@ -287,7 +301,7 @@ pub(crate) struct HistoryBlocks {
 }
 
 /// One team's page with its pool-worker table and open rounds' worker time.
-pub(crate) fn team_body_with_pool(
+pub(crate) fn team_body_with_history(
     state: &State,
     id: &TeamId,
     zone: Zone,

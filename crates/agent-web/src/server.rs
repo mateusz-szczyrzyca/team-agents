@@ -591,7 +591,7 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
                 pool: pool_runs::block(workers.as_deref(), machine_zone(), now, &snapshot),
                 worker_time,
             };
-            match teams::team_body_with_pool(&state, &id, machine_zone(), now, &facts, &plans, &history) {
+            match teams::team_body_with_history(&state, &id, machine_zone(), now, &facts, &plans, &history) {
                 Some(body) => page_response(StatusCode::OK, &counts, |html| {
                     html.trusted(&body);
                     html.trusted(&actions);
