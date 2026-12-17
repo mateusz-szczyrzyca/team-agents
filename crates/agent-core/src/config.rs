@@ -263,6 +263,12 @@ pub enum ConfigError {
     /// `[workers] tries` asks for no try at all.
     #[error("[workers] tries is 0: a request for a worker needs at least one try")]
     WorkersTriesZero,
+    /// `[workers] poor_percent` is outside its percentage range.
+    #[error("[workers] poor_percent must be from 1 to 100, not {value}")]
+    WorkersPoorPercent {
+        /// The refused percentage.
+        value: u8,
+    },
     /// `[replacement] agents` names an agent that has no table in the file.
     #[error("[replacement] agents names {name}, which is not defined in [agents] or [investigators]")]
     ReplacementAgentUnknown {
@@ -877,7 +883,7 @@ impl Plan {
 }
 
 /// `[workers]`: what the harness does with the result of a worker that served a request. It is built only from a
-/// loaded configuration, after `tries = 0` is refused, so `tries` is never `0`: it cannot be deserialized directly.
+/// loaded configuration, after `tries = 0` and percentages outside `1..=100` are refused: it cannot be deserialized directly.
 ///
 /// ```compile_fail,E0277
 /// let _: agent_core::config::WorkerSettings = serde_json::from_str(r#"{"tries":0}"#).unwrap();
@@ -898,9 +904,25 @@ pub struct WorkerSettings {
     gate_triage: bool,
     /// Minutes publication of a round waits for the worker's checklist report; zero means the checklist is not waited for.
     checklist_minutes: u32,
+    /// Number of latest judged results per worker; zero disables judgement.
+    judge_last: u32,
+    /// Percentage of bad results that makes a worker served last; from 1 through 100.
+    poor_percent: u8,
 }
 
 impl WorkerSettings {
+    /// How many latest judged results to consider; zero disables judgement.
+    #[must_use]
+    pub const fn judge_last(&self) -> u32 {
+        self.judge_last
+    }
+
+    /// Percentage of bad results at which a worker is served last.
+    #[must_use]
+    pub const fn poor_percent(&self) -> u8 {
+        self.poor_percent
+    }
+
     /// Whether a worker reads the log of a failed gate that ended after its member's run and reports the failures; `false`
     /// keeps the holder's own reading of the log.
     #[must_use]
@@ -956,11 +978,13 @@ impl Default for WorkerSettings {
             step_wait_minutes: DEFAULT_WORKERS_STEP_WAIT_MINUTES,
             gate_triage: false,
             checklist_minutes: DEFAULT_WORKERS_CHECKLIST_MINUTES,
+            judge_last: DEFAULT_WORKERS_JUDGE_LAST,
+            poor_percent: DEFAULT_WORKERS_POOR_PERCENT,
         }
     }
 }
 
-/// `[workers]` as the file spells it, before [`check_workers`] refuses `tries = 0`.
+/// `[workers]` as the file spells it, before [`check_workers`] checks tries and the bad-result percentage.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 struct RawWorkerSettings {
@@ -978,6 +1002,10 @@ struct RawWorkerSettings {
     gate_triage: bool,
     /// See [`WorkerSettings::checklist_minutes`].
     checklist_minutes: u32,
+    /// Number of latest judged results per worker; zero disables judgement.
+    judge_last: u32,
+    /// Percentage of bad results that makes a worker served last; from 1 through 100.
+    poor_percent: u8,
 }
 
 impl Default for RawWorkerSettings {
@@ -991,9 +1019,17 @@ impl Default for RawWorkerSettings {
             step_wait_minutes: defaults.step_wait_minutes,
             gate_triage: defaults.gate_triage,
             checklist_minutes: defaults.checklist_minutes,
+            judge_last: defaults.judge_last,
+            poor_percent: defaults.poor_percent,
         }
     }
 }
+
+/// Number of latest judged results per worker by default.
+const DEFAULT_WORKERS_JUDGE_LAST: u32 = 10;
+
+/// Default percentage of bad results at which a worker is served last.
+const DEFAULT_WORKERS_POOR_PERCENT: u8 = 50;
 
 /// How many tries a request for a worker gets, by default.
 const DEFAULT_WORKERS_TRIES: u32 = 2;
@@ -1646,10 +1682,15 @@ fn check_snapshot(snapshot: &Snapshot) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// Checks that `[workers] tries` asks for at least one try: a request with none is never served.
+/// Checks that a request gets at least one try and the bad-result threshold is a percentage from 1 through 100.
 fn check_workers(workers: RawWorkerSettings) -> Result<WorkerSettings, ConfigError> {
     if workers.tries == 0 {
         return Err(ConfigError::WorkersTriesZero);
+    }
+    if !(1..=100).contains(&workers.poor_percent) {
+        return Err(ConfigError::WorkersPoorPercent {
+            value: workers.poor_percent,
+        });
     }
     Ok(WorkerSettings {
         tries: workers.tries,
@@ -1659,6 +1700,8 @@ fn check_workers(workers: RawWorkerSettings) -> Result<WorkerSettings, ConfigErr
         step_wait_minutes: workers.step_wait_minutes,
         gate_triage: workers.gate_triage,
         checklist_minutes: workers.checklist_minutes,
+        judge_last: workers.judge_last,
+        poor_percent: workers.poor_percent,
     })
 }
 

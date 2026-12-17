@@ -212,6 +212,9 @@ step_wait_minutes = 30
 # gate_triage = false
 # How long publication waits for the checklist report.
 # checklist_minutes = 15
+# How many latest results a worker is judged by (0 = off), and the share of bad ones that puts it last in the pool.
+# judge_last = 10
+# poor_percent = 50
 
 # Coordinator proposals are approved whole when valid and unchanged in scope.
 # Estimates are compared only when their unit matches the repository unit (case, spaces and a plural s are ignored).

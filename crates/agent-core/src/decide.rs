@@ -77,3 +77,6 @@ pub mod investigator;
 
 /// Bounded recovery of requests whose worker supplied no result.
 pub mod worker_recovery;
+
+/// Judgement of recent worker results for pool ordering.
+pub mod worker_quality;

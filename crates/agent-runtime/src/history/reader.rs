@@ -36,6 +36,9 @@ mod run_facts;
 mod sequenced;
 mod stats;
 
+#[cfg(test)]
+mod worker_quality_tests;
+
 use super::codec::{parse_time, time_key, time_key_sql};
 use super::error::{ReadError, ValueProblem};
 use super::judgements::JudgementRecord;
@@ -56,6 +59,17 @@ pub enum MinLevel {
     Info,
     /// Every level, `debug` included.
     All,
+}
+
+/// An ended worker request try, as recorded in the daemon log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerRequestOutcome {
+    /// Worker that performed the try.
+    pub worker: String,
+    /// Request whose try ended.
+    pub request: String,
+    /// Outcome of the try, including neutral conflicts and interruptions.
+    pub outcome: String,
 }
 
 /// What a page of the daemon log is cut by; see [`Reader::daemon_logs_page`].
@@ -490,6 +504,44 @@ impl Reader {
             entries.push(decode_daemon_log(&snapshot, row)?);
         }
         Ok(entries)
+    }
+
+    /// The newest `newest` worker-request endings, returned oldest first; incomplete rows are skipped.
+    /// Databases before the daemon-log schema return an empty list. No data or schema is changed.
+    ///
+    /// # Errors
+    /// [`ReadError::Query`] if the snapshot, query, limit or a row cannot be read.
+    pub fn worker_request_outcomes(&self, newest: usize) -> Result<Vec<WorkerRequestOutcome>, ReadError> {
+        let table = "daemon_logs";
+        let snapshot = self.snapshot(table)?;
+        if version_of(&snapshot).map_err(query(table))? < DAEMON_LOGS_VERSION {
+            return Ok(Vec::new());
+        }
+        let mut statement = snapshot
+            .prepare(
+                "SELECT id, json_extract(fields, '$.worker'), json_extract(fields, '$.request'), \
+             json_extract(fields, '$.outcome') FROM daemon_logs \
+             WHERE event = 'worker_request_ended' ORDER BY id DESC LIMIT ?1",
+            )
+            .map_err(query(table))?;
+        let limit = i64::try_from(newest)
+            .map_err(|source| query(table)(rusqlite::Error::ToSqlConversionFailure(Box::new(source))))?;
+        let mut rows = statement.query(params![limit]).map_err(query(table))?;
+        let mut outcomes = Vec::new();
+        while let Some(row) = rows.next().map_err(query(table))? {
+            let worker: Option<String> = row.get(1).map_err(query(table))?;
+            let request: Option<String> = row.get(2).map_err(query(table))?;
+            let outcome: Option<String> = row.get(3).map_err(query(table))?;
+            if let (Some(worker), Some(request), Some(outcome)) = (worker, request, outcome) {
+                outcomes.push(WorkerRequestOutcome {
+                    worker,
+                    request,
+                    outcome,
+                });
+            }
+        }
+        outcomes.reverse();
+        Ok(outcomes)
     }
 
     /// The entries of `daemon_logs` for `team`, in write order (`id ASC`).
