@@ -1,18 +1,22 @@
 # Configuration of the Rust `agent`
 
-The Rust `agent` (see [`architecture.md`](architecture.md)) reads two files from its home directory, `AGENTS_HOME`:
+The Rust `agent` (see [`architecture.md`](architecture.md)) reads two configuration files from its home directory,
+`AGENTS_HOME`:
 
 | File | Holds | Rules |
 |---|---|---|
 | `agents.toml` | which agents and investigators exist, how they are run, limits, identity, notifications, the dashboard, the repositories | no secrets; [`config/agents.example.toml`](../config/agents.example.toml) is the template to copy |
-| `run-config/agents.toml` | the copy of `agents.toml` the daemon wrote at its start; the commit guard and the other in-run checks read it; do not edit it — edit `agents.toml` and restart the daemon | — |
 | `secrets.toml` | the GitHub token and the environment variables of the processes the harness starts | mode `0600`, never logged, never shown in an error |
 
-This page is the reference for both, and lists the decisions in them that are expensive to change once installations
-exist (the last section). It describes [`agent-core`](../crates/agent-core/src/config.rs), which parses and validates
-the text; `agent_runtime::settings` reads the files from the home (at most 1 MiB and 64 KiB). `agent daemon` reads both
-once, at its start: a change takes effect when the daemon is restarted. A home without `agents.toml` is refused with the
-file named; one without `secrets.toml` has no secrets.
+At its start the daemon copies the exact text of `agents.toml` it loaded to `run-config/agents.toml`; the commit
+guard and the other in-run checks read that copy, so an editor's save of `agents.toml` cannot take it away. Do not
+edit it — edit `agents.toml` and restart the daemon.
+
+This page is the reference for both configuration files, and lists the decisions in them that are expensive to change
+once installations exist (the last section). It describes [`agent-core`](../crates/agent-core/src/config.rs), which
+parses and validates the text; `agent_runtime::settings` reads the files from the home (at most 1 MiB and 64 KiB).
+`agent daemon` reads both once, at its start: a change takes effect when the daemon is restarted. A home without
+`agents.toml` is refused with the file named; one without `secrets.toml` has no secrets.
 
 The old `agents.conf` (a Bash file) is not read, converted or kept compatible. The last section maps its settings.
 

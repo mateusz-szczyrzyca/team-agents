@@ -100,8 +100,10 @@ pub enum SettingsError {
 }
 
 impl Settings {
-    /// Reads and parses only `agents.toml` of `home`, without opening `secrets.toml` or checking `[sandbox]` extra
-    /// paths.
+    /// Reads and parses only the configuration of `home`: the daemon's copy `run-config/agents.toml` when it can be
+    /// read, and `agents.toml` of `home` when the copy is missing or cannot be opened (`NotFound` or
+    /// `PermissionDenied`, as in a run started by an older daemon). Other errors from the copy are returned, not
+    /// hidden by the fallback. Neither opens `secrets.toml` nor checks `[sandbox]` extra paths.
     ///
     /// Used by in-run commands (`guard-commit`, `_delegation-check`, `_board_done_check`) that run inside a `full`
     /// sandbox where `secrets.toml` is unreadable.
