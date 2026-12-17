@@ -292,6 +292,17 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   128 on an unreadable global configuration); the run's identity, signing and hooks come through its environment as
   in every run. A `GIT_CONFIG_GLOBAL` you set in `secrets.toml` `[agent_env]` is kept — grant its file in
   `[sandbox] extra_readable`. `writes` and `off` keep your `~/.gitconfig`.
+  `[github] agent_access` defaults to `"inherit"`, which preserves configured and inherited GitHub credentials and
+  the user's `gh` login. With `"read"`, runs and command checks receive only `github_read_token` from `secrets.toml`
+  as `GH_TOKEN` and `GITHUB_TOKEN`; this fine-grained token needs read-only Contents, Pull requests, Issues and
+  Metadata permissions. `"read"` without this secret is refused when configuration loads. `"none"` removes both
+  token variables. Restricted modes clear Git credential helpers, discard `GIT_CONFIG_PARAMETERS`, and give `gh`
+  an empty task-local configuration directory before every launch.
+
+  These settings control the supplied HTTPS and `gh` credentials. An SSH remote still uses the user's keys. In
+  `off` or `writes`, a run can still read `~/.config/gh/hosts.yml` and, in the container installation,
+  `/run/secrets/team-agents-gh-token`; use sandbox `full` to make those paths unreadable.
+
   In `writes` and `full` a run's `TMPDIR`, `TMP` and `TEMP` name its own `tasks/<task>/tmp/` directory: without them
   SQLite and other programs choose `/var/tmp`, which the sandbox does not let them write. A `TMPDIR`, `TMP` or `TEMP`
   set in an account's or a secret's variables does not win; the run's temporary files stay in its task.
@@ -1711,6 +1722,11 @@ created): a run that starts during a collection waits for the lock before its to
 cannot reach the bundle's read of the runs. A collection can therefore delay a run's start by its own length. The bundle
 cuts the tokens of every run that was live when the collection began; the summary's `[control]` line gives
 `require_token` and the number of live run tokens, never a token.
+
+The summary's GitHub tasks and accounts line reports the access policy: `github: agents inherit`,
+`github: agents read` or `github: agents none`. In inherit mode it warns `agents hold the daemon's GitHub token`
+when configured agent or account credentials match `github_token`; the comparison covers configured values only,
+not the daemon's inherited environment. Credential values are never shown.
 
 The summary has a section `## Accounts` before the machine's: each account of `agents.toml` with its owner, the agents
 and investigators that run with it, the names of the variables of its `env` and the names of the variables of its
