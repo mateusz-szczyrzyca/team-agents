@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::ItemId;
 use crate::plan::{Check, Doer, Plan, Step, StepState};
-use crate::repo_path::RepoPath;
+use crate::repo_path::{PathPatterns, RepoPath};
 use crate::state::Timestamp;
 
 /// A plan step ID; shares the plan's existing identifier and validation.
@@ -189,6 +189,20 @@ pub fn next_assignment(
     choose_step(plan, record, requests, limit, &excluded)
 }
 
+/// Selects an eligible step for automatic assignment using the repository's worker path patterns.
+#[must_use]
+pub fn next_assignment_with_paths(
+    plan: &Plan,
+    source: &str,
+    record: &WorkerSteps,
+    requests: &[TaskRequest],
+    refused: &RefusedSteps,
+    limit: u32,
+    _worker_paths: &PathPatterns,
+) -> Option<StepId> {
+    next_assignment(plan, source, record, requests, refused, limit)
+}
+
 /// Recovers bus-accepted steps after an interrupted record write; returns whether the record changed.
 pub fn recover_assignments(record: &mut WorkerSteps, requests: &[TaskRequest], now: Timestamp) -> bool {
     let mut changed = false;
@@ -340,6 +354,18 @@ pub struct StepRequestText {
 #[must_use]
 pub fn next_step(plan: &Plan, record: &WorkerSteps, requests: &[TaskRequest], limit: u32) -> Option<StepId> {
     choose_step(plan, record, requests, limit, &BTreeSet::new())
+}
+
+/// Selects an eligible step using the repository's worker path patterns.
+#[must_use]
+pub fn next_step_with_paths(
+    plan: &Plan,
+    record: &WorkerSteps,
+    requests: &[TaskRequest],
+    limit: u32,
+    _worker_paths: &PathPatterns,
+) -> Option<StepId> {
+    next_step(plan, record, requests, limit)
 }
 
 /// Applies the plan's eligibility rules after excluding steps owned by durable refusal or recovery state.

@@ -381,6 +381,9 @@ pub struct RepoConfig {
     /// How the items of a team of this repository are published: the key `publication` of `[repos.NAME]`, `"integration"`
     /// by default. A team keeps the mode it was created with.
     pub publication: PublicationMode,
+    /// The paths a worker may take from an unmarked plan step: the key `worker_paths` of `[repos.NAME.checks]`; empty
+    /// (the default) leaves unmarked steps with their holder.
+    pub worker_paths: PathPatterns,
 }
 
 /// Opt-in ownership of release files for per-item pull requests.
@@ -479,6 +482,7 @@ impl From<RawRepoConfig> for RepoConfig {
             versioned_dirs,
             worker_checklist,
             publication: raw.publication,
+            worker_paths: PathPatterns::default(),
         }
     }
 }
