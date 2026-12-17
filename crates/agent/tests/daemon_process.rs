@@ -193,7 +193,11 @@ mod daemon_process {
             std::fs::read_to_string(home.run_config_file()).expect("the daemon writes its copy before the socket"),
             original
         );
-        std::fs::write(home.config_file(), format!("{original}\n# edited after the daemon started\n")).unwrap();
+        std::fs::write(
+            home.config_file(),
+            format!("{original}\n# edited after the daemon started\n"),
+        )
+        .unwrap();
         assert_eq!(std::fs::read_to_string(home.run_config_file()).unwrap(), original);
 
         terminate(&daemon);
