@@ -393,6 +393,22 @@ each occurrence is replaced by `[REDACTED]`, and the file is rewritten only when
 prints its own environment therefore leaves no token in its debug bundle. If a file cannot be cleaned, the daemon logs
 it as `history_record_incomplete` and the run still ends.
 
+### GitHub tokens
+
+The daemon pushes and writes on GitHub with `github_token` from `secrets.toml`. Git uses the same token when it is
+set, so neither the user's `gh` login nor the container's Podman secret is needed for it. The account this token
+belongs to is your choice — see [Repositories and GitHub](#repositories-and-github).
+
+`github_token` is a fine-grained token with these permissions:
+
+<!-- permissions: filled in by the item -->
+
+`github_read_token` is a fine-grained token with read-only `Contents`, `Pull requests`, `Issues` and `Metadata`.
+
+The agents' runs get what `[github] agent_access` says. An `ssh` remote uses the user's keys. A run can still read
+the user's `gh` login file (`~/.config/gh/hosts.yml`) and, in the container installation, the Podman secret
+`/run/secrets/team-agents-gh-token`, unless the sandbox runs in `full` mode.
+
 ### Security testing
 
 Be careful with tasks such as "find vulnerabilities", "test the security of X" or penetration tests. An agent
