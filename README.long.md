@@ -2368,7 +2368,7 @@ it after the harness asked, the answers are not taken: the task stays on the sam
 harness asked it (from `questions-<n>.asked.md` in the records of the task; every saved questions file is checked, also a question asked by an earlier version that has no copy; an earlier-version checks file is left as it is and the notification says so), `questions_self_answered` is logged as a warning with the `run`, the `at` and
 the `evidence`, and you are told which run wrote them. Answer the copy again or with `agent answer`, which is never
 checked. A one-line shell command that only reads the file does not count: one whose commands naming the file are
-`grep`, `head`, `tail`, `wc`, `rg` without `--pre`, or `sed -n` with scripts that only print lines by number or pattern
+`grep`, `head`, `tail`, `wc`, `cat`, `rg` without `--pre`, or `sed -n` with scripts that only print lines by number or pattern
 (`sed -n '1,20p'`, `sed -n '/Verdict/p'`), called by their bare names and each piped only into such readers. Every other
 command naming the file counts as writing it, and so does a reader on a line with a newline, `>`, `tee`,
 `$(`, `<(`, a backquote, an unquoted `(` or `)`, a `$` or `{` expansion anywhere on the line (`${PATH:=...}` assigns), any other command on the line than
@@ -2376,7 +2376,7 @@ command naming the file counts as writing it, and so does a reader on a line wit
 `pwd`, `cd`, `test`, `[`, `true`, `false` and `:` (so a variable assignment, `export`, `printf -v`, `read`, `for` and every
 other builtin or keyword that could change what the reader runs count), a `test` or `[` with `-v` (bash's
 `test -v a[PATH=1]` sets `PATH`), a `sed` script with any other command (such as `w` or `s`) or a `sed` option other than `-n`, `-E`, `-r`, `-s`,
-`-u`, `-z` and `-e`: the daemon cannot always tell a read from a write, and a wrong refusal only asks you again. A `>` does not make a line a write when it is one of the words `2>&1`, `1>&2`, `>&2`, `2>/dev/null` or `>/dev/null` (at most one digit before the `>`) standing alone between spaces or at the line's ends, so a `cat` of the questions file followed by `2>&1 | head` is no self-answer. Any other `>` (`> out`, `2>err.txt`, `>&3`, `&>out`, `>| out`, a quoted `>`, or one glued to another word) still counts as a write. A history that
+`-u`, `-z` and `-e`: the daemon cannot always tell a read from a write, and a wrong refusal only asks you again. A `>` does not make a line a write when it is one of the words `N>&1`, `N>&2` or `N>/dev/null`, where `N` is empty or one digit (`2>&1`, `1>&2`, `>&2`, `2>/dev/null`, `>/dev/null`), standing alone between spaces or tabs or at the line's ends, so a `cat` of the questions file followed by `2>&1 | head` is no self-answer. Any other `>` (`> out`, `2>err.txt`, `>&3`, `&>out`, `>| out`, a quoted `>`, or one glued to another word) still counts as a write. A history that
 cannot be read refuses the save the same way, without a notification. The harness keeps the time of the ask in
 `questions-<n>.checked-since` in the records, and `questions-<n>.run-judged` once the run that put the questions has been looked at, so
 that a daemon that went down in between still judges a save from the ask.
