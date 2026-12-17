@@ -184,7 +184,7 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   and `logs/refs/heads/agents/<agent>/`, and `worktrees/<name>/` (never `config`, `hooks/`, `info/`, `packed-refs.d/`,
   `refs/` or `logs/` as a whole, or its top level). A sandboxed run cannot move another agent's branch, the base's
   `refs/remotes/origin/*` or the harness's own refs, and it cannot delete a branch (git locks `packed-refs` for every
-  deletion). Before each sandboxed start the daemon creates the agent's branch directories and fetches the base and the
+  deletion). Before each sandboxed start the daemon creates the agent's branch directories and makes an empty directory `.keep` in each, so that git never removes them while a run holds the grant, and fetches the base and the
   checked-out branch into `refs/remotes/`; a failed fetch is logged as a warning and the run starts with the refs of its
   last fetch. The daemon moves `packed-refs` into `<common>/packed-refs.d/` behind a relative symlink so that the top
   level stays read-only: `packed-refs.d/` is not writable for a sandboxed run, so a run cannot rewrite packed refs or

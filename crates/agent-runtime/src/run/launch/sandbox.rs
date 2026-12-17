@@ -33,6 +33,9 @@ use crate::store::Home;
 
 /// Subcommand name passed to `agent` to enforce the Landlock sandbox before `exec`.
 const SANDBOX_EXEC_SUBCOMMAND: &str = "sandbox-exec";
+/// Keeps ref directories nonempty: git removes empty parents, invalidating inode-bound Landlock grants (#939).
+/// This must be a directory because `git fsck` rejects non-ref files under `refs/`.
+const KEEP_DIR: &str = ".keep";
 /// The variable that names git's global configuration file in place of `~/.gitconfig`.
 const GIT_CONFIG_GLOBAL_ENV: &str = "GIT_CONFIG_GLOBAL";
 /// The variable that names the directory for temporary files.
@@ -857,7 +860,7 @@ async fn prepare_sandbox_refs(
     for name in agent.into_iter().chain(owner.as_ref()) {
         for root in [AGENT_BRANCH_REF_DIR, AGENT_BRANCH_LOG_DIR] {
             let path = common.as_path().join(root).join(name.as_str());
-            tokio::fs::create_dir_all(&path)
+            tokio::fs::create_dir_all(path.join(KEEP_DIR))
                 .await
                 .map_err(|source| RunError::SandboxRefDir {
                     task: job.task.clone(),
