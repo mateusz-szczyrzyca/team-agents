@@ -1,6 +1,6 @@
 //! Credential access facts suitable for diagnostic summaries.
 
-use agent_core::config::{Config, Secrets};
+use agent_core::config::{AgentAccess, Config, Secrets};
 use std::ffi::OsString;
 
 /// Describes access and accidental sharing without including credential values.
@@ -10,15 +10,16 @@ pub(super) fn line(
     inherited: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> String {
     let access = match config.github().agent_access {
-        agent_core::config::AgentAccess::Inherit => "inherit",
-        agent_core::config::AgentAccess::Read => "read",
-        agent_core::config::AgentAccess::None => "none",
+        AgentAccess::Inherit => "inherit",
+        AgentAccess::Read => "read",
+        AgentAccess::None => "none",
     };
-    let warning = if access == "inherit" && holds_daemon_token(config, secrets, inherited) {
-        "; warning: agents hold the daemon's GitHub token"
-    } else {
-        ""
-    };
+    let warning =
+        if config.github().agent_access == AgentAccess::Inherit && holds_daemon_token(config, secrets, inherited) {
+            "; warning: agents hold the daemon's GitHub token"
+        } else {
+            ""
+        };
     format!("github: agents {access}{warning}")
 }
 
