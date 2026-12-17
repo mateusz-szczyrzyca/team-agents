@@ -259,13 +259,13 @@ impl Home {
     /// The directory that holds the daemon's copy of the configuration for its runs.
     #[must_use]
     pub fn run_config_dir(&self) -> PathBuf {
-        self.root().to_path_buf()
+        self.root().join(RUN_CONFIG_DIR)
     }
 
     /// The daemon's copy of the configuration, `run-config/agents.toml`, that in-run commands read.
     #[must_use]
     pub fn run_config_file(&self) -> PathBuf {
-        self.root().to_path_buf()
+        self.run_config_dir().join(CONFIG_FILE)
     }
 
     /// The file of the secrets, `secrets.toml`.
