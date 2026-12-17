@@ -4,11 +4,12 @@ use agent_core::decide::wait::{Activity, Obligation, Waiting, round_wait};
 use agent_core::ids::{AgentName, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
-use agent_core::prompt::Variables;
+use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::state::{
     ItemPhase, ItemProgress, Member, MergeMode, OpinionStage, PrNumber, Round, RoundLife, Team, Timestamp,
 };
 use agent_core::status::TaskStatus;
+use agent_runtime::agentbus::Outgoing;
 use agent_runtime::github::{GitHubError, Outlook};
 use agent_runtime::process::error_chain;
 
@@ -31,6 +32,50 @@ mod github_tests;
 #[cfg(test)]
 #[path = "waiting/tests/unpause.rs"]
 mod unpause_tests;
+
+/// Seconds a newly observed unowned round gets before its first recovery wake.
+const NOTHING_WAKE_FIRST_SECONDS: i64 = 300;
+/// Seconds between recovery wakes and before the final human notice.
+const NOTHING_WAKE_AGAIN_SECONDS: i64 = 600;
+/// Maximum recovery wakes in one uninterrupted unowned episode.
+const NOTHING_WAKES: u8 = 3;
+
+/// One uninterrupted episode in which a round has no scheduling obligation.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct NothingWait {
+    /// When the missing obligation was first observed.
+    since: Timestamp,
+    /// Recovery already attempted in this episode.
+    progress: NothingProgress,
+}
+
+/// The next recovery action is determined by the last successful wake.
+#[derive(Debug, Clone, Copy)]
+enum NothingProgress {
+    /// No recovery chat has been sent yet.
+    Pending,
+    /// At least one recovery chat was delivered.
+    Woken {
+        /// When the last chat was delivered.
+        last: Timestamp,
+        /// Chats delivered in this episode, bounded by `NOTHING_WAKES`.
+        count: u8,
+    },
+    /// Recovery is exhausted and the human has been told.
+    Told,
+}
+
+impl NothingWait {
+    /// Whether this episode is due for another wake or its final human notice.
+    fn due(self, now: Timestamp) -> bool {
+        let (since, seconds) = match self.progress {
+            NothingProgress::Pending => (self.since, NOTHING_WAKE_FIRST_SECONDS),
+            NothingProgress::Woken { last, .. } => (last, NOTHING_WAKE_AGAIN_SECONDS),
+            NothingProgress::Told => return false,
+        };
+        (now.as_utc() - since.as_utc()).whole_seconds() >= seconds
+    }
+}
 
 impl Owner {
     /// Records that `step` of `team` failed with `error` and waits: the round loses nothing, the daemon goes on with
@@ -91,6 +136,11 @@ impl Owner {
     pub(in crate::daemon::owner) fn drop_closed_waits(&mut self) {
         let state = &self.parts.state;
         let closed = &self.closed;
+        self.watch.nothing.retain(|round, _| {
+            state
+                .find_round(round)
+                .is_some_and(|(team, found)| *found.life() == RoundLife::Open && !closed.contains(team.id()))
+        });
         self.watch.github_waits.keep(|place| match place {
             Step::Round { round } => state
                 .find_round(round)
@@ -272,9 +322,99 @@ impl Owner {
         }
     }
 
-    /// Wakes rounds whose scheduling obligation has been lost.
-    pub(in crate::daemon::owner) async fn wake_nothing_rounds(&mut self, _team: &TeamId) -> Result<(), OwnerError> {
-        std::future::ready(Ok(())).await
+    /// Wakes unowned rounds after five minutes, then every ten minutes, with one final notice after three wakes.
+    ///
+    /// # Errors
+    /// [`OwnerError`] if the clock, recipient lookup, template rendering or bus delivery fails. A failed delivery
+    /// leaves the episode due, so the next look retries it without spending a wake.
+    pub(in crate::daemon::owner) async fn wake_nothing_rounds(&mut self, team: &TeamId) -> Result<(), OwnerError> {
+        let now = Timestamp::now(&self.parts.clock)?;
+        let waits: Vec<_> = self
+            .parts
+            .state
+            .team(team)
+            .into_iter()
+            .flat_map(|found| {
+                found
+                    .rounds()
+                    .iter()
+                    .map(|round| (round.id().clone(), self.waiting_for(found, round)))
+            })
+            .collect();
+        for (round, waiting) in waits {
+            if waiting != Some(Waiting::Defect) || self.closed.contains(team) {
+                self.watch.nothing.remove(&round);
+                continue;
+            }
+            let episode = *self.watch.nothing.entry(round.clone()).or_insert(NothingWait {
+                since: now,
+                progress: NothingProgress::Pending,
+            });
+            if episode.due(now) {
+                self.wake_nothing_round(team, &round, episode, now).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Delivers one due recovery action, recording it only after the chat reaches the bus.
+    async fn wake_nothing_round(
+        &mut self,
+        team: &TeamId,
+        round: &agent_core::ids::RoundId,
+        episode: NothingWait,
+        now: Timestamp,
+    ) -> Result<(), OwnerError> {
+        // Without autopilot every idle round has a human obligation, so no recovery episode can be due.
+        let Some(pulls) = self.pulls.clone() else {
+            return Ok(());
+        };
+        let lead = self.lead_of(team)?;
+        let found = self
+            .parts
+            .state
+            .team(team)
+            .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
+        let open = found.round(round).ok_or_else(|| OwnerError::MissingWakeRound {
+            team: team.clone(),
+            round: round.clone(),
+        })?;
+        let item = open.item().map_or_else(|| team.to_string(), |item| item.to_string());
+        let count = match episode.progress {
+            NothingProgress::Pending => 0,
+            NothingProgress::Woken { count, .. } => count,
+            NothingProgress::Told => return Ok(()),
+        };
+        let progress = if count >= NOTHING_WAKES {
+            let values = Variables::new()
+                .with("team", team.as_str())
+                .and_then(|values| values.with("round", round.as_str()))
+                .and_then(|values| values.with("item", &item));
+            self.tell_human(&pulls, AutopilotNotice::WaitNothing, values, &lead, now);
+            NothingProgress::Told
+        } else {
+            let candidates: std::collections::HashSet<_> =
+                round_tasks(found, open).into_iter().map(Member::task).collect();
+            let task = found
+                .crew()
+                .roster()
+                .into_iter()
+                .chain(found.members_in(round))
+                .map(|(_, member)| member)
+                .find(|member| candidates.contains(member.task()) && member.status() == TaskStatus::Waiting)
+                .map_or_else(|| lead.task.clone(), |member| member.task().clone());
+            let values = Variables::new().with("round", round.as_str())?.with("item", &item)?;
+            let text = pulls.texts().render(AutopilotPrompt::WaitNothingWake, &values)?;
+            self.send_from_harness(&self.recipient_of(&task)?, &Outgoing::Chat { text })
+                .await?;
+            let count = count.saturating_add(1);
+            tracing::warn!(event = LogEvent::RoundNothingWoken.as_str(), team = %team, round = %round, task = %task, count);
+            NothingProgress::Woken { last: now, count }
+        };
+        self.watch
+            .nothing
+            .insert(round.clone(), NothingWait { progress, ..episode });
+        Ok(())
     }
 
     /// What `agent status` says `round` waits for: the wait and who owes it, since when.

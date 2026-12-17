@@ -193,6 +193,8 @@ pub enum LogEvent {
     TeamRemoved,
     /// A round is opened or closed.
     RoundChanged,
+    /// The daemon woke an idle round with no obligation; fields: team, round, task, count.
+    RoundNothingWoken,
     /// An accepted delivery ended because its pull request was closed without merging.
     DeliveryClosed,
     /// An item's phase changes.
@@ -445,7 +447,8 @@ impl LogEvent {
             | Self::SandboxUnavailable
             | Self::CliSettingsChanged
             | Self::BusHostFailed => LogLevel::Error,
-            Self::CliOutputUnreadable
+            Self::RoundNothingWoken
+            | Self::CliOutputUnreadable
             | Self::RunEndedWithoutStatus
             | Self::RunNoToolFailed
             | Self::RunHung
