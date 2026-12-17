@@ -513,6 +513,7 @@ async fn prepare_unsandboxed_with_git(
         program: spec.program,
         args: spec.args,
         env,
+        remove: Vec::new(),
         working_dir: spec.working_dir,
         stdout_file: run_dir.join(STDOUT_FILE),
         stderr_file: run_dir.join(STDERR_FILE),

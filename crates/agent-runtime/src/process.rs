@@ -171,6 +171,8 @@ pub struct ProcessSpec {
     /// Variables added to the environment the supervisor itself runs in. They may hold secrets: `Debug` shows only
     /// the names.
     pub env: BTreeMap<EnvName, String>,
+    /// Inherited variables removed before applying explicit environment values.
+    pub remove: Vec<EnvName>,
     /// The directory to run in.
     pub working_dir: AbsolutePath,
     /// The file the standard output is appended to; created, with its directories, when missing.

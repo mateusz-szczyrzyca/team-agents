@@ -1751,6 +1751,7 @@ async fn run_request_check(job: RequestCheck) -> Found {
         None
     };
     let context = CheckContext {
+        remove: &[],
         worktree: checkout
             .as_ref()
             .map_or(job.task_dir.as_path(), |(checkout, _)| checkout.checkout().as_path()),

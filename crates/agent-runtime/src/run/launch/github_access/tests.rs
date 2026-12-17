@@ -202,3 +202,51 @@ async fn github_access_reused_directory_removes_previous_login_for_restricted_la
         assert_eq!(std::fs::read_dir(&gh).unwrap().count(), 0);
     }
 }
+
+#[tokio::test]
+async fn github_access_inherit_preserves_a_user_variable_named_like_old_metadata() {
+    use crate::process::{ExitReport, ProcessSpec, Supervisor};
+    use std::num::NonZeroUsize;
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Secrets::parse("[agent_env]\nAGENT_INTERNAL_REMOVE_ENV = 'HOME'", 0o600).unwrap();
+    let identity = CommitIdentity::new("Agent".into(), "agent@example.com".into(), None);
+    let env = super::super::check_environment(
+        &secrets,
+        &AbsolutePath::from_str("/usr/bin").unwrap(),
+        &[],
+        dir.path(),
+        &identity,
+    )
+    .unwrap()
+    .into_iter()
+    .map(|(name, value)| (EnvName::from_str(&name).unwrap(), value))
+    .collect();
+    let spec = ProcessSpec {
+        remove: Vec::new(),
+        program: "sh".parse().unwrap(),
+        args: vec!["-c".into(), "printf '%s' \"$AGENT_INTERNAL_REMOVE_ENV\"".into()],
+        env,
+        working_dir: AbsolutePath::from_str(dir.path().to_str().unwrap()).unwrap(),
+        stdout_file: dir.path().join("stdout"),
+        stderr_file: dir.path().join("stderr"),
+    };
+    let mut child = Supervisor::new(NonZeroUsize::new(1).unwrap())
+        .spawn(&spec)
+        .await
+        .unwrap();
+    assert_eq!(child.wait().await.unwrap(), ExitReport::Exited { code: 0 });
+    assert_eq!(std::fs::read_to_string(&spec.stdout_file).unwrap(), "HOME");
+}
+
+#[test]
+fn github_access_restricted_policy_removes_configured_git_parameters() {
+    let secrets = Secrets::parse("github_read_token = 'read-token'", 0o600).unwrap();
+    let name = env_name("GIT_CONFIG_PARAMETERS").unwrap();
+    for access in [AgentAccess::Read, AgentAccess::None] {
+        let changes = environment(access, &secrets, Path::new("/tasks/one")).unwrap();
+        let mut env = BTreeMap::from([(name.clone(), "'credential.helper=!printf stored-login'".into())]);
+        changes.apply(&mut env).unwrap();
+        assert_eq!(env.get(&name), None);
+        assert!(changes.remove.contains(&name));
+    }
+}

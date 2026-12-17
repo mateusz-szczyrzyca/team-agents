@@ -680,6 +680,7 @@ async fn judge_commands(job: &CheckJob, checkout: Option<&JudgedCheckout>, not_j
             continue;
         };
         let context = CheckContext {
+            remove: &[],
             worktree: checkout.map_or(job.worktree.as_path(), |checkout| {
                 checkout.checkout().checkout().as_path()
             }),
@@ -1533,6 +1534,7 @@ impl Owner {
             .into_iter()
             .partition(|step| needs_checkout(step.check(), &check_run(step.check(), check_seconds, &refuse)));
         let context = CheckContext {
+            remove: &[],
             worktree: &task_dir,
             task_dir: &task_dir,
             run,
@@ -1554,6 +1556,7 @@ impl Owner {
             }
         };
         let context = CheckContext {
+            remove: &[],
             worktree: judged.checkout().checkout().as_path(),
             ..context
         };
