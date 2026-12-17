@@ -162,3 +162,5 @@ mod snapshot_prunes;
 mod writer_snapshot_prunes;
 
 mod stop_causes;
+
+mod round_nothing_woken;
