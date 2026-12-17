@@ -605,8 +605,7 @@ impl Owner {
             release,
             target,
             removed,
-            base_tip,
-            merge_base,
+            bases: Box::new(RoundBases { base_tip, merge_base }),
         }))
     }
 
@@ -906,9 +905,16 @@ struct Gathered {
     target: Vec<TargetVersion>,
     /// The tests the round's merge base lists and its tip does not, by name; empty when the census is off.
     removed: Vec<String>,
-    /// The immutable base commit the round was judged against, see [`RoundOf`].
+    /// The base commits of the round, see [`RoundBases`].
+    bases: Box<RoundBases>,
+}
+
+/// The base commits of a round: the immutable base the round was judged against and where its branch left it. Boxed in
+/// [`Gathered`], which the checks hold across their awaits: two commit ids inline would enlarge that future.
+struct RoundBases {
+    /// The immutable base commit used for every part of the decision, see [`RoundOf::base_tip`].
     base_tip: CommitId,
-    /// Where the round's branch left the base branch, see [`RoundOf`].
+    /// Where the round's branch left the base branch, see [`RoundOf::merge_base`].
     merge_base: CommitId,
 }
 
@@ -1188,12 +1194,12 @@ async fn allowance_status(
     // those of the round's current merge base: each side is read against the base its own round had.
     let merge_base_at_head = git
         .merge_base(
-            &Revision::Commit(gathered.base_tip.clone()),
+            &Revision::Commit(gathered.bases.base_tip.clone()),
             &Revision::Commit(head.clone()),
         )
         .await?;
     let at_allowance = lines_taken_out(git, head, &merge_base_at_head, &file.path).await?;
-    let now = lines_taken_out(git, tip, &gathered.merge_base, &file.path).await?;
+    let now = lines_taken_out(git, tip, &gathered.bases.merge_base, &file.path).await?;
     let at_allowance: Vec<&str> = at_allowance.iter().map(String::as_str).collect();
     let now: Vec<&str> = now.iter().map(String::as_str).collect();
     Ok(allowance_kept(&at_allowance, &now, &texts))
