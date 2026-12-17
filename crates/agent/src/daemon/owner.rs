@@ -88,6 +88,7 @@ pub(in crate::daemon) mod test_lock;
 mod tier_questions;
 mod unasked;
 mod wakes;
+mod worker_quality;
 mod worker_result;
 mod worker_steps;
 
