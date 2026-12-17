@@ -171,6 +171,21 @@ async fn load_config_falls_back_to_agents_toml_when_the_copy_is_unreadable() {
     assert_eq!(config.plan().check_refuse(), ["from-agents-toml"]);
 }
 
+#[tokio::test]
+async fn load_keeps_the_exact_agents_toml_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = home_in(&dir);
+    let text = format!("{BASE_CONFIG}\n# a comment — żółć\n[plan]\ncheck_refuse = [\"custom\"]\n");
+    std::fs::write(home.config_file(), &text).unwrap();
+
+    let (settings, config_text) = super::Settings::load_with_config_text(&home)
+        .await
+        .expect("load settings");
+
+    assert_eq!(config_text, text);
+    assert!(settings.config.repo(&"team-agents".parse().unwrap()).is_some());
+}
+
 #[test]
 fn github_access_keys_default_and_validate_the_read_secret() {
     use agent_core::config::{AgentAccess, GithubAccessError, Secrets};

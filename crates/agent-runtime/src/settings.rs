@@ -125,13 +125,23 @@ impl Settings {
     /// missing or unresolvable `[sandbox]` extra paths (or unset/non-absolute `HOME` when expanding `~`), and
     /// secrets of accounts that do not fit the configuration's accounts.
     pub async fn load(home: &Home) -> Result<Self, SettingsError> {
+        let (settings, _) = Self::load_with_config_text(home).await?;
+        Ok(settings)
+    }
+
+    /// Reads `agents.toml` and `secrets.toml` of `home`, and returns the exact text of `agents.toml` that was parsed
+    /// alongside the settings, so the daemon can copy it for its runs without reading the file again.
+    ///
+    /// # Errors
+    /// The same [`SettingsError`] variants as [`Settings::load`].
+    pub async fn load_with_config_text(home: &Home) -> Result<(Self, String), SettingsError> {
         let config_path = home.config_file();
-        let config = read_text(&config_path, MAX_CONFIG_BYTES)
+        let config_file = read_text(&config_path, MAX_CONFIG_BYTES)
             .await?
             .ok_or_else(|| SettingsError::MissingConfig {
                 path: config_path.clone(),
             })?;
-        let config = Config::from_toml_str(&config.text).map_err(|source| SettingsError::Config {
+        let config = Config::from_toml_str(&config_file.text).map_err(|source| SettingsError::Config {
             path: config_path.clone(),
             source,
         })?;
@@ -154,7 +164,7 @@ impl Settings {
                 path: secrets_path,
                 source,
             })?;
-        Ok(Self { config, secrets })
+        Ok((Self { config, secrets }, String::new()))
     }
 }
 
