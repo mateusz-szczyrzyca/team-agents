@@ -108,11 +108,22 @@ fn permit_of(team: &Team, task: &TaskId, rounds: &[RoundId], now: Timestamp, idl
 /// Idle members and workers may become available once while the team has an open round.
 /// The exception covers that same running first run for at most `idle_minutes` minutes of the current run
 /// (`0` gives no bound; #936), never a later queued run.
-fn first_run_in_open_team(team: &Team, task: &TaskId, _now: Timestamp, _idle_minutes: u32) -> bool {
+fn first_run_in_open_team(team: &Team, task: &TaskId, now: Timestamp, idle_minutes: u32) -> bool {
     team.open_rounds().next().is_some()
         && team.find(task).is_some_and(|(role, member)| {
-            matches!(role, Role::Member | Role::Worker) && is_first_idle_run(member.runs())
+            matches!(role, Role::Member | Role::Worker)
+                && is_first_idle_run(member.runs())
+                && within_idle_run_limit(member.current_run(), now, idle_minutes)
         })
+}
+
+/// Whether `current_run` is still within the `idle_minutes` bound at `now`: true when there is no current run yet,
+/// when `idle_minutes` is `0`, or when `current_run` started less than `idle_minutes` minutes before `now`.
+fn within_idle_run_limit(current_run: Option<&Run>, now: Timestamp, idle_minutes: u32) -> bool {
+    let Some(run) = current_run else {
+        return true;
+    };
+    idle_minutes == 0 || now.as_utc() - run.started_at().as_utc() < time::Duration::minutes(i64::from(idle_minutes))
 }
 
 /// Whether `runs` are still the task's first idle run: none yet, or one with no round that is running or that a signal
