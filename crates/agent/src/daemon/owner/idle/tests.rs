@@ -1013,7 +1013,12 @@ async fn a_resumed_task_clears_its_ended_marker() {
 #[tokio::test]
 async fn a_held_team_is_not_observed_through_git() {
     let mut state = idle_pair_state();
-    state.find_task_mut(&task(2)).unwrap().1.transition(TaskStatus::Paused).unwrap();
+    state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Paused)
+        .unwrap();
     let daemon = Daemon::new(&state, None);
     files(&daemon);
     let path = daemon.home.worktree_dir(&repo(), &task(1));
@@ -1022,16 +1027,8 @@ async fn a_held_team_is_not_observed_through_git() {
     daemon.clock.advance(time::Duration::seconds(7200));
     owner.check_idle_teams().await.unwrap();
     assert_eq!(owner.parts.state.teams().len(), 1);
-    assert!(daemon.notifications().is_empty());
-    assert!(
-        owner
-            .parts
-            .state
-            .team(&team_id(0))
-            .unwrap()
-            .idle_watch()
-            .is_none()
-    );
+    assert_eq!(daemon.notifications().len(), 0);
+    assert!(owner.parts.state.team(&team_id(0)).unwrap().idle_watch().is_none());
 }
 
 #[tokio::test]
