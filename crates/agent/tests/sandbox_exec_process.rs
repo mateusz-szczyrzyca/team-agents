@@ -277,6 +277,108 @@ except OSError as e:
     }
 }
 
+// R9: Landlock binds a file rule to the inode it was applied to. The full sandbox grants the run-config directory, so
+// replacing run-config/agents.toml with a rename (a new inode) after the sandbox started keeps it readable. A run
+// outlives an editor's atomic save of agents.toml because its in-run commands read this copy (#950).
+#[test]
+fn a_run_reads_the_copy_after_it_is_replaced() {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::MetadataExt;
+    use std::process::Stdio;
+    use std::str::FromStr;
+    use std::time::{Duration, Instant};
+
+    use agent_core::config::{AbsolutePath, SandboxMode};
+    use agent_core::kinds::CliKind;
+    use agent_core::sandbox::{AgentSandboxConfig, RunEnvironment, TaskPlaces, sandbox_rules};
+
+    let (fs_write, fs_read, _, _) = host_flags();
+    if !(fs_write && fs_read) {
+        return;
+    }
+    let abs = |path: &Path| AbsolutePath::from_str(path.to_str().expect("utf8 path")).expect("absolute path");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let agents_home = dir.path().join("agents-home");
+    let run_config = agents_home.join("run-config");
+    let task_dir = dir.path().join("task");
+    let user_home = dir.path().join("home");
+    fs::create_dir_all(&run_config).expect("create run-config");
+    fs::create_dir_all(&task_dir).expect("create task dir");
+    fs::create_dir_all(&user_home).expect("create user home");
+    let copy = run_config.join("agents.toml");
+    fs::write(&copy, "before\n").expect("write old copy");
+    let old_inode = fs::metadata(&copy).expect("metadata").ino();
+
+    let rules = sandbox_rules(
+        &TaskPlaces {
+            worktree: None,
+            task_dir: abs(&task_dir),
+            git_common_dir: None,
+            git_worktree_dir: None,
+            repo_checkout: None,
+            agent: None,
+            bus_dir: abs(&dir.path().join("bus")),
+            teammate_places: Vec::new(),
+            teammate_entries: Vec::new(),
+        },
+        &AgentSandboxConfig {
+            cli: CliKind::Codex,
+            mode: SandboxMode::Full,
+            extra_writable: Vec::new(),
+            extra_readable: Vec::new(),
+            account_env: BTreeMap::new(),
+            signing_key: None,
+        },
+        &RunEnvironment {
+            home: abs(&user_home),
+            agents_home: abs(&agents_home),
+            temp_dir: abs(dir.path()),
+            path_dirs: Vec::new(),
+            resolved_binaries: vec![abs(Path::new("/bin/sh"))],
+        },
+    )
+    .expect("full mode yields rules");
+    let rules_path = dir.path().join("sandbox-rules.json");
+    fs::write(&rules_path, serde_json::to_string(&rules).expect("serialize rules")).expect("write rules");
+
+    let ready = task_dir.join("ready");
+    let go = task_dir.join("go");
+    let script = r#"touch "$1"; while [ ! -f "$2" ]; do sleep 0.02; done; cat "$3""#;
+    let child = Command::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("sandbox-exec")
+        .arg("--rules")
+        .arg(&rules_path)
+        .arg("--")
+        .arg("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .arg("sh")
+        .arg(&ready)
+        .arg(&go)
+        .arg(&copy)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start sandboxed process");
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !ready.exists() {
+        assert!(Instant::now() < deadline, "the sandboxed process did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let replacement = run_config.join("replacement.toml");
+    fs::write(&replacement, "after\n").expect("write replacement");
+    fs::rename(&replacement, &copy).expect("rename replacement over the copy");
+    let new_inode = fs::metadata(&copy).expect("metadata").ino();
+    assert_ne!(old_inode, new_inode, "the rename must replace the inode");
+    fs::write(&go, "go").expect("release the sandboxed process");
+
+    let output = child.wait_with_output().expect("wait for sandboxed process");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "sandboxed read failed: {stderr}");
+    assert_eq!(String::from_utf8(output.stdout).expect("utf8 stdout"), "after\n");
+}
+
 #[test]
 fn signal_scope_blocks_signaling_process_outside_sandbox() {
     let dir = tempfile::tempdir().expect("tempdir");
