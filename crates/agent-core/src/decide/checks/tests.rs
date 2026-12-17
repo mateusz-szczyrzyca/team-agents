@@ -1492,13 +1492,26 @@ fn an_allowance_holds_only_while_the_file_gains_lines() {
 // and adds no weakening line.
 #[test]
 fn an_allowance_is_kept_while_no_more_base_lines_are_taken_out() {
-    let cases: Vec<(&str, &[&str], &[&str], &[&str], bool)> = vec![
-        ("the same lines out, lines added", &["a", "b"], &["a", "b"], &["x"], true),
+    type Case<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [&'a str], bool);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "the same lines out, lines added",
+            &["a", "b"],
+            &["a", "b"],
+            &["x"],
+            true,
+        ),
         ("fewer lines out", &["a", "b"], &["a"], &[], true),
         ("another line out", &["a", "b"], &["a", "c"], &[], false),
         ("a line out twice", &["a", "b"], &["a", "a"], &[], false),
         ("no line out now", &["a", "b"], &[], &[], true),
-        ("a weakening line added", &["a", "b"], &["a", "b"], &["    #[ignore]"], false),
+        (
+            "a weakening line added",
+            &["a", "b"],
+            &["a", "b"],
+            &["    #[ignore]"],
+            false,
+        ),
         ("a return added", &["a", "b"], &["a", "b"], &["return;"], false),
     ];
     for (case, at_allowance, now, added, kept) in cases {

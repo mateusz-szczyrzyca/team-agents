@@ -132,7 +132,10 @@ async fn an_allowance_holds_after_a_fix_that_rewrites_only_the_rounds_own_lines(
     )
     .await;
 
-    assert_eq!(asked, 1, "a fix that only reworks the round's own lines must not ask again");
+    assert_eq!(
+        asked, 1,
+        "a fix that only reworks the round's own lines must not ask again"
+    );
     assert!(in_review, "the item must go to review");
 }
 
