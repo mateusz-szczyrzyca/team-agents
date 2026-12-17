@@ -102,7 +102,7 @@ async fn github_access_command_checks_follow_policy_and_create_empty_gh_director
     .unwrap();
     for access in [AgentAccess::Inherit, AgentAccess::Read, AgentAccess::None] {
         let task = dir.path().join(format!("{access:?}"));
-        let env: BTreeMap<_, _> = super::super::check_environment_with_access(
+        let environment = super::super::check_environment_with_access(
             &secrets,
             &binary,
             &[],
@@ -114,11 +114,22 @@ async fn github_access_command_checks_follow_policy_and_create_empty_gh_director
             &identity,
         )
         .await
-        .unwrap()
-        .env
-        .into_iter()
-        .map(|(name, value)| (name.as_str().to_owned(), value))
-        .collect();
+        .unwrap();
+        let expected_removals = if access == AgentAccess::Inherit {
+            vec![]
+        } else {
+            vec![
+                env_name("GH_TOKEN").unwrap(),
+                env_name("GITHUB_TOKEN").unwrap(),
+                env_name("GIT_CONFIG_PARAMETERS").unwrap(),
+            ]
+        };
+        assert_eq!(environment.remove, expected_removals);
+        let env: BTreeMap<_, _> = environment
+            .env
+            .into_iter()
+            .map(|(name, value)| (name.as_str().to_owned(), value))
+            .collect();
         let expected = match access {
             AgentAccess::Inherit => Some("write-token"),
             AgentAccess::Read => Some("read-token"),
