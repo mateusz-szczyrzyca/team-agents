@@ -2235,6 +2235,8 @@ team-20261111-153000-t5m8  team-agents  autopilot  1 pending, 1 in progress, 0 i
   tasks: 2 running, 1 waiting, 1 with questions, 2 done; questions number 2 wait for answers (claude-1, task-20261111-153002-k3x9)
 ```
 
+An open round with coding runs also says how much of their run time workers did: `, workers 6m of 48m (12%)`
+
 `agent status --running` keeps a team with an open round or any task running or waiting for human answers. A team
 without an open round shows `no open round`, its running tasks and tasks with questions, then its task count:
 
