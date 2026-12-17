@@ -40,10 +40,16 @@ pub(super) fn environment(access: AgentAccess, secrets: &Secrets, task_dir: &Pat
     Ok(changes)
 }
 
-/// Creates the task-local gh login directory only for restricted access.
+/// Clears previous logins before creating the task-local restricted gh configuration.
 pub(super) async fn prepare_directory(access: AgentAccess, task_dir: &Path) -> Result<(), RunError> {
     if access != AgentAccess::Inherit {
         let path = task_dir.join("gh-empty");
+        match tokio::fs::remove_dir_all(&path).await {
+            Ok(()) => {}
+            // A first launch has no directory yet; its desired initial state is already empty.
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => return Err(RunError::LayDown { path, source }),
+        }
         tokio::fs::create_dir_all(&path)
             .await
             .map_err(|source| RunError::LayDown { path, source })?;
