@@ -82,7 +82,7 @@ async fn fixture(sleeping: bool) -> (Daemon, Owner, crate::daemon::owner::fixtur
         .team_create(&NewTeam {
             id: team.clone(),
             repo: found.repo().clone(),
-            lead: Some("inv-1".parse().unwrap()),
+            lead: Some("inv-opus".parse().unwrap()),
             members,
         })
         .await
@@ -143,7 +143,7 @@ async fn a_round_waiting_for_nothing_with_no_sleeping_member_wakes_the_lead() {
     owner.wake_nothing_rounds(&team).await.unwrap();
     let messages = chats(&daemon);
     assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0]["to"], "inv-1");
+    assert_eq!(messages[0]["to"], "inv-opus");
 }
 
 #[tokio::test]
