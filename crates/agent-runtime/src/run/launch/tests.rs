@@ -724,6 +724,85 @@ mod sandbox_prepare_tests {
         );
     }
 
+    // Rule (#868): a repository without origin warns once for the run's branch: the fetch of that branch failed.
+    #[tokio::test]
+    async fn a_start_without_origin_warns_once_for_the_run_branch() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        git_out(&worktree, &["init", "--quiet", "--initial-branch=master"]);
+        git_out(
+            &worktree,
+            &identity()
+                .iter()
+                .chain(["commit", "--allow-empty", "--quiet", "-m", "first"].iter())
+                .copied()
+                .collect::<Vec<_>>(),
+        );
+        git_out(&worktree, &["checkout", "--quiet", "-b", RUN_BRANCH]);
+
+        let (parts, job, mut ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        ctx.base_branch = Some(branch_name("master"));
+
+        let events = prepare_logging(&parts, &job, &ctx).await;
+
+        let warnings = events
+            .iter()
+            .filter(|event| {
+                event.level == tracing::Level::WARN
+                    && event.fields.get("branch").map(String::as_str) == Some(RUN_BRANCH)
+                    && event.message() == "fetch before a sandboxed start failed"
+            })
+            .count();
+        assert_eq!(
+            warnings,
+            1,
+            "the failed fetch of the run's branch must be warned once:\n{}",
+            summary(&events)
+        );
+    }
+
+    // Rule (#868): a branch that origin does not have is noted once, as a debug record of the run's branch.
+    #[tokio::test]
+    async fn a_start_whose_branch_is_not_on_origin_notes_the_absence_once() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let origin = dir.path().join("origin.git");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        worktree_with_origin(dir.path(), &origin, &worktree);
+        run_branch(&worktree);
+
+        let (parts, job, mut ctx) =
+            setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        ctx.base_branch = Some(branch_name("master"));
+
+        let events = prepare_logging(&parts, &job, &ctx).await;
+
+        let notes = events
+            .iter()
+            .filter(|event| {
+                event.level == tracing::Level::DEBUG
+                    && event.fields.get("branch").map(String::as_str) == Some(RUN_BRANCH)
+                    && event.message() == "branch is not on origin yet"
+            })
+            .count();
+        assert_eq!(
+            notes,
+            1,
+            "the branch that origin does not have must be noted once:\n{}",
+            summary(&events)
+        );
+    }
+
     #[tokio::test]
     async fn a_sandboxed_start_makes_a_keep_directory_in_each_branch_directory() {
         let dir = outside_tmp_dir();
