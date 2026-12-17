@@ -1223,7 +1223,7 @@ refused for the item, not a path the task list allows, not a path the human allo
 subject (`Subject::Commit`), up to the head they did it at (no head recorded: the commits that are in the round now,
 `commits::inherit_refusals` for a refusal and `settle` for an allowance). Those commits are recorded as allowed or refused
 subjects of their own, and for a file with no head the head they are covered up to is snapshotted (`covered_at`), so that
-a commit added later is a finding of its own and the old allowance may be taken back when the file changes again without
+a commit added later is a finding of its own and the old allowance may be taken back when the file takes out further lines of the base without
 asking about them again. The checks ask about what is left in one question, after those of the other issues, with each
 commit's subject, its author (`git log --format=%an`) and the lines it added to and took out of the test
 (`decide::checks::commits::describe`), and say what was allowed before. The allowance is kept by the commit and the path in

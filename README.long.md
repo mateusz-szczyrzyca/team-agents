@@ -2832,6 +2832,10 @@ The version raise this rule asks for is not a change of a protected file: when `
 differs between the base and the tip, you are not asked about it, and a raise made after you allowed the file does not take
 your allowance back. A manifest diff that changes any other line as well (a dependency, a feature) is asked as before.
 
+An allowance you gave for a test file holds while the round takes out of it no line of `main` beyond those you allowed, and
+no line it adds weakens a test. A fix pass that only reworks the round's own lines in that file does not ask you again; one
+that takes out another line of `main`, or weakens a test, takes the allowance back and asks you again.
+
 The same checks read three more things in the round's added lines. A line of a test file (a file of `test_paths`) or of
 `build.rs` that ends the process running it — `process::exit(`, `libc::exit(`, `libc::_exit(`, or `os.Exit(` in Go — lets the
 test pass without checking anything, so it goes back to the team. A `cfg` attribute other than `#[cfg(test)]` on the line before a
