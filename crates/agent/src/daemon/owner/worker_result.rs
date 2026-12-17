@@ -1345,6 +1345,7 @@ impl Owner {
         }
         if let Some(outcome) = self.settle_owned_request(pending, status, &summary, &notice).await? {
             if matches!(outcome, OwnedOutcome::Applied | OwnedOutcome::Replay) {
+                self.checklist_answered(pending, settlement);
                 // The bus put the notice on the requester's session itself: a waiting solo task is woken to read it.
                 self.note_message_to(&pending.requester_task);
                 self.rate_by_harness(pending, settlement, checked.step).await;
@@ -1380,7 +1381,10 @@ impl Owner {
         ];
         match self.carry_answer_jobs(pending, jobs).await? {
             AnswerJobs::Retry => return Ok(false),
-            AnswerJobs::Carried => self.rate_by_harness(pending, settlement, checked.step).await,
+            AnswerJobs::Carried => {
+                self.checklist_answered(pending, settlement);
+                self.rate_by_harness(pending, settlement, checked.step).await;
+            }
             AnswerJobs::Dropped => {}
         }
         if let (Settlement::Brought { commit }, Some(step)) = (settlement, checked.step) {
@@ -1441,7 +1445,7 @@ impl Owner {
             .unwrap_or_else(|| NO_OUTPUT.to_owned());
         let files = checked.files.join(", ");
         let (status, text) = match settlement {
-            Settlement::Report => (DelegationStatus::Done, pending.summary.clone()),
+            Settlement::Report => (DelegationStatus::Done, self.report_words(pending)?),
             Settlement::Brought { commit } => (
                 DelegationStatus::Done,
                 crate::daemon::team::worker_result_brought(texts, &pending.worker, &step, commit, &files, &tail)?,

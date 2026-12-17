@@ -934,6 +934,8 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::WorkerRequestEnded,
             LogEvent::GateTriageAsked,
             LogEvent::GateTriageNotAsked,
+            LogEvent::ReviewChecklistAsked,
+            LogEvent::ReviewChecklistEnded,
             LogEvent::TaskAgentChanged,
             LogEvent::TaskWaitForFreeAgent,
             LogEvent::WorktreeSwitched,
@@ -1685,6 +1687,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     super::per_item_merge_up_to_date::record_per_item_merge_events(&mut observed).await;
     super::per_item_release::record_per_item_release_events(&mut observed).await;
     crate::daemon::owner::gate::triage::tests::record_gate_triage_events(&mut observed).await;
+    super::worker_checklist_tests::record_review_checklist_events(&mut observed).await;
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.db");
