@@ -110,13 +110,8 @@ impl Settings {
     /// [`SettingsError::MissingConfig`], [`SettingsError::Read`], [`SettingsError::NotUtf8`], [`SettingsError::TooLarge`],
     /// or [`SettingsError::Config`].
     pub async fn load_config(home: &Home) -> Result<Config, SettingsError> {
-        let config_path = home.config_file();
-        let config = read_text(&config_path, MAX_CONFIG_BYTES)
-            .await?
-            .ok_or_else(|| SettingsError::MissingConfig {
-                path: config_path.clone(),
-            })?;
-        Config::from_toml_str(&config.text).map_err(|source| SettingsError::Config {
+        let (config_path, text) = read_config_text(home).await?;
+        Config::from_toml_str(&text).map_err(|source| SettingsError::Config {
             path: config_path,
             source,
         })
@@ -212,6 +207,28 @@ async fn check_sandbox_extra_paths(
             path: config_path_for_err,
             source,
         })
+}
+
+/// Reads the daemon's copy of `agents.toml` when it exists, and falls back to `agents.toml` of the home when the copy
+/// is missing or cannot be opened (a run started by an older daemon, or a sandbox without the copy). Returns the path
+/// the text came from so errors name the file that was parsed.
+async fn read_config_text(home: &Home) -> Result<(PathBuf, String), SettingsError> {
+    let copy_path = home.run_config_file();
+    match read_text(&copy_path, MAX_CONFIG_BYTES).await {
+        Ok(Some(file)) => return Ok((copy_path, file.text)),
+        Ok(None) => {}
+        // An older daemon granted `agents.toml` but not `run-config/`, so opening the copy is refused: fall back to
+        // the file that run can read, as before the copy existed.
+        Err(SettingsError::Read { source, .. }) if source.kind() == std::io::ErrorKind::PermissionDenied => {}
+        Err(error) => return Err(error),
+    }
+    let config_path = home.config_file();
+    let config = read_text(&config_path, MAX_CONFIG_BYTES)
+        .await?
+        .ok_or_else(|| SettingsError::MissingConfig {
+            path: config_path.clone(),
+        })?;
+    Ok((config_path, config.text))
 }
 
 /// Reads the file at `path`, at most `limit` bytes of it; `None` when there is no such file.
