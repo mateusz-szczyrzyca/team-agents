@@ -404,10 +404,23 @@ fn access_gate(settings: &Settings, owner_token: ControlToken, run_tokens: RunTo
     Arc::new(access::AccessGate::new(owner_token, requirement, run_tokens))
 }
 
+/// The mode of the daemon's configuration copy: only its owner reads it, like the secrets file.
+const RUN_CONFIG_MODE: u32 = 0o600;
+
 /// Writes the exact `agents.toml` text the daemon parsed to `run-config/agents.toml`, creating the directory when it
 /// is missing, so in-run commands read the configuration the daemon runs with.
-async fn write_run_config_copy(_home: &Home, _text: &str) -> Result<(), DaemonError> {
-    Ok(())
+async fn write_run_config_copy(home: &Home, text: &str) -> Result<(), DaemonError> {
+    let directory = home.run_config_dir();
+    if let Err(source) = tokio::fs::create_dir_all(&directory).await {
+        return Err(DaemonError::RunConfigDir {
+            path: directory,
+            source,
+        });
+    }
+    let path = home.run_config_file();
+    replace_text_file(&path, text, RUN_CONFIG_MODE)
+        .await
+        .map_err(|source| DaemonError::RunConfigCopy { path, source })
 }
 
 /// Runs the daemon with either the process-wide logging layer supplied by the command or a scoped test layer.
@@ -423,7 +436,9 @@ async fn run_with_rng_and_log_layer(
     installed_log_layer: Option<HistoryLayer>,
 ) -> Result<(), DaemonError> {
     let store = open_store(&setup.home).await?;
-    let settings = Arc::new(Settings::load(&setup.home).await?);
+    let (loaded, config_text) = Settings::load_with_config_text(&setup.home).await?;
+    write_run_config_copy(&setup.home, &config_text).await?;
+    let settings = Arc::new(loaded);
     let log_layer = daemon_log_layer(&settings, &setup, installed_log_layer);
     let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(log_layer.clone()).into();
     let daemon_texts = load_daemon_texts(&setup, &settings).await?;
