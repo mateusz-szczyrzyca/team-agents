@@ -4,7 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use agent_core::ids::{ItemId, TaskId, TeamId};
+use agent_core::ids::{ItemId, RoundId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::local_time::Zone;
 use agent_core::round_work::DraftPull;
@@ -270,10 +270,23 @@ pub(crate) fn team_body_with_plans(
     facts: &PrFacts,
     task_plans: &BTreeMap<TaskId, String>,
 ) -> Option<Markup> {
-    team_body_with_pool(state, id, zone, now, facts, task_plans, &Html::new().finish())
+    let history = HistoryBlocks {
+        pool: Html::new().finish(),
+        worker_time: BTreeMap::new(),
+    };
+    team_body_with_pool(state, id, zone, now, facts, task_plans, &history)
 }
 
-/// One team's page with an optional pool-worker table below its people.
+/// Optional history-backed blocks loaded once for a team page.
+#[derive(Debug)]
+pub(crate) struct HistoryBlocks {
+    /// Pool-worker table displayed below the team's people.
+    pub(crate) pool: Markup,
+    /// Worker-time summaries of the team's open rounds.
+    pub(crate) worker_time: BTreeMap<RoundId, String>,
+}
+
+/// One team's page with its pool-worker table and open rounds' worker time.
 pub(crate) fn team_body_with_pool(
     state: &State,
     id: &TeamId,
@@ -281,7 +294,7 @@ pub(crate) fn team_body_with_pool(
     now: Option<Timestamp>,
     facts: &PrFacts,
     task_plans: &BTreeMap<TaskId, String>,
-    pool: &Markup,
+    history: &HistoryBlocks,
 ) -> Option<Markup> {
     let team = state.team(id)?;
     let mut html = Html::new();
@@ -302,14 +315,22 @@ pub(crate) fn team_body_with_pool(
     for (role, member) in people {
         crew_row(&mut html, role, member, task_plans.get(member.task()));
     }
-    html.raw("</tbody></table>").trusted(pool);
+    html.raw("</tbody></table>").trusted(&history.pool);
     html.raw("<h2>Items</h2><table id=\"items\"><thead><tr><th>Item</th><th>Title</th><th>Status</th><th>Plan</th><th>Pull request</th></tr></thead><tbody>");
     for item in team.task_list().list().items() {
         item_row(&mut html, item, team.item(item.id), team, facts);
     }
     html.raw("</tbody></table><h2>Rounds</h2><table id=\"round-list\"><thead><tr><th>Round</th><th>Item</th><th>State</th><th>Pull request</th><th>Opened</th></tr></thead><tbody>");
     for round in team.rounds() {
-        round_row(&mut html, team, round, zone, now, facts);
+        round_row(
+            &mut html,
+            team,
+            round,
+            zone,
+            now,
+            facts,
+            history.worker_time.get(round.id()).map(String::as_str),
+        );
     }
     html.raw("</tbody></table></section>");
     Some(html.finish())
@@ -455,11 +476,22 @@ fn pull_request_label(html: &mut Html, number: PrNumber, facts: &PrFacts) {
 }
 
 /// Writes one round of a team: its link, its item, its state, its pull request and when it was opened.
-fn round_row(html: &mut Html, team: &Team, round: &Round, zone: Zone, now: Option<Timestamp>, facts: &PrFacts) {
+fn round_row(
+    html: &mut Html,
+    team: &Team,
+    round: &Round,
+    zone: Zone,
+    now: Option<Timestamp>,
+    facts: &PrFacts,
+    worker_time: Option<&str>,
+) {
     html.raw("<tr data-round=\"")
         .attr(round.id().as_str())
         .raw("\"><td data-label=\"Round\">");
     round_link(html, round.id().as_str());
+    if let Some(text) = worker_time {
+        html.raw("<p>").text(text).raw("</p>");
+    }
     html.raw("</td><td data-label=\"Item\">");
     match round.item() {
         Some(item) => {

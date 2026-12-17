@@ -36,6 +36,7 @@ mod tasks;
 mod teams;
 mod teams_now;
 mod when;
+mod worker_time;
 mod worktrees;
 
 mod stats;
