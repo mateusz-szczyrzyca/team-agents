@@ -642,9 +642,9 @@ fn guard_git(directory: &Path) -> Result<Git, Unjudged> {
 enum Judgment {
     /// No check refuses or needs a warning.
     Allowed,
-    /// The worker check failed open while all other checks allowed the commit.
+    /// The worker or the step check failed open while all other checks allowed the commit.
     Warning(String),
-    /// At least one check refused; the text also includes any worker warning.
+    /// At least one check refused; the text also includes any worker or step warning.
     Refused(String),
 }
 
@@ -678,7 +678,12 @@ async fn judge(environment: &Environment, message_file: &Path, run_dir: Option<&
         CommitKind::New
     };
     let git = guard_git(directory)?;
-    let step = step_refusal(directory, &message).await?;
+    // A plan the guard cannot read or parse leaves only the steps unjudged: the frozen tests and the merges do not
+    // depend on it, so one bad line of the agent's plan does not switch the whole guard off (#965).
+    let (step, step_warning) = match step_refusal(directory, &message).await {
+        Ok(step) => (step, None),
+        Err(error) => (None, Some(step_warning(&error))),
+    };
     let bus = AgentBus::new(config.binaries().agentbus.clone(), home.absolute_root().clone());
     let worker_result = checked_worker_refusal(
         WorkerGuard {
@@ -710,17 +715,15 @@ async fn judge(environment: &Environment, message_file: &Path, run_dir: Option<&
             foreign_merge(&git, &repo.base_branch, environment.publication()).await?,
         )
     };
+    let mut told: Vec<String> = [step_warning, worker_warning].into_iter().flatten().collect();
     if step.is_none() && worker.is_none() && frozen.is_none() && foreign.is_none() {
-        return Ok(match worker_warning {
-            Some(warning) => Judgment::Warning(warning),
-            None => Judgment::Allowed,
+        return Ok(if told.is_empty() {
+            Judgment::Allowed
+        } else {
+            Judgment::Warning(told.join("\n"))
         });
     }
     let texts = HarnessPrompts::load(&prompts_dir, config.language()).await?;
-    let mut told = Vec::new();
-    if let Some(warning) = worker_warning {
-        told.push(warning);
-    }
     if let Some(merged) = foreign.as_ref() {
         told.push(foreign_merge_text(&texts, merged, &repo.base_branch)?);
         if let Err(error) = note_foreign_merge(&home, &task, run_dir, merged, &repo.base_branch).await {
@@ -742,6 +745,14 @@ async fn judge(environment: &Environment, message_file: &Path, run_dir: Option<&
         told.push(step_refusal_text(&texts, &refusal)?);
     }
     Ok(Judgment::Refused(told.join("\n")))
+}
+
+/// Reports a plan the step check could not read or parse while retaining the other checks' decisions.
+fn step_warning(error: &Unjudged) -> String {
+    format!(
+        "agent guard-commit: the steps of this commit were not judged ({}); other commit checks still apply",
+        error_chain(error)
+    )
 }
 
 /// Reports the worker-only failure while retaining the other checks' decisions.
