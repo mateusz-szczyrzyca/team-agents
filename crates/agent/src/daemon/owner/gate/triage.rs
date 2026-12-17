@@ -71,7 +71,7 @@ pub(in crate::daemon::owner) struct TriageRequest {
     pub(in crate::daemon::owner) text: String,
 }
 
-/// Makes the request of a gate triage on the bus and returns its number, or why the bus did not take it.
+/// Makes a step-less worker request on the bus and returns its number, or why the bus did not take it.
 pub(in crate::daemon::owner) async fn ask_triage(request: TriageRequest) -> Result<RequestId, TriageRefusal> {
     let Some(branch) = request.git.current_branch().await.map_err(TriageRefusal::Branch)? else {
         return Err(TriageRefusal::NoBranch);

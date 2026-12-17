@@ -2,12 +2,15 @@
 //! holds the round for the report up to `[workers] checklist_minutes`. The report reaches the lead as the answer to the
 //! request, worded by `words_of`; what to do next is decided by `agent_core::decide::checklist`.
 
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::str::FromStr;
 
 use crate::daemon::team::NoticeRenderError;
 use agent_core::config::{AbsolutePath, Program};
 use agent_core::decide::checklist::{ChecklistState, ChecklistStep, checklist_step, checklist_title};
+use agent_core::decide::round::Stage;
 use agent_core::ids::TaskId;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables};
@@ -23,9 +26,18 @@ use super::PublishError;
 use super::checks::{Held, Reviewing};
 use super::publish::Site;
 
+/// In-memory bookkeeping of the checklists this daemon asked or ended as `not_asked`; empty after a restart.
+#[derive(Debug, Default)]
+pub(in crate::daemon::owner) struct State {
+    /// Requests this daemon made for passes of rounds, with when each was asked and its title.
+    asked: HashMap<RequestId, (Timestamp, String)>,
+    /// Passes (`(task, title)`) whose checklist already ended as `not_asked`, so later looks do not retry or log again.
+    not_asked: HashSet<(TaskId, String)>,
+}
+
 /// How a checklist ended, as the log names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Outcome {
+enum Outcome {
     /// The worker's report came back and went to the lead.
     Reported,
     /// The worker's request failed or could not be done.
@@ -39,7 +51,7 @@ pub(super) enum Outcome {
 impl Outcome {
     /// The name of the outcome in the `outcome` field of `review_checklist_ended`.
     #[must_use]
-    pub(super) const fn as_str(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Reported => "reported",
             Self::Failed => "failed",
@@ -49,16 +61,21 @@ impl Outcome {
     }
 }
 
-/// Whole minutes from `asked` to `now`; `None` when the clock went back, because then the age is unknown.
-fn minutes_since(now: Timestamp, asked: Timestamp) -> Option<u64> {
-    let elapsed = std::time::Duration::try_from(now.as_utc() - asked.as_utc()).ok()?;
-    Some(elapsed.as_secs() / 60)
+/// Whole minutes waited from `asked` to `now`; `0` when the clock went back, so a backwards jump does not skip the wait.
+fn waited_minutes(now: Timestamp, asked: Timestamp) -> u64 {
+    let delta = now.as_utc() - asked.as_utc();
+    if delta.is_negative() {
+        return 0;
+    }
+    delta.unsigned_abs().as_secs() / 60
 }
 
-/// Whole minutes waited from `asked` to `now`; `0` when the clock went back.
-#[cfg_attr(not(test), expect(dead_code, reason = "wired in the GREEN commit for finding 13"))]
-fn waited_minutes(_now: Timestamp, _asked: Timestamp) -> u64 {
-    u64::MAX
+/// The pass label of `stage` used in the checklist title and `review_checklist_asked` log field.
+fn stage_label(stage: Stage) -> Cow<'static, str> {
+    match stage {
+        Stage::First => Cow::Borrowed("first round"),
+        Stage::Fixing { pass, .. } => Cow::Owned(format!("fix pass {pass}")),
+    }
 }
 
 /// The outcome a finished request has, or `None` while it is still out.
@@ -78,13 +95,9 @@ fn newest_checklist<'a>(entries: &'a [HelperEntry], task: &TaskId, title: &str) 
         .max_by_key(|entry| entry.id.number())
 }
 
-/// Writes `review_checklist_ended` for a round whose checklist did not reach the lead: `request` is named when one was made.
-pub(in crate::daemon::owner) fn log_not_reported(
-    task: &TaskId,
-    request: Option<RequestId>,
-    outcome: Outcome,
-    error: Option<&str>,
-) {
+/// Writes `review_checklist_ended` for a round whose checklist finished, timed out or was not asked: `request` is
+/// named when one was made.
+fn log_ended(task: &TaskId, request: Option<RequestId>, outcome: Outcome, error: Option<&str>) {
     if let Some(request) = request {
         tracing::info!(
             event = LogEvent::ReviewChecklistEnded.as_str(),
@@ -135,7 +148,7 @@ impl Owner {
     /// The words of a report to the lead: the worker's summary as it is, or, for a request of a checklist this daemon made,
     /// the checklist report that tells the lead what to do.
     pub(in crate::daemon::owner) fn report_words(&self, pending: &Pending) -> Result<String, NoticeRenderError> {
-        let Some((_, title)) = self.checklists_asked.get(&pending.request) else {
+        let Some((_, title)) = self.checklists.asked.get(&pending.request) else {
             return Ok(pending.summary.clone());
         };
         Ok(self.parts.team_texts.render(
@@ -149,18 +162,22 @@ impl Owner {
     /// Ends the checklist of a request whose answer went to the lead: the report is logged with its outcome, and the
     /// request is forgotten, so that a later look does not log it again.
     pub(in crate::daemon::owner) fn checklist_answered(&mut self, pending: &Pending, settlement: &Settlement) {
-        if self.checklists_asked.remove(&pending.request).is_none() {
+        if self.checklists.asked.remove(&pending.request).is_none() {
             return;
         }
         let outcome = match settlement {
             Settlement::Report => Outcome::Reported,
-            _ => Outcome::Failed,
+            Settlement::Brought { .. }
+            | Settlement::Conflict { .. }
+            | Settlement::Again { .. }
+            | Settlement::Returned { .. }
+            | Settlement::ReturnedAfterTries { .. } => Outcome::Failed,
         };
-        log_not_reported(&pending.requester_task, Some(pending.request), outcome, None);
+        log_ended(&pending.requester_task, Some(pending.request), outcome, None);
     }
 
-    /// Asks a worker for the checklist of the round's pass `stage` (`first round` or `fix pass N`), or reads the request
-    /// already made for it, before the round goes to its review.
+    /// Asks a worker for the checklist of the round's pass `stage` (`Stage::First` or `Stage::Fixing`), or reads the
+    /// request already made for it, before the round goes to its review.
     ///
     /// `Ok(None)` lets the round go on; `Ok(Some(Held::Checklist))` holds it until the report comes or the wait is over.
     /// The checklist never replaces the review or the checks before it.
@@ -171,7 +188,7 @@ impl Owner {
         &mut self,
         site: Site<'_>,
         reviewing: &Reviewing<'_>,
-        stage: &str,
+        stage: &Stage,
         now: Timestamp,
     ) -> Result<Option<Held>, PublishError> {
         let lead = site.lead;
@@ -193,7 +210,27 @@ impl Owner {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(", ");
-        let title = checklist_title(&items, stage);
+        let stage_name = stage_label(*stage);
+        let title = checklist_title(&items, &stage_name);
+        let pass_key = (lead.task.clone(), title.clone());
+        if self.checklists.not_asked.contains(&pass_key) {
+            return Ok(None);
+        }
+        let worktree_path = self.parts.store.home().worktree_dir(&lead.repo, &lead.task);
+        let checklist_path = worktree_path.join(checklist.as_str());
+        let file_missing = match tokio::fs::metadata(&checklist_path).await {
+            Ok(meta) if meta.is_file() => None,
+            Ok(_) => Some("the checklist path in the worktree is not a regular file".to_owned()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                Some("the checklist file is missing in the worktree".to_owned())
+            }
+            Err(err) => Some(format!("cannot read checklist metadata: {err}")),
+        };
+        if let Some(reason) = file_missing {
+            self.checklists.not_asked.insert(pass_key);
+            log_ended(&lead.task, None, Outcome::NotAsked, Some(&reason));
+            return Ok(None);
+        }
         let entries = self
             .parts
             .bus
@@ -209,9 +246,10 @@ impl Owner {
             Some(entry) if finished(entry.status).is_some() => ChecklistState::Ended,
             Some(entry) => ChecklistState::Out {
                 waited_minutes: self
-                    .checklists_asked
+                    .checklists
+                    .asked
                     .get(&entry.id)
-                    .and_then(|(asked, _)| minutes_since(now, *asked)),
+                    .map(|(asked, _)| waited_minutes(now, *asked)),
             },
         };
         match checklist_step(status, limit) {
@@ -228,9 +266,9 @@ impl Owner {
                     base: &base,
                     title: &title,
                     items: &items,
-                    stage,
+                    stage: &stage_name,
                 };
-                Box::pin(self.ask_checklist(site, reviewing, &ask, now)).await
+                Box::pin(self.ask_checklist(site, reviewing, &worktree_path, &ask, now)).await
             }
         }
     }
@@ -238,18 +276,18 @@ impl Owner {
     /// Ends the checklist of a request the round goes on without. A finished report is logged when its answer goes to the
     /// lead; a failure and a wait that ran out are logged here, once, and the request is forgotten.
     fn end_checklist(&mut self, task: &TaskId, entry: &HelperEntry) {
-        if !self.checklists_asked.contains_key(&entry.id) {
+        if !self.checklists.asked.contains_key(&entry.id) {
             return;
         }
         match finished(entry.status) {
             Some(Outcome::Reported) => {}
             Some(outcome) => {
-                self.checklists_asked.remove(&entry.id);
-                log_not_reported(task, Some(entry.id), outcome, None);
+                self.checklists.asked.remove(&entry.id);
+                log_ended(task, Some(entry.id), outcome, None);
             }
             None => {
-                self.checklists_asked.remove(&entry.id);
-                log_not_reported(task, Some(entry.id), Outcome::TimedOut, None);
+                self.checklists.asked.remove(&entry.id);
+                log_ended(task, Some(entry.id), Outcome::TimedOut, None);
             }
         }
     }
@@ -259,20 +297,11 @@ impl Owner {
         &mut self,
         site: Site<'_>,
         reviewing: &Reviewing<'_>,
+        worktree_path: &Path,
         ask: &Ask<'_>,
         now: Timestamp,
     ) -> Result<Option<Held>, PublishError> {
         let lead = site.lead;
-        let worktree_path = self.parts.store.home().worktree_dir(&lead.repo, &lead.task);
-        if !worktree_path.join(ask.checklist.as_str()).is_file() {
-            log_not_reported(
-                &lead.task,
-                None,
-                Outcome::NotAsked,
-                Some("the checklist file is missing in the worktree"),
-            );
-            return Ok(None);
-        }
         let text = self.parts.team_texts.render(
             TeamPrompt::ReviewChecklistRequest,
             &Variables::new()
@@ -299,13 +328,13 @@ impl Owner {
             requester: lead.agent.clone(),
             task: lead.task.clone(),
             repo: lead.repo.clone(),
-            worktree: absolute_of(&worktree_path)?,
+            worktree: absolute_of(worktree_path)?,
             dispatcher,
             text,
         };
         match ask_triage(request).await {
             Ok(request_id) => {
-                self.checklists_asked.insert(request_id, (now, ask.title.to_owned()));
+                self.checklists.asked.insert(request_id, (now, ask.title.to_owned()));
                 tracing::info!(
                     event = LogEvent::ReviewChecklistAsked.as_str(),
                     task = %lead.task,
@@ -318,7 +347,10 @@ impl Owner {
             }
             Err(refusal) => {
                 let error = error_chain(&refusal);
-                log_not_reported(&lead.task, None, Outcome::NotAsked, Some(error.as_str()));
+                self.checklists
+                    .not_asked
+                    .insert((lead.task.clone(), ask.title.to_owned()));
+                log_ended(&lead.task, None, Outcome::NotAsked, Some(error.as_str()));
                 Ok(None)
             }
         }

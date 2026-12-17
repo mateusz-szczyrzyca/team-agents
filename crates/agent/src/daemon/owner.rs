@@ -906,10 +906,10 @@ pub(super) struct Owner {
     gate_triages: JoinSet<Result<agent_runtime::agentbus::RequestId, gate::triage::TriageRefusal>>,
     /// The member of each triage in `gate_triages`, by the id of its task.
     gate_triage_members: HashMap<tokio::task::Id, gate::triage::TriageMember>,
-    /// The checklist requests this daemon made for the passes of rounds, with when it asked and the title the report is
-    /// worded with. Empty after a restart: a request of an earlier daemon is found on the bus, but its report goes out
-    /// bare.
-    checklists_asked: HashMap<agent_runtime::agentbus::RequestId, (agent_core::state::Timestamp, String)>,
+    /// The checklist requests this daemon made and the passes whose checklist was not asked; boxed to keep owner
+    /// lifecycle futures compact. Empty after a restart: a request of an earlier daemon is found on the bus, but its
+    /// report goes out bare.
+    checklists: Box<rounds::checklist::State>,
     /// Listings and results keyed by the exact round commits, without blocking the owner loop. Boxed to keep owner
     /// lifecycle futures compact.
     census_checks: Box<census::Comparisons>,
@@ -1093,7 +1093,7 @@ impl Owner {
             gate_answers: JoinSet::new(),
             gate_triages: JoinSet::new(),
             gate_triage_members: HashMap::new(),
-            checklists_asked: HashMap::new(),
+            checklists: Box::default(),
             census_checks: Box::new(census::Comparisons::default()),
             shift_tracking: Box::default(),
             gate: None,

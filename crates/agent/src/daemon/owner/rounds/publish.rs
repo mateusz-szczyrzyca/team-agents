@@ -1432,7 +1432,7 @@ impl Owner {
             pr: remote.number,
             description: &remote.body,
         };
-        if let Some(held) = Box::pin(self.check_before_publish(site, &reviewing, "first round", now)).await? {
+        if let Some(held) = Box::pin(self.check_before_publish(site, &reviewing, &Stage::First, now)).await? {
             return Ok(Attempt::Held(held));
         }
         self.finalize_opened_pull(site, &ids, ready, &remote).await?;
@@ -1453,7 +1453,7 @@ impl Owner {
         &mut self,
         site: Site<'_>,
         reviewing: &Reviewing<'_>,
-        stage: &str,
+        stage: &Stage,
         now: Timestamp,
     ) -> Result<Option<super::checks::Held>, PublishError> {
         if let Some(held) = Box::pin(self.checklist_before_review(site, reviewing, stage, now)).await? {
@@ -1663,8 +1663,10 @@ impl Owner {
             pr: pr.number,
             description: &before.body,
         };
-        let pass = self.fix_passes_of(site.team, fixing).max(1);
-        let stage = format!("fix pass {pass}");
+        let stage = Stage::Fixing {
+            pr: pr.number,
+            pass: NonZeroU32::MIN.saturating_add(count(self.fix_passes_of(site.team, fixing)).saturating_sub(1)),
+        };
         if let Some(held) = Box::pin(self.check_before_publish(site, &reviewing, &stage, now)).await? {
             return Ok(Attempt::Held(held));
         }

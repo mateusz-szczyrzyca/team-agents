@@ -8,7 +8,7 @@
 
 mod asleep;
 mod base_update;
-mod checklist;
+pub(super) mod checklist;
 mod checks;
 pub(super) mod cleanup;
 mod conflicts;
