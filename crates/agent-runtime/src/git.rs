@@ -3994,7 +3994,7 @@ mod tests {
                 Err(GitError::Unexpected {
                     operation: GitOperation::Fetch,
                     output
-                }) if output == " \\t\\n"
+                }) if output == " \t\n"
             ),
             "{result:?}"
         );
