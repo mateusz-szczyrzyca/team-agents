@@ -1373,7 +1373,7 @@ fn a_report_of_a_step_is_rated_used_by_the_harness() {
 }
 
 #[test]
-fn a_report_or_a_brought_result_without_a_step_is_not_rated() {
+fn a_brought_result_without_a_step_is_not_rated() {
     let brought = Settlement::Brought {
         commit: "abc123".to_owned(),
     };
