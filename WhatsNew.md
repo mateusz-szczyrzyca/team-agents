@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.365.0 · agent-core 0.311.0 · agent-runtime 0.261.0 — 17.12.2026 — PR #952
+
+### New features
+- [agent] [agent-core] [agent-runtime] `agent status` shows how much of an open round's coding time workers did, e.g. `, workers 6m of 48m (12%)`.
+
 ## agent-runtime 0.260.0 — 17.12.2026 — PR #951
 
 ### Bug fixes
