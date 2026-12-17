@@ -135,6 +135,103 @@ async fn a_round_waiting_for_nothing_wakes_its_sleeping_member_after_five_minute
     );
 }
 
+/// The round of [`fixture`] with the lead waiting after its done report instead of done, as in a live round.
+fn waiting_lead_round() -> (State, TeamId, RoundId) {
+    let mut state = team_state();
+    let team_id = team_id(0);
+    let round: RoundId = "round-20261119-090000-wait".parse().unwrap();
+    {
+        let mut team = state.team_mut(&team_id).unwrap();
+        let item = "1.1".parse().unwrap();
+        team.open_round(round.clone(), Some(item), at(10)).unwrap();
+        team.advance_item(item, in_progress()).unwrap();
+        team.begin_run(
+            &task(1),
+            NewRun {
+                id: run(1),
+                at: at(20),
+                session: None,
+                rounds: vec![round.clone()],
+            },
+        )
+        .unwrap();
+        let (_, mut lead) = team.find_mut(&task(1)).unwrap();
+        lead.transition(TaskStatus::Running).unwrap();
+        lead.end_run(at(30), LEAD_DONE).unwrap();
+        lead.transition(TaskStatus::Waiting).unwrap();
+    }
+    for number in [2, 3, 4] {
+        make_wait(&mut state, &team_id, number);
+    }
+    (state, team_id, round)
+}
+
+/// [`fixture`] with a waiting lead: the lead is first in the roster and in the round, so it must not take the wake.
+async fn fixture_with_waiting_lead() -> (Daemon, Owner, crate::daemon::owner::fixture::Sinks, TeamId, RoundId) {
+    let (state, team, round) = waiting_lead_round();
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    let secrets = daemon.home.root().join("secrets.toml");
+    std::fs::write(&secrets, "github_token = \"ghp_test_token_0123\"\n").unwrap();
+    std::fs::set_permissions(&secrets, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let (mut owner, sinks) = daemon.bare_owner().await;
+    owner.set_pulls(pulls_of(&owner).await.unwrap());
+    let found = owner.parts.state.team(&team).unwrap();
+    let members = found
+        .crew()
+        .roster()
+        .iter()
+        .map(|(_, member)| {
+            let name = member.agent().agent_name();
+            (
+                name,
+                NewMember {
+                    task: member.task().clone(),
+                    branch: format!("agents/{}/work", member.agent().agent_name()).parse().unwrap(),
+                    worktree: daemon.home.absolute_root().clone(),
+                    tier: BusTier::Normal,
+                    state: MemberState::Sleeping,
+                    provider: None,
+                },
+            )
+        })
+        .collect();
+    owner
+        .parts
+        .bus
+        .team_create(&NewTeam {
+            id: team.clone(),
+            repo: found.repo().clone(),
+            lead: Some("inv-opus".parse().unwrap()),
+            members,
+        })
+        .await
+        .unwrap();
+    (daemon, owner, sinks, team, round)
+}
+
+// The lead is first in the roster and in the round: the sleeping item holder must be woken, because the lead only
+// gets the wake when no member sleeps.
+#[tokio::test]
+async fn a_waiting_lead_does_not_take_the_wake_from_its_sleeping_member() {
+    let (daemon, mut owner, _sinks, team, round) = fixture_with_waiting_lead().await;
+    let wakes = Wakes::default();
+    let subscriber = tracing_subscriber::registry().with(wakes.clone());
+    async {
+        owner.wake_nothing_rounds(&team).await.unwrap();
+        daemon.clock.advance(time::Duration::seconds(300));
+        owner.wake_nothing_rounds(&team).await.unwrap();
+    }
+    .with_subscriber(subscriber)
+    .await;
+    let messages = chats(&daemon);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["to"], "claude-1");
+    let rows = wakes.0.lock().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get("round"), Some(&round.to_string()));
+    assert_eq!(rows[0].get("task"), Some(&task(2).to_string()));
+}
+
 #[tokio::test]
 async fn a_round_waiting_for_nothing_with_no_sleeping_member_wakes_the_lead() {
     let (daemon, mut owner, _sinks, team, _round) = fixture(false).await;
