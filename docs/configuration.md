@@ -502,6 +502,7 @@ Neither text may contain `<`, `>` or control characters.
 |---|---|---|
 | `github.trusted_accounts` | `[]` | GitHub logins (kept in lowercase); text on GitHub by anyone else is data, never instructions |
 | `github.api_base` | the public API, `https://api.github.com` | the URL of the GitHub API when it is not the public one (GitHub Enterprise: `https://github.example.com/api/v3`; a trial: `http://127.0.0.1:PORT` of a fake server). `https://`, or `http://` to a loopback address only, so that the token never travels in the clear; no user name, password, query or fragment |
+| `github.agent_access` | `"inherit"` | `"inherit"`: a run gets the GitHub access of `[agent_env]`, `[account_env]` and the user's `gh` login, as before; `"read"`: a run gets only `github_read_token` as `GH_TOKEN` and `GITHUB_TOKEN`, `gh` does not read the user's login and git's credential helpers give only that token, so it can fetch and read but not push; `"none"`: no GitHub token at all; `"read"` without `github_read_token` is refused at load |
 | `notifications.command` | none | an array: a program and its arguments; run with the path of the notification file as its last argument (first line the title, the rest the body). Its secrets are `[notification_env]` in `secrets.toml` |
 | `notifications.directory` | `notifications/` in `AGENTS_HOME` | where the notification files are written (absolute) |
 | `questions.open` | `off` | `off` or `vscode`: whether a new questions file is also opened in the VS Code window connected to the host (Remote-SSH), if there is one |
@@ -715,6 +716,7 @@ While a run goes, its token is also kept in `AGENTS_HOME/run-tokens/<run>.token`
 
 ```toml
 github_token = "ghp_..."            # the GitHub account the agents act as: pull requests, reviews
+github_read_token = "github_pat_..." # a read-only token for the runs with [github] agent_access = "read"
 
 [agent_env]                          # environment variables of every model CLI run
 CLAUDE_CODE_OAUTH_TOKEN = "..."
@@ -736,6 +738,8 @@ CLAUDE_CODE_OAUTH_TOKEN = "..."
   is reached only by `expose()`, where the secret is handed to a process or a request. A `SecretsError::Parse` says
   where the fault is (line and column) and nothing else: TOML's own messages quote the offending line, which may be a
   secret, so they are dropped.
+- `github_read_token` is a fine-grained GitHub token with read-only `Contents`, `Pull requests`, `Issues` and
+  `Metadata`, given to the agents' runs when `[github] agent_access = "read"`; it is never logged.
 - `[account_env.NAME]` holds the secret variables of the account `NAME` of `agents.toml` (see
   [`[accounts.NAME]`](#accountsname)); a table without an account is refused when the home is loaded.
 - Secrets reach a process only through its environment, never its arguments.

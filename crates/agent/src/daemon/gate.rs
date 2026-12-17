@@ -1702,6 +1702,7 @@ impl Service {
             source,
         })?;
         Ok(ProcessSpec {
+            remove: Vec::new(),
             program: program.clone(),
             args: args.to_vec(),
             env: BTreeMap::from([(name, path), (incremental, value.to_owned()), (wait, "1".to_owned())]),

@@ -23,6 +23,14 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 use tokio::time::timeout;
 
+/// Installs launch variables after removing inherited names requested by the credential policy.
+fn apply_environment(command: &mut Command, env: &BTreeMap<EnvName, String>, remove: &[EnvName]) {
+    for name in remove {
+        command.env_remove(name.as_str());
+    }
+    command.envs(env.iter().map(|(name, value)| (name.as_str(), value)));
+}
+
 /// How long a process that was sent `SIGKILL` may take to be reaped before the stop gives up.
 const KILL_WAIT: Duration = Duration::from_secs(10);
 
@@ -154,6 +162,8 @@ pub struct ProcessSpec {
     /// Variables added to the environment the supervisor itself runs in. They may hold secrets: `Debug` shows only
     /// the names.
     pub env: BTreeMap<EnvName, String>,
+    /// Inherited variables removed before applying explicit environment values.
+    pub remove: Vec<EnvName>,
     /// The directory to run in.
     pub working_dir: AbsolutePath,
     /// The file the standard output is appended to; created, with its directories, when missing.
@@ -170,6 +180,7 @@ impl fmt::Debug for ProcessSpec {
             .field("program", &self.program)
             .field("args", &self.args.len())
             .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("remove", &self.remove)
             .field("working_dir", &self.working_dir)
             .field("stdout_file", &self.stdout_file)
             .field("stderr_file", &self.stderr_file)
@@ -359,9 +370,9 @@ impl Supervisor {
         for name in NOT_INHERITED {
             command.env_remove(name);
         }
+        apply_environment(&mut command, &spec.env, &spec.remove);
         command
             .args(&spec.args)
-            .envs(spec.env.iter().map(|(name, value)| (name.as_str(), value)))
             // The inherited `PWD` names the daemon's directory; a CLI that reads it before `getcwd` (opencode) would
             // work there instead of in its worktree (issue #352).
             .env("PWD", spec.working_dir.as_path())
@@ -876,6 +887,7 @@ mod tests {
             working_dir: abs(dir),
             stdout_file: dir.join("out"),
             stderr_file: dir.join("err"),
+            remove: Vec::new(),
         }
     }
 

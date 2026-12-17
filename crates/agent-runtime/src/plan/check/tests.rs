@@ -45,6 +45,7 @@ impl TestEnv {
             check_seconds: seconds,
             check_refuse: refuse,
             envs: &[],
+            remove: Default::default(),
         }
     }
 }
@@ -308,6 +309,7 @@ async fn check_command_receives_environment_and_has_no_stdin() {
         check_seconds: 60,
         check_refuse: &[],
         envs: &envs,
+        remove: Default::default(),
     };
     let result = super::execute_command_check(&ctx, &step, "test \"$MY_VAR\" = \"magic\" && ! read dummy")
         .await
@@ -468,6 +470,7 @@ async fn execute_command_check_mismatches_on_invalid_env_name() {
         check_seconds: 60,
         check_refuse: &[],
         envs: &envs,
+        remove: Default::default(),
     };
     let result = super::execute_command_check(&ctx, &step, "echo test").await.unwrap();
 
@@ -495,6 +498,7 @@ async fn execute_command_check_mismatches_on_non_utf8_worktree() {
         check_seconds: 60,
         check_refuse: &[],
         envs: &[],
+        remove: Default::default(),
     };
     let result = super::execute_command_check(&ctx, &step, "echo test").await.unwrap();
 
@@ -659,6 +663,7 @@ async fn check_command_records_its_process_while_it_runs_and_clears_the_record_w
         check_seconds: 1,
         check_refuse: &refuse,
         envs: &[],
+        remove: Default::default(),
     };
 
     let running = super::execute_command_check(&ctx, &step, command);
@@ -1159,6 +1164,7 @@ async fn spawning_daemon_death_during_record_rename_removes_record_and_prevents_
         check_seconds: 10,
         check_refuse: &[],
         envs: &envs,
+        remove: Default::default(),
     };
     let spec = super::prepare_process_spec_for_daemon(
         &ctx,
