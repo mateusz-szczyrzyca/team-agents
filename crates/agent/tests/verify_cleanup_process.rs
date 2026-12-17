@@ -29,6 +29,16 @@ mod verify_cleanup_process {
     const TEAM: &str = "team-20261211-153000-t5m8";
     const LIST: &str = "Build it.\n\n1. Feature\n[ ] 1.1 Item\n    Do it.\n";
 
+    struct RestorePermissions(PathBuf);
+
+    impl Drop for RestorePermissions {
+        fn drop(&mut self) {
+            if let Err(error) = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700)) {
+                eprintln!("cannot restore permissions of {}: {error}", self.0.display());
+            }
+        }
+    }
+
     struct Reaped(Option<Child>);
 
     impl Reaped {
@@ -240,6 +250,9 @@ mod verify_cleanup_process {
                 "{row:?}"
             );
         }
+        wait_until("the empty task verify directory to be removed", || {
+            !verify_task.exists()
+        });
         assert!(!check.exists(), "the worktree checkout must be gone");
         assert!(!plain.exists(), "the plain checkout must be gone");
         assert!(!verify_task.exists(), "the empty task verify directory must be gone");
@@ -300,6 +313,7 @@ mod verify_cleanup_process {
         fs::create_dir_all(&check).expect("checkout");
         fs::write(check.join("file"), "checkout bytes").expect("checkout file");
         fs::set_permissions(&verify_task, fs::Permissions::from_mode(0o500)).expect("read-only parent");
+        let _restore = RestorePermissions(verify_task.clone());
 
         let _daemon = spawn_daemon(&home);
 
@@ -319,6 +333,5 @@ mod verify_cleanup_process {
             "a failed removal must not log a removal row: {rows:?}"
         );
         assert!(check.exists(), "the checkout that could not be removed stays");
-        fs::set_permissions(&verify_task, fs::Permissions::from_mode(0o700)).expect("restore permissions");
     }
 }
