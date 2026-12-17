@@ -76,6 +76,8 @@ human, failed, sleeping.
 Files in `AGENTS_HOME` include:
 
 - `daemon.alive` — the time the daemon was last seen running, rewritten every minute.
+- `run-config/agents.toml` — the copy of `agents.toml` the daemon wrote at its start; the commit guard and the
+  other in-run checks read it; do not edit it — edit `agents.toml` and restart the daemon.
 - `verify/<task>/` — the checkouts the step checks and gates of a task run in (see "The gate"): one directory per gate, `verify/<task>/<n>/<task>/`, and one per check, `verify/<task>/check-<pid>-<n>/<task>/`. The daemon removes them when the check has ended, and the task's verify directory together with its build directory when the task is done, stopped or failed; it also removes at its start the checkouts a previous daemon left behind.
 - `verify/census/` — the cached test listings of the round check, `verify/census/<commit>.json` (see "The gate"); a cache, kept for later rounds.
 
@@ -285,8 +287,9 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   tasks' directories of the same team (or, for a pool worker, of its requester's task directory), listed when the run
   starts, never the `tmp` and `cache` directories of a task, and never a link: an entry that a teammate replaced with a
   link after the listing is skipped, so nothing is granted for it and the run still starts; `[git] signing_key`
-  and its `.pub`; the exact files of `AGENTS_HOME` that in-run commands read (`agents.toml`, `agent.sock`, `prompts/`);
-  and `[sandbox] extra_readable`.
+  and its `.pub`; the exact entries of `AGENTS_HOME` that in-run commands read (`run-config/`, `agent.sock`,
+  `prompts/`) — the configuration they read is the copy the daemon wrote at its start, in `run-config/agents.toml`,
+  so an edit of `agents.toml` cannot take it away; and `[sandbox] extra_readable`.
 - **Never readable (`full`).** `secrets.toml`, `/run/secrets` (the token the container installation mounts as a Podman
   secret), `~/.ssh` (other than `[git] signing_key` and its `.pub`), `~/.gnupg`,
   `~/.config/gh`, the repository's own checkout outside its git directory, and other teams' task directories and
