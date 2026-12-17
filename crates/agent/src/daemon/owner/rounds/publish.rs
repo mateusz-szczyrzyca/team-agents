@@ -1328,6 +1328,7 @@ impl Owner {
                     readiness: Readiness::Draft,
                 })
                 .await?;
+            self.parts.state.escalations_mut().clear_asleep_wakes(team);
             self.record_event(
                 team,
                 self.rounds_of_items(team, ids),

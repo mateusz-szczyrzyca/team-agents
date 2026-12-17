@@ -916,6 +916,9 @@ impl Owner {
 pub(super) use self::prompts::{Addition, SectionError, sections_for_in};
 
 #[cfg(test)]
+#[path = "rounds/tests/asleep_wakes_reset.rs"]
+mod asleep_wakes_reset;
+#[cfg(test)]
 #[path = "rounds/tests/base_tip_passes.rs"]
 mod base_tip_passes;
 #[cfg(test)]
