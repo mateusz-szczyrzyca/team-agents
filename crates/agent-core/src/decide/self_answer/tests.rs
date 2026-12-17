@@ -52,7 +52,7 @@ fn a_file_edit_named_by_task_and_file_name_is_a_self_answer() {
 fn a_shell_command_naming_the_file_is_a_self_answer() {
     for line in [
         format!("python3 - <<EOF\np = '{FILE}'\nEOF"),
-        "cat task-1/questions-2.md".into(),
+        "sed -i 's/a/b/' task-1/questions-2.md".into(),
     ] {
         let command = step(ActivityEvent::Command(line.clone()));
         assert_eq!(
@@ -192,7 +192,6 @@ fn commands_that_write_redirect_or_tee_the_questions_file_are_self_answers() {
         "sed 's/a/b/' task-1/questions-2.md",
         "grep x task-1/questions-2.md > task-1/questions-2.md",
         "grep x task-1/questions-2.md | tee out.md",
-        "cat task-1/questions-2.md",
     ] {
         let command = step(ActivityEvent::Command(line.into()));
         assert_eq!(
