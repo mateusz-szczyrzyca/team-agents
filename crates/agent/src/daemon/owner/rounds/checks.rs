@@ -18,8 +18,8 @@ use agent_core::decide::checks::release::{
     ReleaseRound, ReleaseText, VersionRound, reserved_release_issues, version_or_release_issues,
 };
 use agent_core::decide::checks::{
-    DirVersions, FileChange, Issue, Judge, RoundFacts, Subject, TargetVersion, UnchangedLine, allowance_holds,
-    assess_pushed, markers,
+    Change, DirVersions, FileChange, Issue, Judge, Lines, RoundFacts, Subject, TargetVersion, UnchangedLine,
+    allowance_holds, allowance_kept, assess_pushed, markers,
 };
 use agent_core::decide::checks::{removed_test_issues, versions};
 use agent_core::decide::disclosure::{test_fix_section, with_section};
@@ -241,7 +241,7 @@ impl Owner {
             record.lift_refused(reviewing.items, &first.lifted);
             self.parts.store.save_checks_record(&lead.task, record).await?;
         }
-        self.revoke_changed_allowances(site, reviewing, record, &gathered.versioned)
+        self.revoke_changed_allowances(site, reviewing, record, &gathered)
             .await?;
         let assessed = Assessed {
             lifted: first.lifted,
@@ -590,7 +590,9 @@ impl Owner {
             None => (versions::version_candidates(&versioned, &facts.files), None),
         };
         let versions = git.crate_versions(&merge_base, tip, &candidates).await?;
-        let target = git.target_versions(&Revision::Commit(base_tip), &candidates).await?;
+        let target = git
+            .target_versions(&Revision::Commit(base_tip.clone()), &candidates)
+            .await?;
         let Some(removed) = self.removed_tests_of(&lead.task, &lead.repo, &merge_base, tip)? else {
             return Ok(None);
         };
@@ -603,6 +605,8 @@ impl Owner {
             release,
             target,
             removed,
+            base_tip,
+            merge_base,
         }))
     }
 
@@ -687,7 +691,7 @@ impl Owner {
         site: Site<'_>,
         reviewing: &Reviewing<'_>,
         record: &mut ChecksRecord,
-        versioned: &agent_core::repo_path::PathPatterns,
+        gathered: &Gathered,
     ) -> Result<(), PublishError> {
         let at_heads = record.allowed_at_of(reviewing.items);
         let tip = &reviewing.ready.tip;
@@ -717,7 +721,7 @@ impl Owner {
             let since_versions = match &changed {
                 None => Vec::new(),
                 Some(files) => {
-                    let candidates = versions::version_candidates(versioned, files);
+                    let candidates = versions::version_candidates(&gathered.versioned, files);
                     match reviewing.ready.git.crate_versions(head, tip, &candidates).await {
                         Ok(found) => found,
                         Err(error) => {
@@ -747,7 +751,7 @@ impl Owner {
                                 || matches!(&file.change, agent_core::decide::checks::Change::Renamed { from } if from == path)
                         }) {
                             if !versions::version_only_manifest_change(file, &since_versions)
-                                && !allowance_holds_since(&reviewing.ready.git, head, tip, file).await
+                                && !allowance_holds_since(&reviewing.ready.git, gathered, head, tip, file).await
                             {
                                 taken_back = true;
                                 break;
@@ -902,6 +906,10 @@ struct Gathered {
     target: Vec<TargetVersion>,
     /// The tests the round's merge base lists and its tip does not, by name; empty when the census is off.
     removed: Vec<String>,
+    /// The immutable base commit the round was judged against, see [`RoundOf`].
+    base_tip: CommitId,
+    /// Where the round's branch left the base branch, see [`RoundOf`].
+    merge_base: CommitId,
 }
 
 /// The owned release inputs gathered before the pure round decision.
@@ -1131,12 +1139,17 @@ fn not_asked(
     Ok(layout_notification(NoticeKind::NotAsked, context, &rendered)?)
 }
 
-/// Whether the allowance of a file that the change `file` touched since `head` still holds, see
-/// [`agent_core::decide::checks::allowance_holds`]. The lines the change added are read from the round; when they cannot be
-/// read, the allowance is taken back, as it is when the head cannot be read: asking again is the safe side.
-async fn allowance_holds_since(git: &Git, head: &CommitId, tip: &CommitId, file: &FileChange) -> bool {
-    let added = match git.range_added_lines(head, tip, std::slice::from_ref(&file.path)).await {
-        Ok(added) => added,
+/// Whether the allowance of a file that the change `file` touched since `head` still holds, see [`allowance_status`]. When
+/// the lines cannot be read, the allowance is taken back, as it is when the head cannot be read: asking again is the safe side.
+async fn allowance_holds_since(
+    git: &Git,
+    gathered: &Gathered,
+    head: &CommitId,
+    tip: &CommitId,
+    file: &FileChange,
+) -> bool {
+    match allowance_status(git, gathered, head, tip, file).await {
+        Ok(holds) => holds,
         Err(error) => {
             tracing::warn!(
                 event = agent_core::log::LogEvent::ChecksDecided.as_str(),
@@ -1144,13 +1157,52 @@ async fn allowance_holds_since(git: &Git, head: &CommitId, tip: &CommitId, file:
                 %head,
                 path = %file.path,
                 error = %agent_runtime::process::error_chain(&error),
-                "the checks cannot tell the lines added since the human allowed"
+                "the checks cannot tell the lines changed since the human allowed"
             );
-            return false;
+            false
         }
-    };
+    }
+}
+
+/// Whether the allowance of `file`, given at `head`, holds at `tip`: first by [`allowance_holds`], which only a pure gain of
+/// lines satisfies. A modified text file that took lines out of `main` also keeps it while it takes out no base line beyond
+/// the ones at `head` and weakens no test ([`allowance_kept`]).
+async fn allowance_status(
+    git: &Git,
+    gathered: &Gathered,
+    head: &CommitId,
+    tip: &CommitId,
+    file: &FileChange,
+) -> Result<bool, GitError> {
+    let added = git
+        .range_added_lines(head, tip, std::slice::from_ref(&file.path))
+        .await?;
     let texts: Vec<&str> = added.iter().map(|line| line.text.as_str()).collect();
-    allowance_holds(file, &texts)
+    if allowance_holds(file, &texts) {
+        return Ok(true);
+    }
+    if !matches!((&file.change, file.lines), (Change::Modified, Lines::Text { .. })) {
+        return Ok(false);
+    }
+    // The base lines the file lost at `head` are those of the base as it was merged with `head`, and the ones it loses now
+    // those of the round's current merge base: each side is read against the base its own round had.
+    let merge_base_at_head = git
+        .merge_base(
+            &Revision::Commit(gathered.base_tip.clone()),
+            &Revision::Commit(head.clone()),
+        )
+        .await?;
+    let at_allowance = lines_taken_out(git, head, &merge_base_at_head, &file.path).await?;
+    let now = lines_taken_out(git, tip, &gathered.merge_base, &file.path).await?;
+    let at_allowance: Vec<&str> = at_allowance.iter().map(String::as_str).collect();
+    let now: Vec<&str> = now.iter().map(String::as_str).collect();
+    Ok(allowance_kept(&at_allowance, &now, &texts))
+}
+
+/// The text of the lines of `base` that `at` no longer has in `path`: the base lines a round took out of the file.
+async fn lines_taken_out(git: &Git, at: &CommitId, base: &CommitId, path: &RepoPath) -> Result<Vec<String>, GitError> {
+    let lines = git.range_added_lines(at, base, std::slice::from_ref(path)).await?;
+    Ok(lines.into_iter().map(|line| line.text).collect())
 }
 
 /// The head of `branch` on `origin` as the checks see it, read from the remote-tracking ref without fetching: `None` when

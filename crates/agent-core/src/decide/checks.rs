@@ -127,8 +127,24 @@ pub fn allowance_holds(change: &FileChange, added: &[&str]) -> bool {
 /// beyond those at the allowance (counted as a multiset: a line taken out twice needs two at the allowance) and no line it
 /// gained since weakens a test.
 #[must_use]
-pub fn allowance_kept(_taken_out_at_allowance: &[&str], _taken_out_now: &[&str], _added_since: &[&str]) -> bool {
-    false
+pub fn allowance_kept(taken_out_at_allowance: &[&str], taken_out_now: &[&str], added_since: &[&str]) -> bool {
+    // How many base lines the human allowed to be taken out, per line text; each one covers one line taken out now.
+    let mut allowed: BTreeMap<&str, usize> = BTreeMap::new();
+    for line in taken_out_at_allowance {
+        let count = allowed.entry(line).or_default();
+        *count = count.saturating_add(1);
+    }
+    let within_allowed = taken_out_now.iter().all(|line| match allowed.get_mut(line) {
+        Some(count) if *count > 0 => {
+            *count -= 1;
+            true
+        }
+        _ => false,
+    });
+    within_allowed
+        && !added_since
+            .iter()
+            .any(|line| WEAKENING_MARKERS.iter().any(|marker| line.contains(marker)))
 }
 
 /// Text that an added line may carry to weaken a test: the test is skipped, compiled out, returns early or is marked
