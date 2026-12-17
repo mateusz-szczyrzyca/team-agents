@@ -1439,6 +1439,10 @@ mod per_item_unowned_tests;
 mod per_item_no_integration_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/per_item_member_description.rs"]
+mod per_item_member_description_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/per_item_prompt_sites.rs"]
 mod per_item_prompt_sites_tests;
 
