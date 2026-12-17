@@ -395,13 +395,20 @@ it as `history_record_incomplete` and the run still ends.
 
 ### GitHub tokens
 
-The daemon pushes and writes on GitHub with `github_token` from `secrets.toml`. Git uses the same token when it is
-set, so neither the user's `gh` login nor the container's Podman secret is needed for it. The account this token
-belongs to is your choice — see [Repositories and GitHub](#repositories-and-github).
+The daemon pushes and writes on GitHub with `github_token` from `secrets.toml`. HTTPS Git operations use the same
+token when it is set, so neither the user's `gh` login nor the container's Podman secret is needed for them. The account
+this token belongs to is your choice — see [Repositories and GitHub](#repositories-and-github).
 
-`github_token` is a fine-grained token with these permissions:
+For a fine-grained `github_token`, grant these repository permissions:
 
-<!-- permissions: filled in by the item -->
+- **Contents: read and write** — fetch/push and
+  [merge pull requests](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request).
+- **Pull requests: read and write** — list, create, update and mark pull requests ready; post
+  [reviews](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request) and create/edit
+  [pull-request comments](https://docs.github.com/en/rest/issues/comments#create-an-issue-comment).
+- **Metadata: read-only**.
+
+The comment endpoints accept Pull requests permission, so the daemon does not also need Issues write permission.
 
 `github_read_token` is a fine-grained token with read-only `Contents`, `Pull requests`, `Issues` and `Metadata`.
 
@@ -561,7 +568,8 @@ repository.
    `CARGO_HOME=%h/.cargo`, kept under `$HOME` so Landlock's `BUILD_CACHE_DIRS` allows Cargo writes), and
    `team-agents-local.volume` (`%h/.local:U`, giving user-owned parent directories for the nested OpenCode mount).
 
-5. **Create the daemon's GitHub token secret** (for `git fetch`/`push` over HTTPS):
+5. **Create the fallback GitHub token secret** (for `git fetch`/`push` over HTTPS when `secrets.toml` has no
+   `github_token`):
 
    ```sh
    podman secret create team-agents-gh-token /path/to/gh-token-file
@@ -571,7 +579,9 @@ repository.
    `/run/secrets/team-agents-gh-token`. `uid=%U` makes it readable by your user under `UserNS=keep-id`, and the
    `/etc/gitconfig` credential helper passes it only to `/usr/bin/gh auth git-credential` so `GH_TOKEN` never appears in
    the container or run environment (and Landlock's `full` sandbox denies `/run/secrets`). Delete the temporary token
-   file once the Podman secret is created.
+   file once the Podman secret is created. The daemon uses its own `github_token` when set; this secret then serves
+   only other Git callers that use the container helper. To omit the secret, remove its `Secret=` line from your
+   Quadlet file.
 
 6. **Create the login directories and sign in to the agent CLIs you use.** `team-agents-daemon.container` bind-mounts
    all five login directories below, so either create all five on the host before starting the daemon (even if you only
