@@ -16,7 +16,9 @@ const SILENT: &str = "sleep";
 /// What every script starts with: git commits as a stand-in without signing.
 const PRELUDE: &str = "set -eu\ncommit() { git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false commit -q \"$@\"; }\n";
 
-/// The first fix pass: it takes `two` out of `main`'s test file and adds two lines of its own.
+/// The first fix pass: it takes `two` out of `main`'s test file and adds two lines of its own. It makes one commit and no
+/// `RED:` commit: a `RED:` commit would freeze the test file, and the round's later edits of it would be questions about a
+/// frozen test instead of the allowance these tests check.
 const FIRST_PASS: &str = "sed -i '/^two$/d' crates/a/tests/t.txt\nprintf 'mine-1\\nmine-2\\n' >> crates/a/tests/t.txt\n\
      git add crates/a/tests\ncommit -m 'Rework the test'\n";
 
