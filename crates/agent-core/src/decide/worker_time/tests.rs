@@ -61,3 +61,16 @@ fn an_end_before_its_start_counts_zero() {
     );
     assert_eq!(time.text(), None);
 }
+
+#[test]
+fn solo_and_coordinator_runs_are_coding_time_but_not_worker_time() {
+    let runs = [run(Role::Solo, 0, Some(10)), run(Role::Coordinator, 0, Some(5))];
+    let time = worker_time(&runs, at(59));
+    assert_eq!(
+        time,
+        WorkerTime {
+            worker_seconds: 0,
+            coding_seconds: 900,
+        }
+    );
+}

@@ -15,7 +15,6 @@ use agent_core::protocol::TeamSummary;
 use agent_core::round_work::{DraftPull, RoundWork, draft_pull, round_work};
 use agent_core::state::{Round, RoundLife, ShareState, Timestamp};
 use agent_core::status::TaskStatus;
-use agent_runtime::clock::SystemClock;
 use agent_runtime::history::{Reader, RunRow};
 use agent_runtime::process::error_chain;
 use agent_runtime::store::Home;
@@ -48,7 +47,8 @@ pub(super) struct Told {
     opinions: HashMap<RoundId, String>,
     /// The zone of the process: the times are local.
     zone: Zone,
-    /// Why the history could not say whether a draft is open, when it could not.
+    /// Why the history could not say whether a draft is open, when it could not, and which rounds' runs could not be
+    /// read for their worker time: one line each, the draft's first.
     unread: Option<String>,
     /// The worker time of each open round that has coding run time; a round without any has no entry.
     worker_time: HashMap<RoundId, WorkerTime>,
@@ -142,7 +142,8 @@ impl Drafts {
 /// and [`Told::unread`] says why.
 ///
 /// # Errors
-/// [`StatusError`] when the daemon cannot be asked or answers with something else than the round.
+/// [`StatusError`] when the daemon cannot be asked or answers with something else than the round, or when the clock
+/// cannot give the time the runs still going are measured at ([`StatusError::Clock`]).
 pub(super) async fn told(
     connection: &mut Connection,
     activity: &Activity,
@@ -168,7 +169,8 @@ pub(super) async fn told(
         .map(|member| (member.task.clone(), member.status))
         .collect();
     let mut drafts: Option<Drafts> = None;
-    let now = Timestamp::now(&SystemClock).map_err(StatusError::Clock)?;
+    // A round's runs that cannot be read are told after the loop, so the draft's line, set during it, comes first.
+    let mut runs_unread = Vec::new();
     for round in going {
         let detail = round_detail(connection, round.id().clone()).await?;
         told.tasks.extend(detail.tasks.iter().map(|task| task.task.clone()));
@@ -184,21 +186,25 @@ pub(super) async fn told(
         });
         match history.spans(round.id()) {
             Ok(spans) => {
+                let now = Timestamp::now(&activity.clock).map_err(StatusError::Clock)?;
                 let time = worker_time(&spans, now);
                 if time.text().is_some() {
                     told.worker_time.insert(round.id().clone(), time);
                 }
             }
-            Err(cause) => {
-                let line = format!("the runs of the round cannot be read, so its worker time is left out: {cause}\n");
-                told.unread.get_or_insert_with(String::new).push_str(&line);
-            }
+            Err(cause) => runs_unread.push(format!(
+                "the runs of round {} cannot be read, so its worker time is left out: {cause}\n",
+                round.id()
+            )),
         }
         if let Some(work) = round_work(&detail, draft) {
             told.works.insert(round.id().clone(), work);
             told.opinions
                 .insert(round.id().clone(), opinion_waits(&detail, activity.zone));
         }
+    }
+    for missing in runs_unread {
+        told.unread.get_or_insert_with(String::new).push_str(&missing);
     }
     Ok(told)
 }
