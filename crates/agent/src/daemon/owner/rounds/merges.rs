@@ -296,7 +296,6 @@ impl Owner {
             };
             match self.try_merge(site, &pr, now, gated.as_ref()).await {
                 Ok(Merge::Merged { commit, url }) => {
-                    self.parts.state.escalations_mut().clear_asleep_wakes(team_id);
                     self.save().await?;
                     self.watch.polled.remove(&(team_id.clone(), pr.number));
                     self.forget_conflict_base(team_id, pr.number);

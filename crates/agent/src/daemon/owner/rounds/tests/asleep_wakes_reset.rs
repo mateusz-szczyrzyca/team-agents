@@ -147,6 +147,35 @@ async fn a_merged_pull_request_clears_the_sleep_wakes() {
 }
 
 #[tokio::test]
+async fn a_merged_pull_request_saves_the_cleared_sleep_wakes_before_the_daemon_stops() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,sleep,sleep"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], CHAIN, MergeMode::NoMerge, None).await;
+    rig.item_where("1.1", "approved", |phase| matches!(phase, ItemPhase::Approved { .. }))
+        .await;
+    resume_lead_and_let_it_sleep(&rig, &tasks[0]).await;
+    rig.stop().await.unwrap();
+    seed_sleep_wakes(&rig, &team);
+    rig.github.merged_by_a_human(1);
+    rig.start().await;
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    let saved = rig.state().escalations().asleep_wakes(&team);
+    rig.stop().await.unwrap();
+
+    assert_eq!(saved, 0);
+}
+
+#[tokio::test]
 async fn an_opened_pull_request_clears_the_sleep_wakes() {
     let mut rig = Rig::new(
         &[
