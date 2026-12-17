@@ -1488,6 +1488,24 @@ fn an_allowance_holds_only_while_the_file_gains_lines() {
     }
 }
 
+// Rule: an allowance of a test file holds while the round takes out of it no base line beyond those the human allowed,
+// and adds no weakening line.
+#[test]
+fn an_allowance_is_kept_while_no_more_base_lines_are_taken_out() {
+    let cases: Vec<(&str, &[&str], &[&str], &[&str], bool)> = vec![
+        ("the same lines out, lines added", &["a", "b"], &["a", "b"], &["x"], true),
+        ("fewer lines out", &["a", "b"], &["a"], &[], true),
+        ("another line out", &["a", "b"], &["a", "c"], &[], false),
+        ("a line out twice", &["a", "b"], &["a", "a"], &[], false),
+        ("no line out now", &["a", "b"], &[], &[], true),
+        ("a weakening line added", &["a", "b"], &["a", "b"], &["    #[ignore]"], false),
+        ("a return added", &["a", "b"], &["a", "b"], &["return;"], false),
+    ];
+    for (case, at_allowance, now, added, kept) in cases {
+        assert_eq!(allowance_kept(at_allowance, now, added), kept, "{case}");
+    }
+}
+
 // The version rule: a round that changes the code of a versioned directory raises its version by one minor.
 
 use super::versions::{package_version, version_candidates, version_issues};

@@ -121,6 +121,16 @@ pub fn allowance_holds(change: &FileChange, added: &[&str]) -> bool {
             .any(|line| WEAKENING_MARKERS.iter().any(|marker| line.contains(marker)))
 }
 
+/// Whether an allowance of a test file still holds after the round changed it, although the file no longer only gains lines.
+/// `taken_out_at_allowance` are the base lines the file lost when the human allowed it, `taken_out_now` the base lines it
+/// lost since, and `added_since` the lines it gained since. The allowance is kept when the round takes out no base line
+/// beyond those at the allowance (counted as a multiset: a line taken out twice needs two at the allowance) and no line it
+/// gained since weakens a test.
+#[must_use]
+pub fn allowance_kept(_taken_out_at_allowance: &[&str], _taken_out_now: &[&str], _added_since: &[&str]) -> bool {
+    false
+}
+
 /// Text that an added line may carry to weaken a test: the test is skipped, compiled out, returns early or is marked
 /// to panic. An allowance does not hold for a file whose added lines contain one of them.
 const WEAKENING_MARKERS: [&str; 5] = ["#[ignore", "#[cfg(", "return;", "return Ok(())", "should_panic"];

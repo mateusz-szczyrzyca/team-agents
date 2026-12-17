@@ -921,6 +921,9 @@ mod checks_tests;
 #[path = "rounds/tests/checks_versions.rs"]
 mod checks_versions_tests;
 #[cfg(test)]
+#[path = "rounds/tests/checks_allowance_kept.rs"]
+mod checks_allowance_kept_tests;
+#[cfg(test)]
 #[path = "rounds/tests/continuation_rounds.rs"]
 mod continuation_rounds_tests;
 #[cfg(test)]
