@@ -6,16 +6,17 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use agent_core::decide::worker_time::WorkerTime;
+use agent_core::decide::worker_time::{RunSpan, WorkerTime, worker_time};
 use agent_core::history::Record;
 use agent_core::ids::{RoundId, TaskId};
 use agent_core::kinds::Role;
 use agent_core::local_time::Zone;
 use agent_core::protocol::TeamSummary;
 use agent_core::round_work::{DraftPull, RoundWork, draft_pull, round_work};
-use agent_core::state::{Round, RoundLife, ShareState};
+use agent_core::state::{Round, RoundLife, ShareState, Timestamp};
 use agent_core::status::TaskStatus;
-use agent_runtime::history::Reader;
+use agent_runtime::clock::SystemClock;
+use agent_runtime::history::{Reader, RunRow};
 use agent_runtime::process::error_chain;
 use agent_runtime::store::Home;
 
@@ -66,9 +67,13 @@ impl Told {
             suffix.push_str(", waits for ");
             suffix.push_str(&self.zone.stamp_waiting(waiting));
         }
-        match self.opinions.get(round.id()) {
+        let line = match self.opinions.get(round.id()) {
             Some(opinions) => format!("{suffix}{opinions}"),
             None => suffix,
+        };
+        match self.worker_time.get(round.id()).and_then(WorkerTime::text) {
+            Some(text) => format!("{line}, {text}"),
+            None => line,
         }
     }
 
@@ -119,6 +124,19 @@ impl Drafts {
     }
 }
 
+impl Drafts {
+    /// The runs of `round` as spans for its worker time, or why they cannot be read. Without a history there are no
+    /// runs to count, and the draft line already says why the history is unreadable.
+    fn spans(&self, round: &RoundId) -> Result<Vec<RunSpan>, String> {
+        let reader = match self {
+            Self::Read(reader) => reader,
+            Self::Unread(_) => return Ok(Vec::new()),
+        };
+        let runs = reader.runs_of_round(round).map_err(|error| error_chain(&error))?;
+        Ok(runs.iter().map(RunRow::span).collect())
+    }
+}
+
 /// Asks the daemon about every round of `teams` that goes on, and the history of the home of `activity` about their
 /// drafts. A history that cannot be read stops nothing: the rounds whose draft it would tell say that they cannot tell,
 /// and [`Told::unread`] says why.
@@ -150,6 +168,7 @@ pub(super) async fn told(
         .map(|member| (member.task.clone(), member.status))
         .collect();
     let mut drafts: Option<Drafts> = None;
+    let now = Timestamp::now(&SystemClock).map_err(StatusError::Clock)?;
     for round in going {
         let detail = round_detail(connection, round.id().clone()).await?;
         told.tasks.extend(detail.tasks.iter().map(|task| task.task.clone()));
@@ -158,13 +177,23 @@ pub(super) async fn told(
         {
             told.waiting.insert(round.id().clone(), waiting.clone());
         }
-        let draft = drafts
-            .get_or_insert_with(|| Drafts::open(&activity.home))
-            .of(round.id())
-            .unwrap_or_else(|cause| {
-                told.unread.get_or_insert(format!("{UNREAD}: {cause}\n"));
-                DraftPull::Unknown
-            });
+        let history = drafts.get_or_insert_with(|| Drafts::open(&activity.home));
+        let draft = history.of(round.id()).unwrap_or_else(|cause| {
+            told.unread.get_or_insert(format!("{UNREAD}: {cause}\n"));
+            DraftPull::Unknown
+        });
+        match history.spans(round.id()) {
+            Ok(spans) => {
+                let time = worker_time(&spans, now);
+                if time.text().is_some() {
+                    told.worker_time.insert(round.id().clone(), time);
+                }
+            }
+            Err(cause) => {
+                let line = format!("the runs of the round cannot be read, so its worker time is left out: {cause}\n");
+                told.unread.get_or_insert_with(String::new).push_str(&line);
+            }
+        }
         if let Some(work) = round_work(&detail, draft) {
             told.works.insert(round.id().clone(), work);
             told.opinions
