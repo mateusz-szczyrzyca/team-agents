@@ -40,6 +40,7 @@ impl Redactor {
         let escaped = secrets
             .github_token()
             .into_iter()
+            .chain(secrets.github_read_token())
             .chain(secrets.agent_env().values())
             .chain(secrets.account_secrets())
             .chain(secrets.notification_env().values())
@@ -60,6 +61,7 @@ impl Redactor {
         self.secrets
             .github_token()
             .into_iter()
+            .chain(self.secrets.github_read_token())
             .chain(self.secrets.agent_env().values())
             .chain(self.secrets.account_secrets())
             .chain(self.secrets.notification_env().values())

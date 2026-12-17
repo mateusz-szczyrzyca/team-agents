@@ -44,6 +44,9 @@ pub(super) fn format_secret_names(secrets: &Secrets) -> String {
     if secrets.github_token().is_some() {
         lines.push("github_token".to_owned());
     }
+    if secrets.github_read_token().is_some() {
+        lines.push("github_read_token".to_owned());
+    }
     if !secrets.agent_env().is_empty() {
         if !lines.is_empty() {
             lines.push(String::new());

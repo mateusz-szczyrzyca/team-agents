@@ -447,6 +447,7 @@ async fn execute_debug_internal(
         collection.outside_calls,
         collection.require_token,
         live_run_count,
+        collection.github_access.as_deref(),
     );
     let parent = args.out.unwrap_or_else(|| home.root().join("debug"));
     collect::persist(
@@ -646,6 +647,7 @@ fn with_bundle_facts(
     outside_calls: Option<usize>,
     require_token: Option<bool>,
     live_run_count: usize,
+    github_access: Option<&str>,
 ) -> String {
     let summary = match outside_calls {
         Some(count) => format!(
@@ -654,7 +656,8 @@ fn with_bundle_facts(
         ),
         None => summary,
     };
-    format!("{summary}\n{}\n", control_line(require_token, live_run_count))
+    let github = github_access.unwrap_or("github: agents unknown (the configuration could not be read)");
+    format!("{summary}\n{}\n{github}\n", control_line(require_token, live_run_count))
 }
 
 /// The summary line about the daemon's control: whether `[control] require_token` is on, and how many run tokens are live.
@@ -678,6 +681,9 @@ async fn observe_config(collection: &mut collect::Collection, home: &Home, secre
     let mut secret_keys = Vec::new();
     if secrets.github_token().is_some() {
         secret_keys.push("github_token".to_owned());
+    }
+    if secrets.github_read_token().is_some() {
+        secret_keys.push("github_read_token".to_owned());
     }
     for key in secrets.agent_env().keys() {
         secret_keys.push(format!("agent_env.{key}"));
@@ -722,6 +728,7 @@ fn observe_accounts(collection: &mut collect::Collection, text: &str, secrets: &
     match agent_core::config::Config::from_toml_str(text) {
         Ok(config) => {
             collection.require_token = Some(config.control().require_token());
+            collection.github_access = Some(github_access::line(&config, secrets, std::env::vars_os()));
             collection.accounts = agent_core::account_view::account_views(&config, secrets);
             let verify = config.verify();
             // The census is its own line: the `verify:` line keeps its shape for the tools that read it.

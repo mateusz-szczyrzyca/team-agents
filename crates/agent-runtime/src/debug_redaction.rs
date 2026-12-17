@@ -25,6 +25,7 @@ impl SecretsCut {
         let mut values: Vec<_> = secrets
             .github_token()
             .into_iter()
+            .chain(secrets.github_read_token())
             .chain(secrets.agent_env().values())
             .chain(secrets.account_secrets())
             .chain(secrets.notification_env().values())

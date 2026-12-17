@@ -200,6 +200,8 @@ pub(super) struct Collection {
     /// Whether `[control] require_token` is on in the configuration; `None` when the configuration cannot be read, so the
     /// summary says so rather than guessing the default.
     pub(super) require_token: Option<bool>,
+    /// GitHub access and any shared-token warning, without credential values.
+    pub(super) github_access: Option<String>,
     /// Relative artifact paths and their unredacted bytes; never logged.
     artifacts: Vec<(PathBuf, Vec<u8>)>,
     /// Secret patterns applied before truncating or encoding structured observations.
@@ -327,6 +329,7 @@ impl Collection {
             accounts: Vec::new(),
             outside_calls: None,
             require_token: None,
+            github_access: None,
             zone: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
             artifacts: vec![],
             copied_bytes: 0,
