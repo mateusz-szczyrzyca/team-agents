@@ -186,7 +186,8 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   `refs/remotes/origin/*` or the harness's own refs, and it cannot delete a branch (git locks `packed-refs` for every
   deletion). Before each sandboxed start the daemon creates the agent's branch directories and makes an empty directory `.keep` in each, so that git never removes them while a run holds the grant, and fetches the base and the
   checked-out branch into `refs/remotes/`; a failed fetch is logged as a warning and the run starts with the refs of its
-  last fetch. The daemon moves `packed-refs` into `<common>/packed-refs.d/` behind a relative symlink so that the top
+  last fetch. The checked-out branch is fetched only when `origin` has it, so a branch that was never pushed logs no failure.
+  The daemon moves `packed-refs` into `<common>/packed-refs.d/` behind a relative symlink so that the top
   level stays read-only: `packed-refs.d/` is not writable for a sandboxed run, so a run cannot rewrite packed refs or
   delete a branch, and it can only read them in `full` (`git fsck` reports `badRefFiletype` for that symlink;
   `git config fsck.badRefFiletype ignore` silences it). Git in a sandboxed run gets `maintenance.auto=false` because
@@ -2235,6 +2236,8 @@ team-20261111-153000-t5m8  team-agents  autopilot  1 pending, 1 in progress, 0 i
   tasks: 2 running, 1 waiting, 1 with questions, 2 done; questions number 2 wait for answers (claude-1, task-20261111-153002-k3x9)
 ```
 
+An open round with coding runs also says how much of their run time workers did: `, workers 6m of 48m (12%)` — the runs of members, solo tasks, the coordinator and workers recorded for the round, a run still going counted up to now; reviews and investigations are left out.
+
 `agent status --running` keeps a team with an open round or any task running or waiting for human answers. A team
 without an open round shows `no open round`, its running tasks and tasks with questions, then its task count:
 
@@ -2325,7 +2328,8 @@ is closed with how long it took (`took 3h 01m`). A round that goes on also says 
 | `PR approved` | the reviews approve; the pull request waits for its merge (with `--no-merge`, yours) |
 
 The draft is told from the history (`history.db`), the rest from the daemon. When the history cannot be read — it is
-turned off, or its file is missing — such a round says `only local or PR draft`, and a last line says why.
+turned off, or its file is missing — such a round says `only local or PR draft`, and a last line says why. When the history can be read but the runs of an open round cannot, its
+worker time is left out and one last line names the first such round, `the runs of round <id> cannot be read, so its worker time is left out: <cause>`; when the history cannot be read at all, that line is not added, because the line that says why the draft cannot be told already says it.
 
 An open round's line names what it waits for only while the team listing agrees on the round's tasks: the daemon's round
 reply carries the status of each task of the round when it was made, and a round whose task the listing shows as still
