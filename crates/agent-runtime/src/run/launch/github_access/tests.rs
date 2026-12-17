@@ -189,3 +189,16 @@ fn github_access_effective_helpers_clear_global_and_url_scoped_credentials_witho
         assert!(!format!("{:?}", command.get_args()).contains("read-token"));
     }
 }
+
+#[tokio::test]
+async fn github_access_reused_directory_removes_previous_login_for_restricted_launches() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = dir.path().join("gh-empty");
+    for access in [AgentAccess::Read, AgentAccess::None] {
+        std::fs::create_dir_all(gh.join("nested")).unwrap();
+        std::fs::write(gh.join("hosts.yml"), "stored-login").unwrap();
+        std::fs::write(gh.join("nested/config.yml"), "stored-config").unwrap();
+        prepare_directory(access, dir.path()).await.unwrap();
+        assert_eq!(std::fs::read_dir(&gh).unwrap().count(), 0);
+    }
+}
