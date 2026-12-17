@@ -164,6 +164,24 @@ async fn load_config_falls_back_to_agents_toml_when_the_copy_is_unreadable() {
 }
 
 #[tokio::test]
+async fn load_config_returns_the_copy_error_when_it_is_not_utf8() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = home_in(&dir);
+    std::fs::write(home.config_file(), config_with_check_refuse("from-agents-toml")).unwrap();
+    std::fs::create_dir_all(home.run_config_dir()).unwrap();
+    std::fs::write(home.run_config_file(), [0xff, 0xfe]).unwrap();
+
+    let err = super::Settings::load_config(&home)
+        .await
+        .expect_err("a copy that is not UTF-8 must not fall back to agents.toml");
+
+    assert!(
+        matches!(&err, SettingsError::NotUtf8 { path, .. } if *path == home.run_config_file()),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[tokio::test]
 async fn load_keeps_the_exact_agents_toml_text() {
     let dir = tempfile::tempdir().unwrap();
     let home = home_in(&dir);
