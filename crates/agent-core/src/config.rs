@@ -96,6 +96,9 @@ pub struct Build {
 /// `[watchdog] asleep_minutes` when the file does not give it.
 const DEFAULT_ASLEEP_MINUTES: NonZeroU32 = NonZeroU32::new(5).unwrap();
 
+/// `[watchdog] nothing_wake_minutes` when the file does not give it.
+const DEFAULT_NOTHING_WAKE_MINUTES: NonZeroU32 = NonZeroU32::new(5).unwrap();
+
 /// Minutes a task is paused by an exhausted quota when the CLI gives no reset time, by default.
 const DEFAULT_QUOTA_PAUSE_MINUTES: NonZeroU32 = NonZeroU32::new(30).unwrap();
 
@@ -616,6 +619,8 @@ pub struct Watchdog {
     pub hang_strikes: NonZeroU32,
     /// Minutes for which every task of a team may sleep, with work of the team unfinished, before its lead is woken.
     pub asleep_minutes: Minutes,
+    /// Minutes a round that waits for nothing (no run going, nobody owes a step) stands before the daemon wakes a member.
+    pub nothing_wake_minutes: Minutes,
 }
 
 impl Default for Watchdog {
@@ -624,6 +629,7 @@ impl Default for Watchdog {
             hang_minutes: Minutes::literal(DEFAULT_HANG_MINUTES),
             hang_strikes: DEFAULT_HANG_STRIKES,
             asleep_minutes: Minutes::literal(DEFAULT_ASLEEP_MINUTES),
+            nothing_wake_minutes: Minutes::literal(DEFAULT_NOTHING_WAKE_MINUTES),
         }
     }
 }
@@ -2286,6 +2292,14 @@ cli = "claude"
     /// The line, counted from 1, of the first line of `text` that is `marker`.
     fn line_of(text: &str, marker: &str) -> usize {
         text.lines().position(|line| line == marker).unwrap() + 1
+    }
+
+    #[test]
+    fn the_nothing_wake_delay_is_read_from_the_watchdog_section_and_is_five_minutes_by_default() {
+        let given = config("[watchdog]\nnothing_wake_minutes = 9\n");
+        assert_eq!(given.watchdog().nothing_wake_minutes.as_duration(), minutes(9));
+        let default = config("");
+        assert_eq!(default.watchdog().nothing_wake_minutes.as_duration(), minutes(5));
     }
 
     #[test]

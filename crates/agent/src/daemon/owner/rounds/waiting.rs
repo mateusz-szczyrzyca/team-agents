@@ -33,10 +33,8 @@ mod github_tests;
 #[path = "waiting/tests/unpause.rs"]
 mod unpause_tests;
 
-/// Seconds a newly observed unowned round gets before its first recovery wake.
-const NOTHING_WAKE_FIRST_SECONDS: i64 = 300;
-/// Seconds between recovery wakes and before the final human notice.
-const NOTHING_WAKE_AGAIN_SECONDS: i64 = 600;
+/// Time between recovery wakes and before the final human notice.
+const NOTHING_WAKE_AGAIN: std::time::Duration = std::time::Duration::from_secs(600);
 /// Maximum recovery wakes in one uninterrupted unowned episode.
 const NOTHING_WAKES: u8 = 3;
 
@@ -66,14 +64,15 @@ enum NothingProgress {
 }
 
 impl NothingWait {
-    /// Whether this episode is due for another wake or its final human notice.
-    fn due(self, now: Timestamp) -> bool {
-        let (since, seconds) = match self.progress {
-            NothingProgress::Pending => (self.since, NOTHING_WAKE_FIRST_SECONDS),
-            NothingProgress::Woken { last, .. } => (last, NOTHING_WAKE_AGAIN_SECONDS),
+    /// Whether this episode is due for another wake or its final human notice. `first` is the wait before the first
+    /// wake, from `[watchdog] nothing_wake_minutes`; the later waits are fixed. A clock that went back is not due.
+    fn due(self, now: Timestamp, first: std::time::Duration) -> bool {
+        let (since, wait) = match self.progress {
+            NothingProgress::Pending => (self.since, first),
+            NothingProgress::Woken { last, .. } => (last, NOTHING_WAKE_AGAIN),
             NothingProgress::Told => return false,
         };
-        (now.as_utc() - since.as_utc()).whole_seconds() >= seconds
+        std::time::Duration::try_from(now.as_utc() - since.as_utc()).is_ok_and(|elapsed| elapsed >= wait)
     }
 }
 
@@ -341,6 +340,7 @@ impl Owner {
                     .map(|round| (round.id().clone(), self.waiting_for(found, round)))
             })
             .collect();
+        let first = self.parts.settings.config.watchdog().nothing_wake_minutes.as_duration();
         for (round, waiting) in waits {
             if waiting != Some(Waiting::Defect) || self.closed.contains(team) {
                 self.watch.nothing.remove(&round);
@@ -350,7 +350,7 @@ impl Owner {
                 since: now,
                 progress: NothingProgress::Pending,
             });
-            if episode.due(now) {
+            if episode.due(now, first) {
                 self.wake_nothing_round(team, &round, episode, now).await?;
             }
         }
