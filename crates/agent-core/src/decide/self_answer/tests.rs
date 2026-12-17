@@ -508,3 +508,21 @@ fn quoted_escaped_or_multi_digit_redirections_still_write() {
         );
     }
 }
+
+#[test]
+fn unicode_spaces_are_not_shell_blanks() {
+    for line in [
+        "cat task-1/questions-2.md >&1\u{a0}/../task-1/questions-2.md",
+        "cat task-1/questions-2.md >&1\r/../task-1/questions-2.md",
+        "cat task-1/questions-2.md >&1\u{b}/../task-1/questions-2.md",
+        "cat task-1/questions-2.md >&1\u{c}/../task-1/questions-2.md",
+        "cat task-1/questions-2.md 2>/dev/null\u{a0}echo x",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
