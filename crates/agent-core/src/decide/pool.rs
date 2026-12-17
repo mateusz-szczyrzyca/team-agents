@@ -66,6 +66,8 @@ pub struct Turns {
     last_worker: BTreeMap<String, AgentName>,
     /// The workers whose last run ended without a usable result; a worker leaves the set when a run of it succeeds.
     failed: BTreeSet<AgentName>,
+    /// Workers served last, set by the daemon from recent results; empty after a restart until the daemon sets it.
+    poor: BTreeSet<AgentName>,
 }
 
 /// Changes to the workers served last, for the daemon's log.
@@ -79,14 +81,19 @@ pub struct PoorChange {
 
 impl Turns {
     /// Replaces the workers served last and reports who entered and left the set.
-    pub fn set_poor(&mut self, _poor: BTreeSet<AgentName>) -> PoorChange {
-        PoorChange::default()
+    pub fn set_poor(&mut self, poor: BTreeSet<AgentName>) -> PoorChange {
+        let change = PoorChange {
+            deprioritised: poor.difference(&self.poor).cloned().collect(),
+            restored: self.poor.difference(&poor).cloned().collect(),
+        };
+        self.poor = poor;
+        change
     }
 
     /// Whether `worker` is served only when no other worker fits.
     #[must_use]
-    pub fn is_poor(&self, _worker: &AgentName) -> bool {
-        false
+    pub fn is_poor(&self, worker: &AgentName) -> bool {
+        self.poor.contains(worker)
     }
 
     /// Notes that `worker` of `provider` was given a request: the provider's next request goes to the worker after it.
@@ -147,7 +154,7 @@ pub fn second_try_pool_worker_in_turn<'a>(
         .or_else(|| second_try_pool_worker(workers, requires, failed_worker, failed_provider, run_limit))
 }
 
-/// The worker [`next_pool_worker_in_turn`] picks, considering the workers whose last run failed only when `with_failed`.
+/// The worker [`next_pool_worker_in_turn`] picks, considering failed or poor workers only when `with_failed`.
 fn in_turn<'a>(
     workers: &[PoolWorker<'a>],
     requires: &Requires<'_>,
@@ -169,7 +176,9 @@ fn in_turn<'a>(
             .and_then(|last| own.iter().position(|worker| worker.name == last))
             .map_or(0, |index| index + 1);
         if let Some(worker) = own.iter().cycle().skip(after).take(own.len()).find(|worker| {
-            available(worker, run_limit) && meets(worker, requires) && (with_failed || !turns.has_failed(worker.name))
+            available(worker, run_limit)
+                && meets(worker, requires)
+                && (with_failed || (!turns.has_failed(worker.name) && !turns.is_poor(worker.name)))
         }) {
             return Some((worker.name, worker.provider));
         }
