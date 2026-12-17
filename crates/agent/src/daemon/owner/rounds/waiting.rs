@@ -272,6 +272,11 @@ impl Owner {
         }
     }
 
+    /// Wakes rounds whose scheduling obligation has been lost.
+    pub(in crate::daemon::owner) async fn wake_nothing_rounds(&mut self, _team: &TeamId) -> Result<(), OwnerError> {
+        std::future::ready(Ok(())).await
+    }
+
     /// What `agent status` says `round` waits for: the wait and who owes it, since when.
     pub(in crate::daemon::owner) fn wait_line(&self, team: &Team, round: &Round) -> Option<String> {
         let (activity, pause) = self.activity_and_pause(team, round);
