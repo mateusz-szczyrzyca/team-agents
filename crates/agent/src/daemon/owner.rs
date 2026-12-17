@@ -5033,7 +5033,7 @@ impl Owner {
         Ok(())
     }
 
-    /// Deletes the warm check build directory of `task` in the background once the task has ended: no check of an
+    /// Deletes the warm check build and verify directories of `task` in the background once it has ended: no check of an
     /// ended task reads it, and a task resumed later builds from empty. A check that still holds the build when it
     /// closes removes it then, because the task is marked ended first. A failure is logged and never fails the change
     /// of status.

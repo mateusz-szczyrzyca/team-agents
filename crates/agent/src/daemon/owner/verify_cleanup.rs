@@ -102,6 +102,7 @@ impl Owner {
         }
     }
 }
+/// Removes the verify directory of `task` when the task ends, logging each removal or failure.
 pub(super) async fn remove_task_verify_directory(home: &Home, task: &TaskId, repo: Option<&RepoName>) {
     let directory = home.root().join("verify").join(task.as_str());
     let git = match repo {
