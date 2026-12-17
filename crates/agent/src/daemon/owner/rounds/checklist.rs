@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::str::FromStr;
 
+use crate::daemon::team::NoticeRenderError;
 use agent_core::config::{AbsolutePath, Program};
 use agent_core::decide::checklist::{ChecklistState, ChecklistStep, checklist_step, checklist_title};
 use agent_core::ids::TaskId;
@@ -13,9 +14,8 @@ use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::repo_path::RepoPath;
 use agent_core::state::Timestamp;
 use agent_runtime::agentbus::{DelegationStatus, HelperEntry, RequestId};
-use agent_runtime::worker_request::{Pending, Settlement};
-use crate::daemon::team::NoticeRenderError;
 use agent_runtime::process::error_chain;
+use agent_runtime::worker_request::{Pending, Settlement};
 
 use super::super::Owner;
 use super::super::gate::triage::{TriageRequest, ask_triage};
@@ -73,7 +73,12 @@ fn newest_checklist<'a>(entries: &'a [HelperEntry], task: &TaskId, title: &str) 
 }
 
 /// Writes `review_checklist_ended` for a round whose checklist did not reach the lead: `request` is named when one was made.
-pub(in crate::daemon::owner) fn log_not_reported(task: &TaskId, request: Option<RequestId>, outcome: Outcome, error: Option<&str>) {
+pub(in crate::daemon::owner) fn log_not_reported(
+    task: &TaskId,
+    request: Option<RequestId>,
+    outcome: Outcome,
+    error: Option<&str>,
+) {
     match request {
         Some(request) => tracing::info!(
             event = LogEvent::ReviewChecklistEnded.as_str(),
@@ -175,7 +180,12 @@ impl Owner {
         if config.worker_agents().is_empty() {
             return Ok(None);
         }
-        let items = reviewing.items.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+        let items = reviewing
+            .items
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
         let title = checklist_title(&items, stage);
         let entries = self
             .parts
@@ -288,8 +298,7 @@ impl Owner {
         };
         match ask_triage(request).await {
             Ok(request_id) => {
-                self.checklists_asked
-                    .insert(request_id, (now, ask.title.to_owned()));
+                self.checklists_asked.insert(request_id, (now, ask.title.to_owned()));
                 tracing::info!(
                     event = LogEvent::ReviewChecklistAsked.as_str(),
                     task = %lead.task,

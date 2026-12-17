@@ -38,9 +38,10 @@ pub fn checklist_step(state: ChecklistState, limit_minutes: u32) -> ChecklistSte
         return ChecklistStep::Publish;
     }
     match state {
-        ChecklistState::Off | ChecklistState::Ended => ChecklistStep::Publish,
+        ChecklistState::Off | ChecklistState::Ended | ChecklistState::Out { waited_minutes: None } => {
+            ChecklistStep::Publish
+        }
         ChecklistState::NotAsked => ChecklistStep::Ask,
-        ChecklistState::Out { waited_minutes: None } => ChecklistStep::Publish,
         ChecklistState::Out {
             waited_minutes: Some(minutes),
         } => {

@@ -1360,7 +1360,10 @@ impl Owner {
         ];
         match self.carry_answer_jobs(pending, jobs).await? {
             AnswerJobs::Retry => return Ok(false),
-            AnswerJobs::Carried => self.rate_by_harness(pending, settlement, checked.step).await,
+            AnswerJobs::Carried => {
+                self.checklist_answered(pending, settlement);
+                self.rate_by_harness(pending, settlement, checked.step).await;
+            }
             AnswerJobs::Dropped => {}
         }
         if let (Settlement::Brought { commit }, Some(step)) = (settlement, checked.step) {

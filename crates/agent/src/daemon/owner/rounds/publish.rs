@@ -1433,7 +1433,10 @@ impl Owner {
             pr: remote.number,
             description: &remote.body,
         };
-        if let Some(held) = self.checklist_before_review(site, &reviewing, "first round", now).await? {
+        if let Some(held) = self
+            .checklist_before_review(site, &reviewing, "first round", now)
+            .await?
+        {
             return Ok(Attempt::Held(held));
         }
         if let Some(held) = self.check_before_review(site, &reviewing, now).await? {
