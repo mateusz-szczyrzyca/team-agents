@@ -2766,7 +2766,7 @@ one of the member the item or part is given to, or one that worked in the round 
 yet or holds it for a free agent or a limit of runs: the run goes on with the round, so it is no defect, and the round
 opened right after a merge of a part writes no error. A task that waits for a message, an assignment or a merge has no
 run to come. `nothing: this is a defect` means the harness has lost its next action, as when every task of the round
-waits; it logs one `daemon_task_failed` error for that round with `operation=round_wait`. Every other line also names who
+waits; it logs one `daemon_task_failed` error for that round with `operation=round_wait`. The daemon wakes a sleeping member of such a round (else the lead) after 5 minutes, again every 10 minutes, at most 3 times, then tells the human once. Every other line also names who
 is obliged and since when the round last went idle (`the lead's correction, owed by the lead since 2026-11-22 03:12`):
 the lead and the reviewers are told what is expected of them in their next prompt or a message that wakes them, you in a
 question or a notification, and the harness's own work (a gate, a merge, a queued run, a free investigator) needs no telling.
