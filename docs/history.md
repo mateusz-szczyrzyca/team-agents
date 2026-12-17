@@ -620,6 +620,8 @@ of a run that started before — and counts them.
 
 ## Versions and migrations
 
+Migration `87` admits the `round_nothing_woken` warning, preserving log IDs, round links, search entries and cursors. It adds no table or column.
+
 Migration `86` admits the `worker_deprioritised` and `worker_restored` info events, preserving log IDs, round links, search entries and cursors. It adds no table or column.
 Migration `85` admits the `review_checklist_asked` and `review_checklist_ended` info events, preserving log IDs, round links, search entries and cursors.
 Migration `84` admits the `gate_triage_asked` info event and the `gate_triage_not_asked` warn event, preserving log IDs, round links, search entries and cursors.
