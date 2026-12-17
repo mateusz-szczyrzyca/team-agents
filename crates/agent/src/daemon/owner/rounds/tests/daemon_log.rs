@@ -2864,7 +2864,7 @@ async fn record_round_nothing_woken(observed: &mut BTreeSet<LogEvent>) {
 
     let mut state = crate::fixtures::team_state();
     let team = team_id(0);
-    let round: RoundId = "round-20261119-090000-nothing".parse().unwrap();
+    let round: RoundId = "round-20261119-090000-idle".parse().unwrap();
     {
         let mut found = state.team_mut(&team).unwrap();
         let item = "1.1".parse().unwrap();
