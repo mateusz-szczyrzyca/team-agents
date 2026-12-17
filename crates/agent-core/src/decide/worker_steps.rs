@@ -174,6 +174,20 @@ pub fn next_assignment(
     refused: &RefusedSteps,
     limit: u32,
 ) -> Option<StepId> {
+    next_assignment_with_paths(plan, source, record, requests, refused, limit, &PathPatterns::default())
+}
+
+/// Selects an eligible step for automatic assignment using the repository's worker path patterns.
+#[must_use]
+pub fn next_assignment_with_paths(
+    plan: &Plan,
+    source: &str,
+    record: &WorkerSteps,
+    requests: &[TaskRequest],
+    refused: &RefusedSteps,
+    limit: u32,
+    worker_paths: &PathPatterns,
+) -> Option<StepId> {
     let mut excluded = if refused.plan == source {
         refused.steps.clone()
     } else {
@@ -186,21 +200,7 @@ pub fn next_assignment(
             excluded.insert(*step);
         }
     }
-    choose_step(plan, record, requests, limit, &excluded)
-}
-
-/// Selects an eligible step for automatic assignment using the repository's worker path patterns.
-#[must_use]
-pub fn next_assignment_with_paths(
-    plan: &Plan,
-    source: &str,
-    record: &WorkerSteps,
-    requests: &[TaskRequest],
-    refused: &RefusedSteps,
-    limit: u32,
-    _worker_paths: &PathPatterns,
-) -> Option<StepId> {
-    next_assignment(plan, source, record, requests, refused, limit)
+    choose_step(plan, record, requests, limit, &excluded, worker_paths)
 }
 
 /// Recovers bus-accepted steps after an interrupted record write; returns whether the record changed.
@@ -353,7 +353,7 @@ pub struct StepRequestText {
 /// First eligible step in plan order, within the per-task unfinished-out limit.
 #[must_use]
 pub fn next_step(plan: &Plan, record: &WorkerSteps, requests: &[TaskRequest], limit: u32) -> Option<StepId> {
-    choose_step(plan, record, requests, limit, &BTreeSet::new())
+    next_step_with_paths(plan, record, requests, limit, &PathPatterns::default())
 }
 
 /// Selects an eligible step using the repository's worker path patterns.
@@ -363,9 +363,9 @@ pub fn next_step_with_paths(
     record: &WorkerSteps,
     requests: &[TaskRequest],
     limit: u32,
-    _worker_paths: &PathPatterns,
+    worker_paths: &PathPatterns,
 ) -> Option<StepId> {
-    next_step(plan, record, requests, limit)
+    choose_step(plan, record, requests, limit, &BTreeSet::new(), worker_paths)
 }
 
 /// Applies the plan's eligibility rules after excluding steps owned by durable refusal or recovery state.
@@ -375,6 +375,7 @@ fn choose_step(
     requests: &[TaskRequest],
     limit: u32,
     excluded: &BTreeSet<StepId>,
+    worker_paths: &PathPatterns,
 ) -> Option<StepId> {
     let out = record
         .steps
@@ -391,7 +392,9 @@ fn choose_step(
         .find(|step| {
             step.state() == StepState::Todo
                 && !excluded.contains(&step.id())
-                && step.doer() == Doer::Worker
+                && (step.doer() == Doer::Worker
+                    || (!worker_paths.as_slice().is_empty()
+                        && step.files().iter().all(|file| worker_paths.matches(file))))
                 && !step.files().is_empty()
                 && step.check().is_some_and(Check::shows_a_result)
                 && step

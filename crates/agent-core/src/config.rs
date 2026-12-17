@@ -435,6 +435,8 @@ struct RawChecks {
     commit_guard: CommitGuard,
     /// See [`RepoConfig::versioned_dirs`].
     versioned_dirs: PathPatterns,
+    /// See [`RepoConfig::worker_paths`].
+    worker_paths: PathPatterns,
     /// See [`RepoConfig::worker_checklist`].
     worker_checklist: Option<RepoPath>,
 }
@@ -452,6 +454,7 @@ impl Default for RawChecks {
             protected_paths,
             commit_guard: CommitGuard::default(),
             versioned_dirs: PathPatterns::default(),
+            worker_paths: PathPatterns::default(),
             worker_checklist: None,
         }
     }
@@ -467,6 +470,10 @@ impl From<RawRepoConfig> for RepoConfig {
             .checks
             .as_ref()
             .map_or_else(PathPatterns::default, |checks| checks.versioned_dirs.clone());
+        let worker_paths = raw
+            .checks
+            .as_ref()
+            .map_or_else(PathPatterns::default, |checks| checks.worker_paths.clone());
         let worker_checklist = raw.checks.as_ref().and_then(|checks| checks.worker_checklist.clone());
         Self {
             base_branch: raw.base_branch,
@@ -482,7 +489,7 @@ impl From<RawRepoConfig> for RepoConfig {
             versioned_dirs,
             worker_checklist,
             publication: raw.publication,
-            worker_paths: PathPatterns::default(),
+            worker_paths,
         }
     }
 }
