@@ -76,6 +76,8 @@ human, failed, sleeping.
 Files in `AGENTS_HOME` include:
 
 - `daemon.alive` — the time the daemon was last seen running, rewritten every minute.
+- `verify/<task>/` — the checkouts the step checks and gates of a task run in (see "The gate"): one directory per gate, `verify/<task>/<n>/<task>/`, and one per check, `verify/<task>/check-<pid>-<n>/<task>/`. The daemon removes them when the check has ended, and the task's verify directory together with its build directory when the task is done, stopped or failed; it also removes at its start the checkouts a previous daemon left behind.
+- `verify/census/` — the cached test listings of the round check, `verify/census/<commit>.json` (see "The gate"); a cache, kept for later rounds.
 
 With `[limits] lead_shift_minutes` enabled, a team's coordinator task passes between its agents in turns.
 The outgoing coordinator takes the incoming agent's member task; each task keeps its worktree, branch and
