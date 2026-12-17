@@ -77,3 +77,15 @@ fn cuts_the_secrets_of_every_account() {
 
     assert_eq!(cut.redact(b"a MARKER-7f3a b MARKER-9b2c c"), b"a <cut> b <cut> c");
 }
+
+#[test]
+fn github_access_read_token_is_cut_from_plain_json_and_binary_debug_artifacts() {
+    let secrets = Secrets::parse("github_read_token = 'read-token-λ'", 0o600).unwrap();
+    let cut = SecretsCut::new(&secrets, []);
+    assert_eq!(cut.redact_text("read-token-λ"), "<cut>");
+    assert_eq!(cut.redact(b"\xffread-token-\xce\xbb"), b"\xff<cut>");
+    assert_eq!(
+        cut.redact_text(r#"{"token":"read-token-\u03bb"}"#),
+        r#"{"token":"<cut>"}"#
+    );
+}

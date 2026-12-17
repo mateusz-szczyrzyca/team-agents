@@ -1310,3 +1310,29 @@ async fn review_large_task_cache_does_not_hide_run_logs_or_questions() {
     );
     assert!(!bundled.join("cache").exists());
 }
+
+#[tokio::test]
+async fn github_access_debug_bundle_lists_secret_name_reports_policy_and_cuts_read_token() {
+    let (_dir, home, args) = fixture();
+    std::fs::write(
+        home.config_file(),
+        "[github]\nagent_access = 'read'\n[agents.one]\ncli = 'claude'\n[tiers]\nnormal = ['one']",
+    )
+    .unwrap();
+    std::fs::write(home.secrets_file(), "github_read_token = 'read-token-λ'").unwrap();
+    let task = "task-20261117-120000-a1b2".parse().unwrap();
+    std::fs::create_dir_all(home.task_dir(&task)).unwrap();
+    std::fs::write(home.task_dir(&task).join("prompt.md"), "read-token-λ").unwrap();
+    let result = execute_debug(&home, args, None, &mut Vec::new()).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(result.bundle_dir.join("secrets.toml")).unwrap(),
+        "github_read_token\n"
+    );
+    let summary = std::fs::read_to_string(result.summary_path).unwrap();
+    assert!(summary.contains("github: agents read"), "{summary}");
+    assert!(!summary.contains("read-token-λ"));
+    assert_eq!(
+        std::fs::read_to_string(result.bundle_dir.join("tasks").join(task.as_str()).join("prompt.md")).unwrap(),
+        "<cut>"
+    );
+}

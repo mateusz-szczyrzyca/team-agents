@@ -8,6 +8,7 @@ mod bus;
 mod collect;
 mod config;
 mod daemon_log;
+mod github_access;
 pub(crate) mod history;
 mod machine;
 mod notifications;

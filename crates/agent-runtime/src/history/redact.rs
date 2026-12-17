@@ -359,3 +359,6 @@ impl Matcher {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
