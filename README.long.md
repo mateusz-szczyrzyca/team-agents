@@ -3263,7 +3263,7 @@ Git configuration environment variables or D-Bus address reach the hosted proces
 | Tool | Purpose |
 |---|---|
 | `list_agents`, `send_message`, `read_messages`, `read_message`, `wait_for_message`, `set_status` | communication (`read_message` reads one long message whole by its number) |
-| `reserve`, `release`, `list_reservations` | shared resources |
+| `reserve`, `release`, `list_reservations` | shared resources; a caller answered `TAKEN` is woken with `<resource> is free now` when the reservation is freed, in any team, so it may end `STATUS: SLEEPING` and wait |
 | `notebook_read`, `notebook_append`, `notebook_write_section` | the repository notebook (progress, decisions and next steps) |
 | `finding_add`, `finding_resolve` | add or resolve a note about repository paths |
 | `checkpoint` | save a resumable work state; a non-coordinator member saves its own archived task record, not carried into a resume |

@@ -27,6 +27,7 @@ const (
 	KindReleased               MessageKind = "released"                // a resource was released by its holder
 	KindAutoReleased           MessageKind = "auto_released"           // a reservation of a gone/finished agent was released
 	KindForcedRelease          MessageKind = "forced_release"          // a human released someone else's reservation
+	KindFreed                  MessageKind = "freed"                   // a previously held reservation is free now (direct to a waiter)
 	KindInvestigationRequested MessageKind = "investigation_requested" // an agent requested an investigation
 	KindInvestigationPromoted  MessageKind = "investigation_promoted"  // moved from the waiting room to the queue
 	KindInvestigationStarted   MessageKind = "investigation_started"   // an investigator started working on it
@@ -61,7 +62,7 @@ const (
 // Valid reports whether k is a defined kind ("" is accepted for messages written by older versions).
 func (k MessageKind) Valid() bool {
 	switch k {
-	case KindFindingAdded, KindFindingResolved, "", KindChat, KindReserved, KindReleased, KindAutoReleased, KindForcedRelease,
+	case KindFindingAdded, KindFindingResolved, "", KindChat, KindReserved, KindReleased, KindAutoReleased, KindForcedRelease, KindFreed,
 		KindInvestigationRequested, KindInvestigationPromoted, KindInvestigationStarted, KindInvestigationResumed,
 		KindInvestigationWaiting, KindInvestigationRequeued, KindInvestigationFinished, KindDecisionRecorded,
 		KindReviewQueued, KindTeamCreated, KindTeamResumed, KindTeamFinished, KindCoordinatorClaimed,
@@ -157,6 +158,14 @@ func (e EventForcedRelease) Kind() MessageKind { return KindForcedRelease } // K
 func (e EventForcedRelease) Text() string {
 	return fmt.Sprintf("FORCED RELEASE %s (held by %s)", e.Resource, e.Holder)
 }
+
+// EventFreed tells a refused waiter that a reservation is free now.
+type EventFreed struct {
+	Resource string `json:"resource"` // freed resource
+}
+
+func (e EventFreed) Kind() MessageKind { return KindFreed }                   // Kind implements busEvent.
+func (e EventFreed) Text() string      { return e.Resource + " is free now" } // Text implements busEvent.
 
 // ---------------------------------------------------------------- investigations
 
