@@ -1351,6 +1351,8 @@ repository from the requester's commit (`tasks/<requester task>/request-workspac
 place in the requester's team crew. A second try after a wrong result goes to another provider where one is free.
 Passing an explicit worker to `agent run` is still accepted: that worker is assigned to the team's crew as a legacy team worker and serves requests of that team alone as before, held exclusively by that team for its lifetime. A solo task is told what happens to its requests (the result, a failure, a request given to another worker) as a solo task is told an investigation's answer, and a waiting one is woken to read it.
 
+**Workers that do badly are served last.** The pool looks at each worker's latest `[workers] judge_last` results (default 10). A result is bad when its check failed or its holder rated it `corrected` or `discarded`; a conflict or an interrupted run does not count. A worker with at least `[workers] poor_percent` (default 50) bad results among at least four judged ones is served only when no other free worker fits the request. The daemon looks again at most every 10 minutes and logs `worker_deprioritised` and `worker_restored`.
+
 A queued task that waits longer than `[replacement] busy_after` (300 seconds by default) for its busy agent is handed over to
 a free agent of `[replacement] agents` of the same tier — normal for normal and investigator for investigator — choosing
 the candidate whose CLI runs the fewest runs at that moment: the same worktree and branch, briefed with the reason
