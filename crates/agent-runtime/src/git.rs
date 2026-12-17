@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::string::FromUtf8Error;
 use std::time::Duration;
 
-use agent_core::config::{AbsolutePath, EnvName, GitIdentity, InvalidValue};
+use agent_core::config::{AbsolutePath, EnvName, GitIdentity, InvalidValue, Secret};
 use agent_core::decide::foreign_commits::BranchCommit;
 use agent_core::ids::{AgentName, BranchName, InvalidBranchName};
 use agent_core::repo_path::{InvalidRepoPath, RepoPath};
@@ -32,6 +32,7 @@ pub use activity::CommitTimeError;
 mod base;
 mod bring_over;
 mod changes;
+mod credentials;
 mod findings;
 pub use findings::ChangedFilesError;
 mod delivery;
@@ -696,8 +697,10 @@ pub struct Git {
     binding: WorktreeBinding,
     /// The identity of the commits.
     identity: CommitIdentity,
-    /// Variables added to the environment of every command.
-    env: BTreeMap<EnvName, String>,
+    /// Daemon credential added to every network Git process; its helper matches only HTTPS github.com.
+    github_token: Option<Secret>,
+    /// Variables added to every command; shared until changed to keep cloned async handles small.
+    env: std::sync::Arc<BTreeMap<EnvName, String>>,
     /// The bounds of a command.
     limits: GitLimits,
     /// Absolute end of a best-effort snapshot, shared by clones and scratch handles.
@@ -748,7 +751,8 @@ impl Git {
             dir,
             binding: WorktreeBinding::Unbound,
             identity,
-            env: BTreeMap::new(),
+            github_token: None,
+            env: std::sync::Arc::default(),
             limits: GitLimits::default(),
             deadline: None,
             ambient_config: AmbientConfig::Kept,
@@ -793,7 +797,7 @@ impl Git {
     /// a git configuration a test pins.
     #[must_use]
     pub fn with_env(mut self, name: EnvName, value: impl Into<String>) -> Self {
-        self.env.insert(name, value.into());
+        std::sync::Arc::make_mut(&mut self.env).insert(name, value.into());
         self
     }
 
@@ -2157,7 +2161,7 @@ impl Git {
             .env("GIT_TERMINAL_PROMPT", "0")
             // Messages that are matched or shown are in one language.
             .env("LC_ALL", "C");
-        for (name, value) in &self.env {
+        for (name, value) in self.env.iter() {
             command.env(name.as_str(), value);
         }
         if let WorktreeBinding::Bound(identity) = &self.binding {
@@ -2235,13 +2239,15 @@ impl Git {
                     effective.limits = self.limits;
                     effective.deadline = self.deadline;
                     effective.ambient_config = self.ambient_config;
-                    effective.command(args)
+                    effective.command(&[])
                 }
-                _ => self.command(args),
+                _ => self.command(&[]),
             };
             for (name, value) in feed.env {
                 process.env(name, value);
             }
+            self.configure_network_credentials(reach, &mut process);
+            process.args(args);
             let attempt =
                 crate::history::calls::Attempt::new(crate::history::calls::Tool::Git, operation.to_string(), &process);
             let started = std::time::Instant::now();

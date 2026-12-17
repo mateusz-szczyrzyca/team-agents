@@ -188,7 +188,7 @@ impl Service {
         let directory = attempt.join("work");
         let source_git = match self.parts.store.home().worktree_of(source.as_path()) {
             Some((_repo, task)) => self.task_git.git(&task, source, super::lookup_identity()),
-            None => agent_runtime::git::Git::new(source.clone(), super::lookup_identity()),
+            None => self.task_git.checkout(source.clone(), super::lookup_identity()),
         };
         let checkout = VerificationCheckout::prepare_with_git(
             VerificationRequest {

@@ -1027,7 +1027,7 @@ impl Owner {
     pub(super) fn new(mut parts: OwnerParts, shutdown: CancellationToken) -> Self {
         queue_legacy_team_replaces(&mut parts.state);
         let (watcher, saved) = question_watcher();
-        let task_git = agent_runtime::git::task::TaskGit::new(parts.store.home().clone());
+        let task_git = agent_runtime::git::task::TaskGit::from_settings(parts.store.home().clone(), &parts.settings);
         parts.engine.attach_task_git_if_unset(task_git.clone());
         Self {
             started_at: agent_core::ids::Clock::now(&parts.clock),
@@ -1179,7 +1179,7 @@ impl Owner {
     ) -> agent_runtime::git::Git {
         match self.parts.store.home().worktree_of(dir.as_path()) {
             Some((_repo, task)) => self.task_git.git(&task, dir, identity),
-            None => agent_runtime::git::Git::new(dir.clone(), identity),
+            None => self.task_git.checkout(dir.clone(), identity),
         }
     }
 

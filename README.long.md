@@ -393,6 +393,63 @@ each occurrence is replaced by `[REDACTED]`, and the file is rewritten only when
 prints its own environment therefore leaves no token in its debug bundle. If a file cannot be cleaned, the daemon logs
 it as `history_record_incomplete` and the run still ends.
 
+### GitHub tokens
+
+The daemon pushes and writes on GitHub with `github_token` from `secrets.toml`. HTTPS GitHub operations use the same
+token when it is set, so neither the user's `gh` login nor the container's Podman secret is needed for them. The account
+this token belongs to is your choice — see [Repositories and GitHub](#repositories-and-github).
+
+For a fine-grained `github_token`, grant these repository permissions:
+
+- **Contents: read and write** — fetch/push and
+  [merge pull requests](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request).
+- **Pull requests: read and write** — list, create, update and mark pull requests ready; post
+  [reviews](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request) and create/edit
+  [pull-request comments](https://docs.github.com/en/rest/issues/comments#create-an-issue-comment).
+- **Metadata: read-only**.
+
+The comment endpoints accept Pull requests permission, so the daemon does not also need Issues write permission.
+
+The daemon's API permission audit follows. REST paths below are relative to `/repos/{owner}/{repo}/`;
+GraphQL uses `/graphql`. Source locations are in `crates/agent-runtime/src/github.rs`.
+The links name GitHub's endpoint documentation and its fine-grained token permission.
+
+| Source call site | Endpoint | Repository permission | GitHub documentation |
+| --- | --- | --- | --- |
+| `github.rs:1102` | `POST pulls` | Pull requests: write | [Endpoint permissions](https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request) |
+| `github.rs:1140` | `PATCH pulls/{number}` | Pull requests: write | [Endpoint permissions](https://docs.github.com/en/rest/pulls/pulls#update-a-pull-request) |
+| `github.rs:1169` | `POST graphql: markPullRequestReadyForReview` | Pull requests: write (inferred; see below) | [Mutation](https://docs.github.com/en/graphql/reference/pulls#markpullrequestreadyforreview) |
+| `github.rs:1214` | `PUT pulls/{number}/merge` | Contents: write | [Endpoint permissions](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request) |
+| `github.rs:1240` | `GET pulls?state=open&head=…` | Pull requests: read | [Endpoint permissions](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests) |
+| `github.rs:1260` | `GET pulls (paginated)` | Pull requests: read | [Endpoint permissions](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests) |
+| `github.rs:1271` | `GET branches (paginated)` | Contents: read | [Endpoint permissions](https://docs.github.com/en/rest/branches/branches#list-branches) |
+| `github.rs:1322` | `POST pulls/{number}/reviews` | Pull requests: write | [Endpoint permissions](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request) |
+| `github.rs:1342` | `POST issues/{number}/comments` | Pull requests: write, or Issues: write | [Endpoint permissions](https://docs.github.com/en/rest/issues/comments#create-an-issue-comment) |
+| `github.rs:1362` | `PATCH issues/comments/{id}` | Pull requests: write, or Issues: write | [Endpoint permissions](https://docs.github.com/en/rest/issues/comments#update-an-issue-comment) |
+| `github.rs:1380` | `GET issues/{number}/comments (paginated)` | Pull requests: read, or Issues: read | [Endpoint permissions](https://docs.github.com/en/rest/issues/comments#list-issue-comments) |
+| `github.rs:1392` | `GET pulls/{number}/reviews (paginated)` | Pull requests: read | [Endpoint permissions](https://docs.github.com/en/rest/pulls/reviews#list-reviews-for-a-pull-request) |
+| `github.rs:1407` | `GET pulls/{number}` | Pull requests: read | [Endpoint permissions](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request) |
+
+Pagination sends the same GET endpoint from `github.rs:1430`. The readiness mutation is defined at
+`github.rs:1708-1709`. Its GraphQL reference describes the mutation but gives no per-mutation fine-grained
+permission table. **Pull requests: write is an inference** for that mutation, supported by the
+[stage-change authorization](https://docs.github.com/en/pull-requests/how-tos/create-pull-requests/changing-the-stage-of-a-pull-request)
+(author or repository write access) and the documented REST pull-request write permissions above; it was not
+verified with a live token. GitHub's [GraphQL authentication guide](https://docs.github.com/en/graphql/guides/forming-calls-with-graphql#authenticating-with-graphql)
+says a missing permission is reported by the API. Metadata read-only is the token's baseline repository access,
+not an additional API call in this client. Git fetch and push also use Contents read and write, respectively.
+
+`github_read_token` is a fine-grained token with read-only `Contents`, `Pull requests`, `Issues` and `Metadata`.
+
+When `github_token` is configured, every daemon network Git process receives it as `AGENT_GIT_TOKEN`, including
+commands using SSH, a local path or another host. Only the credential helper is scoped to HTTPS `github.com`.
+Git child processes inherit the variable too, including hooks, SSH and other credential helpers. Keep those
+programs trusted; the host-scoped helper does not isolate the process environment.
+
+The agents' runs get what `[github] agent_access` says. An `ssh` remote uses the user's keys. A run can still read
+the user's `gh` login file (`~/.config/gh/hosts.yml`) and, in the container installation, the Podman secret
+`/run/secrets/team-agents-gh-token`, unless the sandbox runs in `full` mode.
+
 ### Security testing
 
 Be careful with tasks such as "find vulnerabilities", "test the security of X" or penetration tests. An agent
@@ -545,7 +602,8 @@ repository.
    `CARGO_HOME=%h/.cargo`, kept under `$HOME` so Landlock's `BUILD_CACHE_DIRS` allows Cargo writes), and
    `team-agents-local.volume` (`%h/.local:U`, giving user-owned parent directories for the nested OpenCode mount).
 
-5. **Create the daemon's GitHub token secret** (for `git fetch`/`push` over HTTPS):
+5. **Create the fallback GitHub token secret** (for `git fetch`/`push` over HTTPS when `secrets.toml` has no
+   `github_token`):
 
    ```sh
    podman secret create team-agents-gh-token /path/to/gh-token-file
@@ -555,7 +613,9 @@ repository.
    `/run/secrets/team-agents-gh-token`. `uid=%U` makes it readable by your user under `UserNS=keep-id`, and the
    `/etc/gitconfig` credential helper passes it only to `/usr/bin/gh auth git-credential` so `GH_TOKEN` never appears in
    the container or run environment (and Landlock's `full` sandbox denies `/run/secrets`). Delete the temporary token
-   file once the Podman secret is created.
+   file once the Podman secret is created. The daemon uses its own `github_token` when set; this secret then serves
+   only other Git callers that use the container helper. To omit the secret, remove its `Secret=` line from your
+   Quadlet file.
 
 6. **Create the login directories and sign in to the agent CLIs you use.** `team-agents-daemon.container` bind-mounts
    all five login directories below, so either create all five on the host before starting the daemon (even if you only

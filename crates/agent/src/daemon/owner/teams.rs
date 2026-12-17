@@ -348,7 +348,7 @@ impl Owner {
         let Some(lead) = formed.workspaces.first() else {
             return Err(internal("the team has no task"));
         };
-        let git = checkout_git(&self.parts.settings.config, request, &lead.agent);
+        let git = checkout_git(&self.task_git, &self.parts.settings.config, request, &lead.agent);
         let evidence = git.unpushed_base(&formed.base).await.map_err(|error| Failure {
             kind: FailureKind::Refused,
             message: format!("cannot fetch or compare base {}: {}", formed.base, error_chain(&error)),
@@ -379,7 +379,7 @@ impl Owner {
         let Some(lead) = formed.workspaces.first() else {
             return Err(internal("the team has no task"));
         };
-        let git = checkout_git(&self.parts.settings.config, request, &lead.agent);
+        let git = checkout_git(&self.task_git, &self.parts.settings.config, request, &lead.agent);
         match git.branch_tip(&formed.base).await {
             Ok(Some(_)) => {}
             Ok(None) => {
@@ -448,7 +448,7 @@ impl Owner {
         let Some(lead) = made.first() else {
             return;
         };
-        let git = checkout_git(&self.parts.settings.config, request, &lead.agent);
+        let git = checkout_git(&self.task_git, &self.parts.settings.config, request, &lead.agent);
         for workspace in made {
             let span = tracing::debug_span!("workspace", task = %workspace.task);
             // A refusal that is being returned already: what cannot be removed is told, and left for the human.
@@ -2831,8 +2831,13 @@ fn pick_name(kind: PickKind) -> &'static str {
 }
 
 /// The git of the checkout of a request, as `agent` commits.
-fn checkout_git(config: &Config, request: &RunRequest, agent: &AgentName) -> Git {
-    Git::new(request.checkout.clone(), CommitIdentity::for_agent(config.git(), agent))
+fn checkout_git(
+    factory: &agent_runtime::git::task::TaskGit,
+    config: &Config,
+    request: &RunRequest,
+    agent: &AgentName,
+) -> Git {
+    factory.checkout(request.checkout.clone(), CommitIdentity::for_agent(config.git(), agent))
 }
 
 /// The refusal of a request that does not form a team; what the daemon got wrong is logged, and the client is told

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use agent_core::config::AbsolutePath;
+use agent_core::config::{AbsolutePath, Secret};
 use agent_core::ids::TaskId;
 use agent_core::log::LogEvent;
 use tokio::sync::Notify;
@@ -83,6 +83,8 @@ struct RecordedRefusal {
 /// Shared registry state behind [`TaskGit`] clones.
 #[derive(Debug, Default)]
 struct TaskGitState {
+    /// Immutable daemon credential shared by every clone and both handle kinds.
+    github_token: Option<Secret>,
     /// First observed refusal per owning task.
     refusals: Mutex<BTreeMap<TaskId, RecordedRefusal>>,
     /// Wakes the owner loop whenever a new refusal is recorded.
@@ -126,6 +128,24 @@ impl TaskGit {
         }
     }
 
+    /// Creates a daemon factory using its configured GitHub credential.
+    #[must_use]
+    pub fn from_settings(home: Home, settings: &crate::settings::Settings) -> Self {
+        Self {
+            home,
+            inner: Arc::new(TaskGitState {
+                github_token: settings.secrets.github_token().cloned(),
+                ..TaskGitState::default()
+            }),
+        }
+    }
+
+    /// Returns Git for a repository outside the protected task worktrees.
+    #[must_use]
+    pub fn checkout(&self, dir: AbsolutePath, commit: CommitIdentity) -> Git {
+        Git::new(dir, commit).with_github_token(self.inner.github_token.clone())
+    }
+
     /// Daemon home backing this factory's protected identity store.
     #[must_use]
     pub const fn home(&self) -> &Home {
@@ -144,6 +164,7 @@ impl TaskGit {
             },
             commit,
         )
+        .with_github_token(self.inner.github_token.clone())
     }
 
     /// Returns `Err` if `task` has recorded any boundary refusal (even after acknowledgment).
