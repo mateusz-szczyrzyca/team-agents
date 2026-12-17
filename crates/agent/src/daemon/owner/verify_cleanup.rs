@@ -88,7 +88,11 @@ impl Owner {
                     continue;
                 }
             }
-            let task = name.parse::<TaskId>().ok();
+            let task = match name.parse::<TaskId>() {
+                Ok(task) => Some(task),
+                // A directory whose name is not a task id has no known repository.
+                Err(_) => None,
+            };
             let repo = task
                 .as_ref()
                 .and_then(|task| self.parts.state.find_task(task))
