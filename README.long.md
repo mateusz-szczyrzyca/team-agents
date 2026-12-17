@@ -3019,11 +3019,13 @@ A gate is run with `agent gate`, by an agent in its worktree (the human can run 
 |---|---|
 | `agent gate [task]` | runs the repository's gate command (`[repos.NAME] gate`) in a detached checkout of the judged commit and says what it said; the task is the one named, or the task of the worktree the command runs in (also from a subdirectory) — outside a worktree, with no task named, it fails at once |
 
-Before checking git or reusing an earlier result, the daemon reads `.agent/plan.md` in the worktree. If it does not
-parse, the gate is refused with the parser's line and reason: fix the plan, then run `agent gate` again. The command
-does not run, no gate result or gate output log is written, and the previous gate result is kept. The daemon logs
-`gate_plan_unreadable` (`warn`, fields `task`, `error`). This applies to every task, including a solo task. A missing
-or readable plan allows the gate to proceed. A failure to read the file also warns and proceeds.
+Before checking git or reusing an earlier result, the daemon reads `.agent/plan.md` in the worktree. A gate asked for
+by a task is checked as soon as it arrives, before it waits in the gate queue, and checked again when its turn comes,
+so a plan changed while it waits still refuses it; the harness's own merge gate is checked when it runs. If the plan
+does not parse, the gate is refused with the parser's line and reason: fix the plan, then run `agent gate` again. The
+command does not run, no gate result or gate output log is written, and the previous gate result is kept. The daemon
+logs `gate_plan_unreadable` (`warn`, fields `task`, `error`). This applies to every task, including a solo task. A
+missing or readable plan allows the gate to proceed. A failure to read the file also warns and proceeds.
 
 Before the command starts, the daemon pins the task's commit and creates a detached git worktree under
 `AGENTS_HOME/verify/<task>/<n>/<task>/`. Ignored build files, uncommitted changes and processes changing the live

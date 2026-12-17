@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.364.0 — 17.12.2026 — PR #954
+
+### Bug fixes
+- [agent] A gate asked for with a plan that does not parse is refused at once, not after waiting minutes in the gate queue.
+
 ## agent 0.363.0 · agent-core 0.310.0 — 17.12.2026 — PR #955
 
 ### New features
