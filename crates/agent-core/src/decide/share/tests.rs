@@ -603,3 +603,76 @@ fn is_free_member_checks_status_busyness_and_refusal() {
     let (_, running) = team.find(&task(3)).unwrap();
     assert!(!is_free_member(running, &team, &[]));
 }
+
+#[test]
+fn a_member_stopped_outside_a_round_is_free() {
+    use crate::state::{IdleCause, StopCause};
+
+    let mut team = test_team(vec![member(2, normal("member-1"))], vec![]);
+    let mut stopped = team.find_mut(&task(2)).unwrap().1;
+    stopped.transition(TaskStatus::Stopped).unwrap();
+    stopped.set_idle(Some(IdleCause::Stopped(StopCause::OutsideRound)));
+
+    let stopped = team.find(&task(2)).unwrap().1;
+    assert!(is_free_member(stopped, &team, &[]));
+    assert!(!is_free_member(stopped, &team, &[agent("member-1")]));
+}
+
+#[test]
+fn a_member_stopped_by_the_human_is_not_free() {
+    use crate::state::{IdleCause, StopCause};
+
+    for cause in [
+        None,
+        Some(StopCause::Human),
+        Some(StopCause::RoundOverdue),
+        Some(StopCause::Swap),
+        Some(StopCause::LeadShift),
+        Some(StopCause::CommitCut),
+        Some(StopCause::SilentOpinion),
+        Some(StopCause::Investigation),
+    ] {
+        let mut team = test_team(vec![member(2, normal("member-1"))], vec![]);
+        let mut stopped = team.find_mut(&task(2)).unwrap().1;
+        stopped.transition(TaskStatus::Stopped).unwrap();
+        stopped.set_idle(cause.map(IdleCause::Stopped));
+
+        assert!(!is_free_member(team.find(&task(2)).unwrap().1, &team, &[]), "{cause:?}");
+    }
+}
+
+#[test]
+fn a_member_stopped_outside_a_round_with_an_item_is_not_free() {
+    use crate::state::{IdleCause, StopCause};
+
+    let mut team = test_team(vec![member(2, normal("holder"))], vec![]);
+    make_in_progress(&mut team, "holder");
+    let mut stopped = team.find_mut(&task(2)).unwrap().1;
+    stopped.transition(TaskStatus::Stopped).unwrap();
+    stopped.set_idle(Some(IdleCause::Stopped(StopCause::OutsideRound)));
+
+    assert!(!is_free_member(team.find(&task(2)).unwrap().1, &team, &[]));
+    to_fixing(&mut team);
+    assert!(!is_free_member(team.find(&task(2)).unwrap().1, &team, &[]));
+}
+
+#[test]
+fn share_steps_give_a_waiting_share_to_a_member_stopped_outside_a_round() {
+    use crate::state::{IdleCause, StopCause};
+
+    let mut team = test_team(vec![member(2, normal("holder")), member(3, normal("member-1"))], vec![]);
+    make_in_progress(&mut team, "holder");
+    team.open_shares(item("1.1"), at(0)).unwrap();
+    let mut stopped = team.find_mut(&task(3)).unwrap().1;
+    stopped.transition(TaskStatus::Stopped).unwrap();
+    stopped.set_idle(Some(IdleCause::Stopped(StopCause::OutsideRound)));
+
+    assert_eq!(
+        share_steps(&team, &[], None, at(1)),
+        vec![ShareStep::Give {
+            id: share_id("1.1#1"),
+            to: agent("member-1"),
+            task: task(3),
+        }]
+    );
+}
