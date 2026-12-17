@@ -1,6 +1,6 @@
 //! Tests of the checklist decision: each step of publication for each state of the checklist, and the title of a request.
 
-use super::{checklist_step, checklist_title, ChecklistState, ChecklistStep};
+use super::{ChecklistState, ChecklistStep, checklist_step, checklist_title};
 
 // Rule: a repository without a checklist publishes at once, whatever the limit.
 #[test]
@@ -13,7 +13,12 @@ fn off_publishes() {
 fn zero_minutes_publishes() {
     assert_eq!(checklist_step(ChecklistState::NotAsked, 0), ChecklistStep::Publish);
     assert_eq!(
-        checklist_step(ChecklistState::Out { waited_minutes: Some(1) }, 0),
+        checklist_step(
+            ChecklistState::Out {
+                waited_minutes: Some(1)
+            },
+            0
+        ),
         ChecklistStep::Publish
     );
 }
@@ -28,7 +33,12 @@ fn not_asked_asks() {
 #[test]
 fn out_within_the_limit_waits() {
     assert_eq!(
-        checklist_step(ChecklistState::Out { waited_minutes: Some(14) }, 15),
+        checklist_step(
+            ChecklistState::Out {
+                waited_minutes: Some(14)
+            },
+            15
+        ),
         ChecklistStep::Wait
     );
 }
@@ -37,11 +47,21 @@ fn out_within_the_limit_waits() {
 #[test]
 fn out_past_the_limit_publishes() {
     assert_eq!(
-        checklist_step(ChecklistState::Out { waited_minutes: Some(15) }, 15),
+        checklist_step(
+            ChecklistState::Out {
+                waited_minutes: Some(15)
+            },
+            15
+        ),
         ChecklistStep::Publish
     );
     assert_eq!(
-        checklist_step(ChecklistState::Out { waited_minutes: Some(40) }, 15),
+        checklist_step(
+            ChecklistState::Out {
+                waited_minutes: Some(40)
+            },
+            15
+        ),
         ChecklistStep::Publish
     );
 }
