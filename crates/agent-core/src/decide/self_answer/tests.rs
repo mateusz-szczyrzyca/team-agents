@@ -443,3 +443,59 @@ fn other_redirections_and_quoted_greater_than_still_write() {
         );
     }
 }
+
+#[test]
+fn the_cat_read_of_issue_926_is_a_read() {
+    let line = "cd /home/x/worktree && git status --short && git log --oneline -n 16 && cat .agent/plan.md 2>/dev/null \
+                | head -80; echo ---; cat /home/x/tasks/task-1/questions-2.md 2>&1 | head -60";
+    let read = Step {
+        at: "2026-12-02T19:59:53Z".parse().unwrap(),
+        ..step(ActivityEvent::Command(line.into()))
+    };
+    assert!(reader::reads_only(line, |text| text.ends_with("task-1/questions-2.md")));
+    assert_eq!(
+        written_by_a_run(std::slice::from_ref(&read), Path::new(FILE), "2026-12-02T19:59:00Z".parse().unwrap()),
+        None
+    );
+}
+
+#[test]
+fn cat_and_cd_and_descriptor_redirections_read() {
+    for line in [
+        "cat task-1/questions-2.md",
+        "cat task-1/questions-2.md | head -5",
+        "cd /x && cat task-1/questions-2.md",
+        "cat task-1/questions-2.md 2>&1 | tail -3",
+        "cat task-1/questions-2.md >/dev/null",
+        "head task-1/questions-2.md 1>&2",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            None,
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn other_redirections_still_write_after_cat() {
+    for line in [
+        "cat task-1/questions-2.md > out",
+        "cat task-1/questions-2.md >> out",
+        "cat task-1/questions-2.md 2>err.txt",
+        "cat task-1/questions-2.md >&3",
+        "cat task-1/questions-2.md &>out",
+        "cat task-1/questions-2.md >| out",
+        "cat task-1/questions-2.md | tee out",
+        "cat task-1/questions-2.md 2>&1 >out",
+        "cat task-1/questions-2.md '>' out",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
