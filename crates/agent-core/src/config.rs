@@ -1064,7 +1064,10 @@ impl Github {
     ///
     /// # Errors
     /// [`GithubAccessError`] if read access has no `github_read_token`.
-    pub fn check_secrets(&self, _secrets: &Secrets) -> Result<(), GithubAccessError> {
+    pub fn check_secrets(&self, secrets: &Secrets) -> Result<(), GithubAccessError> {
+        if self.agent_access == AgentAccess::Read && secrets.github_read_token().is_none() {
+            return Err(GithubAccessError);
+        }
         Ok(())
     }
 }

@@ -152,6 +152,7 @@ impl Settings {
             // No secrets file is the specified state of a home that needs none, such as a trial with fake CLIs.
             None => Secrets::default(),
         };
+        config.github().check_secrets(&secrets)?;
         config
             .check_account_env(&secrets)
             .map_err(|source| SettingsError::AccountSecrets {
