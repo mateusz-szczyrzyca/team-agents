@@ -115,17 +115,14 @@ pub fn allowance_holds(change: &FileChange, added: &[&str]) -> bool {
         (&change.change, change.lines),
         (Change::Modified, Lines::Text { added: gained, removed: 0 }) if gained > 0
     );
-    gains_lines_only
-        && !added
-            .iter()
-            .any(|line| WEAKENING_MARKERS.iter().any(|marker| line.contains(marker)))
+    gains_lines_only && !adds_weakening(added)
 }
 
 /// Whether an allowance of a test file still holds after the round changed it, although the file no longer only gains lines.
 /// `taken_out_at_allowance` are the base lines the file lost when the human allowed it, `taken_out_now` the base lines it
-/// lost since, and `added_since` the lines it gained since. The allowance is kept when the round takes out no base line
-/// beyond those at the allowance (counted as a multiset: a line taken out twice needs two at the allowance) and no line it
-/// gained since weakens a test.
+/// loses against its current merge base, and `added_since` the lines it gained since. The allowance is kept when the round
+/// takes out no base line beyond those at the allowance (counted as a multiset: a line taken out twice needs two at the
+/// allowance) and no line it gained since weakens a test.
 #[must_use]
 pub fn allowance_kept(taken_out_at_allowance: &[&str], taken_out_now: &[&str], added_since: &[&str]) -> bool {
     // How many base lines the human allowed to be taken out, per line text; each one covers one line taken out now.
@@ -141,15 +138,19 @@ pub fn allowance_kept(taken_out_at_allowance: &[&str], taken_out_now: &[&str], a
         }
         _ => false,
     });
-    within_allowed
-        && !added_since
-            .iter()
-            .any(|line| WEAKENING_MARKERS.iter().any(|marker| line.contains(marker)))
+    within_allowed && !adds_weakening(added_since)
 }
 
 /// Text that an added line may carry to weaken a test: the test is skipped, compiled out, returns early or is marked
 /// to panic. An allowance does not hold for a file whose added lines contain one of them.
 const WEAKENING_MARKERS: [&str; 5] = ["#[ignore", "#[cfg(", "return;", "return Ok(())", "should_panic"];
+
+/// Whether one of the added lines `added` carries a [`WEAKENING_MARKERS`] text: the single rule both allowance checks use.
+fn adds_weakening(added: &[&str]) -> bool {
+    added
+        .iter()
+        .any(|line| WEAKENING_MARKERS.iter().any(|marker| line.contains(marker)))
+}
 
 /// One commit of the round with the files it changed.
 #[derive(Debug, Clone, PartialEq, Eq)]

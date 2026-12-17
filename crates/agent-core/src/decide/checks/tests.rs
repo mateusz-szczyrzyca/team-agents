@@ -1519,6 +1519,14 @@ fn an_allowance_is_kept_while_no_more_base_lines_are_taken_out() {
     }
 }
 
+/// Two identical base lines taken out at the allowance cover two identical lines taken out now: the count of each line
+/// text counts, not only its presence.
+#[test]
+fn an_allowance_counts_identical_base_lines_taken_out() {
+    assert!(allowance_kept(&["a", "a"], &["a", "a"], &[]));
+    assert!(!allowance_kept(&["a", "a"], &["a", "a", "a"], &[]));
+}
+
 // The version rule: a round that changes the code of a versioned directory raises its version by one minor.
 
 use super::versions::{package_version, version_candidates, version_issues};
