@@ -1030,9 +1030,7 @@ async fn a_held_team_is_not_observed_through_git() {
             .team(&team_id(0))
             .unwrap()
             .idle_watch()
-            .unwrap()
-            .heads
-            .is_empty()
+            .is_none()
     );
 }
 
