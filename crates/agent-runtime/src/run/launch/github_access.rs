@@ -23,15 +23,19 @@ pub(super) fn environment(access: AgentAccess, secrets: &Secrets, task_dir: &Pat
     }
     let mut changes = Environment {
         set: BTreeMap::from([(env_name("GH_CONFIG_DIR")?, utf8(&task_dir.join("gh-empty"))?.to_owned())]),
-        remove: vec![env_name("GH_TOKEN")?, env_name("GITHUB_TOKEN")?],
+        remove: vec![
+            env_name("GH_TOKEN")?,
+            env_name("GITHUB_TOKEN")?,
+            env_name("GIT_CONFIG_PARAMETERS")?,
+        ],
         git: vec![("credential.helper", String::new())],
     };
     if access == AgentAccess::Read {
         let token = secrets
             .github_read_token()
             .ok_or(agent_core::config::GithubAccessError)?;
-        for name in &changes.remove {
-            changes.set.insert(name.clone(), token.expose().to_owned());
+        for name in ["GH_TOKEN", "GITHUB_TOKEN"] {
+            changes.set.insert(env_name(name)?, token.expose().to_owned());
         }
         // Git invokes this shell function with get/store/erase; only get returns credentials.
         // The token is read from the child's environment and never appears in git's arguments.
@@ -59,21 +63,15 @@ pub(super) async fn prepare_directory(access: AgentAccess, task_dir: &Path) -> R
 
 impl Environment {
     /// Applies changes after secrets, preserving git identity entries.
-    pub(super) fn apply(&self, env: &mut BTreeMap<EnvName, String>) -> Result<(), RunError> {
+    pub(super) fn apply(&self, env: &mut BTreeMap<EnvName, String>) -> Result<Vec<EnvName>, RunError> {
         for name in &self.remove {
             env.remove(name);
-        }
-        if !self.remove.is_empty() {
-            env.insert(
-                env_name(crate::process::REMOVE_ENVIRONMENT)?,
-                self.remove.iter().map(EnvName::as_str).collect::<Vec<_>>().join(" "),
-            );
         }
         env.extend(self.set.clone());
         for (key, value) in &self.git {
             add_git_config(env, key, value)?;
         }
-        Ok(())
+        Ok(self.remove.clone())
     }
 }
 

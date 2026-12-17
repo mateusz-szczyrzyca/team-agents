@@ -749,7 +749,7 @@ fn prepare_process_spec_with_script(
             daemon_ticks.to_string(),
         ],
         env: env_map,
-        remove: Vec::new(),
+        remove: context.remove.to_vec(),
         working_dir,
         stdout_file: log_path.clone(),
         stderr_file: log_path,

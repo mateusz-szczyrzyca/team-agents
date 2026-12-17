@@ -23,21 +23,12 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 use tokio::time::timeout;
 
-/// Internal launch metadata consumed before exec, never passed to the child.
-pub(crate) const REMOVE_ENVIRONMENT: &str = "AGENT_INTERNAL_REMOVE_ENV";
-
-/// Installs launch variables and removes inherited names requested by the credential policy.
-fn apply_environment(command: &mut Command, env: &BTreeMap<EnvName, String>) {
-    if let Some((_, names)) = env.iter().find(|(name, _)| name.as_str() == REMOVE_ENVIRONMENT) {
-        for name in names.split_whitespace() {
-            command.env_remove(name);
-        }
+/// Installs launch variables after removing inherited names requested by the credential policy.
+fn apply_environment(command: &mut Command, env: &BTreeMap<EnvName, String>, remove: &[EnvName]) {
+    for name in remove {
+        command.env_remove(name.as_str());
     }
-    command.envs(
-        env.iter()
-            .filter(|(name, _)| name.as_str() != REMOVE_ENVIRONMENT)
-            .map(|(name, value)| (name.as_str(), value)),
-    );
+    command.envs(env.iter().map(|(name, value)| (name.as_str(), value)));
 }
 
 /// How long a process that was sent `SIGKILL` may take to be reaped before the stop gives up.
@@ -189,6 +180,7 @@ impl fmt::Debug for ProcessSpec {
             .field("program", &self.program)
             .field("args", &self.args.len())
             .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("remove", &self.remove)
             .field("working_dir", &self.working_dir)
             .field("stdout_file", &self.stdout_file)
             .field("stderr_file", &self.stderr_file)
@@ -378,7 +370,7 @@ impl Supervisor {
         for name in NOT_INHERITED {
             command.env_remove(name);
         }
-        apply_environment(&mut command, &spec.env);
+        apply_environment(&mut command, &spec.env, &spec.remove);
         command
             .args(&spec.args)
             // The inherited `PWD` names the daemon's directory; a CLI that reads it before `getcwd` (opencode) would
