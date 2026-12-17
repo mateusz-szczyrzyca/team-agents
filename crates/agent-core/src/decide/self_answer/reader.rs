@@ -10,12 +10,13 @@
 const OPAQUE: [&str; 5] = [">", "$(", "<(", "`", "\n"];
 
 /// The only commands a line that reads may run, each called by its bare name: programs that cannot change the state
-/// of the shell that runs the line, and builtins that set nothing. Any other command counts as a write, because the
+/// of the shell that runs the line, and builtins that set nothing (`cd` sets only the working directory of the line,
+/// which no later bare name looks up). Any other command counts as a write, because the
 /// builtins and keywords of a shell (`printf -v`, `read`, `for`, `export`, a function, `zsh`'s `print -v` and more)
 /// can change what a later reader on the line runs, and no list of them covers every shell.
-const COMMANDS: [&str; 23] = [
-    ":", "[", "cat", "cut", "date", "diff", "echo", "false", "git", "grep", "head", "ls", "nl", "pwd", "rg", "sed",
-    "sort", "tail", "test", "tr", "true", "uniq", "wc",
+const COMMANDS: [&str; 24] = [
+    ":", "[", "cat", "cd", "cut", "date", "diff", "echo", "false", "git", "grep", "head", "ls", "nl", "pwd", "rg",
+    "sed", "sort", "tail", "test", "tr", "true", "uniq", "wc",
 ];
 
 /// A shell word with its quotes and escapes removed.
@@ -158,15 +159,17 @@ impl Splitter {
 
 /// Whether `line` only reads the file that `names` recognises in a text.
 ///
-/// True when the line has none of [`OPAQUE`], no subshell or function ([`Line::Opaque`]), no `tee` and no word that
+/// True when the line has none of [`OPAQUE`] once its harmless redirections are removed
+/// ([`without_harmless_redirections`]), no subshell or function ([`Line::Opaque`]), no `tee` and no word that
 /// expands (an expansion such as `${PATH:=...}` can assign in the arguments of any command), every command on it is
 /// one of [`COMMANDS`], no `test` or `[` on it has `-v` ([`tests_a_variable`]), and in every pipeline the first command naming the file and every command after it is a reader
 /// ([`reads`]).
 pub(super) fn reads_only(line: &str, names: impl Fn(&str) -> bool) -> bool {
+    let line = without_harmless_redirections(line);
     if OPAQUE.iter().any(|text| line.contains(text)) {
         return false;
     }
-    let Line::Pipelines(pipelines) = Splitter::default().split(line) else {
+    let Line::Pipelines(pipelines) = Splitter::default().split(&line) else {
         return false;
     };
     let mut words = pipelines.iter().flatten().flatten();
@@ -188,6 +191,88 @@ pub(super) fn reads_only(line: &str, names: impl Fn(&str) -> bool) -> bool {
     })
 }
 
+/// Returns `line` without its unquoted words that only duplicate stdout or stderr or send a descriptor to `/dev/null`
+/// (see [`is_harmless_redirection`]), so that [`OPAQUE`] does not count them as writes. A word counts only when it
+/// stands alone as a whole word: a space or a tab (or the line's start or end) on both sides, and no quote, backslash or
+/// other operator touching it. Anything else is copied as it is, so a `>` that is quoted, escaped, glued to another
+/// word or operator, or followed by another `>` still refuses the line. The whitespace around a dropped word stays in
+/// the line, so the words on its two sides stay apart.
+fn without_harmless_redirections(line: &str) -> String {
+    let mut kept = String::with_capacity(line.len());
+    let mut quote = Quote::None;
+    // Whether the character before the current one is an unquoted, unescaped blank (or the line's start): only
+    // then can a word that follows stand alone.
+    let mut after_space = true;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let space_before = std::mem::replace(&mut after_space, false);
+        match quote {
+            Quote::Single => {
+                kept.push(ch);
+                if ch == '\'' {
+                    quote = Quote::None;
+                }
+            }
+            Quote::Double => {
+                kept.push(ch);
+                match ch {
+                    '"' => quote = Quote::None,
+                    '\\' => {
+                        if let Some(next) = chars.next() {
+                            kept.push(next);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Quote::None => match ch {
+                '\'' => {
+                    quote = Quote::Single;
+                    kept.push(ch);
+                }
+                '"' => {
+                    quote = Quote::Double;
+                    kept.push(ch);
+                }
+                '\\' => {
+                    kept.push(ch);
+                    if let Some(next) = chars.next() {
+                        kept.push(next);
+                    }
+                }
+                _ if is_word_char(ch) => {
+                    let mut word = String::from(ch);
+                    while let Some(next) = chars.next_if(|next| is_word_char(*next)) {
+                        word.push(next);
+                    }
+                    let alone_after = chars.peek().is_none_or(|next| is_blank(*next));
+                    if !(space_before && alone_after && is_harmless_redirection(&word)) {
+                        kept.push_str(&word);
+                    }
+                }
+                _ => {
+                    after_space = is_blank(ch);
+                    kept.push(ch);
+                }
+            },
+        }
+    }
+    kept
+}
+
+/// Whether `ch` can be part of a word that [`without_harmless_redirections`] takes as one unit: anything but a blank,
+/// a newline, quotes, a backslash and the operators `;`, `|`, `(` and `)`.
+fn is_word_char(ch: char) -> bool {
+    !is_blank(ch) && ch != '\n' && !matches!(ch, '\'' | '"' | '\\' | ';' | '|' | '(' | ')')
+}
+
+/// Whether `word` is one of the redirections that cannot write: an optional descriptor of one digit, then `>&1`,
+/// `>&2` (stdout and stderr duplicated into each other) or `>/dev/null`. `&>`, `>&3`, `>>` and `>|` are not in the list.
+fn is_harmless_redirection(word: &str) -> bool {
+    let body = word.strip_prefix(|ch: char| ch.is_ascii_digit()).unwrap_or(word);
+    matches!(body, ">&1" | ">&2" | ">/dev/null")
+}
+
 /// Whether `stage` is a `test` or `[` with `-v`: bash evaluates the subscript of `-v NAME[sub]` as arithmetic, and
 /// that arithmetic can assign (`test -v a[PATH=1]` sets `PATH`).
 fn tests_a_variable(stage: &[Word]) -> bool {
@@ -202,7 +287,7 @@ fn command_name(word: &str) -> &str {
     word.rsplit_once('/').map_or(word, |(_, name)| name)
 }
 
-/// Whether `stage` is a command that cannot write: `grep`, `head`, `tail`, `wc`, `rg` without `--pre`, or a printing
+/// Whether `stage` is a command that cannot write: `grep`, `cat`, `head`, `tail`, `wc`, `rg` without `--pre`, or a printing
 /// `sed -n` ([`sed_prints_only`]). [`reads_only`] has already refused a line with an expansion.
 fn reads(stage: &[Word]) -> bool {
     let Some((command, args)) = stage.split_first() else {
@@ -210,7 +295,8 @@ fn reads(stage: &[Word]) -> bool {
     };
     // A path such as `./grep` may name any program: only a bare name runs the reader found on the unchanged `PATH`.
     match command.text.as_str() {
-        "grep" | "head" | "tail" | "wc" => true,
+        // `cat` has no option that writes: its only output is the text of its operands on stdout.
+        "cat" | "grep" | "head" | "tail" | "wc" => true,
         // `--pre` runs a command of the caller's choice on every file searched.
         "rg" => !args
             .iter()
@@ -300,4 +386,10 @@ fn script_prints_only(script: &str) -> bool {
         }
     }
     true
+}
+
+/// Whether `ch` is a blank that separates shell words: a space or a tab. Bash takes no other whitespace as a
+/// separator, so a Unicode space or a carriage return next to a redirection leaves the redirection glued to its word.
+fn is_blank(ch: char) -> bool {
+    matches!(ch, ' ' | '\t')
 }

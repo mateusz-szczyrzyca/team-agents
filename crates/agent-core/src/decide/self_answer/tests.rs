@@ -52,7 +52,7 @@ fn a_file_edit_named_by_task_and_file_name_is_a_self_answer() {
 fn a_shell_command_naming_the_file_is_a_self_answer() {
     for line in [
         format!("python3 - <<EOF\np = '{FILE}'\nEOF"),
-        "cat task-1/questions-2.md".into(),
+        "sed -i 's/a/b/' task-1/questions-2.md".into(),
     ] {
         let command = step(ActivityEvent::Command(line.clone()));
         assert_eq!(
@@ -117,14 +117,14 @@ fn the_same_file_name_of_another_task_is_no_self_answer() {
 
 #[test]
 fn the_first_matching_step_is_the_evidence() {
-    let mut first = step(ActivityEvent::Command(format!("cat {FILE}")));
+    let mut first = step(ActivityEvent::Command(format!("sed -i 's/a/b/' {FILE}")));
     first.at = "2026-12-02T20:01:00Z".parse().unwrap();
     let mut later = step(ActivityEvent::FileEdit { path: FILE.into() });
     later.run = "run-20261202-195901-efgh".parse().unwrap();
     let steps = [step(ActivityEvent::Info(FILE.into())), first.clone(), later];
     assert_eq!(
         written_by_a_run(&steps, Path::new(FILE), at()),
-        Some(expected(&first, &format!("cat {FILE}")))
+        Some(expected(&first, &format!("sed -i 's/a/b/' {FILE}")))
     );
 }
 
@@ -192,7 +192,6 @@ fn commands_that_write_redirect_or_tee_the_questions_file_are_self_answers() {
         "sed 's/a/b/' task-1/questions-2.md",
         "grep x task-1/questions-2.md > task-1/questions-2.md",
         "grep x task-1/questions-2.md | tee out.md",
-        "cat task-1/questions-2.md",
     ] {
         let command = step(ActivityEvent::Command(line.into()));
         assert_eq!(
@@ -393,6 +392,131 @@ fn a_test_builtin_with_v_before_a_reader_is_a_self_answer() {
         "test -v a[PATH=1]; grep x task-1/questions-2.md",
         "[ -v 'a[PATH=1]' ]; grep x task-1/questions-2.md",
         "test ! -v a[PATH=1] && grep x task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn the_cat_read_of_issue_926_is_a_read() {
+    let line = "cd /home/x/worktree && git status --short && git log --oneline -n 16 && cat .agent/plan.md 2>/dev/null \
+                | head -80; echo ---; cat /home/x/tasks/task-1/questions-2.md 2>&1 | head -60";
+    let read = Step {
+        at: "2026-12-02T19:59:53Z".parse().unwrap(),
+        ..step(ActivityEvent::Command(line.into()))
+    };
+    assert!(reader::reads_only(line, |text| text.ends_with("task-1/questions-2.md")));
+    assert_eq!(
+        written_by_a_run(
+            std::slice::from_ref(&read),
+            Path::new(FILE),
+            "2026-12-02T19:59:00Z".parse().unwrap()
+        ),
+        None
+    );
+}
+
+#[test]
+fn cat_and_cd_and_descriptor_redirections_read() {
+    for line in [
+        "cat task-1/questions-2.md",
+        "cat task-1/questions-2.md | head -5",
+        "cd /x && cat task-1/questions-2.md",
+        "cat task-1/questions-2.md 2>&1 | tail -3",
+        "grep a task-1/questions-2.md 2>/dev/null",
+        "cat task-1/questions-2.md >/dev/null",
+        "head task-1/questions-2.md 1>&2",
+        "grep -n a task-1/questions-2.md 2>&1 | tail -3",
+        "grep a task-1/questions-2.md >&2",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            None,
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn other_redirections_still_write() {
+    for line in [
+        "cat task-1/questions-2.md > out",
+        "cat task-1/questions-2.md >> out",
+        "cat task-1/questions-2.md 2>err.txt",
+        "cat task-1/questions-2.md >&3",
+        "cat task-1/questions-2.md &>out",
+        "cat task-1/questions-2.md >| out",
+        "cat task-1/questions-2.md | tee out",
+        "cat task-1/questions-2.md 2>&1 >out",
+        "cd /x && python3 -c \"open('task-1/questions-2.md','w')\"",
+        "cat \"task-1/questions-2.md\" '>' out",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn harmless_redirections_glued_to_other_text_still_write() {
+    for line in [
+        "cat task-1/questions-2.md >&1\"/../task-1/questions-2.md\"",
+        "cat task-1/questions-2.md 2>/dev/null\"x\"",
+        "cat task-1/questions-2.md |2>&1| sed -n 'w out'",
+        "cat task-1/questions-2.md 2>/dev/null&&echo ok",
+        "cat task-1/questions-2.md 2>&1&& echo x",
+        "cat task-1/questions-2.md \\;2>&1",
+        "cat task-1/questions-2.md \\&2>&1",
+        "cat task-1/questions-2.md \\ 2>&1",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn quoted_escaped_or_multi_digit_redirections_still_write() {
+    for line in [
+        "cat task-1/questions-2.md \"a\\\" 2>&1\"",
+        "cat task-1/questions-2.md '2>&1'",
+        "cat task-1/questions-2.md \"2>&1\"",
+        "cat task-1/questions-2.md \\2>&1",
+        "cat task-1/questions-2.md \"a\"2>&1",
+        "cat task-1/questions-2.md 12>&1",
+        "cat task-1/questions-2.md 12>/dev/null",
+        "cat task-1/questions-2.md \"x 2>&1 y\"",
+        "cat task-1/questions-2.md 'x 2>&1 y'",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn unicode_spaces_are_not_shell_blanks() {
+    for line in [
+        "cat task-1/questions-2.md >&1\u{a0}/../task-1/questions-2.md",
+        "cat task-1/questions-2.md >&1\r/../task-1/questions-2.md",
+        "cat task-1/questions-2.md >&1\u{b}/../task-1/questions-2.md",
+        "cat task-1/questions-2.md >&1\u{c}/../task-1/questions-2.md",
+        "cat task-1/questions-2.md 2>/dev/null\u{a0}echo x",
     ] {
         let command = step(ActivityEvent::Command(line.into()));
         assert_eq!(
