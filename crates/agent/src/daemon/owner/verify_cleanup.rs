@@ -15,7 +15,6 @@ use agent_runtime::verification::{self, VerificationError};
 
 use super::Owner;
 use super::check_checkout::verification_identity;
-
 /// Why a verification checkout or a task's verify directory was removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RemovalReason {
@@ -24,7 +23,6 @@ enum RemovalReason {
     /// A task's verify directory removed when the task ended.
     TaskEnded,
 }
-
 impl RemovalReason {
     /// The stable value of the `reason` field of `verify_checkout_removed`.
     const fn as_str(self) -> &'static str {
@@ -34,7 +32,6 @@ impl RemovalReason {
         }
     }
 }
-
 /// Why a leftover verification path could not be removed.
 #[derive(Debug, thiserror::Error)]
 enum CleanupError {
@@ -60,7 +57,6 @@ enum CleanupError {
     #[error("cannot remove {0:?}")]
     Remove(PathBuf, #[source] VerificationError),
 }
-
 impl Owner {
     /// Sweeps every directory under `AGENTS_HOME/verify/` except `census` at daemon start: each child checkout directory
     /// (`check-*` or a number) is removed, with its git worktree registration when the task's repository is known, and an
