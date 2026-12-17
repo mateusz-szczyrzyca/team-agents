@@ -120,3 +120,72 @@ async fn github_access_command_checks_follow_policy_and_create_empty_gh_director
         }
     }
 }
+
+#[test]
+fn github_access_effective_helpers_clear_global_and_url_scoped_credentials_without_network() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("gitconfig");
+    std::fs::write(&config, "[credential]\nhelper = \"!printf 'username=user\\npassword=global-write\\n'\"\n[credential \"https://example.com\"]\nhelper = \"!printf 'username=user\\npassword=url-write\\n'\"\n").unwrap();
+    let secrets = Secrets::parse("github_read_token = 'read-token'", 0o600).unwrap();
+    for access in [AgentAccess::Inherit, AgentAccess::Read, AgentAccess::None] {
+        let identity = CommitIdentity::new("Agent".into(), "agent@example.com".into(), None);
+        let mut env: BTreeMap<_, _> = identity_env(&identity, None)
+            .unwrap()
+            .into_iter()
+            .map(|(key, value)| (env_name(key).unwrap(), value))
+            .collect();
+        environment(access, &secrets, dir.path())
+            .unwrap()
+            .apply(&mut env)
+            .unwrap();
+        let mut command = Command::new("git");
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env("GIT_TERMINAL_PROMPT", "0");
+        command.envs(
+            env.iter()
+                .filter(|(key, _)| key.as_str() != crate::process::REMOVE_ENVIRONMENT)
+                .map(|(key, value)| (key.as_str(), value)),
+        );
+        let mut child = command
+            .args(["credential", "fill"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"protocol=https\nhost=example.com\n\n")
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        match access {
+            AgentAccess::Inherit => {
+                assert_eq!(output.status.code(), Some(0));
+                assert_eq!(
+                    String::from_utf8(output.stdout).unwrap(),
+                    "protocol=https\nhost=example.com\nusername=user\npassword=global-write\n"
+                );
+            }
+            AgentAccess::Read => {
+                assert_eq!(output.status.code(), Some(0));
+                assert_eq!(
+                    String::from_utf8(output.stdout).unwrap(),
+                    "protocol=https\nhost=example.com\nusername=x-access-token\npassword=read-token\n"
+                );
+            }
+            AgentAccess::None => {
+                assert_eq!(output.status.code(), Some(128));
+                assert_eq!(output.stdout, b"");
+            }
+        }
+        assert!(!format!("{:?}", command.get_args()).contains("read-token"));
+    }
+}
