@@ -65,7 +65,7 @@ use crate::history::MaxTextBytes;
 use crate::ids::{AgentName, BranchName, InvestigatorName};
 use crate::kinds::{CliKind, Keyword, Role, Tier, UnknownKeyword};
 use crate::log::LogLevel;
-use crate::repo_path::PathPatterns;
+use crate::repo_path::{PathPatterns, RepoPath};
 use crate::review_response::opinion::Permission;
 use crate::serena::RemindAfter;
 
@@ -365,6 +365,9 @@ pub struct RepoConfig {
     /// The directories whose version a round that changes their code must raise by one minor: the key `versioned_dirs`
     /// of `[repos.NAME.checks]`, a list of glob patterns; empty (the default) switches the rule off.
     pub versioned_dirs: PathPatterns,
+    /// The checklist a pool worker runs on a round's diff before the review, a path in the repository: the key
+    /// `worker_checklist` of `[repos.NAME.checks]`. `None` (the default) switches the checklist off.
+    pub worker_checklist: Option<RepoPath>,
     /// How the items of a team of this repository are published: the key `publication` of `[repos.NAME]`, `"integration"`
     /// by default. A team keeps the mode it was created with.
     pub publication: PublicationMode,
@@ -419,6 +422,8 @@ struct RawChecks {
     commit_guard: CommitGuard,
     /// See [`RepoConfig::versioned_dirs`].
     versioned_dirs: PathPatterns,
+    /// See [`RepoConfig::worker_checklist`].
+    worker_checklist: Option<RepoPath>,
 }
 
 impl Default for RawChecks {
@@ -434,6 +439,7 @@ impl Default for RawChecks {
             protected_paths,
             commit_guard: CommitGuard::default(),
             versioned_dirs: PathPatterns::default(),
+            worker_checklist: None,
         }
     }
 }
@@ -460,6 +466,7 @@ impl From<RawRepoConfig> for RepoConfig {
             }),
             commit_guard,
             versioned_dirs,
+            worker_checklist: None,
             publication: raw.publication,
         }
     }
@@ -888,6 +895,8 @@ pub struct WorkerSettings {
     step_wait_minutes: u64,
     /// Whether a failed gate that ended after its member's or coordinator's run is given to a worker to read.
     gate_triage: bool,
+    /// Minutes publication of a round waits for the worker's checklist report; zero means the checklist is not waited for.
+    checklist_minutes: u32,
 }
 
 impl WorkerSettings {
@@ -896,6 +905,13 @@ impl WorkerSettings {
     #[must_use]
     pub const fn gate_triage(&self) -> bool {
         self.gate_triage
+    }
+
+    /// Minutes publication of a round waits for the worker's checklist report before it goes on without it; `0` does not
+    /// wait, which is the same as no checklist.
+    #[must_use]
+    pub const fn checklist_minutes(&self) -> u32 {
+        self.checklist_minutes
     }
 
     /// Maximum automatically assigned unfinished steps of one holder's task; `0` disables assignment.
@@ -938,6 +954,7 @@ impl Default for WorkerSettings {
             steps_per_task: DEFAULT_WORKERS_STEPS_PER_TASK,
             step_wait_minutes: DEFAULT_WORKERS_STEP_WAIT_MINUTES,
             gate_triage: false,
+            checklist_minutes: 0,
         }
     }
 }
@@ -958,6 +975,8 @@ struct RawWorkerSettings {
     step_wait_minutes: u64,
     /// See [`WorkerSettings::gate_triage`]; `false` when the key is absent.
     gate_triage: bool,
+    /// See [`WorkerSettings::checklist_minutes`].
+    checklist_minutes: u32,
 }
 
 impl Default for RawWorkerSettings {
@@ -970,6 +989,7 @@ impl Default for RawWorkerSettings {
             steps_per_task: defaults.steps_per_task,
             step_wait_minutes: defaults.step_wait_minutes,
             gate_triage: defaults.gate_triage,
+            checklist_minutes: defaults.checklist_minutes,
         }
     }
 }
@@ -1601,6 +1621,7 @@ fn check_workers(workers: RawWorkerSettings) -> Result<WorkerSettings, ConfigErr
         steps_per_task: workers.steps_per_task,
         step_wait_minutes: workers.step_wait_minutes,
         gate_triage: workers.gate_triage,
+        checklist_minutes: workers.checklist_minutes,
     })
 }
 
