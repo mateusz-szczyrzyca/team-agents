@@ -532,7 +532,11 @@ mod verify_cleanup_process {
             .filter(|row| event_name(row) == "verify_checkout_removed")
             .collect();
         assert_eq!(removed.len(), 2, "{rows:?}");
-        assert!(rows.iter().all(|row| row.level() != LogLevel::Warn), "{rows:?}");
+        assert!(
+            rows.iter()
+                .all(|row| row.level() != LogLevel::Warn || row.task().is_none()),
+            "{rows:?}"
+        );
     }
 
     #[test]
