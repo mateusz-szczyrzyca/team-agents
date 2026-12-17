@@ -79,9 +79,10 @@ const SYSTEM_DIRECTORIES: &[&str] = &[
     "/snap",
 ];
 
-/// Exact entries under `AGENTS_HOME` that in-run commands (`agent gate`, `agent guard-commit`, `agent _delegation-check`)
-/// read in `full` mode. Neither `secrets.toml` nor `worktrees/` is included.
-const AGENTS_HOME_READABLE_ENTRIES: &[&str] = &["agents.toml", "agent.sock", "prompts"];
+/// Entries under `AGENTS_HOME` that in-run commands (`agent gate`, `agent guard-commit`, `agent _delegation-check`)
+/// read in `full` mode. `run-config` is a directory so a replaced `run-config/agents.toml` stays readable; neither
+/// `secrets.toml` nor `worktrees/` is included.
+const AGENTS_HOME_READABLE_ENTRIES: &[&str] = &["run-config", "agent.sock", "prompts"];
 
 /// Subdirectories under `HOME` that hold user secrets and must never be returned (nor any ancestor of them).
 const HOME_SECRET_DIRS: &[&str] = &[".ssh", ".gnupg", ".config/gh"];
