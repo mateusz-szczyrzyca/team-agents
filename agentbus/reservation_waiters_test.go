@@ -167,3 +167,13 @@ func TestStateBeforeReservationWaitersLoads(t *testing.T) {
 		t.Fatalf("reservation from pre-waiters state = %+v, want codex-1/task-codex-1 with no waiters", r)
 	}
 }
+
+func TestReleaseWakesWaiterWithDifferentResourceName(t *testing.T) {
+	b := newBus(t)
+	woken := captureWakes(t)
+	sa, sb := setupCrossTeamContention(t, b, "probe-1")
+
+	chk(t).ok(toolResult(sa.release("probe-1")))
+
+	assertWaiterWokenWithFreed(t, b, sb, woken, "probe-1")
+}
