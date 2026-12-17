@@ -80,7 +80,10 @@ mod verify_cleanup_process {
             .output()
             .expect("spawn git");
         assert!(out.status.success(), "git {args:?} failed: {out:?}");
-        String::from_utf8(out.stdout).expect("utf8 git output").trim().to_owned()
+        String::from_utf8(out.stdout)
+            .expect("utf8 git output")
+            .trim()
+            .to_owned()
     }
 
     fn make_home() -> (tempfile::TempDir, Home) {
@@ -165,10 +168,7 @@ mod verify_cleanup_process {
             if ready(&rows) {
                 return rows;
             }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for {what}: {rows:?}"
-            );
+            assert!(Instant::now() < deadline, "timed out waiting for {what}: {rows:?}");
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -231,14 +231,23 @@ mod verify_cleanup_process {
             assert_eq!(row.level(), LogLevel::Info, "{row:?}");
             assert_eq!(row.task(), Some(&task), "{row:?}");
             assert_eq!(field(row, "reason"), Some(&serde_json::json!("startup")), "{row:?}");
-            assert!(field(row, "path").and_then(serde_json::Value::as_str).is_some(), "{row:?}");
-            assert!(field(row, "bytes").and_then(serde_json::Value::as_u64).is_some(), "{row:?}");
+            assert!(
+                field(row, "path").and_then(serde_json::Value::as_str).is_some(),
+                "{row:?}"
+            );
+            assert!(
+                field(row, "bytes").and_then(serde_json::Value::as_u64).is_some(),
+                "{row:?}"
+            );
         }
         assert!(!check.exists(), "the worktree checkout must be gone");
         assert!(!plain.exists(), "the plain checkout must be gone");
         assert!(!verify_task.exists(), "the empty task verify directory must be gone");
         let listed = raw_git(&worktree, &["worktree", "list", "--porcelain"]);
-        assert!(!listed.contains("check-7-0"), "the worktree registration must be gone: {listed}");
+        assert!(
+            !listed.contains("check-7-0"),
+            "the worktree registration must be gone: {listed}"
+        );
         assert!(census.is_file(), "the census cache must stay");
     }
 
@@ -304,9 +313,9 @@ mod verify_cleanup_process {
             .collect();
         assert_eq!(warnings.len(), 1, "{rows:?}");
         assert!(
-            !rows.iter().any(|row| {
-                event_name(row) == "verify_checkout_removed" && row.task() == Some(&task)
-            }),
+            !rows
+                .iter()
+                .any(|row| { event_name(row) == "verify_checkout_removed" && row.task() == Some(&task) }),
             "a failed removal must not log a removal row: {rows:?}"
         );
         assert!(check.exists(), "the checkout that could not be removed stays");

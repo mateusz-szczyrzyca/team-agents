@@ -149,12 +149,12 @@ mod outside_round;
 mod plan_unreadable;
 mod refused_foreign_merge;
 mod review_checklist_events;
-mod verify_checkout_removed_event;
 mod self_answer_events;
 #[cfg(test)]
 mod share_events;
 #[cfg(test)]
 mod split_refused_solo;
+mod verify_checkout_removed_event;
 
 mod merge_queue_event;
 #[cfg(test)]
