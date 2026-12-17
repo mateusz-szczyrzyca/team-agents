@@ -1,7 +1,7 @@
 //! Recent worker results that make the pool serve a worker last.
 
 use crate::ids::AgentName;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The quality of an ended try that can be judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,8 +28,12 @@ pub const MIN_JUDGED: usize = 4;
 
 /// Classifies an ended try; conflicts, interruptions and unknown outcomes cannot be judged.
 #[must_use]
-pub fn judged(_outcome: &str) -> Option<Judged> {
-    None
+pub fn judged(outcome: &str) -> Option<Judged> {
+    match outcome {
+        "brought" | "report" => Some(Judged::Good),
+        "again" | "returned" => Some(Judged::Bad),
+        _ => None,
+    }
 }
 
 /// Workers whose latest `last` judged results reach `poor_percent` bad results, with at least
@@ -37,12 +41,37 @@ pub fn judged(_outcome: &str) -> Option<Judged> {
 /// Zero `last` disables judgement. Outcomes must be ordered oldest first.
 #[must_use]
 pub fn poor_workers(
-    _outcomes: &[Outcome],
-    _rated_bad: &BTreeSet<String>,
-    _last: u32,
-    _poor_percent: u8,
+    outcomes: &[Outcome],
+    rated_bad: &BTreeSet<String>,
+    last: u32,
+    poor_percent: u8,
 ) -> BTreeSet<AgentName> {
-    BTreeSet::new()
+    if last == 0 {
+        return BTreeSet::new();
+    }
+    let mut windows: BTreeMap<&AgentName, (u32, Vec<Judged>)> = BTreeMap::new();
+    for outcome in outcomes.iter().rev() {
+        let (count, window) = windows.entry(&outcome.worker).or_default();
+        if *count < last {
+            *count = count.saturating_add(1);
+            window.push(if rated_bad.contains(&outcome.request) {
+                Judged::Bad
+            } else {
+                outcome.judged
+            });
+        }
+    }
+    windows
+        .into_iter()
+        .filter_map(|(worker, (count, window))| {
+            // Each window contains at most u32::MAX results; the percentage products fit u64.
+            let bad = window.iter().fold(0_u64, |bad, quality| {
+                bad.saturating_add(u64::from(*quality == Judged::Bad))
+            });
+            (window.len() >= MIN_JUDGED && bad * 100 >= u64::from(poor_percent) * u64::from(count))
+                .then(|| worker.clone())
+        })
+        .collect()
 }
 
 #[cfg(test)]
