@@ -508,7 +508,7 @@ mod sandbox_prepare_tests {
     }
 
     #[tokio::test]
-    async fn a_branch_directory_keeps_its_inode_when_its_last_branch_goes() {
+    async fn the_branch_directory_keeps_its_inode_when_its_last_branch_goes() {
         use std::os::unix::fs::MetadataExt;
 
         let dir = outside_tmp_dir();
