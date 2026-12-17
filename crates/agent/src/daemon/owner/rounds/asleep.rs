@@ -363,11 +363,6 @@ impl Owner {
         };
 
         let lead = self.lead_of(team_id)?;
-        if lead.done && self.parts.state.escalations().asleep_wakes(team_id) > 0 {
-            // The lead handed its branch over: what follows is a new stretch of work.
-            self.parts.state.escalations_mut().clear_asleep_wakes(team_id);
-            self.save().await?;
-        }
 
         self.check_standing_items(pulls, team_id, &lead, &found).await?;
 

@@ -1,7 +1,7 @@
 //! A merged or opened pull request of a team clears the team's count of sleeping-team wakes.
 
 use agent_core::ids::{TaskId, TeamId};
-use agent_core::protocol::{Client, Command, ControlRequest, Reply, Target};
+use agent_core::protocol::{Client, Command, ControlRequest, Reply, StatusRequest, Target};
 use agent_core::state::{ItemPhase, MergeMode, Run, RunEnd, RunState};
 use agent_core::status::RunOutcome;
 
@@ -58,6 +58,64 @@ async fn resume_lead_and_let_it_sleep(rig: &Rig, lead: &TaskId) {
         })
     })
     .await;
+}
+
+/// Requests are answered between owner turns, so subsequent observations include another look.
+async fn looked_again(rig: &Rig) {
+    for _ in 0..3 {
+        let reply = crate::client::Connection::connect(&rig.home.socket_file())
+            .await
+            .unwrap()
+            .request(Client::Cli, Command::Status(StatusRequest { target: None }))
+            .await
+            .unwrap();
+        assert!(matches!(reply, Reply::Teams { .. }), "{reply:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_done_lead_clears_the_sleep_wakes_when_the_team_sleeps() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "sleep,work"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.wake_sleeping_teams();
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::NoMerge, None).await;
+    let lead = &tasks[0];
+    rig.prompt(lead, 2).await;
+    rig.state_where("the lead's second run to end done", |state| {
+        state.find_task(lead).is_some_and(|found| {
+            found.member.runs().len() >= 2
+                && matches!(
+                    found.member.runs().last().map(Run::state),
+                    Some(RunState::Ended {
+                        end: RunEnd::Reported {
+                            outcome: RunOutcome::Done
+                        },
+                        ..
+                    })
+                )
+        })
+    })
+    .await;
+    rig.item_where("1.1", "in review or approved", |phase| {
+        matches!(phase, ItemPhase::InReview { .. } | ItemPhase::Approved { .. })
+    })
+    .await;
+    rig.stop().await.unwrap();
+    seed_sleep_wakes(&rig, &team);
+    rig.start().await;
+    looked_again(&rig).await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(rig.state().escalations().asleep_wakes(&team), 0);
 }
 
 #[tokio::test]
