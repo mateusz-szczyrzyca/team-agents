@@ -4,11 +4,9 @@
 
 use agent_core::config::{AbsolutePath, Program, RepoName};
 use agent_core::ids::{AgentName, TaskId, TeamId};
-use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::state::GateResult;
-use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{AgentBus, AgentBusError, Delegation, RequestId};
 use agent_runtime::git::{Git, GitError};
 use agent_runtime::process::error_chain;
@@ -204,21 +202,9 @@ impl Owner {
     }
 
     /// Tells whether the member of `task` still needs the wake of a finished gate. The bus answer can take a while,
-    /// so this is checked again when it arrives, with the same conditions as `wake_after_gate`.
+    /// so this is checked again when it arrives, with the same conditions as when the gate ended.
     fn gate_triage_still_wanted(&self, task: &TaskId) -> bool {
-        let Some(found) = self.parts.state.find_task(task) else {
-            return false;
-        };
-        if !matches!(found.role, Role::Coordinator | Role::Member) {
-            return false;
-        }
-        if self.cancels.contains_key(task) || found.member.open_question().is_some() {
-            return false;
-        }
-        !matches!(
-            found.member.status(),
-            TaskStatus::Running | TaskStatus::Questions | TaskStatus::Stopped | TaskStatus::Paused
-        )
+        self.gate_wake_wanted(task)
     }
 }
 

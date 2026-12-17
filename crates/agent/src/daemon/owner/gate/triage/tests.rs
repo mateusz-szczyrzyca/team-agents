@@ -323,3 +323,65 @@ pub(in crate::daemon::owner) async fn record_gate_triage_events(observed: &mut B
     assert_eq!(row.task(), Some(&task(2)));
     observed.insert(LogEvent::GateTriageNotAsked);
 }
+
+/// Runs the gate of member task 2 to the failed `outcome`, lets `change` alter the owner while the bus is still
+/// answering the triage request, then handles that answer. Returns the owner, whose outbox holds what the member is told.
+async fn member_gate_changed_while_the_bus_answers(daemon: &Daemon, change: impl FnOnce(&mut Owner)) -> Owner {
+    let (mut owner, mut waiting) = queued_owner(daemon).await;
+    let _answer = ask(&mut owner, 2).await;
+    let job = waiting.try_recv().unwrap();
+    job.reply
+        .send(Ok(Reply::GateRecorded {
+            record: gate_record(failed()),
+        }))
+        .unwrap();
+    let joined = owner.gate_answers.join_next_with_id().await.unwrap();
+    owner.gate_answer_done(joined).unwrap();
+    change(&mut owner);
+    if let Some(triage) = owner.gate_triages.join_next_with_id().await {
+        owner.gate_triage_done(triage).unwrap();
+    }
+    owner
+}
+
+/// Moves member task 2 of the owner's state through `path`, the changes a member makes while its gate is out. Each step
+/// must be a legal transition of the status machine.
+fn move_member(owner: &mut Owner, path: &[TaskStatus]) {
+    let mut team = owner.parts.state.team_mut(&team_id(0)).unwrap();
+    let (_, mut member) = team.find_mut(&task(2)).unwrap();
+    for status in path {
+        member.transition(*status).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_member_that_started_a_run_while_the_bus_answers_is_not_woken_by_the_triage() {
+    let mut state = pair_state();
+    record_sleeping_member(&mut state);
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    write_config(&daemon, true, agentbus_binary().to_str().unwrap());
+    member_worktree(&daemon);
+
+    let owner = member_gate_changed_while_the_bus_answers(&daemon, |owner| {
+        move_member(owner, &[TaskStatus::Queued, TaskStatus::Running]);
+    })
+    .await;
+
+    assert!(owner.outbox.is_empty(), "{:?}", owner.outbox);
+}
+
+#[tokio::test]
+async fn a_member_stopped_while_the_bus_answers_is_not_woken_by_the_triage() {
+    let mut state = pair_state();
+    record_sleeping_member(&mut state);
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    write_config(&daemon, true, agentbus_binary().to_str().unwrap());
+    member_worktree(&daemon);
+
+    let owner = member_gate_changed_while_the_bus_answers(&daemon, |owner| {
+        move_member(owner, &[TaskStatus::Stopped]);
+    })
+    .await;
+
+    assert!(owner.outbox.is_empty(), "{:?}", owner.outbox);
+}

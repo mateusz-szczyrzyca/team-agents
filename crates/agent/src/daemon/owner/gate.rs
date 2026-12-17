@@ -262,23 +262,35 @@ impl Owner {
         Ok(())
     }
 
-    /// Queues a chat to wake `task` with `gate` when it is a team member or coordinator that needs to act on the
-    /// finished gate.
-    fn wake_after_gate(&mut self, task: &TaskId, gate: &GateResult) -> Result<(), OwnerError> {
+    /// Tells whether a finished gate of `task` may wake its agent: a team member or coordinator that is not cancelled,
+    /// has no open question, and is not running, asking, stopped or paused. Checked when a gate ends and again when a
+    /// gate triage answers, because the bus answer can arrive after the member changed.
+    pub(super) fn gate_wake_wanted(&self, task: &TaskId) -> bool {
         let Some(found) = self.parts.state.find_task(task) else {
-            return Ok(());
+            return false;
         };
         match found.role {
             Role::Coordinator | Role::Member => {}
-            Role::Solo | Role::Worker | Role::Reviewer | Role::Investigator => return Ok(()),
+            Role::Solo | Role::Worker | Role::Reviewer | Role::Investigator => return false,
         }
         if self.cancels.contains_key(task) || found.member.open_question().is_some() {
-            return Ok(());
+            return false;
         }
         match found.member.status() {
-            TaskStatus::Running | TaskStatus::Questions | TaskStatus::Stopped | TaskStatus::Paused => return Ok(()),
-            TaskStatus::Queued | TaskStatus::Waiting | TaskStatus::Failed | TaskStatus::Done => {}
+            TaskStatus::Running | TaskStatus::Questions | TaskStatus::Stopped | TaskStatus::Paused => false,
+            TaskStatus::Queued | TaskStatus::Waiting | TaskStatus::Failed | TaskStatus::Done => true,
         }
+    }
+
+    /// Queues a chat to wake `task` with `gate` when it is a team member or coordinator that needs to act on the
+    /// finished gate.
+    fn wake_after_gate(&mut self, task: &TaskId, gate: &GateResult) -> Result<(), OwnerError> {
+        if !self.gate_wake_wanted(task) {
+            return Ok(());
+        }
+        let Some(found) = self.parts.state.find_task(task) else {
+            return Ok(());
+        };
         let outcome_word = match gate.outcome {
             GateOutcome::Passed => {
                 let ended_sleeping = matches!(
