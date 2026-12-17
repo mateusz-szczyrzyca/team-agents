@@ -5041,13 +5041,14 @@ impl Owner {
         let dir = self.parts.store.home().check_build_dir(task);
         let home = self.parts.store.home().clone();
         let verify_task = task.clone();
+        let task_git = self.task_git.clone();
         let repo = self.parts.state.find_task(task).map(|found| found.team.repo().clone());
         self.spawn_check_build_operation(
             task,
             "cannot remove the check build directory of an ended task",
             async move {
                 let check_build = agent_runtime::verification::retire_retained(dir).await;
-                verify_cleanup::remove_task_verify_directory(&home, &verify_task, repo.as_ref()).await;
+                verify_cleanup::remove_task_verify_directory(&home, &task_git, &verify_task, repo.as_ref()).await;
                 check_build
             },
         );
