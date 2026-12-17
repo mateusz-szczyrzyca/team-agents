@@ -31,6 +31,9 @@ Give a worker what is simple, so that your own tokens go to what needs you:
   needs no decision of yours: tests written from a description that names their cases, documentation lines,
   `changes/next.md` lines, renames and other mechanical edits. Do such a step yourself only when the harness
   hands it back.
+- A RED step for a worker gets a `Check:` that passes on its RED commit, such as `cargo test -p <crate> --no-run`:
+  the harness runs the check on the worker's commit, and a check that runs the new tests fails there by design, so
+  the result is refused.
 - Send a read-only question with one checkable answer to a worker first: add a look-up step to your plan, then
   `delegate` with `for` that step, `files` (the exact paths the worker reads) and a read-only `check` (a command
   that only reads or `exists PATH`), the question, and "change no file, commit nothing". Examples: is X used

@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.309.0 — 17.12.2026 — PR #949
+
+### Bug fixes
+- [agent-core] Agents are told to give a worker's RED step a check that passes on the RED commit (for example `cargo test -p <crate> --no-run`). Before, they named the new tests, which fail on that commit by design, so a correct result was refused and given to a second worker.
+
 ## agent 0.362.0 · agent-core 0.308.0 — 17.12.2026 — PR #947
 
 ### Bug fixes
