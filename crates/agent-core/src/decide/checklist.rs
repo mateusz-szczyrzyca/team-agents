@@ -33,9 +33,24 @@ pub enum ChecklistStep {
 /// A limit of `0` means the checklist is not waited for at all; an unknown age of a request is not waited for either,
 /// because the daemon cannot tell whether the limit has passed.
 #[must_use]
-pub const fn checklist_step(state: ChecklistState, limit_minutes: u32) -> ChecklistStep {
-    let _ = (state, limit_minutes);
-    ChecklistStep::Publish
+pub fn checklist_step(state: ChecklistState, limit_minutes: u32) -> ChecklistStep {
+    if limit_minutes == 0 {
+        return ChecklistStep::Publish;
+    }
+    match state {
+        ChecklistState::Off | ChecklistState::Ended => ChecklistStep::Publish,
+        ChecklistState::NotAsked => ChecklistStep::Ask,
+        ChecklistState::Out { waited_minutes: None } => ChecklistStep::Publish,
+        ChecklistState::Out {
+            waited_minutes: Some(minutes),
+        } => {
+            if minutes < u64::from(limit_minutes) {
+                ChecklistStep::Wait
+            } else {
+                ChecklistStep::Publish
+            }
+        }
+    }
 }
 
 /// The first line of a checklist request, the only key by which the daemon finds it on the bus.
@@ -44,8 +59,7 @@ pub const fn checklist_step(state: ChecklistState, limit_minutes: u32) -> Checkl
 /// title, so a fix of the lead after the report does not start a second checklist for the same pass.
 #[must_use]
 pub fn checklist_title(items: &str, stage: &str) -> String {
-    let _ = (items, stage);
-    String::new()
+    format!("Checklist before the review of {items}, {stage}")
 }
 
 #[cfg(test)]
