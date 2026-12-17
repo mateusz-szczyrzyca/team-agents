@@ -9,6 +9,15 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.305.0 · agent-runtime 0.257.0 — 17.12.2026 — PR #942
+
+### New features
+- [agent-runtime] Worker-request outcomes can now be read from history in write order, skipping incomplete records without changing the database.
+
+### Configuration
+- [agent-core] new: `[workers] judge_last` (default `10`) — how many of a worker's latest results the pool looks at to tell whether it works well; `0` turns the judgement off.
+- [agent-core] new: `[workers] poor_percent` (default `50`, from `1` to `100`) — a worker with at least this share of bad results among those is served only when no other worker fits.
+
 ## agent 0.359.0 · agent-runtime 0.256.0 — 17.12.2026 — PR #941
 
 ### Enhancements
