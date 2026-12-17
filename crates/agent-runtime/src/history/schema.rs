@@ -695,5 +695,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
     Migration {
         version: 84,
         sql: include_str!("084-gate-triage-events.sql"),
+    },    Migration {
+        version: 85,
+        sql: include_str!("085-review-checklist-events.sql"),
     },
 ];

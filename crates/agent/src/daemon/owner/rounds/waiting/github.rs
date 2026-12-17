@@ -53,6 +53,7 @@ pub(in crate::daemon::owner) fn outlook_of(error: &super::super::PublishError) -
         | PublishError::Store(_)
         | PublishError::Text(_)
         | PublishError::Render(_)
+        | PublishError::TeamText(_)
         | PublishError::Variable(_)
         | PublishError::Round(_)
         | PublishError::RepoGone { .. }

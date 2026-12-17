@@ -17,6 +17,7 @@ pub mod assign;
 pub mod before_merge;
 pub mod bus_records;
 pub mod busy;
+pub mod checklist;
 pub mod checks;
 pub mod commit_guard;
 pub mod commit_reminder;

@@ -72,6 +72,9 @@ pub(super) struct Reviewing<'a> {
 pub(super) enum Held {
     /// The round waits on a question that is open, and nothing is to be done.
     Waiting,
+    /// The round waits for the report of a worker's checklist on its diff, and nothing is to be done: the worker reads
+    /// the diff, and the report comes to the lead.
+    Checklist,
     /// The lead is woken: to be sent back with the reasons, or to put the question to the human.
     WakeLead,
     /// The lead was woken to put the question and did not: the human is told so directly.
@@ -805,7 +808,7 @@ impl Owner {
         look: &mut Look,
     ) -> Result<(), OwnerError> {
         match held {
-            Held::Waiting => Ok(()),
+            Held::Waiting | Held::Checklist => Ok(()),
             Held::WakeLead => self.release(&lead.task, Why::Checks, look),
             Held::Notify => {
                 let announcement = Announcement::NotAsked {

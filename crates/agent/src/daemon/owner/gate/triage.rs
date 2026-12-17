@@ -47,32 +47,32 @@ pub(in crate::daemon::owner) enum TriageRefusal {
     Task(#[source] tokio::task::JoinError),
 }
 
-/// Everything the background request needs: it runs outside the owner loop, so it owns its inputs.
-struct TriageRequest {
+/// Everything a bus request of a worker needs: it runs outside the owner loop, so it owns its inputs.
+pub(in crate::daemon::owner) struct TriageRequest {
     /// The git handle of the member's task, for the branch of its worktree.
-    git: Git,
+    pub(in crate::daemon::owner) git: Git,
     /// The bus of the home.
-    bus: AgentBus,
+    pub(in crate::daemon::owner) bus: AgentBus,
     /// The worker agents the request may be given to, in configuration order.
-    workers: Vec<AgentName>,
+    pub(in crate::daemon::owner) workers: Vec<AgentName>,
     /// The member's team, whose bus the request is made on.
-    team: TeamId,
+    pub(in crate::daemon::owner) team: TeamId,
     /// The member that asks.
-    requester: AgentName,
+    pub(in crate::daemon::owner) requester: AgentName,
     /// The member's task.
-    task: TaskId,
+    pub(in crate::daemon::owner) task: TaskId,
     /// The member's repository.
-    repo: RepoName,
+    pub(in crate::daemon::owner) repo: RepoName,
     /// The member's worktree, which the worker may read.
-    worktree: AbsolutePath,
+    pub(in crate::daemon::owner) worktree: AbsolutePath,
     /// The program that dispatches the worker.
-    dispatcher: Program,
+    pub(in crate::daemon::owner) dispatcher: Program,
     /// The text of the request: what the worker reads and reports.
-    text: String,
+    pub(in crate::daemon::owner) text: String,
 }
 
-/// Makes the request of a gate triage on the bus and returns its number, or why the bus did not take it.
-async fn ask_triage(request: TriageRequest) -> Result<RequestId, TriageRefusal> {
+/// Makes a step-less worker request on the bus and returns its number, or why the bus did not take it.
+pub(in crate::daemon::owner) async fn ask_triage(request: TriageRequest) -> Result<RequestId, TriageRefusal> {
     let Some(branch) = request.git.current_branch().await.map_err(TriageRefusal::Branch)? else {
         return Err(TriageRefusal::NoBranch);
     };

@@ -8,6 +8,7 @@
 
 mod asleep;
 mod base_update;
+pub(super) mod checklist;
 mod checks;
 pub(super) mod cleanup;
 mod conflicts;
@@ -384,6 +385,9 @@ pub(in crate::daemon::owner) enum PublishError {
     /// A variable name of the program is not valid.
     #[error("a variable of a text is not valid")]
     Variable(#[from] VariablesError),
+    /// A text of the team (the checklist's request or report) cannot be rendered.
+    #[error("cannot render a team text")]
+    TeamText(#[from] agent_runtime::team_prompts::RenderTeamTextError),
     /// The pull request carries another commit than the gated one.
     #[error("the pull request does not carry the commit the gate passed on")]
     Round(#[from] agent_core::decide::round::RoundError),
@@ -1415,6 +1419,9 @@ mod per_item_open_tip_tests;
 #[cfg(test)]
 #[path = "rounds/tests/per_item_checks_notice.rs"]
 mod per_item_checks_notice_tests;
+#[cfg(test)]
+#[path = "rounds/tests/worker_checklist.rs"]
+mod worker_checklist_tests;
 
 #[cfg(test)]
 #[path = "rounds/tests/review_gate_of_item_task.rs"]

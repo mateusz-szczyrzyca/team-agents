@@ -906,6 +906,10 @@ pub(super) struct Owner {
     gate_triages: JoinSet<Result<agent_runtime::agentbus::RequestId, gate::triage::TriageRefusal>>,
     /// The member of each triage in `gate_triages`, by the id of its task.
     gate_triage_members: HashMap<tokio::task::Id, gate::triage::TriageMember>,
+    /// The checklist requests this daemon made and the passes whose checklist was not asked; boxed to keep owner
+    /// lifecycle futures compact. Empty after a restart: a request of an earlier daemon is found on the bus, but its
+    /// report goes out bare.
+    checklists: Box<rounds::checklist::State>,
     /// Listings and results keyed by the exact round commits, without blocking the owner loop. Boxed to keep owner
     /// lifecycle futures compact.
     census_checks: Box<census::Comparisons>,
@@ -991,6 +995,11 @@ pub(super) struct RefusalHandled {
     pub(super) notice: Notice,
 }
 
+/// The path of the test lock file from `TEST_LOCK_FILE`, or the default lock path.
+fn default_test_lock_file() -> PathBuf {
+    std::env::var_os("TEST_LOCK_FILE").map_or_else(|| PathBuf::from(test_lock::DEFAULT_LOCK_FILE), PathBuf::from)
+}
+
 impl Owner {
     /// The refusal for a task that is not in the state: a pool worker's task, which only `self.serving` knows, is
     /// named as one, so that the human is sent to `agent status --running` instead of being told it does not exist.
@@ -1071,8 +1080,7 @@ impl Owner {
             member_finished_tips: HashMap::new(),
             commit_cut: HashSet::new(),
             logged_tip_folds: HashSet::new(),
-            test_lock_file: std::env::var_os("TEST_LOCK_FILE")
-                .map_or_else(|| PathBuf::from(test_lock::DEFAULT_LOCK_FILE), PathBuf::from),
+            test_lock_file: default_test_lock_file(),
             context_told: HashMap::new(),
             looks: BTreeSet::new(),
             watcher,
@@ -1085,6 +1093,7 @@ impl Owner {
             gate_answers: JoinSet::new(),
             gate_triages: JoinSet::new(),
             gate_triage_members: HashMap::new(),
+            checklists: Box::default(),
             census_checks: Box::new(census::Comparisons::default()),
             shift_tracking: Box::default(),
             gate: None,
