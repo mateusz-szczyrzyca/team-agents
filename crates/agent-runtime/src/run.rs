@@ -18,7 +18,7 @@ mod readings;
 mod refusals;
 mod second_look;
 pub mod serena;
-pub use launch::check_environment;
+pub use launch::{check_environment, check_environment_with_access};
 mod output;
 
 use std::collections::BTreeMap;

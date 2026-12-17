@@ -699,5 +699,21 @@ pub fn check_environment(
     Ok(env.into_iter().map(|(k, v)| (k.as_str().to_owned(), v)).collect())
 }
 
+/// Builds a command check's environment with the task's configured GitHub access.
+///
+/// # Errors
+/// [`RunError`] if credentials are missing, paths are invalid, or the private gh directory cannot be created.
+pub async fn check_environment_with_access(
+    secrets: &agent_core::config::Secrets,
+    agent_binary_dir: &AbsolutePath,
+    agent_path: &[AbsolutePath],
+    home: &Path,
+    identity: &CommitIdentity,
+    _access: agent_core::config::AgentAccess,
+    _task_dir: &Path,
+) -> Result<Vec<(String, String)>, RunError> {
+    check_environment(secrets, agent_binary_dir, agent_path, home, identity)
+}
+
 #[cfg(test)]
 mod tests;

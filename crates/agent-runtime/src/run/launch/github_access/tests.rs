@@ -85,3 +85,38 @@ fn github_access_signed_hooked_sandboxed_runs_have_enough_git_slots() {
         Some("7")
     );
 }
+
+#[tokio::test]
+async fn github_access_command_checks_follow_policy_and_create_empty_gh_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = AbsolutePath::from_str("/opt/bin").unwrap();
+    let identity = CommitIdentity::new("Agent".into(), "agent@example.com".into(), None);
+    let secrets = Secrets::parse(
+        "github_read_token = 'read-token'\n[agent_env]\nGH_TOKEN = 'write-token'\nGITHUB_TOKEN = 'write-token'",
+        0o600,
+    )
+    .unwrap();
+    for access in [AgentAccess::Inherit, AgentAccess::Read, AgentAccess::None] {
+        let task = dir.path().join(format!("{access:?}"));
+        let env: BTreeMap<_, _> =
+            super::super::check_environment_with_access(&secrets, &binary, &[], dir.path(), &identity, access, &task)
+                .await
+                .unwrap()
+                .into_iter()
+                .collect();
+        let expected = match access {
+            AgentAccess::Inherit => Some("write-token"),
+            AgentAccess::Read => Some("read-token"),
+            AgentAccess::None => None,
+        };
+        assert_eq!(env.get("GH_TOKEN").map(String::as_str), expected);
+        assert_eq!(env.get("GITHUB_TOKEN").map(String::as_str), expected);
+        if access == AgentAccess::Inherit {
+            assert_eq!(env.get("GH_CONFIG_DIR"), None);
+        } else {
+            let directory = Path::new(env.get("GH_CONFIG_DIR").unwrap());
+            assert_eq!(directory, task.join("gh-empty"));
+            assert_eq!(std::fs::read_dir(directory).unwrap().count(), 0);
+        }
+    }
+}
