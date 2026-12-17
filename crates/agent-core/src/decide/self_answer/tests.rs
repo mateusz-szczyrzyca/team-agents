@@ -403,48 +403,6 @@ fn a_test_builtin_with_v_before_a_reader_is_a_self_answer() {
 }
 
 #[test]
-fn descriptor_duplications_and_dev_null_redirections_read() {
-    for line in [
-        "grep -n a task-1/questions-2.md 2>&1 | tail -3",
-        "grep a task-1/questions-2.md 2>/dev/null",
-        "grep a task-1/questions-2.md >/dev/null",
-        "grep a task-1/questions-2.md 1>&2",
-        "grep a task-1/questions-2.md >&2",
-        "cd /x && grep a task-1/questions-2.md",
-    ] {
-        let command = step(ActivityEvent::Command(line.into()));
-        assert_eq!(
-            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
-            None,
-            "{line}"
-        );
-    }
-}
-
-#[test]
-fn other_redirections_and_quoted_greater_than_still_write() {
-    for line in [
-        "grep a task-1/questions-2.md > out",
-        "grep a task-1/questions-2.md >> out",
-        "grep a task-1/questions-2.md 2>err.txt",
-        "grep a task-1/questions-2.md >&3",
-        "grep a task-1/questions-2.md &>out",
-        "grep a task-1/questions-2.md >| out",
-        "grep a task-1/questions-2.md 2>&1 >out",
-        "grep a task-1/questions-2.md | tee out",
-        "grep a task-1/questions-2.md '>' out",
-        "cd /x && python3 -c \"open('task-1/questions-2.md','w')\"",
-    ] {
-        let command = step(ActivityEvent::Command(line.into()));
-        assert_eq!(
-            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
-            Some(expected(&command, line)),
-            "{line}"
-        );
-    }
-}
-
-#[test]
 fn the_cat_read_of_issue_926_is_a_read() {
     let line = "cd /home/x/worktree && git status --short && git log --oneline -n 16 && cat .agent/plan.md 2>/dev/null \
                 | head -80; echo ---; cat /home/x/tasks/task-1/questions-2.md 2>&1 | head -60";
@@ -470,8 +428,11 @@ fn cat_and_cd_and_descriptor_redirections_read() {
         "cat task-1/questions-2.md | head -5",
         "cd /x && cat task-1/questions-2.md",
         "cat task-1/questions-2.md 2>&1 | tail -3",
+        "grep a task-1/questions-2.md 2>/dev/null",
         "cat task-1/questions-2.md >/dev/null",
         "head task-1/questions-2.md 1>&2",
+        "grep -n a task-1/questions-2.md 2>&1 | tail -3",
+        "grep a task-1/questions-2.md >&2",
     ] {
         let command = step(ActivityEvent::Command(line.into()));
         assert_eq!(
@@ -483,7 +444,7 @@ fn cat_and_cd_and_descriptor_redirections_read() {
 }
 
 #[test]
-fn other_redirections_still_write_after_cat() {
+fn other_redirections_still_write() {
     for line in [
         "cat task-1/questions-2.md > out",
         "cat task-1/questions-2.md >> out",
@@ -493,7 +454,51 @@ fn other_redirections_still_write_after_cat() {
         "cat task-1/questions-2.md >| out",
         "cat task-1/questions-2.md | tee out",
         "cat task-1/questions-2.md 2>&1 >out",
-        "cat task-1/questions-2.md '>' out",
+        "cd /x && python3 -c \"open('task-1/questions-2.md','w')\"",
+        "cat \"task-1/questions-2.md\" '>' out",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn harmless_redirections_glued_to_other_text_still_write() {
+    for line in [
+        "cat task-1/questions-2.md >&1\"/../task-1/questions-2.md\"",
+        "cat task-1/questions-2.md 2>/dev/null\"x\"",
+        "cat task-1/questions-2.md |2>&1| sed -n 'w out'",
+        "cat task-1/questions-2.md 2>/dev/null&&echo ok",
+        "cat task-1/questions-2.md 2>&1&& echo x",
+        "cat task-1/questions-2.md \\;2>&1",
+        "cat task-1/questions-2.md \\&2>&1",
+        "cat task-1/questions-2.md \\ 2>&1",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn quoted_escaped_or_multi_digit_redirections_still_write() {
+    for line in [
+        "cat task-1/questions-2.md \"a\\\" 2>&1\"",
+        "cat task-1/questions-2.md '2>&1'",
+        "cat task-1/questions-2.md \"2>&1\"",
+        "cat task-1/questions-2.md \\2>&1",
+        "cat task-1/questions-2.md \"a\"2>&1",
+        "cat task-1/questions-2.md 12>&1",
+        "cat task-1/questions-2.md 12>/dev/null",
+        "cat task-1/questions-2.md \"x 2>&1 y\"",
+        "cat task-1/questions-2.md 'x 2>&1 y'",
     ] {
         let command = step(ActivityEvent::Command(line.into()));
         assert_eq!(
