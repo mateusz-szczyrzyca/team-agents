@@ -1565,3 +1565,217 @@ async fn queued_outside_round_sets_idle_outside_round_and_logs_cause() {
         .expect("task_status_changed row to stopped");
     assert_eq!(stopped_row.get("cause").map(String::as_str), Some("outside_round"));
 }
+
+#[tokio::test]
+async fn a_first_idle_run_is_stopped_after_idle_run_minutes() {
+    let state = idle_admission_state(false, false);
+    let daemon = Daemon::new(&state, None);
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+
+    daemon.clock.advance(time::Duration::minutes(6));
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Stopped);
+
+    let records = events.named("run_outside_round");
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["task"], task(2).to_string());
+    assert_eq!(records[0]["when"], "running");
+}
+
+#[tokio::test]
+async fn a_first_idle_run_younger_than_the_bound_keeps_running() {
+    let state = idle_admission_state(false, false);
+    let daemon = Daemon::new(&state, None);
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+
+    daemon.clock.advance(time::Duration::minutes(4));
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+    assert_eq!(
+        events.named("run_outside_round"),
+        Vec::<BTreeMap<String, String>>::new()
+    );
+}
+
+#[tokio::test]
+async fn idle_run_minutes_zero_keeps_the_old_exemption() {
+    let state = idle_admission_state(false, false);
+    let daemon = Daemon::new(&state, None);
+    daemon.configure("[limits]\nidle_run_minutes = 0\n");
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+
+    daemon.clock.advance(time::Duration::minutes(60));
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+    assert_eq!(
+        events.named("run_outside_round"),
+        Vec::<BTreeMap<String, String>>::new()
+    );
+}
+
+#[tokio::test]
+async fn the_bound_does_not_touch_an_in_round_member() {
+    let mut state = idle_admission_state(false, false);
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .advance_item(
+            "1.1".parse().unwrap(),
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: "agents/claude-1/work".parse().unwrap(),
+            },
+        )
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+    assert_eq!(
+        owner
+            .parts
+            .state
+            .find_task(&task(2))
+            .unwrap()
+            .member
+            .current_run()
+            .unwrap()
+            .rounds(),
+        &[round()]
+    );
+
+    daemon.clock.advance(time::Duration::minutes(60));
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+    assert_eq!(
+        events.named("run_outside_round"),
+        Vec::<BTreeMap<String, String>>::new()
+    );
+}
+
+#[tokio::test]
+async fn the_bound_does_not_touch_an_itemless_round() {
+    let state = idle_admission_state(false, true);
+    let daemon = Daemon::new(&state, None);
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+
+    daemon.clock.advance(time::Duration::minutes(60));
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+    assert_eq!(
+        events.named("run_outside_round"),
+        Vec::<BTreeMap<String, String>>::new()
+    );
+}
+
+#[tokio::test]
+async fn a_worker_first_idle_run_is_bounded_too() {
+    let state = idle_admission_state(true, false);
+    let daemon = Daemon::new(&state, None);
+    let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+    std::fs::write(
+        daemon.home.config_file(),
+        config.replace(
+            "[tiers]",
+            "[agents.worker-1]\ncli = \"claude\"\n[tiers]\nworkers = [\"worker-1\"]",
+        ),
+    )
+    .unwrap();
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+
+    daemon.clock.advance(time::Duration::minutes(6));
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Stopped);
+
+    let records = events.named("run_outside_round");
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["task"], task(2).to_string());
+    assert_eq!(records[0]["when"], "running");
+}
+
+#[tokio::test]
+async fn a_first_idle_run_is_stopped_at_the_exact_idle_run_minutes_cutoff() {
+    let state = idle_admission_state(false, false);
+    let daemon = Daemon::new(&state, None);
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+
+    daemon.clock.advance(time::Duration::minutes(5));
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Stopped);
+
+    let records = events.named("run_outside_round");
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["task"], task(2).to_string());
+    assert_eq!(records[0]["when"], "running");
+}
+
+#[tokio::test]
+async fn a_first_idle_run_honours_a_non_default_idle_run_minutes_bound() {
+    let state = idle_admission_state(false, false);
+    let daemon = Daemon::new(&state, None);
+    daemon.configure("[limits]\nidle_run_minutes = 10\n");
+    daemon.scenario(2, "hold");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    owner.start_queued().await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+
+    daemon.clock.advance(time::Duration::minutes(9));
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Running);
+    assert_eq!(
+        events.named("run_outside_round"),
+        Vec::<BTreeMap<String, String>>::new()
+    );
+
+    daemon.clock.advance(time::Duration::minutes(1));
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert_eq!(status(&owner, 2), TaskStatus::Stopped);
+
+    let records = events.named("run_outside_round");
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["task"], task(2).to_string());
+    assert_eq!(records[0]["when"], "running");
+}

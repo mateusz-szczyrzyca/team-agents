@@ -292,6 +292,25 @@ impl Rig {
     }
 
     fn setup(&self) -> DaemonSetup {
+        // Keep the fake TickingClock from tripping the real-time idle_run_minutes bound (#936),
+        // matching `asleep_minutes = 100000` in `config()` while merging cleanly when a test adds `[limits]`.
+        let config_path = self.home.config_file();
+        if let Ok(text) = std::fs::read_to_string(&config_path)
+            && !text.contains("idle_run_minutes")
+        {
+            let updated = if text.contains("[limits]\n") {
+                text.replacen("[limits]\n", "[limits]\nidle_run_minutes = 0\n", 1)
+            } else if text.contains("[repos.example]\n") {
+                text.replacen(
+                    "[repos.example]\n",
+                    "[limits]\nidle_run_minutes = 0\n[repos.example]\n",
+                    1,
+                )
+            } else {
+                format!("{text}\n[limits]\nidle_run_minutes = 0\n")
+            };
+            std::fs::write(&config_path, updated).unwrap();
+        }
         DaemonSetup {
             local_offset: time::UtcOffset::UTC,
             home: self.home.clone(),

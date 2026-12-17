@@ -120,6 +120,10 @@ const DEFAULT_RUNS_PER_WORKER: u32 = 1;
 /// Minutes a round may go on without its pull request in review before its task is handed over, by default: `0`, no
 /// limit, so that an installation that does not name the key keeps its behaviour. The example configuration gives `120`.
 const DEFAULT_ROUND_MINUTES: u32 = 0;
+
+/// Minutes of the current run for which a member's or worker's first run with no round may go on while its team has an
+/// open round, by default; `0` gives no bound.
+const DEFAULT_IDLE_RUN_MINUTES: u32 = 5;
 /// The minutes a member has to answer a share: one period, then the reminder; the return follows after two.
 const DEFAULT_SHARE_ANSWER_MINUTES: u32 = 60;
 
@@ -648,6 +652,9 @@ pub struct Limits {
     /// Worked minutes per lead holder; zero disables shifts.
     #[serde(deserialize_with = "deserialize_lead_shift_minutes")]
     pub lead_shift_minutes: u32,
+    /// Minutes of the current run for which a member's or worker's first run with no round may go on while its team has
+    /// an open round; `0` gives no bound.
+    pub idle_run_minutes: u32,
 }
 
 /// Validate the configured shift duration while retaining zero as disabled.
@@ -686,6 +693,7 @@ impl Default for Limits {
             runs_per_worker: DEFAULT_RUNS_PER_WORKER,
             round_minutes: DEFAULT_ROUND_MINUTES,
             lead_shift_minutes: 0,
+            idle_run_minutes: DEFAULT_IDLE_RUN_MINUTES,
         }
     }
 }
@@ -2854,6 +2862,17 @@ workers = ["qwen", "qwen"]"#,
         assert_eq!(config("[limits]\ntail_lines = 5\n").limits().round_minutes, 0);
         assert_eq!(config("[limits]\nround_minutes = 45\n").limits().round_minutes, 45);
         assert_eq!(config("[limits]\nround_minutes = 0\n").limits().round_minutes, 0);
+    }
+
+    #[test]
+    fn idle_run_minutes_defaults_to_5_and_reads_0() {
+        assert_eq!(config("").limits().idle_run_minutes, 5);
+        assert_eq!(config("[limits]\ntail_lines = 5\n").limits().idle_run_minutes, 5);
+        assert_eq!(
+            config("[limits]\nidle_run_minutes = 12\n").limits().idle_run_minutes,
+            12
+        );
+        assert_eq!(config("[limits]\nidle_run_minutes = 0\n").limits().idle_run_minutes, 0);
     }
 
     #[test]

@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.361.0 · agent-core 0.307.0 — 17.12.2026 — PR #945
+
+### Bug fixes
+- [agent] [agent-core] A member with no item no longer works for long at team start: its first run with no round is stopped after 5 minutes, and it is woken when a round of its own opens.
+
+### Configuration
+- [agent-core] new: `[limits] idle_run_minutes` (default `5`) — how long a member's or worker's first run may go on with no round of its own while the team has an open round; `0` gives no bound (the behaviour before).
+
 ## agent-runtime 0.259.0 — 17.12.2026 — PR #944
 
 ### Bug fixes
