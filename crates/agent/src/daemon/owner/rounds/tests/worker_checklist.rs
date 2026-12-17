@@ -1,13 +1,14 @@
 //! The checklist a pool worker runs on a round's diff before the review: publication waits for the worker's report, the
 //! report reaches the lead, and a failed, late or absent checklist does not hold the round.
 //!
-//! The pool worker `glm-1` is not run: the test takes its request from the bus and answers it, as a worker does.
+//! Some tests answer the bus request directly through `agentbus`, while others run the stand-in CLI for `glm-1` via
+//! `run_worker` so the daemon settles the worker's run itself.
 
 use std::str::FromStr;
 use std::time::Duration;
 
 use agent_core::config::{AbsolutePath, Program, Secrets};
-use agent_core::ids::{AgentName, TaskId};
+use agent_core::ids::{AgentName, RoundId, TaskId, TeamId};
 use agent_core::log::{LogEvent, LogLevel};
 use agent_core::state::{ItemPhase, MergeMode};
 use agent_runtime::agentbus::{AgentBus, DelegationRequest, DelegationStatus, DelegationUpdate};
@@ -214,6 +215,51 @@ async fn no_checklist_request(rig: &Rig) -> bool {
     bus(rig).helper_next(&worker()).await.unwrap().is_none()
 }
 
+/// What the daemon says `round` waits for, read through `Command::Show`.
+async fn waits_for(rig: &Rig, round: RoundId) -> Option<String> {
+    use agent_core::protocol::{Client, Command, Reply, ShowRequest, Target};
+    let reply = crate::client::Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Show(ShowRequest {
+                target: Target::Round(round),
+            }),
+        )
+        .await
+        .unwrap();
+    let Reply::Round { round } = reply else {
+        panic!("expected the detail of a round: {reply:?}");
+    };
+    round.waiting
+}
+
+/// The latest round of `team`.
+fn round_of(rig: &Rig, team: &TeamId) -> RoundId {
+    rig.state().team(team).unwrap().rounds().last().unwrap().id().clone()
+}
+
+/// The `verdict` recorded on the bus for the request whose text starts with `TITLE`, if any.
+fn checklist_verdict(rig: &Rig) -> Option<String> {
+    let raw = std::fs::read_to_string(rig.home.root().join("bus/state.json")).unwrap();
+    let state: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    state
+        .get("helpers")
+        .and_then(|v| v.as_object())
+        .into_iter()
+        .flat_map(|map| map.values())
+        .find(|entry| {
+            entry
+                .get("request")
+                .and_then(|v| v.as_str())
+                .is_some_and(|text| text.lines().next() == Some(TITLE))
+        })
+        .and_then(|entry| entry.get("verdict"))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
+}
+
 #[tokio::test]
 async fn publication_waits_for_the_checklist_and_asks_once() {
     let mut rig = checklist_rig(true, 15).await;
@@ -226,6 +272,13 @@ async fn publication_waits_for_the_checklist_and_asks_once() {
     assert_eq!(request.request.lines().next(), Some(TITLE), "{}", request.request);
     rig.wait_for("the ask to be logged", || logged(&rig, LogEvent::ReviewChecklistAsked))
         .await;
+    let entries = bus(&rig).helper_list(true).await.unwrap();
+    assert_eq!(entries.len(), 1, "one checklist request on the bus: {entries:?}");
+    assert!(
+        entries[0].step.is_none(),
+        "a checklist request carries no plan step: {:?}",
+        entries[0].step
+    );
     let state = rig.state();
     let phase = state
         .team(&team)
@@ -236,6 +289,21 @@ async fn publication_waits_for_the_checklist_and_asks_once() {
     assert!(
         !matches!(phase, ItemPhase::InReview { .. }),
         "the round waits for the checklist, it is not in review: {phase:?}"
+    );
+    let round = round_of(&rig, &team);
+    let waiting = tokio::time::timeout(PATIENCE, async {
+        loop {
+            if let Some(line) = waits_for(&rig, round.clone()).await {
+                return line;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the round's waiting obligation to be recorded");
+    assert!(
+        waiting.starts_with("a review"),
+        "Held::Checklist must be recorded as Obligation::Review, got {waiting:?}"
     );
 
     wake(&rig, &tasks[1]).await;
@@ -272,6 +340,14 @@ async fn a_checklist_report_reaches_the_lead_and_the_round_goes_to_review() {
     );
     let report = bus_messages(&rig);
     assert!(report.contains("the changed test file is not listed"), "{report}");
+    rig.wait_for("reported outcome to be logged", || !ended_outcomes(&rig).is_empty())
+        .await;
+    assert_eq!(ended_outcomes(&rig), vec!["reported".to_owned()]);
+    assert_eq!(
+        checklist_verdict(&rig).as_deref(),
+        Some("used"),
+        "the harness must rate the checklist report as used"
+    );
     assert!(no_checklist_request(&rig).await, "the checklist is asked once per pass");
     rig.stop().await.unwrap();
 }
@@ -295,30 +371,44 @@ async fn a_failed_checklist_does_not_hold_the_round() {
     rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
         .await;
     rig.wait_for("the end of the checklist to be logged", || {
-        logged(&rig, LogEvent::ReviewChecklistEnded)
+        !ended_outcomes(&rig).is_empty()
     })
     .await;
+    assert_eq!(ended_outcomes(&rig), vec!["failed".to_owned()]);
     rig.stop().await.unwrap();
 }
 
 #[tokio::test]
 async fn the_round_goes_on_after_checklist_minutes() {
     let mut rig = checklist_rig(true, 1).await;
+    // Keep the pool worker running/sleeping so the round can only proceed through the checklist_minutes timeout.
+    run_worker(&rig, "sleep");
     start_logged(&mut rig).await;
     let (_, tasks) = rig
         .run(&["inv-lead", "claude-1"], ONE, MergeMode::NoMerge, Some("inv-lead"))
         .await;
 
-    let _request = checklist_request(&rig).await;
+    rig.wait_for("the ask to be logged", || logged(&rig, LogEvent::ReviewChecklistAsked))
+        .await;
+    let entries = bus(&rig).helper_list(true).await.unwrap();
+    assert!(
+        entries.iter().any(|entry| {
+            entry.request.lines().next() == Some(TITLE)
+                && !matches!(
+                    entry.status,
+                    DelegationStatus::Done | DelegationStatus::Failed | DelegationStatus::Unclear
+                )
+        }),
+        "the checklist request must still be in flight before advancing the clock: {entries:?}"
+    );
     rig.advance_history_days(1);
     wake(&rig, &tasks[1]).await;
 
     rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
         .await;
-    rig.wait_for("the timeout to be logged", || {
-        logged(&rig, LogEvent::ReviewChecklistEnded)
-    })
-    .await;
+    rig.wait_for("the timeout to be logged", || !ended_outcomes(&rig).is_empty())
+        .await;
+    assert_eq!(ended_outcomes(&rig), vec!["timed_out".to_owned()]);
     rig.stop().await.unwrap();
 }
 
