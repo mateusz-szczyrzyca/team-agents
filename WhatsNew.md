@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.363.0 · agent-core 0.310.0 — 17.12.2026 — PR #955
+
+### New features
+- [agent] [agent-core] A plan step that changes only documentation files goes to a worker by itself, without "By: worker"; the files are set by the repository's worker_paths.
+
+### Configuration
+- [agent-core] new: `[repos.<name>.checks] worker_paths` (default `[]`, off) — path patterns of the files a worker may change alone; a plan step whose files all match is given to a worker even without "By: worker".
+
 ## agent-core 0.309.0 — 17.12.2026 — PR #949
 
 ### Bug fixes
