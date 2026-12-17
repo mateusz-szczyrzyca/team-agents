@@ -454,7 +454,11 @@ fn the_cat_read_of_issue_926_is_a_read() {
     };
     assert!(reader::reads_only(line, |text| text.ends_with("task-1/questions-2.md")));
     assert_eq!(
-        written_by_a_run(std::slice::from_ref(&read), Path::new(FILE), "2026-12-02T19:59:00Z".parse().unwrap()),
+        written_by_a_run(
+            std::slice::from_ref(&read),
+            Path::new(FILE),
+            "2026-12-02T19:59:00Z".parse().unwrap()
+        ),
         None
     );
 }
