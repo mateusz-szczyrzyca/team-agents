@@ -9,6 +9,18 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.357.0 · agent-core 0.303.0 · agent-runtime 0.254.0 · agent-web 0.149.0 — 17.12.2026 — PR #937
+
+### New features
+- [agent-core] [agent-runtime] The agents' runs can be given read-only GitHub access, or none: they can no longer push or write on GitHub with the harness's token.
+- [agent] Command checks use the same GitHub access policy as agent runs.
+- [agent-runtime] Debug summaries show agent GitHub access and warn when agents inherit the daemon's token.
+- [agent-web] Configuration status explains when read-only GitHub access is missing its token.
+
+### Configuration
+- [agent-core] new: `[github] agent_access` (default `"inherit"`) — `"read"` gives runs only `github_read_token` and no credentials of the user, `"none"` no GitHub token at all.
+- [agent-core] new: `github_read_token` in secrets.toml — the read-only token runs get with `agent_access = "read"`.
+
 ## agent 0.356.0 · agent-core 0.302.0 — 17.12.2026 — PR #938
 
 ### Bug fixes
