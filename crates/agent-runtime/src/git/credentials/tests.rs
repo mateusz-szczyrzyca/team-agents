@@ -7,6 +7,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use agent_core::config::{AbsolutePath, EnvName, Secret};
+use tokio::io::AsyncWriteExt;
 use tracing::instrument::WithSubscriber;
 use tracing_subscriber::layer::SubscriberExt;
 
@@ -138,7 +139,6 @@ async fn daemon_credentials_real_helper_resets_old_credentials() {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let mut child = command.spawn().unwrap();
-    use tokio::io::AsyncWriteExt;
     child
         .stdin
         .take()
@@ -152,7 +152,7 @@ async fn daemon_credentials_real_helper_resets_old_credentials() {
         String::from_utf8(result.stdout).unwrap(),
         format!("protocol=https\nhost=github.com\nusername=x-access-token\npassword={TOKEN}\n")
     );
-    assert!(result.stderr.is_empty());
+    assert_eq!(result.stderr, [] as [u8; 0]);
 }
 
 #[derive(Clone, Default)]
