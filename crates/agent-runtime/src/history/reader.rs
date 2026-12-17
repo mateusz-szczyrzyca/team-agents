@@ -172,12 +172,13 @@ pub struct RunRow {
 }
 
 impl RunRow {
-    /// The role, start and end of this run, for the worker time of a round.
+    /// The role, start and end of this run, for the worker time of a round; the end is absent while it is going.
+    #[must_use]
     pub fn span(&self) -> RunSpan {
         RunSpan {
-            role: Role::Solo,
+            role: self.start.value.role,
             start: self.start.value.at,
-            end: None,
+            end: self.end.as_ref().map(|end| end.value.at),
         }
     }
 }
