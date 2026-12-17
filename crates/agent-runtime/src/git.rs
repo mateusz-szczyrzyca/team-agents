@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::string::FromUtf8Error;
 use std::time::Duration;
 
-use agent_core::config::{AbsolutePath, EnvName, GitIdentity, InvalidValue};
+use agent_core::config::{AbsolutePath, EnvName, GitIdentity, InvalidValue, Secret};
 use agent_core::decide::foreign_commits::BranchCommit;
 use agent_core::ids::{AgentName, BranchName, InvalidBranchName};
 use agent_core::repo_path::{InvalidRepoPath, RepoPath};
@@ -32,6 +32,7 @@ pub use activity::CommitTimeError;
 mod base;
 mod bring_over;
 mod changes;
+mod credentials;
 mod findings;
 pub use findings::ChangedFilesError;
 mod delivery;
@@ -696,6 +697,8 @@ pub struct Git {
     binding: WorktreeBinding,
     /// The identity of the commits.
     identity: CommitIdentity,
+    /// Daemon credential, exposed only to HTTPS network commands.
+    github_token: Option<Secret>,
     /// Variables added to the environment of every command.
     env: BTreeMap<EnvName, String>,
     /// The bounds of a command.
@@ -748,6 +751,7 @@ impl Git {
             dir,
             binding: WorktreeBinding::Unbound,
             identity,
+            github_token: None,
             env: BTreeMap::new(),
             limits: GitLimits::default(),
             deadline: None,
@@ -2242,6 +2246,7 @@ impl Git {
             for (name, value) in feed.env {
                 process.env(name, value);
             }
+            self.network_environment(operation, reach, &mut process).await?;
             let attempt =
                 crate::history::calls::Attempt::new(crate::history::calls::Tool::Git, operation.to_string(), &process);
             let started = std::time::Instant::now();

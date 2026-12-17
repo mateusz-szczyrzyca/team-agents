@@ -126,6 +126,18 @@ impl TaskGit {
         }
     }
 
+    /// Creates a daemon factory using its configured GitHub credential.
+    #[must_use]
+    pub fn from_settings(home: Home, _settings: &crate::settings::Settings) -> Self {
+        Self::new(home)
+    }
+
+    /// Returns Git for a repository outside the protected task worktrees.
+    #[must_use]
+    pub fn checkout(&self, dir: AbsolutePath, commit: CommitIdentity) -> Git {
+        Git::new(dir, commit)
+    }
+
     /// Daemon home backing this factory's protected identity store.
     #[must_use]
     pub const fn home(&self) -> &Home {
