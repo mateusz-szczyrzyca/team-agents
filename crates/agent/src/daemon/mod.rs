@@ -39,6 +39,7 @@ use agent_runtime::run::{EngineParts, RunEngine, RunTimings};
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::{Home, StateStore, StoreError};
 use agent_runtime::team_prompts::{TeamPrompts, TeamPromptsError};
+use agent_runtime::text_file::{ReplaceError, replace_text_file};
 use rand::SeedableRng;
 use rand::rngs::{StdRng, SysError, SysRng};
 use tokio::sync::{broadcast, mpsc};
@@ -122,6 +123,24 @@ pub(crate) enum DaemonError {
     /// The settings cannot be read.
     #[error("cannot read the settings of the home")]
     Settings(#[from] SettingsError),
+    /// The directory of the daemon's configuration copy for its runs cannot be created.
+    #[error("cannot create the run configuration directory {path:?}")]
+    RunConfigDir {
+        /// The directory.
+        path: PathBuf,
+        /// What the operating system said.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The daemon cannot write its copy of `agents.toml` for its runs.
+    #[error("cannot write the run configuration copy {path:?}")]
+    RunConfigCopy {
+        /// The copy file.
+        path: PathBuf,
+        /// What failed while replacing the file.
+        #[source]
+        source: ReplaceError,
+    },
     /// The prompts of the harness cannot be loaded.
     #[error("cannot load the texts of the harness")]
     HarnessPrompts(#[from] HarnessPromptsError),
@@ -383,6 +402,12 @@ fn access_gate(settings: &Settings, owner_token: ControlToken, run_tokens: RunTo
         TokenRequirement::Optional
     };
     Arc::new(access::AccessGate::new(owner_token, requirement, run_tokens))
+}
+
+/// Writes the exact `agents.toml` text the daemon parsed to `run-config/agents.toml`, creating the directory when it
+/// is missing, so in-run commands read the configuration the daemon runs with.
+async fn write_run_config_copy(_home: &Home, _text: &str) -> Result<(), DaemonError> {
+    Ok(())
 }
 
 /// Runs the daemon with either the process-wide logging layer supplied by the command or a scoped test layer.

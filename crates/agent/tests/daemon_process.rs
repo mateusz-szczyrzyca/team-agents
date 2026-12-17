@@ -182,6 +182,26 @@ mod daemon_process {
     }
 
     #[test]
+    fn the_daemon_writes_its_configuration_copy_at_start() {
+        let (_dir, home) = home();
+        let original = std::fs::read_to_string(home.config_file()).unwrap();
+        let daemon = start_daemon(&home);
+        let socket = home.socket_file();
+        eventually("the socket", || socket.exists());
+
+        assert_eq!(
+            std::fs::read_to_string(home.run_config_file()).expect("the daemon writes its copy before the socket"),
+            original
+        );
+        std::fs::write(home.config_file(), format!("{original}\n# edited after the daemon started\n")).unwrap();
+        assert_eq!(std::fs::read_to_string(home.run_config_file()).unwrap(), original);
+
+        terminate(&daemon);
+        let ended = finish(&home, daemon);
+        assert!(ended.status.success(), "{ended:?}");
+    }
+
+    #[test]
     fn the_daemon_starts_status_answers_and_a_second_daemon_is_refused() {
         let (_dir, home) = home();
         let daemon = start_daemon(&home);

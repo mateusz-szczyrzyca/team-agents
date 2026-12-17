@@ -1533,3 +1533,38 @@ fn a_notification_still_being_written_is_not_read() {
 
     assert_eq!(f.notifications(), vec!["task 1 failed".to_owned()]);
 }
+
+#[tokio::test]
+async fn write_run_config_copy_reports_a_directory_it_cannot_create() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&abs(dir.path()));
+    std::fs::write(home.run_config_dir(), "not a directory").unwrap();
+
+    let err = write_run_config_copy(&home, "config")
+        .await
+        .expect_err("the run-config path is a file");
+
+    assert!(
+        matches!(&err, DaemonError::RunConfigDir { path, .. } if *path == home.run_config_dir()),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn write_run_config_copy_reports_a_copy_it_cannot_write() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&abs(dir.path()));
+    std::fs::create_dir_all(home.run_config_dir()).unwrap();
+    std::fs::set_permissions(home.run_config_dir(), std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    let err = write_run_config_copy(&home, "config")
+        .await
+        .expect_err("the run-config directory is not writable");
+
+    assert!(
+        matches!(&err, DaemonError::RunConfigCopy { path, .. } if *path == home.run_config_file()),
+        "{err:?}"
+    );
+}
