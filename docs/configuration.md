@@ -356,6 +356,8 @@ A restart while the request waits for its second worker does not lose it.
 | `step_wait_minutes` | `30` | how many minutes a step waits for a free worker before it returns to its holder; `0` disables this deadline |
 | `gate_triage` | `false` | when `true`, a gate that fails after its member's or coordinator's run has ended is given to a worker to read; the worker reports the failing tests and checks to the holder, who is told to wait for the report. Nothing is sent when no worker is configured |
 | `checklist_minutes` | `15` | how long the publication of a round waits for the worker's checklist report (see `worker_checklist`); after it the round goes on without the report. `0` does not wait: the checklist is off |
+| `judge_last` | `10` | how many of a worker's latest results the pool judges it by. A result is bad when its check failed or its holder rated it `corrected` or `discarded`. A worker with fewer than 4 judged results is not judged. `0` turns the judgement off |
+| `poor_percent` | `50` | a worker whose bad results reach this share of its judged results (`1` to `100`) is served last: only when no other free worker fits the request. It is never barred |
 
 A file without `[workers]`, or without `wait_seconds`, gets these defaults, so existing configurations need no change.
 
