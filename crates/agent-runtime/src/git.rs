@@ -2246,7 +2246,7 @@ impl Git {
             for (name, value) in feed.env {
                 process.env(name, value);
             }
-            self.network_environment(operation, reach, &mut process).await?;
+            self.configure_network_credentials(reach, &mut process);
             process.args(args);
             let attempt =
                 crate::history::calls::Attempt::new(crate::history::calls::Tool::Git, operation.to_string(), &process);

@@ -3,7 +3,7 @@
 use agent_core::config::Secret;
 use tokio::process::Command;
 
-use super::{Git, GitError, GitOperation, Reach};
+use super::{Git, Reach};
 
 #[cfg(test)]
 mod tests;
@@ -18,17 +18,6 @@ impl Git {
     pub fn with_github_token(mut self, token: Option<Secret>) -> Self {
         self.github_token = token;
         self
-    }
-
-    /// Lets Git match HTTPS github.com credentials without querying the remote URL.
-    pub(super) fn network_environment(
-        &self,
-        _operation: GitOperation,
-        reach: Reach,
-        process: &mut Command,
-    ) -> std::future::Ready<Result<(), GitError>> {
-        self.configure_network_credentials(reach, process);
-        std::future::ready(Ok(()))
     }
 
     /// Adds the host-scoped helper before the Git subcommand, with the credential only in the environment.
