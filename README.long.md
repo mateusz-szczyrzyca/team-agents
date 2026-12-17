@@ -76,6 +76,8 @@ human, failed, sleeping.
 Files in `AGENTS_HOME` include:
 
 - `daemon.alive` — the time the daemon was last seen running, rewritten every minute.
+- `run-config/agents.toml` — the copy of `agents.toml` the daemon wrote at its start; the commit guard and the
+  other in-run checks read it; do not edit it — edit `agents.toml` and restart the daemon.
 
 With `[limits] lead_shift_minutes` enabled, a team's coordinator task passes between its agents in turns.
 The outgoing coordinator takes the incoming agent's member task; each task keeps its worktree, branch and
@@ -283,8 +285,9 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   tasks' directories of the same team (or, for a pool worker, of its requester's task directory), listed when the run
   starts, never the `tmp` and `cache` directories of a task, and never a link: an entry that a teammate replaced with a
   link after the listing is skipped, so nothing is granted for it and the run still starts; `[git] signing_key`
-  and its `.pub`; the exact files of `AGENTS_HOME` that in-run commands read (`agents.toml`, `agent.sock`, `prompts/`);
-  and `[sandbox] extra_readable`.
+  and its `.pub`; the exact entries of `AGENTS_HOME` that in-run commands read (`run-config/`, `agent.sock`,
+  `prompts/`) — the configuration they read is the copy the daemon wrote at its start, in `run-config/agents.toml`,
+  so an edit of `agents.toml` cannot take it away; and `[sandbox] extra_readable`.
 - **Never readable (`full`).** `secrets.toml`, `/run/secrets` (the token the container installation mounts as a Podman
   secret), `~/.ssh` (other than `[git] signing_key` and its `.pub`), `~/.gnupg`,
   `~/.config/gh`, the repository's own checkout outside its git directory, and other teams' task directories and
@@ -3260,7 +3263,7 @@ Git configuration environment variables or D-Bus address reach the hosted proces
 | Tool | Purpose |
 |---|---|
 | `list_agents`, `send_message`, `read_messages`, `read_message`, `wait_for_message`, `set_status` | communication (`read_message` reads one long message whole by its number) |
-| `reserve`, `release`, `list_reservations` | shared resources |
+| `reserve`, `release`, `list_reservations` | shared resources; a caller answered `TAKEN` is woken with `<resource> is free now` when the reservation is freed, in any team, so it may end `STATUS: SLEEPING` and wait |
 | `notebook_read`, `notebook_append`, `notebook_write_section` | the repository notebook (progress, decisions and next steps) |
 | `finding_add`, `finding_resolve` | add or resolve a note about repository paths |
 | `checkpoint` | save a resumable work state; a non-coordinator member saves its own archived task record, not carried into a resume |

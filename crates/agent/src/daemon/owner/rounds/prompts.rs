@@ -153,7 +153,10 @@ pub(in crate::daemon::owner) async fn sections_for_in(
     zone: Zone,
 ) -> Result<Option<Addition>, SectionError> {
     let addition = round_sections_for(ctx, task_git, texts, found, working, why, zone).await?;
-    if !matches!(found.role, Role::Solo | Role::Coordinator) {
+    // A member of a per-item team holds its item's pull request, so it writes that item's part of the description as a
+    // lead does (#963); a member of an integration team publishes nothing.
+    let member_publishes = found.role == Role::Member && found.team.publication() == PublicationMode::PerItem;
+    if !matches!(found.role, Role::Solo | Role::Coordinator) && !member_publishes {
         return Ok(addition);
     }
     let item = fixing_item(found).map(|(item, _, _)| item.id()).or_else(|| {
@@ -167,6 +170,10 @@ pub(in crate::daemon::owner) async fn sections_for_in(
             })
             .map(ItemProgress::id)
     });
+    // Without an item of its own a member has no pull request, and the lead's shared file is not its to write.
+    if member_publishes && item.is_none() {
+        return Ok(addition);
+    }
     let file = ctx
         .home
         .task_dir(found.member.task())

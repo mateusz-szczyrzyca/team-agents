@@ -100,8 +100,10 @@ pub enum SettingsError {
 }
 
 impl Settings {
-    /// Reads and parses only `agents.toml` of `home`, without opening `secrets.toml` or checking `[sandbox]` extra
-    /// paths.
+    /// Reads and parses only the configuration of `home`: the daemon's copy `run-config/agents.toml` when it can be
+    /// read, and `agents.toml` of `home` when the copy is missing or cannot be opened (`NotFound` or
+    /// `PermissionDenied`, as in a run started by an older daemon). Other errors from the copy are returned, not
+    /// hidden by the fallback. Neither opens `secrets.toml` nor checks `[sandbox]` extra paths.
     ///
     /// Used by in-run commands (`guard-commit`, `_delegation-check`, `_board_done_check`) that run inside a `full`
     /// sandbox where `secrets.toml` is unreadable.
@@ -110,13 +112,8 @@ impl Settings {
     /// [`SettingsError::MissingConfig`], [`SettingsError::Read`], [`SettingsError::NotUtf8`], [`SettingsError::TooLarge`],
     /// or [`SettingsError::Config`].
     pub async fn load_config(home: &Home) -> Result<Config, SettingsError> {
-        let config_path = home.config_file();
-        let config = read_text(&config_path, MAX_CONFIG_BYTES)
-            .await?
-            .ok_or_else(|| SettingsError::MissingConfig {
-                path: config_path.clone(),
-            })?;
-        Config::from_toml_str(&config.text).map_err(|source| SettingsError::Config {
+        let (config_path, text) = read_config_text(home).await?;
+        Config::from_toml_str(&text).map_err(|source| SettingsError::Config {
             path: config_path,
             source,
         })
@@ -130,13 +127,24 @@ impl Settings {
     /// missing or unresolvable `[sandbox]` extra paths (or unset/non-absolute `HOME` when expanding `~`), and
     /// secrets of accounts that do not fit the configuration's accounts.
     pub async fn load(home: &Home) -> Result<Self, SettingsError> {
+        let (settings, _) = Self::load_with_config_text(home).await?;
+        Ok(settings)
+    }
+
+    /// Reads `agents.toml` and `secrets.toml` of `home`, and returns the exact text of `agents.toml` that was parsed
+    /// alongside the settings, so the daemon can copy it for its runs without reading the file again.
+    ///
+    /// # Errors
+    /// The same [`SettingsError`] variants as [`Settings::load`].
+    pub async fn load_with_config_text(home: &Home) -> Result<(Self, String), SettingsError> {
         let config_path = home.config_file();
-        let config = read_text(&config_path, MAX_CONFIG_BYTES)
-            .await?
-            .ok_or_else(|| SettingsError::MissingConfig {
-                path: config_path.clone(),
-            })?;
-        let config = Config::from_toml_str(&config.text).map_err(|source| SettingsError::Config {
+        let config_file =
+            read_text(&config_path, MAX_CONFIG_BYTES)
+                .await?
+                .ok_or_else(|| SettingsError::MissingConfig {
+                    path: config_path.clone(),
+                })?;
+        let config = Config::from_toml_str(&config_file.text).map_err(|source| SettingsError::Config {
             path: config_path.clone(),
             source,
         })?;
@@ -159,7 +167,7 @@ impl Settings {
                 path: secrets_path,
                 source,
             })?;
-        Ok(Self { config, secrets })
+        Ok((Self { config, secrets }, config_file.text))
     }
 }
 
@@ -212,6 +220,28 @@ async fn check_sandbox_extra_paths(
             path: config_path_for_err,
             source,
         })
+}
+
+/// Reads the daemon's copy of `agents.toml` when it exists, and falls back to `agents.toml` of the home when the copy
+/// is missing or cannot be opened (a run started by an older daemon, or a sandbox without the copy). Returns the path
+/// the text came from so errors name the file that was parsed.
+async fn read_config_text(home: &Home) -> Result<(PathBuf, String), SettingsError> {
+    let copy_path = home.run_config_file();
+    match read_text(&copy_path, MAX_CONFIG_BYTES).await {
+        Ok(Some(file)) => return Ok((copy_path, file.text)),
+        Ok(None) => {}
+        // An older daemon granted `agents.toml` but not `run-config/`, so opening the copy is refused: fall back to
+        // the file that run can read, as before the copy existed.
+        Err(SettingsError::Read { source, .. }) if source.kind() == std::io::ErrorKind::PermissionDenied => {}
+        Err(error) => return Err(error),
+    }
+    let config_path = home.config_file();
+    let config = read_text(&config_path, MAX_CONFIG_BYTES)
+        .await?
+        .ok_or_else(|| SettingsError::MissingConfig {
+            path: config_path.clone(),
+        })?;
+    Ok((config_path, config.text))
 }
 
 /// Reads the file at `path`, at most `limit` bytes of it; `None` when there is no such file.

@@ -614,4 +614,52 @@ mod guard_process {
             "README.md\nsrc/lib.rs\ntests/a.rs\n"
         );
     }
+
+    /// Writes a plan the parser refuses into the worktree: a line at column 0 inside a stage, the mistake of #965.
+    fn write_unparsable_plan(world: &World) {
+        std::fs::create_dir_all(world.worktree.join(".agent")).unwrap();
+        std::fs::write(
+            world.worktree.join(".agent/plan.md"),
+            "Do it.\n\n1. Work\n[ ] 1.1 First\n    For: R1\nA note at column 0.\n",
+        )
+        .unwrap();
+    }
+
+    // Rule: a plan the guard cannot parse leaves only the steps unjudged; an edit of a frozen test is still refused
+    // (#965).
+    #[tokio::test]
+    async fn a_plan_that_does_not_parse_still_refuses_an_edit_of_a_frozen_test() {
+        let world = World::new(true).await;
+        world.red();
+        write_unparsable_plan(&world);
+        let before = world.count();
+
+        let output = world.commit("tests/a.rs", "one\nTWO\nthree\n", "Format the test");
+
+        assert!(!output.status.success());
+        let text = stderr(&output);
+        assert!(text.contains("This commit was not made."), "{text}");
+        assert!(text.contains("`tests/a.rs`"), "{text}");
+        assert!(text.contains("cannot parse plan"), "{text}");
+        assert_eq!(world.count(), before);
+    }
+
+    // Rule: with a plan the guard cannot parse, a commit the other checks allow is made, with a warning that its steps
+    // were not judged and why (#965).
+    #[tokio::test]
+    async fn a_plan_that_does_not_parse_lets_an_allowed_commit_through_with_a_warning() {
+        let world = World::new(true).await;
+        world.red();
+        write_unparsable_plan(&world);
+        let before = world.count();
+
+        let output = world.commit("src/a.rs", "fn a() {}\n", "Add a");
+
+        assert!(output.status.success(), "{}", stderr(&output));
+        let text = stderr(&output);
+        assert!(text.contains("the steps of this commit were not judged"), "{text}");
+        assert!(text.contains("cannot parse plan"), "{text}");
+        assert!(text.contains("other commit checks still apply"), "{text}");
+        assert_eq!(world.count(), before + 1);
+    }
 }

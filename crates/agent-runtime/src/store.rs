@@ -51,6 +51,9 @@ const SOCKET_FILE: &str = "agent.sock";
 /// The configuration file in the home.
 const CONFIG_FILE: &str = "agents.toml";
 
+/// The directory in the home that holds the daemon's copy of the configuration for its runs.
+const RUN_CONFIG_DIR: &str = "run-config";
+
 /// The file of the secrets in the home.
 const SECRETS_FILE: &str = "secrets.toml";
 
@@ -251,6 +254,18 @@ impl Home {
     #[must_use]
     pub fn config_file(&self) -> PathBuf {
         self.root().join(CONFIG_FILE)
+    }
+
+    /// The directory that holds the daemon's copy of the configuration for its runs.
+    #[must_use]
+    pub fn run_config_dir(&self) -> PathBuf {
+        self.root().join(RUN_CONFIG_DIR)
+    }
+
+    /// The daemon's copy of the configuration, `run-config/agents.toml`, that in-run commands read.
+    #[must_use]
+    pub fn run_config_file(&self) -> PathBuf {
+        self.run_config_dir().join(CONFIG_FILE)
     }
 
     /// The file of the secrets, `secrets.toml`.

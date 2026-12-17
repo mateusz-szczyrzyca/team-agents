@@ -30,6 +30,17 @@ mod home_layout {
     }
 
     #[test]
+    fn the_run_config_directory_and_its_agents_toml_lie_in_the_root() {
+        let home = home();
+
+        assert_eq!(home.run_config_dir(), PathBuf::from("/srv/agents-home/run-config"));
+        assert_eq!(
+            home.run_config_file(),
+            PathBuf::from("/srv/agents-home/run-config/agents.toml")
+        );
+    }
+
+    #[test]
     fn a_worktree_is_one_directory_of_its_task_under_its_repository() {
         let repo = RepoName::from_str("team-agents").unwrap();
 
