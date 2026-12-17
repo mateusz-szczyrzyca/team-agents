@@ -393,15 +393,10 @@ impl Owner {
             self.tell_human(&pulls, AutopilotNotice::WaitNothing, values, &lead, now);
             NothingProgress::Told
         } else {
-            let candidates: std::collections::HashSet<_> =
-                round_tasks(found, open).into_iter().map(Member::task).collect();
-            let task = found
-                .crew()
-                .roster()
+            // A sleeping member of the round owes the work; the lead is woken only when no such member sleeps.
+            let task = round_tasks(found, open)
                 .into_iter()
-                .chain(found.members_in(round))
-                .map(|(_, member)| member)
-                .find(|member| candidates.contains(member.task()) && member.status() == TaskStatus::Waiting)
+                .find(|member| *member.task() != lead.task && member.status() == TaskStatus::Waiting)
                 .map_or_else(|| lead.task.clone(), |member| member.task().clone());
             let values = Variables::new().with("round", round.as_str())?.with("item", &item)?;
             let text = pulls.texts().render(AutopilotPrompt::WaitNothingWake, &values)?;
