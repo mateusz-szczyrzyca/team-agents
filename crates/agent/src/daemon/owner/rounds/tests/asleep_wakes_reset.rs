@@ -2,7 +2,7 @@
 
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::protocol::{Client, Command, ControlRequest, Reply, Target};
-use agent_core::state::{ItemPhase, MergeMode, RunEnd, RunState};
+use agent_core::state::{ItemPhase, MergeMode, Run, RunEnd, RunState};
 use agent_core::status::RunOutcome;
 
 use super::rig::{CHAIN, ONE, Rig, investigator, normal};
@@ -22,11 +22,8 @@ fn seed_sleep_wakes(rig: &Rig, team: &TeamId) {
 async fn resume_lead_and_let_it_sleep(rig: &Rig, lead: &TaskId) {
     rig.state_where("the lead's first run to end", |state| {
         state.find_task(lead).is_some_and(|found| {
-            found.member.runs().len() >= 1
-                && matches!(
-                    found.member.runs().last().map(|run| run.state()),
-                    Some(RunState::Ended { .. })
-                )
+            !found.member.runs().is_empty()
+                && matches!(found.member.runs().last().map(Run::state), Some(RunState::Ended { .. }))
         })
     })
     .await;
@@ -50,7 +47,7 @@ async fn resume_lead_and_let_it_sleep(rig: &Rig, lead: &TaskId) {
         state.find_task(lead).is_some_and(|found| {
             found.member.runs().len() >= 2
                 && matches!(
-                    found.member.runs().last().map(|run| run.state()),
+                    found.member.runs().last().map(Run::state),
                     Some(RunState::Ended {
                         end: RunEnd::Reported {
                             outcome: RunOutcome::Sleeping
