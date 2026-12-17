@@ -410,7 +410,41 @@ For a fine-grained `github_token`, grant these repository permissions:
 
 The comment endpoints accept Pull requests permission, so the daemon does not also need Issues write permission.
 
+The daemon's API permission audit follows. REST paths below are relative to `/repos/{owner}/{repo}/`;
+GraphQL uses `/graphql`. Source locations are in `crates/agent-runtime/src/github.rs`.
+The links name GitHub's endpoint documentation and its fine-grained token permission.
+
+| Source call site | Endpoint | Repository permission | GitHub documentation |
+| --- | --- | --- | --- |
+| `github.rs:1102` | `POST pulls` | Pull requests: write | [Endpoint permissions](https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request) |
+| `github.rs:1140` | `PATCH pulls/{number}` | Pull requests: write | [Endpoint permissions](https://docs.github.com/en/rest/pulls/pulls#update-a-pull-request) |
+| `github.rs:1169` | `POST graphql: markPullRequestReadyForReview` | Pull requests: write (inferred; see below) | [Mutation](https://docs.github.com/en/graphql/reference/pulls#markpullrequestreadyforreview) |
+| `github.rs:1214` | `PUT pulls/{number}/merge` | Contents: write | [Endpoint permissions](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request) |
+| `github.rs:1240` | `GET pulls?state=open&head=…` | Pull requests: read | [Endpoint permissions](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests) |
+| `github.rs:1260` | `GET pulls (paginated)` | Pull requests: read | [Endpoint permissions](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests) |
+| `github.rs:1271` | `GET branches (paginated)` | Contents: read | [Endpoint permissions](https://docs.github.com/en/rest/branches/branches#list-branches) |
+| `github.rs:1322` | `POST pulls/{number}/reviews` | Pull requests: write | [Endpoint permissions](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request) |
+| `github.rs:1342` | `POST issues/{number}/comments` | Pull requests: write, or Issues: write | [Endpoint permissions](https://docs.github.com/en/rest/issues/comments#create-an-issue-comment) |
+| `github.rs:1362` | `PATCH issues/comments/{id}` | Pull requests: write, or Issues: write | [Endpoint permissions](https://docs.github.com/en/rest/issues/comments#update-an-issue-comment) |
+| `github.rs:1380` | `GET issues/{number}/comments (paginated)` | Pull requests: read, or Issues: read | [Endpoint permissions](https://docs.github.com/en/rest/issues/comments#list-issue-comments) |
+| `github.rs:1392` | `GET pulls/{number}/reviews (paginated)` | Pull requests: read | [Endpoint permissions](https://docs.github.com/en/rest/pulls/reviews#list-reviews-for-a-pull-request) |
+| `github.rs:1407` | `GET pulls/{number}` | Pull requests: read | [Endpoint permissions](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request) |
+
+Pagination sends the same GET endpoint from `github.rs:1430`. The readiness mutation is defined at
+`github.rs:1708-1709`. Its GraphQL reference describes the mutation but gives no per-mutation fine-grained
+permission table. **Pull requests: write is an inference** for that mutation, supported by the
+[stage-change authorization](https://docs.github.com/en/pull-requests/how-tos/create-pull-requests/changing-the-stage-of-a-pull-request)
+(author or repository write access) and the documented REST pull-request write permissions above; it was not
+verified with a live token. GitHub's [GraphQL authentication guide](https://docs.github.com/en/graphql/guides/forming-calls-with-graphql#authenticating-with-graphql)
+says a missing permission is reported by the API. Metadata read-only is the token's baseline repository access,
+not an additional API call in this client. Git fetch and push also use Contents read and write, respectively.
+
 `github_read_token` is a fine-grained token with read-only `Contents`, `Pull requests`, `Issues` and `Metadata`.
+
+When `github_token` is configured, every daemon network Git process receives it as `AGENT_GIT_TOKEN`, including
+commands using SSH, a local path or another host. Only the credential helper is scoped to HTTPS `github.com`.
+Git child processes inherit the variable too, including hooks, SSH and other credential helpers. Keep those
+programs trusted; the host-scoped helper does not isolate the process environment.
 
 The agents' runs get what `[github] agent_access` says. An `ssh` remote uses the user's keys. A run can still read
 the user's `gh` login file (`~/.config/gh/hosts.yml`) and, in the container installation, the Podman secret
