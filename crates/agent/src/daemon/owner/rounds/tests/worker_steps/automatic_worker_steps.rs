@@ -13,6 +13,10 @@ use crate::fixtures::{repo, task, team_id};
 /// A permitted worker step with a machine-verifiable result.
 const PLAN: &str = "Write files.\n\n1. Work\n[ ] 1.1 Write the first file\n    By: worker\n    Files: first.txt\n    Check: exists first.txt\n";
 
+/// The same step without its `By: worker` mark: only the repository's `worker_paths` may give it to a worker.
+const UNMARKED_PLAN: &str =
+    "Write files.\n\n1. Work\n[ ] 1.1 Update the documentation\n    Files: README.md\n    Check: grep -q x README.md\n";
+
 /// Creates the real worktree and a fake dispatcher whose delegation check accepts the plan.
 fn setup(pool: bool, limit: u32) -> (Daemon, Program) {
     let daemon = Daemon::new(&pair_state(), Some(agentbus_binary()));
@@ -1061,4 +1065,45 @@ async fn records_worker_assignment_refreshes_an_untrusted_guard_copy() {
     owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
     assert_eq!(record(&daemon), trusted);
     assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 1);
+}
+
+/// An unmarked step whose files are all named by the repository's `worker_paths` is given to a worker as if marked.
+#[tokio::test]
+async fn unmarked_documentation_step_goes_to_a_worker() {
+    let (daemon, dispatcher) = setup(true, 2);
+    daemon.append_config(&format!("[repos.{}.checks]\nworker_paths = [\"README.md\"]\n", repo()));
+    let path = daemon.home.worktree_dir(&repo(), &task(2)).join(".agent/plan.md");
+    std::fs::write(&path, UNMARKED_PLAN).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].step, Some("1.1".parse().unwrap()));
+    assert!(
+        matches!(record(&daemon).steps.get(&"1.1".parse().unwrap()), Some(WorkerStep::Out { request, .. }) if request.0 == requests[0].id.number())
+    );
+    let notice = messages(&daemon);
+    assert!(
+        notice.contains("The harness gave step 1.1 of your plan to a worker (request H1)"),
+        "{notice}"
+    );
+    assert!(notice.contains("README.md"), "{notice}");
+}
+
+/// Without `worker_paths` in its repository's configuration, an unmarked step stays with its holder.
+#[tokio::test]
+async fn unmarked_step_stays_without_worker_paths() {
+    let (daemon, dispatcher) = setup(true, 2);
+    let path = daemon.home.worktree_dir(&repo(), &task(2)).join(".agent/plan.md");
+    std::fs::write(&path, UNMARKED_PLAN).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
+    assert!(!daemon.home.records_dir(&task(2)).join("worker-steps.json").exists());
 }

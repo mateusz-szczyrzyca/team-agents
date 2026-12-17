@@ -1,4 +1,4 @@
-//! Automatic delegation of marked steps in a holder's plan.
+//! Automatic delegation of eligible steps in a holder's plan.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::plan::{Plan, Step, parse_plan};
 use agent_core::prompt::{TeamPrompt, Variables};
+use agent_core::repo_path::PathPatterns;
 use agent_core::state::Timestamp;
 use agent_core::status::TaskStatus;
 use agent_core::task_list::MAX_TASK_LIST_BYTES;
@@ -276,13 +277,16 @@ impl Owner {
             .await?;
         let refused_path = directory.join("worker-step-refusals.json");
         let refused: RefusedSteps = load(&refused_path, |text| serde_json::from_str(text)).await?;
-        let Some(id) = worker_steps::next_assignment(
+        let default_paths = PathPatterns::default();
+        let repo = self.parts.settings.config.repo(&holder.repo);
+        let Some(id) = worker_steps::next_assignment_with_paths(
             &plan,
             &source,
             &record,
             &facts,
             &refused,
             self.parts.settings.config.workers().steps_per_task(),
+            repo.map_or(&default_paths, |repo| &repo.worker_paths),
         ) else {
             return Ok(());
         };

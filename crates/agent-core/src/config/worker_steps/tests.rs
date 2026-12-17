@@ -41,3 +41,51 @@ fn worker_step_config_rejects_negative_or_overflowed_counts() {
         );
     }
 }
+
+#[test]
+fn repo_worker_paths_config_reads_patterns_from_checks() {
+    let text = r#"
+[repos.sample]
+base_branch = "main"
+gate = ["true"]
+
+[repos.sample.checks]
+worker_paths = ["README.md", "docs/"]
+"#;
+    let parsed = Config::from_toml_str(text);
+    let repo_name = "sample".parse().unwrap();
+    let expected = vec!["README.md".parse().unwrap(), "docs/".parse().unwrap()]
+        .try_into()
+        .unwrap();
+
+    assert!(
+        matches!(&parsed, Ok(config) if config.repo(&repo_name).is_some_and(|repo| repo.worker_paths == expected)),
+        "{parsed:?}"
+    );
+}
+
+#[test]
+fn repo_worker_paths_config_defaults_to_empty_when_checks_or_key_are_missing() {
+    for text in [
+        r#"
+[repos.sample]
+base_branch = "main"
+gate = ["true"]
+"#,
+        r#"
+[repos.sample]
+base_branch = "main"
+gate = ["true"]
+
+[repos.sample.checks]
+"#,
+    ] {
+        let parsed = Config::from_toml_str(text);
+        let repo_name = "sample".parse().unwrap();
+
+        assert!(
+            matches!(&parsed, Ok(config) if config.repo(&repo_name).is_some_and(|repo| repo.worker_paths == PathPatterns::default())),
+            "{parsed:?}"
+        );
+    }
+}
