@@ -263,6 +263,12 @@ pub enum ConfigError {
     /// `[workers] tries` asks for no try at all.
     #[error("[workers] tries is 0: a request for a worker needs at least one try")]
     WorkersTriesZero,
+    /// `[workers] poor_percent` is outside its percentage range.
+    #[error("[workers] poor_percent must be from 1 to 100, not {value}")]
+    WorkersPoorPercent {
+        /// The refused percentage.
+        value: u8,
+    },
     /// `[replacement] agents` names an agent that has no table in the file.
     #[error("[replacement] agents names {name}, which is not defined in [agents] or [investigators]")]
     ReplacementAgentUnknown {
@@ -901,6 +907,18 @@ pub struct WorkerSettings {
 }
 
 impl WorkerSettings {
+    /// How many latest judged results to consider; zero disables judgement.
+    #[must_use]
+    pub const fn judge_last(&self) -> u32 {
+        0
+    }
+
+    /// Percentage of bad results at which a worker is served last.
+    #[must_use]
+    pub const fn poor_percent(&self) -> u8 {
+        0
+    }
+
     /// Whether a worker reads the log of a failed gate that ended after its member's run and reports the failures; `false`
     /// keeps the holder's own reading of the log.
     #[must_use]
