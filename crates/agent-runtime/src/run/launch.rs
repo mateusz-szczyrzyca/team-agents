@@ -661,6 +661,7 @@ impl AccountVariables<'_> {
 }
 
 /// Locations and credential access shared by run and command-check environments.
+#[derive(Debug, Clone, Copy)]
 struct EnvironmentLocation<'a> {
     /// The daemon home exposed to agent commands.
     home: &'a Path,
