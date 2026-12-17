@@ -178,10 +178,7 @@ async fn team_page_shows_worker_time_of_an_open_round() -> Result<(), Box<dyn Er
     let row = rounds_table
         .split(&format!("href=\"/round/{ROUND}\""))
         .nth(1)
-        .and_then(|rest| {
-            let window = rest.char_indices().nth(2000).map_or(rest, |(i, _)| &rest[..i]);
-            window.split("</tr>").next()
-        })
+        .and_then(|rest| rest.split("</tr>").next())
         .ok_or("no content after the round link")?;
     assert!(row.contains(WORKER_TIME), "{WORKER_TIME} not in the round row");
     Ok(())
