@@ -9,6 +9,25 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.354.0 — 17.12.2026 — PR #935
+
+### Bug fixes
+- [agent] A questions file that is not in the questions form, written by a run that then ended `DONE` or `SLEEPING`, is
+  no longer dropped silently: the agent is sent back to rewrite it in the form, instead of waiting for an answer nobody
+  was asked for.
+
+## agent 0.353.0 · agent-runtime 0.252.0 · agent-web 0.148.0 — 16.12.2026 — PR #932
+
+### Enhancements
+- [agent] [agent-runtime] [agent-web] The dashboard shows each worker task's step and rating, the pool workers free or serving on the main page, and a pool worker's tasks on its model page.
+
+## No crate raised — 17.12.2026 — PR #931
+
+### Enhancements
+- [agent] Members, solo tasks and coordinators send a simple read-only question with one checkable answer ("is this
+  used anywhere?", "which test pins this?") to a pool worker first, as a step of their plan, and ask an investigator
+  only when the answer needs judgment.
+
 ## agent 0.352.0 · agent-core 0.300.0 · agent-runtime 0.251.0 — 16.12.2026 — PR #925
 
 ### Bug fixes

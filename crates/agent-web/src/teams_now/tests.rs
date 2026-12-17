@@ -855,3 +855,50 @@ fn app_css_styles_the_why_span_as_secondary_text() {
     let css = include_str!("../../static/app.css");
     assert!(css.contains(".why { color: var(--level-debug); }"), "{css}");
 }
+
+#[tokio::test]
+async fn completed_recent_worker_keeps_step_and_unrated_or_used_verdict_in_both_tables() {
+    let directory = tempfile::tempdir().unwrap();
+    let root: AbsolutePath = directory.path().to_str().unwrap().parse().unwrap();
+    let home = agent_runtime::store::Home::new(&root);
+    let bus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pool-bus.sh");
+    std::fs::write(directory.path().join("agents.toml"), format!(
+        "[binaries]\nagentbus = \"{}\"\n[agents.codex-1]\ncli = \"codex\"\n[agents.pool-qwen]\ncli = \"codex\"\n[tiers]\nnormal = [\"codex-1\"]\nworkers = [\"pool-qwen\"]\n", bus.display()
+    )).unwrap();
+    let team = team(MergeMode::NoMerge, TaskStatus::Running);
+    let worker = WorkerTask {
+        task: "task-20261130-120000-bbbb".parse().unwrap(),
+        agent: "pool-qwen".parse().unwrap(),
+        team: TEAM.parse().unwrap(),
+        started: at("2026-11-30T12:00:00Z"),
+        ended: Some(at("2026-11-30T12:10:00Z")),
+        outcome: Some(agent_core::status::RunOutcome::Done),
+    };
+    std::fs::create_dir(directory.path().join("bus")).unwrap();
+    for (verdict, expected) in [(None, "not rated yet"), (Some("used"), "used")] {
+        std::fs::write(directory.path().join("bus/state.json"), serde_json::to_vec(&serde_json::json!({"helpers": {"7": {
+            "id": 7, "from": "codex-1", "from_task": TASK, "repo": "example", "branch": "agents/member/work",
+            "status": "done", "worker": "pool-qwen", "helper_task": worker.task.as_str(), "step": "1.1", "request": "Implement", "verdict": verdict
+        }}})).unwrap()).unwrap();
+        let pool = crate::pool::View::load(&home).await;
+        let now = Some(at("2026-11-30T13:00:00Z"));
+        let workers = Ok(vec![worker.clone()]);
+        let tables = [
+            render_with_records(&[facts(&team)], &[], &workers, Zone::Utc, now, &pool),
+            crate::pool_runs::block(workers.as_deref(), Zone::Utc, now, &pool),
+        ];
+        for table in tables {
+            let body = table.into_string();
+            let row = body
+                .split("<tr data-role=\"worker\">")
+                .nth(1)
+                .unwrap()
+                .split("</tr>")
+                .next()
+                .unwrap();
+            assert!(row.contains("step 1.1"), "{row}");
+            assert!(row.contains(expected), "{row}");
+            assert!(row.contains(">done</span>"), "{row}");
+        }
+    }
+}

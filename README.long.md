@@ -907,6 +907,8 @@ open rounds (item, state, pull request, and start), and its tasks (role, agent, 
 shows why after its state, in the same words as `agent status`; for a running task, its current command cut to 50
 characters). Running tasks come first, then the others by when their last run ended, newest first. Each role has its own colour (coordinator purple, member teal, worker grey, reviewer pink, investigator indigo); a waiting task is orange and a task with questions yellow. The team page's People table uses the same order and colours. It refreshes itself.
 Teams now also shows `worker (pool)` tasks from history while running and for two hours after they end, with model links, status and an empty Doing cell.
+Worker task rows on Teams now, team, round and task pages also show the request's step (or `request #N`) and its rating, such as `not rated yet`, `used`, `corrected` or `discarded`. The bus is read once per page; the dashboard reads `bus/state.json` of the home directly, without invoking `agentbus`, and a missing or unreadable snapshot keeps the history rows and adds `pool: the bus cannot be read (<reason>)`.
+Below Teams now, **Pool** lists every agent of `[tiers] workers` in configuration order, linked to its model page, as `free` or `serving <team> (step <x>)` with a team link. Its daily count is the number of worker runs started in the preceding 24 hours, including repeated runs of one task.
 
 The sections that the main page no longer holds are on the page `Activity` (`/activity`), in this order: running now,
 current teams, pauses, shifts and model actions. The menu lists `Activity` right after `Dashboard`.
@@ -1081,6 +1083,7 @@ the teams that are not closed; for Teams, the teams that are not closed; for Tas
 Worktrees, the worktrees the state names for the tasks of those teams. A scale of 0 leaves the arc empty. When
 `agents.toml` cannot be read, the Models gauge says `N of ?` and its title says why. The gauges stand in one row
 (two per row on a screen under 600px) and reload from `/fragment/gauges` on each `sse:state`.
+The Tasks menu badge and gauge also count running pool-worker tasks from the history of the teams in the state, without counting roster workers twice; unreadable history retains the state counts.
 
 On the Activity page (`/activity`), first **Running now** lists the models at work: one row per running run of a
 team that is not closed, ordered by agent name. A row names the agent (linked to `/model/<name>`), its model — or
@@ -1194,9 +1197,9 @@ dash for a window without a live reading. An opencode model without a live readi
 `pay per use, no 5h/7d windows`. The agents with a run going come first, the others follow in the order of
 their names. Each name links to `/model/<name>` (404 for a name the configuration does not have), which shows the
 configuration, the account (`max_runs`, `hold_at`, both windows, any pause or hold), the shifts worked by its lead
-tasks, its current tasks and its last 20 finished ones, and whether its provider refuses it now. The pages read
+tasks, its current tasks and its last 20 finished ones, and whether its provider refuses it now. A pool worker's model page also lists its newest 20 history-backed worker tasks, with team links, step and rating. The pages read
 `agents.toml`, `secrets.toml` (loaded and validated with the configuration; none of its values is ever shown) and
-`state.json`, and nothing else, on every request, and show only the names of the variables an account sets — never
+`state.json`, plus worker history and the pool's bus snapshot on a model page, on every request, and show only the names of the variables an account sets — never
 their values and never an agent's `args`. Times are shown as on the other pages, in the machine's time zone:
 `YYYY-MM-DD HH:MM:SS`, and `HH:MM:SS` for today. A name that a team page links to but the configuration does not have
 answers 404.
@@ -2258,7 +2261,8 @@ running and says so. If that run ends without asking them (no status, a crash, a
 already saved is kept for the next run: when it asks the same number again, your answer is taken as soon as it ends with
 its questions. Only a copy you have not changed is removed before the next run. A run that ends `DONE` or `SLEEPING` while the questions file it was told to use is open, and was
 written or changed during that run, is taken as `QUESTIONS` (a stale open file left from before the run is not asked
-and stays untouched). Likewise, a lead woken to put the checks question has it put to you when that run ends `DONE` or
+and stays untouched); so is a file written or changed during that run that is not in the form of a questions file, which
+is then sent back to the agent with the reason like any file the daemon cannot read (log event `questions_file_invalid`, warn). Likewise, a lead woken to put the checks question has it put to you when that run ends `DONE` or
 `SLEEPING`, so any answers saved during the run are adopted too. Answering `a)` to a plan question settles the `DONE` the asked run reported directly — no new run starts, except for a coordinator. An answer such as `ok — a) go on as it is` or `OK, a` counts as option `a)` too, while `ok — b)` still sends the run back once more. A task that waits for answers is not stopped, paused or resumed: answer it first. Every
 control is written to the activity log of each task it reached, with who did it, and `agent status` shows the new status.
 Before the harness writes its own question, any different copy that already has its number is renamed to
@@ -3410,6 +3414,14 @@ requester does the step itself; for an automatic assignment, wait for the result
 prompts tell an agent to mark every step that has exact files, a check a machine runs and needs no decision
 `By: worker` before it starts the step itself, and to rate each result of its own `delegate` requests at once with
 `delegation_feedback`.
+
+**Questions for a worker.** A read-only question with one answer that can be checked — is a function used
+anywhere, which test pins a behaviour, what a command prints on `main` — goes to a worker first: add a look-up
+step to the plan, then `delegate` with `for` that step, `files` (the paths the worker reads) and a read-only
+`check` (a command that only reads, or `exists PATH`), and say "change no file, commit nothing". The worker
+changes nothing and its answer reaches the agent as a report, which the agent rates with `delegation_feedback`.
+A question that needs judgment (a design, the meaning of a rule, whether a test is right) goes to an
+investigator with `request_investigation`, and so does a question the worker's report does not settle.
 
 The task file's author can put a `Worker steps:` block inside an item's indented description, before its
 `Expected result:` and `Checks:` parts. Each `- W<n> Title` has `Files:` and a machine `Check:`, with optional
