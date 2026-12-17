@@ -258,6 +258,20 @@ fn full_mode_includes_system_path_binaries_git_common_signing_key_and_agents_hom
 }
 
 #[test]
+fn the_run_config_directory_is_readable_and_agents_toml_is_not() {
+    let rules = sandbox_rules(
+        &base_task(),
+        &base_agent(CliKind::Claude, SandboxMode::Full),
+        &base_env(),
+    )
+    .expect("full mode yields rules");
+    let readable = rules.readable().expect("full mode has readable list");
+
+    assert_all_present(readable, &["/home/dev/agents-home/run-config"], "full.readable");
+    assert_none_present(readable, &["/home/dev/agents-home/agents.toml"], "full.readable");
+}
+
+#[test]
 fn full_mode_grants_run_subdirectories_but_not_run_run_secrets_or_run_user() {
     let rules = sandbox_rules(
         &base_task(),
