@@ -1,0 +1,126 @@
+//! A merged or opened pull request of a team clears the team's count of sleeping-team wakes.
+
+use agent_core::ids::{TaskId, TeamId};
+use agent_core::state::{ItemPhase, MergeMode, RunState};
+use agent_core::status::TaskStatus;
+
+use super::rig::{CHAIN, Rig, investigator, normal};
+
+/// A reviewer that approves every pull request.
+const APPROVING: &str = "verify:VERDICT: APPROVE\\nSUMMARY: fine";
+
+/// Gives `team` two asleep wakes already spent, as a team that slept twice on an earlier item would have.
+fn seed_sleep_wakes(rig: &Rig, team: &TeamId) {
+    let mut state = rig.state();
+    state.escalations_mut().count_asleep_wake(team.clone());
+    state.escalations_mut().count_asleep_wake(team.clone());
+    std::fs::write(rig.home.state_file(), state.to_json().unwrap()).unwrap();
+}
+
+/// Resumes the lead of an approved item and waits until its resumed run ends asleep, so the team has a quiet task.
+async fn resume_lead_and_let_it_sleep(rig: &Rig, lead: &TaskId) {
+    rig.status_is(lead, TaskStatus::Waiting).await;
+    rig.resume(lead).await;
+    rig.prompt(lead, 2).await;
+    rig.state_where("the resumed lead's run to end", |state| {
+        state.find_task(lead).is_some_and(|found| {
+            found.member.runs().len() >= 2
+                && matches!(found.member.runs().last().map(|run| run.state()), Some(RunState::Ended { .. }))
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_merged_pull_request_clears_the_sleep_wakes() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,sleep,sleep"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], CHAIN, MergeMode::NoMerge, None).await;
+    rig.item_where("1.1", "approved", |phase| {
+        matches!(phase, ItemPhase::Approved { .. })
+    })
+    .await;
+    resume_lead_and_let_it_sleep(&rig, &tasks[0]).await;
+    rig.stop().await.unwrap();
+    seed_sleep_wakes(&rig, &team);
+    rig.github.merged_by_a_human(1);
+    rig.start().await;
+    rig.item_where("1.1", "merged", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+    rig.kill().await;
+
+    assert_eq!(rig.state().escalations().asleep_wakes(&team), 0);
+}
+
+#[tokio::test]
+async fn the_next_sleep_after_a_merge_wakes_the_lead_first() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,sleep,sleep,sleep"),
+            investigator("inv-r1", APPROVING),
+            investigator("inv-r2", APPROVING),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], CHAIN, MergeMode::NoMerge, None).await;
+    rig.item_where("1.1", "approved", |phase| {
+        matches!(phase, ItemPhase::Approved { .. })
+    })
+    .await;
+    resume_lead_and_let_it_sleep(&rig, &tasks[0]).await;
+    rig.stop().await.unwrap();
+    rig.wake_sleeping_teams();
+    seed_sleep_wakes(&rig, &team);
+    rig.github.merged_by_a_human(1);
+    rig.start().await;
+    rig.item_where("1.1", "merged", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+    rig.item_where("1.2", "in progress", |phase| {
+        matches!(phase, ItemPhase::InProgress { .. })
+    })
+    .await;
+    rig.wait_for("the lead to be woken or the human told about the sleeping team", || {
+        rig.runs(&tasks[0]) >= 4
+            || rig
+                .notifications()
+                .iter()
+                .any(|text| text.contains("sleeps with item 1.2 unfinished"))
+    })
+    .await;
+    let prompt = if rig.runs(&tasks[0]) >= 4 {
+        Some(rig.prompt(&tasks[0], 4).await)
+    } else {
+        None
+    };
+    let notifications = rig.notifications();
+    let runs = rig.runs(&tasks[0]);
+    let log = std::fs::read_to_string(rig.worktree(&tasks[0]).join(".fake-log")).unwrap_or_default();
+    rig.stop().await.unwrap();
+
+    assert!(
+        prompt.as_deref().is_some_and(|text| text.contains("woken for it 1 of 2")),
+        "the lead was not woken for the sleeping team; runs: {runs}, log: {log}, notifications: {notifications:?}"
+    );
+    assert!(
+        notifications
+            .iter()
+            .all(|text| !text.contains("sleeps with item 1.2 unfinished")),
+        "{notifications:?}"
+    );
+}
