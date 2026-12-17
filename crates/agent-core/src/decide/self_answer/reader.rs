@@ -10,7 +10,8 @@
 const OPAQUE: [&str; 5] = [">", "$(", "<(", "`", "\n"];
 
 /// The only commands a line that reads may run, each called by its bare name: programs that cannot change the state
-/// of the shell that runs the line, and builtins that set nothing. Any other command counts as a write, because the
+/// of the shell that runs the line, and builtins that set nothing (`cd` sets only the working directory of the line,
+/// which no later bare name looks up). Any other command counts as a write, because the
 /// builtins and keywords of a shell (`printf -v`, `read`, `for`, `export`, a function, `zsh`'s `print -v` and more)
 /// can change what a later reader on the line runs, and no list of them covers every shell.
 const COMMANDS: [&str; 24] = [
@@ -158,7 +159,8 @@ impl Splitter {
 
 /// Whether `line` only reads the file that `names` recognises in a text.
 ///
-/// True when the line has none of [`OPAQUE`], no subshell or function ([`Line::Opaque`]), no `tee` and no word that
+/// True when the line has none of [`OPAQUE`] once its harmless redirections are removed
+/// ([`without_harmless_redirections`]), no subshell or function ([`Line::Opaque`]), no `tee` and no word that
 /// expands (an expansion such as `${PATH:=...}` can assign in the arguments of any command), every command on it is
 /// one of [`COMMANDS`], no `test` or `[` on it has `-v` ([`tests_a_variable`]), and in every pipeline the first command naming the file and every command after it is a reader
 /// ([`reads`]).
