@@ -39,6 +39,7 @@ use agent_runtime::run::{EngineParts, RunEngine, RunTimings};
 use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::{Home, StateStore, StoreError};
 use agent_runtime::team_prompts::{TeamPrompts, TeamPromptsError};
+use agent_runtime::text_file::{ReplaceError, replace_text_file};
 use rand::SeedableRng;
 use rand::rngs::{StdRng, SysError, SysRng};
 use tokio::sync::{broadcast, mpsc};
@@ -122,6 +123,24 @@ pub(crate) enum DaemonError {
     /// The settings cannot be read.
     #[error("cannot read the settings of the home")]
     Settings(#[from] SettingsError),
+    /// The directory of the daemon's configuration copy for its runs cannot be created.
+    #[error("cannot create the run configuration directory {path:?}")]
+    RunConfigDir {
+        /// The directory.
+        path: PathBuf,
+        /// What the operating system said.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The daemon cannot write its copy of `agents.toml` for its runs.
+    #[error("cannot write the run configuration copy {path:?}")]
+    RunConfigCopy {
+        /// The copy file.
+        path: PathBuf,
+        /// What failed while replacing the file.
+        #[source]
+        source: ReplaceError,
+    },
     /// The prompts of the harness cannot be loaded.
     #[error("cannot load the texts of the harness")]
     HarnessPrompts(#[from] HarnessPromptsError),
@@ -385,6 +404,25 @@ fn access_gate(settings: &Settings, owner_token: ControlToken, run_tokens: RunTo
     Arc::new(access::AccessGate::new(owner_token, requirement, run_tokens))
 }
 
+/// The mode of the daemon's configuration copy: only its owner reads it, like the secrets file.
+const RUN_CONFIG_MODE: u32 = 0o600;
+
+/// Writes the exact `agents.toml` text the daemon parsed to `run-config/agents.toml`, creating the directory when it
+/// is missing, so in-run commands read the configuration the daemon runs with.
+async fn write_run_config_copy(home: &Home, text: &str) -> Result<(), DaemonError> {
+    let directory = home.run_config_dir();
+    if let Err(source) = tokio::fs::create_dir_all(&directory).await {
+        return Err(DaemonError::RunConfigDir {
+            path: directory,
+            source,
+        });
+    }
+    let path = home.run_config_file();
+    replace_text_file(&path, text, RUN_CONFIG_MODE)
+        .await
+        .map_err(|source| DaemonError::RunConfigCopy { path, source })
+}
+
 /// Runs the daemon with either the process-wide logging layer supplied by the command or a scoped test layer.
 #[expect(
     clippy::too_many_lines,
@@ -398,7 +436,9 @@ async fn run_with_rng_and_log_layer(
     installed_log_layer: Option<HistoryLayer>,
 ) -> Result<(), DaemonError> {
     let store = open_store(&setup.home).await?;
-    let settings = Arc::new(Settings::load(&setup.home).await?);
+    let (loaded, config_text) = Settings::load_with_config_text(&setup.home).await?;
+    write_run_config_copy(&setup.home, &config_text).await?;
+    let settings = Arc::new(loaded);
     let log_layer = daemon_log_layer(&settings, &setup, installed_log_layer);
     let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(log_layer.clone()).into();
     let daemon_texts = load_daemon_texts(&setup, &settings).await?;

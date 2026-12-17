@@ -234,8 +234,8 @@ fn full_mode_includes_system_path_binaries_git_common_signing_key_and_agents_hom
             // Signing key and its .pub (exempt from ~/.ssh protection).
             "/home/dev/.ssh/signing",
             "/home/dev/.ssh/signing.pub",
-            // Exact AGENTS_HOME files read by in-run commands.
-            "/home/dev/agents-home/agents.toml",
+            // Entries of AGENTS_HOME read by in-run commands.
+            "/home/dev/agents-home/run-config",
             "/home/dev/agents-home/agent.sock",
             "/home/dev/agents-home/prompts",
             // extra_readable (absolute and ~).
@@ -255,6 +255,20 @@ fn full_mode_includes_system_path_binaries_git_common_signing_key_and_agents_hom
         json["scopes"],
         serde_json::json!(["signals", "abstract_sockets", "unix_paths"])
     );
+}
+
+#[test]
+fn the_run_config_directory_is_readable_and_agents_toml_is_not() {
+    let rules = sandbox_rules(
+        &base_task(),
+        &base_agent(CliKind::Claude, SandboxMode::Full),
+        &base_env(),
+    )
+    .expect("full mode yields rules");
+    let readable = rules.readable().expect("full mode has readable list");
+
+    assert_all_present(readable, &["/home/dev/agents-home/run-config"], "full.readable");
+    assert_none_present(readable, &["/home/dev/agents-home/agents.toml"], "full.readable");
 }
 
 #[test]
