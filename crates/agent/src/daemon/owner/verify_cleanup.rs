@@ -38,84 +38,27 @@ impl RemovalReason {
 /// Why a leftover verification path could not be removed.
 #[derive(Debug, thiserror::Error)]
 enum CleanupError {
-    /// A path is not UTF-8, so git cannot be given it.
-    #[error("path is not UTF-8: {path:?}")]
-    NotUtf8 {
-        /// The path that cannot be named.
-        path: PathBuf,
-    },
+    /// A path is not UTF-8.
+    #[error("path is not UTF-8: {0:?}")]
+    NotUtf8(PathBuf),
     /// A path is not absolute.
-    #[error("path is not absolute: {path:?}")]
-    NotAbsolute {
-        /// The relative path.
-        path: PathBuf,
-        /// Why the path is not absolute.
-        #[source]
-        source: InvalidValue,
-    },
-    /// Inspecting a path failed.
-    #[error("cannot inspect {path:?}")]
-    Inspect {
-        /// The path inspected.
-        path: PathBuf,
-        /// The OS failure.
-        #[source]
-        source: std::io::Error,
-    },
-    /// Reading a directory or a file failed.
-    #[error("cannot read {path:?}")]
-    Read {
-        /// The path read.
-        path: PathBuf,
-        /// The OS failure.
-        #[source]
-        source: std::io::Error,
-    },
-    /// Removing the git worktree registration failed.
-    #[error("cannot remove the worktree {path:?}")]
-    Worktree {
-        /// The worktree path given to git.
-        path: PathBuf,
-        /// Git's failure.
-        #[source]
-        source: GitError,
-    },
-    /// Pruning stale git worktree registrations failed.
-    #[error("cannot prune the worktrees of {repository:?}")]
-    Prune {
-        /// The repository whose worktrees were pruned.
-        repository: PathBuf,
-        /// Git's failure.
-        #[source]
-        source: GitError,
-    },
-    /// Removing the directory tree failed.
-    #[error("cannot remove the verification directory {path:?}")]
-    Remove {
-        /// The directory that could not be removed.
-        path: PathBuf,
-        /// The verification cleanup failure.
-        #[source]
-        source: VerificationError,
-    },
-    /// Measuring the directory before removing it failed.
-    #[error("cannot measure the verification directory {path:?}")]
-    Measure {
-        /// The directory measured.
-        path: PathBuf,
-        /// The size failure.
-        #[source]
-        source: DirectorySizeError,
-    },
-    /// The blocking measurement worker did not finish.
-    #[error("the measurement of {path:?} did not finish")]
-    MeasureWorker {
-        /// The directory measured.
-        path: PathBuf,
-        /// The task failure.
-        #[source]
-        source: tokio::task::JoinError,
-    },
+    #[error("path is not absolute: {0:?}")]
+    NotAbsolute(PathBuf, #[source] InvalidValue),
+    /// A filesystem operation failed.
+    #[error("cannot {0} {1:?}")]
+    Io(&'static str, PathBuf, #[source] std::io::Error),
+    /// A git worktree operation failed.
+    #[error("cannot {0} the worktree {1:?}")]
+    Git(&'static str, PathBuf, #[source] GitError),
+    /// Measuring a directory failed.
+    #[error("cannot measure {0:?}")]
+    Measure(PathBuf, #[source] DirectorySizeError),
+    /// The blocking measurement worker failed.
+    #[error("cannot join the measure of {0:?}")]
+    Worker(PathBuf, #[source] tokio::task::JoinError),
+    /// Removing a directory failed.
+    #[error("cannot remove {0:?}")]
+    Remove(PathBuf, #[source] VerificationError),
 }
 
 impl Owner {
@@ -125,60 +68,25 @@ impl Owner {
     pub(super) async fn sweep_verify_checkouts(&self) {
         let home = self.parts.store.home();
         let verify = home.root().join("verify");
-        let mut entries = match tokio::fs::read_dir(&verify).await {
-            Ok(entries) => entries,
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => return,
-            Err(source) => {
-                log_failure(
-                    "verify",
-                    &verify,
-                    &CleanupError::Read {
-                        path: verify.clone(),
-                        source,
-                    },
-                );
-                return;
-            }
+        let directories = match read_dir_sorted(&verify).await {
+            Ok(Some(directories)) => directories,
+            Ok(None) => return,
+            Err(error) => return log_failure("verify", &verify, &error),
         };
-        let mut directories = Vec::new();
-        loop {
-            match entries.next_entry().await {
-                Ok(Some(entry)) => {
-                    let path = entry.path();
-                    match entry.file_type().await {
-                        Ok(kind) if kind.is_dir() => directories.push(path),
-                        Ok(_) => {}
-                        Err(source) => log_failure(
-                            "verify",
-                            &path,
-                            &CleanupError::Inspect {
-                                path: path.clone(),
-                                source,
-                            },
-                        ),
-                    }
-                }
-                Ok(None) => break,
-                Err(source) => {
-                    log_failure(
-                        "verify",
-                        &verify,
-                        &CleanupError::Read {
-                            path: verify.clone(),
-                            source,
-                        },
-                    );
-                    break;
-                }
-            }
-        }
-        directories.sort();
         for directory in directories {
             let Some(name) = directory.file_name().and_then(|name| name.to_str()) else {
                 continue;
             };
             if name == "census" {
                 continue;
+            }
+            match is_dir(&directory).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    log_failure(name, &directory, &error);
+                    continue;
+                }
             }
             let task = name.parse::<TaskId>().ok();
             let repo = task
@@ -194,9 +102,6 @@ impl Owner {
         }
     }
 }
-
-/// Removes a task's verify directory and its leftover checkouts in the background when the task ends, logging a failure
-/// as a warning and never failing the change of status.
 pub(super) async fn remove_task_verify_directory(home: &Home, task: &TaskId, repo: Option<&RepoName>) {
     let directory = home.root().join("verify").join(task.as_str());
     let git = match repo {
@@ -211,209 +116,93 @@ pub(super) async fn remove_task_verify_directory(home: &Home, task: &TaskId, rep
         Err(error) => log_failure(task.as_str(), &directory, &error),
     }
 }
-
-/// Sweeps one `verify/<name>/` directory: removes its checkout children and then the directory itself when it is empty.
 async fn sweep_task_directory(directory: &Path, label: &str, task: Option<&TaskId>, git: Option<&Git>) {
-    let mut entries = match tokio::fs::read_dir(directory).await {
-        Ok(entries) => entries,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return,
-        Err(source) => {
-            log_failure(
-                label,
-                directory,
-                &CleanupError::Read {
-                    path: directory.to_path_buf(),
-                    source,
-                },
-            );
-            return;
-        }
+    let children = match read_dir_sorted(directory).await {
+        Ok(Some(children)) => children,
+        Ok(None) => return,
+        Err(error) => return log_failure(label, directory, &error),
     };
-    let mut children = Vec::new();
-    loop {
-        match entries.next_entry().await {
-            Ok(Some(entry)) => {
-                let path = entry.path();
-                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                    continue;
-                };
-                if !is_checkout_name(&name) {
-                    continue;
-                }
-                match entry.file_type().await {
-                    Ok(kind) if kind.is_dir() => children.push(path),
-                    Ok(_) => {}
-                    Err(source) => log_failure(
-                        label,
-                        &path,
-                        &CleanupError::Inspect {
-                            path: path.clone(),
-                            source,
-                        },
-                    ),
-                }
-            }
-            Ok(None) => break,
-            Err(source) => {
-                log_failure(
-                    label,
-                    directory,
-                    &CleanupError::Read {
-                        path: directory.to_path_buf(),
-                        source,
-                    },
-                );
-                break;
-            }
-        }
-    }
-    children.sort();
     let mut failed = false;
     let mut removed_any = false;
     for child in children {
-        let measured = match measure(&child).await {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                failed = true;
-                log_failure(label, &child, &error);
-                continue;
-            }
+        let Some(name) = child.file_name().and_then(|name| name.to_str()) else {
+            continue;
         };
-        match remove_child(&child, task, git).await {
-            Ok(()) => {
+        if !is_checkout_name(name) {
+            continue;
+        }
+        match remove_startup_child(&child, task, git).await {
+            Ok(Some(bytes)) => {
                 removed_any = true;
-                log_removed(label, &child, measured, RemovalReason::Startup);
+                log_removed(label, &child, bytes, RemovalReason::Startup);
             }
+            Ok(None) => {}
             Err(error) => {
                 failed = true;
                 log_failure(label, &child, &error);
             }
         }
     }
-    if let Some(git) = git
-        && removed_any
+    if removed_any
+        && let Some(git) = git
         && let Err(source) = git.worktree_prune().await
     {
         log_failure(
             label,
             directory,
-            &CleanupError::Prune {
-                repository: directory.to_path_buf(),
-                source,
-            },
+            &CleanupError::Git("prune", directory.to_path_buf(), source),
         );
     }
     if !failed {
-        remove_empty_directory(directory, label).await;
-    }
-}
-
-/// Removes `directory` when it holds no entries any more; a directory that is already gone needs nothing.
-async fn remove_empty_directory(directory: &Path, label: &str) {
-    let mut entries = match tokio::fs::read_dir(directory).await {
-        Ok(entries) => entries,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return,
-        Err(source) => {
-            log_failure(
-                label,
-                directory,
-                &CleanupError::Read {
-                    path: directory.to_path_buf(),
-                    source,
-                },
-            );
-            return;
-        }
-    };
-    match entries.next_entry().await {
-        Ok(None) => {}
-        Ok(Some(_)) => return,
-        Err(source) => {
-            log_failure(
-                label,
-                directory,
-                &CleanupError::Read {
-                    path: directory.to_path_buf(),
-                    source,
-                },
-            );
-            return;
+        match read_dir_sorted(directory).await {
+            Ok(Some(children)) if children.is_empty() => {
+                if let Err(error) = remove_tree(directory).await {
+                    log_failure(label, directory, &error);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => log_failure(label, directory, &error),
         }
     }
-    if let Err(error) = remove_tree(directory).await {
-        log_failure(label, directory, &error);
-    }
 }
-
-/// Removes a task's whole verify directory, including its checkout children and their worktree registrations.
+async fn remove_startup_child(
+    child: &Path,
+    task: Option<&TaskId>,
+    git: Option<&Git>,
+) -> Result<Option<u64>, CleanupError> {
+    if !is_dir(child).await? {
+        return Ok(None);
+    }
+    let bytes = measure(child).await?;
+    remove_child(child, task, git).await?;
+    Ok(Some(bytes))
+}
 async fn remove_task_directory(
     directory: &Path,
     task: &TaskId,
     git: Option<&Git>,
 ) -> Result<Option<u64>, CleanupError> {
-    let metadata = match tokio::fs::symlink_metadata(directory).await {
-        Ok(metadata) => metadata,
+    match tokio::fs::symlink_metadata(directory).await {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => return Ok(None),
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => {
-            return Err(CleanupError::Inspect {
-                path: directory.to_path_buf(),
-                source,
-            });
-        }
-    };
-    if !metadata.is_dir() {
-        return Ok(None);
+        Err(source) => return Err(CleanupError::Io("inspect", directory.to_path_buf(), source)),
     }
     let bytes = measure(directory).await?;
-    let mut entries = tokio::fs::read_dir(directory)
-        .await
-        .map_err(|source| CleanupError::Read {
-            path: directory.to_path_buf(),
-            source,
-        })?;
-    let mut children = Vec::new();
-    loop {
-        match entries.next_entry().await {
-            Ok(Some(entry)) => {
-                let path = entry.path();
-                match entry.file_type().await {
-                    Ok(kind) if kind.is_dir() => children.push(path),
-                    Ok(_) => {}
-                    Err(source) => {
-                        return Err(CleanupError::Inspect {
-                            path: path.clone(),
-                            source,
-                        });
-                    }
-                }
-            }
-            Ok(None) => break,
-            Err(source) => {
-                return Err(CleanupError::Read {
-                    path: directory.to_path_buf(),
-                    source,
-                });
-            }
-        }
-    }
-    children.sort();
+    let children = read_dir_sorted(directory).await?.unwrap_or_default();
     for child in children {
-        remove_child(&child, Some(task), git).await?;
+        if is_dir(&child).await? {
+            remove_child(&child, Some(task), git).await?;
+        }
     }
     remove_tree(directory).await?;
     if let Some(git) = git
         && let Err(source) = git.worktree_prune().await
     {
-        return Err(CleanupError::Prune {
-            repository: directory.to_path_buf(),
-            source,
-        });
+        return Err(CleanupError::Git("prune", directory.to_path_buf(), source));
     }
     Ok(Some(bytes))
 }
-
-/// Removes one checkout child directory, first removing its git worktree registration when the task's repository is
-/// known and the child (or its `<task>` checkout inside) is a worktree.
 async fn remove_child(child: &Path, task: Option<&TaskId>, git: Option<&Git>) -> Result<(), CleanupError> {
     if let Some(git) = git
         && let Some(worktree) = worktree_in(child, task).await?
@@ -421,13 +210,10 @@ async fn remove_child(child: &Path, task: Option<&TaskId>, git: Option<&Git>) ->
         let path = absolute(&worktree)?;
         git.worktree_remove(&path, RemoveMode::Force)
             .await
-            .map_err(|source| CleanupError::Worktree { path: worktree, source })?;
+            .map_err(|source| CleanupError::Git("remove", worktree, source))?;
     }
     remove_tree(child).await
 }
-
-/// The worktree path inside a checkout child: `<child>/<task>` when that is a git worktree, else the child itself when it
-/// is one; `None` for a plain directory.
 async fn worktree_in(child: &Path, task: Option<&TaskId>) -> Result<Option<PathBuf>, CleanupError> {
     if let Some(task) = task {
         let inner = child.join(task.as_str());
@@ -435,31 +221,11 @@ async fn worktree_in(child: &Path, task: Option<&TaskId>) -> Result<Option<PathB
             return Ok(Some(inner));
         }
     }
-    if has_git_entry(child).await? {
-        return Ok(Some(child.to_path_buf()));
-    }
-    Ok(None)
+    Ok(has_git_entry(child).await?.then(|| child.to_path_buf()))
 }
-
-/// Whether `path` has a `.git` entry.
-async fn has_git_entry(path: &Path) -> Result<bool, CleanupError> {
-    match tokio::fs::symlink_metadata(path.join(".git")).await {
-        Ok(_) => Ok(true),
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(CleanupError::Inspect {
-            path: path.to_path_buf(),
-            source,
-        }),
-    }
-}
-
-/// Whether `name` is the name of a checkout child of `verify/<task>/`: `check-*` or a number.
 fn is_checkout_name(name: &str) -> bool {
     name.starts_with("check-") || (!name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit()))
 }
-
-/// The repository checkout for `task` of `repo` when it can be found: the task's worktree, the recorded checkout, or
-/// any remaining worktree of the repository. `None` when the repository is unknown.
 async fn repository_for(home: &Home, repo: &RepoName, task: &TaskId) -> Option<AbsolutePath> {
     let worktree = home.worktree_dir(repo, task);
     match has_git_entry(&worktree).await {
@@ -470,79 +236,18 @@ async fn repository_for(home: &Home, repo: &RepoName, task: &TaskId) -> Option<A
         Ok(false) => {}
         Err(error) => log_failure(task.as_str(), &worktree, &error),
     }
-    let file = home.snapshot_checkout_file(repo);
-    match tokio::fs::read_to_string(&file).await {
-        Ok(text) => match AbsolutePath::from_str(text.trim_end()) {
-            Ok(checkout) => match tokio::fs::try_exists(checkout.as_path()).await {
-                Ok(true) => return Some(checkout),
-                Ok(false) => {}
-                Err(source) => log_failure(
-                    task.as_str(),
-                    checkout.as_path(),
-                    &CleanupError::Inspect {
-                        path: checkout.as_path().to_path_buf(),
-                        source,
-                    },
-                ),
-            },
-            Err(source) => log_failure(
-                task.as_str(),
-                &file,
-                &CleanupError::NotAbsolute {
-                    path: file.clone(),
-                    source,
-                },
-            ),
-        },
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => log_failure(
-            task.as_str(),
-            &file,
-            &CleanupError::Read {
-                path: file.clone(),
-                source,
-            },
-        ),
+    if let Some(checkout) = saved_checkout(home, repo, task).await {
+        return Some(checkout);
     }
-    first_worktree_in(&home.worktrees_dir().join(repo.as_str()), task).await
-}
-
-/// The first worktree of `directory` in name order, skipping entries that are not worktrees.
-async fn first_worktree_in(directory: &Path, task: &TaskId) -> Option<AbsolutePath> {
-    let mut entries = match tokio::fs::read_dir(directory).await {
-        Ok(entries) => entries,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(source) => {
-            log_failure(
-                task.as_str(),
-                directory,
-                &CleanupError::Read {
-                    path: directory.to_path_buf(),
-                    source,
-                },
-            );
+    let directory = home.worktrees_dir().join(repo.as_str());
+    let candidates = match read_dir_sorted(&directory).await {
+        Ok(Some(candidates)) => candidates,
+        Ok(None) => return None,
+        Err(error) => {
+            log_failure(task.as_str(), &directory, &error);
             return None;
         }
     };
-    let mut candidates = Vec::new();
-    loop {
-        match entries.next_entry().await {
-            Ok(Some(entry)) => candidates.push(entry.path()),
-            Ok(None) => break,
-            Err(source) => {
-                log_failure(
-                    task.as_str(),
-                    directory,
-                    &CleanupError::Read {
-                        path: directory.to_path_buf(),
-                        source,
-                    },
-                );
-                break;
-            }
-        }
-    }
-    candidates.sort();
     for candidate in candidates {
         match has_git_entry(&candidate).await {
             Ok(true) => match absolute(&candidate) {
@@ -555,44 +260,83 @@ async fn first_worktree_in(directory: &Path, task: &TaskId) -> Option<AbsolutePa
     }
     None
 }
-
-/// The bytes under `path`, walked on the blocking pool.
+async fn saved_checkout(home: &Home, repo: &RepoName, task: &TaskId) -> Option<AbsolutePath> {
+    let file = home.snapshot_checkout_file(repo);
+    let text = match tokio::fs::read_to_string(&file).await {
+        Ok(text) => text,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(source) => {
+            log_failure(task.as_str(), &file, &CleanupError::Io("read", file.clone(), source));
+            return None;
+        }
+    };
+    let checkout = match AbsolutePath::from_str(text.trim_end()) {
+        Ok(checkout) => checkout,
+        Err(source) => {
+            log_failure(task.as_str(), &file, &CleanupError::NotAbsolute(file.clone(), source));
+            return None;
+        }
+    };
+    match tokio::fs::try_exists(checkout.as_path()).await {
+        Ok(true) => Some(checkout),
+        Ok(false) => None,
+        Err(source) => {
+            log_failure(
+                task.as_str(),
+                checkout.as_path(),
+                &CleanupError::Io("inspect", checkout.as_path().to_path_buf(), source),
+            );
+            None
+        }
+    }
+}
+async fn read_dir_sorted(path: &Path) -> Result<Option<Vec<PathBuf>>, CleanupError> {
+    let mut entries = match tokio::fs::read_dir(path).await {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(CleanupError::Io("list", path.to_path_buf(), source)),
+    };
+    let mut paths = Vec::new();
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|source| CleanupError::Io("list", path.to_path_buf(), source))?
+    {
+        paths.push(entry.path());
+    }
+    paths.sort();
+    Ok(Some(paths))
+}
+async fn is_dir(path: &Path) -> Result<bool, CleanupError> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(CleanupError::Io("inspect", path.to_path_buf(), source)),
+    }
+}
+async fn has_git_entry(path: &Path) -> Result<bool, CleanupError> {
+    match tokio::fs::symlink_metadata(path.join(".git")).await {
+        Ok(_) => Ok(true),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(CleanupError::Io("inspect", path.to_path_buf(), source)),
+    }
+}
 async fn measure(path: &Path) -> Result<u64, CleanupError> {
     let owned = path.to_path_buf();
     let measured = tokio::task::spawn_blocking(move || directory_size(&owned))
         .await
-        .map_err(|source| CleanupError::MeasureWorker {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    measured.map_err(|source| CleanupError::Measure {
-        path: path.to_path_buf(),
-        source,
-    })
+        .map_err(|source| CleanupError::Worker(path.to_path_buf(), source))?;
+    measured.map_err(|source| CleanupError::Measure(path.to_path_buf(), source))
 }
-
-/// Removes the directory tree at `path`, restoring owner access to read-only directories first.
 async fn remove_tree(path: &Path) -> Result<(), CleanupError> {
     verification::remove_verification_tree(path.to_path_buf())
         .await
-        .map_err(|source| CleanupError::Remove {
-            path: path.to_path_buf(),
-            source,
-        })
+        .map_err(|source| CleanupError::Remove(path.to_path_buf(), source))
 }
-
-/// The absolute form of `path` for git.
 fn absolute(path: &Path) -> Result<AbsolutePath, CleanupError> {
-    let text = path.to_str().ok_or_else(|| CleanupError::NotUtf8 {
-        path: path.to_path_buf(),
-    })?;
-    AbsolutePath::from_str(text).map_err(|source| CleanupError::NotAbsolute {
-        path: path.to_path_buf(),
-        source,
-    })
+    let text = path.to_str().ok_or_else(|| CleanupError::NotUtf8(path.to_path_buf()))?;
+    AbsolutePath::from_str(text).map_err(|source| CleanupError::NotAbsolute(path.to_path_buf(), source))
 }
-
-/// Logs a removed verification checkout or task verify directory.
 fn log_removed(task: &str, path: &Path, bytes: u64, reason: RemovalReason) {
     tracing::info!(
         event = LogEvent::VerifyCheckoutRemoved.as_str(),
@@ -603,8 +347,6 @@ fn log_removed(task: &str, path: &Path, bytes: u64, reason: RemovalReason) {
         "verification checkout removed"
     );
 }
-
-/// Logs a failed removal as a warning: the start or the change of status goes on.
 fn log_failure(task: &str, path: &Path, error: &CleanupError) {
     tracing::warn!(
         event = LogEvent::GitCallFailed.as_str(),
