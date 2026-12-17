@@ -3552,7 +3552,7 @@ history table; existing history is kept).
 
 The harness gives at most one step per task per daemon look to the configured `[tiers] workers` pool, up to
 `[workers] steps_per_task` out at once. It selects a `[ ]` step marked `By: worker` with `Files:`, a `Check:` other
-than `reviewer`, every `After:` dependency `[x]`, no outstanding bus request and no previous hand-back. It submits
+than `reviewer`, every `After:` dependency `[x]`, no outstanding bus request and no previous hand-back. A step without the mark is selected too when its `Files:` all match `[repos.<name>.checks] worker_paths` (documentation, the WhatsNew fragment): the holder is told as for a marked step and its commit of those files is refused while the worker has them. It submits
 the request as the holder, with the holder's task, branch and worktree, so worker checks, commit bring-over,
 retries and result messages follow the same path as an explicit request. It tells the holder which files are
 reserved for the worker. A missing worker tier disables this selection.
