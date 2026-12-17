@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.370.0 — 17.12.2026 — PR #967
+
+### Bug fixes
+- [agent] A plan with a line the harness cannot parse no longer switches the commit guard off: a commit that changes a frozen test is still refused, and the agent is told that only the steps of its commit were not judged. Before, every commit was made unjudged until the plan was fixed.
+
 ## agent 0.369.0 — 17.12.2026 — PR #964
 
 ### Bug fixes
