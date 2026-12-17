@@ -84,6 +84,12 @@ type Presence struct {
 	PID      int       `json:"pid"`       // PID of the agent's agentbus process (liveness check)
 }
 
+// Waiter is a task that was refused a held reservation (TAKEN) and is woken when the reservation is freed.
+type Waiter struct {
+	Agent string `json:"agent"` // waiting agent name
+	Task  string `json:"task"`  // waiting task ID
+}
+
 // Reservation marks a shared resource (debug probe, serial port, test host, ...) as taken.
 // It is released explicitly, or automatically when the holding agent disappears.
 type Reservation struct {
@@ -96,6 +102,8 @@ type Reservation struct {
 	// keeps one presence per agent name, so the holder's own process tells when it is gone. 0 in a reservation of
 	// an older version: it is held while the agent has a presence.
 	PID int `json:"pid,omitempty"`
+	// Waiters are tasks that were refused this reservation while it was held; they are woken when it is freed.
+	Waiters []Waiter `json:"waiters,omitempty"`
 }
 
 // Investigation is a request handled by an investigator (an advanced, expensive model):
@@ -307,6 +315,38 @@ func (r *Reservation) held(st *State) bool {
 	return ok
 }
 
+// maxReservationWaiters caps how many refused tasks a reservation records to wake when freed.
+const maxReservationWaiters = 16
+
+// addWaiter records a refused caller once (by task), up to maxReservationWaiters.
+func (r *Reservation) addWaiter(agent, task string) {
+	if len(r.Waiters) >= maxReservationWaiters {
+		return
+	}
+	for _, w := range r.Waiters {
+		if w.Task == task && (task != "" || w.Agent == agent) {
+			return
+		}
+	}
+	r.Waiters = append(r.Waiters, Waiter{Agent: agent, Task: task})
+}
+
+// freeReservation deletes res, announces its release to "all", and notifies each waiter with EventFreed bound to
+// the waiter's task so sleeping waiters in any team wake up.
+func (b *Bus) freeReservation(st *State, res string, r *Reservation, from string, announce busEvent) *StorageError {
+	delete(st.Reservations, res)
+	if _, err := b.post(st, from, "all", announce); err != nil {
+		return err
+	}
+	ev := EventFreed{Resource: res}
+	for _, w := range r.Waiters {
+		if _, err := b.postTo(st, binding{task: w.Task}, "agentbus", w.Agent, ev); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // gc removes presences of dead agentbus processes and releases their reservations. Announcing an
 // automatic release is a side effect of whatever operation triggered the cleanup, so a failure is logged.
 func (b *Bus) gc(st *State) {
@@ -318,9 +358,8 @@ func (b *Bus) gc(st *State) {
 	}
 	for res, r := range st.Reservations {
 		if !r.held(st) {
-			delete(st.Reservations, res)
 			ev := EventAutoReleased{Resource: res, Holder: r.Agent, Reason: ReleaseAgentGone}
-			if _, err := b.post(st, "agentbus", "all", ev); err != nil {
+			if err := b.freeReservation(st, res, r, "agentbus", ev); err != nil {
 				warnSideEffect("announce auto-release", err, "resource", res, "holder", r.Agent)
 			}
 		}
@@ -534,9 +573,8 @@ func (s *Server) unregister() {
 			if r.Agent != s.me || r.Task != s.info.Task {
 				continue // the agent's other task keeps its own
 			}
-			delete(st.Reservations, res)
 			ev := EventAutoReleased{Resource: res, Holder: s.me, Reason: ReleaseAgentFinished}
-			if _, serr := s.bus.post(st, "agentbus", "all", ev); serr != nil {
+			if serr := s.bus.freeReservation(st, res, r, "agentbus", ev); serr != nil {
 				warnSideEffect("announce auto-release", serr, "resource", res)
 			}
 		}
@@ -728,6 +766,7 @@ func (s *Server) reserve(res, note string, wait int) (string, *ReserveError) {
 		var holder string
 		var holderState MemberState
 		holderOut := false
+		final := false
 		err := transact(s.bus, ReserveStorage, func(st *State) *ReserveError {
 			s.touch(st)
 			r, held := st.Reservations[res]
@@ -750,10 +789,16 @@ func (s *Server) reserve(res, note string, wait int) (string, *ReserveError) {
 				if holderState, holderOut = s.outMember(st, holder); holderOut && wait > 0 {
 					msg += fmt.Sprintf(". Its task is %s, so it will not release it: do not wait for it, "+
 						"or tell your coordinator that you need it.", holderState)
+					final = true
+					r.addWaiter(s.me, s.info.Task)
 					return nil
 				}
 				holderOut = false
 				msg += ". You can message that agent or retry with wait_seconds."
+				if !time.Now().Before(deadline) {
+					final = true
+					r.addWaiter(s.me, s.info.Task)
+				}
 			}
 			return nil
 		})
@@ -763,7 +808,7 @@ func (s *Server) reserve(res, note string, wait int) (string, *ReserveError) {
 		if holderOut {
 			logInfo(LogWaitEndedMemberOut, "agent", s.me, "team", s.team, "from", holder, "state", string(holderState))
 		}
-		if granted || holderOut || !time.Now().Before(deadline) {
+		if granted || final {
 			return msg, nil
 		}
 		time.Sleep(pollInterval)
@@ -783,8 +828,7 @@ func (s *Server) release(res string) (string, *ReleaseError) {
 		case r.Agent != s.me || r.Task != s.info.Task:
 			return opErr(ReleaseNotHolder, "%s belongs to %s — you cannot release it", res, r.Agent)
 		default:
-			delete(st.Reservations, res)
-			if _, serr := s.bus.post(st, s.me, "all", EventReleased{Resource: res}); serr != nil {
+			if serr := s.bus.freeReservation(st, res, r, s.me, EventReleased{Resource: res}); serr != nil {
 				return fromStorage(ReleaseStorage, serr)
 			}
 			msg = "OK: released " + res + "."
@@ -1613,8 +1657,7 @@ func cmdRelease(args []string) {
 			out.println(res + " is not reserved")
 			return fromStorage(CmdReleaseStorage, out.err)
 		}
-		delete(st.Reservations, res)
-		if _, serr := b.post(st, os.Getenv("USER"), "all", EventForcedRelease{Resource: res, Holder: r.Agent}); serr != nil {
+		if serr := b.freeReservation(st, res, r, os.Getenv("USER"), EventForcedRelease{Resource: res, Holder: r.Agent}); serr != nil {
 			return fromStorage(CmdReleaseStorage, serr)
 		}
 		out.println("released " + res)
