@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.371.0 · agent-core 0.312.0 · agent-runtime 0.262.0 — 17.12.2026 — PR #969
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] Saving `agents.toml` with an editor no longer breaks the commit guard of running agents ("Permission denied"); runs now judge commits by the configuration the daemon runs with, which changes at the daemon's next start.
+
 ## agent 0.370.0 — 17.12.2026 — PR #967
 
 ### Bug fixes

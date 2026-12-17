@@ -108,6 +108,94 @@ async fn load_config_reads_agents_toml_without_opening_secrets_toml() {
     assert!(config.repo(&"team-agents".parse().unwrap()).is_some());
 }
 
+fn home_in(dir: &tempfile::TempDir) -> crate::store::Home {
+    let root = agent_core::config::AbsolutePath::try_from(dir.path().to_str().unwrap().to_owned()).unwrap();
+    crate::store::Home::new(&root)
+}
+
+fn config_with_check_refuse(value: &str) -> String {
+    format!("{BASE_CONFIG}\n[plan]\ncheck_refuse = [{value:?}]\n")
+}
+
+#[tokio::test]
+async fn load_config_prefers_the_run_config_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = home_in(&dir);
+    std::fs::write(home.config_file(), config_with_check_refuse("from-agents-toml")).unwrap();
+    std::fs::create_dir_all(home.run_config_dir()).unwrap();
+    std::fs::write(home.run_config_file(), config_with_check_refuse("from-run-config")).unwrap();
+
+    let config = super::Settings::load_config(&home)
+        .await
+        .expect("load the run config copy");
+
+    assert_eq!(config.plan().check_refuse(), ["from-run-config"]);
+}
+
+#[tokio::test]
+async fn load_config_falls_back_to_agents_toml_without_a_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = home_in(&dir);
+    std::fs::write(home.config_file(), config_with_check_refuse("from-agents-toml")).unwrap();
+
+    let config = super::Settings::load_config(&home)
+        .await
+        .expect("fall back to agents.toml");
+
+    assert_eq!(config.plan().check_refuse(), ["from-agents-toml"]);
+}
+
+#[tokio::test]
+async fn load_config_falls_back_to_agents_toml_when_the_copy_is_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = home_in(&dir);
+    std::fs::write(home.config_file(), config_with_check_refuse("from-agents-toml")).unwrap();
+    std::fs::create_dir_all(home.run_config_dir()).unwrap();
+    std::fs::write(home.run_config_file(), config_with_check_refuse("from-run-config")).unwrap();
+    std::fs::set_permissions(home.run_config_file(), std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let config = super::Settings::load_config(&home)
+        .await
+        .expect("fall back to agents.toml when the copy cannot be read");
+
+    assert_eq!(config.plan().check_refuse(), ["from-agents-toml"]);
+}
+
+#[tokio::test]
+async fn load_config_returns_the_copy_error_when_it_is_not_utf8() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = home_in(&dir);
+    std::fs::write(home.config_file(), config_with_check_refuse("from-agents-toml")).unwrap();
+    std::fs::create_dir_all(home.run_config_dir()).unwrap();
+    std::fs::write(home.run_config_file(), [0xff, 0xfe]).unwrap();
+
+    let err = super::Settings::load_config(&home)
+        .await
+        .expect_err("a copy that is not UTF-8 must not fall back to agents.toml");
+
+    assert!(
+        matches!(&err, SettingsError::NotUtf8 { path, .. } if *path == home.run_config_file()),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn load_keeps_the_exact_agents_toml_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = home_in(&dir);
+    let text = format!("{BASE_CONFIG}\n# a comment — żółć\n[plan]\ncheck_refuse = [\"custom\"]\n");
+    std::fs::write(home.config_file(), &text).unwrap();
+
+    let (settings, config_text) = super::Settings::load_with_config_text(&home)
+        .await
+        .expect("load settings");
+
+    assert_eq!(config_text, text);
+    assert!(settings.config.repo(&"team-agents".parse().unwrap()).is_some());
+}
+
 #[test]
 fn github_access_keys_default_and_validate_the_read_secret() {
     use agent_core::config::{AgentAccess, GithubAccessError, Secrets};
