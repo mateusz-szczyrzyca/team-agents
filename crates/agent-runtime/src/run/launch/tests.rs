@@ -471,6 +471,191 @@ mod sandbox_prepare_tests {
     }
 
     #[tokio::test]
+    async fn a_sandboxed_start_makes_a_keep_directory_in_each_branch_directory() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        git_out(
+            &worktree,
+            &[
+                "symbolic-ref",
+                "HEAD",
+                "refs/heads/agents/second-codex/task-20261209-100000-a1b2-1.1",
+            ],
+        );
+
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("writes mode prepares");
+
+        for root in ["refs/heads/agents", "logs/refs/heads/agents"] {
+            for agent in [ctx.agent.as_str(), "second-codex"] {
+                let keep = worktree.join(".git").join(root).join(agent).join(".keep");
+                assert!(keep.is_dir(), "{} must be a directory", keep.display());
+                assert_eq!(
+                    std::fs::read_dir(&keep).expect("read keep directory").count(),
+                    0,
+                    "{} must be empty",
+                    keep.display()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_branch_directory_keeps_its_inode_when_its_last_branch_goes() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("writes mode prepares");
+        git_out(&worktree, &["branch", "-M", "master"]);
+        git_out(
+            &worktree,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--allow-empty",
+                "--quiet",
+                "-m",
+                "first",
+            ],
+        );
+        let branch = format!("agents/{}/t1", ctx.agent.as_str());
+        git_out(&worktree, &["branch", &branch]);
+        let refs_dir = worktree.join(".git").join("refs/heads/agents").join(ctx.agent.as_str());
+        let logs_dir = worktree
+            .join(".git")
+            .join("logs/refs/heads/agents")
+            .join(ctx.agent.as_str());
+        let refs_inode = std::fs::metadata(&refs_dir).expect("refs directory metadata").ino();
+        let logs_inode = std::fs::metadata(&logs_dir).expect("logs directory metadata").ino();
+
+        git_out(&worktree, &["branch", "-D", &branch]);
+        git_out(&worktree, &["pack-refs", "--all", "--prune"]);
+        git_out(&worktree, &["reflog", "expire", "--all", "--expire=now"]);
+
+        assert!(refs_dir.exists(), "{} must still exist", refs_dir.display());
+        assert!(logs_dir.exists(), "{} must still exist", logs_dir.display());
+        assert_eq!(
+            std::fs::metadata(&refs_dir).expect("refs directory metadata").ino(),
+            refs_inode,
+            "{} must keep its inode",
+            refs_dir.display()
+        );
+        assert_eq!(
+            std::fs::metadata(&logs_dir).expect("logs directory metadata").ino(),
+            logs_inode,
+            "{} must keep its inode",
+            logs_dir.display()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_keep_file_is_not_a_ref() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("writes mode prepares");
+        git_out(&worktree, &["branch", "-M", "master"]);
+        git_out(
+            &worktree,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--allow-empty",
+                "--quiet",
+                "-m",
+                "first",
+            ],
+        );
+        let branch = format!("agents/{}/t1", ctx.agent.as_str());
+        git_out(&worktree, &["branch", &branch]);
+        let keep = worktree
+            .join(".git")
+            .join("refs/heads/agents")
+            .join(ctx.agent.as_str())
+            .join(".keep");
+
+        assert!(keep.is_dir(), "{} must be a directory", keep.display());
+        assert_eq!(
+            git_out(
+                &worktree,
+                &["for-each-ref", "--format=%(refname:short)", "refs/heads/agents"]
+            ),
+            branch
+        );
+        assert_eq!(git_out(&worktree, &["branch", "--list", "agents/*"]), branch);
+        // Isolate .keep validation from the separately tested packed-refs symlink (#760).
+        let packed = worktree.join(".git/packed-refs");
+        assert_eq!(
+            std::fs::read_link(&packed).expect("prepared packed-refs symlink"),
+            std::path::Path::new("packed-refs.d/packed-refs")
+        );
+        assert!(!worktree.join(".git/packed-refs.d/packed-refs").exists());
+        std::fs::remove_file(&packed).expect("remove fixture symlink");
+        std::fs::write(&packed, b"# pack-refs with: peeled fully-peeled sorted\n")
+            .expect("write regular fixture packed-refs");
+        git_out(&worktree, &["fsck", "--no-progress"]);
+        git_out(&worktree, &["refs", "verify"]);
+    }
+
+    #[tokio::test]
+    async fn a_second_prepare_keeps_the_keep_directory() {
+        let dir = outside_tmp_dir();
+        let home_root = dir.path().join("agents-home");
+        let worktree = dir.path().join("wt");
+        let fake_home = dir.path().join("home");
+        for path in [&worktree, &fake_home] {
+            std::fs::create_dir_all(path).expect("dir");
+        }
+        let (parts, job, ctx) = setup_parts(&home_root, &worktree, &fake_home, "[sandbox]\nmode = \"writes\"\n").await;
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("first writes mode prepares");
+        prepare(&parts, &job, None, Some(&ctx), Some(full_kernel()))
+            .await
+            .expect("second writes mode prepares");
+
+        for root in ["refs/heads/agents", "logs/refs/heads/agents"] {
+            let keep = worktree.join(".git").join(root).join(ctx.agent.as_str()).join(".keep");
+            assert!(keep.is_dir(), "{} must be a directory", keep.display());
+            assert_eq!(
+                std::fs::read_dir(&keep).expect("read keep directory").count(),
+                0,
+                "{} must be empty",
+                keep.display()
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_sandboxed_start_fetches_the_base_branch_the_context_names() {
         let dir = outside_tmp_dir();
         let home_root = dir.path().join("agents-home");
