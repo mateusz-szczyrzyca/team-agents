@@ -836,8 +836,8 @@ async fn common_dir_of(job: &RunJob, git: &crate::git::Git) -> Result<Option<Abs
 }
 
 /// Makes the refs of a sandboxed run ready before its start, because the run cannot fetch or create them itself: the
-/// directories of the agent's own branches exist, and `origin/<base>` and the run's branch are fetched into
-/// `refs/remotes/`, which the run cannot write. A worktree without a git common directory has no refs to prepare.
+/// directories of the agent's own branches exist, and `origin/<base>` and the run's branch (when origin has it) are
+/// fetched into `refs/remotes/`, which the run cannot write. A worktree without a git common directory has no refs to prepare.
 ///
 /// Returns the agent whose namespace holds the checked-out branch when it is not `agent` ([`foreign_branch_owner`]),
 /// whose directories are created here as well.
@@ -872,7 +872,15 @@ async fn prepare_sandbox_refs(
     for target in fetch_targets(base, branch) {
         // A failed fetch does not stop the run: a repository without `origin` (a local-only task) or an offline host
         // keeps the refs of its last fetch, and the run is told nothing it cannot check itself.
-        if let Err(error) = git.fetch(&target).await {
+        let result = async {
+            if Some(&target) != base && !git.remote_has_branch(&target).await? {
+                tracing::debug!(task = %job.task, branch = %target, "branch is not on origin yet");
+                return Ok(());
+            }
+            git.fetch(&target).await
+        }
+        .await;
+        if let Err(error) = result {
             tracing::warn!(%error, task = %job.task, branch = %target, "fetch before a sandboxed start failed");
         }
     }
