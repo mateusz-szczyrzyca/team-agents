@@ -697,7 +697,7 @@ pub struct Git {
     binding: WorktreeBinding,
     /// The identity of the commits.
     identity: CommitIdentity,
-    /// Daemon credential, exposed only to HTTPS network commands.
+    /// Daemon credential added to every network Git process; its helper matches only HTTPS github.com.
     github_token: Option<Secret>,
     /// Variables added to every command; shared until changed to keep cloned async handles small.
     env: std::sync::Arc<BTreeMap<EnvName, String>>,

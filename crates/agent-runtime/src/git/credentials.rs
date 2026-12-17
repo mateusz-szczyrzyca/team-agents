@@ -1,4 +1,4 @@
-//! Credentials supplied only to the daemon's HTTPS network Git processes.
+//! Daemon credentials in network Git environments, with a helper scoped to HTTPS github.com.
 
 use agent_core::config::Secret;
 use tokio::process::Command;
@@ -13,7 +13,7 @@ mod tests;
 const HELPER: &str = "!f() { if test \"$1\" = get; then printf '%s\\n' 'username=x-access-token' \"password=$AGENT_GIT_TOKEN\"; fi; }; f";
 
 impl Git {
-    /// Supplies a daemon credential for HTTPS network operations.
+    /// Supplies a daemon credential to network Git environments and the HTTPS github.com helper.
     #[must_use]
     pub fn with_github_token(mut self, token: Option<Secret>) -> Self {
         self.github_token = token;
