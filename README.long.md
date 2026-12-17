@@ -186,7 +186,8 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   `refs/remotes/origin/*` or the harness's own refs, and it cannot delete a branch (git locks `packed-refs` for every
   deletion). Before each sandboxed start the daemon creates the agent's branch directories and makes an empty directory `.keep` in each, so that git never removes them while a run holds the grant, and fetches the base and the
   checked-out branch into `refs/remotes/`; a failed fetch is logged as a warning and the run starts with the refs of its
-  last fetch. The daemon moves `packed-refs` into `<common>/packed-refs.d/` behind a relative symlink so that the top
+  last fetch. The checked-out branch is fetched only when `origin` has it, so a branch that was never pushed logs no failure.
+  The daemon moves `packed-refs` into `<common>/packed-refs.d/` behind a relative symlink so that the top
   level stays read-only: `packed-refs.d/` is not writable for a sandboxed run, so a run cannot rewrite packed refs or
   delete a branch, and it can only read them in `full` (`git fsck` reports `badRefFiletype` for that symlink;
   `git config fsck.badRefFiletype ignore` silences it). Git in a sandboxed run gets `maintenance.auto=false` because
@@ -3021,11 +3022,13 @@ A gate is run with `agent gate`, by an agent in its worktree (the human can run 
 |---|---|
 | `agent gate [task]` | runs the repository's gate command (`[repos.NAME] gate`) in a detached checkout of the judged commit and says what it said; the task is the one named, or the task of the worktree the command runs in (also from a subdirectory) — outside a worktree, with no task named, it fails at once |
 
-Before checking git or reusing an earlier result, the daemon reads `.agent/plan.md` in the worktree. If it does not
-parse, the gate is refused with the parser's line and reason: fix the plan, then run `agent gate` again. The command
-does not run, no gate result or gate output log is written, and the previous gate result is kept. The daemon logs
-`gate_plan_unreadable` (`warn`, fields `task`, `error`). This applies to every task, including a solo task. A missing
-or readable plan allows the gate to proceed. A failure to read the file also warns and proceeds.
+Before checking git or reusing an earlier result, the daemon reads `.agent/plan.md` in the worktree. A gate asked for
+by a task is checked as soon as it arrives, before it waits in the gate queue, and checked again when its turn comes,
+so a plan changed while it waits still refuses it; the harness's own merge gate is checked when it runs. If the plan
+does not parse, the gate is refused with the parser's line and reason: fix the plan, then run `agent gate` again. The
+command does not run, no gate result or gate output log is written, and the previous gate result is kept. The daemon
+logs `gate_plan_unreadable` (`warn`, fields `task`, `error`). This applies to every task, including a solo task. A
+missing or readable plan allows the gate to proceed. A failure to read the file also warns and proceeds.
 
 Before the command starts, the daemon pins the task's commit and creates a detached git worktree under
 `AGENTS_HOME/verify/<task>/<n>/<task>/`. Ignored build files, uncommitted changes and processes changing the live
@@ -3554,7 +3557,7 @@ history table; existing history is kept).
 
 The harness gives at most one step per task per daemon look to the configured `[tiers] workers` pool, up to
 `[workers] steps_per_task` out at once. It selects a `[ ]` step marked `By: worker` with `Files:`, a `Check:` other
-than `reviewer`, every `After:` dependency `[x]`, no outstanding bus request and no previous hand-back. It submits
+than `reviewer`, every `After:` dependency `[x]`, no outstanding bus request and no previous hand-back. A step without the mark is selected too when its `Files:` all match `[repos.<name>.checks] worker_paths` (documentation, the WhatsNew fragment): the holder is told as for a marked step and its commit of those files is refused while the worker has them. It submits
 the request as the holder, with the holder's task, branch and worktree, so worker checks, commit bring-over,
 retries and result messages follow the same path as an explicit request. It tells the holder which files are
 reserved for the worker. A missing worker tier disables this selection.

@@ -106,6 +106,98 @@ fn eligible(id: &str) -> String {
     format!("[ ] {id} Update café\n    By: worker\n    Files: docs/guide.md\n    Check: exists docs/guide.md\n")
 }
 
+fn unmarked(id: &str, files: &str, check: Option<&str>) -> String {
+    let check_line = check.map_or_else(String::new, |path| format!("    Check: exists {path}\n"));
+    format!("[ ] {id} Update café\n    Files: {files}\n{check_line}")
+}
+
+fn worker_paths(patterns: &[&str]) -> PathPatterns {
+    let parsed = patterns
+        .iter()
+        .map(|pattern| pattern.parse().unwrap())
+        .collect::<Vec<crate::repo_path::PathPattern>>();
+    PathPatterns::try_from(parsed).unwrap()
+}
+
+#[test]
+fn an_unmarked_step_of_worker_paths_is_chosen() {
+    let plan = plan_with(&unmarked("1.1", "README.md, docs/a.md", Some("docs/a.md")));
+    let patterns = worker_paths(&["README.md", "docs/"]);
+    let record = WorkerSteps::default();
+
+    assert_eq!(
+        (
+            next_step_with_paths(&plan, &record, &[], 2, &patterns),
+            next_assignment_with_paths(
+                &plan,
+                &plan.to_text(),
+                &record,
+                &[],
+                &RefusedSteps::default(),
+                2,
+                &patterns,
+            ),
+        ),
+        (Some(step("1.1")), Some(step("1.1")))
+    );
+}
+
+#[test]
+fn an_unmarked_step_with_a_file_outside_worker_paths_is_not_chosen() {
+    let plan = plan_with(&unmarked("1.1", "README.md, docs/a.md, crates/x.rs", Some("README.md")));
+
+    assert_eq!(
+        next_step_with_paths(
+            &plan,
+            &WorkerSteps::default(),
+            &[],
+            2,
+            &worker_paths(&["README.md", "docs/"])
+        ),
+        None
+    );
+}
+
+#[test]
+fn no_worker_paths_keeps_unmarked_steps_with_the_holder() {
+    let plan = plan_with(&unmarked("1.1", "README.md", Some("README.md")));
+
+    assert_eq!(
+        next_step_with_paths(&plan, &WorkerSteps::default(), &[], 2, &PathPatterns::default()),
+        None
+    );
+}
+
+#[test]
+fn an_unmarked_step_of_worker_paths_without_a_check_is_not_chosen() {
+    let plan = plan_with(&unmarked("1.1", "README.md", None));
+
+    assert_eq!(
+        next_step_with_paths(&plan, &WorkerSteps::default(), &[], 2, &worker_paths(&["README.md"])),
+        None
+    );
+}
+
+#[test]
+fn a_handed_back_unmarked_step_is_not_chosen_again() {
+    let plan = plan_with(&unmarked("1.1", "README.md", Some("README.md")));
+    let record = WorkerSteps {
+        steps: [(
+            step("1.1"),
+            WorkerStep::HandedBack {
+                at: time("2026-12-06T10:00:00Z"),
+                why: HandBack::NoWorker,
+            },
+        )]
+        .into(),
+    };
+
+    assert_eq!(
+        next_step_with_paths(&plan, &record, &[], 2, &worker_paths(&["README.md"])),
+        None
+    );
+}
+
 #[test]
 fn next_step_chooses_first_eligible_step_in_plan_order() {
     let plan = plan_with(&format!("[ ] 1.1 Holder step\n{}{}", eligible("1.9"), eligible("1.2")));
