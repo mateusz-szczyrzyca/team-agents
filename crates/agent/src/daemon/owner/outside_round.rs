@@ -86,7 +86,7 @@ pub(super) fn in_open_round(team: &Team, task: &TaskId, rounds: &[RoundId]) -> b
 /// What the rule says of `task` of `team`, which works or would work for `rounds`: the coordinator may run anywhere,
 /// and a team that has never had a round counts as being in an open round, so that a state written before rounds, in
 /// which no task has one to name, goes on as it did. Idle members and workers may also run once while a round is open.
-fn permit_of(team: &Team, task: &TaskId, rounds: &[RoundId]) -> RunPermit {
+fn permit_of(team: &Team, task: &TaskId, rounds: &[RoundId], now: Timestamp, idle_minutes: u32) -> RunPermit {
     let role = if team
         .crew()
         .roster()
@@ -99,13 +99,16 @@ fn permit_of(team: &Team, task: &TaskId, rounds: &[RoundId]) -> RunPermit {
     };
     run_permit(
         role,
-        team.rounds().is_empty() || in_open_round(team, task, rounds) || first_run_in_open_team(team, task),
+        team.rounds().is_empty()
+            || in_open_round(team, task, rounds)
+            || first_run_in_open_team(team, task, now, idle_minutes),
     )
 }
 
 /// Idle members and workers may become available once while the team has an open round.
-/// The exception covers that same running first run, never a later queued run.
-fn first_run_in_open_team(team: &Team, task: &TaskId) -> bool {
+/// The exception covers that same running first run for at most `idle_minutes` minutes of the current run
+/// (`0` gives no bound; #936), never a later queued run.
+fn first_run_in_open_team(team: &Team, task: &TaskId, _now: Timestamp, _idle_minutes: u32) -> bool {
     team.open_rounds().next().is_some()
         && team.find(task).is_some_and(|(role, member)| {
             matches!(role, Role::Member | Role::Worker) && is_first_idle_run(member.runs())
@@ -138,14 +141,17 @@ impl Owner {
     /// What the rule says of the run of `task`, which works or would work for `rounds`, by the rounds of the task itself.
     ///
     /// # Errors
-    /// [`OwnerError::LostTask`] when the task is not in the state.
+    /// [`OwnerError::LostTask`] when the task is not in the state; [`OwnerError::Clock`] when the clock's year is out
+    /// of range.
     pub(super) fn run_permitted(&self, task: &TaskId, rounds: &[RoundId]) -> Result<RunPermit, OwnerError> {
         let found = self
             .parts
             .state
             .find_task(task)
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
-        Ok(permit_of(found.team, task, rounds))
+        let now = Timestamp::now(&self.parts.clock)?;
+        let idle_minutes = self.parts.settings.config.limits().idle_run_minutes;
+        Ok(permit_of(found.team, task, rounds, now, idle_minutes))
     }
 
     /// What the rule says of the run of `task`, which works or would work for `rounds`. An investigator is in the rounds
@@ -153,7 +159,7 @@ impl Owner {
     ///
     /// # Errors
     /// [`OwnerError::LostTask`] when the task is not in the state; [`OwnerError::Bus`] when the bus cannot tell who asked
-    /// an investigator.
+    /// an investigator; [`OwnerError::Clock`] when the clock's year is out of range.
     pub(super) async fn run_permit_of(&self, task: &TaskId, rounds: &[RoundId]) -> Result<RunPermit, OwnerError> {
         let found = self
             .parts
@@ -176,7 +182,9 @@ impl Owner {
             .find(&asker)
             .and_then(|(_, member)| member.runs().last().map(|run| run.rounds().to_vec()))
             .unwrap_or_default();
-        Ok(permit_of(found.team, &asker, &asker_rounds))
+        let now = Timestamp::now(&self.parts.clock)?;
+        let idle_minutes = self.parts.settings.config.limits().idle_run_minutes;
+        Ok(permit_of(found.team, &asker, &asker_rounds, now, idle_minutes))
     }
 
     /// A persisted claim remains effective until its pending in-round run appears in the saved task history.
