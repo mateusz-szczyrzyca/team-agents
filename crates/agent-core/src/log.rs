@@ -296,6 +296,10 @@ pub enum LogEvent {
     /// A worker's request ended: its result was settled (or the request went back to the queue or was returned for its
     /// interruptions), with who asked, who served, the try, the outcome, the time it took and what it cost.
     WorkerRequestEnded,
+    /// The pool now serves a worker last because too many recent judged results were bad.
+    WorkerDeprioritised,
+    /// The pool serves a worker in its normal turn again after its recent results improved.
+    WorkerRestored,
     /// A failed gate that ended after a member's or coordinator's run is given to a worker to read: the worker was asked
     /// (`task`, `request`, `head`, `log`).
     GateTriageAsked,
@@ -541,6 +545,8 @@ impl LogEvent {
             | Self::WorkerResultRated
             | Self::WorkerWaitReturned
             | Self::WorkerRequestEnded
+            | Self::WorkerDeprioritised
+            | Self::WorkerRestored
             | Self::GateTriageAsked
             | Self::ReviewChecklistAsked
             | Self::ReviewChecklistEnded

@@ -932,6 +932,8 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::WorkerStepHandedBack,
             LogEvent::WorkerResultRated,
             LogEvent::WorkerRequestEnded,
+            LogEvent::WorkerDeprioritised,
+            LogEvent::WorkerRestored,
             LogEvent::GateTriageAsked,
             LogEvent::GateTriageNotAsked,
             LogEvent::ReviewChecklistAsked,
@@ -1874,6 +1876,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     record_gate_dropped(&mut observed).await;
     record_member_finished_repeat(&mut observed).await;
     record_owner_busy(&mut observed).await;
+    super::worker_quality_tests::record_worker_quality_events(&mut observed).await;
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
     assert_eq!(

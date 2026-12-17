@@ -9,6 +9,13 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.360.0 · agent-core 0.306.0 · agent-runtime 0.258.0 — 17.12.2026 — PR #943
+
+### Enhancements
+- [agent] The pool serves last the workers whose recent results failed their checks or were corrected or discarded by their holders; they still get work when no other worker is free.
+- [agent-core] The daemon can log when a pool worker is served last or restored to its normal turn.
+- [agent-runtime] Existing histories retain their records when upgraded to store the pool worker judgement events.
+
 ## agent-core 0.305.0 · agent-runtime 0.257.0 — 17.12.2026 — PR #942
 
 ### New features

@@ -88,6 +88,7 @@ pub(in crate::daemon) mod test_lock;
 mod tier_questions;
 mod unasked;
 mod wakes;
+mod worker_quality;
 mod worker_result;
 mod worker_steps;
 
@@ -729,6 +730,8 @@ struct PoolDispatch {
     last_served_provider: Option<String>,
     /// Which worker served each provider last and which workers' last run failed; empty after a restart.
     turns: agent_core::decide::pool::Turns,
+    /// When poor workers were last set; None after a restart so the first pool pass sets them.
+    poor_checked: Option<Timestamp>,
     /// The requests whose note of the wait the daemon holds, with the task whose directory has it: the notes to take away
     /// when the request is no longer queued, whether or not the bus still lists it. Empty after a restart of the daemon.
     waits_noted: HashMap<agent_runtime::agentbus::RequestId, TaskId>,
