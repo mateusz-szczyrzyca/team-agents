@@ -164,8 +164,8 @@ type EventFreed struct {
 	Resource string `json:"resource"` // freed resource
 }
 
-func (e EventFreed) Kind() MessageKind { return KindFreed } // Kind implements busEvent.
-func (e EventFreed) Text() string      { return "" }        // Text implements busEvent.
+func (e EventFreed) Kind() MessageKind { return KindFreed }                   // Kind implements busEvent.
+func (e EventFreed) Text() string      { return e.Resource + " is free now" } // Text implements busEvent.
 
 // ---------------------------------------------------------------- investigations
 
