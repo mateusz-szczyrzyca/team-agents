@@ -269,7 +269,7 @@ async fn none_free_logs_once_then_trades() {
     .await;
     configure(
         &rig,
-        "[replacement]\nagents = [\"claude-1\", \"claude-2\", \"claude-3\"]\n[limits]\nidle_team_minutes = 0\nlead_shift_minutes = 120\n[log]\nlevel = \"debug\"\n",
+        "[replacement]\nagents = [\"claude-1\", \"claude-2\", \"claude-3\"]\n[limits]\nidle_team_minutes = 0\nidle_run_minutes = 0\nlead_shift_minutes = 120\n[log]\nlevel = \"debug\"\n",
     );
     rig.wake_sleeping_teams();
     rig.start_with_log_layer(agent_runtime::history::HistoryLayer::deferred(
