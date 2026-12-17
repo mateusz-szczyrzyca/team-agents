@@ -77,19 +77,15 @@ async fn a_merged_pull_request_clears_the_sleep_wakes() {
     .await;
     rig.start().await;
     let (team, tasks) = rig.run(&["claude-1"], CHAIN, MergeMode::NoMerge, None).await;
-    rig.item_where("1.1", "approved", |phase| {
-        matches!(phase, ItemPhase::Approved { .. })
-    })
-    .await;
+    rig.item_where("1.1", "approved", |phase| matches!(phase, ItemPhase::Approved { .. }))
+        .await;
     resume_lead_and_let_it_sleep(&rig, &tasks[0]).await;
     rig.stop().await.unwrap();
     seed_sleep_wakes(&rig, &team);
     rig.github.merged_by_a_human(1);
     rig.start().await;
-    rig.item_where("1.1", "merged", |phase| {
-        matches!(phase, ItemPhase::Done { .. })
-    })
-    .await;
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
     rig.kill().await;
 
     assert_eq!(rig.state().escalations().asleep_wakes(&team), 0);
@@ -134,20 +130,16 @@ async fn the_next_sleep_after_a_merge_wakes_the_lead_first() {
     .await;
     rig.start().await;
     let (team, tasks) = rig.run(&["claude-1"], CHAIN, MergeMode::NoMerge, None).await;
-    rig.item_where("1.1", "approved", |phase| {
-        matches!(phase, ItemPhase::Approved { .. })
-    })
-    .await;
+    rig.item_where("1.1", "approved", |phase| matches!(phase, ItemPhase::Approved { .. }))
+        .await;
     resume_lead_and_let_it_sleep(&rig, &tasks[0]).await;
     rig.stop().await.unwrap();
     rig.wake_sleeping_teams();
     seed_sleep_wakes(&rig, &team);
     rig.github.merged_by_a_human(1);
     rig.start().await;
-    rig.item_where("1.1", "merged", |phase| {
-        matches!(phase, ItemPhase::Done { .. })
-    })
-    .await;
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
     rig.item_where("1.2", "in progress", |phase| {
         matches!(phase, ItemPhase::InProgress { .. })
     })
@@ -171,7 +163,9 @@ async fn the_next_sleep_after_a_merge_wakes_the_lead_first() {
     rig.stop().await.unwrap();
 
     assert!(
-        prompt.as_deref().is_some_and(|text| text.contains("woken for it 1 of 2")),
+        prompt
+            .as_deref()
+            .is_some_and(|text| text.contains("woken for it 1 of 2")),
         "the lead was not woken for the sleeping team; runs: {runs}, log: {log}, notifications: {notifications:?}"
     );
     assert!(
