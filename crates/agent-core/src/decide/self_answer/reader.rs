@@ -284,7 +284,7 @@ fn command_name(word: &str) -> &str {
     word.rsplit_once('/').map_or(word, |(_, name)| name)
 }
 
-/// Whether `stage` is a command that cannot write: `grep`, `head`, `tail`, `wc`, `rg` without `--pre`, or a printing
+/// Whether `stage` is a command that cannot write: `grep`, `cat`, `head`, `tail`, `wc`, `rg` without `--pre`, or a printing
 /// `sed -n` ([`sed_prints_only`]). [`reads_only`] has already refused a line with an expansion.
 fn reads(stage: &[Word]) -> bool {
     let Some((command, args)) = stage.split_first() else {
@@ -292,7 +292,8 @@ fn reads(stage: &[Word]) -> bool {
     };
     // A path such as `./grep` may name any program: only a bare name runs the reader found on the unchanged `PATH`.
     match command.text.as_str() {
-        "grep" | "head" | "tail" | "wc" => true,
+        // `cat` has no option that writes: its only output is the text of its operands on stdout.
+        "cat" | "grep" | "head" | "tail" | "wc" => true,
         // `--pre` runs a command of the caller's choice on every file searched.
         "rg" => !args
             .iter()
