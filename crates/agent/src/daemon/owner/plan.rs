@@ -565,6 +565,23 @@ fn checkout_failures(steps: Vec<&Step>, error: &JudgedCheckoutError) -> Vec<(Ite
         .collect()
 }
 
+/// Preserves each command's failure when its shared launch environment cannot be prepared.
+fn environment_failures(commands: &[(Step, String)], error: &CheckEnvError) -> Vec<(ItemId, JudgementResult)> {
+    let reason = error_chain(error);
+    commands
+        .iter()
+        .map(|(step, command)| {
+            (
+                step.id(),
+                mismatch(
+                    Some(command.clone()),
+                    format!("cannot prepare the environment of the check: {reason}"),
+                ),
+            )
+        })
+        .collect()
+}
+
 /// Whether the check of a step runs something or reads a file of the commit it judges, so that it needs a checkout:
 /// a command that runs, or an `exists` check. The other checks are judged without one.
 fn needs_checkout(check: Option<&Check>, run: &CheckRun<'_>) -> bool {
@@ -1576,16 +1593,7 @@ impl Owner {
             Ok(envs) => envs,
             Err(error) => {
                 judged.close().await;
-                let reason = error_chain(&error);
-                for (step, command) in &commands {
-                    inline.push((
-                        step.id(),
-                        mismatch(
-                            Some(command.clone()),
-                            format!("cannot prepare the environment of the check: {reason}"),
-                        ),
-                    ));
-                }
+                inline.extend(environment_failures(&commands, &error));
                 return self.known_judgements(task, located, run, inline).await;
             }
         };
