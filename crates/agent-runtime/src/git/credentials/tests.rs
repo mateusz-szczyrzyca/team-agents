@@ -131,7 +131,7 @@ async fn daemon_credentials_real_helper_resets_old_credentials() {
             .env("GIT_TERMINAL_PROMPT", "0")
             .env(
                 "GIT_CONFIG_PARAMETERS",
-                "'credential.helper=!printf \"%s\\n\" username=x-access-token password=old-token'",
+                "'credential.helper=!f() { printf \"%s\\n\" username=x-access-token password=old-token; }; f'",
             );
         git.network_environment(GitOperation::Push, Reach::Network, &mut command)
             .await
