@@ -68,7 +68,27 @@ pub struct Turns {
     failed: BTreeSet<AgentName>,
 }
 
+/// Changes to the workers served last, for the daemon's log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PoorChange {
+    /// Workers newly served last.
+    pub deprioritised: Vec<AgentName>,
+    /// Workers restored to ordinary turns.
+    pub restored: Vec<AgentName>,
+}
+
 impl Turns {
+    /// Replaces the workers served last and reports who entered and left the set.
+    pub fn set_poor(&mut self, _poor: BTreeSet<AgentName>) -> PoorChange {
+        PoorChange::default()
+    }
+
+    /// Whether `worker` is served only when no other worker fits.
+    #[must_use]
+    pub fn is_poor(&self, _worker: &AgentName) -> bool {
+        false
+    }
+
     /// Notes that `worker` of `provider` was given a request: the provider's next request goes to the worker after it.
     pub fn served(&mut self, provider: &str, worker: &AgentName) {
         self.last_worker.insert(provider.to_owned(), worker.clone());

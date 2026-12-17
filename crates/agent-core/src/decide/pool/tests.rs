@@ -842,3 +842,66 @@ fn a_second_try_passes_over_workers_whose_last_run_failed() {
     );
     assert_eq!(got.map(|(worker, _)| worker.as_str()), Some("minimax"));
 }
+
+#[test]
+fn a_poor_worker_is_served_after_the_others_of_its_provider() {
+    let workers = pool(&[("a", "provider", false), ("b", "provider", false)]);
+    let mut turns = Turns::default();
+    turns.set_poor(BTreeSet::from([agent("a")]));
+    assert_eq!(
+        next_pool_worker_in_turn(&workers, &requires(&[]), LastServed(None), &turns, RunLimit::Unlimited),
+        Some((name_of(&workers, 1), "provider"))
+    );
+}
+
+#[test]
+fn a_poor_worker_is_served_when_no_other_fits() {
+    let workers = pool(&[("a", "provider", false), ("b", "provider", true)]);
+    let mut turns = Turns::default();
+    turns.set_poor(BTreeSet::from([agent("a")]));
+    assert_eq!(
+        next_pool_worker_in_turn(&workers, &requires(&[]), LastServed(None), &turns, RunLimit::Unlimited),
+        Some((name_of(&workers, 0), "provider"))
+    );
+}
+
+#[test]
+fn set_poor_reports_who_entered_and_who_left() {
+    let mut turns = Turns::default();
+    assert_eq!(
+        turns.set_poor(BTreeSet::from([agent("a")])),
+        PoorChange {
+            deprioritised: vec![agent("a")],
+            restored: vec![]
+        }
+    );
+    assert!(turns.is_poor(&agent("a")));
+    assert_eq!(
+        turns.set_poor(BTreeSet::from([agent("b")])),
+        PoorChange {
+            deprioritised: vec![agent("b")],
+            restored: vec![agent("a")]
+        }
+    );
+    assert!(!turns.is_poor(&agent("a")));
+    assert!(turns.is_poor(&agent("b")));
+    assert_eq!(turns.set_poor(BTreeSet::from([agent("b")])), PoorChange::default());
+    assert_eq!(
+        turns.set_poor(BTreeSet::new()),
+        PoorChange {
+            deprioritised: vec![],
+            restored: vec![agent("b")]
+        }
+    );
+}
+
+#[test]
+fn a_poor_worker_is_served_after_healthy_workers_of_other_providers() {
+    let workers = pool(&[("a", "first", false), ("b", "second", false)]);
+    let mut turns = Turns::default();
+    turns.set_poor(BTreeSet::from([agent("a")]));
+    assert_eq!(
+        next_pool_worker_in_turn(&workers, &requires(&[]), LastServed(None), &turns, RunLimit::Unlimited),
+        Some((name_of(&workers, 1), "second"))
+    );
+}
