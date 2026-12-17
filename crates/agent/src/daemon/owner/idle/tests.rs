@@ -1011,6 +1011,87 @@ async fn a_resumed_task_clears_its_ended_marker() {
 }
 
 #[tokio::test]
+async fn a_held_team_is_not_observed_through_git() {
+    let mut state = idle_pair_state();
+    state
+        .find_task_mut(&task(2))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Paused)
+        .unwrap();
+    let daemon = Daemon::new(&state, None);
+    files(&daemon);
+    let path = daemon.home.worktree_dir(&repo(), &task(1));
+    std::fs::write(path.join(".git"), "gitdir: /does-not-exist-fixture\n").unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7200));
+    owner.check_idle_teams().await.unwrap();
+    assert_eq!(owner.parts.state.teams().len(), 1);
+    assert_eq!(daemon.notifications().len(), 0);
+    assert!(owner.parts.state.team(&team_id(0)).unwrap().idle_watch().is_none());
+}
+
+#[tokio::test]
+async fn a_held_team_keeps_its_previous_heads() {
+    let daemon = Daemon::new(&idle_pair_state(), None);
+    daemon.configure("[limits]\nidle_team_restarts = 0\n");
+    files(&daemon);
+    let path = daemon.home.worktree_dir(&repo(), &task(1));
+    let repository = tempfile::tempdir().unwrap();
+    git(repository.path(), 7000, &["init", "-q", "-b", "main"]);
+    git(
+        repository.path(),
+        7000,
+        &["commit", "--allow-empty", "-qm", "Recent work"],
+    );
+    std::fs::remove_dir_all(&path).unwrap();
+    let initial = format!("agents/current/{}", task(1));
+    git(
+        repository.path(),
+        7000,
+        &["worktree", "add", "-qb", &initial, path.to_str().unwrap()],
+    );
+    agent_runtime::git::identity::capture(&daemon.home, &path).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7200));
+    owner.check_idle_teams().await.unwrap();
+    let (observed_heads, observed_activity) = {
+        let watch = owner.parts.state.team(&team_id(0)).unwrap().idle_watch().unwrap();
+        assert!(!watch.heads.is_empty());
+        (watch.heads.clone(), watch.last_activity)
+    };
+
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Paused)
+        .unwrap();
+    git(&path, 7100, &["commit", "--allow-empty", "-qm", "Work while paused"]);
+    daemon.clock.advance(time::Duration::seconds(100));
+    owner.check_idle_teams().await.unwrap();
+    {
+        let watch = owner.parts.state.team(&team_id(0)).unwrap().idle_watch().unwrap();
+        assert_eq!(watch.heads, observed_heads);
+        assert_eq!(watch.last_activity, observed_activity);
+    }
+
+    {
+        let (_, mut member) = owner.parts.state.find_task_mut(&task(1)).unwrap();
+        member.transition(TaskStatus::Queued).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member.transition(TaskStatus::Waiting).unwrap();
+    }
+    daemon.clock.advance(time::Duration::seconds(100));
+    owner.check_idle_teams().await.unwrap();
+    let watch = owner.parts.state.team(&team_id(0)).unwrap().idle_watch().unwrap();
+    assert_ne!(watch.heads, observed_heads);
+    assert_eq!(watch.last_activity, at(7400));
+}
+
+#[tokio::test]
 async fn a_team_whose_member_the_harness_stopped_is_removed_when_idle() {
     use agent_core::state::{IdleCause, StopCause};
     let mut state = idle_pair_state();

@@ -9,16 +9,30 @@ use std::str::FromStr;
 
 impl Owner {
     /// All local task branches and worktree HEADs contribute to the durable observation.
-    pub(super) async fn observe_idle(&self, team: &Team, now: Timestamp) -> Result<(IdleWatch, Hold), Failure> {
+    /// A held team is not read through git and yields `None` when it has no earlier watch.
+    pub(super) async fn observe_idle(&self, team: &Team, now: Timestamp) -> Result<(Option<IdleWatch>, Hold), Failure> {
         let hold = self.idle_hold(team, now)?;
-        let mut recorded = if hold == Hold::Running {
-            now
-        } else {
-            recorded_activity(team)
-        };
+        if hold != Hold::None {
+            // A held team keeps its previous heads, so a pause neither moves its activity time nor
+            // reads a worktree the human may be repairing. Without an earlier watch its heads are
+            // unknown; an empty record would make the first free scan count the whole history as new activity.
+            let Some(previous) = team.idle_watch() else {
+                return Ok((None, hold));
+            };
+            let recorded = if hold == Hold::Running {
+                now
+            } else {
+                recorded_activity(team)
+            };
+            let heads = previous.heads.clone();
+            return Ok((Some(IdleWatch::observe(Some(previous), recorded, now, heads)), hold));
+        }
+        let mut recorded = recorded_activity(team);
         let mut heads = BTreeMap::new();
         let tasks = tasks_of(team);
         let mut branches = branches_of(team)?;
+        // The last worktree's Git reads the branch tips once for the whole team.
+        let mut last_git = None;
         for member in team
             .crew()
             .roster()
@@ -51,6 +65,10 @@ impl Owner {
                     branches.insert(branch);
                 }
             }
+            last_git = Some(git);
+        }
+        // All worktrees of a team share one repository, so the branch tips are the same from any of them.
+        if let Some(git) = last_git {
             for branch in &branches {
                 if let Some(head) = git
                     .branch_tip(branch)
@@ -66,6 +84,6 @@ impl Owner {
                 }
             }
         }
-        Ok((IdleWatch::observe(team.idle_watch(), recorded, now, heads), hold))
+        Ok((Some(IdleWatch::observe(team.idle_watch(), recorded, now, heads)), hold))
     }
 }

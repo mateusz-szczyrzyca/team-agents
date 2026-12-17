@@ -25,13 +25,18 @@ impl Owner {
         let teams: Vec<_> = self.parts.state.teams().iter().map(|team| team.id().clone()).collect();
         // Observe every team first: the observations of a scan do not depend on which removals the cap allows.
         let mut due: Vec<(Timestamp, TeamId)> = Vec::new();
+        // A scan that sees any team saves once after the loop. Earlier scans saved after each team, so
+        // the state file was rewritten every scan; a held team records no watch, so it cannot be the signal.
+        let save_after_scan = !teams.is_empty();
         for id in teams {
             let Some(team) = self.parts.state.team(&id) else {
                 continue;
             };
             let observation = self.observe_idle(team, now).await;
             let (watch, hold) = match observation {
-                Ok(observation) => observation,
+                Ok((Some(watch), hold)) => (watch, hold),
+                // A held team has nothing to record yet; a held team is never removed.
+                Ok((None, _)) => continue,
                 Err(failure) => {
                     if team.idle_watch().is_none() {
                         let watch = IdleWatch::observe(None, recorded_activity(team), now, BTreeMap::new());
@@ -48,10 +53,13 @@ impl Owner {
             if let Some(mut team) = self.parts.state.team_mut(&id) {
                 team.record_idle_watch(watch);
             }
-            self.save().await?;
             if decision == Decision::Remove {
                 due.push((idle_since, id));
             }
+        }
+        // One save for the whole scan: the watches are in memory, and a failed save still fails the scan.
+        if save_after_scan {
+            self.save().await?;
         }
         // Untried teams go first, idlest first; refusals must not consume the cap before every team is reached.
         // Retry the least recently attempted teams first, including persisted refusals after a restart.
