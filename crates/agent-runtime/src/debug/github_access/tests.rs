@@ -49,3 +49,21 @@ fn github_access_debug_sees_account_secrets_and_public_account_overrides() {
         "github: agents inherit; warning: agents hold the daemon's GitHub token"
     );
 }
+
+#[test]
+fn github_access_debug_labels_its_configured_only_comparison() {
+    let config = Config::from_toml_str("[agents.one]\ncli = 'claude'\n[tiers]\nnormal = ['one']").unwrap();
+    let secrets = Secrets::parse(
+        "github_token = 'daemon-write'\n[agent_env]\nGH_TOKEN = 'daemon-write'",
+        0o600,
+    )
+    .unwrap();
+    assert_eq!(
+        configured_line(&config, &secrets),
+        "github: agents inherit; warning: agents hold the daemon's GitHub token; configured credentials only"
+    );
+    assert_eq!(
+        configured_line(&config, &Secrets::default()),
+        "github: agents inherit; configured credentials only"
+    );
+}

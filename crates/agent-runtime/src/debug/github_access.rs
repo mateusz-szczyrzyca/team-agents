@@ -23,6 +23,11 @@ pub(super) fn line(
     format!("github: agents {access}{warning}")
 }
 
+/// Reports only configured credentials because this CLI cannot observe the daemon's inherited environment.
+pub(super) fn configured_line(config: &Config, secrets: &Secrets) -> String {
+    line(config, secrets, std::iter::empty())
+}
+
 /// Compares effective agent credentials after account overrides, including inherited variables.
 fn holds_daemon_token(
     config: &Config,

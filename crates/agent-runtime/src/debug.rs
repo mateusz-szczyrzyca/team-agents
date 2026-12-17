@@ -728,7 +728,7 @@ fn observe_accounts(collection: &mut collect::Collection, text: &str, secrets: &
     match agent_core::config::Config::from_toml_str(text) {
         Ok(config) => {
             collection.require_token = Some(config.control().require_token());
-            collection.github_access = Some(github_access::line(&config, secrets, std::env::vars_os()));
+            collection.github_access = Some(github_access::configured_line(&config, secrets));
             collection.accounts = agent_core::account_view::account_views(&config, secrets);
             let verify = config.verify();
             // The census is its own line: the `verify:` line keeps its shape for the tools that read it.
