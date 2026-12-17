@@ -1911,4 +1911,53 @@ async fn a_triage_report_is_rated_by_the_harness_through_the_real_bus() {
         "the request's verdict is used: {:?}",
         record.verdict
     );
+
+    // The holder's next plan step goes out once the report is rated: the bus refuses a step while a result of the
+    // requester is unrated.
+    let plan = worktree.join(".agent/plan.md");
+    std::fs::create_dir_all(worktree.join(".agent")).unwrap();
+    std::fs::write(
+        &plan,
+        "Write files.\n\n1. Work\n[ ] 1.1 Write the first file\n    By: worker\n    Files: first.txt\n    Check: exists first.txt\n",
+    )
+    .unwrap();
+    // The worker hands its request back as done, which frees it for the next step.
+    owner
+        .parts
+        .bus
+        .helper_set(
+            request,
+            &agent_runtime::agentbus::DelegationUpdate {
+                status: Some(DelegationStatus::Done),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    // The bus asks the dispatcher whether the plan step is valid: a fake that accepts it, as the daemon's own check does.
+    let fake = daemon.home.root().join("agent-check");
+    std::fs::write(&fake, "#!/bin/sh\ncase \"$1\" in\n_delegation-check) printf 'ACCEPTED\\nThe marked step.\\n';;\n_dispatch-helpers) exit 0;;\nesac\n").unwrap();
+    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let next = Delegation {
+        dispatcher: Program::from_str(fake.to_str().unwrap()).unwrap(),
+        step: Some(agent_runtime::agentbus::StepRequest {
+            plan: AbsolutePath::from_str(plan.to_str().unwrap()).unwrap(),
+            step: "1.1".parse().unwrap(),
+            files: "first.txt".to_owned(),
+            check: "exists first.txt".to_owned(),
+            doing: "Write the first file".to_owned(),
+            goal: "Work".to_owned(),
+            steps: "Write first.txt".to_owned(),
+            returns: "The file".to_owned(),
+        }),
+        request: "Work on 1.1".to_owned(),
+        ..delegation.clone()
+    };
+    let next_request = owner
+        .parts
+        .bus
+        .delegate_with_workers(&next, &["glm-2".parse().unwrap()])
+        .await
+        .expect("the holder's next step goes out after its report is rated");
+    assert_ne!(next_request, request);
 }
