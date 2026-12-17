@@ -540,10 +540,7 @@ fn an_open_round_line_ends_with_its_worker_time() {
         },
     );
 
-    assert_eq!(
-        told.of(&round),
-        "  started 2026-11-11 19:15, workers 8m of 48m (16%)"
-    );
+    assert_eq!(told.of(&round), "  started 2026-11-11 19:15, workers 8m of 48m (16%)");
 }
 
 #[test]
