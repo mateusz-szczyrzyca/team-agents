@@ -2030,7 +2030,7 @@ last until expiry or manual release. Releasing these bus records is a separate f
 
 **Automatic idle removal:** by default, the daemon checks at startup and once per minute and removes a team
 after two hours without a run or new commit. It uses the same bundle, cleanup and notification safeguards as
-`agent remove`, including for document and artwork teams. Running work and checks, human pause/stop, quota or
+`agent remove`, including for document and artwork teams. Running work and checks, a pause or stop by the human (a member the harness stopped protects the team only while one of its rounds is open), quota or
 rate-limit reset waits, and accepted claims waiting for another team's pull request to merge protect the team.
 Work queued for an agent, including provider retries and rounds awaiting a free investigator, also protects the team.
 An unanswered question does not protect it. Idle teams are removed **without starting replacements**;
