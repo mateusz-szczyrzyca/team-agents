@@ -1731,28 +1731,6 @@ async fn an_agents_own_look_up_report_is_not_rated_by_the_harness() {
     assert_eq!(count, 0, "{rows:?}");
 }
 
-/// Runs one git command in `dir` with a fixed identity, and fails the test when git does.
-fn run_git(dir: &Path, args: &[&str]) {
-    let output = std::process::Command::new("git")
-        .current_dir(dir)
-        .args([
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
 /// Registers the team of the pair in the bus: `claude-1` leads it and `claude-2` is its member, so the bus delivers to the
 /// requester.
 async fn register_pair_team(owner: &super::super::Owner, daemon: &super::super::fixture::Daemon) {
@@ -1799,12 +1777,12 @@ fn member_worktree_on_its_branch(daemon: &super::super::fixture::Daemon) -> std:
 
     let source = daemon.home.root().join("source-repo");
     std::fs::create_dir_all(&source).unwrap();
-    run_git(&source, &["init", "-q", "-b", "main"]);
-    run_git(&source, &["commit", "-q", "--allow-empty", "-m", "Start"]);
+    git(&source, &["init", "-q", "-b", "main"]);
+    git(&source, &["commit", "-q", "--allow-empty", "-m", "Start"]);
     let worktree = daemon.home.worktree_dir(&repo(), &task(1));
     std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
     let branch = format!("agents/claude-1/{}-1.1", task(1));
-    run_git(
+    git(
         &source,
         &["worktree", "add", "-q", "-b", &branch, worktree.to_str().unwrap()],
     );
