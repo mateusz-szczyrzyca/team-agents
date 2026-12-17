@@ -1849,6 +1849,16 @@ and last context, tool calls and their outcomes, and commit cuts logged for its 
 without usage or step outcomes remain readable without migration. Related tables are read in one
 snapshot with no query per run, and the database is never changed.
 
+The read-only `Reader::worker_request_outcomes(newest)` returns the newest worker-request endings in write order,
+skipping rows without a worker, request or outcome. Databases before daemon logs return an empty list; the query
+changes no schema or stored data. The pure worker-quality decision judges `brought` and `report` as good, `again`
+and `returned` as bad, and excludes conflicts and interruptions. A holder's `corrected` or `discarded` rating makes
+a judged result bad. `[workers] judge_last` (default `10`, `0` disables judgement) selects each worker's recent window;
+`poor_percent` (default `50`, from `1` to `100`) sets the bad share that puts a worker last, with at least four judged
+results required. Pool selection still serves such a worker when no other free worker fits. Both settings are
+optional, so existing configuration files remain valid. Refreshing this decision in the daemon is a separate
+integration step.
+
 Schema 66 adds `run_stop_causes` (`run`, `cause`): why the harness stopped a run. A run without a row
 was stopped by the human or ended otherwise; stopped runs from older databases keep no cause when upgraded.
 
