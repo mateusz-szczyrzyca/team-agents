@@ -193,6 +193,12 @@ pub enum TeamPrompt {
     /// The message to a member whose failed gate is given to a worker to read: it waits for the worker's report
     /// (`head`, `log`, `request`).
     GateEndedTriage,
+    /// The request a worker gets to check a round's diff against the repository's checklist before the review: it
+    /// answers with the flags only (`title`, `checklist`, `base`, `head`).
+    ReviewChecklistRequest,
+    /// The message to the lead with the worker's checklist report, before its round goes to the review
+    /// (`title`, `report`).
+    ReviewChecklistReport,
 }
 
 impl TeamPrompt {
@@ -284,6 +290,8 @@ impl TeamPrompt {
         Self::GateEndedAfterRun,
         Self::GateTriageRequest,
         Self::GateEndedTriage,
+        Self::ReviewChecklistRequest,
+        Self::ReviewChecklistReport,
     ];
 
     /// Where the text is, who reads it and which variables it uses.
@@ -567,6 +575,16 @@ impl TeamPrompt {
                 "harness/team/gate-ended-triage.md",
                 Audience::Model,
                 &["head", "log", "request"],
+            ),
+            Self::ReviewChecklistRequest => PromptSpec::new(
+                "harness/team/review-checklist-request.md",
+                Audience::Model,
+                &["title", "checklist", "base", "head"],
+            ),
+            Self::ReviewChecklistReport => PromptSpec::new(
+                "harness/team/review-checklist-report.md",
+                Audience::Model,
+                &["title", "report"],
             ),
         }
     }
