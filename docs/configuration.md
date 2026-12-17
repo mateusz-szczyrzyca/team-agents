@@ -5,6 +5,7 @@ The Rust `agent` (see [`architecture.md`](architecture.md)) reads two files from
 | File | Holds | Rules |
 |---|---|---|
 | `agents.toml` | which agents and investigators exist, how they are run, limits, identity, notifications, the dashboard, the repositories | no secrets; [`config/agents.example.toml`](../config/agents.example.toml) is the template to copy |
+| `run-config/agents.toml` | the copy of `agents.toml` the daemon wrote at its start; the commit guard and the other in-run checks read it; do not edit it — edit `agents.toml` and restart the daemon | — |
 | `secrets.toml` | the GitHub token and the environment variables of the processes the harness starts | mode `0600`, never logged, never shown in an error |
 
 This page is the reference for both, and lists the decisions in them that are expensive to change once installations
