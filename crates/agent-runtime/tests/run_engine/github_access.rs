@@ -82,3 +82,47 @@ async fn github_access_fake_cli_gets_effective_account_policy_without_internal_m
         }
     }
 }
+
+#[tokio::test]
+async fn github_access_read_token_is_redacted_before_history_rows_and_bytes_are_written() {
+    use agent_core::history::{MaxTextBytes, Record, Step};
+    use agent_runtime::history::{History, HistoryDb, Reader, Setup, TracingReporter};
+
+    let env = github_env("read").await;
+    let run = "run-20261112-100001-r1r1".parse().unwrap();
+    let seeded = crate::activity_support::start(&env.home, env.task.clone(), run);
+    seeded.writer.close().unwrap();
+    let secrets = Secrets::parse("github_read_token = 'read-token-λ'", 0o600).unwrap();
+    let started = History::start_with_secrets(
+        HistoryDb::open(&env.home.history_file(), MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: 100.try_into().unwrap(),
+        },
+        secrets,
+    )
+    .unwrap();
+    started.history.record(Record::Step(Box::new(Step {
+        run: "run-20261112-100001-r1r1".parse().unwrap(),
+        number: 1.try_into().unwrap(),
+        at: now(),
+        event: agent_core::cli::ActivityEvent::Text("read-token-λ".to_owned()),
+    })));
+    started.writer.close().unwrap();
+
+    let steps = Reader::open(&env.home.history_file())
+        .unwrap()
+        .steps_of_task(&env.task)
+        .unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(
+        steps.first().unwrap().value.event,
+        agent_core::cli::ActivityEvent::Text("[REDACTED]".to_owned())
+    );
+    let bytes = std::fs::read(env.home.history_file()).unwrap();
+    assert!(
+        !bytes
+            .windows("read-token-λ".len())
+            .any(|part| part == "read-token-λ".as_bytes())
+    );
+}
