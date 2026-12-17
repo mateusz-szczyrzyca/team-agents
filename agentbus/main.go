@@ -84,6 +84,12 @@ type Presence struct {
 	PID      int       `json:"pid"`       // PID of the agent's agentbus process (liveness check)
 }
 
+// Waiter is a task that was refused a held reservation (TAKEN) and is woken when the reservation is freed.
+type Waiter struct {
+	Agent string `json:"agent"` // waiting agent name
+	Task  string `json:"task"`  // waiting task ID
+}
+
 // Reservation marks a shared resource (debug probe, serial port, test host, ...) as taken.
 // It is released explicitly, or automatically when the holding agent disappears.
 type Reservation struct {
@@ -96,6 +102,8 @@ type Reservation struct {
 	// keeps one presence per agent name, so the holder's own process tells when it is gone. 0 in a reservation of
 	// an older version: it is held while the agent has a presence.
 	PID int `json:"pid,omitempty"`
+	// Waiters are tasks that were refused this reservation while it was held; they are woken when it is freed.
+	Waiters []Waiter `json:"waiters,omitempty"`
 }
 
 // Investigation is a request handled by an investigator (an advanced, expensive model):
