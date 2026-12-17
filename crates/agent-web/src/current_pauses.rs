@@ -107,6 +107,7 @@ pub(crate) async fn block(home: &Home, state: &State, zone: Zone) -> Markup {
 /// Why the configuration could not be read, without the path of the home: the page may be read from another machine.
 pub(crate) fn settings_reason(error: &SettingsError) -> &'static str {
     match error {
+        SettingsError::GithubAccess(_) => "",
         SettingsError::MissingConfig { .. } => "there is no agents.toml",
         SettingsError::Read { .. } => "a configuration file cannot be read",
         SettingsError::NotUtf8 { .. } => "a configuration file is not UTF-8 text",
@@ -273,3 +274,6 @@ fn render_row(html: &mut Html, zone: Zone, now: Timestamp, config: Option<&Confi
 fn link(html: &mut Html, url: &str, text: &str) {
     html.raw("<a href=\"").attr(url).raw("\">").text(text).raw("</a>");
 }
+
+#[cfg(test)]
+mod tests;
