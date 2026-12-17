@@ -193,14 +193,14 @@ pub(super) fn reads_only(line: &str, names: impl Fn(&str) -> bool) -> bool {
 
 /// Returns `line` without its unquoted words that only duplicate stdout or stderr or send a descriptor to `/dev/null`
 /// (see [`is_harmless_redirection`]), so that [`OPAQUE`] does not count them as writes. A word counts only when it
-/// stands alone as a whole word: whitespace (or the line's start or end) on both sides, and no quote, backslash or
+/// stands alone as a whole word: a space or a tab (or the line's start or end) on both sides, and no quote, backslash or
 /// other operator touching it. Anything else is copied as it is, so a `>` that is quoted, escaped, glued to another
 /// word or operator, or followed by another `>` still refuses the line. The whitespace around a dropped word stays in
 /// the line, so the words on its two sides stay apart.
 fn without_harmless_redirections(line: &str) -> String {
     let mut kept = String::with_capacity(line.len());
     let mut quote = Quote::None;
-    // Whether the character before the current one is an unquoted, unescaped whitespace (or the line's start): only
+    // Whether the character before the current one is an unquoted, unescaped blank (or the line's start): only
     // then can a word that follows stand alone.
     let mut after_space = true;
     let mut chars = line.chars().peekable();
@@ -245,13 +245,13 @@ fn without_harmless_redirections(line: &str) -> String {
                     while let Some(next) = chars.next_if(|next| is_word_char(*next)) {
                         word.push(next);
                     }
-                    let alone_after = chars.peek().is_none_or(|next| next.is_whitespace());
+                    let alone_after = chars.peek().is_none_or(|next| is_blank(*next));
                     if !(space_before && alone_after && is_harmless_redirection(&word)) {
                         kept.push_str(&word);
                     }
                 }
                 _ => {
-                    after_space = ch.is_whitespace();
+                    after_space = is_blank(ch);
                     kept.push(ch);
                 }
             },
@@ -386,4 +386,10 @@ fn script_prints_only(script: &str) -> bool {
         }
     }
     true
+}
+
+/// Whether `ch` is a blank that separates shell words: a space or a tab. Bash takes no other whitespace as a
+/// separator, so a Unicode space or a carriage return next to a redirection leaves the redirection glued to its word.
+fn is_blank(ch: char) -> bool {
+    matches!(ch, ' ' | '\t')
 }
