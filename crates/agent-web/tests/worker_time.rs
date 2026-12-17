@@ -1,7 +1,4 @@
 //! Round and team pages state the worker time of an open round's coding runs.
-//!
-//! The helpers are copies of the ones in `pool_workers.rs` (that file's helpers must stay untouched).
-//! The feature is not implemented yet: these tests are its RED specification.
 
 use std::error::Error;
 use std::path::Path;
@@ -158,7 +155,7 @@ async fn round_page_without_coding_runs_shows_no_worker_time() -> Result<(), Box
         "2026-11-11T19:05:00Z",
         Tier::Investigator,
         Role::Reviewer,
-        &[],
+        &[ROUND],
     )?)?;
     let (status, body) = get(home.path(), &format!("/round/{ROUND}")).await?;
     assert_eq!(status, StatusCode::OK);
@@ -172,8 +169,13 @@ async fn team_page_shows_worker_time_of_an_open_round() -> Result<(), Box<dyn Er
     let (status, body) = get(home.path(), &format!("/team/{TEAM}")).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body.matches(WORKER_TIME).count(), 1);
-    // In the row of the round, or directly the text that follows it.
-    let row = body
+    // Scope to the Rounds table: the Items table above it also links to the round,
+    // so a raw split on the href would match that earlier row.
+    let rounds_table = body
+        .split("id=\"round-list\"")
+        .nth(1)
+        .ok_or("no rounds table on the team page")?;
+    let row = rounds_table
         .split(&format!("href=\"/round/{ROUND}\""))
         .nth(1)
         .and_then(|rest| {
