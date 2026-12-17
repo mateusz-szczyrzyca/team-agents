@@ -123,11 +123,7 @@ async fn load_config_prefers_the_run_config_copy() {
     let home = home_in(&dir);
     std::fs::write(home.config_file(), config_with_check_refuse("from-agents-toml")).unwrap();
     std::fs::create_dir_all(home.run_config_dir()).unwrap();
-    std::fs::write(
-        home.run_config_file(),
-        config_with_check_refuse("from-run-config"),
-    )
-    .unwrap();
+    std::fs::write(home.run_config_file(), config_with_check_refuse("from-run-config")).unwrap();
 
     let config = super::Settings::load_config(&home)
         .await
@@ -157,11 +153,7 @@ async fn load_config_falls_back_to_agents_toml_when_the_copy_is_unreadable() {
     let home = home_in(&dir);
     std::fs::write(home.config_file(), config_with_check_refuse("from-agents-toml")).unwrap();
     std::fs::create_dir_all(home.run_config_dir()).unwrap();
-    std::fs::write(
-        home.run_config_file(),
-        config_with_check_refuse("from-run-config"),
-    )
-    .unwrap();
+    std::fs::write(home.run_config_file(), config_with_check_refuse("from-run-config")).unwrap();
     std::fs::set_permissions(home.run_config_file(), std::fs::Permissions::from_mode(0o000)).unwrap();
 
     let config = super::Settings::load_config(&home)
