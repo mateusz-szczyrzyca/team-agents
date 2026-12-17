@@ -136,11 +136,12 @@ impl Settings {
     /// The same [`SettingsError`] variants as [`Settings::load`].
     pub async fn load_with_config_text(home: &Home) -> Result<(Self, String), SettingsError> {
         let config_path = home.config_file();
-        let config_file = read_text(&config_path, MAX_CONFIG_BYTES)
-            .await?
-            .ok_or_else(|| SettingsError::MissingConfig {
-                path: config_path.clone(),
-            })?;
+        let config_file =
+            read_text(&config_path, MAX_CONFIG_BYTES)
+                .await?
+                .ok_or_else(|| SettingsError::MissingConfig {
+                    path: config_path.clone(),
+                })?;
         let config = Config::from_toml_str(&config_file.text).map_err(|source| SettingsError::Config {
             path: config_path.clone(),
             source,
