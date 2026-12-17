@@ -8,8 +8,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use agent_core::config::{AbsolutePath, RepoName, Secrets};
-use agent_core::ids::AgentName;
 use agent_core::history::MaxTextBytes;
+use agent_core::ids::AgentName;
 use agent_core::log::{LogEvent, LogLevel};
 use agent_core::protocol::{Client, Command, GateRequest, Reply};
 use agent_core::state::{GateOutcome, GateTree, RunEnd};
