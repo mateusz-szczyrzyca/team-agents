@@ -1056,6 +1056,7 @@ impl Owner {
                 None
             }
             Ok(Attempt::Held(super::checks::Held::Waiting | super::checks::Held::Notify)) => Some(Obligation::Human),
+            Ok(Attempt::Held(super::checks::Held::Checklist)) => Some(Obligation::Review),
             Ok(
                 Attempt::Held(super::checks::Held::WakeLead)
                 | Attempt::SentBack { .. }
@@ -1432,6 +1433,9 @@ impl Owner {
             pr: remote.number,
             description: &remote.body,
         };
+        if let Some(held) = self.checklist_before_review(site, &reviewing, "first round", now).await? {
+            return Ok(Attempt::Held(held));
+        }
         if let Some(held) = self.check_before_review(site, &reviewing, now).await? {
             return Ok(Attempt::Held(held));
         }
@@ -1649,6 +1653,13 @@ impl Owner {
             pr: pr.number,
             description: &before.body,
         };
+        let pass = self.fix_passes_of(site.team, fixing).max(1);
+        if let Some(held) = self
+            .checklist_before_review(site, &reviewing, &format!("fix pass {pass}"), now)
+            .await?
+        {
+            return Ok(Attempt::Held(held));
+        }
         if let Some(held) = self.check_before_review(site, &reviewing, now).await? {
             return Ok(Attempt::Held(held));
         }
@@ -2644,6 +2655,7 @@ impl Owner {
                     | PublishError::Store(_)
                     | PublishError::Text(_)
                     | PublishError::Render(_)
+                    | PublishError::TeamText(_)
                     | PublishError::Variable(_)
                     | PublishError::Round(_)
                     | PublishError::RepoGone { .. }
