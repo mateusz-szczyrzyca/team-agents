@@ -995,6 +995,11 @@ pub(super) struct RefusalHandled {
     pub(super) notice: Notice,
 }
 
+/// The path of the test lock file from `TEST_LOCK_FILE`, or the default lock path.
+fn default_test_lock_file() -> PathBuf {
+    std::env::var_os("TEST_LOCK_FILE").map_or_else(|| PathBuf::from(test_lock::DEFAULT_LOCK_FILE), PathBuf::from)
+}
+
 impl Owner {
     /// The refusal for a task that is not in the state: a pool worker's task, which only `self.serving` knows, is
     /// named as one, so that the human is sent to `agent status --running` instead of being told it does not exist.
@@ -1075,8 +1080,7 @@ impl Owner {
             member_finished_tips: HashMap::new(),
             commit_cut: HashSet::new(),
             logged_tip_folds: HashSet::new(),
-            test_lock_file: std::env::var_os("TEST_LOCK_FILE")
-                .map_or_else(|| PathBuf::from(test_lock::DEFAULT_LOCK_FILE), PathBuf::from),
+            test_lock_file: default_test_lock_file(),
             context_told: HashMap::new(),
             looks: BTreeSet::new(),
             watcher,

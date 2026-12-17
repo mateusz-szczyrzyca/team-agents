@@ -79,21 +79,22 @@ pub(in crate::daemon::owner) fn log_not_reported(
     outcome: Outcome,
     error: Option<&str>,
 ) {
-    match request {
-        Some(request) => tracing::info!(
+    if let Some(request) = request {
+        tracing::info!(
             event = LogEvent::ReviewChecklistEnded.as_str(),
             task = %task,
             request = %request,
             outcome = outcome.as_str(),
             "the checklist of a round ended and the round goes on"
-        ),
-        None => tracing::info!(
+        );
+    } else {
+        tracing::info!(
             event = LogEvent::ReviewChecklistEnded.as_str(),
             task = %task,
             outcome = outcome.as_str(),
             error = error.unwrap_or_default(),
             "the checklist of a round was not asked and the round goes on"
-        ),
+        );
     }
 }
 
@@ -197,7 +198,7 @@ impl Owner {
                 source,
             })?;
         let found = newest_checklist(&entries, &lead.task, &title);
-        let state = match found {
+        let status = match found {
             None => ChecklistState::NotAsked,
             Some(entry) if finished(entry.status).is_some() => ChecklistState::Ended,
             Some(entry) => ChecklistState::Out {
@@ -207,7 +208,7 @@ impl Owner {
                     .and_then(|(asked, _)| minutes_since(now, *asked)),
             },
         };
-        match checklist_step(state, limit) {
+        match checklist_step(status, limit) {
             ChecklistStep::Publish => {
                 if let Some(entry) = found {
                     self.end_checklist(&lead.task, entry);
@@ -223,7 +224,7 @@ impl Owner {
                     items: &items,
                     stage,
                 };
-                self.ask_checklist(site, reviewing, &ask, now).await
+                Box::pin(self.ask_checklist(site, reviewing, &ask, now)).await
             }
         }
     }

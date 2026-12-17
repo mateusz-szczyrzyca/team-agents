@@ -1056,7 +1056,7 @@ impl Owner {
                 None
             }
             Ok(Attempt::Held(super::checks::Held::Waiting | super::checks::Held::Notify)) => Some(Obligation::Human),
-            Ok(Attempt::Held(super::checks::Held::Checklist)) => Some(Obligation::Review),
+            Ok(Attempt::Held(super::checks::Held::Checklist)) | Err(_) => Some(Obligation::Review),
             Ok(
                 Attempt::Held(super::checks::Held::WakeLead)
                 | Attempt::SentBack { .. }
@@ -1065,7 +1065,6 @@ impl Owner {
                 | Attempt::NotJoined { .. }
                 | Attempt::ForeignCommits { .. },
             ) => Some(Obligation::LeadCorrection),
-            Err(_) => Some(Obligation::Review),
         };
         if let Some(obligation) = obligation {
             for round in rounds {
@@ -1433,13 +1432,7 @@ impl Owner {
             pr: remote.number,
             description: &remote.body,
         };
-        if let Some(held) = self
-            .checklist_before_review(site, &reviewing, "first round", now)
-            .await?
-        {
-            return Ok(Attempt::Held(held));
-        }
-        if let Some(held) = self.check_before_review(site, &reviewing, now).await? {
+        if let Some(held) = Box::pin(self.check_before_publish(site, &reviewing, "first round", now)).await? {
             return Ok(Attempt::Held(held));
         }
         self.finalize_opened_pull(site, &ids, ready, &remote).await?;
@@ -1453,6 +1446,20 @@ impl Owner {
             carried: remote.head,
             items: ids,
         }))
+    }
+
+    /// Runs the worker's checklist and then the checks before the review; returns the first hold.
+    async fn check_before_publish(
+        &mut self,
+        site: Site<'_>,
+        reviewing: &Reviewing<'_>,
+        stage: &str,
+        now: Timestamp,
+    ) -> Result<Option<super::checks::Held>, PublishError> {
+        if let Some(held) = Box::pin(self.checklist_before_review(site, reviewing, stage, now)).await? {
+            return Ok(Some(held));
+        }
+        self.check_before_review(site, reviewing, now).await
     }
 
     /// Whether the update of a pull request whose items `fixing` are fixed waits: the lead's fix response to the pull
@@ -1657,13 +1664,8 @@ impl Owner {
             description: &before.body,
         };
         let pass = self.fix_passes_of(site.team, fixing).max(1);
-        if let Some(held) = self
-            .checklist_before_review(site, &reviewing, &format!("fix pass {pass}"), now)
-            .await?
-        {
-            return Ok(Attempt::Held(held));
-        }
-        if let Some(held) = self.check_before_review(site, &reviewing, now).await? {
+        let stage = format!("fix pass {pass}");
+        if let Some(held) = Box::pin(self.check_before_publish(site, &reviewing, &stage, now)).await? {
             return Ok(Attempt::Held(held));
         }
         let branches = agent_core::decide::publish::PublicationBranches {
