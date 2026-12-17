@@ -7,6 +7,7 @@ mod activity_support;
 #[cfg(test)]
 mod run_engine {
     mod control_tokens;
+    mod github_access;
     use std::collections::BTreeMap;
     use std::num::NonZeroUsize;
     use std::path::{Path, PathBuf};

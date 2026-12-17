@@ -166,6 +166,8 @@ pub struct CheckContext<'a> {
     pub check_refuse: &'a [String],
     /// Environment variables for command checks.
     pub envs: &'a [(String, String)],
+    /// Inherited variables removed before the command environment is installed.
+    pub remove: &'a [agent_core::config::EnvName],
 }
 
 /// The result of executing a step check.
@@ -747,6 +749,7 @@ fn prepare_process_spec_with_script(
             daemon_ticks.to_string(),
         ],
         env: env_map,
+        remove: context.remove.to_vec(),
         working_dir,
         stdout_file: log_path.clone(),
         stderr_file: log_path,

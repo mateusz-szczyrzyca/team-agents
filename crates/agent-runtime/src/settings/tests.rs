@@ -107,3 +107,55 @@ async fn load_config_reads_agents_toml_without_opening_secrets_toml() {
 
     assert!(config.repo(&"team-agents".parse().unwrap()).is_some());
 }
+
+#[test]
+fn github_access_keys_default_and_validate_the_read_secret() {
+    use agent_core::config::{AgentAccess, GithubAccessError, Secrets};
+    let default = Config::from_toml_str(BASE_CONFIG).unwrap();
+    assert_eq!(default.github().agent_access, AgentAccess::Inherit);
+    for (mode, expected) in [
+        ("inherit", AgentAccess::Inherit),
+        ("read", AgentAccess::Read),
+        ("none", AgentAccess::None),
+    ] {
+        let config = Config::from_toml_str(&format!("{BASE_CONFIG}\n[github]\nagent_access = {mode:?}\n")).unwrap();
+        assert_eq!(config.github().agent_access, expected);
+        let result = config.github().check_secrets(&Secrets::default());
+        assert_eq!(
+            result,
+            if expected == AgentAccess::Read {
+                Err(GithubAccessError)
+            } else {
+                Ok(())
+            }
+        );
+        let secrets = Secrets::parse("github_read_token = 'read-credential-λ'", 0o600).unwrap();
+        assert_eq!(
+            secrets.github_read_token().map(agent_core::config::Secret::expose),
+            Some("read-credential-λ")
+        );
+        assert_eq!(config.github().check_secrets(&secrets), Ok(()));
+    }
+}
+
+#[tokio::test]
+async fn github_access_read_is_refused_when_loading_without_a_secret() {
+    use agent_core::config::AbsolutePath;
+    use std::str::FromStr;
+    let dir = tempfile::tempdir().unwrap();
+    let root = AbsolutePath::from_str(dir.path().to_str().unwrap()).unwrap();
+    let home = crate::store::Home::new(&root);
+    std::fs::write(
+        home.config_file(),
+        format!("{BASE_CONFIG}\n[github]\nagent_access = 'read'\n"),
+    )
+    .unwrap();
+    let loaded = super::Settings::load(&home).await;
+    assert!(
+        matches!(
+            loaded,
+            Err(SettingsError::GithubAccess(agent_core::config::GithubAccessError))
+        ),
+        "read access must not start without its own credential"
+    );
+}

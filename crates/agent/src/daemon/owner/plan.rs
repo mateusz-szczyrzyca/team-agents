@@ -449,6 +449,8 @@ pub(super) struct CheckJob {
     refuse: Vec<String>,
     /// The environment of each command.
     envs: Vec<(String, String)>,
+    /// Inherited credential variables removed before each command starts.
+    remove: Vec<agent_core::config::EnvName>,
     /// The steps to run, in the order of the plan, with their commands.
     commands: Vec<(Step, String)>,
     /// The history handle used to persist each command check's judgement as soon as it finishes.
@@ -558,6 +560,23 @@ fn checkout_failures(steps: Vec<&Step>, error: &JudgedCheckoutError) -> Vec<(Ite
             (
                 step.id(),
                 mismatch(step.check().map(ToString::to_string), reason.clone()),
+            )
+        })
+        .collect()
+}
+
+/// Preserves each command's failure when its shared launch environment cannot be prepared.
+fn environment_failures(commands: &[(Step, String)], error: &CheckEnvError) -> Vec<(ItemId, JudgementResult)> {
+    let reason = error_chain(error);
+    commands
+        .iter()
+        .map(|(step, command)| {
+            (
+                step.id(),
+                mismatch(
+                    Some(command.clone()),
+                    format!("cannot prepare the environment of the check: {reason}"),
+                ),
             )
         })
         .collect()
@@ -680,6 +699,7 @@ async fn judge_commands(job: &CheckJob, checkout: Option<&JudgedCheckout>, not_j
             continue;
         };
         let context = CheckContext {
+            remove: &job.remove,
             worktree: checkout.map_or(job.worktree.as_path(), |checkout| {
                 checkout.checkout().checkout().as_path()
             }),
@@ -1533,6 +1553,7 @@ impl Owner {
             .into_iter()
             .partition(|step| needs_checkout(step.check(), &check_run(step.check(), check_seconds, &refuse)));
         let context = CheckContext {
+            remove: &[],
             worktree: &task_dir,
             task_dir: &task_dir,
             run,
@@ -1554,6 +1575,7 @@ impl Owner {
             }
         };
         let context = CheckContext {
+            remove: &[],
             worktree: judged.checkout().checkout().as_path(),
             ..context
         };
@@ -1567,20 +1589,11 @@ impl Owner {
             judged.close().await;
             return self.known_judgements(task, located, run, inline).await;
         }
-        let envs = match self.check_environment(located) {
+        let environment = match self.check_environment(task, located).await {
             Ok(envs) => envs,
             Err(error) => {
                 judged.close().await;
-                let reason = error_chain(&error);
-                for (step, command) in &commands {
-                    inline.push((
-                        step.id(),
-                        mismatch(
-                            Some(command.clone()),
-                            format!("cannot prepare the environment of the check: {reason}"),
-                        ),
-                    ));
-                }
+                inline.extend(environment_failures(&commands, &error));
                 return self.known_judgements(task, located, run, inline).await;
             }
         };
@@ -1604,7 +1617,12 @@ impl Owner {
                 run: run.cloned(),
                 check_seconds,
                 refuse,
-                envs,
+                envs: environment
+                    .env
+                    .into_iter()
+                    .map(|(name, value)| (name.as_str().to_owned(), value))
+                    .collect(),
+                remove: environment.remove,
                 commands,
                 history: self.history.clone(),
                 clock: self.parts.clock.clone(),
@@ -1668,27 +1686,41 @@ impl Owner {
     ///
     /// # Errors
     /// [`CheckEnvError`] when the agent's name, the daemon's executable, the `PATH` or the home cannot be resolved.
-    fn check_environment(&self, located: &Located) -> Result<Vec<(String, String)>, CheckEnvError> {
+    async fn check_environment(
+        &self,
+        task: &TaskId,
+        located: &Located,
+    ) -> Result<agent_runtime::run::AgentEnvironment, CheckEnvError> {
         let agent: AgentName = located.agent.parse().map_err(|source| CheckEnvError::AgentName {
             name: located.agent.clone(),
             source,
         })?;
         let identity = CommitIdentity::for_agent(self.parts.settings.config.git(), &agent);
         let binary_dir = crate::daemon::resolve_agent_binary_dir()?;
-        let mut envs = agent_runtime::run::check_environment(
+        let mut envs = agent_runtime::run::check_environment_with_access(
             &self.parts.settings.secrets,
             &binary_dir,
             &self.parts.settings.config.binaries().agent_path,
-            self.parts.store.home().root(),
+            agent_runtime::run::EnvironmentLocation {
+                home: self.parts.store.home().root(),
+                task_dir: &self.parts.store.home().task_dir(task),
+                access: self.parts.settings.config.github().agent_access,
+            },
             &identity,
-        )?;
+        )
+        .await?;
         let incremental = if self.parts.settings.config.build().incremental {
             "1"
         } else {
             "0"
         };
-        envs.retain(|(name, _)| name != "CARGO_INCREMENTAL");
-        envs.push(("CARGO_INCREMENTAL".to_owned(), incremental.to_owned()));
+        let name = "CARGO_INCREMENTAL"
+            .parse()
+            .map_err(|source| agent_runtime::run::RunError::EnvName {
+                name: "CARGO_INCREMENTAL",
+                source,
+            })?;
+        envs.env.insert(name, incremental.to_owned());
         Ok(envs)
     }
 

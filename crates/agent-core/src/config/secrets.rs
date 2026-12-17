@@ -167,6 +167,8 @@ pub enum SecretsError {
 pub struct Secrets {
     /// The token of the GitHub account the agents act as.
     github_token: Option<Secret>,
+    /// Separate read-only token for agent runs.
+    github_read_token: Option<Secret>,
     /// Variables for every model CLI run: `CLAUDE_CODE_OAUTH_TOKEN`, `OPENROUTER_API_KEY`, ...
     agent_env: BTreeMap<EnvName, Secret>,
     /// Variables for the runs of the agents of one account, by account: `[account_env.NAME]`.
@@ -182,6 +184,9 @@ struct RawSecrets {
     /// See [`Secrets::github_token`].
     #[serde(default)]
     github_token: Option<Secret>,
+    /// Separate read-only token for agent runs.
+    #[serde(default)]
+    github_read_token: Option<Secret>,
     /// The `[agent_env]` table.
     #[serde(default)]
     agent_env: BTreeMap<EnvName, Secret>,
@@ -216,6 +221,7 @@ impl Secrets {
         // `toml`'s error is not kept: it quotes the refused line, which may hold a secret (SEC-2).
         let RawSecrets {
             github_token,
+            github_read_token,
             agent_env,
             account_env,
             notification_env,
@@ -224,6 +230,7 @@ impl Secrets {
         })?;
         Ok(Self {
             github_token,
+            github_read_token,
             agent_env,
             account_env,
             notification_env,
@@ -234,6 +241,12 @@ impl Secrets {
     #[must_use]
     pub fn github_token(&self) -> Option<&Secret> {
         self.github_token.as_ref()
+    }
+
+    /// The read-only credential for agent runs, if configured.
+    #[must_use]
+    pub fn github_read_token(&self) -> Option<&Secret> {
+        self.github_read_token.as_ref()
     }
 
     /// The variables for every model CLI run, by name.

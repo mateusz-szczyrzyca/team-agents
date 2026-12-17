@@ -27,6 +27,7 @@ mod tests {
             working_dir: AbsolutePath::from_str(dir.path().to_str().unwrap()).unwrap(),
             stdout_file: dir.path().join("out"),
             stderr_file: dir.path().join("err"),
+            remove: Vec::new(),
         };
         let mut process = Supervisor::new(NonZeroUsize::MIN).spawn(&spec).await.unwrap();
         let report = tokio::time::timeout(Duration::from_secs(30), process.wait())

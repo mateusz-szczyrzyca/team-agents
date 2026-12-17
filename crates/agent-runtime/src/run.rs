@@ -18,7 +18,7 @@ mod readings;
 mod refusals;
 mod second_look;
 pub mod serena;
-pub use launch::check_environment;
+pub use launch::{AgentEnvironment, EnvironmentLocation, check_environment, check_environment_with_access};
 mod output;
 
 use std::collections::BTreeMap;
@@ -248,6 +248,9 @@ pub enum RunVerdict {
 /// Why a run could not be carried out.
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
+    /// Read-only run access has no separate credential.
+    #[error(transparent)]
+    GithubAccess(#[from] agent_core::config::GithubAccessError),
     /// The daemon could not copy or restore executable CLI settings.
     #[error("cannot copy or restore CLI settings at {path:?}")]
     CliSettings {
