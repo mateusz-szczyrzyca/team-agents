@@ -14,6 +14,7 @@ use std::time::Duration;
 use agent_core::cli::{ActivityEvent, CallOutcome, CallResult};
 use agent_core::config::{AbsolutePath, EnvName, ModelName, TailscaleLogin};
 use agent_core::decide::checks::{Change, FileChange, Lines};
+use agent_core::decide::worker_time::RunSpan;
 use agent_core::history::{
     AgentIdentity, ChangeKind, ClientKind, CommitRecord, Cut, EndKind, HowChosen, ItemText, Launch, PlanEntry,
     RoundOpening, RoundSubject, RunChanges, RunEndRecord, RunSession, RunStart, RunWhy, SequencedRecord,
@@ -35,6 +36,9 @@ mod reminders;
 mod run_facts;
 mod sequenced;
 mod stats;
+
+#[cfg(test)]
+mod span_tests;
 
 #[cfg(test)]
 mod worker_quality_tests;
@@ -165,6 +169,17 @@ pub struct RunRow {
     pub end: Option<Stored<RunEndRecord>>,
     /// Why the harness stopped this run; absent for older history and human stops.
     pub stop_cause: Option<agent_core::state::StopCause>,
+}
+
+impl RunRow {
+    /// The role, start and end of this run, for the worker time of a round.
+    pub fn span(&self) -> RunSpan {
+        RunSpan {
+            role: Role::Solo,
+            start: self.start.value.at,
+            end: None,
+        }
+    }
 }
 
 /// The prompt of one run of a round.
