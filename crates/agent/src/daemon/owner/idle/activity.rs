@@ -31,6 +31,8 @@ impl Owner {
         let mut heads = BTreeMap::new();
         let tasks = tasks_of(team);
         let mut branches = branches_of(team)?;
+        // The last worktree's Git reads the branch tips once for the whole team.
+        let mut last_git = None;
         for member in team
             .crew()
             .roster()
@@ -63,6 +65,10 @@ impl Owner {
                     branches.insert(branch);
                 }
             }
+            last_git = Some(git);
+        }
+        // All worktrees of a team share one repository, so the branch tips are the same from any of them.
+        if let Some(git) = last_git {
             for branch in &branches {
                 if let Some(head) = git
                     .branch_tip(branch)
