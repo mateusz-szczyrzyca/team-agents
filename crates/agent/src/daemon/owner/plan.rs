@@ -449,6 +449,8 @@ pub(super) struct CheckJob {
     refuse: Vec<String>,
     /// The environment of each command.
     envs: Vec<(String, String)>,
+    /// Inherited credential variables removed before each command starts.
+    remove: Vec<agent_core::config::EnvName>,
     /// The steps to run, in the order of the plan, with their commands.
     commands: Vec<(Step, String)>,
     /// The history handle used to persist each command check's judgement as soon as it finishes.
@@ -680,7 +682,7 @@ async fn judge_commands(job: &CheckJob, checkout: Option<&JudgedCheckout>, not_j
             continue;
         };
         let context = CheckContext {
-            remove: &[],
+            remove: &job.remove,
             worktree: checkout.map_or(job.worktree.as_path(), |checkout| {
                 checkout.checkout().checkout().as_path()
             }),
@@ -1570,7 +1572,7 @@ impl Owner {
             judged.close().await;
             return self.known_judgements(task, located, run, inline).await;
         }
-        let envs = match self.check_environment(task, located).await {
+        let environment = match self.check_environment(task, located).await {
             Ok(envs) => envs,
             Err(error) => {
                 judged.close().await;
@@ -1607,7 +1609,12 @@ impl Owner {
                 run: run.cloned(),
                 check_seconds,
                 refuse,
-                envs,
+                envs: environment
+                    .env
+                    .into_iter()
+                    .map(|(name, value)| (name.as_str().to_owned(), value))
+                    .collect(),
+                remove: environment.remove,
                 commands,
                 history: self.history.clone(),
                 clock: self.parts.clock.clone(),
@@ -1675,7 +1682,7 @@ impl Owner {
         &self,
         task: &TaskId,
         located: &Located,
-    ) -> Result<Vec<(String, String)>, CheckEnvError> {
+    ) -> Result<agent_runtime::run::AgentEnvironment, CheckEnvError> {
         let agent: AgentName = located.agent.parse().map_err(|source| CheckEnvError::AgentName {
             name: located.agent.clone(),
             source,
@@ -1686,10 +1693,12 @@ impl Owner {
             &self.parts.settings.secrets,
             &binary_dir,
             &self.parts.settings.config.binaries().agent_path,
-            self.parts.store.home().root(),
+            agent_runtime::run::EnvironmentLocation {
+                home: self.parts.store.home().root(),
+                task_dir: &self.parts.store.home().task_dir(task),
+                access: self.parts.settings.config.github().agent_access,
+            },
             &identity,
-            self.parts.settings.config.github().agent_access,
-            &self.parts.store.home().task_dir(task),
         )
         .await?;
         let incremental = if self.parts.settings.config.build().incremental {
@@ -1697,8 +1706,13 @@ impl Owner {
         } else {
             "0"
         };
-        envs.retain(|(name, _)| name != "CARGO_INCREMENTAL");
-        envs.push(("CARGO_INCREMENTAL".to_owned(), incremental.to_owned()));
+        let name = "CARGO_INCREMENTAL"
+            .parse()
+            .map_err(|source| agent_runtime::run::RunError::EnvName {
+                name: "CARGO_INCREMENTAL",
+                source,
+            })?;
+        envs.env.insert(name, incremental.to_owned());
         Ok(envs)
     }
 
