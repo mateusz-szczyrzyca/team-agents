@@ -402,3 +402,45 @@ fn a_test_builtin_with_v_before_a_reader_is_a_self_answer() {
         );
     }
 }
+
+#[test]
+fn descriptor_duplications_and_dev_null_redirections_read() {
+    for line in [
+        "grep -n a task-1/questions-2.md 2>&1 | tail -3",
+        "grep a task-1/questions-2.md 2>/dev/null",
+        "grep a task-1/questions-2.md >/dev/null",
+        "grep a task-1/questions-2.md 1>&2",
+        "grep a task-1/questions-2.md >&2",
+        "cd /x && grep a task-1/questions-2.md",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            None,
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn other_redirections_and_quoted_greater_than_still_write() {
+    for line in [
+        "grep a task-1/questions-2.md > out",
+        "grep a task-1/questions-2.md >> out",
+        "grep a task-1/questions-2.md 2>err.txt",
+        "grep a task-1/questions-2.md >&3",
+        "grep a task-1/questions-2.md &>out",
+        "grep a task-1/questions-2.md >| out",
+        "grep a task-1/questions-2.md 2>&1 >out",
+        "grep a task-1/questions-2.md | tee out",
+        "grep a task-1/questions-2.md '>' out",
+        "cd /x && python3 -c \"open('task-1/questions-2.md','w')\"",
+    ] {
+        let command = step(ActivityEvent::Command(line.into()));
+        assert_eq!(
+            written_by_a_run(std::slice::from_ref(&command), Path::new(FILE), at()),
+            Some(expected(&command, line)),
+            "{line}"
+        );
+    }
+}
