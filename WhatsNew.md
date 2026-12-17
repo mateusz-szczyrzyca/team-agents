@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agentbus — 17.12.2026 — PR #966
+
+### Bug fixes
+- [agentbus] A reservation freed in one team now wakes every task, in any team, that was refused it while it was held, with the message `rust-tests is free now`. Before, only the holder's own team heard of the release, and a member of another team slept until it was woken by hand.
+
 ## agent 0.371.0 · agent-core 0.312.0 · agent-runtime 0.262.0 — 17.12.2026 — PR #969
 
 ### Bug fixes
