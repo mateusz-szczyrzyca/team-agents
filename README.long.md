@@ -2093,6 +2093,7 @@ and exits with status `1`. Restart the daemon after you install a new binary, an
 
 A share is a part of an item's work that a free member of the team does for the member that holds the item. The
 holder writes it in the task list as an indented line of the item that starts with `Share:`:
+A member that the harness stopped as outside an open round counts as free: giving it a share starts it again; a member stopped by the human does not.
 
 ```text
 [ ] 2.1 Rewrite the merge step
