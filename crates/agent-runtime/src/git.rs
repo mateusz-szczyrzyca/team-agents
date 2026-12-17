@@ -2048,6 +2048,38 @@ impl Git {
         id.parse().map_err(|source| GitError::NotACommit { operation, source })
     }
 
+    /// Tells whether `origin` has the branch `branch`.
+    ///
+    /// The answer comes from the remote itself: a branch that was never pushed has no tracking ref here, but
+    /// `origin` may have it.
+    ///
+    /// # Errors
+    /// [`GitError::Run`] and [`GitError::Failed`] when `origin` cannot be asked;
+    /// [`GitError::Unexpected`] when git prints something other than the branch.
+    pub async fn remote_has_branch(&self, branch: &BranchName) -> Result<bool, GitError> {
+        let operation = GitOperation::Fetch;
+        let reference = format!("refs/heads/{branch}");
+        let captured = self
+            .run_ok(
+                operation,
+                Reach::Network,
+                &[arg("ls-remote"), arg("--refs"), arg(REMOTE), arg(&reference)],
+            )
+            .await?;
+        let output = whole_text(operation, &captured.stdout, self.limits)?;
+        if output.trim().is_empty() {
+            // `origin` has no such branch: git printed nothing.
+            return Ok(false);
+        }
+        for line in output.lines() {
+            // A line of `ls-remote` is the commit ID and the ref it names.
+            if line.split_once('\t').is_some_and(|(_id, name)| name == reference) {
+                return Ok(true);
+            }
+        }
+        Err(GitError::Unexpected { operation, output })
+    }
+
     /// Fetches exactly `commit` from origin without updating a remote-tracking ref.
     ///
     /// # Errors
@@ -3834,6 +3866,54 @@ mod tests {
                 })
             ),
             "{result:?}"
+        );
+    }
+
+    // ---- the branches of origin ---------------------------------------------------------------------------------
+
+    // Rule (#868): a branch that origin has is told apart from one that origin has not.
+    #[tokio::test]
+    async fn remote_has_branch_is_true_for_a_branch_that_origin_has() {
+        let fixture = Fixture::new();
+        with_origin(&fixture);
+        topic_branch(&fixture);
+        raw(&fixture.repo, &["push", "-q", "origin", "main"]);
+        raw(&fixture.repo, &["push", "-q", "origin", "topic"]);
+
+        let has = fixture.git().remote_has_branch(&branch("topic")).await.unwrap();
+
+        assert!(has, "origin has the branch topic");
+    }
+
+    // Rule (#868): a branch that origin has not is told apart from one that origin has.
+    #[tokio::test]
+    async fn remote_has_branch_is_false_for_a_branch_that_origin_has_not() {
+        let fixture = Fixture::new();
+        with_origin(&fixture);
+        topic_branch(&fixture);
+        raw(&fixture.repo, &["push", "-q", "origin", "main"]);
+
+        let has = fixture.git().remote_has_branch(&branch("topic")).await.unwrap();
+
+        assert!(!has, "origin has no branch topic");
+    }
+
+    // Rule (#868): a repository without origin cannot be asked about its branches.
+    #[tokio::test]
+    async fn remote_has_branch_fails_when_there_is_no_origin() {
+        let fixture = Fixture::new();
+
+        let error = fixture.git().remote_has_branch(&branch("main")).await.unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                GitError::Failed {
+                    operation: GitOperation::Fetch,
+                    ..
+                }
+            ),
+            "{error:?}"
         );
     }
 
