@@ -577,22 +577,21 @@ async fn team_route(State(home): State<Home>, Path(id): Path<String>) -> Respons
             let Some(team) = state.team(&id) else {
                 return not_found();
             };
+            let now = page_clock();
+            let worker_time =
+                crate::worker_time::load(&home, team.open_rounds().map(|round| round.id().clone()).collect(), now)
+                    .await;
             let counts = counts_from(&home, &state).await;
             let facts = teams::pr_facts(&home, team).await;
             let plans = teams::task_plans(&home, team).await;
             let actions = crate::current_actions::team_block(&home, &state, &id).await;
             let workers = pool_runs::load(&home, &state, Scope::Teams(vec![id.clone()])).await;
             let snapshot = crate::pool::View::load(&home).await;
-            let pool = pool_runs::block(workers.as_deref(), machine_zone(), page_clock(), &snapshot);
-            match teams::team_body_with_pool(
-                &state,
-                &id,
-                machine_zone(),
-                crate::clock::page_clock(),
-                &facts,
-                &plans,
-                &pool,
-            ) {
+            let history = teams::HistoryBlocks {
+                pool: pool_runs::block(workers.as_deref(), machine_zone(), now, &snapshot),
+                worker_time,
+            };
+            match teams::team_body_with_history(&state, &id, machine_zone(), now, &facts, &plans, &history) {
                 Some(body) => page_response(StatusCode::OK, &counts, |html| {
                     html.trusted(&body);
                     html.trusted(&actions);
@@ -975,6 +974,8 @@ async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Respon
     }
     let zone = machine_zone();
     let links = pull_links(&home, &state, Some(&id)).await;
+    let now = page_clock();
+    let worker_time = crate::worker_time::load(&home, vec![id.clone()], now).await;
     let history = home.history_file();
     // SQLite blocks while it reads the history: the read runs on a blocking thread, not on the async workers.
     let read = id.clone();
@@ -984,13 +985,16 @@ async fn round_route(State(home): State<Home>, Path(id): Path<String>) -> Respon
         Err(source) => return unavailable(&StoryError::Task(source)),
     };
     let workers = pool_runs::load(&home, &state, Scope::Round(id.clone())).await;
-    match round_body_linked(&state, &id, zone, page_clock(), &story, &links) {
+    match round_body_linked(&state, &id, zone, now, &story, &links) {
         Some(body) => {
             let counts = counts_from(&home, &state).await;
             let mut html = Html::new();
             html.trusted(&body);
+            if let Some(text) = worker_time.get(&id) {
+                html.raw("<p>").text(text).raw("</p>");
+            }
             let snapshot = crate::pool::View::load(&home).await;
-            html.trusted(&pool_runs::block(workers.as_deref(), zone, page_clock(), &snapshot));
+            html.trusted(&pool_runs::block(workers.as_deref(), zone, now, &snapshot));
             (StatusCode::OK, ResponseHtml(layout_with(&html.finish(), &counts))).into_response()
         }
         None => not_found(),

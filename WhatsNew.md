@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-web 0.150.0 — 17.12.2026 — PR #960
+
+### New features
+- [agent-web] The dashboard's round page and team page show how much of a round's coding time workers did.
+
 ## agent 0.366.0 — 17.12.2026 — PR #957
 
 ### Bug fixes
