@@ -75,7 +75,7 @@ mod runtime_services {
             working_dir: abs(dir.path()),
             stdout_file: dir.path().join("out"),
             stderr_file: dir.path().join("err"),
-            remove: Default::default(),
+            remove: Vec::new(),
         };
         let process = Supervisor::new(NonZeroUsize::new(1).unwrap())
             .spawn(&spec)

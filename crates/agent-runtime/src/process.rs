@@ -887,7 +887,7 @@ mod tests {
             working_dir: abs(dir),
             stdout_file: dir.join("out"),
             stderr_file: dir.join("err"),
-            remove: Default::default(),
+            remove: Vec::new(),
         }
     }
 

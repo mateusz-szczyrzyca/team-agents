@@ -99,7 +99,7 @@ async fn verification_uses_pinned_detached_sources_and_private_environment_for_b
                         working_dir: absolute(&source),
                         stdout_file: fixture.path().join("stdout"),
                         stderr_file: fixture.path().join("stderr"),
-                        remove: Default::default(),
+                        remove: Vec::new(),
                     },
                     &absolute(Path::new("/bin")),
                 )
@@ -200,7 +200,7 @@ async fn verification_wraps_the_command_with_daemon_rules_and_machine_lock_place
                 working_dir: absolute(fixture.path()),
                 stdout_file: fixture.path().join("stdout"),
                 stderr_file: fixture.path().join("stderr"),
-                remove: Default::default(),
+                remove: Vec::new(),
             },
             &absolute(Path::new("/daemon/bin")),
         )
@@ -522,7 +522,7 @@ fn environment_of(verification: &VerificationCheckout, fixture: &Path) -> BTreeM
                 working_dir: absolute(fixture),
                 stdout_file: fixture.join("stdout"),
                 stderr_file: fixture.join("stderr"),
-                remove: Default::default(),
+                remove: Vec::new(),
             },
             &absolute(Path::new("/bin")),
         )

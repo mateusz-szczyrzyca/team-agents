@@ -18,7 +18,7 @@ async fn supervised_output_goes_to_the_daemons_pipe_instead_of_checkout_files() 
         working_dir: absolute,
         stdout_file: dir.path().join("untrusted-out"),
         stderr_file: dir.path().join("untrusted-err"),
-        remove: Default::default(),
+        remove: Vec::new(),
     };
     let (reader, writer) = UnixStream::pair()?;
     reader.set_nonblocking(true)?;
