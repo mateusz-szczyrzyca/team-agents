@@ -620,13 +620,18 @@ struct RunLimitsContext<'a> {
 }
 
 /// Logs a cgroup status/marker filesystem error under `dispatch` as [`LogEvent::RunCgroupFailed`].
-fn log_cgroup_path_failed(dispatch: &tracing::Dispatch, path: &Path, error: &impl std::fmt::Display, message: &str) {
+fn log_cgroup_path_failed(
+    dispatch: &tracing::Dispatch,
+    path: &std::path::Path,
+    err: &impl std::fmt::Display,
+    msg: &str,
+) {
     tracing::dispatcher::with_default(dispatch, || {
         tracing::warn!(
             event = LogEvent::RunCgroupFailed.as_str(),
             path = %path.display(),
-            error = %error,
-            "{message}"
+            error = %err,
+            "{msg}"
         );
     });
 }
