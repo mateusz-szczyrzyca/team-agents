@@ -5675,6 +5675,76 @@ async fn a_step_check_waiting_in_line_past_the_limit_is_not_judged() {
     assert_eq!(*not_judged.0.lock().unwrap(), 1, "one plan_check_not_judged event");
 }
 
+/// The `step` and `waited_seconds` fields of each `plan_check_not_judged` event that reaches the subscriber.
+#[derive(Clone, Default)]
+struct NotJudgedFields(std::sync::Arc<std::sync::Mutex<Vec<(String, u64)>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for NotJudgedFields {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        /// The fields of one event that the log contract names.
+        #[derive(Default)]
+        struct Fields {
+            /// The event name, as the log declares it.
+            event: String,
+            /// The step the check belongs to.
+            step: String,
+            /// The limit the wait was stopped at, in seconds.
+            waited_seconds: Option<u64>,
+        }
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "step" {
+                    self.step = format!("{value:?}");
+                }
+            }
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "event" {
+                    value.clone_into(&mut self.event);
+                }
+            }
+            fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+                if field.name() == "waited_seconds" {
+                    self.waited_seconds = Some(value);
+                }
+            }
+        }
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        if fields.event == agent_core::log::LogEvent::PlanCheckNotJudged.as_str() {
+            let waited = fields.waited_seconds.unwrap_or(u64::MAX);
+            self.0.lock().unwrap().push((fields.step, waited));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_step_check_not_judged_logs_its_step_and_its_limit() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    let command = "printf waiting > \"$TEST_LOCK_MARK\"; sleep 10";
+    let step = step_with_command("1.1", "Step", command);
+    let mut job = check_job(&worktree, &task_dir, step, command.to_owned(), Duration::from_millis(5));
+    job.lock_wait_limit = Duration::from_secs(2);
+
+    let fields = NotJudgedFields::default();
+    let batch = {
+        use tracing_subscriber::layer::SubscriberExt;
+        let _installed = tracing::subscriber::set_default(tracing_subscriber::registry().with(fields.clone()));
+        run_command_checks(job).await
+    };
+    let records = batch.records.unwrap();
+    assert_eq!(records[0].state, JudgementState::Declared, "{:?}", records[0].reason);
+    assert_eq!(
+        *fields.0.lock().unwrap(),
+        vec![("1.1".to_owned(), 2)],
+        "one event, with its step and the limit in seconds"
+    );
+}
+
 /// The level and task of each `plan_check_not_judged` event that reaches the subscriber it is installed in.
 #[derive(Clone, Default)]
 struct NotJudgedLog(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
