@@ -545,7 +545,11 @@ async fn create_directory(path: &Path) -> Result<(), VerificationError> {
 
 /// Gives the daemon back read, write and search on every directory of `root`, so that a tree the verified command left
 /// read-only (Go makes its module cache so) can be removed. Symlinks are neither followed nor changed.
-async fn restore_owner_access(root: PathBuf) -> Result<(), VerificationError> {
+///
+/// # Errors
+/// Returns [`VerificationError`] if a directory cannot be inspected or made writable.
+pub async fn restore_owner_access(root: impl AsRef<Path> + Send) -> Result<(), VerificationError> {
+    let root = root.as_ref().to_path_buf();
     tokio::task::spawn_blocking(move || {
         let mut pending = vec![root];
         while let Some(directory) = pending.pop() {
@@ -615,6 +619,15 @@ async fn remove_directory(path: &Path) -> Result<(), VerificationError> {
         .map_err(|source| io("remove directory", path, source))
 }
 
+/// Removes the verification directory tree at `path`, giving the owner access to read-only directories first: used for
+/// leftover verification checkouts and a task's verify directory.
+///
+/// # Errors
+/// Returns [`VerificationError`] if the directory cannot be inspected, made removable or removed.
+pub async fn remove_verification_tree(path: &Path) -> Result<(), VerificationError> {
+    remove_directory_tree(path, "inspect verification directory").await
+}
+
 /// Removes a task's warm build directory, if it exists: the daemon's removal of a task's build when the task ends.
 ///
 /// # Errors
@@ -641,13 +654,16 @@ fn if_present<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
 /// # Errors
 /// Returns [`VerificationError`] if the directory cannot be inspected, made removable or removed.
 async fn remove_build_directory(path: &Path) -> Result<(), VerificationError> {
+    remove_directory_tree(path, "inspect retained build directory").await
+}
+
+async fn remove_directory_tree(path: &Path, inspect_operation: &'static str) -> Result<(), VerificationError> {
     match tokio::fs::symlink_metadata(path).await {
         Ok(_) => {}
-        // Nothing was retained: the task has never had a check, or its build is already gone.
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(source) => return Err(io("inspect retained build directory", path, source)),
+        Err(source) => return Err(io(inspect_operation, path, source)),
     }
-    // A command may have left read-only directories in the build: give the owner access before removing them.
+    // A command may have left read-only directories in the tree: give the owner access before removing it.
     restore_owner_access(path.to_owned()).await?;
     // Another caller may have removed the tree since the inspection above: a tree that is gone is removed.
     remove_tree(path).await
