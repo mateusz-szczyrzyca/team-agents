@@ -194,6 +194,7 @@ impl Daemon {
             free_space: agent_runtime::disk::SharedFreeSpace::new(agent_runtime::disk::FakeFreeSpace::new(
                 200 * 1024 * 1024 * 1024,
             )),
+            commit_looks: super::CommitLooks::new(),
         };
         for made in [
             surroundings.runtime_dir.clone(),

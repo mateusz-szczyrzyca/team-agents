@@ -1586,3 +1586,28 @@ fn confirmed_and_declared_results_are_left_as_they_are() {
         assert_eq!(result, expected);
     }
 }
+
+#[tokio::test]
+async fn a_command_with_two_test_lock_marks_is_watched_on_the_one_it_is_given_last() {
+    let env = TestEnv::new();
+    let first_mark = env.task_dir.join("first.mark");
+    let last_mark = env.task_dir.join("last.mark");
+    let command = "printf waiting > \"$TEST_LOCK_MARK\"; sleep 3; printf held > \"$TEST_LOCK_MARK\"";
+    let step = parse_first_step("[x] 1.1 First item\n    Check: waits in line\n");
+    let envs = [
+        ("TEST_LOCK_MARK".to_owned(), first_mark.display().to_string()),
+        ("TEST_LOCK_MARK".to_owned(), last_mark.display().to_string()),
+    ];
+    let ctx = CheckContext {
+        worktree: &env.worktree,
+        task_dir: &env.task_dir,
+        run: Some(&env.run),
+        check_seconds: 1,
+        check_refuse: &[],
+        envs: &envs,
+        remove: Default::default(),
+    };
+    let result = super::execute_command_check(&ctx, &step, command).await.unwrap();
+
+    assert_eq!(result.state, JudgementState::Confirmed);
+}

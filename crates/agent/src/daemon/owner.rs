@@ -24,6 +24,7 @@ mod check_checkout;
 mod checkpoint;
 mod cli_settings;
 mod commit_reminder;
+pub(super) use self::commit_reminder::CommitLooks;
 mod context_reminder;
 mod controls;
 mod disk;
@@ -856,9 +857,9 @@ pub(super) struct Owner {
     /// The reminders of Serena still to be put on the bus, and the runs whose reminder the bus took or refused on domain
     /// grounds, so that each reminder goes out once, a domain refusal is dropped, and a retryable failure is tried again.
     reminders: reminder::Backlog,
-    /// When each task with a run going was last looked at for the reminder to commit, so that the worktree is read at most
-    /// once a minute.
-    commit_looked_at: HashMap<TaskId, Timestamp>,
+    /// When each task with a run going was last looked at for the reminder to commit, both for once-a-minute throttling
+    /// and for callers observing completed looks on a running daemon.
+    commit_looks: commit_reminder::CommitLookState,
     /// The checkpoints of the rounds: the steps waiting for their snapshot and what the last checkpoint of each task kept.
     checkpoints: Box<checkpoint::Checkpoints>,
     /// The head and the time of the reminder to commit that went to each task, until a look sees a new head — the end of a
@@ -969,6 +970,9 @@ pub(super) struct Owner {
     task_plans: HashMap<TaskId, Vec<PlanStepSummary>>,
     /// The command checks of finished runs that run in the background, one batch per run.
     checks: JoinSet<plan::CheckBatch>,
+    /// The longest stretch a step check may wait in line for the test lock before it is not judged; every check of the
+    /// owner gets it as its `lock_wait_limit`. The constant in production; a test sets it short to reach that path.
+    check_lock_wait_limit: Duration,
     /// The task whose run each batch of command checks judges, by the batch's task ID in the runtime.
     checking: HashMap<tokio::task::Id, TaskId>,
     /// Background command check batches aborted by `halt_parked_check`, ignored if they had already completed.
@@ -1039,6 +1043,10 @@ impl Owner {
     }
 
     /// An owner made of `parts`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the constructor lists every field of the owner; check_lock_wait_limit is the one that makes it 101 lines"
+    )]
     pub(super) fn new(mut parts: OwnerParts, shutdown: CancellationToken) -> Self {
         queue_legacy_team_replaces(&mut parts.state);
         let (watcher, saved) = question_watcher();
@@ -1085,7 +1093,7 @@ impl Owner {
             pool_dispatch: Box::default(),
             closed: HashSet::new(),
             reminders: reminder::Backlog::default(),
-            commit_looked_at: HashMap::new(),
+            commit_looks: commit_reminder::CommitLookState::default(),
             checkpoints: Box::default(),
             commit_reminded: HashMap::new(),
             commit_cuts: HashMap::new(),
@@ -1128,6 +1136,7 @@ impl Owner {
             was_min_space: false,
             task_plans: HashMap::new(),
             checks: JoinSet::new(),
+            check_lock_wait_limit: agent_runtime::plan::check::CHECK_LOCK_WAIT_LIMIT,
             checking: HashMap::new(),
             request_checks: JoinSet::new(),
             request_checking: HashMap::new(),
@@ -1201,6 +1210,12 @@ impl Owner {
     /// The same, with the pull requests it is asked for opened and reviewed as `pulls` says.
     pub(super) fn with_pulls(mut self, pulls: Pulls) -> Self {
         self.pulls = Some(pulls);
+        self
+    }
+
+    /// The same, publishing completed commit-reminder worktree look times into `looks`.
+    pub(super) fn with_commit_looks(mut self, looks: CommitLooks) -> Self {
+        self.commit_looks.set_shared(looks);
         self
     }
 
