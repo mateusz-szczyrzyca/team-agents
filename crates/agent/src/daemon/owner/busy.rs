@@ -89,6 +89,7 @@ impl OwnerStep {
         match message {
             Message::Request { command, .. } => Self::Request(command_name(command)),
             Message::Answer { .. } => Self::Answer,
+            Message::Stop { .. } => Self::Request("stop"),
             Message::Subscribe { .. } => Self::Subscribe,
         }
     }

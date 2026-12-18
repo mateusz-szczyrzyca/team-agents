@@ -448,6 +448,13 @@ async fn answer_gated(
                     Err(_closed) => Err(gone()),
                 }
             }
+            Command::Stop(request) => {
+                let (reply, answer) = oneshot::channel();
+                match inbox.send(Message::Stop { client, request, reply }).await {
+                    Ok(()) => answer.await.map_err(|_dropped| gone()).and_then(std::convert::identity),
+                    Err(_closed) => Err(gone()),
+                }
+            }
             command => ask(inbox, client, command).await.map(|reply| (reply, None)),
         };
         let response = match result {

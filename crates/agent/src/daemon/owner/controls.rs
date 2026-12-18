@@ -60,9 +60,9 @@ impl Owner {
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         if steer == Steer::Stop
             && let Target::Task(task) = target
-            && let Some(failure) = self.stop_worker_task(task)
+            && let Some(answer) = self.stop_worker_task(task)
         {
-            return Ok(Err(failure));
+            return Ok(answer.map(|(reply, _ack)| reply));
         }
         let aimed = match self.aim(target, Reach::CrewAndReviewers) {
             Ok(aimed) => aimed,
@@ -130,22 +130,53 @@ impl Owner {
         Ok(Ok(Reply::Applied { tasks: reached }))
     }
 
+    /// Carries out `agent stop` and returns the reply with the acknowledgement of a worker's stop, when there is one.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state cannot be saved.
+    pub(super) async fn stop_request(
+        &mut self,
+        client: &Client,
+        request: ControlRequest,
+    ) -> Result<Result<(Reply, Option<String>), Failure>, OwnerError> {
+        if let Target::Task(task) = &request.target
+            && let Some(answer) = self.stop_worker_task(task)
+        {
+            return Ok(answer.map(|(reply, ack)| (reply, Some(ack))));
+        }
+        Ok(self
+            .control_request(client, Steer::Stop, &request.target)
+            .await?
+            .map(|reply| (reply, None)))
+    }
+
     /// Stops the run of a worker's task `task` and answers with what becomes of its request; `None` when `task` is not a
     /// worker's task whose request is being served.
-    fn stop_worker_task(&mut self, task: &TaskId) -> Option<Failure> {
+    fn stop_worker_task(&mut self, task: &TaskId) -> Option<Result<(Reply, String), Failure>> {
         let served = self.serving.get(task)?.clone();
+        let Some(cancel) = self.cancels.get(task) else {
+            return Some(Err(Failure {
+                kind: FailureKind::Conflict,
+                message: format!(
+                    "the worker's run of request H{} of {} has not started yet: nothing was stopped",
+                    served.request.number(),
+                    served.requester
+                ),
+            }));
+        };
+        cancel.cancel();
         self.stop_causes.insert(task.clone(), StopCause::Human);
-        if let Some(cancel) = self.cancels.get(task) {
-            cancel.cancel();
-        }
-        Some(Failure {
-            kind: FailureKind::Conflict,
-            message: format!(
+        self.request_stops.insert(task.clone());
+        Some(Ok((
+            Reply::Applied {
+                tasks: vec![task.clone()],
+            },
+            format!(
                 "stopped the worker's run of request H{} of {}: the request goes to another worker or back to its requester",
                 served.request.number(),
                 served.requester
             ),
-        })
+        )))
     }
 
     /// Clears the outside-round notice of the tasks a stop reached and keeps the stop in the state where the notice
@@ -338,6 +369,7 @@ impl Owner {
 
     /// Has the run of `task` stopped; the end of the run sets the status of the task.
     pub(super) fn halt(&mut self, task: &TaskId, halt: Halt) {
+        self.request_stops.remove(task);
         self.halts.insert(task.clone(), halt);
         self.stop_gates(task);
         if let Some(cancel) = self.cancels.get(task) {

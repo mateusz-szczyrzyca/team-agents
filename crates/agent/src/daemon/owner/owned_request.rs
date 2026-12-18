@@ -78,10 +78,10 @@ impl Owner {
         };
         let interrupted = matches!(outcome, Outcome::Verdict(verdict)
             if matches!(verdict.as_ref(), RunVerdict::Interrupted { .. }));
-        let stopped_by = interrupted
-            .then_some(stop_cause)
-            .flatten()
-            .filter(|cause| matches!(cause, StopCause::WorkerSeconds | StopCause::Human));
+        let request_stop = self.request_stops.contains(task);
+        let stopped_by = interrupted.then_some(stop_cause).flatten().filter(|cause| {
+            *cause == StopCause::WorkerSeconds || (request_stop && *cause == StopCause::Human)
+        });
         let owned = if let Some(cause) = stopped_by {
             self.settle_stopped_request(task, run_id, summary, cause).await?
         } else if ending == WorkerEnding::NoStatus {
@@ -130,23 +130,12 @@ impl Owner {
                 .observe_owned_request(task, run_id, WorkerEnding::NoStatus, summary)
                 .await;
         }
-        if let Some(journal) = journal {
-            let current = matches!(journal.phase(), Phase::Running(attempt) if &attempt.run == run_id && attempt.worker == served.worker)
-                && &journal.current_workspace().record().worker_task == task;
-            if !current {
-                tracing::warn!(event = "worker_result_dropped", request = %served.request, %run_id, "late worker result dropped: execution no longer owns the request");
-                return Ok(true);
-            }
-            let dir = self.parts.store.home().records_dir(&served.requester_task);
-            recovery::advance(
-                &dir,
-                served.request,
-                Transition::Observed {
-                    run: run_id.clone(),
-                    ending: WorkerEnding::NoStatus,
-                },
-            )
-            .await?;
+        if let Some(journal) = journal
+            && !self
+                .advance_observed(&served, task, run_id, WorkerEnding::NoStatus, &journal)
+                .await?
+        {
+            return Ok(true);
         }
         let Some(team) = self
             .parts
@@ -626,6 +615,35 @@ impl Owner {
         }
     }
 
+    /// Records the observed ending of `run` for `served` when this execution still owns the request; returns whether it
+    /// still did.
+    async fn advance_observed(
+        &mut self,
+        served: &super::teams::Served,
+        task: &TaskId,
+        run: &RunId,
+        ending: WorkerEnding,
+        journal: &Journal,
+    ) -> Result<bool, OwnerError> {
+        let current = matches!(journal.phase(), Phase::Running(attempt) if &attempt.run == run && attempt.worker == served.worker)
+            && &journal.current_workspace().record().worker_task == task;
+        if !current {
+            tracing::warn!(event = "worker_result_dropped", request = %served.request, %run, "late worker result dropped: execution no longer owns the request");
+            return Ok(false);
+        }
+        let dir = self.parts.store.home().records_dir(&served.requester_task);
+        recovery::advance(
+            &dir,
+            served.request,
+            Transition::Observed {
+                run: run.clone(),
+                ending,
+            },
+        )
+        .await?;
+        Ok(true)
+    }
+
     /// Keeps a declared ending only for the execution that still owns this request.
     pub(super) async fn observe_owned_request(
         &mut self,
@@ -640,22 +658,9 @@ impl Owner {
         let Some(journal) = self.owned_journal(&served.requester_task, served.request).await? else {
             return Ok(false);
         };
-        let current = matches!(journal.phase(), Phase::Running(attempt) if &attempt.run == run && attempt.worker == served.worker)
-            && &journal.current_workspace().record().worker_task == task;
-        if !current {
-            tracing::warn!(event = "worker_result_dropped", request = %served.request, %run, "late worker result dropped: execution no longer owns the request");
+        if !self.advance_observed(&served, task, run, ending, &journal).await? {
             return Ok(true);
         }
-        let dir = self.parts.store.home().records_dir(&served.requester_task);
-        recovery::advance(
-            &dir,
-            served.request,
-            Transition::Observed {
-                run: run.clone(),
-                ending,
-            },
-        )
-        .await?;
         if let Some(team) = self
             .parts
             .state
