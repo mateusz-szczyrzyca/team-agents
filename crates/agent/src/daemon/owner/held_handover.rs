@@ -130,36 +130,26 @@ impl Owner {
 
     /// Tries to hand over each queued task in `account_blocked` whose account is held or paused past
     /// `[replacement] limit_wait_minutes`, returning the tasks that were handed over so they can start in the same
-    /// pass. A failure on one task is logged and skipped so the remaining queued tasks still run.
+    /// pass. Pre-mutation lookup failures on one task are logged and skipped so the remaining queued tasks still run;
+    /// handover and persistence errors propagate so the daemon's fail-on-save contract holds.
     pub(super) async fn hand_over_held_tasks(
         &mut self,
         account_blocked: Vec<(Queued, Timestamp)>,
         now: Timestamp,
-    ) -> Vec<Queued> {
+    ) -> Result<Vec<Queued>, OwnerError> {
         let wait_limit =
             time::Duration::minutes(i64::from(self.parts.settings.config.replacement().limit_wait_minutes()));
         let mut handed_over = Vec::new();
         for (item, end) in account_blocked {
-            match self.try_hand_over_held_task(&item, end, wait_limit, now).await {
-                Ok(Some(queued)) => handed_over.push(queued),
-                Ok(None) => {}
-                // Skipping a failing handover keeps the rest of the queued start pass running; a later pass revisits
-                // the task if it is still queued.
-                Err(error) => {
-                    tracing::warn!(
-                        task = %item.task,
-                        team = %item.team,
-                        agent = %item.agent,
-                        error = %agent_runtime::process::error_chain(&error),
-                        "held-account handover failed; skipping task for this pass"
-                    );
-                }
+            if let Some(queued) = self.try_hand_over_held_task(&item, end, wait_limit, now).await? {
+                handed_over.push(queued);
             }
         }
-        handed_over
+        Ok(handed_over)
     }
 
-    /// Attempts a held-account handover for a single queued `item` blocked until `end`.
+    /// Attempts a held-account handover for a single queued `item` blocked until `end`. Pre-mutation lookup failures
+    /// are logged and skipped (`Ok(None)`); handover mutation and persistence failures are returned as `Err`.
     async fn try_hand_over_held_task(
         &mut self,
         item: &Queued,
@@ -173,7 +163,20 @@ impl Owner {
         if end.as_utc() - now.as_utc() <= wait_limit {
             return Ok(None);
         }
-        let located = self.locate(&item.task)?;
+        let located = match self.locate(&item.task) {
+            Ok(located) => located,
+            // Pre-mutation lookup failure: log and skip this task so the remaining queued tasks still run.
+            Err(error) => {
+                tracing::warn!(
+                    task = %item.task,
+                    team = %item.team,
+                    agent = %item.agent,
+                    error = %agent_runtime::process::error_chain(&error),
+                    "held-account handover lookup failed; skipping task for this pass"
+                );
+                return Ok(None);
+            }
+        };
         if located.role == Role::Reviewer {
             return Ok(None);
         }
@@ -184,7 +187,21 @@ impl Owner {
         {
             return Ok(None);
         }
-        match self.pick_refusal_replacement(&item.task, &located, &item.agent, now)? {
+        let replacement = match self.pick_refusal_replacement(&item.task, &located, &item.agent, now) {
+            Ok(replacement) => replacement,
+            // Pre-mutation pick failure: log and skip this task so the remaining queued tasks still run.
+            Err(error) => {
+                tracing::warn!(
+                    task = %item.task,
+                    team = %item.team,
+                    agent = %item.agent,
+                    error = %agent_runtime::process::error_chain(&error),
+                    "held-account handover candidate pick failed; skipping task for this pass"
+                );
+                return Ok(None);
+            }
+        };
+        match replacement {
             RefusalPick::Agent {
                 new_agent,
                 refused_provider,
