@@ -2630,6 +2630,12 @@ impl Owner {
         if unnamed {
             self.forget_unnamed_session(task)?;
         }
+        if located.role == Role::Worker && self.stop_causes.get(task) == Some(&StopCause::WorkerSeconds) {
+            self.end_run(task, &located.team, now, RunEnd::Stopped, false, None, &mut events)?;
+            self.move_maybe_idle(task, &located.team, TaskStatus::Waiting, None, &mut events)?;
+            self.commit(task, &located, now, events, None).await?;
+            return self.after_run(task, &located, &RunEnd::Stopped, None);
+        }
         // The order is for the run the cut ended; a human's stop of the task meanwhile drops it.
         let order = self.commit_cuts.remove(task);
         let overdue = self.overdue_cuts.remove(task);
@@ -5154,10 +5160,8 @@ impl Owner {
                 self.parts.state.record_limit_refusals(task.clone(), 0);
             }
         }
-        let recorded_stop_cause = self.stop_causes.remove(task);
-        let stopped_by = recorded_stop_cause.unwrap_or(StopCause::Human);
-        let carries_cause = matches!(&end, RunEnd::Stopped) || recorded_stop_cause == Some(StopCause::WorkerSeconds);
-        let cause = carries_cause.then_some(stopped_by.as_str());
+        let stopped_by = self.stop_causes.remove(task).unwrap_or(StopCause::Human);
+        let cause = matches!(&end, RunEnd::Stopped).then_some(stopped_by.as_str());
         let rounds_field = rounds.iter().map(RoundId::as_str).collect::<Vec<_>>().join(",");
         let span = tracing::error_span!(
             "run",
