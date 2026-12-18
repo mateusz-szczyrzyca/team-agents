@@ -2666,7 +2666,10 @@ A fix pass that claims `FIXED` must hand over a new commit. If its tip is still 
 the harness returns it to the lead to commit the fix and run `agent gate`. The same correction budget covers a
 gate record that still belongs to another commit after the harness has finished its own gate. Three automatic
 handover corrections are allowed; exhaustion sends one notice naming the round and `agent say <task> <instructions>`.
-An unchanged tip can still enter verification when every blocker is explained or closed by a second opinion. It also enters verification when the lead changed the item's description file (`description-<item>.md`) during the fix pass: a finding about the description is then fixed without a commit, and the verifiers check the description the harness publishes.
+An unchanged tip can still enter verification when every blocker is explained or closed by a second opinion. It also
+enters verification when the lead changed the item's description file (`description-<item>.md`) during the fix
+pass: a finding about the description is then fixed without a commit, and the verifiers check the description the
+harness publishes.
 Legacy unanswered blockers require a committed fix too. While the lead is sent back this way, its next run may
 answer the same fix pass again: `FINDING 3: EXPLAINED — why the deviation is right` replaces the earlier `FIXED` of
 that finding, and a repeated `FIXED` is accepted (after it the tip must carry a commit). A lead that is held for
