@@ -36,6 +36,7 @@ pub mod idle;
 pub mod ladder;
 pub mod last_step;
 pub mod limit;
+pub mod loop_failures;
 pub mod merge_queue;
 pub mod merge_refusal;
 pub mod merged_pull;
