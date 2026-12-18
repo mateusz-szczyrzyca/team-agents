@@ -5475,3 +5475,42 @@ async fn a_step_check_gets_the_test_lock_wait_environment() {
         .expect("the command has a TEST_LOCK_MARK");
     assert!(mark.starts_with(&task_dir), "{}", mark.display());
 }
+
+#[tokio::test]
+async fn a_step_check_waiting_in_line_is_not_timed_out() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    let command = "printf waiting > \"$TEST_LOCK_MARK\"; sleep 3; printf held > \"$TEST_LOCK_MARK\"";
+    let step = step_with_command("1.1", "Step", command);
+    let mut job = check_job(&worktree, &task_dir, step, command.to_owned(), Duration::from_millis(5));
+    job.check_seconds = 1;
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 1, "one record for the one command");
+    assert_eq!(records[0].state, JudgementState::Confirmed, "{:?}", records[0].reason);
+}
+
+#[tokio::test]
+async fn a_step_check_that_runs_past_its_time_after_the_lock_is_still_a_mismatch() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    let command = "printf held > \"$TEST_LOCK_MARK\"; sleep 3";
+    let step = step_with_command("1.1", "Step", command);
+    let mut job = check_job(&worktree, &task_dir, step, command.to_owned(), Duration::from_millis(5));
+    job.check_seconds = 1;
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 1, "one record for the one command");
+    assert_eq!(records[0].state, JudgementState::Mismatch);
+    assert_eq!(records[0].reason.as_deref(), Some("ran past 1 seconds"));
+}
