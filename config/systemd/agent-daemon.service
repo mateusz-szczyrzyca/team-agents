@@ -20,6 +20,8 @@ Environment=AGENTS_HOME=%h/agents-rs
 ExecStart=%h/.local/bin/agent daemon
 # SIGTERM goes to the daemon alone; it ends its runs itself. Whatever is still alive when the time is up is killed.
 KillMode=mixed
+# Lets the daemon make a cgroup of its own for each run ([limits] run_*).
+Delegate=yes
 TimeoutStopSec=60
 # A daemon that stopped with an error starts again, and recovers what it left half done; one that was stopped stays so.
 Restart=on-failure
