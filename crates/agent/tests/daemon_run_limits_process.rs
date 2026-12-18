@@ -301,8 +301,15 @@ exec "{fake}" "$@"
 
         let daemon = start_daemon(&home);
         eventually("daemon socket", || home.socket_file().exists());
-        eventually("task running", || {
-            fs::read_to_string(home.state_file()).is_ok_and(|s| s.contains("\"status\": \"running\""))
+        let runs_dir = home.task_dir(&task_id).join("runs");
+        eventually("task running and CLI spawned", || {
+            let running = fs::read_to_string(home.state_file()).is_ok_and(|s| s.contains("\"status\": \"running\""));
+            let spawned = fs::read_dir(&runs_dir).is_ok_and(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .any(|entry| fs::metadata(entry.path().join("out.jsonl")).is_ok_and(|meta| meta.len() > 0))
+            });
+            running && spawned
         });
         fs::create_dir_all(cgroup_marker.parent().expect("parent")).expect("mkdir task");
         fs::write(&cgroup_marker, "/sys/fs/cgroup/runs/task-20261218-100000-cg01-run-1\n").expect("write run-cgroup");
