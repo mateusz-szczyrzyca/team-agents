@@ -3480,8 +3480,8 @@ work it leaves uncommitted is not brought over and the request fails. A job that
 commits the files also when the request says not to, and says so in its notes; the texts of a member, a coordinator and a
 solo agent tell them never to ask for uncommitted edits. A commit that conflicts, or one that would write over a file the requester changed or has, is
 not applied: the requester is told, with the files. A result that is wrong — the check failed or ran past its limit, the worker changed a
-file the request did not name, it left a file the request names uncommitted, its run lasted past
-`[workers] seconds`, or the daemon cannot read what it left (the commit the worker started from, its commits) — is returned
+file the request did not name, it left a file the request names uncommitted, its run reached
+`[workers] seconds` and was stopped, or the daemon cannot read what it left (the commit the worker started from, its commits) — is returned
 to the requester with the reasons, and the request is answered as `failed`; the requester reads of the one result when the
 step had one try, and of every result, each named by its try, when an earlier worker's result was wrong too; what cannot be judged is never brought over. A worker's run that reaches `[workers] seconds` is stopped while it runs — its `run_ended` row carries the cause `worker_seconds` — and its request is settled like any other wrong result, with the reason that the run lasted past the limit: it goes once more to a free worker when `[workers] tries` is above 1 and one is free, and the step goes back to the requester with the reasons otherwise. The
 check runs beside the daemon, which goes on with the other tasks meanwhile; a worker whose result is not settled yet (its file is
