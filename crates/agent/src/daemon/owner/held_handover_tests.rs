@@ -392,7 +392,7 @@ async fn a_failing_held_handover_does_not_abort_the_rest_of_the_pass() {
         ),
     ];
 
-    let handed = owner.hand_over_held_tasks(blocked, at(0)).await;
+    let handed = owner.hand_over_held_tasks(blocked, at(0)).await.unwrap();
 
     assert_eq!(handed.len(), 1);
     assert_eq!(handed[0].task, task(2));
