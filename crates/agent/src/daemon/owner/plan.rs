@@ -42,7 +42,7 @@ use agent_runtime::plan::check::{
 use agent_runtime::process::error_chain;
 use agent_runtime::run::compose::ComposeError;
 use agent_runtime::store::Home;
-use agent_runtime::test_lock::{TEST_LOCK_PRIORITY_VARIABLE, TEST_LOCK_WAIT_VARIABLE};
+use agent_runtime::test_lock::{TEST_LOCK_MARK_VARIABLE, TEST_LOCK_PRIORITY_VARIABLE, TEST_LOCK_WAIT_VARIABLE};
 use agent_runtime::text_file::{ReplaceError, TextFileError, read_text_file, replace_text_file};
 use tracing::instrument::WithSubscriber;
 
@@ -630,11 +630,16 @@ async fn run_check_once(
 }
 
 /// The environment of a step check's command: the environment of the job, and the variables that make
-/// `tools/test-lock.sh` wait in line for the machine's test lock as a gate does, instead of refusing at once.
-fn member_lock_envs(envs: &[(String, String)]) -> Vec<(String, String)> {
+/// `tools/test-lock.sh` wait in line for the machine's test lock as a gate does, instead of refusing at once, and
+/// name the file of its wait mark. A mark path that is not UTF-8 is not added: the command check then fails on its
+/// running record, which lies in the same directory and must be a UTF-8 path too.
+fn member_lock_envs(envs: &[(String, String)], mark: &Path) -> Vec<(String, String)> {
     let mut with_lock = envs.to_vec();
     with_lock.push((TEST_LOCK_WAIT_VARIABLE.to_owned(), "1".to_owned()));
     with_lock.push((TEST_LOCK_PRIORITY_VARIABLE.to_owned(), CHECK_LOCK_PRIORITY.to_owned()));
+    if let Some(text) = mark.to_str() {
+        with_lock.push((TEST_LOCK_MARK_VARIABLE.to_owned(), text.to_owned()));
+    }
     with_lock
 }
 
@@ -703,8 +708,8 @@ async fn run_command_checks(job: CheckJob) -> CheckBatch {
 /// command; each step still gets its own record, log line and history row with its own step ID.
 async fn judge_commands(job: &CheckJob, checkout: Option<&JudgedCheckout>, not_judged: Option<&str>) -> CheckBatch {
     let mut records = Vec::with_capacity(job.commands.len());
-    let envs = member_lock_envs(&job.envs);
     let mark = lock_mark_path(job, checkout);
+    let envs = member_lock_envs(&job.envs, &mark);
 
     // Group steps by command string, preserving the order of first appearance.
     let mut groups: Vec<(&str, Vec<&Step>)> = Vec::new();
@@ -738,7 +743,6 @@ async fn judge_commands(job: &CheckJob, checkout: Option<&JudgedCheckout>, not_j
             check_seconds: job.check_seconds,
             check_refuse: &job.refuse,
             envs: &envs,
-            lock_mark: Some(mark.as_path()),
         };
         let mut judged = run_check_until_the_lock_is_free(job, &context, checkout, representative, command).await;
         agent_runtime::plan::check::declare_build_timeout(&mut judged);
@@ -1591,7 +1595,6 @@ impl Owner {
             check_seconds: 0,
             check_refuse: &refuse,
             envs: &[],
-            lock_mark: None,
         };
         let mut inline = judge_without_checkout(without_checkout, &context).await;
         if with_checkout.is_empty() {

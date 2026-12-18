@@ -19,8 +19,8 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::time::timeout;
 
 use crate::history::JudgementRecord;
-use crate::process::{ExitReport, ProcessSpec, RunningProcess, Supervisor};
-use crate::test_lock::TEST_LOCK_MARK_VARIABLE;
+use crate::process::{ExitReport, ProcessError, ProcessSpec, RunningProcess, Supervisor};
+use crate::test_lock::{Expired, TEST_LOCK_MARK_VARIABLE, TimeoutTracker, read_wait_mark};
 
 #[cfg(test)]
 mod tests;
@@ -114,12 +114,6 @@ enum CommandPreparationError {
         /// The non-UTF-8 path.
         path: PathBuf,
     },
-    /// The test lock's wait mark path is not valid UTF-8, so it cannot be passed in the environment.
-    #[error("test lock mark path is not valid UTF-8: {}", path.display())]
-    NonUtf8LockMarkPath {
-        /// The non-UTF-8 path.
-        path: PathBuf,
-    },
     /// The worktree path cannot be parsed as an absolute path.
     #[error("invalid worktree path {}", path.display())]
     InvalidWorktreePath {
@@ -173,9 +167,6 @@ pub struct CheckContext<'a> {
     pub check_refuse: &'a [String],
     /// Environment variables for command checks.
     pub envs: &'a [(String, String)],
-    /// The file the test lock's wait mark of a command is written to while it waits in line for the lock, or `None`
-    /// for a command that does not wait for it. It is exported as `TEST_LOCK_MARK` and removed before the command starts.
-    pub lock_mark: Option<&'a Path>,
     /// Inherited variables removed before the command environment is installed.
     pub remove: &'a [agent_core::config::EnvName],
 }
@@ -364,11 +355,38 @@ fn with_cleanup_result(reason: String, cleanup: Result<(), crate::process::Proce
     }
 }
 
-/// Waits for `process` to exit or reach `check_seconds`, returning the state and reason.
+/// How long one uninterrupted wait of a step check in the machine's test-lock line may last. A longer wait means the
+/// lock is held by other runs for too long: the check is stopped and not judged, never failed.
+pub const CHECK_LOCK_WAIT_LIMIT: Duration = Duration::from_mins(60);
+
+/// How often the wait mark of a step check is read while the check runs, so that a wait in line is seen within a second.
+const LOCK_MARK_TICK: Duration = Duration::from_secs(1);
+
+/// The wait mark of a command check: the file that its environment names as `TEST_LOCK_MARK`, or `None` for a command
+/// that is not given one, which keeps the plain time bound.
+fn lock_mark<'a>(context: &CheckContext<'a>) -> Option<&'a Path> {
+    context
+        .envs
+        .iter()
+        .find(|(name, _)| name.as_str() == TEST_LOCK_MARK_VARIABLE)
+        .map(|(_, value)| Path::new(value.as_str()))
+}
+
+/// Waits for `process` to exit or reach `check_seconds`, returning the state and reason. A command with a `lock_mark`
+/// is watched for its wait in the machine's test-lock line, which does not count towards `check_seconds`.
 /// Cleanup failure prevents confirmation to ensure no unmanaged processes survive.
-async fn wait_child_outcome(mut process: RunningProcess, check_seconds: u64) -> (JudgementState, Option<String>) {
-    let check_duration = Duration::from_secs(check_seconds);
-    match timeout(check_duration, process.wait()).await {
+async fn wait_child_outcome(
+    mut process: RunningProcess,
+    check_seconds: u64,
+    lock_mark: Option<&Path>,
+) -> (JudgementState, Option<String>) {
+    let waited = match lock_mark {
+        Some(mark) => wait_watching_lock(&mut process, check_seconds, mark).await,
+        None => timeout(Duration::from_secs(check_seconds), process.wait())
+            .await
+            .map_err(|_elapsed| Expired::Timeout),
+    };
+    match waited {
         Ok(Ok(exit)) => {
             if let Err(error) = process.stop(Duration::ZERO).await {
                 return (
@@ -395,7 +413,7 @@ async fn wait_child_outcome(mut process: RunningProcess, check_seconds: u64) -> 
                 Some(with_cleanup_result(format!("check wait failed: {error}"), cleanup)),
             )
         }
-        Err(_elapsed) => {
+        Err(Expired::Timeout) => {
             let cleanup = process.stop(Duration::from_secs(5)).await.map(|_report| ());
             (
                 JudgementState::Mismatch,
@@ -404,6 +422,45 @@ async fn wait_child_outcome(mut process: RunningProcess, check_seconds: u64) -> 
                     cleanup,
                 )),
             )
+        }
+        Err(Expired::LockWait { waited }) => {
+            let cleanup = process.stop(Duration::from_secs(5)).await.map(|_report| ());
+            (
+                JudgementState::Declared,
+                Some(with_cleanup_result(
+                    format!(
+                        "not judged: waited {} minutes in line for the test lock",
+                        waited.as_secs() / 60
+                    ),
+                    cleanup,
+                )),
+            )
+        }
+    }
+}
+
+/// Waits for `process` to exit, reading the wait mark at `mark` every [`LOCK_MARK_TICK`]. Returns the exit result, or
+/// why the wait ended first: the time that is not spent in line for the test lock reached `check_seconds`, or one wait
+/// in line lasted longer than [`CHECK_LOCK_WAIT_LIMIT`]. The process is not stopped here.
+async fn wait_watching_lock(
+    process: &mut RunningProcess,
+    check_seconds: u64,
+    mark: &Path,
+) -> Result<Result<ExitReport, ProcessError>, Expired> {
+    let mut tracker = TimeoutTracker::new(
+        Instant::now(),
+        Duration::from_secs(check_seconds),
+        CHECK_LOCK_WAIT_LIMIT,
+    );
+    loop {
+        tokio::select! {
+            exit = process.wait() => return Ok(exit),
+            () = tokio::time::sleep(LOCK_MARK_TICK) => {
+                let observed = read_wait_mark(mark).await;
+                if let Some(expired) = tracker.advance(Instant::now(), std::time::SystemTime::now(), observed) {
+                    return Err(expired);
+                }
+            }
         }
     }
 }
@@ -632,9 +689,14 @@ async fn remove_running_record(record: &Path, reason: String) -> String {
 
 /// Waits for `process`, which is recorded in `record` while it runs, and removes the record when it has ended.
 /// A process that cannot be recorded is ended at once: nothing runs that a restarted daemon could not find.
-async fn wait_recorded(process: RunningProcess, record: &Path, check_seconds: u64) -> (JudgementState, Option<String>) {
+async fn wait_recorded(
+    process: RunningProcess,
+    record: &Path,
+    check_seconds: u64,
+    lock_mark: Option<&Path>,
+) -> (JudgementState, Option<String>) {
     let (state, mut reason) = match record_running_process(&process, record).await {
-        Ok(()) => wait_child_outcome(process, check_seconds).await,
+        Ok(()) => wait_child_outcome(process, check_seconds, lock_mark).await,
         Err(error) => {
             let cleanup = process.stop(Duration::ZERO).await.map(|_report| ());
             (
@@ -746,19 +808,6 @@ fn prepare_process_spec_with_script(
             source,
         })?;
         env_map.insert(name, val.clone());
-    }
-    if let Some(mark) = context.lock_mark {
-        let value = mark
-            .to_str()
-            .ok_or_else(|| CommandPreparationError::NonUtf8LockMarkPath {
-                path: mark.to_path_buf(),
-            })?;
-        let name =
-            EnvName::from_str(TEST_LOCK_MARK_VARIABLE).map_err(|source| CommandPreparationError::InvalidEnvName {
-                name: TEST_LOCK_MARK_VARIABLE.to_owned(),
-                source,
-            })?;
-        env_map.insert(name, value.to_owned());
     }
     Ok(ProcessSpec {
         program,
@@ -946,7 +995,8 @@ async fn run_command_check(
     };
 
     // The mark of an earlier attempt must not read as this command's wait. A missing mark is the normal case.
-    if let Some(mark) = context.lock_mark
+    let lock_mark = lock_mark(context);
+    if let Some(mark) = lock_mark
         && let Err(error) = fs::remove_file(mark).await
         && error.kind() != io::ErrorKind::NotFound
     {
@@ -981,7 +1031,7 @@ async fn run_command_check(
         }
     };
 
-    let (state, mut reason) = wait_recorded(process, &record, context.check_seconds).await;
+    let (state, mut reason) = wait_recorded(process, &record, context.check_seconds, lock_mark).await;
     let tail = resolve_mismatch_tail(state, &log_path, &mut reason).await;
     let duration_ms = duration_millis(start.elapsed())?;
 
