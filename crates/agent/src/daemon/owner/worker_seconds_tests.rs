@@ -11,11 +11,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use agent_core::ids::{RoundId, TaskId};
+use agent_core::protocol::{Client, FailureKind, Target};
 use agent_core::state::{RoundEnd, State, StopCause};
 use agent_runtime::agentbus::{DelegationRequest, DelegationStatus, RequestId};
 use agent_runtime::run::RunVerdict;
 use tracing_subscriber::layer::SubscriberExt;
 
+use crate::daemon::control::Steer;
 use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::{Daemon, pair_state};
 use crate::fixtures::{at, repo, task, team_id};
@@ -351,6 +353,135 @@ async fn the_stopped_request_goes_to_the_next_try() {
         settle["notice"].as_str().is_some_and(|text| text.contains(reason)),
         "the requester's notice does not name the limit: {settle}"
     );
+}
+
+/// Stops the dispatched worker run with `agent stop` and settles the joined run.
+async fn stop_by_human(owner: &mut Owner, worker_task: &TaskId) {
+    let answer = owner
+        .control_request(&Client::Cli, Steer::Stop, &Target::Task(worker_task.clone()))
+        .await
+        .unwrap();
+    assert!(
+        answer.is_err(),
+        "the stop of a worker task did not answer: {answer:?}"
+    );
+    assert!(owner.cancels.get(worker_task).unwrap().is_cancelled());
+    let joined = owner.runs.join_next_with_id().await.unwrap();
+    assert!(
+        matches!(&joined, Ok((_, Ok(RunVerdict::Interrupted { .. })))),
+        "{joined:?}"
+    );
+    owner.settle_joined(joined).await.unwrap();
+}
+
+#[tokio::test]
+async fn stop_of_a_worker_task_cancels_its_run_and_answers() {
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    let (daemon, _scripts, request) = fixture(2, 1, 1, &["glm-1"]);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let worker_task = dispatch(&mut owner, &daemon, &request).await;
+
+    let answer = owner
+        .control_request(&Client::Cli, Steer::Stop, &Target::Task(worker_task.clone()))
+        .await
+        .unwrap();
+
+    let failure = answer.expect_err("the stop of a worker task answers with the request it stopped");
+    assert!(
+        failure.message.contains(
+            "stopped the worker's run of request H1 of claude-2: the request goes to another worker or back to its requester"
+        ),
+        "{}",
+        failure.message
+    );
+    assert_eq!(owner.stop_causes.get(&worker_task), Some(&StopCause::Human));
+    assert!(owner.cancels.get(&worker_task).unwrap().is_cancelled());
+    let joined = owner.runs.join_next_with_id().await.unwrap();
+    assert!(
+        matches!(&joined, Ok((_, Ok(RunVerdict::Interrupted { .. })))),
+        "{joined:?}"
+    );
+    owner.settle_joined(joined).await.unwrap();
+    let ended = events.named("run_ended");
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0].get("cause").map(String::as_str), Some("human"));
+}
+
+#[tokio::test]
+async fn the_request_of_a_stopped_worker_goes_to_the_next_try() {
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    let (daemon, _scripts, request) = fixture(2, 1, 2, &["glm-1", "glm-2"]);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let worker_task = dispatch(&mut owner, &daemon, &request).await;
+    stop_by_human(&mut owner, &worker_task).await;
+    owner.team_life().await.unwrap();
+    let workers = delegated_workers(&events);
+    assert_eq!(workers.len(), 2, "the request was not given a second try: {workers:?}");
+    owner.runs.abort_all();
+    while let Some(joined) = owner.runs.join_next().await {
+        assert!(joined.unwrap_err().is_cancelled());
+    }
+
+    let (daemon, scripts, request) = fixture(2, 1, 1, &["glm-1"]);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    let worker_task = dispatch(&mut owner, &daemon, &request).await;
+    stop_by_human(&mut owner, &worker_task).await;
+    owner.team_life().await.unwrap();
+    let workers = delegated_workers(&events);
+    assert_eq!(
+        workers.len(),
+        1,
+        "the request with tries = 1 was given again: {workers:?}"
+    );
+    let log = std::fs::read_to_string(scripts.path().join("owned.log")).unwrap();
+    let settle = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|value| value.get("action").and_then(serde_json::Value::as_str) == Some("settle"))
+        .expect("the stopped request was not settled");
+    assert_eq!(settle["status"], "failed", "{settle}");
+    let reason = "the human stopped the worker's run";
+    assert!(
+        settle["summary"].as_str().is_some_and(|text| text.contains(reason)),
+        "the requester's summary does not name the human stop: {settle}"
+    );
+    assert!(
+        settle["notice"].as_str().is_some_and(|text| text.contains(reason)),
+        "the requester's notice does not name the human stop: {settle}"
+    );
+}
+
+#[tokio::test]
+async fn pause_of_a_worker_task_is_still_refused() {
+    let (daemon, _scripts, request) = fixture(2, 1, 1, &["glm-1"]);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let worker_task = dispatch(&mut owner, &daemon, &request).await;
+
+    let answer = owner
+        .control_request(&Client::Cli, Steer::Pause, &Target::Task(worker_task.clone()))
+        .await
+        .unwrap();
+
+    let failure = answer.expect_err("a pause of a worker task is refused");
+    assert_eq!(failure.kind, FailureKind::NotFound);
+    assert!(
+        failure
+            .message
+            .contains("is a worker's task (request H1 of claude-2): see `agent status --running`"),
+        "{}",
+        failure.message
+    );
+    assert!(!owner.cancels.get(&worker_task).unwrap().is_cancelled());
+    assert_eq!(owner.stop_causes.get(&worker_task), None);
+    owner.runs.abort_all();
+    while let Some(joined) = owner.runs.join_next().await {
+        assert!(joined.unwrap_err().is_cancelled());
+    }
 }
 
 #[tokio::test]
