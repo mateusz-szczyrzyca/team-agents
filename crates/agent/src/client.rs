@@ -306,7 +306,12 @@ impl Connection {
     /// Sends a stop request: a run sends it directly so a refusal names the stop, while the human's client negotiates
     /// split-aware replies for the worker stop acknowledgement.
     pub(crate) async fn request_stop(&mut self, client: Client, command: Command) -> Result<Reply, ClientError> {
-        self.request_split(client, command).await
+        let home = self.socket.parent().unwrap_or_else(|| Path::new("."));
+        if credentials::is_run(home, &self.run).await? {
+            self.converse(client, command, Some(REQUEST_TIMEOUT)).await
+        } else {
+            self.request_split(client, command).await
+        }
     }
 
     /// Requests swap with protocol ten.
