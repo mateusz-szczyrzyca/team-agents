@@ -48,3 +48,18 @@ async fn finishing_an_unknown_job_changes_nothing() {
 
     assert!(pending.contains(&task(2)));
 }
+
+#[tokio::test]
+async fn every_task_of_one_removal_job_is_pending_until_the_job_ends() {
+    let mut jobs: JoinSet<()> = JoinSet::new();
+    let job = jobs.spawn_blocking(|| ()).id();
+    let mut pending = PendingRemovals::default();
+
+    pending.start_all(job, &[task(1), task(2)]);
+    assert!(pending.contains(&task(1)), "the first task of the job is pending");
+    assert!(pending.contains(&task(2)), "the second task of the job is pending");
+
+    pending.finish(job);
+    assert!(!pending.contains(&task(1)), "the ended job frees its first task");
+    assert!(!pending.contains(&task(2)), "the ended job frees its second task");
+}
