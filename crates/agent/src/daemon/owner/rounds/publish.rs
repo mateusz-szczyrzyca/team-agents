@@ -1,13 +1,14 @@
 //! Publishing: pushing the branch of the lead, opening or updating its pull request, and putting the items in review.
 
 use agent_core::config::RepoName;
-use agent_core::decide::fix::{Answers, Budget, Progress, Step, fix_step};
+use agent_core::decide::fix::{Answers, Budget, LeadRun, Progress, Step, fix_step};
 use agent_core::decide::publish::{GateHold, GateStep, HarnessGate, Waiting, gate_step};
 use agent_core::decide::round::{RoundEvent, RoundPolicy, RoundState, Stage};
 use agent_core::decide::wait::Obligation;
 use agent_core::history::{CheckpointCause, HistoryEvent};
 use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroU32;
+use std::time::SystemTime;
 
 use crate::daemon::pr::description::RequestWithSummary;
 use agent_core::config::PublicationMode;
@@ -1491,36 +1492,117 @@ impl Owner {
 
     /// Checks whether every blocking finding was answered without claiming a committed fix.
     fn unchanged_answers(&self, team: &TeamId, fixing: &[ItemId]) -> Answers {
+        let Some(found) = self.parts.state.team(team) else {
+            return Answers::Missing;
+        };
         let accounted = fixing.iter().all(|id| {
-            self.parts
-                .state
-                .team(team)
-                .and_then(|t| Some((t, t.item(*id)?)))
-                .is_some_and(|(team, item)| {
-                    item.findings().is_some_and(|ledger| {
-                        NonZeroU32::new(crate::daemon::merge::pull_passes(team, item))
-                            .is_none_or(|pass| ledger.fixed_answers(pass).is_empty())
-                            && ledger
-                                .entries()
-                                .iter()
-                                .filter(|entry| {
-                                    entry.status == agent_core::state::FindingStatus::Open
-                                        && entry.finding.severity.blocks()
-                                })
-                                .all(|entry| {
-                                    ledger.disputes().is_some_and(|disputes| {
-                                        disputes.explanations.get(&entry.number).is_some_and(|explanation| {
-                                            explanation.status == agent_core::state::ExplanationStatus::Pending
-                                        })
+            found.item(*id).is_some_and(|item| {
+                item.findings().is_some_and(|ledger| {
+                    NonZeroU32::new(crate::daemon::merge::pull_passes(found, item))
+                        .is_none_or(|pass| ledger.fixed_answers(pass).is_empty())
+                        && ledger
+                            .entries()
+                            .iter()
+                            .filter(|entry| {
+                                entry.status == agent_core::state::FindingStatus::Open
+                                    && entry.finding.severity.blocks()
+                            })
+                            .all(|entry| {
+                                ledger.disputes().is_some_and(|disputes| {
+                                    disputes.explanations.get(&entry.number).is_some_and(|explanation| {
+                                        explanation.status == agent_core::state::ExplanationStatus::Pending
                                     })
                                 })
-                    })
+                            })
                 })
+            })
         });
         if accounted {
-            Answers::Accounted
+            return Answers::Accounted;
+        }
+        let Some(pr) = fixing.iter().find_map(|id| {
+            found.item(*id).and_then(|item| match item.phase() {
+                ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. } | ItemPhase::Fixing { pr, .. } => {
+                    Some(pr)
+                }
+                ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::Done { .. } => None,
+            })
+        }) else {
+            return Answers::Missing;
+        };
+        let Some(lead_task) = publisher_of_pr(found, pr) else {
+            return Answers::Missing;
+        };
+        if self.described_unchanged_tip(found, fixing, &lead_task) {
+            Answers::Described
         } else {
             Answers::Missing
+        }
+    }
+
+    /// Whether every item in `fixing` has a FIXED answer for every open blocker it did not explain, and its description
+    /// changed at or after the lead's judged run started.
+    fn described_unchanged_tip(&self, team: &Team, fixing: &[ItemId], lead_task: &TaskId) -> bool {
+        let Some(run) = super::responses::response_run(team, lead_task) else {
+            return false;
+        };
+        let lead = LeadRun::started_at(run.started_at());
+        fixing.iter().all(|id| {
+            team.item(*id).is_some_and(|item| {
+                let Some(ledger) = item.findings() else {
+                    return false;
+                };
+                let Some(pass) = NonZeroU32::new(crate::daemon::merge::pull_passes(team, item)) else {
+                    return false;
+                };
+                let fixed = ledger.fixed_answers(pass);
+                !fixed.is_empty()
+                    && ledger
+                        .entries()
+                        .iter()
+                        .filter(|entry| {
+                            entry.status == agent_core::state::FindingStatus::Open && entry.finding.severity.blocks()
+                        })
+                        .all(|entry| {
+                            let pending = ledger.disputes().is_some_and(|disputes| {
+                                disputes.explanations.get(&entry.number).is_some_and(|explanation| {
+                                    explanation.status == agent_core::state::ExplanationStatus::Pending
+                                })
+                            });
+                            pending || fixed.contains(&entry.number)
+                        })
+                    && self.description_changed_since(team.id(), lead_task, *id, lead.started)
+            })
+        })
+    }
+
+    /// Whether the description file of `item` in the task directory of `lead_task` was modified at or after `started`.
+    fn description_changed_since(&self, team: &TeamId, lead_task: &TaskId, item: ItemId, started: Timestamp) -> bool {
+        let path = self
+            .parts
+            .store
+            .home()
+            .task_dir(lead_task)
+            .join(crate::daemon::pr::description::lead_description_file(Some(item)));
+        let modified = match std::fs::metadata(&path) {
+            Ok(metadata) => metadata.modified(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+            Err(source) => Err(source),
+        };
+        match modified {
+            Ok(modified) => modified >= SystemTime::from(started.as_utc()),
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::RoundChanged.as_str(),
+                    team = %team,
+                    item = %item,
+                    path = %path.display(),
+                    error = %error,
+                    change = "description_mtime_unreadable",
+                    "the modification time of the item's description cannot be read: it does not count as changed"
+                );
+                false
+            }
         }
     }
 
