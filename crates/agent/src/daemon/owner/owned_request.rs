@@ -79,9 +79,10 @@ impl Owner {
         let interrupted = matches!(outcome, Outcome::Verdict(verdict)
             if matches!(verdict.as_ref(), RunVerdict::Interrupted { .. }));
         let request_stop = self.request_stops.contains(task);
-        let stopped_by = interrupted.then_some(stop_cause).flatten().filter(|cause| {
-            *cause == StopCause::WorkerSeconds || (request_stop && *cause == StopCause::Human)
-        });
+        let stopped_by = interrupted
+            .then_some(stop_cause)
+            .flatten()
+            .filter(|cause| *cause == StopCause::WorkerSeconds || (request_stop && *cause == StopCause::Human));
         let owned = if let Some(cause) = stopped_by {
             self.settle_stopped_request(task, run_id, summary, cause).await?
         } else if ending == WorkerEnding::NoStatus {
