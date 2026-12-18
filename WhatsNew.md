@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.387.0 · agent-core 0.322.0 · agent-runtime 0.268.0 — 18.12.2026 — PR #1003
+
+### Enhancements
+- [agent] [agent-core] [agent-runtime] `agent sandbox-exec` takes `--cgroup <dir>`: it moves itself into that cgroup before it applies its rules and starts the program, and fails without starting it when it cannot.
+
 ## agent 0.386.0 — 18.12.2026 — PR #999
 
 ### Bug fixes
