@@ -926,6 +926,9 @@ pub(super) use self::prompts::{Addition, SectionError, sections_for_in};
 #[path = "rounds/tests/asleep_wakes_reset.rs"]
 mod asleep_wakes_reset;
 #[cfg(test)]
+#[path = "rounds/tests/asleep_worker.rs"]
+mod asleep_worker;
+#[cfg(test)]
 #[path = "rounds/tests/base_tip_passes.rs"]
 mod base_tip_passes;
 #[cfg(test)]
