@@ -567,8 +567,15 @@ async fn a_stopped_file_request_with_an_uncommitted_file_reports_past_seconds() 
 async fn a_stopped_file_request_failing_gathering_goes_to_the_next_try() {
     let events = Events::default();
     let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
-    let (daemon, _scripts, request) =
-        fixture_with(2, 1, 2, &["glm-1", "glm-2"], true, &["src/lib.rs"], Some("exists src/lib.rs"));
+    let (daemon, _scripts, request) = fixture_with(
+        2,
+        1,
+        2,
+        &["glm-1", "glm-2"],
+        true,
+        &["src/lib.rs"],
+        Some("exists src/lib.rs"),
+    );
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let worker_task = dispatch(&mut owner, &daemon, &request).await;
     let worktree = agent_runtime::request_workspace::worktree_of(&daemon.home, &repo(), &worker_task).unwrap();
