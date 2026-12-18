@@ -152,14 +152,19 @@ mod daemon_run_limits_process {
         panic!("SUMMARY.md not found under {}", bundle_dir.display());
     }
 
-    fn install_probe_cli(path: &Path, probe_out: &Path, fake_claude: &str) {
+    fn install_probe_cli(path: &Path, probe_out: &Path, pids_max_out: &Path, fake_claude: &str) {
         let script = format!(
             r#"#!/usr/bin/env bash
 set -euo pipefail
 cat /proc/self/cgroup > "{probe}"
+rel=$(awk -F: '$1 == "0" {{ print $3 }}' /proc/self/cgroup)
+if [[ -n "$rel" && -r "/sys/fs/cgroup$rel/pids.max" ]]; then
+    printf '%s\n%s\n' "/sys/fs/cgroup$rel" "$(cat "/sys/fs/cgroup$rel/pids.max")" > "{pids_out}"
+fi
 exec "{fake}" "$@"
 "#,
             probe = probe_out.display(),
+            pids_out = pids_max_out.display(),
             fake = fake_claude,
         );
         fs::write(path, script).expect("write probe cli");
@@ -205,7 +210,8 @@ exec "{fake}" "$@"
         );
         let probe_cli = dir.path().join("probe-cli.sh");
         let probe_out = dir.path().join("proc-cgroup.txt");
-        install_probe_cli(&probe_cli, &probe_out, &fake);
+        let pids_max_out = dir.path().join("pids-max.txt");
+        install_probe_cli(&probe_cli, &probe_out, &pids_max_out, &fake);
 
         let (home_dir, home) = make_home("run_tasks_max = 32", probe_cli.to_str().expect("utf8"));
         let worktree = seed_solo_task(&home);
@@ -229,6 +235,16 @@ exec "{fake}" "$@"
                 proc_cg.contains(&format!("runs/{TASK}-")),
                 "expected child cgroup under runs/{TASK}-, got: {proc_cg}"
             );
+            let pids_info = fs::read_to_string(&pids_max_out).expect("probe pids.max output");
+            let mut lines = pids_info.lines();
+            let cgroup_dir = Path::new(lines.next().expect("cgroup dir line"));
+            let pids_max = lines.next().expect("pids.max line").trim();
+            assert_eq!(pids_max, "32", "expected pids.max = 32 inside run cgroup");
+            assert!(
+                !cgroup_dir.exists(),
+                "run cgroup directory {} must be removed after the run ends",
+                cgroup_dir.display()
+            );
             assert!(
                 summary.contains("run limits: tasks=32 (applied:"),
                 "debug summary must show applied limits:\n{summary}"
@@ -241,6 +257,24 @@ exec "{fake}" "$@"
             assert!(
                 summary.contains("run limits: not applied ("),
                 "debug summary must show not applied reason:\n{summary}"
+            );
+            let logs = agent_runtime::history::Reader::open(&home.history_file())
+                .expect("open history.db")
+                .daemon_logs()
+                .expect("read daemon_logs");
+            let not_applied_logs: Vec<_> = logs
+                .iter()
+                .filter(|row| row.event() == agent_core::log::LogEvent::RunLimitsNotApplied)
+                .collect();
+            assert_eq!(
+                not_applied_logs.len(),
+                1,
+                "expected exactly one run_limits_not_applied log event in history.db"
+            );
+            assert!(
+                not_applied_logs[0].fields().contains_key("reason"),
+                "expected reason field in run_limits_not_applied log: {:?}",
+                not_applied_logs[0]
             );
             let notif_dir = home.root().join("notifications");
             let notices: Vec<PathBuf> = fs::read_dir(&notif_dir)
@@ -264,11 +298,14 @@ exec "{fake}" "$@"
 
         let task_id = TaskId::from_str(TASK).expect("task");
         let cgroup_marker = home.task_run_cgroup_file(&task_id);
-        fs::create_dir_all(cgroup_marker.parent().expect("parent")).expect("mkdir task");
-        fs::write(&cgroup_marker, "/sys/fs/cgroup/runs/task-20261218-100000-cg01-run-1\n").expect("write run-cgroup");
 
         let daemon = start_daemon(&home);
         eventually("daemon socket", || home.socket_file().exists());
+        eventually("task running", || {
+            fs::read_to_string(home.state_file()).is_ok_and(|s| s.contains("\"status\": \"running\""))
+        });
+        fs::create_dir_all(cgroup_marker.parent().expect("parent")).expect("mkdir task");
+        fs::write(&cgroup_marker, "/sys/fs/cgroup/runs/task-20261218-100000-cg01-run-1\n").expect("write run-cgroup");
 
         let out = agent()
             .arg("status")

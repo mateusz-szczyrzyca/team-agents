@@ -199,14 +199,41 @@ exec "$@"
             &worktree,
             CliArgs::try_from(Vec::<String>::new()).expect("args"),
         );
-        let verdict = engine
-            .run(job, &CancellationToken::new())
+        let captured_logs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let logs_sink = Arc::clone(&captured_logs);
+        let layer = agent_runtime::history::HistoryLayer::new(
+            agent_core::log::LogLevel::Warn,
+            SharedClock::new(FixedClock),
+            Secrets::parse("", 0o600).expect("secrets"),
+            None,
+        );
+        layer.with_stderr_sink(Arc::new(move |line: &str| {
+            logs_sink.lock().expect("lock logs").push(line.to_owned());
+        }));
+        let dispatch = tracing::Dispatch::new(tracing_subscriber::layer::SubscriberExt::with(
+            tracing_subscriber::registry(),
+            layer,
+        ));
+        let verdict = agent_runtime::history::Scoped::new(engine.run(job, &CancellationToken::new()), dispatch)
             .await
             .expect("run must succeed even when fake-dir rmdir fails with ENOTEMPTY");
 
         assert!(
             matches!(verdict, RunVerdict::Finished(_)),
             "expected Finished verdict, got {verdict:?}"
+        );
+        let finish_failures = captured_logs
+            .lock()
+            .expect("lock logs")
+            .iter()
+            .filter(|line| {
+                line.contains(agent_core::log::LogEvent::RunCgroupFailed.as_str())
+                    && line.contains("failed to finish run cgroup")
+            })
+            .count();
+        assert_eq!(
+            finish_failures, 1,
+            "expected exactly one run_cgroup_failed log event on failed finish"
         );
 
         let expected_cg: PathBuf = cg_base.join("runs").join(run_cgroup_name(&task, &run));
