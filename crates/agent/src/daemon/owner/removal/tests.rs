@@ -1541,3 +1541,33 @@ async fn a_removal_that_cannot_measure_a_directory_refuses_and_keeps_the_team() 
     assert!(daemon.home.task_dir(&task(1)).join("run.log").is_file());
     assert_ne!(git(dir.path(), &["branch", "--list", unmerged.as_str()]).trim(), "");
 }
+
+#[tokio::test]
+async fn a_directory_that_cannot_be_measured_is_named_and_counted_as_none() {
+    let dir = tempfile::tempdir().unwrap();
+    // A regular file where a directory must be: reading its entries fails, so the walk cannot measure it.
+    let file = dir.path().join("not-a-directory");
+    std::fs::write(&file, "text\n").unwrap();
+    let mut removal = super::Removal {
+        team: team_id(0),
+        stopped: Vec::new(),
+        tasks: Vec::new(),
+        bundle: None,
+        bundled: Vec::new(),
+        branches: Vec::new(),
+        closed_pull_requests: Vec::new(),
+        dirty_worktrees: Vec::new(),
+        freed_bytes: 0,
+        left_behind: Vec::new(),
+    };
+
+    let bytes = super::measure_before_delete(&mut removal, "task directory of a task", &file).await;
+
+    assert_eq!(bytes, 0, "a directory that cannot be measured counts as none");
+    assert_eq!(removal.left_behind.len(), 1, "{:?}", removal.left_behind);
+    assert!(
+        removal.left_behind[0].contains("not measured:"),
+        "the failure names the measure: {:?}",
+        removal.left_behind
+    );
+}
