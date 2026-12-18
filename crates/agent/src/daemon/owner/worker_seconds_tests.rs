@@ -370,3 +370,198 @@ async fn a_worker_run_below_its_seconds_is_not_stopped() {
         assert!(joined.unwrap_err().is_cancelled());
     }
 }
+
+/// Writes a stand-in bus with configurable recovery flag, requested files and check.
+fn write_bus_full(
+    scripts: &Path,
+    worktree: &Path,
+    from_task: &TaskId,
+    from: &str,
+    recovery: bool,
+    files: &[&str],
+    check: Option<&str>,
+) {
+    let bus = scripts.join("agentbus");
+    std::fs::write(scripts.join("worktree"), worktree.to_str().unwrap()).unwrap();
+    std::fs::write(scripts.join("from_task"), from_task.as_str()).unwrap();
+    std::fs::write(scripts.join("from"), from).unwrap();
+    let files_json = serde_json::to_string(files).unwrap();
+    let check_json = check.map_or_else(|| "null".to_owned(), |text| serde_json::to_string(text).unwrap());
+    let template = r#"#!/bin/sh
+dir=$(dirname "$0")
+status_of() { if [ -f "$dir/status" ]; then cat "$dir/status"; else printf 'queued'; fi; }
+worker_json() { if [ -s "$dir/worker" ]; then printf '"%s"' "$(cat "$dir/worker")"; else printf 'null'; fi; }
+task_json() { if [ -s "$dir/task" ]; then printf '"%s"' "$(cat "$dir/task")"; else printf 'null'; fi; }
+print_request() {
+  status=$(status_of)
+  worker=$(worker_json)
+  task=$(task_json)
+  printf '{"id":1,"from":"%s","from_task":"%s","repo":"team-agents","branch":"main","worktree":"%s","request":"Inspect the files","context":"","status":"%s","worker":%s,"helper_task":%s,"summary":"","recovery":__RECOVERY__,"step":"1.1","files":__FILES__,"check":__CHECK__}\n' \
+    "$(cat "$dir/from")" "$(cat "$dir/from_task")" "$(cat "$dir/worktree")" "$status" "$worker" "$task"
+}
+cmd=$1
+shift
+case "$cmd" in
+  helper-get) print_request ;;
+  helper-next)
+    worker=
+    while [ $# -gt 0 ]; do
+      if [ "$1" = --worker ]; then shift; worker=$1; fi
+      shift
+    done
+    if [ "$(status_of)" = queued ]; then
+      printf '%s' "$worker" > "$dir/worker"
+      printf 'starting' > "$dir/status"
+      print_request
+    fi
+    ;;
+  helper-list)
+    status=$(status_of)
+    worker=$(worker_json)
+    printf '[{"id":1,"from":"%s","from_task":"%s","repo":"team-agents","branch":"main","status":"%s","worker":%s,"requires":[],"step":"1.1","request":"Inspect the files"}]\n' \
+      "$(cat "$dir/from")" "$(cat "$dir/from_task")" "$status" "$worker"
+    ;;
+  helper-owned)
+    input=
+    while [ $# -gt 0 ]; do
+      if [ "$1" = --input ]; then shift; input=$1; fi
+      shift
+    done
+    printf '%s\n' "$input" >> "$dir/owned.log"
+    action=$(printf '%s' "$input" | sed -n 's/.*"action":"\([^"]*\)".*/\1/p')
+    case "$action" in
+      start)
+        printf '%s' "$(printf '%s' "$input" | sed -n 's/.*"worker":"\([^"]*\)".*/\1/p')" > "$dir/worker"
+        printf '%s' "$(printf '%s' "$input" | sed -n 's/.*"task":"\([^"]*\)".*/\1/p')" > "$dir/task"
+        printf '%s' "$(printf '%s' "$input" | sed -n 's/.*"run":"\([^"]*\)".*/\1/p')" > "$dir/run"
+        printf 'running' > "$dir/status"
+        printf '"applied"\n'
+        ;;
+      retry)
+        printf 'queued' > "$dir/status"
+        : > "$dir/worker"
+        : > "$dir/task"
+        printf '"applied"\n'
+        ;;
+      settle)
+        printf '%s' "$(printf '%s' "$input" | sed -n 's/.*"status":"\([^"]*\)".*/\1/p')" > "$dir/status"
+        printf '"applied"\n'
+        ;;
+      *) exit 2 ;;
+    esac
+    ;;
+  helper-set)
+    printf '%s\n' "$*" >> "$dir/set.log"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --status)
+          shift
+          printf '%s' "$1" > "$dir/status"
+          if [ "$1" = queued ]; then : > "$dir/worker"; : > "$dir/task"; fi
+          ;;
+        --task)
+          shift
+          printf '%s' "$1" > "$dir/task"
+          ;;
+        --summary)
+          shift
+          printf '%s\n' "$1" >> "$dir/summaries.log"
+          ;;
+      esac
+      shift
+    done
+    ;;
+  send)
+    printf '%s\n' "$*" >> "$dir/send.log"
+    printf '[#1 2026-11-12 10:00:00] sent\n'
+    ;;
+  helper-dump) printf '[]\n' ;;
+  inv-list) printf '[]\n' ;;
+  *) exit 3 ;;
+esac
+"#;
+    let script = template
+        .replace("__RECOVERY__", if recovery { "true" } else { "false" })
+        .replace("__FILES__", &files_json)
+        .replace("__CHECK__", &check_json);
+    std::fs::write(&bus, script).unwrap();
+    std::fs::set_permissions(&bus, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The fixture of [`fixture`] with a stand-in bus of configurable recovery, files and check.
+fn fixture_with(
+    requester: u32,
+    seconds: u32,
+    tries: u32,
+    workers: &[&str],
+    recovery: bool,
+    files: &[&str],
+    check: Option<&str>,
+) -> (Daemon, tempfile::TempDir, DelegationRequest) {
+    let (daemon, scripts, request) = fixture(requester, seconds, tries, workers);
+    write_bus_full(
+        scripts.path(),
+        &request.worktree,
+        &request.from_task,
+        request.from.as_str(),
+        recovery,
+        files,
+        check,
+    );
+    (daemon, scripts, request)
+}
+
+/// Stops the dispatched worker run past one second and settles the joined run.
+async fn stop_dispatched(daemon: &Daemon, owner: &mut Owner, worker_task: &TaskId) {
+    daemon.clock.advance(time::Duration::seconds(1));
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert!(owner.cancels.get(worker_task).unwrap().is_cancelled());
+    let joined = owner.runs.join_next_with_id().await.unwrap();
+    assert!(
+        matches!(&joined, Ok((_, Ok(RunVerdict::Interrupted { .. })))),
+        "{joined:?}"
+    );
+    owner.settle_joined(joined).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stopped_file_request_with_an_uncommitted_file_reports_past_seconds() {
+    let (daemon, scripts, request) = fixture_with(
+        2,
+        1,
+        1,
+        &["glm-1"],
+        true,
+        &["src/lib.rs"],
+        Some("exists src/lib.rs"),
+    );
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let worker_task = dispatch(&mut owner, &daemon, &request).await;
+    let worktree = agent_runtime::request_workspace::worktree_of(&daemon.home, &repo(), &worker_task).unwrap();
+    std::fs::create_dir_all(worktree.as_path().join("src")).unwrap();
+    std::fs::write(worktree.as_path().join("src/lib.rs"), "uncommitted\n").unwrap();
+
+    stop_dispatched(&daemon, &mut owner, &worker_task).await;
+    owner.team_life().await.unwrap();
+
+    let log = std::fs::read_to_string(scripts.path().join("owned.log")).unwrap();
+    let settle = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|value| value.get("action").and_then(serde_json::Value::as_str) == Some("settle"))
+        .expect("the stopped file request was not settled");
+    assert_eq!(settle["status"], "failed", "{settle}");
+    let reason = "the worker's run lasted past 1 seconds";
+    assert!(
+        settle["summary"].as_str().is_some_and(|text| text.contains(reason)),
+        "the summary does not name the limit: {settle}"
+    );
+    assert!(
+        settle["summary"].as_str().is_some_and(|text| text.contains("uncommitted")),
+        "the summary does not report the failed gathering: {settle}"
+    );
+    assert!(
+        settle["notice"].as_str().is_some_and(|text| text.contains(reason)),
+        "the notice does not name the limit: {settle}"
+    );
+}
