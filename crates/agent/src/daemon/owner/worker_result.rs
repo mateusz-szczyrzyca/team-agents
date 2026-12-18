@@ -242,6 +242,14 @@ impl Owner {
             return Err(PendingError::Write { path: task_dir, source }.into());
         }
         write_pending(&task_dir, &pending)?;
+        if let Stage::Settled { checked, settlement } = &pending.stage {
+            self.log_request_end(
+                EndedRequest::from(&pending),
+                checked.step.map(|step| step.to_string()),
+                EndOutcome::Settled(settlement),
+            )
+            .await;
+        }
         Ok(())
     }
 
