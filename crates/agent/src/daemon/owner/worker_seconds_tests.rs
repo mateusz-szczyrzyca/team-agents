@@ -84,10 +84,11 @@ fn git(path: &Path, args: &[&str]) {
 }
 
 /// Writes the stand-in bus script that keeps one recovery-enabled request and records what the daemon asks it.
-fn write_bus(scripts: &Path, worktree: &Path, from_task: &TaskId) {
+fn write_bus(scripts: &Path, worktree: &Path, from_task: &TaskId, from: &str) {
     let bus = scripts.join("agentbus");
     std::fs::write(scripts.join("worktree"), worktree.to_str().unwrap()).unwrap();
     std::fs::write(scripts.join("from_task"), from_task.as_str()).unwrap();
+    std::fs::write(scripts.join("from"), from).unwrap();
     let script = r#"#!/bin/sh
 dir=$(dirname "$0")
 status_of() { if [ -f "$dir/status" ]; then cat "$dir/status"; else printf 'queued'; fi; }
@@ -97,8 +98,8 @@ print_request() {
   status=$(status_of)
   worker=$(worker_json)
   task=$(task_json)
-  printf '{"id":1,"from":"claude-1","from_task":"%s","repo":"team-agents","branch":"main","worktree":"%s","request":"Inspect the files","context":"","status":"%s","worker":%s,"helper_task":%s,"summary":"","recovery":true,"step":"1.1","files":[]}\n' \
-    "$(cat "$dir/from_task")" "$(cat "$dir/worktree")" "$status" "$worker" "$task"
+  printf '{"id":1,"from":"%s","from_task":"%s","repo":"team-agents","branch":"main","worktree":"%s","request":"Inspect the files","context":"","status":"%s","worker":%s,"helper_task":%s,"summary":"","recovery":true,"step":"1.1","files":[]}\n' \
+    "$(cat "$dir/from")" "$(cat "$dir/from_task")" "$(cat "$dir/worktree")" "$status" "$worker" "$task"
 }
 cmd=$1
 shift
@@ -110,8 +111,8 @@ case "$cmd" in
   helper-list)
     status=$(status_of)
     worker=$(worker_json)
-    printf '[{"id":1,"from":"claude-1","from_task":"%s","repo":"team-agents","branch":"main","status":"%s","worker":%s,"requires":[],"step":"1.1","request":"Inspect the files"}]\n' \
-      "$(cat "$dir/from_task")" "$status" "$worker"
+    printf '[{"id":1,"from":"%s","from_task":"%s","repo":"team-agents","branch":"main","status":"%s","worker":%s,"requires":[],"step":"1.1","request":"Inspect the files"}]\n' \
+      "$(cat "$dir/from")" "$(cat "$dir/from_task")" "$status" "$worker"
     ;;
   helper-owned)
     input=
@@ -183,7 +184,12 @@ fn fixture(
     git(&worktree, &["init", "-b", "main"]);
     git(&worktree, &["add", ".fake-scenario"]);
     git(&worktree, &["commit", "-m", "Test repository"]);
-    write_bus(scripts.path(), &worktree, &task(requester));
+    write_bus(
+        scripts.path(),
+        &worktree,
+        &task(requester),
+        &format!("claude-{requester}"),
+    );
     let request = DelegationRequest {
         id: RequestId::new(NonZeroU64::MIN),
         from: format!("claude-{requester}").parse().unwrap(),
