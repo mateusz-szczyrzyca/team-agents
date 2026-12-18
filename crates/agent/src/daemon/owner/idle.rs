@@ -98,11 +98,26 @@ impl Owner {
                 team: id.clone(),
                 force: false,
             };
-            if let Err(failure) = self.remove_for(&Client::Cli, request, &reason).await? {
+            if let Err(failure) = self.remove_idle(request, &reason).await? {
                 self.idle_refusal(&id, failure).await?;
             }
         }
         Ok(())
+    }
+
+    /// Removes an idle team without holding the owner on its files: the safeguards, the plan without the directory
+    /// sizes, the bundle, the state and the bus are done inline, and the sizes and the deletion are handed to a
+    /// background job. A refusal is returned here exactly as a human request would return it.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state cannot be saved.
+    async fn remove_idle(&mut self, request: RemoveRequest, reason: &str) -> Result<Result<(), Failure>, OwnerError> {
+        let state = match self.removal_inline(&Client::Cli, &request).await? {
+            Ok(state) => state,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        self.start_removal_job(state, reason.to_owned());
+        Ok(Ok(()))
     }
 
     /// Activity and intentional holds prevent an automatic removal attempt.
