@@ -7,7 +7,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::Arc;
 
 use tokio::sync::watch;
 
@@ -38,7 +37,7 @@ const LOOK_SECONDS: i64 = 60;
 #[derive(Debug, Clone)]
 pub(crate) struct CommitLooks {
     /// Latest completed look timestamp per task.
-    looks: Arc<watch::Sender<HashMap<TaskId, Timestamp>>>,
+    looks: watch::Sender<HashMap<TaskId, Timestamp>>,
 }
 
 impl Default for CommitLooks {
@@ -50,10 +49,8 @@ impl Default for CommitLooks {
 impl CommitLooks {
     /// An empty record of completed worktree looks.
     pub(crate) fn new() -> Self {
-        let (sender, _initial) = watch::channel(HashMap::new());
-        Self {
-            looks: Arc::new(sender),
-        }
+        let (looks, _initial) = watch::channel(HashMap::new());
+        Self { looks }
     }
 
     /// Records that the worktree of `task` was looked at at `at`.
