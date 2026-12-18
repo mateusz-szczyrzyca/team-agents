@@ -74,7 +74,7 @@ impl Skipped {
     /// Why `steer` does nothing to the task, in words for the human.
     pub(super) const fn because(self, steer: Steer) -> &'static str {
         match (self, steer) {
-            (Self::Over, _) => "it is done: nothing is left to do for it",
+            (Self::Over, _) => "it has nothing left to do",
             (Self::Already, Steer::Stop) => "it is already stopped",
             (Self::Already, _) => "it is already paused",
             (Self::Questions, _) => "it waits for your answers and runs nothing: answer them with `agent answer`",
