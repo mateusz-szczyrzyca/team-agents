@@ -104,6 +104,11 @@ fn facts_of(checked: &Checked, run_seconds: u64, limit_seconds: u64) -> Facts {
     }
 }
 
+/// Whether a run observed without a status was stopped for lasting at or past `limit_seconds`.
+fn stopped_past_seconds(ending: WorkerEnding, run_seconds: u64, limit_seconds: u64) -> bool {
+    ending == WorkerEnding::NoStatus && limit_seconds > 0 && run_seconds >= limit_seconds
+}
+
 /// The reasons a result is wrong, in the words the requester reads.
 fn reasons_of(checked: &Checked, wrong: &[Wrong], limit_seconds: u64) -> Vec<String> {
     wrong
@@ -684,17 +689,24 @@ impl Owner {
                         }
                         return Ok(());
                     }
-                    Gathered::Wrong(checked, reasons) => {
-                        let declared_failure = self
+                    Gathered::Wrong(checked, mut reasons) => {
+                        let ending = self
                             .owned_journal(&pending.requester_task, pending.request)
                             .await?
-                            .and_then(|journal| journal.ending())
-                            .is_some_and(|ending| matches!(ending, WorkerEnding::Failed | WorkerEnding::Cannot));
-                        let again = declared_failure
+                            .and_then(|journal| journal.ending());
+                        let limit = self.parts.settings.config.workers().seconds();
+                        let stopped_past =
+                            ending.is_some_and(|ending| stopped_past_seconds(ending, pending.run_seconds, limit));
+                        let declared_failure =
+                            ending.is_some_and(|ending| matches!(ending, WorkerEnding::Failed | WorkerEnding::Cannot));
+                        let again = (declared_failure || stopped_past)
                             && matches!(
                                 self.settle_result(&pending, &checked, workspace).await,
                                 Settlement::Again { .. }
                             );
+                        if stopped_past {
+                            reasons.extend(reasons_of(&checked, &[Wrong::PastSeconds], limit));
+                        }
                         let settlement = self.wrong_settlement(&pending, reasons, again);
                         Stage::Settled {
                             checked: Box::new(checked),
@@ -1202,11 +1214,13 @@ impl Owner {
         }
         let limit = self.parts.settings.config.workers().seconds();
         let mut facts = facts_of(checked, pending.run_seconds, limit);
+        let stopped_past = stopped_past_seconds(ending, pending.run_seconds, limit);
+        facts.past_seconds |= stopped_past;
         let tried = self.try_of(pending);
         facts.ending = ending;
         facts.try_number = tried.number;
         facts.tries = self.parts.settings.config.workers().tries();
-        facts.elsewhere = if ending == WorkerEnding::NoStatus {
+        facts.elsewhere = if ending == WorkerEnding::NoStatus && !stopped_past {
             Elsewhere::None
         } else {
             self.elsewhere_of(pending).await
@@ -1855,6 +1869,7 @@ mod pause_tests;
 pub(super) fn rejection_causes(checked: &Checked, ending: WorkerEnding, seconds: u64, limit: u64) -> Vec<Wrong> {
     let mut facts = facts_of(checked, seconds, limit);
     facts.ending = ending;
+    facts.past_seconds |= stopped_past_seconds(ending, seconds, limit);
     match decide(&facts) {
         Verdict::GiveToAnother { wrong } | Verdict::Return { wrong } => wrong,
         Verdict::Accept => vec![Wrong::NoCommit],

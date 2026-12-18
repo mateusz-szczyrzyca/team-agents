@@ -2391,10 +2391,11 @@ impl Owner {
         };
         let mut owned = false;
         if let Some(run_id) = self.request_runs.remove(&task) {
-            if self.parts.state.find_task(&task).is_none() {
+            let stop_cause = if self.parts.state.find_task(&task).is_none() {
                 let started = self.serving.get(&task).map(|served| served.started);
                 self.record_pool_run_end(&run_id, started, &outcome)?;
-                if let Some(cause) = self.stop_causes.remove(&task)
+                let cause = self.stop_causes.remove(&task);
+                if let Some(cause) = cause
                     && matches!(&outcome, Outcome::Verdict(verdict)
                         if matches!(verdict.as_ref(), RunVerdict::Interrupted { .. }))
                 {
@@ -2407,8 +2408,11 @@ impl Owner {
                         "run ended"
                     );
                 }
-            }
-            owned = self.settle_owned_run(&task, &run_id, &outcome).await?;
+                cause
+            } else {
+                None
+            };
+            owned = self.settle_owned_run(&task, &run_id, &outcome, stop_cause).await?;
         }
         self.in_flight.remove(&task);
         self.pool_dispatch.first_runs.remove(&task);

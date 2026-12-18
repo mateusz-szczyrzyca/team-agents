@@ -5,6 +5,7 @@ use agent_core::config::PublicationMode;
 use agent_core::decide::worker_result::WorkerEnding;
 use agent_core::ids::{RoundId, RunId, TaskId};
 use agent_core::log::LogEvent;
+use agent_core::state::StopCause;
 use agent_runtime::agentbus::{
     AgentBusError, DelegationStatus, HelperEntry, Outgoing, OwnedChange, OwnedOutcome, RequestOwner, RequestResult,
 };
@@ -40,6 +41,7 @@ impl Owner {
         task: &TaskId,
         run_id: &RunId,
         outcome: &Outcome,
+        stop_cause: Option<StopCause>,
     ) -> Result<bool, OwnerError> {
         let (ending, summary) = match outcome {
             Outcome::Verdict(verdict) => match verdict.as_ref() {
@@ -74,7 +76,10 @@ impl Owner {
                 reason.clone(),
             ),
         };
-        let owned = if ending == agent_core::decide::worker_result::WorkerEnding::NoStatus {
+        let interrupted = matches!(outcome, Outcome::Verdict(verdict)
+            if matches!(verdict.as_ref(), RunVerdict::Interrupted { .. }));
+        let stopped_for_seconds = interrupted && stop_cause == Some(StopCause::WorkerSeconds);
+        let owned = if ending == agent_core::decide::worker_result::WorkerEnding::NoStatus && !stopped_for_seconds {
             let cause = match outcome {
                 Outcome::Verdict(verdict) => match verdict.as_ref() {
                     RunVerdict::Finished(run) => match &run.classified.end {
