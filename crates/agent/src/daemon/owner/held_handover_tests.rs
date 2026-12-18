@@ -428,3 +428,63 @@ async fn a_save_failure_during_held_handover_propagates_store_error() {
     );
     assert!(matches!(deliveries.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
 }
+
+#[tokio::test]
+async fn overlapping_short_hold_and_long_pause_hands_over_with_pause_expiry() {
+    let mut state = pair_state();
+    put_to_sleep(&mut state, &task(1));
+    hold_account(&mut state, "held-acct", at(THIRTY_MINUTES));
+    pause_account(&mut state, "held-acct", at(TWO_DAYS));
+    let daemon = Daemon::new(&state, None);
+    write_config(&daemon, &held_team_config("\"codex-free\""));
+    daemon.scenario(2, "done");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut deliveries = capture_notices(&mut owner);
+
+    owner.start_queued().await.unwrap();
+
+    let found = owner.parts.state.find_task(&task(2)).unwrap();
+    assert_eq!(found.member.agent().name(), "codex-free");
+    assert!(matches!(
+        found.member.status(),
+        TaskStatus::Queued | TaskStatus::Running
+    ));
+    let delivery = deliveries.try_recv().expect("an AgentChanged notice was written");
+    assert_eq!(delivery.task, task(2));
+    let expected_end = owner.parts.zone.stamp_minute(at(TWO_DAYS));
+    assert!(
+        delivery.notification.body().contains(&expected_end),
+        "expected later expiry {expected_end} in body:\n{}",
+        delivery.notification.body()
+    );
+}
+
+#[tokio::test]
+async fn overlapping_long_hold_and_short_pause_hands_over_with_hold_expiry() {
+    let mut state = pair_state();
+    put_to_sleep(&mut state, &task(1));
+    hold_account(&mut state, "held-acct", at(TWO_DAYS));
+    pause_account(&mut state, "held-acct", at(THIRTY_MINUTES));
+    let daemon = Daemon::new(&state, None);
+    write_config(&daemon, &held_team_config("\"codex-free\""));
+    daemon.scenario(2, "done");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut deliveries = capture_notices(&mut owner);
+
+    owner.start_queued().await.unwrap();
+
+    let found = owner.parts.state.find_task(&task(2)).unwrap();
+    assert_eq!(found.member.agent().name(), "codex-free");
+    assert!(matches!(
+        found.member.status(),
+        TaskStatus::Queued | TaskStatus::Running
+    ));
+    let delivery = deliveries.try_recv().expect("an AgentChanged notice was written");
+    assert_eq!(delivery.task, task(2));
+    let expected_end = owner.parts.zone.stamp_minute(at(TWO_DAYS));
+    assert!(
+        delivery.notification.body().contains(&expected_end),
+        "expected later expiry {expected_end} in body:\n{}",
+        delivery.notification.body()
+    );
+}
