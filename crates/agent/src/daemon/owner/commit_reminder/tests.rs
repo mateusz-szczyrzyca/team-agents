@@ -345,7 +345,15 @@ async fn the_look_at_a_worktree_waits_a_minute_for_the_next_one() {
     daemon.start().await;
     until("the run to start", || worktree.join(".fake-args").exists()).await;
     daemon.clock.advance(time::Duration::minutes(2));
-    looked(&daemon).await;
+    let look_at = agent_core::state::Timestamp::now(&daemon.clock).unwrap();
+    until("the daemon to look at the clean worktree at +2 min", || {
+        daemon
+            .surroundings
+            .commit_looks
+            .last(&task(1))
+            .is_some_and(|at| at >= look_at)
+    })
+    .await;
     std::fs::write(worktree.join(".fake-more"), "").unwrap();
     until("the stand-in to leave its work", || worktree.join("dirty.txt").exists()).await;
 
