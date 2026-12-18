@@ -1523,6 +1523,8 @@ confirms the step, while a non-zero exit, a signal or a timeout is a mismatch wi
 `tasks/<task>/checks/<run>/<step>.log`. A timeout whose last output lines are only Cargo's build lines
 (`Compiling`, `Downloaded`, `Blocking waiting for file lock`, ...) is declared instead, with the reason `not judged: the build ran past
 <N> seconds; the gate judges the commit`: the check never reached the tests, so it does not send the run back.
+Like a gate, a step check waits in line for the machine test lock; the wait does not count towards
+`[plan] check_seconds`, and a wait longer than 60 minutes ends the check as not judged (declared), never as a failed check.
 Steps that name the same command are judged by one run of it, and every
 step keeps the output path of the first step that names the command. Steps without checks or with `reviewer` remain declared. Stopping or
 restarting the daemon kills any running check process group (`tasks/<task>/checks/running`) and, on startup, finishes

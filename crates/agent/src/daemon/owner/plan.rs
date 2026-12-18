@@ -36,12 +36,13 @@ use agent_runtime::history::{
     History, JudgementRecord, PlanRead as HistoryPlanRead, PlanRecord, ReadError, Reader, log_decision,
 };
 use agent_runtime::plan::check::{
-    CheckContext, CheckError, JudgementResult, execute_command_check, execute_step_check,
-    execute_verified_command_check, execute_verified_step_check, recover_checks,
+    CheckContext, CheckError, JudgementResult, LOCK_WAIT_NOT_JUDGED, execute_command_check_with_lock_limit,
+    execute_step_check, execute_verified_command_check, execute_verified_step_check, recover_checks,
 };
 use agent_runtime::process::error_chain;
 use agent_runtime::run::compose::ComposeError;
 use agent_runtime::store::Home;
+use agent_runtime::test_lock::{TEST_LOCK_MARK_VARIABLE, TEST_LOCK_PRIORITY_VARIABLE, TEST_LOCK_WAIT_VARIABLE};
 use agent_runtime::text_file::{ReplaceError, TextFileError, read_text_file, replace_text_file};
 use tracing::instrument::WithSubscriber;
 
@@ -430,6 +431,14 @@ const LOCK_RETRY: Duration = Duration::from_secs(30);
 /// failed: 20 runs [`LOCK_RETRY`] apart are 10 minutes, the stale bound of the test lock (`TEST_LOCK_STALE_MIN`).
 const LOCK_RETRY_ATTEMPTS: u32 = 20;
 
+/// The file name of the test lock's wait mark of a step check, in the directory of the check alone: the checkout's
+/// temporary directory of a check that runs in a checkout, the task directory of any other.
+const CHECK_LOCK_MARK_FILE: &str = "check-lock.mark";
+
+/// The priority a step check gives itself in the machine's test-lock line: one of the values `tools/test-lock.sh`
+/// takes in `TEST_LOCK_PRIORITY`, `member` for a check of a task (`merge` is for the merge gate).
+const CHECK_LOCK_PRIORITY: &str = "member";
+
 /// What a command check batch runs: the commands of one run, with what each needs, owned so that it runs in the
 /// background. The batch runs them one after another and persists each judgement before starting the next command.
 pub(super) struct CheckJob {
@@ -459,6 +468,9 @@ pub(super) struct CheckJob {
     clock: SharedClock,
     /// How long to wait before retrying a check that was refused by the busy test lock.
     lock_retry: Duration,
+    /// How long one uninterrupted wait of a command check in the test lock's line may last before the check is stopped
+    /// and not judged; the wait is not a failed check.
+    lock_wait_limit: Duration,
 }
 
 /// The results of a command check batch, one per command, in the order of the commands.
@@ -603,13 +615,21 @@ async fn run_check_once(
     checkout: Option<&JudgedCheckout>,
     step: &Step,
     command: &str,
+    lock_wait_limit: Duration,
 ) -> JudgementResult {
     let run = match checkout {
         Some(checkout) => {
-            execute_verified_command_check(context, checkout.checkout(), checkout.agent_binary_dir(), step, command)
-                .await
+            execute_verified_command_check(
+                context,
+                checkout.checkout(),
+                checkout.agent_binary_dir(),
+                step,
+                command,
+                lock_wait_limit,
+            )
+            .await
         }
-        None => execute_command_check(context, step, command).await,
+        None => execute_command_check_with_lock_limit(context, step, command, lock_wait_limit).await,
     };
     match run {
         Ok(result) => result,
@@ -618,6 +638,41 @@ async fn run_check_once(
             format!("cannot run check: {}", error_chain(&error)),
         ),
     }
+}
+
+/// The environment of a step check's command: the environment of the job, and the variables that make
+/// `tools/test-lock.sh` wait in line for the machine's test lock as a gate does, instead of refusing at once, and
+/// name the file of its wait mark. A mark path that is not UTF-8 is not added: the command check then fails on its
+/// running record, which lies in the same directory and must be a UTF-8 path too. The job's own values of these
+/// variables are dropped: the command and the watcher must agree on one value, and a duplicate would not be read the
+/// same way by both.
+fn member_lock_envs(envs: &[(String, String)], mark: &Path) -> Vec<(String, String)> {
+    let managed = [
+        TEST_LOCK_WAIT_VARIABLE,
+        TEST_LOCK_PRIORITY_VARIABLE,
+        TEST_LOCK_MARK_VARIABLE,
+    ];
+    let mut with_lock: Vec<(String, String)> = envs
+        .iter()
+        .filter(|(name, _)| !managed.contains(&name.as_str()))
+        .cloned()
+        .collect();
+    with_lock.push((TEST_LOCK_WAIT_VARIABLE.to_owned(), "1".to_owned()));
+    with_lock.push((TEST_LOCK_PRIORITY_VARIABLE.to_owned(), CHECK_LOCK_PRIORITY.to_owned()));
+    if let Some(text) = mark.to_str() {
+        with_lock.push((TEST_LOCK_MARK_VARIABLE.to_owned(), text.to_owned()));
+    }
+    with_lock
+}
+
+/// The file the test lock's wait mark of the command checks of `job` is written to: a directory of its own, so that
+/// no other check shares it.
+fn lock_mark_path(job: &CheckJob, checkout: Option<&JudgedCheckout>) -> PathBuf {
+    checkout
+        .map_or(job.task_dir.as_path(), |checkout| {
+            checkout.checkout().temporary().as_path()
+        })
+        .join(CHECK_LOCK_MARK_FILE)
 }
 
 /// Runs a command check, and again after [`CheckJob::lock_retry`] while the test lock refuses it, at most
@@ -630,7 +685,7 @@ async fn run_check_until_the_lock_is_free(
     step: &Step,
     command: &str,
 ) -> JudgementResult {
-    let mut judged = run_check_once(context, checkout, step, command).await;
+    let mut judged = run_check_once(context, checkout, step, command, job.lock_wait_limit).await;
     for attempt in 1..=LOCK_RETRY_ATTEMPTS {
         if judged.state != JudgementState::Mismatch || !judged.tail.contains(LOCK_BUSY_MESSAGE) {
             return judged;
@@ -648,7 +703,7 @@ async fn run_check_until_the_lock_is_free(
             return judged;
         }
         tokio::time::sleep(job.lock_retry).await;
-        judged = run_check_once(context, checkout, step, command).await;
+        judged = run_check_once(context, checkout, step, command, job.lock_wait_limit).await;
     }
     judged
 }
@@ -675,6 +730,8 @@ async fn run_command_checks(job: CheckJob) -> CheckBatch {
 /// command; each step still gets its own record, log line and history row with its own step ID.
 async fn judge_commands(job: &CheckJob, checkout: Option<&JudgedCheckout>, not_judged: Option<&str>) -> CheckBatch {
     let mut records = Vec::with_capacity(job.commands.len());
+    let mark = lock_mark_path(job, checkout);
+    let envs = member_lock_envs(&job.envs, &mark);
 
     // Group steps by command string, preserving the order of first appearance.
     let mut groups: Vec<(&str, Vec<&Step>)> = Vec::new();
@@ -707,9 +764,23 @@ async fn judge_commands(job: &CheckJob, checkout: Option<&JudgedCheckout>, not_j
             run: job.run.as_ref(),
             check_seconds: job.check_seconds,
             check_refuse: &job.refuse,
-            envs: &job.envs,
+            envs: &envs,
         };
         let mut judged = run_check_until_the_lock_is_free(job, &context, checkout, representative, command).await;
+        if judged
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with(LOCK_WAIT_NOT_JUDGED))
+        {
+            // The wait lasted at least the limit, which the stop comes after: the limit is the figure logged.
+            tracing::warn!(
+                event = LogEvent::PlanCheckNotJudged.as_str(),
+                task = %job.task,
+                step = %representative.id(),
+                waited_seconds = job.lock_wait_limit.as_secs(),
+                "step check waited in line for the test lock too long and was not judged",
+            );
+        }
         agent_runtime::plan::check::declare_build_timeout(&mut judged);
         if let Some(note) = not_judged {
             attach_note(&mut judged, note);
@@ -1627,6 +1698,7 @@ impl Owner {
                 history: self.history.clone(),
                 clock: self.parts.clock.clone(),
                 lock_retry: LOCK_RETRY,
+                lock_wait_limit: self.check_lock_wait_limit,
             },
             checkout: judged,
         });

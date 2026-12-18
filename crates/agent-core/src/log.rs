@@ -231,6 +231,9 @@ pub enum LogEvent {
     AcceptanceCopyUnread,
     /// A step check was refused by the busy test lock and will be run again after a wait.
     PlanCheckLockBusy,
+    /// A step check waited in line for the test lock longer than its limit and was stopped without a judgement; the
+    /// wait is not a failed check.
+    PlanCheckNotJudged,
     /// The reviews of a pull request are asked for.
     ReviewsRequested,
     /// A reviewer's report comes when no review waits for it: it is kept or left out, and changes nothing.
@@ -502,7 +505,8 @@ impl LogEvent {
             | Self::PackedRefsNotRelocated
             | Self::BaseRefMoved
             | Self::AcceptanceCopyUnread
-            | Self::OwnerBusy => LogLevel::Warn,
+            | Self::OwnerBusy
+            | Self::PlanCheckNotJudged => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
             | Self::MembersTraded
