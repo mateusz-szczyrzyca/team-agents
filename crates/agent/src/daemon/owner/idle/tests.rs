@@ -1224,3 +1224,38 @@ async fn the_removal_job_deletes_the_files_and_then_reports_the_team_removed() {
     assert!(notices[0].contains(&team_id(0).to_string()), "the notice names the team");
     assert!(notices[0].contains("idle"), "the notice names the reason");
 }
+
+#[tokio::test]
+async fn a_failed_bundle_still_refuses_the_idle_removal_inline() {
+    let daemon = Daemon::new(&idle_pair_state(), None);
+    daemon.configure("[limits]\nidle_team_restarts = 0\n");
+    files(&daemon);
+    let path = daemon.home.worktree_dir(&repo(), &task(1));
+    let repository = tempfile::tempdir().unwrap();
+    git(repository.path(), 7000, &["init", "-q", "-b", "main"]);
+    git(repository.path(), 7000, &["commit", "--allow-empty", "-qm", "Base work"]);
+    std::fs::remove_dir_all(&path).unwrap();
+    let branch = format!("agents/current/{}", task(1));
+    git(
+        repository.path(),
+        7000,
+        &["worktree", "add", "-qb", &branch, path.to_str().unwrap(), "main"],
+    );
+    agent_runtime::git::identity::capture(&daemon.home, &path).unwrap();
+    // A commit the base branch does not have makes the removal write a bundle; it is dated at the daemon's start so
+    // the team stays idle.
+    git(&path, 0, &["commit", "--allow-empty", "-qm", "Unmerged work"]);
+    // A file where the directory of the bundles must be makes the bundle impossible to write.
+    std::fs::write(daemon.home.root().join("removed"), "not a directory\n").unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7200));
+
+    owner.check_idle_teams().await.unwrap();
+
+    assert_eq!(owner.parts.state.teams().len(), 1, "the refusal keeps the team");
+    assert!(path.exists(), "the refusal touches no file");
+    assert!(!owner.pending_removals.contains(&task(1)), "the refusal starts no job");
+    let notices = daemon.notifications();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].contains("bundle"), "the notice names the bundle failure");
+}
