@@ -38,6 +38,7 @@ pub mod settings;
 pub mod snapshot;
 pub mod store;
 pub mod team_prompts;
+pub mod test_lock;
 pub mod text_file;
 pub mod verification;
 pub mod worker_request;
