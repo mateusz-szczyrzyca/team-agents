@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.383.0 — 18.12.2026 — PR #991
+
+### Bug fixes
+- [agent] A member or lead whose account is held or paused for longer than `[replacement] limit_wait_minutes` is handed over to a free agent of another account, as a refused one is, instead of waiting for days; reviewers were already replaced this way.
+
 ## agent 0.382.0 — 18.12.2026 — PR #990
 
 ### Bug fixes
