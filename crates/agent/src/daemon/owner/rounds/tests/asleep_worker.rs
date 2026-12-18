@@ -3,11 +3,11 @@
 use agent_core::config::{AbsolutePath, Program, Secrets};
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::log::LogLevel;
-use agent_core::protocol::{Client, Command, Reply, ShowRequest, StatusRequest, Target};
-use agent_core::state::{MergeMode, RunEnd};
-use agent_core::status::{RunOutcome, TaskStatus};
-use agent_runtime::agentbus::{AgentBus, DelegationRequest, DelegationStatus, DelegationUpdate};
-use agent_runtime::history::{HistoryLayer, Reader};
+use agent_core::protocol::{Client, Command, Reply, ShowRequest, Target};
+use agent_core::state::{MergeMode, Timestamp};
+use agent_core::status::TaskStatus;
+use agent_runtime::agentbus::{AgentBus, DelegationRequest, DelegationStatus};
+use agent_runtime::history::HistoryLayer;
 
 use super::rig::{ONE, PATIENCE, Rig, investigator, normal};
 use crate::daemon::owner::fixture::agentbus_binary;
@@ -23,17 +23,28 @@ fn bus(rig: &Rig) -> AgentBus {
     )
 }
 
-/// Status requests are served between owner turns, so their replies fence another look at the teams.
-async fn looked_again(rig: &Rig) {
-    for _ in 0..3 {
-        let reply = crate::client::Connection::connect(&rig.home.socket_file())
-            .await
-            .unwrap()
-            .request(Client::Cli, Command::Status(StatusRequest { target: None }))
-            .await
-            .unwrap();
-        assert!(matches!(reply, Reply::Teams { .. }), "{reply:?}");
-    }
+/// A later heartbeat proves the look queued by the first heartbeat finished.
+async fn looked_after(rig: &Rig, mark: Timestamp) {
+    let alive = || match std::fs::read_to_string(rig.home.daemon_alive_file()) {
+        Ok(text) => Some(text.trim().parse::<Timestamp>().unwrap()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("cannot read daemon heartbeat: {error}"),
+    };
+    rig.wait_for("a heartbeat after the clock advance", || {
+        alive().is_some_and(|at| at >= mark)
+    })
+    .await;
+    let first = alive().unwrap();
+    rig.wait_for("a heartbeat after the queued look", || {
+        alive().is_some_and(|at| at > first)
+    })
+    .await;
+}
+
+/// Advance the injected clock and wait for a complete look at the new time.
+async fn advance_and_look(rig: &Rig, days: u32) {
+    rig.advance_history_days(days);
+    looked_after(rig, Timestamp::now(rig.clock_of()).unwrap()).await;
 }
 
 /// A sleeping lead and holder with one real bus request and a fake pool worker still running it.
@@ -53,12 +64,13 @@ async fn delegated_team() -> (Rig, TeamId, Vec<TaskId>, DelegationRequest) {
     let root = rig.home.root().display();
     let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
     let config = config
+        .replace("[repos.example]\n", "[limits]\nwake_ups_per_message = 0\n[repos.example]\n")
         .replace("hang_minutes = 1\n", "hang_minutes = 100000\n")
         .replace("asleep_minutes = 100000\n", "asleep_minutes = 10000\n")
         .replace(
             "[tiers]\n",
             &format!(
-                "[agents.glm-1]\ncli = \"claude\"\nargs = [\"--scenario\", \"hold\", \"--as\", \"glm-1\", \
+                "[agents.glm-1]\ncli = \"claude\"\nargs = [\"--scenario\", \"hold-done:Looked it up.\", \"--as\", \"glm-1\", \
                  \"--home\", \"{root}\", \"--bus-bin\", \"{}\", \"--bus-dir\", \"{root}/bus\"]\n\
                  [tiers]\nworkers = [\"glm-1\"]\n",
                 agentbus_binary().display(),
@@ -105,31 +117,52 @@ async fn delegated_team() -> (Rig, TeamId, Vec<TaskId>, DelegationRequest) {
     let task = request.helper_task.as_ref().unwrap();
     rig.wait_for("the pool worker entered its fake CLI", || rig.runs(task) == 1)
         .await;
-    looked_again(&rig).await;
     (rig, team, tasks, request)
 }
 
-/// End the fake worker's process asleep; its bus request remains open until the test completes the step.
-async fn let_worker_sleep(rig: &Rig, request: &DelegationRequest) {
-    let task = request.helper_task.as_ref().unwrap();
-    std::fs::write(rig.worktree(task).join(".fake-continue"), "continue\n").unwrap();
-    rig.wait_for("the pool worker ended SLEEPING", || {
-        Reader::open(&rig.home.history_file())
-            .unwrap()
-            .runs_of_task(task)
-            .unwrap()
-            .iter()
-            .any(|run| {
-                matches!(
-                    run.end.as_ref().map(|end| &end.value.end),
-                    Some(RunEnd::Reported {
-                        outcome: RunOutcome::Sleeping
-                    })
+/// Let the daemon settle the worker, then observe the same request read that recorded the quiet floor.
+async fn finish_worker(rig: &Rig, team: &TeamId, request: &DelegationRequest) {
+    std::fs::write(rig.home.root().join("fake-continue"), "continue\n").unwrap();
+    let round = rig
+        .state()
+        .team(team)
+        .unwrap()
+        .round_of("1.1".parse().unwrap())
+        .unwrap()
+        .id()
+        .clone();
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            let reply = crate::client::Connection::connect(&rig.home.socket_file())
+                .await
+                .unwrap()
+                .request(
+                    Client::Cli,
+                    Command::Show(ShowRequest {
+                        target: Target::Round(round.clone()),
+                    }),
                 )
-            })
+                .await
+                .unwrap();
+            let Reply::Round { round } = reply else {
+                panic!("expected a round, got {reply:?}")
+            };
+            if !round
+                .waiting
+                .as_deref()
+                .is_some_and(|line| line.starts_with("a pool worker's step"))
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
     })
-    .await;
-    looked_again(rig).await;
+    .await
+    .expect("the completed worker step was observed");
+    assert_eq!(
+        bus(rig).helper_get(request.id).await.unwrap().status,
+        DelegationStatus::Done
+    );
 }
 
 /// How many team-asleep notifications reached the human.
@@ -142,10 +175,8 @@ fn asleep_notices(rig: &Rig) -> usize {
 
 #[tokio::test]
 async fn a_holder_waiting_for_its_running_worker_keeps_the_team_awake() {
-    let (mut rig, team, tasks, request) = delegated_team().await;
-    rig.advance_history_days(8);
-    looked_again(&rig).await;
-    let_worker_sleep(&rig, &request).await;
+    let (mut rig, team, tasks, _) = delegated_team().await;
+    advance_and_look(&rig, 8).await;
     let wakes = rig.state().escalations().asleep_wakes(&team);
     let lead_runs = rig.state().find_task(&tasks[0]).unwrap().member.runs().len();
     let notices = asleep_notices(&rig);
@@ -158,36 +189,23 @@ async fn a_holder_waiting_for_its_running_worker_keeps_the_team_awake() {
 
 #[tokio::test]
 async fn the_asleep_count_starts_when_the_last_worker_step_ends() {
-    let (mut rig, team, _, request) = delegated_team().await;
-    rig.advance_history_days(8);
-    looked_again(&rig).await;
-    let_worker_sleep(&rig, &request).await;
-    // Complete just the bus step, without delivering a result: the holder has not run again, so its old run cannot
-    // accidentally provide the new quiet timestamp this regression demands.
-    bus(&rig)
-        .helper_set(
-            request.id,
-            &DelegationUpdate {
-                status: Some(DelegationStatus::Done),
-                task: None,
-                summary: Some("the lookup ended".to_owned()),
-            },
-        )
-        .await
-        .unwrap();
-    looked_again(&rig).await;
+    let (mut rig, team, tasks, request) = delegated_team().await;
+    advance_and_look(&rig, 8).await;
+    let while_running = rig.state().escalations().asleep_wakes(&team);
+    finish_worker(&rig, &team, &request).await;
     let immediately = rig.state().escalations().asleep_wakes(&team);
-    rig.advance_history_days(3);
-    looked_again(&rig).await;
+    advance_and_look(&rig, 3).await;
     let before_timeout = rig.state().escalations().asleep_wakes(&team);
-    rig.advance_history_days(5);
-    looked_again(&rig).await;
+    let holder_runs = rig.state().find_task(&tasks[1]).unwrap().member.runs().len();
+    advance_and_look(&rig, 5).await;
     rig.state_where("the full new asleep timeout elapsed", |state| {
         state.escalations().asleep_wakes(&team) > 0
     })
     .await;
     rig.stop().await.unwrap();
 
+    assert_eq!(while_running, 0);
+    assert_eq!(holder_runs, 1, "a fresh holder run would hide the quiet floor");
     assert_eq!(immediately, 0);
     assert_eq!(before_timeout, 0);
     assert!(rig.state().escalations().asleep_wakes(&team) > 0);
