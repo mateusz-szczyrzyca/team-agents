@@ -5439,3 +5439,35 @@ async fn the_plan_question_for_a_dropped_seeded_step_shows_its_seeded_title() {
     assert!(entry.body().contains("Step 1.2 came from the task file"), "{text}");
     assert!(entry.body().lines().any(|line| line == "> Write żółć"), "{text}");
 }
+
+// ---- the test-lock environment of a step check ----
+
+#[tokio::test]
+async fn a_step_check_gets_the_test_lock_wait_environment() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    let seen = task_dir.join("env.txt");
+    let command = format!("env > {}", seen.display());
+    let step = step_with_command("1.1", "Step", &command);
+    let job = check_job(&worktree, &task_dir, step, command, Duration::from_millis(5));
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 1, "one record for the one command");
+    assert_eq!(records[0].state, JudgementState::Confirmed);
+
+    let env = std::fs::read_to_string(&seen).unwrap();
+    let lines: Vec<&str> = env.lines().collect();
+    assert!(lines.contains(&"TEST_LOCK_WAIT=1"), "{env}");
+    assert!(lines.contains(&"TEST_LOCK_PRIORITY=member"), "{env}");
+    let mark = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("TEST_LOCK_MARK="))
+        .map(std::path::PathBuf::from)
+        .expect("the command has a TEST_LOCK_MARK");
+    assert!(mark.starts_with(&task_dir), "{}", mark.display());
+}
