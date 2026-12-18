@@ -563,6 +563,33 @@ async fn a_stopped_file_request_with_an_uncommitted_file_reports_past_seconds() 
     );
 }
 
+#[tokio::test]
+async fn a_stopped_file_request_failing_gathering_goes_to_the_next_try() {
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    let (daemon, _scripts, request) =
+        fixture_with(2, 1, 2, &["glm-1", "glm-2"], true, &["src/lib.rs"], Some("exists src/lib.rs"));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let worker_task = dispatch(&mut owner, &daemon, &request).await;
+    let worktree = agent_runtime::request_workspace::worktree_of(&daemon.home, &repo(), &worker_task).unwrap();
+    std::fs::create_dir_all(worktree.as_path().join("src")).unwrap();
+    std::fs::write(worktree.as_path().join("src/lib.rs"), "uncommitted\n").unwrap();
+
+    stop_dispatched(&daemon, &mut owner, &worker_task).await;
+    owner.team_life().await.unwrap();
+
+    let workers = delegated_workers(&events);
+    assert_eq!(
+        workers,
+        ["glm-1", "glm-2"],
+        "the stopped file request was not given to the next worker: {workers:?}"
+    );
+    owner.runs.abort_all();
+    while let Some(joined) = owner.runs.join_next().await {
+        assert!(joined.unwrap_err().is_cancelled());
+    }
+}
+
 /// A team with two crew workers and a run going for the first worker task.
 fn crew_state(run_id: &agent_core::ids::RunId) -> State {
     use crate::fixtures::{member, normal, worker};
