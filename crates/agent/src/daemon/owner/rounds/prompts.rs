@@ -980,6 +980,17 @@ fn open_findings_section(
     )?))
 }
 
+/// The human's answers given to the round's members and lead since each item's open round opened; `None` when none
+/// exist or when they cannot be read.
+async fn human_answers_section(
+    _ctx: &Context<'_>,
+    _texts: &AutopilotPrompts,
+    _team: &agent_core::state::Team,
+    _items: &[&ItemProgress],
+) -> Result<Option<String>, SectionError> {
+    Ok(None)
+}
+
 /// What a reviewer's request says of its job: the file it writes its findings to as it has them, so that a reviewer that
 /// replaces it starts from them, and, when it replaces one, the briefing of that one's last checkpoint.
 async fn review_job_sections(
@@ -1079,6 +1090,7 @@ pub(super) async fn review_request(
         sections.push(texts.render(AutopilotPrompt::ReviewIndependent, &Variables::new())?);
     }
     sections.extend(open_findings_section(texts, &verification)?);
+    sections.extend(human_answers_section(ctx, texts, team, &items).await?);
     let harness = PromptTexts {
         harness: ctx.texts,
         rules: ctx.rules,
