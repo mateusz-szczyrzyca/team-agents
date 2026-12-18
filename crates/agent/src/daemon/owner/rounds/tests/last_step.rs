@@ -653,7 +653,11 @@ pub(super) async fn record_refusal_events(observed: &mut std::collections::BTree
     .await
     .with_hang(std::time::Duration::from_secs(600));
     configure_refused_cli(&rig, "agents", "deep-1");
-    configure(&rig, "[replacement]\nagents = [\"claude-2\"]\nlimit_retries = 0\n");
+    // Keep deep-1 paused past TickingClock ticks while claude-2 finishes busy[0] under load (#517).
+    configure(
+        &rig,
+        "[limits]\nrate_limit_pause_minutes = 600\n[replacement]\nagents = [\"claude-2\"]\nlimit_retries = 0\n",
+    );
     start_logging(&mut rig).await;
     let (_, busy) = rig
         .run(&["claude-2"], &ONE.replace("1.1", "1.2"), MergeMode::Autopilot, None)
