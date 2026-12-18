@@ -180,7 +180,7 @@ async fn no_free_agent_leaves_the_task_queued_and_is_retried_after_ten_minutes()
     assert_eq!(found.member.agent().name(), "claude-2");
     assert_eq!(found.member.status(), TaskStatus::Queued);
     assert!(!owner.wakes.contains_key(&task(2)));
-    assert!(deliveries.try_recv().is_err());
+    assert!(matches!(deliveries.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
 
     // Five minutes later: `codex-free` is now free, but the 10-minute retry cooldown prevents picking it.
     daemon.clock.advance(time::Duration::minutes(5));
@@ -188,7 +188,7 @@ async fn no_free_agent_leaves_the_task_queued_and_is_retried_after_ten_minutes()
     let found = owner.parts.state.find_task(&task(2)).unwrap();
     assert_eq!(found.member.agent().name(), "claude-2");
     assert_eq!(found.member.status(), TaskStatus::Queued);
-    assert!(deliveries.try_recv().is_err());
+    assert!(matches!(deliveries.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
 
     // Ten minutes after the first pass: retry fires and hands the task over to `codex-free`.
     daemon.clock.advance(time::Duration::minutes(5));
@@ -246,7 +246,7 @@ async fn a_held_worker_task_is_not_handed_over() {
     let found = owner.parts.state.find_task(&task(2)).unwrap();
     assert_eq!(found.member.agent().name(), "claude-worker");
     assert_eq!(found.member.status(), TaskStatus::Queued);
-    assert!(deliveries.try_recv().is_err());
+    assert!(matches!(deliveries.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
 }
 
 #[tokio::test]
@@ -275,7 +275,7 @@ async fn a_candidate_of_the_same_held_account_is_never_picked() {
     let found = owner.parts.state.find_task(&task(2)).unwrap();
     assert_eq!(found.member.agent().name(), "claude-2");
     assert_eq!(found.member.status(), TaskStatus::Queued);
-    assert!(deliveries.try_recv().is_err());
+    assert!(matches!(deliveries.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
 }
 
 #[tokio::test]
@@ -321,7 +321,7 @@ async fn a_paused_task_of_a_paused_account_is_untouched_by_start_queued() {
     let found = owner.parts.state.find_task(&task(2)).unwrap();
     assert_eq!(found.member.agent().name(), "claude-2");
     assert_eq!(found.member.status(), TaskStatus::Paused);
-    assert!(deliveries.try_recv().is_err());
+    assert!(matches!(deliveries.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
 }
 
 #[tokio::test]
@@ -357,5 +357,5 @@ async fn exhausted_replacements_keep_a_held_task_waiting() {
     let found = owner.parts.state.find_task(&task(2)).unwrap();
     assert_eq!(found.member.agent().name(), "claude-3");
     assert_eq!(found.member.status(), TaskStatus::Queued);
-    assert!(deliveries.try_recv().is_err());
+    assert!(matches!(deliveries.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
 }
