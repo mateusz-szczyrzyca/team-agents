@@ -12,7 +12,7 @@
 //! Cancelling the shutdown token stops them in order: the server stops accepting, the owner stops its runs and records
 //! them as interrupted, the notifier delivers what is queued, and the socket is removed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -620,12 +620,7 @@ struct RunLimitsContext<'a> {
 }
 
 /// Logs a cgroup status/marker filesystem error under `dispatch` as [`LogEvent::RunCgroupFailed`].
-fn log_cgroup_path_failed(
-    dispatch: &tracing::Dispatch,
-    path: &std::path::Path,
-    err: &impl std::fmt::Display,
-    msg: &str,
-) {
+fn log_cgroup_path_failed(dispatch: &tracing::Dispatch, path: &Path, err: &impl std::fmt::Display, msg: &str) {
     tracing::dispatcher::with_default(dispatch, || {
         tracing::warn!(
             event = LogEvent::RunCgroupFailed.as_str(),
