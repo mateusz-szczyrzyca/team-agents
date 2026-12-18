@@ -15,6 +15,7 @@ use std::str::FromStr;
 
 use agent_core::cli::{McpServerKind, RunMode};
 use agent_core::config::{AbsolutePath, CommandLine, Config, PublicationMode};
+use agent_core::decide::account_hold::held_until;
 use agent_core::decide::account_slot::{AccountSlot, slot_of};
 use agent_core::decide::assign::first_free_worker;
 use agent_core::decide::pool::{
@@ -213,6 +214,49 @@ impl Owner {
         Ok(())
     }
 
+    /// Refuses new work for roster agents whose account cannot run within the replacement wait limit.
+    ///
+    /// # Errors
+    /// Returns a refusal naming every affected solo agent, coordinator or member, in roster order.
+    fn check_holds_for_run(&self, formed: &Formed, now: Timestamp) -> Result<(), Failure> {
+        let config = &self.parts.settings.config;
+        let held = held_until(&self.parts.state, config, now);
+        let minutes = config.replacement().limit_wait_minutes();
+        let wait_limit = time::Duration::minutes(i64::from(minutes));
+        let mut refusals = Vec::new();
+        for (role, member) in formed.team.crew().roster() {
+            match role {
+                Role::Solo | Role::Coordinator | Role::Member => {}
+                Role::Worker | Role::Reviewer | Role::Investigator => continue,
+            }
+            let agent = member.agent().name();
+            let Some(account) = self.account_named(agent) else {
+                continue;
+            };
+            let Some(end) = held.get(&account).copied().max(self.account_paused_until(agent, now)) else {
+                continue;
+            };
+            // Both timestamps have years 0000..=9999, so their difference fits in Duration.
+            // Compare durations to avoid adding the wait limit to a timestamp near its upper bound.
+            if end.as_utc() - now.as_utc() > wait_limit {
+                refusals.push(format!(
+                    "{agent}: account {account} cannot run until {}",
+                    self.parts.zone.stamp_minute(end)
+                ));
+            }
+        }
+        if refusals.is_empty() {
+            return Ok(());
+        }
+        Err(Failure {
+            kind: FailureKind::Refused,
+            message: format!(
+                "{}; more than {minutes} minutes from now — choose another agent",
+                refusals.join("; ")
+            ),
+        })
+    }
+
     /// Forms and starts the team `request` asks for; the answer is the refusal when it cannot be started.
     ///
     /// # Errors
@@ -233,6 +277,10 @@ impl Owner {
             Ok(formed) => formed,
             Err(refusal) => return Ok(Err(refusal_of(&refusal))),
         };
+        let now = Timestamp::now(&self.parts.clock)?;
+        if let Err(refusal) = self.check_holds_for_run(&formed, now) {
+            return Ok(Err(refusal));
+        }
         if let Err(refusal) = self.preflight_base(&request, &mut formed).await {
             return Ok(Err(refusal));
         }
