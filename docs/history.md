@@ -1087,3 +1087,5 @@ round links, search entries and cursors from schema `58`. Older daemons refuse t
 keep a pre-upgrade backup if a downgrade is needed.
 
 Schema 70 admits the `test_census_mismatch` warning while preserving log IDs, round links, search entries and the log cursor. The daemon upgrades older histories when it opens them for writing. Older daemons refuse the newer schema; restore a pre-upgrade backup before downgrading.
+
+Schema 90 admits the `worker_seconds` stop cause in `run_stop_causes` while preserving every recorded stop cause. Older daemons refuse the newer schema; restore a pre-upgrade backup before downgrading.

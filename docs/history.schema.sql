@@ -1,4 +1,4 @@
-PRAGMA user_version = 89;
+PRAGMA user_version = 90;
 
 CREATE TABLE teams (
     team TEXT NOT NULL PRIMARY KEY,
@@ -322,13 +322,6 @@ CREATE TABLE "steps" (
     PRIMARY KEY (run, n)
 ) STRICT, WITHOUT ROWID;
 
-CREATE TABLE run_stop_causes (
-    run TEXT NOT NULL PRIMARY KEY REFERENCES runs (run),
-    cause TEXT NOT NULL CHECK (cause IN (
-        'commit_cut', 'round_overdue', 'lead_shift', 'swap', 'outside_round', 'silent_opinion', 'investigation'
-    ))
-) STRICT, WITHOUT ROWID;
-
 CREATE TABLE history_records (
     sequence INTEGER PRIMARY KEY,
     kind TEXT NOT NULL CHECK (kind IN (
@@ -480,3 +473,10 @@ CREATE TRIGGER daemon_logs_cursor AFTER INSERT ON daemon_logs BEGIN
  UPDATE history_cursors SET value = max(value, new.id) WHERE name = 'daemon_logs';
 END;
 
+CREATE TABLE run_stop_causes (
+    run TEXT NOT NULL PRIMARY KEY REFERENCES runs (run),
+    cause TEXT NOT NULL CHECK (cause IN (
+        'commit_cut', 'round_overdue', 'lead_shift', 'swap', 'outside_round', 'silent_opinion', 'investigation',
+        'worker_seconds'
+    ))
+) STRICT, WITHOUT ROWID;
