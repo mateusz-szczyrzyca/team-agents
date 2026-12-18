@@ -901,6 +901,8 @@ the hold begins (`Account comp-claude is held until 15:30`). The daemon records 
 below the threshold does not end it before the reset, and it survives a restart of the daemon without a second notification. A value outside 0 to 1 is refused when the configuration is loaded. The log has a
 `decision_taken` record with `decision` `account_held` when a hold begins and `account_released` when it ends.
 
+A member, a lead or a solo task waiting for an account that is held or paused until later than `[replacement] limit_wait_minutes` from now is handed over in the same way as a task its provider refused: to a free agent from `[replacement] agents`, the normal agents or the investigators, never one of the same account, in the same worktree and with a briefing. When no agent is free, the task keeps waiting and the harness tries again every ten minutes.
+
 [`examples/notify/`](examples/notify/) has scripts for `notifications.command`.
 
 A message an agent sends to `human` with the bus's `send` tool is a notification: the daemon reads the bus's message
