@@ -24,6 +24,7 @@ mod check_checkout;
 mod checkpoint;
 mod cli_settings;
 mod commit_reminder;
+pub(super) use self::commit_reminder::CommitLooks;
 mod context_reminder;
 mod controls;
 mod disk;
@@ -856,9 +857,9 @@ pub(super) struct Owner {
     /// The reminders of Serena still to be put on the bus, and the runs whose reminder the bus took or refused on domain
     /// grounds, so that each reminder goes out once, a domain refusal is dropped, and a retryable failure is tried again.
     reminders: reminder::Backlog,
-    /// When each task with a run going was last looked at for the reminder to commit, so that the worktree is read at most
-    /// once a minute.
-    commit_looked_at: HashMap<TaskId, Timestamp>,
+    /// When each task with a run going was last looked at for the reminder to commit, both for once-a-minute throttling
+    /// and for callers observing completed looks on a running daemon.
+    commit_looks: commit_reminder::CommitLookState,
     /// The checkpoints of the rounds: the steps waiting for their snapshot and what the last checkpoint of each task kept.
     checkpoints: Box<checkpoint::Checkpoints>,
     /// The head and the time of the reminder to commit that went to each task, until a look sees a new head — the end of a
@@ -1092,7 +1093,7 @@ impl Owner {
             pool_dispatch: Box::default(),
             closed: HashSet::new(),
             reminders: reminder::Backlog::default(),
-            commit_looked_at: HashMap::new(),
+            commit_looks: commit_reminder::CommitLookState::default(),
             checkpoints: Box::default(),
             commit_reminded: HashMap::new(),
             commit_cuts: HashMap::new(),
@@ -1209,6 +1210,12 @@ impl Owner {
     /// The same, with the pull requests it is asked for opened and reviewed as `pulls` says.
     pub(super) fn with_pulls(mut self, pulls: Pulls) -> Self {
         self.pulls = Some(pulls);
+        self
+    }
+
+    /// The same, publishing completed commit-reminder worktree look times into `looks`.
+    pub(super) fn with_commit_looks(mut self, looks: CommitLooks) -> Self {
+        self.commit_looks.set_shared(looks);
         self
     }
 
