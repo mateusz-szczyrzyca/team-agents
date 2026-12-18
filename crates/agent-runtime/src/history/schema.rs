@@ -705,6 +705,10 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
     },
     Migration {
         version: 87,
-        sql: include_str!("087-plan-check-not-judged-event.sql"),
+        sql: include_str!("087-verify-checkout-removed-event.sql"),
+    },
+    Migration {
+        version: 88,
+        sql: include_str!("088-plan-check-not-judged-event.sql"),
     },
 ];

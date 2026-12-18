@@ -154,6 +154,7 @@ mod self_answer_events;
 mod share_events;
 #[cfg(test)]
 mod split_refused_solo;
+mod verify_checkout_removed_event;
 
 mod merge_queue_event;
 #[cfg(test)]

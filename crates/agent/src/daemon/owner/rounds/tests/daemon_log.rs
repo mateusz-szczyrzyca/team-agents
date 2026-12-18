@@ -951,6 +951,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::GateFinished,
             LogEvent::GateDropped,
             LogEvent::MemberFinishedRepeat,
+            LogEvent::VerifyCheckoutRemoved,
         ] {
             daemon.clock.advance(time::Duration::seconds(1));
             tracing::info!(event = variant.as_str(), variant_name = variant.as_str(), "info event");
@@ -1821,6 +1822,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     observed.insert(LogEvent::DaemonPanicked);
     super::daemon_log_cause_tests::record_named_daemon_causes(&mut observed).await;
     super::disk_tests::record_build_directory_removed(&mut observed).await;
+    record_verify_checkout_removed(&mut observed).await;
     super::github_waits_tests::record_github_step_events(&mut observed).await;
     super::delivery_restart_tests::record_delivery_closed_event(&mut observed).await;
     super::turn_limit_restart_tests::record_snapshot_events(&mut observed).await;
@@ -2683,6 +2685,33 @@ async fn record_gate_dropped(observed: &mut BTreeSet<LogEvent>) {
     assert_eq!(row.task(), Some(&task(4)));
     assert_eq!(row.team(), Some(&team_id(0)));
     observed.insert(LogEvent::GateDropped);
+}
+
+/// Provokes [`LogEvent::VerifyCheckoutRemoved`] by starting a daemon with a leftover checkout under `verify/<task>/`.
+async fn record_verify_checkout_removed(observed: &mut BTreeSet<LogEvent>) {
+    let mut daemon = Daemon::new(&solo_state(), None);
+    let checkout = daemon
+        .home
+        .root()
+        .join("verify")
+        .join(task(1).as_str())
+        .join("check-1-0");
+    std::fs::create_dir_all(&checkout).unwrap();
+    std::fs::write(checkout.join("file"), "checkout").unwrap();
+    daemon.start().await;
+    daemon.stop().await.unwrap();
+    let logs = Reader::open(&daemon.home.history_file())
+        .unwrap()
+        .daemon_logs()
+        .unwrap();
+    let removed = logs
+        .iter()
+        .find(|row| row.event() == LogEvent::VerifyCheckoutRemoved)
+        .expect("a leftover verify checkout removed at start must be recorded as verify_checkout_removed");
+    assert_eq!(removed.level(), LogLevel::Info);
+    assert_eq!(removed.task(), Some(&task(1)));
+    assert_eq!(removed.fields().get("reason"), Some(&json!("startup")));
+    observed.insert(removed.event());
 }
 
 /// Provokes [`LogEvent::OwnerBusy`]: a step of the owner that took 15 seconds is logged by the production
