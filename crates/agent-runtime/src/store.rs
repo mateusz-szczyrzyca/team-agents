@@ -352,15 +352,13 @@ impl Home {
     /// The file holding the active run's cgroup path (`run-cgroup`) for `task`, in the task's directory.
     #[must_use]
     pub fn task_run_cgroup_file(&self, task: &TaskId) -> PathBuf {
-        let _ = (task, TASK_RUN_CGROUP_FILE);
-        self.root.as_path().join("stub-run-cgroup")
+        self.task_dir(task).join(TASK_RUN_CGROUP_FILE)
     }
 
     /// The file in the home root holding the daemon's run-limits status line (`run-limits-status`).
     #[must_use]
     pub fn run_limits_status_file(&self) -> PathBuf {
-        let _ = RUN_LIMITS_STATUS_FILE;
-        self.root.as_path().join("stub-run-limits-status")
+        self.root.as_path().join(RUN_LIMITS_STATUS_FILE)
     }
 
     /// The protected file with the full text of the findings of fix pass number `pass` that `task`, a lead, is answering,

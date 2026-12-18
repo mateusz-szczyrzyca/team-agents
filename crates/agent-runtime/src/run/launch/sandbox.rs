@@ -116,11 +116,13 @@ pub(super) async fn apply_sandbox_and_cgroup_with_git(
     cgroup_dir: Option<&Path>,
     process: &mut ProcessSpec,
 ) -> Result<Option<super::super::cli_settings::SettingsPlan>, RunError> {
-    let _ = cgroup_dir;
-    match prepare_sandbox(parts, job, git, sandbox, kernel_support, process).await {
+    match prepare_sandbox(parts, job, git, sandbox, kernel_support, cgroup_dir, process).await {
         Ok(Some(plan)) => Ok(Some(plan)),
         Ok(None) => {
             clear_sandbox_files(parts.store.home(), &job.task).await?;
+            if let Some(dir) = cgroup_dir {
+                wrap_process_spec(parts, None, Some(dir), process)?;
+            }
             Ok(None)
         }
         Err(error) => {
@@ -144,6 +146,7 @@ async fn prepare_sandbox(
     git: &crate::git::Git,
     sandbox: Option<&SandboxRunContext>,
     kernel_support: Option<KernelSupport>,
+    cgroup_dir: Option<&Path>,
     process: &mut ProcessSpec,
 ) -> Result<Option<super::super::cli_settings::SettingsPlan>, RunError> {
     if initial_sandbox_mode(parts, job, sandbox) == Some(SandboxMode::Off) {
@@ -228,7 +231,7 @@ async fn prepare_sandbox(
     if plan.mode() == crate::sandbox::SandboxMode::Full {
         isolate_global_git_config(&mut process.env)?;
     }
-    wrap_process_spec(parts, Some(&rules_path), None, process)?;
+    wrap_process_spec(parts, Some(&rules_path), cgroup_dir, process)?;
     Ok(Some(super::super::cli_settings::SettingsPlan::new(
         job,
         parts.store.home(),
@@ -1217,10 +1220,9 @@ fn wrap_process_spec(
     cgroup_dir: Option<&Path>,
     process: &mut ProcessSpec,
 ) -> Result<(), RunError> {
-    let _ = cgroup_dir;
-    let Some(rules_path) = rules_path else {
+    if rules_path.is_none() && cgroup_dir.is_none() {
         return Ok(());
-    };
+    }
     let agent_bin = parts.agent_binary_dir.as_path().join(AGENT_PROGRAM);
     let wrapper = Program::from_str(utf8(&agent_bin)?).map_err(|source| RunError::SandboxProgram {
         path: agent_bin,
@@ -1229,20 +1231,28 @@ fn wrap_process_spec(
     let original_program = std::mem::replace(&mut process.program, wrapper);
     let original_args = std::mem::take(&mut process.args);
 
-    let mut wrapped_args = Vec::with_capacity(original_args.len().saturating_add(5));
+    let mut wrapped_args = Vec::with_capacity(original_args.len().saturating_add(7));
     wrapped_args.push(SANDBOX_EXEC_SUBCOMMAND.to_owned());
-    wrapped_args.push("--rules".to_owned());
-    wrapped_args.push(utf8(rules_path)?.to_owned());
+    if let Some(dir) = cgroup_dir {
+        wrapped_args.push("--cgroup".to_owned());
+        wrapped_args.push(utf8(dir)?.to_owned());
+    }
+    if let Some(rules) = rules_path {
+        wrapped_args.push("--rules".to_owned());
+        wrapped_args.push(utf8(rules)?.to_owned());
+    }
     wrapped_args.push("--".to_owned());
     wrapped_args.push(utf8(original_program.as_path())?.to_owned());
     wrapped_args.extend(original_args);
     process.args = wrapped_args;
 
-    let dbus_key = env_name(STRIPPED_DBUS_ENV)?;
-    process.env.remove(&dbus_key);
-    // The top level of the git directory is read-only in a sandbox, and git's automatic maintenance after a commit
-    // would try to write `packed-refs` there (#760).
-    add_git_config(&mut process.env, "maintenance.auto", "false")?;
+    if rules_path.is_some() {
+        let dbus_key = env_name(STRIPPED_DBUS_ENV)?;
+        process.env.remove(&dbus_key);
+        // The top level of the git directory is read-only in a sandbox, and git's automatic maintenance after a commit
+        // would try to write `packed-refs` there (#760).
+        add_git_config(&mut process.env, "maintenance.auto", "false")?;
+    }
     Ok(())
 }
 

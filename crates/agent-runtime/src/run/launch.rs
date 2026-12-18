@@ -376,6 +376,7 @@ pub(super) async fn prepare(
 }
 
 /// Makes `job` ready using `git` for worktree exclusions, guard hooks and sandbox metadata lookups.
+#[cfg(test)]
 pub(super) async fn prepare_with_git(
     parts: &EngineParts,
     job: &RunJob,
