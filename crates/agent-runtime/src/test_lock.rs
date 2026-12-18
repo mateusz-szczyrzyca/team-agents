@@ -82,7 +82,12 @@ impl TimeoutTracker {
     }
 
     /// Advances the tracker to `now` (wall clock `now_wall`) after observing `mark`.
-    pub fn advance(&mut self, now: std::time::Instant, now_wall: std::time::SystemTime, mark: WaitMark) -> Option<Expired> {
+    pub fn advance(
+        &mut self,
+        now: std::time::Instant,
+        now_wall: std::time::SystemTime,
+        mark: WaitMark,
+    ) -> Option<Expired> {
         let tick = now.saturating_duration_since(self.last_tick);
         self.last_tick = now;
         match mark {
@@ -144,7 +149,6 @@ fn parse_mark_timestamp(rest: &str) -> Option<std::time::SystemTime> {
     let seconds: u64 = rest.trim().parse().ok()?;
     std::time::SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
 }
-
 
 #[cfg(test)]
 mod tests;

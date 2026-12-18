@@ -38,7 +38,8 @@ use agent_runtime::run::HoldGuard;
 use agent_runtime::sandbox::{KernelSupport, probe_kernel};
 use agent_runtime::store::{StateStore, StoreError};
 use agent_runtime::test_lock::{
-    Expired, TEST_LOCK_MARK_VARIABLE, TEST_LOCK_PRIORITY_VARIABLE, TEST_LOCK_WAIT_VARIABLE, TimeoutTracker, WaitMark, read_wait_mark,
+    Expired, TEST_LOCK_MARK_VARIABLE, TEST_LOCK_PRIORITY_VARIABLE, TEST_LOCK_WAIT_VARIABLE, TimeoutTracker, WaitMark,
+    read_wait_mark,
 };
 use agent_runtime::text_file::{ReplaceError, TextFileError, read_text_file, replace_text_file};
 use agent_runtime::verification::{VERIFY_DIAGNOSTICS, VerificationCheckout, VerificationError, VerificationRequest};

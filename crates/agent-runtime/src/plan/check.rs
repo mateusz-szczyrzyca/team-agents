@@ -753,12 +753,11 @@ fn prepare_process_spec_with_script(
             .ok_or_else(|| CommandPreparationError::NonUtf8LockMarkPath {
                 path: mark.to_path_buf(),
             })?;
-        let name = EnvName::from_str(TEST_LOCK_MARK_VARIABLE).map_err(|source| {
-            CommandPreparationError::InvalidEnvName {
+        let name =
+            EnvName::from_str(TEST_LOCK_MARK_VARIABLE).map_err(|source| CommandPreparationError::InvalidEnvName {
                 name: TEST_LOCK_MARK_VARIABLE.to_owned(),
                 source,
-            }
-        })?;
+            })?;
         env_map.insert(name, value.to_owned());
     }
     Ok(ProcessSpec {
