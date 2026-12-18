@@ -233,7 +233,8 @@ async fn a_fixed_finding_with_a_changed_description_enters_verification() {
     write_script(
         &rig,
         "change-description",
-        r#"printf 'Fixes #201 — rewritten in the fix pass\n' > "$task_dir/description-1.1.md""#,
+        r#"printf 'Fixes #201 — rewritten in the fix pass\n' > "$task_dir/description-1.1.md"
+touch -t 210001010000.00 "$task_dir/description-1.1.md""#,
     );
     rig.start().await;
     let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
