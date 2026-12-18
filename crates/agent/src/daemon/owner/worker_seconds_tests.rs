@@ -363,7 +363,13 @@ async fn stop_by_human(owner: &mut Owner, worker_task: &TaskId) {
         .control_request(&Client::Cli, Steer::Stop, &Target::Task(worker_task.clone()))
         .await
         .unwrap();
-    assert!(answer.is_err(), "the stop of a worker task did not answer: {answer:?}");
+    let reply = answer.expect("the stop of a worker task answers successfully");
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![worker_task.clone()]
+        }
+    );
     assert!(owner.cancels.get(worker_task).unwrap().is_cancelled());
     let joined = owner.runs.join_next_with_id().await.unwrap();
     assert!(
@@ -386,13 +392,12 @@ async fn stop_of_a_worker_task_cancels_its_run_and_answers() {
         .await
         .unwrap();
 
-    let failure = answer.expect_err("the stop of a worker task answers with the request it stopped");
-    assert!(
-        failure.message.contains(
-            "stopped the worker's run of request H1 of claude-2: the request goes to another worker or back to its requester"
-        ),
-        "{}",
-        failure.message
+    let reply = answer.expect("the stop of a worker task answers successfully");
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![worker_task.clone()]
+        }
     );
     assert_eq!(owner.stop_causes.get(&worker_task), Some(&StopCause::Human));
     assert!(owner.cancels.get(&worker_task).unwrap().is_cancelled());
