@@ -2,6 +2,7 @@
 //! stops nothing.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::num::NonZeroU64;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -165,10 +166,10 @@ fn fixture(
     let scripts = tempfile::tempdir().unwrap();
     let bus = scripts.path().join("agentbus");
     let daemon = Daemon::new(&state(true), Some(&bus));
-    let worker_tables: String = workers
-        .iter()
-        .map(|name| format!("[agents.{name}]\ncli = \"claude\"\n"))
-        .collect();
+    let mut worker_tables = String::new();
+    for name in workers {
+        write!(worker_tables, "[agents.{name}]\ncli = \"claude\"\n").unwrap();
+    }
     let worker_list: Vec<String> = workers.iter().map(|name| format!("\"{name}\"")).collect();
     let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
     std::fs::write(
