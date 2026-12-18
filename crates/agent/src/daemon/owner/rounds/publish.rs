@@ -1,7 +1,7 @@
 //! Publishing: pushing the branch of the lead, opening or updating its pull request, and putting the items in review.
 
 use agent_core::config::RepoName;
-use agent_core::decide::fix::{Answers, Budget, LeadRun, Progress, Step, fix_step};
+use agent_core::decide::fix::{Answers, Budget, Progress, Step, fix_step};
 use agent_core::decide::publish::{GateHold, GateStep, HarnessGate, Waiting, gate_step};
 use agent_core::decide::round::{RoundEvent, RoundPolicy, RoundState, Stage};
 use agent_core::decide::wait::Obligation;
@@ -17,7 +17,7 @@ use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::protocol::{EventKind, Failure, Reply};
 use agent_core::repo_path::PathPatterns;
-use agent_core::state::{CommitId, Completion, GateRecord, ItemPhase, PullRequest, Team, Timestamp};
+use agent_core::state::{CommitId, Completion, Findings, GateRecord, ItemPhase, PullRequest, Team, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{DelegationStatus, TaskRequest};
 use agent_runtime::git::{CheckedTip, Foreign, Git, GitError, OtherItem, OtherStage, Revision, TreeState};
@@ -661,6 +661,18 @@ fn phase_branch(phase: &ItemPhase) -> Option<&BranchName> {
             Completion::Listed => None,
             Completion::Merged { pr, .. } => Some(&pr.branch),
         },
+    }
+}
+
+/// When the lead run that judged `ledger`'s fix response started: the run recorded as checked for the item, or the
+/// lead's latest completed DONE run when no run was checked yet.
+fn judged_run_started(team: &Team, lead_task: &TaskId, ledger: &Findings) -> Option<Timestamp> {
+    match ledger.disputes().and_then(|disputes| disputes.checked_run.as_ref()) {
+        Some(run_id) => team
+            .find(lead_task)
+            .and_then(|(_, member)| member.runs().iter().find(|run| run.id() == run_id))
+            .map(|run| run.started_at()),
+        None => super::responses::response_run(team, lead_task).map(|run| run.started_at()),
     }
 }
 
@@ -1543,16 +1555,15 @@ impl Owner {
     /// Whether every item in `fixing` has a FIXED answer for every open blocker it did not explain, and its description
     /// changed at or after the lead's judged run started.
     fn described_unchanged_tip(&self, team: &Team, fixing: &[ItemId], lead_task: &TaskId) -> bool {
-        let Some(run) = super::responses::response_run(team, lead_task) else {
-            return false;
-        };
-        let lead = LeadRun::started_at(run.started_at());
         fixing.iter().all(|id| {
             team.item(*id).is_some_and(|item| {
                 let Some(ledger) = item.findings() else {
                     return false;
                 };
                 let Some(pass) = NonZeroU32::new(crate::daemon::merge::pull_passes(team, item)) else {
+                    return false;
+                };
+                let Some(started) = judged_run_started(team, lead_task, ledger) else {
                     return false;
                 };
                 let fixed = ledger.fixed_answers(pass);
@@ -1571,7 +1582,7 @@ impl Owner {
                             });
                             pending || fixed.contains(&entry.number)
                         })
-                    && self.description_changed_since(team.id(), lead_task, *id, lead.started)
+                    && self.description_changed_since(team.id(), lead_task, *id, started)
             })
         })
     }
