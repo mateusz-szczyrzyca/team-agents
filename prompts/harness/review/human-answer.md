@@ -1,0 +1,1 @@
+- {{task}} questions-{{number}}, question {{question}}: {{title}} — {{verdict}}

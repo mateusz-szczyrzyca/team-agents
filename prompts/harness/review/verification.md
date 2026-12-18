@@ -19,6 +19,8 @@ APPROVE requires no open BLOCKER or MAJOR, old or new;
 REQUEST_CHANGES requires at least one. MINOR never blocks approval. Use this format for new findings; the harness assigns
 permanent numbers:
 
+An EXPLAINED answer that cites the human's approval is accepted when that approval is in THE HUMAN'S ANSWERS IN THIS ROUND; do not reject it because you cannot open a file under records/.
+
 ```text
 FINDINGS
 1. [MAJOR] ERR-3 crates/x/src/y.rs:42 — the problem → the fix

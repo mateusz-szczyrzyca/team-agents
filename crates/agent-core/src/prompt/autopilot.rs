@@ -277,6 +277,10 @@ pub enum AutopilotPrompt {
     ReviewOpenFinding,
     /// Structured findings protocol and presentation.
     ReviewOpenFindings,
+    /// The human's answers given to the round's members, shown to reviewers and verifiers.
+    ReviewHumanAnswers,
+    /// One answered question from the round, listed inside [`Self::ReviewHumanAnswers`].
+    ReviewHumanAnswer,
     /// Structured findings protocol and presentation.
     ReviewFindingsInvalid,
     /// The notification that a reviewer gave no verdict.
@@ -439,6 +443,8 @@ impl AutopilotPrompt {
         Self::ReviewFindingsClosed,
         Self::ReviewOpenFinding,
         Self::ReviewOpenFindings,
+        Self::ReviewHumanAnswers,
+        Self::ReviewHumanAnswer,
         Self::ReviewFindingsInvalid,
         Self::NoticeNoVerdict,
         Self::NoticeReviewerChanged,
@@ -626,6 +632,8 @@ impl AutopilotPrompt {
             Self::ReviewFindingsInvalid => "harness/review/findings-invalid.md",
             Self::ReviewOpenFindings => "harness/review/open-findings.md",
             Self::ReviewOpenFinding => "harness/review/open-finding.md",
+            Self::ReviewHumanAnswers => "harness/review/human-answers.md",
+            Self::ReviewHumanAnswer => "harness/review/human-answer.md",
             Self::ReviewFindingEntry => "harness/review/findings-entry.md",
             Self::ReviewFindingsList => "harness/review/findings-list.md",
             Self::ReviewFindingsClosed => "harness/review/findings-closed.md",
@@ -707,6 +715,8 @@ impl AutopilotPrompt {
             Self::ReviewOpinionRequest => OPINION_REQUEST_VARIABLES,
             Self::ReviewOpinionResult => &["reviewer", "outcome", "evidence"],
             Self::ReviewOpinionConfirmed | Self::ReviewDisputes | Self::ReviewOpenFindings => &["findings"],
+            Self::ReviewHumanAnswers => &["answers"],
+            Self::ReviewHumanAnswer => &["task", "number", "question", "title", "verdict"],
             Self::PrTitle => &["item_ids", "item_titles"],
             Self::PrBody => &["team", "repo", "gate", "items"],
             Self::PrBodyItem => PR_ITEM_VARIABLES,
