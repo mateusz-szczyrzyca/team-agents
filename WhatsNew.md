@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agentbus — 18.12.2026 — PR #987
+
+### Bug fixes
+- [agentbus] A lead that reads its messages with `read_messages` and a history is no longer woken a second time for each message it was already shown; a history too short to show an unread message still leaves it unread.
+
 ## agent 0.379.0 · agent-core 0.319.0 — 18.12.2026 — PR #985
 
 ### Bug fixes
