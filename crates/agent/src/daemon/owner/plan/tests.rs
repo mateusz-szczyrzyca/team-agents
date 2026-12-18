@@ -5789,6 +5789,120 @@ async fn a_step_check_not_judged_logs_its_step_and_its_limit() {
     );
 }
 
+#[tokio::test]
+async fn an_over_limit_wait_of_a_step_check_under_bounces_is_declared_and_sends_nothing_back() {
+    use agent_core::decide::outcome::{Classified, ExitStatus, RunFinish, StoppedBy};
+    use agent_core::state::{NewRun, RunEnd};
+    use agent_core::status::RunOutcome;
+    use agent_runtime::run::{FinishedRun, Progress};
+
+    let daemon = with_bounces(&solo_state(), 1);
+    let dir = daemon.scenario(1, "done");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(
+        dir.join(".agent/plan.md"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Command\n    Check: /bin/sh -c 'printf waiting > \"$TEST_LOCK_MARK\"; sleep 10'\n",
+    )
+    .unwrap();
+
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "Commit the check inputs"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.check_lock_wait_limit = Duration::from_secs(2);
+    let run_id: agent_core::ids::RunId = "run-20261122-060000-abcd".parse().unwrap();
+    owner
+        .parts
+        .state
+        .begin_run(
+            &task(1),
+            NewRun {
+                id: run_id,
+                at: at(0),
+                session: None,
+                rounds: Vec::new(),
+            },
+        )
+        .unwrap();
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+
+    owner
+        .finished(
+            &task(1),
+            FinishedRun {
+                classified: Classified {
+                    end: RunEnd::Reported {
+                        outcome: RunOutcome::Done,
+                    },
+                    pause: None,
+                },
+                finish: RunFinish {
+                    exit: ExitStatus::Code(0),
+                    stopped_by: StoppedBy::Nobody,
+                },
+                progress: Progress::Made,
+                used_tool: true,
+                session: None,
+                final_message: Some("STATUS: DONE".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+
+    let joined = owner.checks.join_next_with_id().await.expect("command check batch");
+    owner.check_batch_done(joined).await.unwrap();
+
+    let summaries = owner.task_plans.get(&task(1)).expect("cached task plan summaries");
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(
+        summaries[0].state,
+        Some(agent_core::plan::judge::JudgementState::Declared),
+        "{:?}",
+        summaries[0].reason
+    );
+    assert!(
+        summaries[0]
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with("not judged: waited")),
+        "{:?}",
+        summaries[0].reason
+    );
+    let sent_back = owner
+        .parts
+        .state
+        .find_task(&task(1))
+        .and_then(|found| found.member.plan().map(|keeping| keeping.sent_back()));
+    assert_eq!(sent_back, Some(0), "a check that was not judged sends nothing back");
+}
+
 /// The level and task of each `plan_check_not_judged` event that reaches the subscriber it is installed in.
 #[derive(Clone, Default)]
 struct NotJudgedLog(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);

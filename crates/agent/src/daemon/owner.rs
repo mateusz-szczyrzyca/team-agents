@@ -958,6 +958,9 @@ pub(super) struct Owner {
     task_plans: HashMap<TaskId, Vec<PlanStepSummary>>,
     /// The command checks of finished runs that run in the background, one batch per run.
     checks: JoinSet<plan::CheckBatch>,
+    /// The longest stretch a step check may wait in line for the test lock before it is not judged; every check of the
+    /// owner gets it as its `lock_wait_limit`. The constant in production; a test sets it short to reach that path.
+    check_lock_wait_limit: Duration,
     /// The task whose run each batch of command checks judges, by the batch's task ID in the runtime.
     checking: HashMap<tokio::task::Id, TaskId>,
     /// Background command check batches aborted by `halt_parked_check`, ignored if they had already completed.
@@ -1117,6 +1120,7 @@ impl Owner {
             was_min_space: false,
             task_plans: HashMap::new(),
             checks: JoinSet::new(),
+            check_lock_wait_limit: agent_runtime::plan::check::CHECK_LOCK_WAIT_LIMIT,
             checking: HashMap::new(),
             request_checks: JoinSet::new(),
             request_checking: HashMap::new(),
