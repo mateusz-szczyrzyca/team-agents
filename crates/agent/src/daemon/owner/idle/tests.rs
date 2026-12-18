@@ -1269,26 +1269,136 @@ async fn an_idle_removal_returns_before_its_files_are_deleted() {
 
 #[tokio::test]
 async fn the_removal_job_deletes_the_files_and_then_reports_the_team_removed() {
+    use std::sync::Arc;
+
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::LogLevel;
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Problem, Reader, Reporter, Setup};
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    /// A reporter for this isolated history writer, whose failure must fail the test.
+    #[derive(Debug)]
+    struct TestReporter;
+    impl Reporter for TestReporter {
+        fn report(&self, problem: &Problem) {
+            panic!("history failure: {problem:?}");
+        }
+    }
+
     let daemon = Daemon::new(&idle_pair_state(), None);
     daemon.configure("[limits]\nidle_team_restarts = 0\n");
     files(&daemon);
+    // Task 1 has a real Git worktree on the branch the team names; task 2 keeps the plain directory of `files`.
+    // The commits carry the fixture's activity time, so the team still counts as idle.
+    let repository = tempfile::tempdir().unwrap();
+    git(repository.path(), 0, &["init", "-q", "-b", "main"]);
+    git(repository.path(), 0, &["commit", "--allow-empty", "-qm", "Base work"]);
     let path = daemon.home.worktree_dir(&repo(), &task(1));
+    std::fs::remove_dir_all(&path).unwrap();
+    let branch = {
+        use super::super::start::work_branch;
+        use agent_core::state::TaskRef;
+        let state = daemon.state();
+        let TaskRef { team, member, .. } = state.find_task(&task(1)).unwrap();
+        work_branch(team, member).unwrap()
+    };
+    git(
+        repository.path(),
+        0,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            branch.as_str(),
+            path.to_str().unwrap(),
+            "main",
+        ],
+    );
+    agent_runtime::git::identity::capture(&daemon.home, &path).unwrap();
+    std::fs::write(path.join("kept.txt"), "work\n").unwrap();
+    // The task directory, the records directory and the check build directory of task 1.
+    let task_dir = daemon.home.task_dir(&task(1));
+    std::fs::create_dir_all(&task_dir).unwrap();
+    std::fs::write(task_dir.join("run.log"), "a run\n").unwrap();
+    let records = daemon.home.records_dir(&task(1));
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::write(records.join("records.json"), "{}\n").unwrap();
+    let build = daemon.home.check_build_dir(&task(1));
+    std::fs::create_dir_all(&build).unwrap();
+    std::fs::write(build.join("artifact.bin"), "built\n").unwrap();
+    let history_path = daemon.home.root().join("idle-job-history.db");
+    let started = History::start(
+        HistoryDb::open(&history_path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TestReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
     let (mut owner, _sinks) = daemon.bare_owner().await;
     daemon.clock.advance(time::Duration::seconds(7200));
 
-    owner.check_idle_teams().await.unwrap();
+    owner
+        .check_idle_teams()
+        .with_subscriber(dispatch.clone())
+        .await
+        .unwrap();
     assert!(path.exists(), "the scan hands the deletion to the job");
     assert_eq!(daemon.notifications(), Vec::<String>::new());
 
     // The owner's loop takes the job back when it ends; this is that step.
-    finish_disk_jobs(&mut owner).await;
+    finish_disk_jobs(&mut owner).with_subscriber(dispatch).await;
+    started.writer.close().unwrap();
 
     for n in [1, 2] {
         assert!(
             !daemon.home.worktree_dir(&repo(), &task(n)).exists(),
             "the removal job deleted worktree {n}"
         );
+        assert!(
+            !owner.pending_removals.contains(&task(n)),
+            "the ended removal frees task {n} again"
+        );
     }
+    assert!(!task_dir.exists(), "the removal job deleted the task directory");
+    assert!(!records.exists(), "the removal job deleted the records directory");
+    assert!(!build.exists(), "the removal job deleted the check build directory");
+    let listed = std::process::Command::new("git")
+        .current_dir(repository.path())
+        .args(["branch", "--list", branch.as_str()])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(listed.stdout).unwrap().trim(),
+        "",
+        "the removal job deleted the team branch"
+    );
+    let rows = Reader::open(&history_path).unwrap().daemon_logs().unwrap();
+    let removed: Vec<_> = rows
+        .iter()
+        .filter(|row| row.event().as_str() == "team_removed")
+        .collect();
+    assert_eq!(removed.len(), 1, "the removal is logged once: {rows:?}");
+    assert!(
+        removed[0]
+            .fields()
+            .get("freed_bytes")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|bytes| bytes > 0),
+        "the removal counts the bytes it deleted: {:?}",
+        removed[0].fields()
+    );
     let notices = daemon.notifications();
     assert_eq!(notices.len(), 1);
     assert!(
