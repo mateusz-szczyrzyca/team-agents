@@ -258,3 +258,166 @@ async fn swap_records_its_stop_cause_in_run_ended() {
     assert!(matches!(reply, Reply::Applied { .. }));
     assert_eq!(log.causes(), vec!["swap"]);
 }
+
+/// Configures account ownership without starting a daemon or a model CLI.
+fn account_swap_daemon(target_account: &str) -> Daemon {
+    let daemon = Daemon::new(&solo_state(), None);
+    let path = daemon.config_file();
+    let config = std::fs::read_to_string(&path).unwrap();
+    assert!(config.contains("[agents.claude-1]\n"));
+    assert!(config.contains("[agents.claude-2]\n"));
+    let config = config
+        .replace("[agents.claude-1]\n", "[agents.claude-1]\naccount = \"claude-main\"\n")
+        .replace(
+            "[agents.claude-2]\n",
+            &format!("[agents.claude-2]\naccount = \"{target_account}\"\n"),
+        );
+    std::fs::write(path, config).unwrap();
+    daemon.configure("[accounts.claude-main]\nowner = \"claude\"\nhold_at = 0.5\n");
+    if target_account != "claude-main" {
+        daemon.configure("[accounts.claude-other]\nowner = \"claude\"\nhold_at = 0.5\n");
+    }
+    daemon
+}
+
+/// Records an account refusal and the caller's corresponding task transition.
+async fn pause_swap_account(owner: &mut Owner) -> Timestamp {
+    use agent_core::state::RunEnd;
+
+    let now = Timestamp::now(&owner.parts.clock).unwrap();
+    let until = Timestamp::from_utc(now.as_utc().checked_add(time::Duration::hours(3)).unwrap()).unwrap();
+    let located = owner.locate(&task(1)).unwrap();
+    let handled = owner
+        .pause_account(
+            &task(1),
+            &located,
+            &RunEnd::QuotaExhausted { resets_at: Some(until) },
+            now,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(handled, super::super::accounts::AccountHandled::Paused { until: end, .. } if end >= until));
+    let until = owner.wakes[&task(1)];
+    owner
+        .move_to(&task(1), &located.team, TaskStatus::Paused, &mut Vec::new())
+        .unwrap();
+    assert_eq!(owner.status_of(&task(1)).unwrap(), TaskStatus::Paused);
+    assert!(owner.parts.state.tasks_held_by_account().any(|id| id == &task(1)));
+    until
+}
+
+/// Swaps the fixture's solo task and checks the public request's applied reply.
+async fn swap_paused_task(owner: &mut Owner) {
+    let reply = owner
+        .swap_request(
+            &Client::Cli,
+            SwapRequest {
+                task: task(1),
+                agent: "claude-2".parse().unwrap(),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(
+        owner.parts.state.find_task(&task(1)).unwrap().member.agent().name(),
+        "claude-2"
+    );
+}
+
+#[tokio::test]
+async fn a_swap_of_an_account_paused_task_to_a_free_account_queues_it() {
+    let daemon = account_swap_daemon("claude-other");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let until = pause_swap_account(&mut owner).await;
+
+    swap_paused_task(&mut owner).await;
+
+    assert_eq!(owner.status_of(&task(1)).unwrap(), TaskStatus::Queued);
+    assert!(!owner.parts.state.tasks_held_by_account().any(|id| id == &task(1)));
+    assert_eq!(owner.wakes.get(&task(1)), None);
+    assert_eq!(
+        owner
+            .parts
+            .state
+            .account_pause(&"claude-main".parse().unwrap())
+            .unwrap()
+            .until,
+        until
+    );
+}
+
+#[tokio::test]
+async fn a_swap_to_an_agent_of_the_same_paused_account_keeps_the_pause() {
+    let daemon = account_swap_daemon("claude-main");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let until = pause_swap_account(&mut owner).await;
+
+    swap_paused_task(&mut owner).await;
+
+    assert_eq!(owner.status_of(&task(1)).unwrap(), TaskStatus::Paused);
+    assert!(owner.parts.state.tasks_held_by_account().any(|id| id == &task(1)));
+    assert_eq!(owner.wakes.get(&task(1)), Some(&until));
+}
+
+#[tokio::test]
+async fn a_swap_to_an_agent_of_a_held_account_keeps_the_pause() {
+    let daemon = account_swap_daemon("claude-other");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let until = pause_swap_account(&mut owner).await;
+    owner
+        .parts
+        .state
+        .record_account_hold("claude-other".parse().unwrap(), Some(until));
+
+    swap_paused_task(&mut owner).await;
+
+    assert_eq!(owner.status_of(&task(1)).unwrap(), TaskStatus::Paused);
+    assert!(owner.parts.state.tasks_held_by_account().any(|id| id == &task(1)));
+    assert_eq!(owner.wakes.get(&task(1)), Some(&until));
+}
+
+#[tokio::test]
+async fn a_task_the_human_paused_stays_paused_after_a_swap() {
+    use crate::daemon::control::Steer;
+    use agent_core::protocol::Target;
+
+    let daemon = account_swap_daemon("claude-other");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let reply = owner
+        .control_request(&Client::Cli, Steer::Pause, &Target::Task(task(1)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+
+    swap_paused_task(&mut owner).await;
+
+    assert_eq!(owner.status_of(&task(1)).unwrap(), TaskStatus::Paused);
+    assert!(!owner.parts.state.tasks_held_by_account().any(|id| id == &task(1)));
+    assert_eq!(owner.wakes.get(&task(1)), None);
+}
+
+#[tokio::test]
+async fn a_swap_to_an_agent_of_another_paused_account_keeps_the_pause() {
+    use agent_core::decide::limit::Limit;
+    use agent_core::state::AccountPause;
+
+    let daemon = account_swap_daemon("claude-other");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let until = pause_swap_account(&mut owner).await;
+    owner.parts.state.record_account_pause(
+        "claude-other".parse().unwrap(),
+        Some(AccountPause {
+            until,
+            reason: Limit::RateLimit,
+        }),
+    );
+
+    swap_paused_task(&mut owner).await;
+
+    assert_eq!(owner.status_of(&task(1)).unwrap(), TaskStatus::Paused);
+    assert!(owner.parts.state.tasks_held_by_account().any(|id| id == &task(1)));
+    assert_eq!(owner.wakes.get(&task(1)), Some(&until));
+}

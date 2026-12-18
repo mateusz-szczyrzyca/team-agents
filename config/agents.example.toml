@@ -117,6 +117,8 @@ agent_path = ["/home/you/.local/bin", "/home/you/.cargo/bin", "/home/you/go/bin"
 [watchdog]
 hang_minutes = 30
 hang_strikes = 3
+# A run whose same call fails `loop_failures` times in a row, with no call succeeding in between, is stopped as hung (0: off).
+loop_failures = 30
 asleep_minutes = 5
 # A round that waits for nothing (no run going, nobody owes a step) gets a sleeping member woken after this long.
 nothing_wake_minutes = 5
