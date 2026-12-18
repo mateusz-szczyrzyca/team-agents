@@ -782,6 +782,97 @@ async fn a_seconds_stopped_legacy_pool_request_records_its_end_in_history() {
     assert_eq!(rows[0].fields()["step"], "1.1");
 }
 
+/// Writes a wrapper over the stand-in bus of `scripts` that fails `helper-get` while `fail-helper-get` exists.
+fn fail_helper_get_when_marked(scripts: &Path) {
+    let bus = scripts.join("agentbus");
+    let real = scripts.join("agentbus-real");
+    std::fs::copy(&bus, &real).unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let wrapper = r#"#!/bin/sh
+dir=$(dirname "$0")
+if [ "$1" = "helper-get" ] && [ -f "$dir/fail-helper-get" ]; then
+  echo "agentbus: the bus directory is not readable" >&2
+  exit 8
+fi
+exec "$dir/agentbus-real" "$@"
+"#;
+    std::fs::write(&bus, wrapper).unwrap();
+    std::fs::set_permissions(&bus, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[tokio::test]
+async fn a_seconds_stopped_legacy_pool_request_without_its_step_is_still_settled() {
+    use std::sync::Arc;
+
+    use agent_core::log::LogEvent;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Reader, Setup, TracingReporter};
+
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    let (daemon, scripts, request) = fixture_with(2, 1, 1, &["glm-1"], false, &[], None);
+    fail_helper_get_when_marked(scripts.path());
+    let history_path = daemon.home.history_file();
+    let started = History::start(
+        HistoryDb::open(&history_path, agent_core::history::MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let mut owner = owner.with_history(started.history.clone());
+
+    let worker_task = dispatch(&mut owner, &daemon, &request).await;
+    daemon.clock.advance(time::Duration::seconds(1));
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert!(owner.cancels.get(&worker_task).unwrap().is_cancelled());
+    let joined = owner.runs.join_next_with_id().await.unwrap();
+    assert!(
+        matches!(&joined, Ok((_, Ok(RunVerdict::Interrupted { .. })))),
+        "{joined:?}"
+    );
+    std::fs::write(scripts.path().join("fail-helper-get"), "1").unwrap();
+    owner.settle_joined(joined).await.unwrap();
+    std::fs::remove_file(scripts.path().join("fail-helper-get")).unwrap();
+    owner.team_life().await.unwrap();
+    started.writer.close().unwrap();
+
+    let warned: Vec<_> = events
+        .named("bus_down")
+        .into_iter()
+        .filter(|fields| {
+            fields
+                .get("message")
+                .is_some_and(|text| text.contains("the step of a stopped worker request cannot be read"))
+        })
+        .collect();
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    let reason = "the worker's run lasted past 1 seconds";
+    let summaries = std::fs::read_to_string(scripts.path().join("summaries.log")).unwrap_or_default();
+    assert!(
+        summaries.contains(reason),
+        "the requester's summary does not name the limit: {summaries}"
+    );
+    let sends = std::fs::read_to_string(scripts.path().join("send.log")).unwrap_or_default();
+    assert!(
+        sends.contains(reason),
+        "the requester's notice does not name the limit: {sends}"
+    );
+    let rows: Vec<_> = Reader::open(&history_path)
+        .unwrap()
+        .daemon_logs()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.event() == LogEvent::WorkerRequestEnded)
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].fields()["outcome"], "returned");
+    assert_eq!(rows[0].fields()["request"], "H1");
+    assert_eq!(rows[0].fields()["worker"], "glm-1");
+    assert_eq!(rows[0].fields()["step"], "");
+}
+
 #[tokio::test]
 async fn a_legacy_pool_worker_run_past_its_seconds_returns_the_past_seconds_reason() {
     let events = Events::default();
