@@ -1,6 +1,7 @@
 //! Idle removal with a temporary home and the daemon's fake dependencies.
 use super::super::fixture::{Daemon, pair_state};
 use crate::fixtures::{at, repo, task, team_id};
+use agent_core::protocol::{Client, RemoveRequest};
 use agent_core::status::TaskStatus;
 
 /// Idle fixtures have no run queued for the scheduler.
@@ -28,6 +29,92 @@ fn files(daemon: &Daemon) {
     }
 }
 
+/// Takes every pending disk job back through the owner, as its loop does when a job is ready. The sizes and the
+/// deletion of an idle removal run in a background job, so a test that looks at the files of a removed team or at
+/// its notice waits for that job here instead of sleeping.
+async fn finish_disk_jobs(owner: &mut super::super::Owner) {
+    while let Some(joined) = owner.disk_jobs.join_next_with_id().await {
+        owner.disk_job_done(joined).await;
+    }
+}
+
+/// Starts an isolated history writer for one idle test: the writer, the tracing dispatch that feeds it, and the file
+/// its records land in.
+fn history_capture(
+    daemon: &Daemon,
+    name: &str,
+) -> (agent_runtime::history::Started, tracing::Dispatch, std::path::PathBuf) {
+    use std::sync::Arc;
+
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::LogLevel;
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Problem, Reporter, Setup};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    /// A reporter for this isolated history writer, whose failure must fail the test.
+    #[derive(Debug)]
+    struct TestReporter;
+    impl Reporter for TestReporter {
+        fn report(&self, problem: &Problem) {
+            panic!("history failure: {problem:?}");
+        }
+    }
+
+    let path = daemon.home.root().join(name);
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TestReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    (started, dispatch, path)
+}
+
+/// Replaces the plain worktree directory of task 1 with a real Git worktree on the branch the team names. The commits
+/// carry the fixture's activity time, so the team still counts as idle. Returns the checkout and that branch.
+fn team_git_worktree(daemon: &Daemon) -> (tempfile::TempDir, agent_core::ids::BranchName) {
+    use agent_core::state::TaskRef;
+
+    use super::super::start::work_branch;
+
+    let repository = tempfile::tempdir().unwrap();
+    git(repository.path(), 0, &["init", "-q", "-b", "main"]);
+    git(repository.path(), 0, &["commit", "--allow-empty", "-qm", "Base work"]);
+    let path = daemon.home.worktree_dir(&repo(), &task(1));
+    std::fs::remove_dir_all(&path).unwrap();
+    let branch = {
+        let state = daemon.state();
+        let TaskRef { team, member, .. } = state.find_task(&task(1)).unwrap();
+        work_branch(team, member).unwrap()
+    };
+    git(
+        repository.path(),
+        0,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            branch.as_str(),
+            path.to_str().unwrap(),
+            "main",
+        ],
+    );
+    agent_runtime::git::identity::capture(&daemon.home, &path).unwrap();
+    (repository, branch)
+}
+
 #[tokio::test]
 async fn team_is_removed_at_the_bound_when_activity_and_startup_coincide() {
     let daemon = Daemon::new(&idle_pair_state(), None);
@@ -49,6 +136,7 @@ async fn team_is_removed_at_the_bound_when_activity_and_startup_coincide() {
     );
     daemon.clock.advance(time::Duration::seconds(1));
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
     assert_eq!(owner.parts.state.teams().len(), 0);
     assert_eq!(daemon.state().teams().len(), 0);
     for n in [1, 2] {
@@ -202,6 +290,7 @@ async fn git_dates_survive_startup_and_changed_tips_reset_activity() {
     assert_eq!(owner.parts.state.teams().len(), 1);
     daemon.clock.advance(time::Duration::seconds(1));
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
     assert_eq!(owner.parts.state.teams().len(), 0);
     assert!(!path.exists());
 }
@@ -479,6 +568,7 @@ async fn old_team_is_kept_until_the_current_daemon_has_run_for_the_idle_bound() 
     assert_eq!(owner.parts.state.teams().len(), 1);
     daemon.clock.advance(time::Duration::seconds(1));
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
     assert_eq!(owner.parts.state.teams().len(), 0);
     for n in [1, 2] {
         assert!(!daemon.home.worktree_dir(&repo(), &task(n)).exists());
@@ -557,6 +647,7 @@ async fn refused_idle_removal_recovers_without_new_activity_on_a_later_scan() {
         assert_eq!(owner.parts.state.teams().len(), 1);
         daemon.clock.advance(time::Duration::seconds(1));
         owner.check_idle_teams().await.unwrap();
+        finish_disk_jobs(&mut owner).await;
         assert_eq!(
             owner.parts.state.teams().len(),
             0,
@@ -600,6 +691,7 @@ async fn persisted_idle_refusal_does_not_prevent_removal_after_restart() {
     assert_eq!(daemon.notifications(), notices);
     daemon.clock.advance(time::Duration::seconds(7200));
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
     assert_eq!(owner.parts.state.teams().len(), 0);
     assert_eq!(daemon.state().teams().len(), 0);
     assert_eq!(daemon.notifications().len(), 2);
@@ -650,6 +742,7 @@ async fn one_scan_removes_at_most_three_teams_idlest_first() {
     daemon.clock.advance(time::Duration::seconds(7300));
 
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
     let remaining: Vec<_> = owner.parts.state.teams().iter().map(|team| team.id().clone()).collect();
     assert_eq!(
         remaining,
@@ -664,6 +757,7 @@ async fn one_scan_removes_at_most_three_teams_idlest_first() {
     assert_eq!(daemon.notifications().len(), 3);
 
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
     let remaining: Vec<_> = owner.parts.state.teams().iter().map(|team| team.id().clone()).collect();
     assert_eq!(remaining, [0u32, 1].into_iter().map(team_id).collect::<Vec<_>>());
     for removed in [4u32, 3, 2] {
@@ -675,6 +769,7 @@ async fn one_scan_removes_at_most_three_teams_idlest_first() {
     assert_eq!(daemon.notifications().len(), 6);
 
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
     assert_eq!(owner.parts.state.teams().len(), 0);
     for removed in [1u32, 0] {
         assert!(
@@ -696,6 +791,7 @@ async fn two_due_teams_are_both_removed_in_one_scan() {
     daemon.clock.advance(time::Duration::seconds(7300));
 
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
 
     assert_eq!(owner.parts.state.teams().len(), 0);
     assert_eq!(daemon.notifications().len(), 2);
@@ -713,6 +809,7 @@ async fn a_refused_removal_counts_against_the_scan_cap() {
     daemon.clock.advance(time::Duration::seconds(7300));
 
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
     let remaining: Vec<_> = owner.parts.state.teams().iter().map(|team| team.id().clone()).collect();
     assert_eq!(remaining, [0u32, 3].into_iter().map(team_id).collect::<Vec<_>>());
     assert!(daemon.home.worktree_dir(&repo(), &task(1)).exists());
@@ -722,6 +819,7 @@ async fn a_refused_removal_counts_against_the_scan_cap() {
 
     // The refused idlest team is not retried within the minute, so the next scan reaches the team the cap left.
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
     assert_eq!(owner.parts.state.teams().len(), 1);
     assert!(owner.parts.state.team(&team_id(3)).is_some());
     assert!(!daemon.home.worktree_dir(&repo(), &task(1)).exists());
@@ -768,6 +866,7 @@ async fn each_removed_team_gets_exactly_one_notice_naming_it() {
     let mut removed: Vec<u32> = Vec::new();
     for batch in [vec![7u32, 6, 5], vec![4, 3, 2], vec![1, 0]] {
         owner.check_idle_teams().await.unwrap();
+        finish_disk_jobs(&mut owner).await;
         removed.extend(batch);
         let notices = daemon.notifications();
         assert_eq!(notices.len(), removed.len());
@@ -794,6 +893,7 @@ async fn minute_scans_reach_untried_teams_despite_three_older_refusals() {
 
     for _ in 0..5 {
         owner.check_idle_teams().await.unwrap();
+        finish_disk_jobs(&mut owner).await;
         daemon.clock.advance(time::Duration::seconds(60));
     }
 
@@ -818,6 +918,7 @@ async fn persisted_refusals_leave_a_slot_for_an_untried_team() {
     let (mut owner, _sinks) = daemon.bare_owner().await;
     daemon.clock.advance(time::Duration::seconds(7300));
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
 
     let remaining: Vec<_> = owner.parts.state.teams().iter().map(|team| team.id().clone()).collect();
     assert_eq!(remaining, [1u32, 2, 3].into_iter().map(team_id).collect::<Vec<_>>());
@@ -1106,6 +1207,7 @@ async fn a_team_whose_member_the_harness_stopped_is_removed_when_idle() {
     daemon.clock.advance(time::Duration::seconds(7200));
 
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
 
     assert_eq!(owner.parts.state.teams().len(), 0);
     for n in [1, 2] {
@@ -1159,4 +1261,226 @@ async fn a_member_the_harness_stopped_keeps_a_team_with_an_open_round() {
     assert_eq!(owner.parts.state.teams().len(), 1);
     assert!(daemon.home.worktree_dir(&repo(), &task(1)).exists());
     assert_eq!(daemon.notifications(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_idle_removal_returns_before_its_files_are_deleted() {
+    use tracing::instrument::WithSubscriber;
+
+    let daemon = Daemon::new(&idle_pair_state(), None);
+    daemon.configure("[limits]\nidle_team_restarts = 0\n");
+    files(&daemon);
+    let build = daemon.home.check_build_dir(&task(1));
+    std::fs::create_dir_all(&build).unwrap();
+    std::fs::write(build.join("artifact.bin"), "built\n").unwrap();
+    let (started, dispatch, history_path) = history_capture(&daemon, "idle-removal-history.db");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7200));
+
+    owner.check_idle_teams().with_subscriber(dispatch).await.unwrap();
+    started.writer.close().unwrap();
+    let rows = agent_runtime::history::Reader::open(&history_path)
+        .unwrap()
+        .daemon_logs()
+        .unwrap();
+    let removed: Vec<_> = rows
+        .iter()
+        .filter(|row| row.event().as_str() == "team_removed")
+        .collect();
+    assert!(
+        removed.is_empty(),
+        "no team_removed record before the deletion: {removed:?}"
+    );
+
+    // The team is out of the state, but the scan hands the sizes and the deletion to a background job, so the owner
+    // is free to answer before the files go.
+    assert_eq!(owner.parts.state.teams().len(), 0);
+    assert_eq!(daemon.state().teams().len(), 0);
+    assert!(!owner.disk_jobs.is_empty(), "the scan leaves the removal job pending");
+    for n in [1, 2] {
+        assert!(
+            owner.pending_removals.contains(&task(n)),
+            "task {n} counts as pending while its files are deleted"
+        );
+        assert!(
+            daemon.home.worktree_dir(&repo(), &task(n)).exists(),
+            "worktree of task {n} waits for the removal job"
+        );
+    }
+    assert!(build.exists(), "the check build directory waits for the removal job");
+    assert_eq!(
+        daemon.notifications(),
+        Vec::<String>::new(),
+        "the removal notice waits for the files to go"
+    );
+}
+
+#[tokio::test]
+async fn the_removal_job_deletes_the_files_and_then_reports_the_team_removed() {
+    use tracing::instrument::WithSubscriber;
+
+    let daemon = Daemon::new(&idle_pair_state(), None);
+    daemon.configure("[limits]\nidle_team_restarts = 0\n");
+    files(&daemon);
+    // Task 1 has a real Git worktree on the branch the team names; task 2 keeps the plain directory of `files`.
+    let (repository, branch) = team_git_worktree(&daemon);
+    let path = daemon.home.worktree_dir(&repo(), &task(1));
+    std::fs::write(path.join("kept.txt"), "work\n").unwrap();
+    // The task directory, the records directory and the check build directory of task 1.
+    let task_dir = daemon.home.task_dir(&task(1));
+    std::fs::create_dir_all(&task_dir).unwrap();
+    std::fs::write(task_dir.join("run.log"), "a run\n").unwrap();
+    let records = daemon.home.records_dir(&task(1));
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::write(records.join("records.json"), "{}\n").unwrap();
+    let build = daemon.home.check_build_dir(&task(1));
+    std::fs::create_dir_all(&build).unwrap();
+    std::fs::write(build.join("artifact.bin"), "built\n").unwrap();
+    let (started, dispatch, history_path) = history_capture(&daemon, "idle-job-history.db");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7200));
+
+    owner
+        .check_idle_teams()
+        .with_subscriber(dispatch.clone())
+        .await
+        .unwrap();
+    assert!(path.exists(), "the scan hands the deletion to the job");
+    assert_eq!(daemon.notifications(), Vec::<String>::new());
+
+    // The owner's loop takes the job back when it ends; this is that step.
+    finish_disk_jobs(&mut owner).with_subscriber(dispatch).await;
+    started.writer.close().unwrap();
+
+    for n in [1, 2] {
+        assert!(
+            !daemon.home.worktree_dir(&repo(), &task(n)).exists(),
+            "the removal job deleted worktree {n}"
+        );
+        assert!(
+            !owner.pending_removals.contains(&task(n)),
+            "the ended removal frees task {n} again"
+        );
+    }
+    assert!(!task_dir.exists(), "the removal job deleted the task directory");
+    assert!(!records.exists(), "the removal job deleted the records directory");
+    assert!(!build.exists(), "the removal job deleted the check build directory");
+    let listed = std::process::Command::new("git")
+        .current_dir(repository.path())
+        .args(["branch", "--list", branch.as_str()])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(listed.stdout).unwrap().trim(),
+        "",
+        "the removal job deleted the team branch"
+    );
+    let rows = agent_runtime::history::Reader::open(&history_path)
+        .unwrap()
+        .daemon_logs()
+        .unwrap();
+    let removed: Vec<_> = rows
+        .iter()
+        .filter(|row| row.event().as_str() == "team_removed")
+        .collect();
+    assert_eq!(removed.len(), 1, "the removal is logged once: {rows:?}");
+    assert!(
+        removed[0]
+            .fields()
+            .get("freed_bytes")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|bytes| bytes > 0),
+        "the removal counts the bytes it deleted: {:?}",
+        removed[0].fields()
+    );
+    let notices = daemon.notifications();
+    assert_eq!(notices.len(), 1);
+    assert!(
+        notices[0].contains(&team_id(0).to_string()),
+        "the notice names the team"
+    );
+    assert!(notices[0].contains("idle"), "the notice names the reason");
+}
+
+#[tokio::test]
+async fn a_failed_bundle_still_refuses_the_idle_removal_inline() {
+    let daemon = Daemon::new(&idle_pair_state(), None);
+    daemon.configure("[limits]\nidle_team_restarts = 0\n");
+    files(&daemon);
+    let path = daemon.home.worktree_dir(&repo(), &task(1));
+    let repository = tempfile::tempdir().unwrap();
+    git(repository.path(), 7000, &["init", "-q", "-b", "main"]);
+    git(
+        repository.path(),
+        7000,
+        &["commit", "--allow-empty", "-qm", "Base work"],
+    );
+    std::fs::remove_dir_all(&path).unwrap();
+    let branch = format!("agents/current/{}", task(1));
+    git(
+        repository.path(),
+        7000,
+        &["worktree", "add", "-qb", &branch, path.to_str().unwrap(), "main"],
+    );
+    agent_runtime::git::identity::capture(&daemon.home, &path).unwrap();
+    // A commit the base branch does not have makes the removal write a bundle; it is dated at the daemon's start so
+    // the team stays idle.
+    git(&path, 0, &["commit", "--allow-empty", "-qm", "Unmerged work"]);
+    // A file where the directory of the bundles must be makes the bundle impossible to write.
+    std::fs::write(daemon.home.root().join("removed"), "not a directory\n").unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7200));
+
+    owner.check_idle_teams().await.unwrap();
+
+    assert_eq!(owner.parts.state.teams().len(), 1, "the refusal keeps the team");
+    assert!(path.exists(), "the refusal touches no file");
+    assert!(!owner.pending_removals.contains(&task(1)), "the refusal starts no job");
+    assert!(owner.disk_jobs.is_empty(), "the refusal leaves no disk job pending");
+    let persisted = daemon.state();
+    assert!(
+        persisted
+            .team(&team_id(0))
+            .unwrap()
+            .idle_watch()
+            .unwrap()
+            .refusal
+            .is_some(),
+        "the refusal is recorded in the persisted state"
+    );
+    let notices = daemon.notifications();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].contains("bundle"), "the notice names the bundle failure");
+}
+
+#[tokio::test]
+async fn the_human_remove_still_replies_with_the_freed_bytes() {
+    let daemon = Daemon::new(&idle_pair_state(), None);
+    files(&daemon);
+    let mut expected = 0;
+    for n in [1, 2] {
+        expected += agent_runtime::disk::directory_size(&daemon.home.worktree_dir(&repo(), &task(n))).unwrap();
+    }
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        removal.freed_bytes, expected,
+        "the human reply counts the bytes it deleted"
+    );
+    for n in [1, 2] {
+        assert!(!daemon.home.worktree_dir(&repo(), &task(n)).exists());
+    }
+    assert_eq!(daemon.notifications().len(), 1);
 }
