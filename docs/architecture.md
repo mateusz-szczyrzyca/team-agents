@@ -193,7 +193,7 @@ The per-run resource limits use Linux cgroup v2 and are split into a pure decisi
 
 | Module | Responsibility |
 |---|---|
-| `agent_core::cgroup` | Pure cgroup v2 decisions: `RunLimits`, the required `Controller` values, the exact `LimitFile` lines for memory, CPU and process limits, the unique `<task>-<run>` cgroup name, the daemon's `OwnCgroup` check, and parsers for `/proc/self/cgroup`, `cgroup.procs` and the cgroup event files. It performs no I/O. |
+| `agent_core::cgroup` | Pure cgroup v2 decisions: `RunLimits`, the required `Controller` values, the exact `LimitFile` lines for memory, CPU and process limits, the unique `<task>-<run>` cgroup name, the daemon's `OwnCgroupCheck` check, and parsers for `/proc/self/cgroup`, `cgroup.procs` and the cgroup event files. It performs no I/O. |
 | `agent_runtime::cgroup` | Carries those decisions out: `setup_tree` checks the daemon's own cgroup and the available controllers, moves the daemon's processes into its `daemon` child, enables the required controllers for the `daemon` and `runs` children and clears leftover run cgroups; `CgroupTree::create_run` creates and limits one run's `RunCgroup`; `RunCgroup::finish` reads its events, stops it and removes it; `join_self` moves the calling process into it. `SetupOutcome` says whether the tree was applied, and `CgroupError` and `CgroupJoinError` report the failures. |
 
 `agent sandbox-exec --cgroup <dir>` joins its own process to `<dir>` before it applies the `--rules` file, if one was given, and replaces itself with the requested program. With `--cgroup`, the rules file is optional; without it, the command keeps its existing rules-only form. If the join fails, the command reports the failure and does not start the program.
