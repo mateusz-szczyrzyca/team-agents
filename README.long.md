@@ -1314,7 +1314,9 @@ session is left. Any other ending resets the count. `agent log` records `turn_li
 
 **Context of a session.** Each run records the context size, the output tokens and the cost its CLI reports
 (Claude Code, opencode and Antigravity tell the context of each model call; Codex tells output tokens only, so its
-context is `not told`). `agent status <task>` ends with the context of the task's last run, or `context: not told`.
+context is `not told`). `agent status <task>` ends with the context of the task's last run, or `context: not told`;
+a part the CLI did not tell reads `not told` without the `tokens` unit (`context: first not told, last 2500 tokens
+(last run)`).
 `agent debug --team <team>` puts the context of each run into its summary and names every run whose last context is
 above its agent's bound: `[session] max_context` (default 150000 tokens; `0` switches it off), or the agent's own
 `max_context`. A session whose last run reached more tokens than the bound is not resumed: the task's next run starts
@@ -1578,7 +1580,9 @@ asks for that at once). With `mode = "off"`, and for a solo task or a coordinato
 marked failed and the coordinator or you are notified, as before. When the agent that took a task over goes bad too, or
 a lead given a member's work does, you are asked once, in the task's next questions file: `a` starts it once more in a
 new session; `b`, `ok` and any other answer stop it. Each hand-over is logged as `task_handed_over`, whose `reason` says
-why (`no_status`, `hang`, `turn_limit`, `busy`, `round_overdue`, ...).
+why (`no_status`, `hang`, `turn_limit`, `busy`, `round_overdue`, ...). Its message is `a task whose runs went bad is
+handed over`, except for a hand-over made by `agent swap`, whose message is `a task is handed over by the human's
+swap` and whose `reason` is `swap`.
 
 A run stopped before its CLI started a session leaves no session behind: the next run starts a new session, and the
 briefing of a swap or of a renewal is still given to it.
@@ -2004,6 +2008,9 @@ How the human answers the agents and steers a task or a team, through the daemon
 | `agent status --investigators` | what each configured investigator is doing: its last two activities in the teams that are not closed (no versions line) |
 | `agent status --accounts` | only the lines of the paused accounts and of the limit readings: each configured account with its `5h` and `7d` windows (`—` for a window without a live reading), then each agent without an account that has a reading; `no account or limit reading` when there is none. Reads `agents.toml` and `state.json`, not the daemon; conflicts with a target, `--running`, `--task`, `--investigators` and `--json` |
 
+A control that changes nothing to a task is refused with the reason: a done task says `task <task> is done: it has
+nothing left to do`, and a team or round lists one such line per task.
+
 ### Removing a team
 
 `agent remove <team>` removes only that team's state, local branches, worktrees, task directories and the build directories of its tasks' checks (`AGENTS_HOME/verify/check-build/<task>/`).
@@ -2093,7 +2100,8 @@ A run that starts or ends between the status request and the swap can make that 
 may be ended without the marker appearing.
 
 The hand-over is written to the state (the new holder, the one before it, and the reason `swap` of the new session), to
-the history (the decision `swap`) and to the log (`task_handed_over` with `reason = "swap"`). When a run is ended,
+the history (the decision `swap`) and to the log (`task_handed_over` with `reason = "swap"` and the message
+`a task is handed over by the human's swap`). When a run is ended,
 its last control step and the history name the CLI or dashboard client that stopped it. The command prints the
 task and the two agents, `task-20261125-075745-w8vj: claude-1 → glm-1`, with `(run stopped)` after it when it ended a
 run that was going on.

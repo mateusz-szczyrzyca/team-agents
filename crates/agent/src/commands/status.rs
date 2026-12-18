@@ -397,7 +397,7 @@ enum VersionsQuery {
 pub(crate) fn context_line(home: &Home, task: &TaskId) -> String {
     match last_usage(home, task) {
         Ok(Some(usage)) => format!(
-            "context: first {} tokens, last {} tokens (last run)\n",
+            "context: first {}, last {} (last run)\n",
             told_part(usage.first_context),
             told_part(usage.last_context),
         ),
@@ -422,7 +422,7 @@ fn last_usage(home: &Home, task: &TaskId) -> Result<Option<RunUsage>, ReadError>
 
 /// A count of tokens as the status shows it, or "not told" when the CLI did not tell it.
 fn told_part(value: Option<u64>) -> String {
-    value.map_or_else(|| "not told".to_owned(), |value| value.to_string())
+    value.map_or_else(|| "not told".to_owned(), |value| format!("{value} tokens"))
 }
 
 /// Asks the daemon for the status of `target` (every team without one) and writes it to `out`, its versions first; the

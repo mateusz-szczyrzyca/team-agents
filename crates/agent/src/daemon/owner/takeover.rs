@@ -690,6 +690,25 @@ impl Owner {
 /// What `task_handed_over` names as the new holder when a member's work goes to its team's lead.
 const LEAD: &str = "lead";
 
+/// The message `task_handed_over` logs for `trouble`.
+const fn handed_over_message(trouble: Trouble) -> &'static str {
+    match trouble {
+        Trouble::Swap => "a task is handed over by the human's swap",
+        Trouble::NoStatus
+        | Trouble::Hang
+        | Trouble::TurnLimit
+        | Trouble::NoToolCall
+        | Trouble::Busy
+        | Trouble::DaemonDown
+        | Trouble::ContextBound
+        | Trouble::Failed
+        | Trouble::RoundOverdue
+        | Trouble::Human
+        | Trouble::Shift
+        | Trouble::AccountChanged => "a task whose runs went bad is handed over",
+    }
+}
+
 /// Logs that `task` of `team` was handed over from the agent `from` to `to` (an agent's name, or [`LEAD`]) for
 /// `trouble`, whose word is the record's `reason`.
 pub(super) fn handed_over(team: &agent_core::ids::TeamId, task: &TaskId, from: &str, to: &str, trouble: Trouble) {
@@ -700,7 +719,7 @@ pub(super) fn handed_over(team: &agent_core::ids::TeamId, task: &TaskId, from: &
         from,
         to,
         reason = super::briefing::reason_word(trouble),
-        "a task whose runs went bad is handed over"
+        message = handed_over_message(trouble)
     );
 }
 

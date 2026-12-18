@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.381.0 — 18.12.2026 — PR #992
+
+### Bug fixes
+- [agent] Three texts say what happened: `agent status <task>` no longer prints `not told tokens`, `agent stop` or `agent pause` of a finished task no longer says `is done` twice, and the log of a task the human swapped no longer says its runs went bad.
+
 ## agent 0.380.0 — 18.12.2026 — PR #988
 
 ### Bug fixes
