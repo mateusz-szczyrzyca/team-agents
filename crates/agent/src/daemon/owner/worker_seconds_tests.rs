@@ -275,3 +275,73 @@ async fn a_seconds_limit_of_zero_stops_no_worker() {
         assert!(joined.unwrap_err().is_cancelled());
     }
 }
+
+/// Stops the request's first worker run past `[workers] seconds`, settles it, and lets the team life settle the result.
+async fn stop_and_settle(daemon: &Daemon, owner: &mut Owner, request: &DelegationRequest) {
+    let worker_task = dispatch(owner, daemon, request).await;
+    daemon.clock.advance(time::Duration::seconds(1));
+    owner.look_after(&team_id(0)).await.unwrap();
+    assert!(owner.cancels.get(&worker_task).unwrap().is_cancelled());
+    let joined = owner.runs.join_next_with_id().await.unwrap();
+    assert!(
+        matches!(&joined, Ok((_, Ok(RunVerdict::Interrupted { .. })))),
+        "{joined:?}"
+    );
+    owner.settle_joined(joined).await.unwrap();
+}
+
+/// The `request_delegated` events of the pool dispatch, with the worker each went to.
+fn delegated_workers(events: &Events) -> Vec<String> {
+    events
+        .named("request_delegated")
+        .into_iter()
+        .filter(|fields| fields.contains_key("worker_name"))
+        .filter_map(|fields| fields.get("worker_name").cloned())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_stopped_request_goes_to_the_next_try() {
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+
+    let (daemon, _scripts, request) = fixture(2, 1, 2, &["glm-1", "glm-2"]);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    stop_and_settle(&daemon, &mut owner, &request).await;
+    owner.team_life().await.unwrap();
+    let workers = delegated_workers(&events);
+    assert_eq!(workers.len(), 2, "the request was not given a second try: {workers:?}");
+    owner.runs.abort_all();
+    while let Some(joined) = owner.runs.join_next().await {
+        assert!(joined.unwrap_err().is_cancelled());
+    }
+
+    let (daemon, scripts, request) = fixture(2, 1, 1, &["glm-1"]);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    stop_and_settle(&daemon, &mut owner, &request).await;
+    owner.team_life().await.unwrap();
+    let workers = delegated_workers(&events);
+    assert_eq!(
+        workers.len(),
+        1,
+        "the request with tries = 1 was given again: {workers:?}"
+    );
+    let log = std::fs::read_to_string(scripts.path().join("owned.log")).unwrap();
+    let settle = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|value| value.get("action").and_then(serde_json::Value::as_str) == Some("settle"))
+        .expect("the stopped request was not settled");
+    assert_eq!(settle["status"], "failed", "{settle}");
+    let reason = "the worker's run lasted past 1 seconds";
+    assert!(
+        settle["summary"].as_str().is_some_and(|text| text.contains(reason)),
+        "the requester's summary does not name the limit: {settle}"
+    );
+    assert!(
+        settle["notice"].as_str().is_some_and(|text| text.contains(reason)),
+        "the requester's notice does not name the limit: {settle}"
+    );
+}
