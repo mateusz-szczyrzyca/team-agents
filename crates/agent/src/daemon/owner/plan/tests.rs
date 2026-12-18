@@ -5542,6 +5542,78 @@ async fn a_step_check_with_a_test_lock_mark_of_its_own_is_watched_on_that_mark()
     assert_eq!(records[0].state, JudgementState::Confirmed, "{:?}", records[0].reason);
 }
 
+#[tokio::test]
+async fn a_stale_waiting_mark_of_an_earlier_run_is_removed_before_the_check_starts() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+    // An earlier run left `waiting` behind: the check must not inherit a wait it is not in.
+    std::fs::write(task_dir.join("check-lock.mark"), "waiting").unwrap();
+
+    let command = "sleep 3";
+    let step = step_with_command("1.1", "Step", command);
+    let mut job = check_job(&worktree, &task_dir, step, command.to_owned(), Duration::from_millis(5));
+    job.check_seconds = 1;
+    job.lock_wait_limit = Duration::from_secs(2);
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 1, "one record for the one command");
+    assert_eq!(records[0].state, JudgementState::Mismatch, "{:?}", records[0].reason);
+    assert_eq!(records[0].reason.as_deref(), Some("ran past 1 seconds"));
+}
+
+#[tokio::test]
+async fn a_step_check_whose_command_never_writes_its_mark_keeps_the_plain_time_bound() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    // The command has the mark variable but never creates the file: nothing says it waits in line, so its time counts.
+    let command = "sleep 3";
+    let step = step_with_command("1.1", "Step", command);
+    let mut job = check_job(&worktree, &task_dir, step, command.to_owned(), Duration::from_millis(5));
+    job.check_seconds = 1;
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 1, "one record for the one command");
+    assert_eq!(records[0].state, JudgementState::Mismatch, "{:?}", records[0].reason);
+    assert_eq!(records[0].reason.as_deref(), Some("ran past 1 seconds"));
+}
+
+#[tokio::test]
+async fn a_step_check_stopped_in_line_for_the_test_lock_is_not_left_running() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    // `exec` makes the command's own process the sleeping one, so its pid is the one that must be gone.
+    let pid_file = task_dir.join("pid");
+    let command = format!(
+        "printf waiting > \"$TEST_LOCK_MARK\"; echo $$ > {}; exec sleep 10",
+        pid_file.display()
+    );
+    let step = step_with_command("1.1", "Step", &command);
+    let mut job = check_job(&worktree, &task_dir, step, command.clone(), Duration::from_millis(5));
+    job.lock_wait_limit = Duration::from_secs(1);
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records[0].state, JudgementState::Declared, "{:?}", records[0].reason);
+    let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_owned();
+    assert!(
+        !std::path::Path::new("/proc").join(&pid).exists(),
+        "process {pid} still runs after its check was stopped"
+    );
+}
+
 /// Counts the `plan_check_not_judged` events that reach the subscriber it is installed in.
 #[derive(Clone, Default)]
 struct NotJudgedEvents(std::sync::Arc<std::sync::Mutex<usize>>);
