@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use agent_core::ids::{RoundId, TaskId};
 use agent_core::protocol::{Client, FailureKind, Target};
+use agent_core::protocol::ControlRequest;
 use agent_core::protocol::Reply;
 use agent_core::state::{RoundEnd, State, StopCause};
 use agent_core::status::TaskStatus;
@@ -410,6 +411,43 @@ async fn stop_of_a_worker_task_cancels_its_run_and_answers() {
     let ended = events.named("run_ended");
     assert_eq!(ended.len(), 1, "{ended:?}");
     assert_eq!(ended[0].get("cause").map(String::as_str), Some("human"));
+}
+
+#[tokio::test]
+async fn stop_request_carries_the_worker_acknowledgement() {
+    let (daemon, _scripts, request) = fixture(2, 1, 1, &["glm-1"]);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let worker_task = dispatch(&mut owner, &daemon, &request).await;
+
+    let answer = owner
+        .stop_request(
+            &Client::Cli,
+            ControlRequest {
+                target: Target::Task(worker_task.clone()),
+            },
+        )
+        .await
+        .unwrap();
+
+    let (reply, acknowledgement) = answer.expect("the stop of a worker task answers successfully");
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![worker_task.clone()]
+        }
+    );
+    assert_eq!(
+        acknowledgement.as_deref(),
+        Some(
+            "stopped the worker's run of request H1 of claude-2: the request goes to another worker or back to its requester"
+        )
+    );
+    let joined = owner.runs.join_next_with_id().await.unwrap();
+    assert!(
+        matches!(&joined, Ok((_, Ok(RunVerdict::Interrupted { .. })))),
+        "{joined:?}"
+    );
+    owner.settle_joined(joined).await.unwrap();
 }
 
 #[tokio::test]
