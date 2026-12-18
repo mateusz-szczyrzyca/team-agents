@@ -470,10 +470,7 @@ impl CgroupFs for RealCgroupFs {
 
     fn write_pid(&mut self, procs_path: &Path, pid: u32) -> io::Result<()> {
         let mut file = OpenOptions::new().write(true).open(procs_path)?;
-        // cgroupfs parses each write() call as a complete PID; format first so the PID and newline are one write.
-        let line = format!("{pid}\n");
-        file.write_all(line.as_bytes())?;
-        file.flush()
+        write_pid_line(&mut file, pid)
     }
 
     fn remove_cgroup_dir(&mut self, dir: &Path) -> io::Result<()> {
@@ -483,6 +480,14 @@ impl CgroupFs for RealCgroupFs {
     fn on_poll(&mut self, _dir: &Path, _attempt: usize) {
         std::thread::sleep(DEFAULT_POLL_INTERVAL);
     }
+}
+
+/// Writes `pid` followed by a newline in a single [`Write::write_all`] call so Linux cgroupfs never
+/// sees a standalone `"\n"` write (which `cgroup_procs_write` rejects with `EINVAL`).
+fn write_pid_line(writer: &mut impl Write, pid: u32) -> io::Result<()> {
+    let line = format!("{pid}\n");
+    writer.write_all(line.as_bytes())?;
+    writer.flush()
 }
 
 /// Internal entry point for [`setup_tree`] with injected [`CgroupFs`].
