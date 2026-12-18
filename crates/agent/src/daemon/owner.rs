@@ -5156,8 +5156,7 @@ impl Owner {
         }
         let recorded_stop_cause = self.stop_causes.remove(task);
         let stopped_by = recorded_stop_cause.unwrap_or(StopCause::Human);
-        let carries_cause = matches!(&end, RunEnd::Stopped)
-            || recorded_stop_cause == Some(StopCause::WorkerSeconds);
+        let carries_cause = matches!(&end, RunEnd::Stopped) || recorded_stop_cause == Some(StopCause::WorkerSeconds);
         let cause = carries_cause.then_some(stopped_by.as_str());
         let rounds_field = rounds.iter().map(RoundId::as_str).collect::<Vec<_>>().join(",");
         let span = tracing::error_span!(
