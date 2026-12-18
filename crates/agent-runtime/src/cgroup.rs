@@ -1,10 +1,15 @@
 //! Runtime cgroup v2 tree setup, per-run cgroup creation and teardown, and self-join for `agent sandbox-exec`.
 
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use agent_core::cgroup::{CgroupParseError, LimitFormatError, RunLimits};
+use agent_core::cgroup::{
+    CgroupParseError, Controller, LimitFormatError, RunLimits, check_own_cgroup, missing_controllers,
+    parse_cgroup_populated, parse_cgroup_procs, parse_memory_oom_kill, parse_pids_max_events, parse_proc_self_cgroup,
+    run_cgroup_name,
+};
 use agent_core::ids::{RunId, TaskId};
 use thiserror::Error;
 
@@ -64,11 +69,21 @@ impl CgroupTree {
     ///
     /// # Errors
     /// [`CgroupError`] if formatting the limits, creating the directory, or writing a limit file fails.
-    pub fn create_run(&self, _task: &TaskId, _run: &RunId) -> Result<RunCgroup, CgroupError> {
-        Err(CgroupError::StillPopulated {
-            dir: self.runs_dir.clone(),
-            attempts: 0,
-        })
+    pub fn create_run(&self, task: &TaskId, run: &RunId) -> Result<RunCgroup, CgroupError> {
+        let files = self.limits.limit_files()?;
+        let dir = self.runs_dir.join(run_cgroup_name(task, run));
+        fs::create_dir(&dir).map_err(|source| io_err(&dir, "create cgroup directory", source))?;
+        for file in files {
+            let path = dir.join(file.name);
+            if let Err(source) = fs::write(&path, &file.value) {
+                // Best-effort cleanup of the half-initialised cgroup directory while returning the write error.
+                if let Err(cleanup_err) = remove_cgroup_dir(&dir) {
+                    tracing::warn!(path = %dir.display(), error = %cleanup_err, "failed to clean up cgroup after write error");
+                }
+                return Err(io_err(&path, "write cgroup limit", source));
+            }
+        }
+        Ok(RunCgroup { dir })
     }
 }
 
@@ -109,10 +124,18 @@ impl RunCgroup {
     /// [`CgroupError`] if killing, waiting for `populated 0`, or removing the directory fails.
     pub fn finish_with_wait(
         self,
-        _max_polls: usize,
-        _on_poll: impl FnMut(usize),
+        max_polls: usize,
+        on_poll: impl FnMut(usize),
     ) -> Result<RunCgroupEvents, CgroupError> {
-        Ok(RunCgroupEvents::default())
+        let events = RunCgroupEvents {
+            oom_kill: read_optional_event(&self.dir.join("memory.events"), parse_memory_oom_kill),
+            pids_max: read_optional_event(&self.dir.join("pids.events"), parse_pids_max_events),
+        };
+        let kill_path = self.dir.join("cgroup.kill");
+        fs::write(&kill_path, "1\n").map_err(|source| io_err(&kill_path, "write cgroup.kill", source))?;
+        wait_unpopulated(&self.dir, max_polls, on_poll)?;
+        remove_cgroup_dir(&self.dir).map_err(|source| io_err(&self.dir, "remove cgroup directory", source))?;
+        Ok(events)
     }
 }
 
@@ -178,8 +201,18 @@ pub fn daemon_cgroup_base() -> Result<PathBuf, CgroupError> {
 ///
 /// # Errors
 /// [`CgroupError::Io`] or [`CgroupError::Parse`] if `proc_cgroup` cannot be read or parsed.
-pub fn daemon_cgroup_base_from(_proc_cgroup: &Path, _cgroup_root: &Path) -> Result<PathBuf, CgroupError> {
-    Ok(PathBuf::new())
+pub fn daemon_cgroup_base_from(proc_cgroup: &Path, cgroup_root: &Path) -> Result<PathBuf, CgroupError> {
+    let text = fs::read_to_string(proc_cgroup).map_err(|source| io_err(proc_cgroup, "read", source))?;
+    let rel = parse_proc_self_cgroup(&text).map_err(|source| CgroupError::Parse {
+        path: proc_cgroup.to_path_buf(),
+        source,
+    })?;
+    let trimmed = rel.trim_start_matches('/');
+    if trimmed.is_empty() {
+        Ok(cgroup_root.to_path_buf())
+    } else {
+        Ok(cgroup_root.join(trimmed))
+    }
 }
 
 /// Sets up the daemon's cgroup v2 tree under `base` using production poll bounds.
@@ -193,14 +226,15 @@ pub fn setup_tree(base: &Path, self_pid: u32, limits: RunLimits) -> SetupOutcome
 /// Sets up the daemon's cgroup v2 tree under `base`, invoking `on_poll` while waiting for leftover cgroups to drain.
 #[must_use]
 pub fn setup_tree_with_wait(
-    _base: &Path,
-    _self_pid: u32,
-    _limits: RunLimits,
-    _max_polls: usize,
-    _on_poll: impl FnMut(&Path, usize),
+    base: &Path,
+    self_pid: u32,
+    limits: RunLimits,
+    max_polls: usize,
+    on_poll: impl FnMut(&Path, usize),
 ) -> SetupOutcome {
-    SetupOutcome::NotApplied {
-        reason: "stub".to_owned(),
+    match try_setup_tree(base, self_pid, limits, max_polls, on_poll) {
+        Ok(tree) => SetupOutcome::Applied(tree),
+        Err(reason) => SetupOutcome::NotApplied { reason },
     }
 }
 
@@ -216,6 +250,236 @@ pub fn join_self(cgroup_dir: &Path) -> Result<(), CgroupJoinError> {
 ///
 /// # Errors
 /// [`CgroupJoinError::WriteProcs`] if writing `0` to `<cgroup_dir>/cgroup.procs` fails.
-pub fn join_self_with_oom_path(_cgroup_dir: &Path, _oom_score_adj_path: &Path) -> Result<(), CgroupJoinError> {
+pub fn join_self_with_oom_path(cgroup_dir: &Path, oom_score_adj_path: &Path) -> Result<(), CgroupJoinError> {
+    let procs_path = cgroup_dir.join("cgroup.procs");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .open(&procs_path)
+        .map_err(|source| CgroupJoinError::WriteProcs {
+            path: procs_path.clone(),
+            source,
+        })?;
+    file.write_all(b"0\n").map_err(|source| CgroupJoinError::WriteProcs {
+        path: procs_path.clone(),
+        source,
+    })?;
+    file.flush().map_err(|source| CgroupJoinError::WriteProcs {
+        path: procs_path,
+        source,
+    })?;
+    raise_oom_score_adj(oom_score_adj_path);
     Ok(())
+}
+
+/// Inner fallible implementation of [`setup_tree_with_wait`].
+fn try_setup_tree(
+    base: &Path,
+    self_pid: u32,
+    limits: RunLimits,
+    max_polls: usize,
+    mut on_poll: impl FnMut(&Path, usize),
+) -> Result<CgroupTree, String> {
+    if limits.is_empty() {
+        return Err("no run limits configured".to_owned());
+    }
+    let procs_path = base.join("cgroup.procs");
+    let procs_text =
+        fs::read_to_string(&procs_path).map_err(|e| format!("cannot read {}: {e}", procs_path.display()))?;
+    let pids = parse_cgroup_procs(&procs_text).map_err(|e| format!("invalid {}: {e}", procs_path.display()))?;
+    if let Some(reason) = check_own_cgroup(&pids, self_pid).shared_reason() {
+        return Err(reason);
+    }
+
+    let needed = limits.needed_controllers();
+    let controllers_path = base.join("cgroup.controllers");
+    let available = fs::read_to_string(&controllers_path)
+        .map_err(|e| format!("cannot read {}: {e}", controllers_path.display()))?;
+    let missing = missing_controllers(&available, &needed);
+    if !missing.is_empty() {
+        let names = missing.iter().map(|c| c.as_str()).collect::<Vec<_>>().join(", ");
+        return Err(format!("missing cgroup controllers: {names}"));
+    }
+
+    let daemon_dir = base.join("daemon");
+    create_dir_if_missing(&daemon_dir).map_err(|e| format!("cannot create {}: {e}", daemon_dir.display()))?;
+    move_pids(&daemon_dir.join("cgroup.procs"), &pids)?;
+
+    let enable = Controller::enable_line(&needed);
+    let base_sub = base.join("cgroup.subtree_control");
+    fs::write(&base_sub, &enable).map_err(|e| format!("cannot write {}: {e}", base_sub.display()))?;
+
+    let runs_dir = base.join("runs");
+    create_dir_if_missing(&runs_dir).map_err(|e| format!("cannot create {}: {e}", runs_dir.display()))?;
+    let runs_sub = runs_dir.join("cgroup.subtree_control");
+    fs::write(&runs_sub, &enable).map_err(|e| format!("cannot write {}: {e}", runs_sub.display()))?;
+
+    cleanup_leftovers(&runs_dir, max_polls, &mut on_poll)?;
+    Ok(CgroupTree {
+        base: base.to_path_buf(),
+        runs_dir,
+        limits,
+    })
+}
+
+/// Moves `pids` into `daemon_procs`, ignoring `ESRCH` for processes that exited mid-move.
+fn move_pids(daemon_procs: &Path, pids: &[u32]) -> Result<(), String> {
+    let esrch = rustix::io::Errno::SRCH.raw_os_error();
+    for &pid in pids {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(daemon_procs)
+            .map_err(|e| format!("cannot open {}: {e}", daemon_procs.display()))?;
+        let write_res = writeln!(file, "{pid}").and_then(|()| file.flush());
+        if let Err(err) = write_res
+            && err.raw_os_error() != Some(esrch)
+        {
+            return Err(format!("cannot move PID {pid} to {}: {err}", daemon_procs.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Kills any populated leftover run cgroups under `runs_dir` and removes every leftover directory.
+fn cleanup_leftovers(runs_dir: &Path, max_polls: usize, on_poll: &mut impl FnMut(&Path, usize)) -> Result<(), String> {
+    let entries = fs::read_dir(runs_dir).map_err(|e| format!("cannot read {}: {e}", runs_dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("cannot read entry in {}: {e}", runs_dir.display()))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|e| format!("cannot inspect {}: {e}", entry.path().display()))?;
+        if !file_type.is_dir() {
+            continue;
+        }
+        let dir = entry.path();
+        if let Err(err) = remove_leftover_run(&dir, max_polls, |attempt| on_poll(&dir, attempt)) {
+            // A stuck leftover from an earlier daemon does not stop new runs from using the tree.
+            tracing::warn!(path = %dir.display(), error = %err, "failed to remove leftover run cgroup");
+        }
+    }
+    Ok(())
+}
+
+/// Kills `dir` if its `cgroup.events` reports `populated 1`, waits for `populated 0`, and removes it.
+fn remove_leftover_run(dir: &Path, max_polls: usize, on_poll: impl FnMut(usize)) -> Result<(), CgroupError> {
+    let events_path = dir.join("cgroup.events");
+    let populated = match fs::read_to_string(&events_path) {
+        Ok(text) => parse_cgroup_populated(&text).map_err(|source| CgroupError::Parse {
+            path: events_path.clone(),
+            source,
+        })?,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+        Err(source) => return Err(io_err(&events_path, "read", source)),
+    };
+    if populated {
+        let kill_path = dir.join("cgroup.kill");
+        fs::write(&kill_path, "1\n").map_err(|source| io_err(&kill_path, "write cgroup.kill", source))?;
+        wait_unpopulated(dir, max_polls, on_poll)?;
+    }
+    remove_cgroup_dir(dir).map_err(|source| io_err(dir, "remove leftover cgroup", source))
+}
+
+/// Polls `<dir>/cgroup.events` until `populated 0`, invoking `on_poll` up to `max_polls` times.
+fn wait_unpopulated(dir: &Path, max_polls: usize, mut on_poll: impl FnMut(usize)) -> Result<(), CgroupError> {
+    let events_path = dir.join("cgroup.events");
+    for attempt in 0..=max_polls {
+        let text = fs::read_to_string(&events_path).map_err(|source| io_err(&events_path, "read", source))?;
+        let populated = parse_cgroup_populated(&text).map_err(|source| CgroupError::Parse {
+            path: events_path.clone(),
+            source,
+        })?;
+        if !populated {
+            return Ok(());
+        }
+        if attempt == max_polls {
+            return Err(CgroupError::StillPopulated {
+                dir: dir.to_path_buf(),
+                attempts: max_polls,
+            });
+        }
+        on_poll(attempt + 1);
+    }
+    Err(CgroupError::StillPopulated {
+        dir: dir.to_path_buf(),
+        attempts: max_polls,
+    })
+}
+
+/// Reads an optional event file (`memory.events`, `pids.events`), logging and returning `None` on error.
+fn read_optional_event(path: &Path, parse: fn(&str) -> Result<u64, CgroupParseError>) -> Option<u64> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return None,
+        Err(err) => {
+            tracing::warn!(path = %path.display(), error = %err, "cannot read cgroup events file");
+            return None;
+        }
+    };
+    match parse(&text) {
+        Ok(count) => Some(count),
+        Err(err) => {
+            tracing::warn!(path = %path.display(), error = %err, "cannot parse cgroup events file");
+            None
+        }
+    }
+}
+
+/// Raises `oom_score_adj_path` to [`RUN_OOM_SCORE_ADJ`] when lower; logs and continues if unavailable (e.g. Landlock).
+fn raise_oom_score_adj(path: &Path) {
+    let current = match fs::read_to_string(path) {
+        Ok(text) => match text.trim().parse::<i32>() {
+            Ok(value) => value,
+            Err(err) => {
+                tracing::warn!(path = %path.display(), error = %err, "cannot parse oom_score_adj");
+                return;
+            }
+        },
+        Err(err) => {
+            tracing::warn!(path = %path.display(), error = %err, "cannot read oom_score_adj");
+            return;
+        }
+    };
+    if current >= RUN_OOM_SCORE_ADJ {
+        return;
+    }
+    if let Err(err) = fs::write(path, format!("{RUN_OOM_SCORE_ADJ}\n")) {
+        // Best-effort preference: restricted environments (e.g. nested Landlock) may deny writes to /proc/self.
+        tracing::warn!(path = %path.display(), error = %err, "cannot raise oom_score_adj");
+    }
+}
+
+/// Creates `dir` if it does not already exist.
+fn create_dir_if_missing(dir: &Path) -> io::Result<()> {
+    match fs::create_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Removes a cgroup directory: direct `rmdir` on real cgroupfs, or unlinks regular files first on a plain filesystem.
+fn remove_cgroup_dir(dir: &Path) -> io::Result<()> {
+    match fs::remove_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::DirectoryNotEmpty => {
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    return Err(err);
+                }
+                fs::remove_file(entry.path())?;
+            }
+            fs::remove_dir(dir)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Builds a [`CgroupError::Io`].
+fn io_err(path: &Path, operation: &'static str, source: io::Error) -> CgroupError {
+    CgroupError::Io {
+        path: path.to_path_buf(),
+        operation,
+        source,
+    }
 }
