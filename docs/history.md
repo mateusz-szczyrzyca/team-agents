@@ -301,7 +301,7 @@ The task story, `agent debug` and failed investigations show a recorded cause as
 | Column | Type | Meaning |
 |---|---|---|
 | `run` | TEXT, key | the run (foreign key to `runs`) |
-| `cause` | TEXT | `commit_cut`, `round_overdue`, `lead_shift`, `swap`, `outside_round`, `silent_opinion` or `investigation` |
+| `cause` | TEXT | `commit_cut`, `round_overdue`, `lead_shift`, `swap`, `outside_round`, `silent_opinion`, `investigation` or `worker_seconds` |
 
 `run_stop_causes`: `WITHOUT ROWID`.
 
