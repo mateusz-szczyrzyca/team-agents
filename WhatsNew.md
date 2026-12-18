@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.378.0 · agent-core 0.318.0 — 18.12.2026 — PR #984
+
+### Bug fixes
+- [agent] [agent-core] Reviewers and verifiers are shown the human's answers to the questions the item's members asked in the round, so an explanation that rests on the human's approval is no longer rejected because the reviewer could not read it.
+
 ## agent 0.377.0 — 18.12.2026 — PR #982
 
 ### Bug fixes
