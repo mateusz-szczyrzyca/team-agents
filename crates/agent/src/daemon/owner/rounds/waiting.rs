@@ -303,10 +303,12 @@ impl Owner {
         }
     }
 
-    /// Checks for a lost scheduling obligation after the owner has assigned all work.
-    pub(in crate::daemon::owner) fn observe_round_waits(&mut self, team: &agent_core::ids::TeamId) {
-        let waits: Vec<_> = self
-            .parts
+    /// The wait of every round of `team`, read once per look: the observer and the wake both use this list.
+    pub(in crate::daemon::owner) fn round_waits(
+        &self,
+        team: &TeamId,
+    ) -> Vec<(agent_core::ids::RoundId, Option<Waiting>)> {
+        self.parts
             .state
             .team(team)
             .into_iter()
@@ -315,35 +317,40 @@ impl Owner {
                     .iter()
                     .map(|round| (round.id().clone(), self.waiting_for(team, round)))
             })
-            .collect();
-        for (round, waiting) in waits {
-            self.observe_wait(&round, waiting);
-        }
+            .collect()
     }
 
-    /// Wakes unowned rounds after five minutes, then every ten minutes, with one final notice after three wakes.
+    /// Checks for a lost scheduling obligation after the owner has assigned all work, and returns the waits it read:
+    /// the wake of [`Self::wake_nothing_rounds`] reads the same list, so each look reads the rounds once.
+    pub(in crate::daemon::owner) fn observe_round_waits(
+        &mut self,
+        team: &TeamId,
+    ) -> Vec<(agent_core::ids::RoundId, Option<Waiting>)> {
+        let waits = self.round_waits(team);
+        for (round, waiting) in &waits {
+            self.observe_wait(round, *waiting);
+        }
+        waits
+    }
+
+    /// Wakes unowned rounds after `[watchdog] nothing_wake_minutes`, then every ten minutes, with one final notice after three wakes.
+    ///
+    /// `waits` is the list of [`Self::round_waits`] for this look.
     ///
     /// # Errors
-    /// [`OwnerError`] if the clock, recipient lookup, template rendering or bus delivery fails. A failed delivery
-    /// leaves the episode due, so the next look retries it without spending a wake.
-    pub(in crate::daemon::owner) async fn wake_nothing_rounds(&mut self, team: &TeamId) -> Result<(), OwnerError> {
+    /// [`OwnerError`] only if the clock or the team's state cannot be read. A refused chat or an unknown recipient is
+    /// logged and not returned: the episode stays due, so the next look retries it without spending a wake, and a
+    /// bus refusal never stops the daemon.
+    pub(in crate::daemon::owner) async fn wake_nothing_rounds(
+        &mut self,
+        team: &TeamId,
+        waits: &[(agent_core::ids::RoundId, Option<Waiting>)],
+    ) -> Result<(), OwnerError> {
         let now = Timestamp::now(&self.parts.clock)?;
-        let waits: Vec<_> = self
-            .parts
-            .state
-            .team(team)
-            .into_iter()
-            .flat_map(|found| {
-                found
-                    .rounds()
-                    .iter()
-                    .map(|round| (round.id().clone(), self.waiting_for(found, round)))
-            })
-            .collect();
         let first = self.parts.settings.config.watchdog().nothing_wake_minutes.as_duration();
         for (round, waiting) in waits {
-            if waiting != Some(Waiting::Defect) || self.closed.contains(team) {
-                self.watch.nothing.remove(&round);
+            if *waiting != Some(Waiting::Defect) || self.closed.contains(team) {
+                self.watch.nothing.remove(round);
                 continue;
             }
             let episode = *self.watch.nothing.entry(round.clone()).or_insert(NothingWait {
@@ -351,7 +358,7 @@ impl Owner {
                 progress: NothingProgress::Pending,
             });
             if episode.due(now, first) {
-                self.wake_nothing_round(team, &round, episode, now).await?;
+                self.wake_nothing_round(team, round, episode, now).await?;
             }
         }
         Ok(())
@@ -379,7 +386,10 @@ impl Owner {
             team: team.clone(),
             round: round.clone(),
         })?;
-        let item = open.item().map_or_else(|| team.to_string(), |item| item.to_string());
+        // The round's item reads as a phrase: a round without an item says so, and does not show the team ID as one.
+        let item = open
+            .item()
+            .map_or_else(|| "no item".to_owned(), |item| format!("item {item}"));
         let count = match episode.progress {
             NothingProgress::Pending => 0,
             NothingProgress::Woken { count, .. } => count,
@@ -399,9 +409,25 @@ impl Owner {
                 .find(|member| *member.task() != lead.task && member.status() == TaskStatus::Waiting)
                 .map_or_else(|| lead.task.clone(), |member| member.task().clone());
             let values = Variables::new().with("round", round.as_str())?.with("item", &item)?;
-            let text = pulls.texts().render(AutopilotPrompt::WaitNothingWake, &values)?;
-            self.send_from_harness(&self.recipient_of(&task)?, &Outgoing::Chat { text })
-                .await?;
+            let delivered: Result<(), OwnerError> = async {
+                let text = pulls.texts().render(AutopilotPrompt::WaitNothingWake, &values)?;
+                let recipient = self.recipient_of(&task)?;
+                self.send_from_harness(&recipient, &Outgoing::Chat { text }).await
+            }
+            .await;
+            if let Err(error) = delivered {
+                // The episode stays due, so the next look retries the wake without spending one. The daemon must not
+                // stop for a refused chat: the bus refuses it when the team is closed or lost.
+                tracing::warn!(
+                    event = LogEvent::NotificationFailed.as_str(),
+                    team = %team,
+                    round = %round,
+                    task = %task,
+                    error = %error_chain(&error),
+                    "cannot wake a round that waits for nothing; the next look retries it"
+                );
+                return Ok(());
+            }
             let count = count.saturating_add(1);
             tracing::warn!(event = LogEvent::RoundNothingWoken.as_str(), team = %team, round = %round, task = %task, count);
             NothingProgress::Woken { last: now, count }
