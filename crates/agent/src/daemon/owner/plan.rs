@@ -42,6 +42,7 @@ use agent_runtime::plan::check::{
 use agent_runtime::process::error_chain;
 use agent_runtime::run::compose::ComposeError;
 use agent_runtime::store::Home;
+use agent_runtime::test_lock::{TEST_LOCK_PRIORITY_VARIABLE, TEST_LOCK_WAIT_VARIABLE};
 use agent_runtime::text_file::{ReplaceError, TextFileError, read_text_file, replace_text_file};
 use tracing::instrument::WithSubscriber;
 
@@ -430,6 +431,14 @@ const LOCK_RETRY: Duration = Duration::from_secs(30);
 /// failed: 20 runs [`LOCK_RETRY`] apart are 10 minutes, the stale bound of the test lock (`TEST_LOCK_STALE_MIN`).
 const LOCK_RETRY_ATTEMPTS: u32 = 20;
 
+/// The file name of the test lock's wait mark of a step check, in the directory of the check alone: the checkout's
+/// temporary directory of a check that runs in a checkout, the task directory of any other.
+const CHECK_LOCK_MARK_FILE: &str = "check-lock.mark";
+
+/// The priority a step check gives itself in the machine's test-lock line: one of the values `tools/test-lock.sh`
+/// takes in `TEST_LOCK_PRIORITY`, `member` for a check of a task (`merge` is for the merge gate).
+const CHECK_LOCK_PRIORITY: &str = "member";
+
 /// What a command check batch runs: the commands of one run, with what each needs, owned so that it runs in the
 /// background. The batch runs them one after another and persists each judgement before starting the next command.
 pub(super) struct CheckJob {
@@ -620,6 +629,25 @@ async fn run_check_once(
     }
 }
 
+/// The environment of a step check's command: the environment of the job, and the variables that make
+/// `tools/test-lock.sh` wait in line for the machine's test lock as a gate does, instead of refusing at once.
+fn member_lock_envs(envs: &[(String, String)]) -> Vec<(String, String)> {
+    let mut with_lock = envs.to_vec();
+    with_lock.push((TEST_LOCK_WAIT_VARIABLE.to_owned(), "1".to_owned()));
+    with_lock.push((TEST_LOCK_PRIORITY_VARIABLE.to_owned(), CHECK_LOCK_PRIORITY.to_owned()));
+    with_lock
+}
+
+/// The file the test lock's wait mark of the command checks of `job` is written to: a directory of its own, so that
+/// no other check shares it.
+fn lock_mark_path(job: &CheckJob, checkout: Option<&JudgedCheckout>) -> PathBuf {
+    checkout
+        .map_or(job.task_dir.as_path(), |checkout| {
+            checkout.checkout().temporary().as_path()
+        })
+        .join(CHECK_LOCK_MARK_FILE)
+}
+
 /// Runs a command check, and again after [`CheckJob::lock_retry`] while the test lock refuses it, at most
 /// [`LOCK_RETRY_ATTEMPTS`] runs in all. Any other result, a failure without the lock message included, is
 /// returned at once; when the last run is refused too the result is a `Mismatch` that says so.
@@ -675,6 +703,8 @@ async fn run_command_checks(job: CheckJob) -> CheckBatch {
 /// command; each step still gets its own record, log line and history row with its own step ID.
 async fn judge_commands(job: &CheckJob, checkout: Option<&JudgedCheckout>, not_judged: Option<&str>) -> CheckBatch {
     let mut records = Vec::with_capacity(job.commands.len());
+    let envs = member_lock_envs(&job.envs);
+    let mark = lock_mark_path(job, checkout);
 
     // Group steps by command string, preserving the order of first appearance.
     let mut groups: Vec<(&str, Vec<&Step>)> = Vec::new();
@@ -707,7 +737,8 @@ async fn judge_commands(job: &CheckJob, checkout: Option<&JudgedCheckout>, not_j
             run: job.run.as_ref(),
             check_seconds: job.check_seconds,
             check_refuse: &job.refuse,
-            envs: &job.envs,
+            envs: &envs,
+            lock_mark: Some(mark.as_path()),
         };
         let mut judged = run_check_until_the_lock_is_free(job, &context, checkout, representative, command).await;
         agent_runtime::plan::check::declare_build_timeout(&mut judged);
@@ -1560,6 +1591,7 @@ impl Owner {
             check_seconds: 0,
             check_refuse: &refuse,
             envs: &[],
+            lock_mark: None,
         };
         let mut inline = judge_without_checkout(without_checkout, &context).await;
         if with_checkout.is_empty() {

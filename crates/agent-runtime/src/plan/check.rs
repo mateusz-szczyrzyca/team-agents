@@ -20,6 +20,7 @@ use tokio::time::timeout;
 
 use crate::history::JudgementRecord;
 use crate::process::{ExitReport, ProcessSpec, RunningProcess, Supervisor};
+use crate::test_lock::TEST_LOCK_MARK_VARIABLE;
 
 #[cfg(test)]
 mod tests;
@@ -113,6 +114,12 @@ enum CommandPreparationError {
         /// The non-UTF-8 path.
         path: PathBuf,
     },
+    /// The test lock's wait mark path is not valid UTF-8, so it cannot be passed in the environment.
+    #[error("test lock mark path is not valid UTF-8: {}", path.display())]
+    NonUtf8LockMarkPath {
+        /// The non-UTF-8 path.
+        path: PathBuf,
+    },
     /// The worktree path cannot be parsed as an absolute path.
     #[error("invalid worktree path {}", path.display())]
     InvalidWorktreePath {
@@ -166,6 +173,9 @@ pub struct CheckContext<'a> {
     pub check_refuse: &'a [String],
     /// Environment variables for command checks.
     pub envs: &'a [(String, String)],
+    /// The file the test lock's wait mark of a command is written to while it waits in line for the lock, or `None`
+    /// for a command that does not wait for it. It is exported as `TEST_LOCK_MARK` and removed before the command starts.
+    pub lock_mark: Option<&'a Path>,
     /// Inherited variables removed before the command environment is installed.
     pub remove: &'a [agent_core::config::EnvName],
 }
@@ -737,6 +747,20 @@ fn prepare_process_spec_with_script(
         })?;
         env_map.insert(name, val.clone());
     }
+    if let Some(mark) = context.lock_mark {
+        let value = mark
+            .to_str()
+            .ok_or_else(|| CommandPreparationError::NonUtf8LockMarkPath {
+                path: mark.to_path_buf(),
+            })?;
+        let name = EnvName::from_str(TEST_LOCK_MARK_VARIABLE).map_err(|source| {
+            CommandPreparationError::InvalidEnvName {
+                name: TEST_LOCK_MARK_VARIABLE.to_owned(),
+                source,
+            }
+        })?;
+        env_map.insert(name, value.to_owned());
+    }
     Ok(ProcessSpec {
         program,
         args: vec![
@@ -921,6 +945,19 @@ async fn run_command_check(
             return failure_without_output(command_str, reason, start);
         }
     };
+
+    // The mark of an earlier attempt must not read as this command's wait. A missing mark is the normal case.
+    if let Some(mark) = context.lock_mark
+        && let Err(error) = fs::remove_file(mark).await
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        let reason = remove_running_record(
+            &record,
+            format!("cannot remove the test lock mark {}: {error}", mark.display()),
+        )
+        .await;
+        return failure_without_output(command_str, reason, start);
+    }
 
     // The supervisor appends output, so initialize this attempt's artifact before spawning.
     if let Err(error) = fs::write(&log_path, []).await {

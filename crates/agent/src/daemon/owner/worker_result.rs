@@ -1800,6 +1800,7 @@ async fn run_request_check(job: RequestCheck) -> Found {
         check_seconds: job.seconds,
         check_refuse: &job.refuse,
         envs: &envs,
+        lock_mark: None,
     };
     let result = match &checkout {
         Some((checkout, agent_binary_dir)) => {
