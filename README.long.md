@@ -2551,6 +2551,9 @@ A team that sleeps with unfinished work has its lead woken at most twice before 
 The count survives a restart of the daemon. Opening a pull request of the team or merging one resets the count to zero,
 so the team's next sleep wakes its lead twice again before the human is told.
 
+A team is kept awake while any of its tasks has a queued, starting or running delegation to a pool worker. When the last
+such delegation ends, its full asleep_minutes interval starts again from that observation.
+
 A member that sleeps while the team does not (two members that wait for each other, or one that waits for a teammate who
 failed, while the lead or a third member works) is found too. A member is stuck when its last run ended with
 `STATUS: SLEEPING`, it is the assignee of an item in progress or being fixed, it has no open investigation and no open
@@ -2766,7 +2769,7 @@ merging that pull request during the run never assigns its response to the next 
 An idle open round's line in `agent status` and `agent status <round>` names what it waits for: a harness gate,
 a review, a free independent investigator (for a review, a second opinion or the replacement of a reviewer that cannot
 work, when none is free), a second opinion that an investigator is giving, the human's answer, the lead's correction, the merge of the open
-pull request of the lead's branch, or the queued run of its task to start. A round waits for that run while a task of it is queued — the lead's, the
+pull request of the lead's branch, a pool worker's step, or the queued run of its task to start. The line reads `waits for a pool worker's step` while an in-progress or fixing item's holder has an open delegation. A round waits for that run while a task of it is queued — the lead's, the
 one of the member the item or part is given to, or one that worked in the round — whether the daemon has not started it
 yet or holds it for a free agent or a limit of runs: the run goes on with the round, so it is no defect, and the round
 opened right after a merge of a part writes no error. A task that waits for a message, an assignment or a merge has no
@@ -2774,7 +2777,7 @@ run to come. `nothing: this is a defect` means the harness has lost its next act
 waits; it logs one `daemon_task_failed` error for that round with `operation=round_wait`. The daemon wakes a sleeping member of such a round (else the lead) after 5 minutes (`[watchdog] nothing_wake_minutes`, default `5`), again every 10 minutes, at most 3 times, then tells the human once. Recovery wakes appear as `round_nothing_woken` in the daemon log; older history databases upgrade automatically to retain these events. Every other line also names who
 is obliged and since when the round last went idle (`the lead's correction, owed by the lead since 2026-11-22 03:12`):
 the lead and the reviewers are told what is expected of them in their next prompt or a message that wakes them, you in a
-question or a notification, and the harness's own work (a gate, a merge, a queued run, a free investigator) needs no telling.
+question or a notification, and the harness's own work (a gate, a merge, a queued run, a free investigator, a worker's step) needs no telling.
 A test lists every state a round can wait in with its owner and fails when one is added without.
 
 When a task of the round (a reviewer, a member, a lead or a solo task) is paused because its provider refused its run,
