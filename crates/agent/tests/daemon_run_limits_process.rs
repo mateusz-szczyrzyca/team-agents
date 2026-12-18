@@ -179,9 +179,7 @@ exec "{fake}" "$@"
         let daemon = start_daemon(&home);
         eventually("daemon socket", || home.socket_file().exists());
         eventually("task done", || {
-            fs::read_to_string(home.state_file())
-                .map(|s| s.contains("\"status\": \"done\""))
-                .unwrap_or(false)
+            fs::read_to_string(home.state_file()).is_ok_and(|s| s.contains("\"status\": \"done\""))
         });
 
         assert!(
@@ -216,9 +214,7 @@ exec "{fake}" "$@"
         let daemon = start_daemon(&home);
         eventually("daemon socket", || home.socket_file().exists());
         eventually("task done", || {
-            fs::read_to_string(home.state_file())
-                .map(|s| s.contains("\"status\": \"done\""))
-                .unwrap_or(false)
+            fs::read_to_string(home.state_file()).is_ok_and(|s| s.contains("\"status\": \"done\""))
         });
 
         let summary = run_debug_summary(&home, &home_dir.path().join("bundle"));
@@ -250,11 +246,7 @@ exec "{fake}" "$@"
             let notices: Vec<PathBuf> = fs::read_dir(&notif_dir)
                 .expect("notifications dir")
                 .map(|e| e.expect("entry").path())
-                .filter(|p| {
-                    fs::read_to_string(p)
-                        .map(|t| t.contains("run limits: not applied ("))
-                        .unwrap_or(false)
-                })
+                .filter(|p| fs::read_to_string(p).is_ok_and(|t| t.contains("run limits: not applied (")))
                 .collect();
             assert_eq!(notices.len(), 1, "expected exactly one not-applied notification");
         }
