@@ -5154,8 +5154,11 @@ impl Owner {
                 self.parts.state.record_limit_refusals(task.clone(), 0);
             }
         }
-        let stopped_by = self.stop_causes.remove(task).unwrap_or(StopCause::Human);
-        let cause = matches!(&end, RunEnd::Stopped).then_some(stopped_by.as_str());
+        let recorded_stop_cause = self.stop_causes.remove(task);
+        let stopped_by = recorded_stop_cause.unwrap_or(StopCause::Human);
+        let carries_cause = matches!(&end, RunEnd::Stopped)
+            || recorded_stop_cause == Some(StopCause::WorkerSeconds);
+        let cause = carries_cause.then_some(stopped_by.as_str());
         let rounds_field = rounds.iter().map(RoundId::as_str).collect::<Vec<_>>().join(",");
         let span = tracing::error_span!(
             "run",
