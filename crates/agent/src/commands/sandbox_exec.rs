@@ -1,5 +1,5 @@
-//! `agent sandbox-exec --rules <file> -- <program> <args>`: restricts this process according to a `sandbox-rules.json`
-//! file and replaces itself with `<program>`.
+//! `agent sandbox-exec [--cgroup <dir>] [--rules <file>] -- <program> <args>`: optionally joins a cgroup v2 directory,
+//! restricts this process according to a `sandbox-rules.json` file when given, and replaces itself with `<program>`.
 //!
 //! Dispatched on the main thread before any tokio runtime is created, because Linux Landlock restricts only the calling
 //! thread and `exec` replaces the single-threaded process image.
@@ -10,6 +10,7 @@ use std::path::PathBuf;
 #[cfg(unix)]
 use std::process::Command;
 
+use agent_runtime::cgroup::{CgroupJoinError, join_self};
 use agent_runtime::sandbox::{
     RulesError, SANDBOX_UNAVAILABLE_EXIT, STRIPPED_DBUS_ENV, SandboxApplyError, SandboxRules, SandboxUnavailableError,
     apply, decide, probe_kernel,
@@ -42,6 +43,12 @@ pub(crate) enum SandboxExecError {
     /// No program was provided after `--`.
     #[error("sandbox-exec requires a program to execute")]
     MissingProgram,
+    /// Neither `--rules` nor `--cgroup` was provided.
+    #[error("sandbox-exec requires --rules or --cgroup")]
+    MissingMode,
+    /// Joining the requested run cgroup failed before applying rules or executing the program.
+    #[error(transparent)]
+    CgroupJoin(#[from] CgroupJoinError),
     /// The rules file could not be read or failed validation.
     #[error(transparent)]
     Rules(#[from] RulesError),
@@ -67,34 +74,45 @@ pub(crate) enum SandboxExecError {
 
 impl SandboxExecError {
     /// Exit status for this error: [`SANDBOX_UNAVAILABLE_EXIT`] when the host cannot enforce the requested sandbox,
-    /// `1` for rules, apply, output, or exec failures.
+    /// `1` for cgroup join, rules, apply, output, or exec failures.
     #[must_use]
     pub(crate) const fn exit_code(&self) -> u8 {
         match self {
             Self::Unavailable(_) => SANDBOX_UNAVAILABLE_EXIT,
-            Self::MissingProgram | Self::Rules(_) | Self::Apply(_) | Self::Output(_) | Self::Exec { .. } => 1,
+            Self::MissingProgram
+            | Self::MissingMode
+            | Self::CgroupJoin(_)
+            | Self::Rules(_)
+            | Self::Apply(_)
+            | Self::Output(_)
+            | Self::Exec { .. } => 1,
         }
     }
 }
 
-/// Reads `args.rules`, enforces the sandbox on this thread, writes the status line to `err`, and replaces this process
-/// with `args.command` with `DBUS_SESSION_BUS_ADDRESS` removed.
+/// Joins `args.cgroup` (when given), enforces `args.rules` on this thread and writes the status line to `err` (when
+/// given), and replaces this process with `args.command` with `DBUS_SESSION_BUS_ADDRESS` removed.
 ///
 /// # Errors
-/// [`SandboxExecError`] if the rules are invalid, the host cannot enforce the sandbox, Landlock setup fails, `err`
-/// cannot be written, or `exec` fails.
+/// [`SandboxExecError`] if no program or mode is given, joining the cgroup fails, the rules are invalid, the host
+/// cannot enforce the sandbox, Landlock setup fails, `err` cannot be written, or `exec` fails.
 pub(crate) fn run(args: &SandboxExecArgs, err: &mut impl Write) -> Result<(), SandboxExecError> {
     let Some((program, program_args)) = args.command.split_first() else {
         return Err(SandboxExecError::MissingProgram);
     };
-    let Some(rules_path) = &args.rules else {
-        return Err(SandboxExecError::MissingProgram);
-    };
-    let rules = SandboxRules::from_file(rules_path)?;
-    let plan = decide(&rules, probe_kernel())?;
-    apply(&rules, &plan)?;
-    writeln!(err, "{}", plan.status_line()).map_err(SandboxExecError::Output)?;
-    err.flush().map_err(SandboxExecError::Output)?;
+    if args.cgroup.is_none() && args.rules.is_none() {
+        return Err(SandboxExecError::MissingMode);
+    }
+    if let Some(cgroup_dir) = &args.cgroup {
+        join_self(cgroup_dir)?;
+    }
+    if let Some(rules_path) = &args.rules {
+        let rules = SandboxRules::from_file(rules_path)?;
+        let plan = decide(&rules, probe_kernel())?;
+        apply(&rules, &plan)?;
+        writeln!(err, "{}", plan.status_line()).map_err(SandboxExecError::Output)?;
+        err.flush().map_err(SandboxExecError::Output)?;
+    }
     exec_program(program, program_args)
 }
 
