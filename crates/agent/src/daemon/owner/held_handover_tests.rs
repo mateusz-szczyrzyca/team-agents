@@ -402,3 +402,29 @@ async fn a_failing_held_handover_does_not_abort_the_rest_of_the_pass() {
     let delivery = deliveries.try_recv().expect("an AgentChanged notice was written");
     assert_eq!(delivery.task, task(2));
 }
+
+#[tokio::test]
+async fn a_save_failure_during_held_handover_propagates_store_error() {
+    let mut state = pair_state();
+    put_to_sleep(&mut state, &task(1));
+    hold_account(&mut state, "held-acct", at(TWO_DAYS));
+    let daemon = Daemon::new(&state, None);
+    write_config(&daemon, &held_team_config("\"codex-free\""));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut deliveries = capture_notices(&mut owner);
+
+    // Replace state.json with a directory so `save` fails with `OwnerError::Store`.
+    let state_file = daemon.home.state_file();
+    std::fs::remove_file(&state_file).unwrap();
+    std::fs::create_dir(&state_file).unwrap();
+
+    let err = owner
+        .start_queued()
+        .await
+        .expect_err("a save failure during held handover must propagate");
+    assert!(
+        matches!(err, super::OwnerError::Store(_)),
+        "expected Store error, got {err:?}"
+    );
+    assert!(matches!(deliveries.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+}
