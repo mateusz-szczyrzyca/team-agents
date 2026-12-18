@@ -5675,6 +5675,50 @@ async fn a_step_check_waiting_in_line_past_the_limit_is_not_judged() {
     assert_eq!(*not_judged.0.lock().unwrap(), 1, "one plan_check_not_judged event");
 }
 
+#[tokio::test]
+async fn a_step_check_in_a_verified_checkout_gets_its_mark_in_that_checkout() {
+    let daemon = with_bounces(&solo_state(), 0);
+    let worktree = daemon.scenario(1, "done");
+    std::fs::write(worktree.join("committed.txt"), "judged").unwrap();
+    for args in [vec!["init", "-q"], vec!["add", "-A"], vec!["commit", "-qm", "Initial"]] {
+        let output = std::process::Command::new("git")
+            .current_dir(&worktree)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let directory = AbsolutePath::from_str(worktree.to_str().unwrap()).unwrap();
+    let checkout = owner.prepare_judged_checkout(&task(1), &directory).await.unwrap();
+    let temporary = checkout.checkout().temporary().as_path().to_owned();
+
+    let task_dir = daemon.home.task_dir(&task(1));
+    let seen = task_dir.join("mark-path.txt");
+    let text = format!(
+        "1. Checks\n[x] 1.1 Note the mark\n    Check: /bin/sh -c 'printf \"%s\" \"$TEST_LOCK_MARK\" > {}'\n",
+        seen.display()
+    );
+    let job = multi_check_job_with_history(&worktree, &task_dir, &text, Duration::ZERO, History::disabled());
+    let records = super::run_command_checks_in_checkout(super::PlanJob { job, checkout })
+        .await
+        .records
+        .unwrap();
+
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].state, JudgementState::Confirmed, "{:?}", records[0].reason);
+    let mark = std::path::PathBuf::from(std::fs::read_to_string(&seen).unwrap());
+    assert_eq!(mark, temporary.join("check-lock.mark"));
+}
+
 /// The `step` and `waited_seconds` fields of each `plan_check_not_judged` event that reaches the subscriber.
 #[derive(Clone, Default)]
 struct NotJudgedFields(std::sync::Arc<std::sync::Mutex<Vec<(String, u64)>>>);
