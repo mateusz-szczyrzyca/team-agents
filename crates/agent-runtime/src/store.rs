@@ -89,7 +89,7 @@ const SANDBOX_RULES_FILE: &str = "sandbox-rules.json";
 const SANDBOX_STATUS_FILE: &str = "sandbox-status";
 
 /// The file in a task's directory holding the active run's cgroup directory path while it runs.
-const TASK_RUN_CGROUP_FILE: &str = "run-cgroup";
+pub const TASK_RUN_CGROUP_FILE: &str = "run-cgroup";
 
 /// The file in the home root holding the daemon's formatted per-run cgroup limits status line.
 const RUN_LIMITS_STATUS_FILE: &str = "run-limits-status";

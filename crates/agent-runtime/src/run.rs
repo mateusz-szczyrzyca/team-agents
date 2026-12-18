@@ -1078,6 +1078,20 @@ impl RunEngine {
                 tokio::fs::write(&marker, format!("{}\n", dir.display()))
                     .await
                     .map_err(|source| RunError::LayDown { path: marker, source })?;
+            } else {
+                let marker = self.parts.store.home().task_run_cgroup_file(&job.task);
+                if let Err(error) = tokio::fs::remove_file(&marker).await
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(
+                        event = agent_core::log::LogEvent::RunCgroupFailed.as_str(),
+                        task = %job.task,
+                        run = %job.run,
+                        path = %marker.display(),
+                        error = %error,
+                        "failed to clear stale run cgroup marker before non-cgroup run"
+                    );
+                }
             }
             let (mut launch, start_heads, credential) = self
                 .prepare_run_launch(&job, &git, account, sandbox, cgroup_dir)

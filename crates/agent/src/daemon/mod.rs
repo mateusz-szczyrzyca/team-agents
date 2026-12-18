@@ -481,6 +481,7 @@ async fn run_with_rng_and_log_layer(
     // that fails to bind leaves the file behind; no daemon listens then, and the next start replaces it.
     write_owner_token(setup.home.root().to_path_buf(), owner_token.clone()).await?;
     recover_run_tokens(setup.home.root().to_path_buf()).await;
+    clear_stale_run_cgroup_markers(store.home(), &dispatch).await;
     let listener = server::bind(&setup.home).await?;
 
     let (inbox, requests) = mpsc::channel(INBOX);
@@ -684,6 +685,57 @@ async fn apply_run_limits_on_base(
         Err(error) => {
             record_run_limits_not_applied(ctx, limits, &error_chain(&error)).await;
             None
+        }
+    }
+}
+
+/// Removes stale `tasks/*/run-cgroup` markers left behind by a previous daemon crash.
+async fn clear_stale_run_cgroup_markers(home: &Home, dispatch: &tracing::Dispatch) {
+    let tasks_dir = home.tasks_dir();
+    let mut entries = match tokio::fs::read_dir(&tasks_dir).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            tracing::dispatcher::with_default(dispatch, || {
+                tracing::warn!(
+                    event = LogEvent::RunCgroupFailed.as_str(),
+                    path = %tasks_dir.display(),
+                    error = %error,
+                    "failed to read tasks directory while clearing stale run-cgroup markers"
+                );
+            });
+            return;
+        }
+    };
+    loop {
+        match entries.next_entry().await {
+            Ok(Some(entry)) => {
+                let marker = entry.path().join(agent_runtime::store::TASK_RUN_CGROUP_FILE);
+                if let Err(error) = tokio::fs::remove_file(&marker).await
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::dispatcher::with_default(dispatch, || {
+                        tracing::warn!(
+                            event = LogEvent::RunCgroupFailed.as_str(),
+                            path = %marker.display(),
+                            error = %error,
+                            "failed to clear stale run-cgroup marker"
+                        );
+                    });
+                }
+            }
+            Ok(None) => break,
+            Err(error) => {
+                tracing::dispatcher::with_default(dispatch, || {
+                    tracing::warn!(
+                        event = LogEvent::RunCgroupFailed.as_str(),
+                        path = %tasks_dir.display(),
+                        error = %error,
+                        "failed to iterate tasks directory while clearing stale run-cgroup markers"
+                    );
+                });
+                break;
+            }
         }
     }
 }
