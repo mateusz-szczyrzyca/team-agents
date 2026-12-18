@@ -1,0 +1,2 @@
+### Bug fixes
+- [agent] A member that sleeps while a pool worker does its step no longer makes the daemon wake the lead as if the whole team slept, and `agent status` says the round waits for the worker.
