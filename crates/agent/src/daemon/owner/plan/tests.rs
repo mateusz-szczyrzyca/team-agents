@@ -5789,29 +5789,15 @@ async fn a_step_check_not_judged_logs_its_step_and_its_limit() {
     );
 }
 
-#[tokio::test]
-async fn an_over_limit_wait_of_a_step_check_under_bounces_is_declared_and_sends_nothing_back() {
-    use agent_core::decide::outcome::{Classified, ExitStatus, RunFinish, StoppedBy};
-    use agent_core::state::{NewRun, RunEnd};
-    use agent_core::status::RunOutcome;
-    use agent_runtime::run::{FinishedRun, Progress};
-
-    let daemon = with_bounces(&solo_state(), 1);
-    let dir = daemon.scenario(1, "done");
-    std::fs::create_dir_all(dir.join(".agent")).unwrap();
-    std::fs::write(
-        dir.join(".agent/plan.md"),
-        "Finish it.\n\n1. Work\n[x] 1.1 Command\n    Check: /bin/sh -c 'printf waiting > \"$TEST_LOCK_MARK\"; sleep 10'\n",
-    )
-    .unwrap();
-
+/// Makes `dir` a git repository whose one commit holds the files a check reads.
+fn commit_check_inputs(dir: &std::path::Path) {
     for args in [
         vec!["init", "-q", "-b", "main"],
         vec!["add", "-A"],
         vec!["commit", "-q", "-m", "Commit the check inputs"],
     ] {
         let output = std::process::Command::new("git")
-            .current_dir(&dir)
+            .current_dir(dir)
             .args([
                 "-c",
                 "user.name=Fixture",
@@ -5827,6 +5813,24 @@ async fn an_over_limit_wait_of_a_step_check_under_bounces_is_declared_and_sends_
             .unwrap();
         assert!(output.status.success(), "{output:?}");
     }
+}
+
+#[tokio::test]
+async fn an_over_limit_wait_of_a_step_check_under_bounces_is_declared_and_sends_nothing_back() {
+    use agent_core::decide::outcome::{Classified, ExitStatus, RunFinish, StoppedBy};
+    use agent_core::state::{NewRun, RunEnd};
+    use agent_core::status::RunOutcome;
+    use agent_runtime::run::{FinishedRun, Progress};
+
+    let daemon = with_bounces(&solo_state(), 1);
+    let dir = daemon.scenario(1, "done");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(
+        dir.join(".agent/plan.md"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Command\n    Check: /bin/sh -c 'printf waiting > \"$TEST_LOCK_MARK\"; sleep 10'\n",
+    )
+    .unwrap();
+    commit_check_inputs(&dir);
 
     let (mut owner, _sinks) = daemon.bare_owner().await;
     owner.check_lock_wait_limit = Duration::from_secs(2);
@@ -5899,8 +5903,8 @@ async fn an_over_limit_wait_of_a_step_check_under_bounces_is_declared_and_sends_
         .parts
         .state
         .find_task(&task(1))
-        .and_then(|found| found.member.plan().map(|keeping| keeping.sent_back()));
-    assert_eq!(sent_back, Some(0), "a check that was not judged sends nothing back");
+        .and_then(|found| found.member.plan().map(|keeping| keeping.sent_back() == 0));
+    assert_eq!(sent_back, Some(true), "a check that was not judged sends nothing back");
 }
 
 /// The level and task of each `plan_check_not_judged` event that reaches the subscriber it is installed in.
