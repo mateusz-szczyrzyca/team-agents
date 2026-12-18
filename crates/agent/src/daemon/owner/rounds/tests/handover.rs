@@ -326,3 +326,72 @@ git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false com
     assert!(correction.contains("FIXED needs a commit"), "{correction}");
     assert_eq!(rig.runs(&tasks[0]), 3);
 }
+
+// Rule: a description modified exactly when the judged fix run started counts as changed in the pass.
+#[tokio::test]
+async fn a_description_modified_exactly_when_the_fix_run_started_enters_verification() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,fix-script:hold-fix"),
+            investigator("inv-r1", CHANGES),
+            investigator("inv-r2", APPROVE),
+        ],
+        5,
+        false,
+    )
+    .await;
+    write_script(
+        &rig,
+        "hold-fix",
+        r#": > .fake-started-2
+for _ in $(seq 1 3600); do
+  [[ -f .fake-release-2 ]] && break
+  sleep 0.05
+done
+[[ -f .fake-release-2 ]] || exit 65"#,
+    );
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = rig.worktree(&tasks[0]);
+    rig.wait_for("the fix pass run to start", || lead.join(".fake-started-2").exists())
+        .await;
+    let started = {
+        let state = rig.state();
+        let (_, member) = state.team(&team).unwrap().find(&tasks[0]).unwrap();
+        member.runs().last().unwrap().started_at()
+    };
+    let path = rig.home.task_dir(&tasks[0]).join("description-1.1.md");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "Fixes #201 — rewritten in the fix pass\n").unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_times(
+        std::fs::FileTimes::new().set_modified(std::time::SystemTime::from(started.as_utc())),
+    )
+    .unwrap();
+    std::fs::write(lead.join(".fake-release-2"), "").unwrap();
+    rig.state_where("the item to merge or the lead to be sent back", |state| {
+        state.team(&team).is_some_and(|team| {
+            team.item("1.1".parse().unwrap())
+                .is_some_and(|item| matches!(item.phase(), ItemPhase::Done { .. }))
+                || team.find(&tasks[0]).is_some_and(|(_, member)| member.runs().len() >= 3)
+        })
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(
+        rig.runs(&tasks[0]),
+        2,
+        "the lead was sent back although the description changed exactly at the run's start"
+    );
+    assert_eq!(
+        rig.github.reviews(1).len(),
+        4,
+        "the verifiers were asked to judge the FIXED finding"
+    );
+    let body = &rig.github.pulls()[0].body;
+    assert!(
+        body.contains("rewritten in the fix pass"),
+        "the changed description is published before verification: {body}"
+    );
+}

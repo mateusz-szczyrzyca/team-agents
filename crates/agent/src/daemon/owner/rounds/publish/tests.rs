@@ -1658,3 +1658,95 @@ async fn described_unchanged_tip_uses_the_checked_run_when_a_later_run_exists() 
         "the description changed after the judged run started and before the later run started"
     );
 }
+
+#[tokio::test]
+async fn an_unanswered_open_blocker_keeps_a_changed_description_from_verifying() {
+    let findings = ledger(
+        json!([finding(1, "MAJOR", "open"), finding(2, "MAJOR", "open")]),
+        json!({}),
+        json!({ "1": [1] }),
+        Some(crate::fixtures::run(1)),
+    );
+    let state = fixing_state(findings, &[(1, 100)]);
+    let (daemon, owner, _sinks, _pulls) = owner_of(&state).await;
+    write_description(
+        &daemon,
+        &crate::fixtures::task(1),
+        SystemTime::from(crate::fixtures::at(200).as_utc()),
+    );
+
+    assert_eq!(
+        owner.unchanged_answers(&crate::fixtures::team_id(0), &["1.1".parse().unwrap()]),
+        Answers::Missing,
+        "finding 2 is open and neither fixed nor explained"
+    );
+}
+
+#[tokio::test]
+async fn a_mixed_fixed_and_pending_explained_pass_verifies_with_a_changed_description() {
+    let findings = ledger(
+        json!([finding(1, "MAJOR", "open"), finding(2, "MAJOR", "open")]),
+        json!({ "2": { "why": "the case is covered elsewhere", "status": "pending", "votes": {} } }),
+        json!({ "1": [1] }),
+        Some(crate::fixtures::run(1)),
+    );
+    let state = fixing_state(findings, &[(1, 100)]);
+    let (daemon, owner, _sinks, _pulls) = owner_of(&state).await;
+    write_description(
+        &daemon,
+        &crate::fixtures::task(1),
+        SystemTime::from(crate::fixtures::at(200).as_utc()),
+    );
+
+    assert_eq!(
+        owner.unchanged_answers(&crate::fixtures::team_id(0), &["1.1".parse().unwrap()]),
+        Answers::Described,
+        "finding 1 is fixed and finding 2 has a pending explanation"
+    );
+}
+
+#[tokio::test]
+async fn a_description_modified_exactly_when_the_judged_run_started_verifies() {
+    let findings = ledger(
+        json!([finding(1, "MAJOR", "open")]),
+        json!({}),
+        json!({ "1": [1] }),
+        Some(crate::fixtures::run(1)),
+    );
+    let state = fixing_state(findings, &[(1, 100)]);
+    let (daemon, owner, _sinks, _pulls) = owner_of(&state).await;
+    write_description(
+        &daemon,
+        &crate::fixtures::task(1),
+        SystemTime::from(crate::fixtures::at(100).as_utc()),
+    );
+
+    assert_eq!(
+        owner.unchanged_answers(&crate::fixtures::team_id(0), &["1.1".parse().unwrap()]),
+        Answers::Described,
+        "the modification time equals the judged run's start"
+    );
+}
+
+#[tokio::test]
+async fn a_description_modified_before_the_judged_run_started_does_not_verify() {
+    let findings = ledger(
+        json!([finding(1, "MAJOR", "open")]),
+        json!({}),
+        json!({ "1": [1] }),
+        Some(crate::fixtures::run(1)),
+    );
+    let state = fixing_state(findings, &[(1, 100)]);
+    let (daemon, owner, _sinks, _pulls) = owner_of(&state).await;
+    write_description(
+        &daemon,
+        &crate::fixtures::task(1),
+        SystemTime::from(crate::fixtures::at(99).as_utc()),
+    );
+
+    assert_eq!(
+        owner.unchanged_answers(&crate::fixtures::team_id(0), &["1.1".parse().unwrap()]),
+        Answers::Missing,
+        "the modification time is one second before the judged run's start"
+    );
+}
