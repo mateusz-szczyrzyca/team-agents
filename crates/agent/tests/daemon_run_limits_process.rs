@@ -12,6 +12,7 @@ mod daemon_run_limits_process {
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Output, Stdio};
     use std::str::FromStr;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
     use agent_core::config::AbsolutePath;
@@ -77,6 +78,136 @@ mod daemon_run_limits_process {
                 .spawn()
                 .expect("spawn daemon"),
         ))
+    }
+
+    fn start_daemon_in_cgroup(home: &Home, cgroup_dir: &Path) -> Daemon {
+        Daemon(Some(
+            agent()
+                .arg("sandbox-exec")
+                .arg("--cgroup")
+                .arg(cgroup_dir)
+                .arg("--")
+                .arg(env!("CARGO_BIN_EXE_agent"))
+                .arg("daemon")
+                .arg("--prompts-dir")
+                .arg(prompts())
+                .env("AGENTS_HOME", home.root())
+                .env_remove("AGENT_RUN_HOME")
+                .env_remove("AGENT_RUN_TASK")
+                .env_remove("AGENT_RUN_TOKEN")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn daemon in isolated cgroup"),
+        ))
+    }
+
+    fn has_controller(path: &Path, name: &str) -> bool {
+        fs::read_to_string(path).is_ok_and(|text| text.split_whitespace().any(|ctrl| ctrl == name))
+    }
+
+    fn remove_cgroup_dir(dir: &Path) {
+        if !dir.exists() {
+            return;
+        }
+        let kill_file = dir.join("cgroup.kill");
+        if kill_file.exists() {
+            let _ignored = fs::write(&kill_file, "1\n");
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if fs::remove_dir(dir).is_ok() || !dir.exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ignored = fs::remove_dir(dir);
+    }
+
+    /// Temporary isolated cgroup v2 directory with `pids` delegated so the spawned daemon is the sole
+    /// process in its cgroup (passing `check_own_cgroup`) when the environment exposes a writable cgroupfs.
+    struct IsolatedTestCgroup {
+        dir: PathBuf,
+    }
+
+    impl IsolatedTestCgroup {
+        fn try_create() -> Option<Self> {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let self_base = agent_runtime::cgroup::daemon_cgroup_base().ok()?;
+            let name = format!(
+                "agent-test-run-limits-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            );
+
+            // 1. Direct child when our cgroup already delegates `pids`.
+            if let Some(cg) = Self::try_child_with_pids(&self_base, &name) {
+                return Some(cg);
+            }
+            // 2. Sibling under parent when our process already lives in a leaf whose parent delegates `pids`.
+            if let Some(parent) = self_base.parent()
+                && parent.starts_with("/sys/fs/cgroup")
+                && let Some(cg) = Self::try_child_with_pids(parent, &name)
+            {
+                return Some(cg);
+            }
+            // 3. Fresh writable delegated cgroup where `pids` is available in `cgroup.controllers`.
+            if !has_controller(&self_base.join("cgroup.controllers"), "pids") {
+                return None;
+            }
+            if fs::write(self_base.join("cgroup.subtree_control"), "+pids\n").is_ok()
+                && let Some(cg) = Self::try_child_with_pids(&self_base, &name)
+            {
+                return Some(cg);
+            }
+            // Non-root cgroups enforce the no-internal-processes rule: move current PIDs into a leaf first.
+            let runner = self_base.join("agent-test-runner");
+            if !runner.exists() && fs::create_dir(&runner).is_err() {
+                return None;
+            }
+            let procs_text = fs::read_to_string(self_base.join("cgroup.procs")).ok()?;
+            let pids = agent_core::cgroup::parse_cgroup_procs(&procs_text).ok()?;
+            let runner_procs = runner.join("cgroup.procs");
+            for pid in pids {
+                if let Err(err) = fs::write(&runner_procs, format!("{pid}\n"))
+                    && err.raw_os_error() != Some(rustix::io::Errno::SRCH.raw_os_error())
+                {
+                    return None;
+                }
+            }
+            if fs::write(self_base.join("cgroup.subtree_control"), "+pids\n").is_err() {
+                return None;
+            }
+            Self::try_child_with_pids(&self_base, &name)
+        }
+
+        fn try_child_with_pids(parent: &Path, name: &str) -> Option<Self> {
+            if !has_controller(&parent.join("cgroup.subtree_control"), "pids") {
+                return None;
+            }
+            let child = parent.join(name);
+            fs::create_dir(&child).ok()?;
+            if has_controller(&child.join("cgroup.controllers"), "pids") {
+                Some(Self { dir: child })
+            } else {
+                let _ignored = fs::remove_dir(&child);
+                None
+            }
+        }
+
+        fn path(&self) -> &Path {
+            &self.dir
+        }
+    }
+
+    impl Drop for IsolatedTestCgroup {
+        fn drop(&mut self) {
+            for sub in ["runs", "daemon"] {
+                remove_cgroup_dir(&self.dir.join(sub));
+            }
+            remove_cgroup_dir(&self.dir);
+        }
     }
 
     fn make_home(extra_limits: &str, cli_bin: &str) -> (tempfile::TempDir, Home) {
@@ -217,7 +348,11 @@ exec "{fake}" "$@"
         let worktree = seed_solo_task(&home);
         fs::write(worktree.join(".fake-scenario"), "done\n").expect("scenario");
 
-        let daemon = start_daemon(&home);
+        let isolated = IsolatedTestCgroup::try_create();
+        let daemon = match &isolated {
+            Some(cg) => start_daemon_in_cgroup(&home, cg.path()),
+            None => start_daemon(&home),
+        };
         eventually("daemon socket", || home.socket_file().exists());
         eventually("task done", || {
             fs::read_to_string(home.state_file()).is_ok_and(|s| s.contains("\"status\": \"done\""))
@@ -229,7 +364,12 @@ exec "{fake}" "$@"
         let ended = stop(daemon);
         assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
 
-        if status_text.contains("(applied:") {
+        if let Some(cg) = &isolated {
+            assert!(
+                status_text.contains("(applied:"),
+                "writable delegated cgroup {} must apply run limits, got: {status_text}",
+                cg.path().display()
+            );
             let proc_cg = fs::read_to_string(&probe_out).expect("probe cgroup output");
             assert!(
                 proc_cg.contains(&format!("runs/{TASK}-")),
