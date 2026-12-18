@@ -85,6 +85,9 @@ const DEFAULT_HANG_MINUTES: NonZeroU32 = NonZeroU32::new(30).unwrap();
 /// Hangs in a row without progress after which a task is marked hung, by default.
 const DEFAULT_HANG_STRIKES: NonZeroU32 = NonZeroU32::new(3).unwrap();
 
+/// Failed ends of one same call in a row after which a run is stopped as hung, by default.
+const DEFAULT_LOOP_FAILURES: u32 = 30;
+
 /// `[build]`: Cargo cache policy for agent CLIs and repository gates.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -618,7 +621,6 @@ pub struct Watchdog {
     /// Hangs in a row without progress after which the task is marked hung.
     pub hang_strikes: NonZeroU32,
     /// Failed ends of one same call in a row after which a run is stopped as hung; zero turns the check off.
-    #[serde(skip)]
     pub loop_failures: u32,
     /// Minutes for which every task of a team may sleep, with work of the team unfinished, before its lead is woken.
     pub asleep_minutes: Minutes,
@@ -631,7 +633,7 @@ impl Default for Watchdog {
         Self {
             hang_minutes: Minutes::literal(DEFAULT_HANG_MINUTES),
             hang_strikes: DEFAULT_HANG_STRIKES,
-            loop_failures: 0,
+            loop_failures: DEFAULT_LOOP_FAILURES,
             asleep_minutes: Minutes::literal(DEFAULT_ASLEEP_MINUTES),
             nothing_wake_minutes: Minutes::literal(DEFAULT_NOTHING_WAKE_MINUTES),
         }
