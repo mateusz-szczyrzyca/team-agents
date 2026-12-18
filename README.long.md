@@ -3672,7 +3672,10 @@ that team; to an agent in several open teams they must name the task (`send_mess
 `agentbus send --task <task>` or `--team <id>`), otherwise the message is refused with the tasks to choose from — also
 when the agent runs or is configured. `agentbus send --for-task <task>` writes to the session of that task alone, a
 solo task too; `agent say <task>` uses it. The history of `read_messages` and `read_message` by number do not show a
-session the messages of the agent's other teams or tasks. Messages to `team` and to `all` are delivered as before.
+session the messages of the agent's other teams or tasks. A `read_messages` history that shows every unread message of
+the session marks them read, like `read_messages` without it, so the daemon does not wake the agent again for a
+message it was shown; when an unread message is older than the window, nothing is marked read. Messages to `team` and
+to `all` are delivered as before.
 Messages written before 0.30.0 name no team or task and are read as before. A reservation belongs to the agent's task
 that took it: the agent's run in another team cannot release it, and it is freed when the run that holds it ends.
 
