@@ -3772,5 +3772,5 @@ team-agents is developed mostly by its own agents. The numbers below were taken 
 | Teams and rounds (since 22.11) | 47 teams, 110 rounds |
 | Harness bugs filed as GitHub issues | 307, 253 of them closed |
 | Stalls that needed a step-in from outside | about 107 — each one a bug the harness should handle by itself |
-| Rust code and tests | about 604,000 lines, about 11,270 tests |
-| `agentbus` (Go) code and tests | about 33,000 lines, 531 tests |
+| Rust code, without tests | about 235,000 lines |
+| `agentbus` (Go) code, without tests | about 17,000 lines |
