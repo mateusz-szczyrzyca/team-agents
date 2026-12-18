@@ -1,0 +1,2 @@
+### Bug fixes
+- [agent] An answer that merely contains the word "split" (a file name, an identifier) is no longer reported as a refused split approval; the refusal is given only to the coordinator's answer to a split question.
