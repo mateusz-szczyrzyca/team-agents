@@ -204,3 +204,124 @@ async fn a_lead_held_for_the_human_after_its_send_backs_keeps_the_answer_of_its_
         "a lead with no run left to read a new answer must not be asked for one"
     );
 }
+
+/// Writes the fake CLI script `name` with `body` in the task directory's `$task_dir` variable.
+fn write_script(rig: &Rig, name: &str, body: &str) {
+    let directory = rig.home.root().join("fake-scripts");
+    std::fs::create_dir_all(&directory).unwrap();
+    let text = format!(
+        "set -eu\ntask_dir='{}/tasks/'\"$(basename \"$PWD\")\"\n{body}\n",
+        rig.home.root().display()
+    );
+    std::fs::write(directory.join(format!("{name}.sh")), text).unwrap();
+}
+
+// Rule: an unchanged tip with a FIXED finding enters verification when the lead changed the item's description in the
+// fix pass; the new description is published and the verifiers are asked without a send-back.
+#[tokio::test]
+async fn a_fixed_finding_with_a_changed_description_enters_verification() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,fix-script:change-description"),
+            investigator("inv-r1", CHANGES),
+            investigator("inv-r2", APPROVE),
+        ],
+        5,
+        false,
+    )
+    .await;
+    write_script(
+        &rig,
+        "change-description",
+        r#"printf 'Fixes #201 — rewritten in the fix pass\n' > "$task_dir/description-1.1.md""#,
+    );
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.state_where("the item to merge or the lead to be sent back", |state| {
+        state.team(&team).is_some_and(|team| {
+            team.item("1.1".parse().unwrap())
+                .is_some_and(|item| matches!(item.phase(), ItemPhase::Done { .. }))
+                || team.find(&tasks[0]).is_some_and(|(_, member)| member.runs().len() >= 3)
+        })
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(
+        rig.runs(&tasks[0]),
+        2,
+        "the lead was sent back although the description changed"
+    );
+    assert_eq!(
+        rig.github.reviews(1).len(),
+        4,
+        "the verifiers were asked to judge the FIXED finding"
+    );
+    let body = &rig.github.pulls()[0].body;
+    assert!(
+        body.contains("rewritten in the fix pass"),
+        "the changed description is published before verification: {body}"
+    );
+}
+
+// Rule: a FIXED finding on an unchanged tip without a description change keeps today's send-back.
+#[tokio::test]
+async fn a_fixed_finding_without_a_description_change_is_sent_back() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work,fix-done,fix-work"),
+            investigator("inv-r1", CHANGES),
+            investigator("inv-r2", APPROVE),
+        ],
+        5,
+        false,
+    )
+    .await;
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let correction = rig.prompt(&tasks[0], 3).await;
+    rig.item_where("1.1", "merged after the correction", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    assert!(correction.contains("FIXED needs a commit"), "{correction}");
+    assert!(correction.contains("agent gate"), "{correction}");
+    assert_eq!(rig.runs(&tasks[0]), 3);
+}
+
+// Rule: a description written before the judged fix run started does not count as changed in the pass.
+#[tokio::test]
+async fn a_description_changed_before_the_fix_run_does_not_count() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "script:old-description,fix-done,fix-work"),
+            investigator("inv-r1", CHANGES),
+            investigator("inv-r2", APPROVE),
+        ],
+        5,
+        false,
+    )
+    .await;
+    write_script(
+        &rig,
+        "old-description",
+        r#"printf 'Fixes #201 — written before the fix pass\n' > "$task_dir/description-1.1.md"
+touch -t 200001010000.00 "$task_dir/description-1.1.md"
+echo 'run 1' > work-1.txt
+git add work-1.txt
+git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false commit -q -m 'Work before the fix pass'"#,
+    );
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let correction = rig.prompt(&tasks[0], 3).await;
+    rig.item_where("1.1", "merged after the correction", |phase| {
+        matches!(phase, ItemPhase::Done { .. })
+    })
+    .await;
+    rig.stop().await.unwrap();
+
+    assert!(correction.contains("FIXED needs a commit"), "{correction}");
+    assert_eq!(rig.runs(&tasks[0]), 3);
+}
