@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.380.0 — 18.12.2026 — PR #988
+
+### Bug fixes
+- [agent] `agent run` refuses a coordinator or member whose account is held or paused for longer than `[replacement] limit_wait_minutes`, and names the account and the end of its hold, so a team no longer starts with a member that cannot run for days.
+
 ## agentbus — 18.12.2026 — PR #987
 
 ### Bug fixes

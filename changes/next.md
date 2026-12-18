@@ -1,2 +1,0 @@
-### Bug fixes
-- [agent] `agent run` refuses a coordinator or member whose account is held or paused for longer than `[replacement] limit_wait_minutes`, and names the account and the end of its hold, so a team no longer starts with a member that cannot run for days.
