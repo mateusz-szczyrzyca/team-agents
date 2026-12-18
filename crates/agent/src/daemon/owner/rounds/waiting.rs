@@ -135,6 +135,9 @@ impl Owner {
     pub(in crate::daemon::owner) fn drop_closed_waits(&mut self) {
         let state = &self.parts.state;
         let closed = &self.closed;
+        self.watch
+            .requests
+            .retain_quiet_teams(|team| state.team(team).is_some() && !closed.contains(team));
         self.watch.nothing.retain(|round, _| {
             state
                 .find_round(round)
@@ -722,6 +725,14 @@ impl Owner {
             {
                 // The item's holder asked for a gate that has not been answered yet: the round waits for that gate.
                 Some(Obligation::Gate)
+            }
+            Some(ItemPhase::InProgress { .. } | ItemPhase::Fixing { .. })
+                if round
+                    .item()
+                    .and_then(|id| Self::holder_task_of_item(team, id))
+                    .is_some_and(|holder| self.watch.requests.delegates(&holder)) =>
+            {
+                Some(Obligation::Worker)
             }
             Some(ItemPhase::InProgress { .. } | ItemPhase::Fixing { .. }) | None
                 if !matches!(

@@ -236,18 +236,30 @@ impl Owner {
                 }
             })
             .collect();
+        let worker_running = self.watch.requests.keeps_awake(team_id);
+        let quiet_since = if worker_running {
+            None
+        } else {
+            ended.and_then(|times| times.into_iter().max()).map(|quiet| {
+                self.watch
+                    .requests
+                    .quiet_since(team_id)
+                    .map_or(quiet, |ended| ended.max(quiet))
+            })
+        };
         Some(Found {
             unfinished,
             statuses: roster
                 .iter()
                 .map(|(_, member)| member.status())
                 .chain(team.reviewers().iter().map(Member::status))
+                .chain(worker_running.then_some(TaskStatus::Running))
                 .collect(),
             tasks: roster
                 .iter()
                 .map(|(role, member)| line_in(*role, member, self.parts.zone))
                 .collect(),
-            quiet_since: ended.and_then(|times| times.into_iter().max()),
+            quiet_since,
             standings,
         })
     }
@@ -379,6 +391,9 @@ impl Owner {
         let woken = self.parts.state.escalations().asleep_wakes(team_id);
         let may_sleep = self.parts.settings.config.watchdog().asleep_minutes.as_duration();
         let step = asleep_step(&found.team(lead.done, quiet_for, may_sleep, woken));
+        if !matches!(step, AsleepStep::Nothing) {
+            self.watch.requests.warn_sleep_failure(team_id);
+        }
         let values = |woken: u32| {
             Variables::new()
                 .with("team", team_id.as_str())

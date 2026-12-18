@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.376.0 · agent-core 0.317.0 — 18.12.2026 — PR #977
+
+### Bug fixes
+- [agent] [agent-core] A member that sleeps while a pool worker does its step no longer makes the daemon wake the lead as if the whole team slept, and `agent status` says the round waits for the worker.
+
 ## agent 0.375.0 — 18.12.2026 — PR #976
 
 ### Bug fixes
