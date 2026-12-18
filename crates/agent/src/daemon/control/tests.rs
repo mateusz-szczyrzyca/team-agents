@@ -143,3 +143,10 @@ fn every_reason_to_skip_says_why_in_words_for_each_control() {
     assert_eq!(Already.because(Steer::Stop), "it is already stopped");
     assert_eq!(Already.because(Steer::Pause), "it is already paused");
 }
+
+#[test]
+fn a_done_task_is_not_said_to_be_done_twice() {
+    let message = format!("task t is done: {}", Over.because(Steer::Stop));
+
+    assert!(!message.contains("done: it is done"), "{message}");
+}
