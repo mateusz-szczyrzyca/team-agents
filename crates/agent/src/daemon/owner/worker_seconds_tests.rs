@@ -778,16 +778,38 @@ async fn a_crew_worker_run_stopped_at_its_seconds_logs_its_cause() {
 async fn a_seconds_stopped_crew_worker_ends_stopped_and_waits() {
     use std::sync::Arc;
 
-    use agent_core::history::MaxTextBytes;
+    use agent_core::history::{MaxTextBytes, Record};
     use agent_core::status::TaskStatus;
-    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Reader, Setup, TracingReporter};
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Reader, Setup, Store, TracingReporter};
 
     let events = Events::default();
     let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
     let (daemon, _scripts, _request) = crew_fixture(1, 2, false);
     let history_path = daemon.home.history_file();
+    let run = crate::fixtures::run(3);
+    let start = agent_core::history::RunStart {
+        run: run.clone(),
+        team: team_id(0),
+        task: task(3),
+        at: at(0),
+        agent: agent_core::history::AgentIdentity {
+            name: "glm-1".into(),
+            tier: agent_core::kinds::Tier::Worker,
+            cli: agent_core::kinds::CliKind::Claude,
+            model: None,
+        },
+        role: agent_core::kinds::Role::Worker,
+        rounds: vec![round()],
+        why: agent_core::history::RunWhy::FirstRun,
+        prompt: "Inspect the files".into(),
+        worktree: daemon.home.absolute_root().clone(),
+        branch: "main".parse().unwrap(),
+        session: None,
+    };
+    let mut db = HistoryDb::open(&history_path, MaxTextBytes::default()).unwrap();
+    db.write(&[Record::Run(Box::new(start))]).unwrap();
     let started = History::start(
-        HistoryDb::open(&history_path, MaxTextBytes::default()).unwrap(),
+        db,
         Setup {
             reporter: Arc::new(TracingReporter),
             capacity: DEFAULT_QUEUE,
@@ -808,13 +830,23 @@ async fn a_seconds_stopped_crew_worker_ends_stopped_and_waits() {
         owner.parts.state.find_task(&task(3)).unwrap().member.status(),
         TaskStatus::Waiting
     );
-    let row = Reader::open(&history_path)
-        .unwrap()
-        .run(&crate::fixtures::run(3))
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.stop_cause, Some(StopCause::WorkerSeconds));
-    assert_eq!(row.end.unwrap().value.end, agent_core::state::RunEnd::Stopped);
+    let records = Reader::open(&history_path).unwrap().team_records(&team_id(0)).unwrap();
+    assert!(
+        records.iter().any(|stored| matches!(
+            &stored.record,
+            Record::RunEnd(record)
+                if record.run == run && record.end == agent_core::state::RunEnd::Stopped
+        )),
+        "the run end was not recorded as Stopped: {records:?}"
+    );
+    assert!(
+        records.iter().any(|stored| matches!(
+            &stored.record,
+            Record::RunStopCause { run: recorded, cause }
+                if *recorded == run && *cause == StopCause::WorkerSeconds
+        )),
+        "the stop cause was not recorded: {records:?}"
+    );
 }
 
 #[tokio::test]
