@@ -1,0 +1,28 @@
+{
+  "next_id": 3,
+  "agents": {
+    "codex-1": {
+      "agent": "codex-1",
+      "task": "task-codex-1",
+      "repo": "repo",
+      "branch": "agents/codex-1",
+      "worktree": "/tmp/wt-codex-1",
+      "status": "",
+      "started": "2026-12-17 10:00:00",
+      "last_seen": "2026-12-17 10:05:00",
+      "pid": 4242
+    }
+  },
+  "reservations": {
+    "rust-tests": {
+      "resource": "rust-tests",
+      "agent": "codex-1",
+      "task": "task-codex-1",
+      "note": "running gate",
+      "since": "2026-12-17 10:01:00",
+      "pid": 4242
+    }
+  },
+  "cursors": {},
+  "teams": {}
+}
