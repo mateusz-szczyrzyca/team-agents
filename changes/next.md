@@ -1,2 +1,2 @@
 ### Bug fixes
-- [agent] Expose completed commit-reminder worktree look timestamps on the running daemon so the throttle test waits for the look itself (#973).
+- [agent] The daemon writes down when a look at the worktree of a task finished, and the test of the reminder to commit waits for that look instead of racing with it; before, it failed now and then.
