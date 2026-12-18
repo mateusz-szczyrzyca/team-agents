@@ -5517,6 +5517,31 @@ async fn a_step_check_that_runs_past_its_time_after_the_lock_is_still_a_mismatch
     assert_eq!(records[0].reason.as_deref(), Some("ran past 1 seconds"));
 }
 
+#[tokio::test]
+async fn a_step_check_with_a_test_lock_mark_of_its_own_is_watched_on_that_mark() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    // The job already names a mark file. The command gets the check's own mark from its environment, and the
+    // watcher must read that same file, so the wait in line is seen and does not count towards `check_seconds`.
+    let command = "printf waiting > \"$TEST_LOCK_MARK\"; sleep 3; printf held > \"$TEST_LOCK_MARK\"";
+    let step = step_with_command("1.1", "Step", command);
+    let mut job = check_job(&worktree, &task_dir, step, command.to_owned(), Duration::from_millis(5));
+    job.check_seconds = 1;
+    job.envs.push((
+        "TEST_LOCK_MARK".to_owned(),
+        task_dir.join("other.mark").display().to_string(),
+    ));
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 1, "one record for the one command");
+    assert_eq!(records[0].state, JudgementState::Confirmed, "{:?}", records[0].reason);
+}
+
 /// Counts the `plan_check_not_judged` events that reach the subscriber it is installed in.
 #[derive(Clone, Default)]
 struct NotJudgedEvents(std::sync::Arc<std::sync::Mutex<usize>>);
