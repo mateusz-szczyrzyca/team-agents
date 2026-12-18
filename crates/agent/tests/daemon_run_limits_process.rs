@@ -290,4 +290,76 @@ exec "{fake}" "$@"
             "expected cgroup line in `agent status {TASK}` output:\n{stdout}"
         );
     }
+
+    #[test]
+    fn daemon_startup_clears_stale_run_limits_status_when_all_run_keys_are_zero() {
+        let fake = format!(
+            "{}/../agent-runtime/tests/fixtures/run/fake-claude.sh",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let (_dir, home) = make_home("", &fake);
+        fs::write(
+            home.run_limits_status_file(),
+            "run limits: tasks=32 (applied: /sys/fs/cgroup/stale)\n",
+        )
+        .expect("write stale run-limits-status");
+
+        let daemon = start_daemon(&home);
+        eventually("daemon socket", || home.socket_file().exists());
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+
+        assert!(
+            !home.run_limits_status_file().exists(),
+            "daemon startup with all zero run_* keys must remove stale run-limits-status"
+        );
+    }
+
+    #[test]
+    fn daemon_startup_clears_stale_run_cgroup_and_status_hides_cgroup_when_task_not_running() {
+        let fake = format!(
+            "{}/../agent-runtime/tests/fixtures/run/fake-claude.sh",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let (_dir, home) = make_home("", &fake);
+        let worktree = seed_solo_task(&home);
+        fs::write(worktree.join(".fake-scenario"), "done\n").expect("scenario");
+
+        let task_id = TaskId::from_str(TASK).expect("task");
+        let cgroup_marker = home.task_run_cgroup_file(&task_id);
+        fs::create_dir_all(cgroup_marker.parent().expect("parent")).expect("mkdir task");
+        fs::write(&cgroup_marker, "/sys/fs/cgroup/runs/stale-before-start\n").expect("write stale run-cgroup");
+
+        let daemon = start_daemon(&home);
+        eventually("daemon socket", || home.socket_file().exists());
+        eventually("task done", || {
+            fs::read_to_string(home.state_file()).is_ok_and(|s| s.contains("\"status\": \"done\""))
+        });
+
+        assert!(
+            !cgroup_marker.exists(),
+            "stale run-cgroup marker must be cleared on daemon startup / before non-cgroup run"
+        );
+
+        // Even if a stale marker appears while the task is done (non-running), `agent status <task>` must not show it.
+        fs::write(&cgroup_marker, "/sys/fs/cgroup/runs/stale-while-done\n").expect("write stale marker while done");
+        let out = agent()
+            .arg("status")
+            .arg(TASK)
+            .env("AGENTS_HOME", home.root())
+            .env_remove("AGENT_RUN_HOME")
+            .env_remove("AGENT_RUN_TASK")
+            .env_remove("AGENT_RUN_TOKEN")
+            .output()
+            .expect("run status");
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            !stdout.contains("cgroup:"),
+            "`agent status {TASK}` must not print cgroup: for a non-running task:\n{stdout}"
+        );
+    }
 }

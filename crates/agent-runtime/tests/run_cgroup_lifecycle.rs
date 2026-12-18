@@ -298,4 +298,89 @@ exec "$@"
             "run-cgroup file must be removed after daemon stop"
         );
     }
+
+    #[tokio::test]
+    async fn run_engine_fails_with_cgroup_create_and_never_starts_cli_when_runs_dir_is_blocked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_dir = dir.path().join("home");
+        let bin_dir = dir.path().join("bin");
+        let worktree = dir.path().join("work");
+        let cg_base = dir.path().join("cg");
+        fs::create_dir_all(&worktree).expect("mkdir work");
+
+        let limits = RunLimits {
+            memory_max_mib: 0,
+            cpu_percent: 0,
+            tasks_max: 32,
+        };
+        let tree = make_fake_cgroup_tree(&cg_base, limits);
+        // Replace runs/ with a regular file so create_run fails with ENOTDIR before spawn.
+        fs::remove_dir_all(cg_base.join("runs")).expect("remove runs dir");
+        fs::write(cg_base.join("runs"), "blocked\n").expect("write blocking file");
+
+        let cli_ran = dir.path().join("cli-ran.txt");
+        let cli_path = dir.path().join("sentinel-cli.sh");
+        fs::write(
+            &cli_path,
+            format!("#!/usr/bin/env bash\necho ran > \"{}\"\n", cli_ran.display()),
+        )
+        .expect("write sentinel cli");
+        fs::set_permissions(&cli_path, fs::Permissions::from_mode(0o755)).expect("chmod sentinel cli");
+
+        let task = TaskId::from_str("task-20261218-100000-eeee").expect("task");
+        let run = RunId::from_str("run-20261218-100000-ffff").expect("run");
+        let (_home, engine) = build_engine(&home_dir, &bin_dir, cli_path.to_str().expect("utf8"), Some(tree)).await;
+        let job = sample_job(
+            task.clone(),
+            run,
+            &worktree,
+            CliArgs::try_from(Vec::<String>::new()).expect("args"),
+        );
+
+        let err = engine
+            .run(job, &CancellationToken::new())
+            .await
+            .expect_err("run must fail when cgroup creation fails");
+        assert!(
+            matches!(&err, agent_runtime::run::RunError::CgroupCreate { task: failed_task, .. } if *failed_task == task),
+            "expected RunError::CgroupCreate for {task}, got {err:?}"
+        );
+        assert!(
+            !cli_ran.exists(),
+            "CLI must never be started when cgroup creation fails"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_engine_clears_stale_run_cgroup_marker_before_non_cgroup_run() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_dir = dir.path().join("home");
+        let bin_dir = dir.path().join("bin");
+        let worktree = dir.path().join("work");
+        fs::create_dir_all(&worktree).expect("mkdir work");
+
+        let task = TaskId::from_str("task-20261218-100000-gggg").expect("task");
+        let run = RunId::from_str("run-20261218-100000-hhhh").expect("run");
+        let (home, engine) = build_engine(&home_dir, &bin_dir, &fake_claude(), None).await;
+        let marker = home.task_run_cgroup_file(&task);
+        fs::create_dir_all(marker.parent().expect("parent")).expect("mkdir task");
+        fs::write(&marker, "/sys/fs/cgroup/runs/stale-run\n").expect("write stale marker");
+
+        fs::write(worktree.join(".fake-scenario"), "done\n").expect("write fake scenario");
+        let job = sample_job(
+            task.clone(),
+            run,
+            &worktree,
+            CliArgs::try_from(Vec::<String>::new()).expect("args"),
+        );
+        let verdict = engine
+            .run(job, &CancellationToken::new())
+            .await
+            .expect("non-cgroup run succeeds");
+        assert!(matches!(verdict, RunVerdict::Finished(_)));
+        assert!(
+            !marker.exists(),
+            "stale run-cgroup marker must be cleared before a non-cgroup run"
+        );
+    }
 }
