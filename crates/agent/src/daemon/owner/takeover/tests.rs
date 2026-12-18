@@ -8,7 +8,7 @@ use agent_core::ids::RoundId;
 use agent_core::kinds::Role;
 use agent_core::state::{Crew, Member, MergeMode, NewRun, RoundEnd, RunEnd, State, TaskListText, Team, TeamMembers};
 
-use super::Takeover;
+use super::{Takeover, handed_over};
 use crate::daemon::owner::fixture::{Daemon, pair_state};
 use crate::fixtures::{at, member, normal, repo, run, solo_state, task, team_id};
 
@@ -200,4 +200,31 @@ async fn a_member_past_the_cap_of_an_integration_team_with_an_unsandboxed_lead_s
     let takeover = owner.take_over(&task(2), Role::Member, Trouble::RoundOverdue).unwrap();
 
     assert_eq!(takeover, Takeover::Lead);
+}
+
+#[tokio::test]
+async fn a_swap_is_logged_as_the_humans_swap() {
+    use crate::daemon::owner::fixture::LogEvents;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+    let team = team_id(0);
+    let task = task(2);
+
+    handed_over(&team, &task, "claude-2", "claude-3", Trouble::Swap);
+    handed_over(&team, &task, "claude-2", "claude-3", Trouble::RoundOverdue);
+
+    let rows = logs.named("task_handed_over");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].get("reason").map(String::as_str), Some("swap"));
+    assert_eq!(
+        rows[0].get("message").map(String::as_str),
+        Some("a task is handed over by the human's swap")
+    );
+    assert_eq!(rows[1].get("reason").map(String::as_str), Some("round_overdue"));
+    assert_eq!(
+        rows[1].get("message").map(String::as_str),
+        Some("a task whose runs went bad is handed over")
+    );
 }
