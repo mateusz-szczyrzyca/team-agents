@@ -106,3 +106,45 @@ fn multiple_split_forms_in_one_file_are_refused_whole() {
         Some("No split recorded: approve exactly one split in one questions file.")
     );
 }
+
+#[test]
+fn a_member_answer_with_free_split_words_gets_no_acknowledgement() {
+    let decision = prepare(&working(), Role::Member, &file("Please split this into two"));
+    assert_eq!(decision.plan, None);
+    assert_eq!(decision.acknowledgement, None);
+}
+
+#[test]
+fn a_coordinator_answer_naming_a_split_file_gets_no_acknowledgement() {
+    let decision = prepare(
+        &working(),
+        Role::Coordinator,
+        &file("a) the fix is in split_execution.rs"),
+    );
+    assert_eq!(decision.plan, None);
+    assert_eq!(decision.acknowledgement, None);
+}
+
+#[test]
+fn identifiers_containing_split_are_not_the_word() {
+    for answer in ["splits.rs", "split_proposal", "notice-split-question.md"] {
+        let decision = prepare(&working(), Role::Coordinator, &file(answer));
+        assert_eq!(decision.plan, None);
+        assert_eq!(decision.acknowledgement, None);
+    }
+}
+
+#[test]
+fn the_word_split_with_punctuation_still_counts() {
+    for answer in ["Then split.", "use `split`"] {
+        let decision = prepare(&working(), Role::Coordinator, &file(answer));
+        assert_eq!(decision.plan, None);
+        assert_eq!(
+            decision
+                .acknowledgement
+                .as_ref()
+                .map(|text| text.contains("use the explicit split verdict form")),
+            Some(true)
+        );
+    }
+}
