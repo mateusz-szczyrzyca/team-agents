@@ -80,11 +80,23 @@ struct Asking {
     delegating: HashSet<TaskId>,
 }
 
+/// The shared request read, including failures reported by eligible stuck-member watches.
+#[derive(Debug, Default)]
+enum Observation {
+    /// No request read has completed yet.
+    #[default]
+    Unavailable,
+    /// Open requests read successfully for this look.
+    Available(Asking),
+    /// A failed read retained for reporting in each eligible team's scope.
+    Failed(AskingError),
+}
+
 /// One bus observation shared by every team, and the end of each team's latest delegation stretch.
 #[derive(Debug, Default)]
 pub(super) struct Requests {
-    /// No observation means the bus failed and the sleep watch must use its usual behavior.
-    asking: Option<Asking>,
+    /// The current read; an unavailable or failed read keeps the ordinary whole-team sleep behavior.
+    observation: Observation,
     /// Teams with at least one open delegation at the last successful observation.
     active: HashSet<TeamId>,
     /// When each team's last open delegation was first observed to have ended.
@@ -94,19 +106,26 @@ pub(super) struct Requests {
 impl Requests {
     /// Whether this task owns an open delegation in the current observation.
     pub(super) fn delegates(&self, task: &TaskId) -> bool {
-        self.asking
-            .as_ref()
-            .is_some_and(|asking| asking.delegating.contains(task))
+        match &self.observation {
+            Observation::Available(asking) => asking.delegating.contains(task),
+            Observation::Unavailable | Observation::Failed(_) => false,
+        }
     }
 
     /// Whether the team's worker activity prevents a team-asleep escalation.
     pub(super) fn keeps_awake(&self, team: &TeamId) -> bool {
-        self.asking.is_some() && self.active.contains(team)
+        match self.observation {
+            Observation::Available(_) => self.active.contains(team),
+            Observation::Unavailable | Observation::Failed(_) => false,
+        }
     }
 
     /// The new quiet-time floor, when the bus observation is available.
     pub(super) fn quiet_since(&self, team: &TeamId) -> Option<Timestamp> {
-        self.asking.as_ref().and_then(|_| self.ended.get(team).copied())
+        match self.observation {
+            Observation::Available(_) => self.ended.get(team).copied(),
+            Observation::Unavailable | Observation::Failed(_) => None,
+        }
     }
 }
 
@@ -189,8 +208,25 @@ impl Owner {
             found: &found,
             now,
         };
-        let Some(asking) = self.watch.requests.asking.as_ref() else {
+        let none = Asking::default();
+        if !candidates
+            .iter()
+            .any(|candidate| self.has_step(candidate, &context, &none))
+        {
             return Ok(());
+        }
+        let asking = match &self.watch.requests.observation {
+            Observation::Available(asking) => asking,
+            Observation::Unavailable => return Ok(()),
+            Observation::Failed(error) => {
+                tracing::warn!(
+                    event = LogEvent::BusDown.as_str(),
+                    team = %team_id,
+                    error = %agent_runtime::process::error_chain(error),
+                    "the requests of the bus cannot be read: stuck members are looked at again at the next look"
+                );
+                return Ok(());
+            }
         };
         let steps: Vec<_> = candidates
             .iter()
@@ -288,12 +324,7 @@ impl Owner {
         let asking = match self.open_requests().await {
             Ok(asking) => asking,
             Err(error) => {
-                self.watch.requests.asking = None;
-                tracing::warn!(
-                    event = LogEvent::BusDown.as_str(),
-                    error = %agent_runtime::process::error_chain(&error),
-                    "the requests of the bus cannot be read: sleep watches are looked at again at the next look"
-                );
+                self.watch.requests.observation = Observation::Failed(error);
                 return Ok(());
             }
         };
@@ -315,7 +346,7 @@ impl Owner {
             }
         }
         self.watch.requests.active = active;
-        self.watch.requests.asking = Some(asking);
+        self.watch.requests.observation = Observation::Available(asking);
         Ok(())
     }
 
