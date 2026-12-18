@@ -1160,3 +1160,30 @@ async fn a_member_the_harness_stopped_keeps_a_team_with_an_open_round() {
     assert!(daemon.home.worktree_dir(&repo(), &task(1)).exists());
     assert_eq!(daemon.notifications(), Vec::<String>::new());
 }
+
+#[tokio::test]
+async fn an_idle_removal_returns_before_its_files_are_deleted() {
+    let daemon = Daemon::new(&idle_pair_state(), None);
+    daemon.configure("[limits]\nidle_team_restarts = 0\n");
+    files(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7200));
+
+    owner.check_idle_teams().await.unwrap();
+
+    // The team is out of the state, but the scan hands the sizes and the deletion to a background job, so the owner
+    // is free to answer before the files go.
+    assert_eq!(owner.parts.state.teams().len(), 0);
+    assert_eq!(daemon.state().teams().len(), 0);
+    for n in [1, 2] {
+        assert!(
+            daemon.home.worktree_dir(&repo(), &task(n)).exists(),
+            "worktree of task {n} waits for the removal job"
+        );
+    }
+    assert_eq!(
+        daemon.notifications(),
+        Vec::<String>::new(),
+        "the removal notice waits for the files to go"
+    );
+}
