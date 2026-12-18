@@ -832,3 +832,20 @@ async fn a_completed_worktree_look_records_its_timestamp_for_the_task() {
     owner.remind_to_commit(&task(1)).await;
     assert_eq!(looks.last(&task(1)), Some(crate::fixtures::at(190)));
 }
+
+#[tokio::test]
+async fn a_reminder_due_worktree_look_records_its_timestamp_for_the_task() {
+    let (mut daemon, worktree) = daemon_for("dirty-hold", "[commit_reminder]\nlines = 300\nminutes = 1\n");
+    daemon.start().await;
+    until("the stand-in to leave its work", || worktree.join("dirty.txt").exists()).await;
+
+    daemon.clock.advance(time::Duration::minutes(2));
+    let look_at = agent_core::state::Timestamp::now(&daemon.clock).unwrap();
+    until("the reminder on the bus", || !chats(&daemon).is_empty()).await;
+    std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+    daemon.status_is(1, TaskStatus::Waiting).await;
+    daemon.stop().await.unwrap();
+
+    assert_eq!(chats(&daemon), vec![REMINDER.to_owned()]);
+    assert_eq!(daemon.surroundings.commit_looks.last(&task(1)), Some(look_at));
+}
