@@ -57,9 +57,10 @@ impl CommitLooks {
     }
 
     /// Records that the worktree of `task` was looked at at `at`.
-    pub(super) fn record(&self, _task: TaskId, _at: Timestamp) {
-        // Stub for RED: clears the map instead of recording completed looks.
-        self.looks.send_modify(HashMap::clear);
+    pub(super) fn record(&self, task: TaskId, at: Timestamp) {
+        self.looks.send_modify(|looks| {
+            looks.insert(task, at);
+        });
     }
 
     /// The time the worktree of `task` was last looked at, or `None` before the first completed look.
