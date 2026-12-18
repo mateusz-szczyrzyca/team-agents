@@ -148,3 +148,18 @@ fn the_word_split_with_punctuation_still_counts() {
         );
     }
 }
+
+#[test]
+fn uppercase_and_inflected_split_words_are_refused_from_the_coordinator() {
+    for answer in ["Split it", "SPLIT", "Splits?", "I am splitting it"] {
+        let decision = prepare(&working(), Role::Coordinator, &file(answer));
+        assert_eq!(decision.plan, None);
+        assert_eq!(
+            decision
+                .acknowledgement
+                .as_ref()
+                .map(|text| text.contains("free words do not approve parts")),
+            Some(true)
+        );
+    }
+}
