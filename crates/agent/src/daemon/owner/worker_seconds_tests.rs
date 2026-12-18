@@ -352,3 +352,21 @@ async fn the_stopped_request_goes_to_the_next_try() {
         "the requester's notice does not name the limit: {settle}"
     );
 }
+
+#[tokio::test]
+async fn a_worker_run_below_its_seconds_is_not_stopped() {
+    let (daemon, _scripts, request) = fixture(2, 1, 1, &["glm-1"]);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let worker_task = dispatch(&mut owner, &daemon, &request).await;
+    daemon.clock.advance(time::Duration::milliseconds(999));
+
+    owner.look_after(&team_id(0)).await.unwrap();
+
+    assert!(!owner.cancels.get(&worker_task).unwrap().is_cancelled());
+    assert_eq!(owner.stop_causes.get(&worker_task), None);
+    assert!(owner.in_flight.contains(&worker_task));
+    owner.runs.abort_all();
+    while let Some(joined) = owner.runs.join_next().await {
+        assert!(joined.unwrap_err().is_cancelled());
+    }
+}
