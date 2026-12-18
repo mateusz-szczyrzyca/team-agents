@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.386.0 — 18.12.2026 — PR #999
+
+### Bug fixes
+- [agent] `agent stop <task>` of a worker's task stops the worker's run and its request goes to another worker or back to its requester; before, the command answered that the task is a worker's task and did nothing.
+
 ## agent 0.385.0 · agent-core 0.321.0 · agent-runtime 0.267.0 — 18.12.2026 — PR #997
 
 ### Bug fixes
