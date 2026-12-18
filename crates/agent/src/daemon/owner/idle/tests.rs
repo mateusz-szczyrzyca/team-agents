@@ -1188,24 +1188,78 @@ async fn a_member_the_harness_stopped_keeps_a_team_with_an_open_round() {
 
 #[tokio::test]
 async fn an_idle_removal_returns_before_its_files_are_deleted() {
+    use std::sync::Arc;
+
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::LogLevel;
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Problem, Reader, Reporter, Setup};
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    /// A reporter for this isolated history writer, whose failure must fail the test.
+    #[derive(Debug)]
+    struct TestReporter;
+    impl Reporter for TestReporter {
+        fn report(&self, problem: &Problem) {
+            panic!("history failure: {problem:?}");
+        }
+    }
+
     let daemon = Daemon::new(&idle_pair_state(), None);
     daemon.configure("[limits]\nidle_team_restarts = 0\n");
     files(&daemon);
+    let build = daemon.home.check_build_dir(&task(1));
+    std::fs::create_dir_all(&build).unwrap();
+    std::fs::write(build.join("artifact.bin"), "built\n").unwrap();
+    let history_path = daemon.home.root().join("idle-removal-history.db");
+    let started = History::start(
+        HistoryDb::open(&history_path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TestReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
     let (mut owner, _sinks) = daemon.bare_owner().await;
     daemon.clock.advance(time::Duration::seconds(7200));
 
-    owner.check_idle_teams().await.unwrap();
+    owner.check_idle_teams().with_subscriber(dispatch).await.unwrap();
+    started.writer.close().unwrap();
+    let rows = Reader::open(&history_path).unwrap().daemon_logs().unwrap();
+    let removed: Vec<_> = rows
+        .iter()
+        .filter(|row| row.event().as_str() == "team_removed")
+        .collect();
+    assert!(
+        removed.is_empty(),
+        "no team_removed record before the deletion: {removed:?}"
+    );
 
     // The team is out of the state, but the scan hands the sizes and the deletion to a background job, so the owner
     // is free to answer before the files go.
     assert_eq!(owner.parts.state.teams().len(), 0);
     assert_eq!(daemon.state().teams().len(), 0);
+    assert!(!owner.disk_jobs.is_empty(), "the scan leaves the removal job pending");
     for n in [1, 2] {
+        assert!(
+            owner.pending_removals.contains(&task(n)),
+            "task {n} counts as pending while its files are deleted"
+        );
         assert!(
             daemon.home.worktree_dir(&repo(), &task(n)).exists(),
             "worktree of task {n} waits for the removal job"
         );
     }
+    assert!(build.exists(), "the check build directory waits for the removal job");
     assert_eq!(
         daemon.notifications(),
         Vec::<String>::new(),
