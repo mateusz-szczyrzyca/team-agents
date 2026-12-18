@@ -364,10 +364,8 @@ done
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "Fixes #201 — rewritten in the fix pass\n").unwrap();
     let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-    file.set_times(
-        std::fs::FileTimes::new().set_modified(std::time::SystemTime::from(started.as_utc())),
-    )
-    .unwrap();
+    file.set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::from(started.as_utc())))
+        .unwrap();
     std::fs::write(lead.join(".fake-release-2"), "").unwrap();
     rig.state_where("the item to merge or the lead to be sent back", |state| {
         state.team(&team).is_some_and(|team| {

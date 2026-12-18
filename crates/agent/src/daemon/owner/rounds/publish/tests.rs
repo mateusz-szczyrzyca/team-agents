@@ -14,8 +14,8 @@ use agent_core::config::AbsolutePath;
 use agent_core::ids::RunId;
 use agent_core::state::{CommitId, Findings, Review, ReviewOutcome};
 use agent_core::status::{ReviewVerdict, TaskStatus};
-use serde_json::{Value, json};
 use agent_runtime::git::{CommitIdentity, Git};
+use serde_json::{Value, json};
 
 fn n(value: u32) -> std::num::NonZeroU32 {
     std::num::NonZeroU32::new(value).unwrap()
@@ -1628,11 +1628,14 @@ fn write_description(daemon: &Daemon, task: &TaskId, modified: SystemTime) {
     let path = daemon
         .home
         .task_dir(task)
-        .join(crate::daemon::pr::description::lead_description_file(Some("1.1".parse().unwrap())));
+        .join(crate::daemon::pr::description::lead_description_file(Some(
+            "1.1".parse().unwrap(),
+        )));
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "description\n").unwrap();
     let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-    file.set_times(std::fs::FileTimes::new().set_modified(modified)).unwrap();
+    file.set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
 }
 
 #[tokio::test]
