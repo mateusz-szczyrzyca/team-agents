@@ -154,9 +154,17 @@ impl Owner {
     /// worker's task whose request is being served.
     fn stop_worker_task(&mut self, task: &TaskId) -> Option<Result<(Reply, String), Failure>> {
         let served = self.serving.get(task)?.clone();
-        if let Some(cancel) = self.cancels.get(task) {
-            cancel.cancel();
-        }
+        let Some(cancel) = self.cancels.get(task) else {
+            return Some(Err(Failure {
+                kind: FailureKind::Conflict,
+                message: format!(
+                    "the worker's run of request H{} of {} has not started yet: nothing was stopped",
+                    served.request.number(),
+                    served.requester
+                ),
+            }));
+        };
+        cancel.cancel();
         self.stop_causes.insert(task.clone(), StopCause::Human);
         self.request_stops.insert(task.clone());
         Some(Ok((
