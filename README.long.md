@@ -1810,6 +1810,8 @@ The summary's GitHub tasks and accounts line reports the access policy: `github:
 `github: agents read` or `github: agents none`. In inherit mode it warns `agents hold the daemon's GitHub token`
 when configured agent or account credentials match `github_token`; the comparison covers configured values only,
 not the daemon's inherited environment. Credential values are never shown.
+The summary's `run limits:` line reports the per-run cgroup limits (`[limits] run_*`) and whether the daemon applied
+them (`run limits: <limits> (applied: <base>)`, `run limits: not applied (<reason>)`, or `run limits: none`).
 
 The summary has a section `## Accounts` before the machine's: each account of `agents.toml` with its owner, the agents
 and investigators that run with it, the names of the variables of its `env` and the names of the variables of its
@@ -2314,6 +2316,9 @@ A task whose newest run left no note shows neither line, and an older run's note
 Every call of the run's `commit-msg` hook also leaves a line in `commit-guard-calls` in the run's directory (`guard 86`,
 `skipped other-repo` or `skipped no-agent`). `agent status` does not show it: it is the evidence to read when a commit got
 past the guard and the run left no `commit-guard-off` note.
+
+While a task runs with per-run cgroup limits applied (`[limits] run_*`), `agent status <task>` also prints a
+`cgroup: <dir>` line after `sandbox:` naming the run's cgroup directory.
 
 The line of a reviewer says what it did or does, from the record of the team's investigators, instead of the one word of
 its status (a reviewer that waits between its reviews said only `waiting`):
