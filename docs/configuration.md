@@ -266,7 +266,8 @@ was reminded and how many calls of Serena it made after.
 | Key | Default | Meaning |
 |---|---|---|
 | `watchdog.hang_minutes` | `30` | no activity for this long: the run is killed and resumed from its session |
-| `watchdog.hang_strikes` | `3` | this many hangs in a row without progress: the task is marked hung |
+| `watchdog.hang_strikes` | `3` | this many hangs in a row without progress: the task is marked hung
+| `watchdog.loop_failures` | `30` | this many failed ends of one same call in a row (same command, file edit or tool call), with no call ending well in between: the run is stopped and counted as a hang. `0` turns the check off |
 | `watchdog.asleep_minutes` | `5` | every task of a team sleeps this long with an item unfinished: the lead is woken and told that nobody works; after two such wake-ups the human is told |
 | `watchdog.nothing_wake_minutes` | `5` | a round that waits for nothing (no run going, nobody owes a step) stands this long: a sleeping member of the round is woken (else the lead); again every 10 minutes, at most 3 times, then the human is told once |
 | `limits.max_turns` | `300` | positive per-run turn budget, passed as `--max-turns` to Claude Code; CLIs without a turn limit ignore it |
