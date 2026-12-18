@@ -1024,18 +1024,6 @@ fn answered_number(entry: &agent_core::log::LogEntry) -> Option<std::num::NonZer
                 None
             }
         },
-        serde_json::Value::Number(num) => match num.as_u64().map(u32::try_from) {
-            Some(Ok(n)) if n > 0 => std::num::NonZeroU32::new(n),
-            Some(Ok(_) | Err(_)) | None => {
-                tracing::warn!(
-                    event = LogEvent::HistoryRecordIncomplete.as_str(),
-                    id = entry.id(),
-                    value = %num,
-                    "ignoring a questions_answered log row whose numeric number field is out of range"
-                );
-                None
-            }
-        },
         other => {
             tracing::warn!(
                 event = LogEvent::HistoryRecordIncomplete.as_str(),
@@ -1058,7 +1046,7 @@ async fn collect_round_answered_files(
     }
     let read = tokio::task::spawn_blocking(move || {
         let reader = agent_runtime::history::Reader::open(&history_path)?;
-        let mut answered = Vec::new();
+        let mut candidates = Vec::new();
         for round_id in rounds {
             let Some(opening) = reader.round(&round_id)? else {
                 continue;
@@ -1075,33 +1063,22 @@ async fn collect_round_answered_files(
                     if entry.event() != LogEvent::QuestionsAnswered || entry.at() < opened_at {
                         continue;
                     }
-                    let Some(number) = answered_number(&entry) else {
-                        continue;
-                    };
-                    answered.push(AnsweredFile {
-                        at: entry.at(),
-                        log_id: entry.id(),
-                        task: task.clone(),
-                        number,
-                    });
+                    candidates.push((task.clone(), entry));
                 }
             }
         }
-        answered.sort_by_key(|entry| (entry.at, entry.log_id));
-        let mut seen = std::collections::BTreeSet::new();
-        answered.retain(|entry| seen.insert((entry.task.clone(), entry.number)));
-        Ok::<_, agent_runtime::history::ReadError>(answered)
+        Ok::<_, agent_runtime::history::ReadError>(candidates)
     })
     .await;
-    match read {
-        Ok(Ok(files)) => files,
+    let candidates = match read {
+        Ok(Ok(entries)) => entries,
         Ok(Err(error)) => {
             tracing::warn!(
                 event = LogEvent::HistoryRecordIncomplete.as_str(),
                 error = %agent_runtime::process::error_chain(&error),
                 "cannot read the round's answered questions from history: omitting the human's answers section"
             );
-            Vec::new()
+            return Vec::new();
         }
         Err(error) => {
             tracing::warn!(
@@ -1109,9 +1086,25 @@ async fn collect_round_answered_files(
                 error = %agent_runtime::process::error_chain(&error),
                 "the read of the round's answered questions failed: omitting the human's answers section"
             );
-            Vec::new()
+            return Vec::new();
         }
+    };
+    let mut answered = Vec::new();
+    for (task, entry) in candidates {
+        let Some(number) = answered_number(&entry) else {
+            continue;
+        };
+        answered.push(AnsweredFile {
+            at: entry.at(),
+            log_id: entry.id(),
+            task,
+            number,
+        });
     }
+    answered.sort_by_key(|entry| (entry.at, entry.log_id));
+    let mut seen = std::collections::BTreeSet::new();
+    answered.retain(|entry| seen.insert((entry.task.clone(), entry.number)));
+    answered
 }
 
 /// Formats one human answer's verdict, cutting after [`MAX_HUMAN_VERDICT_CHARS`] characters with `…`.

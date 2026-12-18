@@ -463,6 +463,35 @@ impl ReviewAnswersRig {
             .unwrap();
     }
 
+    /// Records a `questions_answered` daemon log row with a raw JSON `number` field value.
+    fn record_answered_raw(
+        &mut self,
+        task_id: agent_core::ids::TaskId,
+        number: serde_json::Value,
+        logged_at: Timestamp,
+    ) {
+        use agent_core::history::Cut;
+        use agent_core::log::{LogRecord, LogTaskScope};
+        use agent_runtime::history::Store;
+        use std::collections::BTreeMap;
+
+        let mut fields = BTreeMap::new();
+        fields.insert("number".to_owned(), number);
+        fields.insert("channel".to_owned(), serde_json::json!("agent answer"));
+        self.history
+            .write_logs(&[LogRecord {
+                at: logged_at,
+                module: "agent::daemon::owner::answers".to_owned(),
+                event: LogEvent::QuestionsAnswered,
+                team: None,
+                task: Some(LogTaskScope::new(task_id, None)),
+                message: "the questions are answered".to_owned(),
+                fields,
+                cut: Cut::default(),
+            }])
+            .unwrap();
+    }
+
     /// Writes `records/<task>/questions-<number>.md` in the temporary `AGENTS_HOME`.
     fn write_questions(&self, task_id: &agent_core::ids::TaskId, number: u32, content: &str) {
         let number = std::num::NonZeroU32::new(number).unwrap();
@@ -668,5 +697,88 @@ async fn a_first_review_request_lists_answers_in_order_and_truncates_long_verdic
     assert!(
         text.find(&first_line).unwrap() < text.find(&second_line).unwrap(),
         "answers must appear in the order answered:\n{text}"
+    );
+}
+
+#[tokio::test]
+async fn an_answer_at_the_round_opening_time_is_listed() {
+    use crate::fixtures::{at, task};
+
+    let mut rig = ReviewAnswersRig::new(true);
+    rig.record_run(1, task(2), Role::Member, at(100));
+    rig.record_answered(task(2), Some(1), at(100));
+    rig.write_questions(&task(2), 1, "# Questions\n\n## 1. Opening boundary?\n**Verdict:** a)\n");
+
+    let text = rig.request().await;
+
+    assert!(text.contains("# THE HUMAN'S ANSWERS IN THIS ROUND"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "- {} questions-1, question 1: Opening boundary? — a)",
+            task(2)
+        )),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn an_unparseable_answers_file_leaves_the_request_whole() {
+    use crate::fixtures::{at, task};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let mut rig = ReviewAnswersRig::new(true);
+    rig.record_run(1, task(2), Role::Member, at(110));
+    rig.record_answered(task(2), Some(1), at(120));
+    rig.write_questions(&task(2), 1, "not a valid questions file\n");
+
+    let logged = Logged::default();
+    let _installed = tracing::subscriber::set_default(tracing_subscriber::registry().with(logged.clone()));
+
+    let text = rig.request().await;
+
+    assert!(text.contains("# VERIFY THE FINDINGS"), "{text}");
+    assert!(!text.contains("# THE HUMAN'S ANSWERS IN THIS ROUND"), "{text}");
+    let events: Vec<_> = logged
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(event, _)| event.clone())
+        .collect();
+    assert!(
+        events
+            .iter()
+            .any(|event| event == LogEvent::QuestionsFileInvalid.as_str()),
+        "expected QuestionsFileInvalid warning, got {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_answered_number_is_ignored_with_a_warning() {
+    use crate::fixtures::{at, task};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let mut rig = ReviewAnswersRig::new(true);
+    rig.record_run(1, task(2), Role::Member, at(110));
+    rig.record_answered_raw(task(2), serde_json::json!("0"), at(120));
+    rig.record_answered_raw(task(2), serde_json::json!(true), at(121));
+
+    let logged = Logged::default();
+    let _installed = tracing::subscriber::set_default(tracing_subscriber::registry().with(logged.clone()));
+
+    let text = rig.request().await;
+
+    assert!(text.contains("# VERIFY THE FINDINGS"), "{text}");
+    assert!(!text.contains("# THE HUMAN'S ANSWERS IN THIS ROUND"), "{text}");
+    let incomplete_count = logged
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(event, _)| event == LogEvent::HistoryRecordIncomplete.as_str())
+        .count();
+    assert_eq!(
+        incomplete_count, 2,
+        "expected two HistoryRecordIncomplete warnings for invalid string and non-string number fields"
     );
 }
