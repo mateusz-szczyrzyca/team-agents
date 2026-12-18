@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use agent_core::cgroup::{
-    CgroupParseError, Controller, LimitFormatError, RunLimits, check_own_cgroup, missing_controllers,
+    CgroupParseError, Controller, LimitFormatError, OwnCgroup, RunLimits, check_own_cgroup, missing_controllers,
     parse_cgroup_populated, parse_cgroup_procs, parse_memory_oom_kill, parse_pids_max_events, parse_proc_self_cgroup,
     run_cgroup_name,
 };
@@ -234,7 +234,9 @@ pub fn setup_tree_with_wait(
 ) -> SetupOutcome {
     match try_setup_tree(base, self_pid, limits, max_polls, on_poll) {
         Ok(tree) => SetupOutcome::Applied(tree),
-        Err(reason) => SetupOutcome::NotApplied { reason },
+        Err(err) => SetupOutcome::NotApplied {
+            reason: format_error_chain(&err),
+        },
     }
 }
 
@@ -271,6 +273,94 @@ pub fn join_self_with_oom_path(cgroup_dir: &Path, oom_score_adj_path: &Path) -> 
     Ok(())
 }
 
+/// Why setting up the daemon's cgroup v2 tree did not succeed.
+#[derive(Debug, Error)]
+enum SetupError {
+    /// All configured limits are zero.
+    #[error("no run limits configured")]
+    NoLimits,
+    /// Reading a cgroup control file or directory failed.
+    #[error("cannot read {path:?}")]
+    Read {
+        /// Path being read.
+        path: PathBuf,
+        /// Underlying OS error.
+        #[source]
+        source: io::Error,
+    },
+    /// Parsing `<base>/cgroup.procs` failed.
+    #[error("invalid {path:?}")]
+    ParseProcs {
+        /// Path to `cgroup.procs`.
+        path: PathBuf,
+        /// Parse error.
+        #[source]
+        source: CgroupParseError,
+    },
+    /// Other processes share the daemon's cgroup.
+    #[error("the daemon shares its cgroup with {other_count} other processes")]
+    Shared {
+        /// Number of PIDs other than the daemon and PID `1`.
+        other_count: usize,
+    },
+    /// One or more required controllers are missing from `<base>/cgroup.controllers`.
+    #[error("missing cgroup controllers: {names}")]
+    MissingControllers {
+        /// Comma-separated list of missing controller names.
+        names: String,
+    },
+    /// Creating a child cgroup directory (`daemon/` or `runs/`) failed.
+    #[error("cannot create {path:?}")]
+    CreateDir {
+        /// Directory being created.
+        path: PathBuf,
+        /// Underlying OS error.
+        #[source]
+        source: io::Error,
+    },
+    /// Writing a cgroup control file (`cgroup.subtree_control`) failed.
+    #[error("cannot write {path:?}")]
+    Write {
+        /// Control file being written.
+        path: PathBuf,
+        /// Underlying OS error.
+        #[source]
+        source: io::Error,
+    },
+    /// Moving a PID into `<base>/daemon/cgroup.procs` failed.
+    #[error("cannot move PID {pid} to {path:?}")]
+    MovePid {
+        /// PID being moved.
+        pid: u32,
+        /// Path to `<base>/daemon/cgroup.procs`.
+        path: PathBuf,
+        /// Underlying OS error.
+        #[source]
+        source: io::Error,
+    },
+    /// Inspecting an entry inside `<base>/runs/` failed.
+    #[error("cannot inspect {path:?}")]
+    InspectEntry {
+        /// Entry path being inspected.
+        path: PathBuf,
+        /// Underlying OS error.
+        #[source]
+        source: io::Error,
+    },
+}
+
+/// Formats an error with its full `source()` chain separated by `": "`.
+fn format_error_chain(err: &dyn std::error::Error) -> String {
+    let mut out = err.to_string();
+    let mut current = err.source();
+    while let Some(source) = current {
+        out.push_str(": ");
+        out.push_str(&source.to_string());
+        current = source.source();
+    }
+    out
+}
+
 /// Inner fallible implementation of [`setup_tree_with_wait`].
 fn try_setup_tree(
     base: &Path,
@@ -278,40 +368,54 @@ fn try_setup_tree(
     limits: RunLimits,
     max_polls: usize,
     mut on_poll: impl FnMut(&Path, usize),
-) -> Result<CgroupTree, String> {
+) -> Result<CgroupTree, SetupError> {
     if limits.is_empty() {
-        return Err("no run limits configured".to_owned());
+        return Err(SetupError::NoLimits);
     }
     let procs_path = base.join("cgroup.procs");
-    let procs_text =
-        fs::read_to_string(&procs_path).map_err(|e| format!("cannot read {}: {e}", procs_path.display()))?;
-    let pids = parse_cgroup_procs(&procs_text).map_err(|e| format!("invalid {}: {e}", procs_path.display()))?;
-    if let Some(reason) = check_own_cgroup(&pids, self_pid).shared_reason() {
-        return Err(reason);
+    let procs_text = fs::read_to_string(&procs_path).map_err(|source| SetupError::Read {
+        path: procs_path.clone(),
+        source,
+    })?;
+    let pids = parse_cgroup_procs(&procs_text).map_err(|source| SetupError::ParseProcs {
+        path: procs_path,
+        source,
+    })?;
+    match check_own_cgroup(&pids, self_pid) {
+        OwnCgroup::Owned => {}
+        OwnCgroup::Shared { other_count } => return Err(SetupError::Shared { other_count }),
     }
 
     let needed = limits.needed_controllers();
     let controllers_path = base.join("cgroup.controllers");
-    let available = fs::read_to_string(&controllers_path)
-        .map_err(|e| format!("cannot read {}: {e}", controllers_path.display()))?;
+    let available = fs::read_to_string(&controllers_path).map_err(|source| SetupError::Read {
+        path: controllers_path,
+        source,
+    })?;
     let missing = missing_controllers(&available, &needed);
     if !missing.is_empty() {
         let names = missing.iter().map(|c| c.as_str()).collect::<Vec<_>>().join(", ");
-        return Err(format!("missing cgroup controllers: {names}"));
+        return Err(SetupError::MissingControllers { names });
     }
 
     let daemon_dir = base.join("daemon");
-    create_dir_if_missing(&daemon_dir).map_err(|e| format!("cannot create {}: {e}", daemon_dir.display()))?;
+    create_dir_if_missing(&daemon_dir).map_err(|source| SetupError::CreateDir {
+        path: daemon_dir.clone(),
+        source,
+    })?;
     move_pids(&daemon_dir.join("cgroup.procs"), &pids)?;
 
     let enable = Controller::enable_line(&needed);
     let base_sub = base.join("cgroup.subtree_control");
-    fs::write(&base_sub, &enable).map_err(|e| format!("cannot write {}: {e}", base_sub.display()))?;
+    fs::write(&base_sub, &enable).map_err(|source| SetupError::Write { path: base_sub, source })?;
 
     let runs_dir = base.join("runs");
-    create_dir_if_missing(&runs_dir).map_err(|e| format!("cannot create {}: {e}", runs_dir.display()))?;
+    create_dir_if_missing(&runs_dir).map_err(|source| SetupError::CreateDir {
+        path: runs_dir.clone(),
+        source,
+    })?;
     let runs_sub = runs_dir.join("cgroup.subtree_control");
-    fs::write(&runs_sub, &enable).map_err(|e| format!("cannot write {}: {e}", runs_sub.display()))?;
+    fs::write(&runs_sub, &enable).map_err(|source| SetupError::Write { path: runs_sub, source })?;
 
     cleanup_leftovers(&runs_dir, max_polls, &mut on_poll)?;
     Ok(CgroupTree {
@@ -322,36 +426,55 @@ fn try_setup_tree(
 }
 
 /// Moves `pids` into `daemon_procs`, ignoring `ESRCH` for processes that exited mid-move.
-fn move_pids(daemon_procs: &Path, pids: &[u32]) -> Result<(), String> {
+fn move_pids(daemon_procs: &Path, pids: &[u32]) -> Result<(), SetupError> {
     let esrch = rustix::io::Errno::SRCH.raw_os_error();
     for &pid in pids {
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(daemon_procs)
-            .map_err(|e| format!("cannot open {}: {e}", daemon_procs.display()))?;
+            .map_err(|source| SetupError::MovePid {
+                pid,
+                path: daemon_procs.to_path_buf(),
+                source,
+            })?;
         let write_res = writeln!(file, "{pid}").and_then(|()| file.flush());
-        if let Err(err) = write_res
-            && err.raw_os_error() != Some(esrch)
+        if let Err(source) = write_res
+            && source.raw_os_error() != Some(esrch)
         {
-            return Err(format!("cannot move PID {pid} to {}: {err}", daemon_procs.display()));
+            return Err(SetupError::MovePid {
+                pid,
+                path: daemon_procs.to_path_buf(),
+                source,
+            });
         }
     }
     Ok(())
 }
 
 /// Kills any populated leftover run cgroups under `runs_dir` and removes every leftover directory.
-fn cleanup_leftovers(runs_dir: &Path, max_polls: usize, on_poll: &mut impl FnMut(&Path, usize)) -> Result<(), String> {
-    let entries = fs::read_dir(runs_dir).map_err(|e| format!("cannot read {}: {e}", runs_dir.display()))?;
+fn cleanup_leftovers(
+    runs_dir: &Path,
+    max_polls: usize,
+    on_poll: &mut impl FnMut(&Path, usize),
+) -> Result<(), SetupError> {
+    let entries = fs::read_dir(runs_dir).map_err(|source| SetupError::Read {
+        path: runs_dir.to_path_buf(),
+        source,
+    })?;
     for entry in entries {
-        let entry = entry.map_err(|e| format!("cannot read entry in {}: {e}", runs_dir.display()))?;
-        let file_type = entry
-            .file_type()
-            .map_err(|e| format!("cannot inspect {}: {e}", entry.path().display()))?;
+        let entry = entry.map_err(|source| SetupError::Read {
+            path: runs_dir.to_path_buf(),
+            source,
+        })?;
+        let dir = entry.path();
+        let file_type = entry.file_type().map_err(|source| SetupError::InspectEntry {
+            path: dir.clone(),
+            source,
+        })?;
         if !file_type.is_dir() {
             continue;
         }
-        let dir = entry.path();
         if let Err(err) = remove_leftover_run(&dir, max_polls, |attempt| on_poll(&dir, attempt)) {
             // A stuck leftover from an earlier daemon does not stop new runs from using the tree.
             tracing::warn!(path = %dir.display(), error = %err, "failed to remove leftover run cgroup");
