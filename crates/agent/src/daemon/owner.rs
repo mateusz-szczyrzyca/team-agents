@@ -2410,7 +2410,7 @@ impl Owner {
                 }
                 cause
             } else {
-                None
+                self.stop_causes.get(&task).copied()
             };
             owned = self.settle_owned_run(&task, &run_id, &outcome, stop_cause).await?;
         }

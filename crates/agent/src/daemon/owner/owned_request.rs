@@ -79,7 +79,9 @@ impl Owner {
         let interrupted = matches!(outcome, Outcome::Verdict(verdict)
             if matches!(verdict.as_ref(), RunVerdict::Interrupted { .. }));
         let stopped_for_seconds = interrupted && stop_cause == Some(StopCause::WorkerSeconds);
-        let owned = if ending == agent_core::decide::worker_result::WorkerEnding::NoStatus && !stopped_for_seconds {
+        let owned = if stopped_for_seconds {
+            self.settle_stopped_request(task, run_id, summary).await?
+        } else if ending == WorkerEnding::NoStatus {
             let cause = match outcome {
                 Outcome::Verdict(verdict) => match verdict.as_ref() {
                     RunVerdict::Finished(run) => match &run.classified.end {
@@ -106,6 +108,39 @@ impl Owner {
             self.observe_owned_request(task, run_id, ending, summary).await?
         };
         Ok(owned)
+    }
+
+    /// Settles a seconds-stopped request through the wrong-result path, with or without a recovery journal.
+    async fn settle_stopped_request(
+        &mut self,
+        task: &TaskId,
+        run_id: &RunId,
+        summary: String,
+    ) -> Result<bool, OwnerError> {
+        let Some(served) = self.serving.get(task).cloned() else {
+            return Ok(false);
+        };
+        if self
+            .owned_journal(&served.requester_task, served.request)
+            .await?
+            .is_some()
+        {
+            return self
+                .observe_owned_request(task, run_id, WorkerEnding::NoStatus, summary)
+                .await;
+        }
+        let Some(team) = self
+            .parts
+            .state
+            .find_task(&served.requester_task)
+            .map(|found| found.team.id().clone())
+        else {
+            return Ok(false);
+        };
+        self.keep_stopped_result(&team, &served, task, summary).await?;
+        self.serving.remove(task);
+        self.look_at(&team);
+        Ok(true)
     }
 
     /// Retries startup reconciliation without making a bus outage fatal to unrelated tasks.

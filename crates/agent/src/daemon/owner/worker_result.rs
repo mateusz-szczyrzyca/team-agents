@@ -151,9 +151,26 @@ impl Owner {
         worker_task: &TaskId,
         summary: String,
     ) -> Result<(), PendingError> {
+        let pending = self.pending_for(team, served, worker_task, summary, Stage::Ended)?;
+        let task_dir = self.parts.store.home().task_dir(worker_task);
+        if let Err(source) = std::fs::create_dir_all(&task_dir) {
+            return Err(PendingError::Write { path: task_dir, source });
+        }
+        write_pending(&task_dir, &pending)
+    }
+
+    /// The pending result of `served` at `stage`, with the seconds its run lasted so far.
+    fn pending_for(
+        &self,
+        team: &TeamId,
+        served: &Served,
+        worker_task: &TaskId,
+        summary: String,
+        stage: Stage,
+    ) -> Result<Pending, PendingError> {
         let now = Timestamp::now(&self.parts.clock).map_err(PendingError::Clock)?;
         let elapsed = now.as_utc() - served.started.as_utc();
-        let pending = Pending {
+        Ok(Pending {
             request: served.request,
             team: team.clone(),
             requester: served.requester.clone(),
@@ -163,13 +180,69 @@ impl Owner {
             summary,
             run_seconds: u64::try_from(elapsed.whole_seconds()).unwrap_or(0),
             base: served.base.clone(),
-            stage: Stage::Ended,
+            stage,
+        })
+    }
+
+    /// Keeps the request of a seconds-stopped run without a recovery journal as a wrong result for the next look.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the clock or the bus cannot be read or the file cannot be written.
+    pub(super) async fn keep_stopped_result(
+        &mut self,
+        team: &TeamId,
+        served: &Served,
+        worker_task: &TaskId,
+        summary: String,
+    ) -> Result<(), OwnerError> {
+        let mut pending = self.pending_for(team, served, worker_task, summary, Stage::Ended)?;
+        let step = match self.parts.bus.helper_work(served.request).await {
+            Ok(work) => work.step,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::BusDown.as_str(),
+                    request = %served.request,
+                    error = %error_chain(&error),
+                    "the step of a stopped worker request cannot be read: the requester is told without it"
+                );
+                None
+            }
+        };
+        let checked = Checked {
+            step,
+            files: Vec::new(),
+            head: None,
+            committed: false,
+            outside: Vec::new(),
+            found: None,
+        };
+        let limit = self.parts.settings.config.workers().seconds();
+        let mut facts = facts_of(&checked, pending.run_seconds, limit);
+        facts.ending = WorkerEnding::NoStatus;
+        facts.past_seconds = true;
+        let tried = self.try_of(&pending);
+        facts.try_number = tried.number;
+        facts.tries = self.parts.settings.config.workers().tries();
+        facts.elsewhere = self.elsewhere_of(&pending).await;
+        let settlement = match decide(&facts) {
+            Verdict::GiveToAnother { wrong } => {
+                self.wrong_settlement(&pending, reasons_of(&checked, &wrong, limit), true)
+            }
+            Verdict::Return { wrong } => self.wrong_settlement(&pending, reasons_of(&checked, &wrong, limit), false),
+            Verdict::Accept => {
+                self.wrong_settlement(&pending, reasons_of(&checked, &[Wrong::PastSeconds], limit), false)
+            }
+        };
+        pending.stage = Stage::Settled {
+            checked: Box::new(checked),
+            settlement,
         };
         let task_dir = self.parts.store.home().task_dir(worker_task);
         if let Err(source) = std::fs::create_dir_all(&task_dir) {
-            return Err(PendingError::Write { path: task_dir, source });
+            return Err(PendingError::Write { path: task_dir, source }.into());
         }
-        write_pending(&task_dir, &pending)
+        write_pending(&task_dir, &pending)?;
+        Ok(())
     }
 
     /// The worktree of `task`, a task of `team`, as an absolute path; `None` when the team or the path is not there.
