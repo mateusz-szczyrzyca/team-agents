@@ -605,6 +605,9 @@ fn crew_state(run_id: &agent_core::ids::RunId) -> State {
         .1
         .transition(TaskStatus::Running)
         .unwrap();
+    let (_, mut second_worker) = state.find_task_mut(&task(4)).unwrap();
+    second_worker.transition(TaskStatus::Running).unwrap();
+    second_worker.transition(TaskStatus::Waiting).unwrap();
     state
 }
 
@@ -771,9 +774,13 @@ async fn a_crew_worker_run_past_its_seconds_returns_the_past_seconds_reason() {
     assert!(summaries.contains(reason), "the requester's summary does not name the limit: {summaries}");
     let sends = std::fs::read_to_string(scripts.path().join("send.log")).unwrap_or_default();
     assert!(sends.contains(reason), "the requester's notice does not name the limit: {sends}");
+    let dispatched: Vec<_> = events
+        .named("request_delegated")
+        .into_iter()
+        .filter(|fields| fields.contains_key("team"))
+        .collect();
     assert!(
-        events.named("request_delegated").is_empty(),
-        "the crew request was given again: {:?}",
-        events.named("request_delegated")
+        dispatched.is_empty(),
+        "the crew request was given again: {dispatched:?}"
     );
 }
