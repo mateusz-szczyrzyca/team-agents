@@ -383,7 +383,7 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `run_ended_without_status` | `warn` | A model CLI run cannot start, ends without reporting a status or a reviewer's verdict, or fails. |
 | `run_no_tool_retry` | `info` | The first failed run of a session called no tool and is retried once in a new session (`task`, `agent`, `cli`, `model`). |
 | `run_no_tool_failed` | `warn` | The retry also failed without a tool call; check this agent's CLI and model configuration before giving it more work (`task`, `agent`, `cli`, `model`). |
-| `run_hung` | `warn` | The hang watchdog stops a silent run, or process cleanup cannot kill or reap a process so that its end is known. |
+| `run_hung` | `warn` | The hang watchdog stops a silent run, or process cleanup cannot kill or reap a process so that its end is known; also logged with `cause = "repeated_failure"`, `label` and `failures` when a run repeats one failing call `[watchdog] loop_failures` times. |
 | `run_quota_exhausted` | `warn` | A run stops because its model quota is exhausted. |
 | `run_rate_limited` | `warn` | A run stops because of a rate limit. |
 | `bus_down` | `warn` | An `agentbus` operation fails and what waits for it is retried or dropped; also a member that did not read the message it was woken for `limits.wake_ups_per_message` times is not woken for it again (`task`, `message_id`, `from`, `wake_ups`). |
