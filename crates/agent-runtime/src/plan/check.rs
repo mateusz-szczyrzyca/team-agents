@@ -366,11 +366,14 @@ pub const LOCK_WAIT_NOT_JUDGED: &str = "not judged: waited ";
 const LOCK_MARK_TICK: Duration = Duration::from_secs(1);
 
 /// The wait mark of a command check: the file that its environment names as `TEST_LOCK_MARK`, or `None` for a command
-/// that is not given one, which keeps the plain time bound.
+/// that is not given one, which keeps the plain time bound. When the environment names it more than once, the last
+/// value wins, as it does in the command's environment (`prepare_process_spec_with_script`), so the watcher and the
+/// child read the same file.
 fn lock_mark<'a>(context: &CheckContext<'a>) -> Option<&'a Path> {
     context
         .envs
         .iter()
+        .rev()
         .find(|(name, _)| name.as_str() == TEST_LOCK_MARK_VARIABLE)
         .map(|(_, value)| Path::new(value.as_str()))
 }
