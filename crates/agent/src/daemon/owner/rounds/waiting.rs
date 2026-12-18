@@ -723,6 +723,14 @@ impl Owner {
                 // The item's holder asked for a gate that has not been answered yet: the round waits for that gate.
                 Some(Obligation::Gate)
             }
+            Some(ItemPhase::InProgress { .. } | ItemPhase::Fixing { .. })
+                if round
+                    .item()
+                    .and_then(|id| Self::holder_task_of_item(team, id))
+                    .is_some_and(|holder| self.watch.requests.delegates(&holder)) =>
+            {
+                Some(Obligation::Worker)
+            }
             Some(ItemPhase::InProgress { .. } | ItemPhase::Fixing { .. }) | None
                 if !matches!(
                     lead.runs().last().map(agent_core::state::Run::state),

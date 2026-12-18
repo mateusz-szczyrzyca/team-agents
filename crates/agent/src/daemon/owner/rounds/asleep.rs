@@ -358,6 +358,9 @@ impl Owner {
         team_id: &TeamId,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
+        if self.watch.requests.keeps_awake(team_id) {
+            return Ok(());
+        }
         let Some(found) = self.look_at_sleep(team_id) else {
             return Ok(());
         };
@@ -374,6 +377,11 @@ impl Owner {
         let Some(quiet_since) = found.quiet_since else {
             return Ok(());
         };
+        let quiet_since = self
+            .watch
+            .requests
+            .quiet_since(team_id)
+            .map_or(quiet_since, |ended| ended.max(quiet_since));
         let now = Timestamp::now(&self.parts.clock)?;
         let quiet_for = std::time::Duration::try_from(now.as_utc() - quiet_since.as_utc()).unwrap_or_default();
         let woken = self.parts.state.escalations().asleep_wakes(team_id);

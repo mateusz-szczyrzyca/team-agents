@@ -139,6 +139,8 @@ impl Pulls {
 /// been told.
 #[derive(Debug, Default)]
 pub(super) struct PullWatch {
+    /// Shared bus requests and the quiet-time floor after each team finishes its delegated work.
+    requests: stuck::Requests,
     /// Rounds whose missing scheduling obligation was already logged as an error.
     unowned: HashSet<agent_core::ids::RoundId>,
     /// Bounded recovery episodes for rounds without a scheduling obligation.
