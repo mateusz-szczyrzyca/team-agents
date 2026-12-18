@@ -1621,7 +1621,7 @@ impl Owner {
         let now = Timestamp::now(&self.parts.clock)?;
         let account_blocked = self.account_blocked_waiting(&waiting, now);
         let mut queued = self.startable(waiting, now);
-        queued.extend(self.hand_over_held_tasks(account_blocked, now).await?);
+        queued.extend(self.hand_over_held_tasks(account_blocked, now).await);
         if queued.is_empty() {
             return Ok(());
         }

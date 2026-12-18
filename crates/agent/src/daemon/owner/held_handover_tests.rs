@@ -359,3 +359,46 @@ async fn exhausted_replacements_keep_a_held_task_waiting() {
     assert_eq!(found.member.status(), TaskStatus::Queued);
     assert!(matches!(deliveries.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
 }
+
+#[tokio::test]
+async fn a_failing_held_handover_does_not_abort_the_rest_of_the_pass() {
+    let mut state = pair_state();
+    put_to_sleep(&mut state, &task(1));
+    hold_account(&mut state, "held-acct", at(TWO_DAYS));
+    let daemon = Daemon::new(&state, None);
+    write_config(&daemon, &held_team_config("\"codex-free\""));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut deliveries = capture_notices(&mut owner);
+
+    // First entry names a task not present in state so `locate` fails; the second entry must still be handed over.
+    let blocked = vec![
+        (
+            agent_core::decide::slot::Queued {
+                task: task(59),
+                team: team_id(0),
+                agent: "claude-2".parse().unwrap(),
+                tier: agent_core::kinds::Tier::Normal,
+            },
+            at(TWO_DAYS),
+        ),
+        (
+            agent_core::decide::slot::Queued {
+                task: task(2),
+                team: team_id(0),
+                agent: "claude-2".parse().unwrap(),
+                tier: agent_core::kinds::Tier::Normal,
+            },
+            at(TWO_DAYS),
+        ),
+    ];
+
+    let handed = owner.hand_over_held_tasks(blocked, at(0)).await;
+
+    assert_eq!(handed.len(), 1);
+    assert_eq!(handed[0].task, task(2));
+    assert_eq!(handed[0].agent.as_str(), "codex-free");
+    let found = owner.parts.state.find_task(&task(2)).unwrap();
+    assert_eq!(found.member.agent().name(), "codex-free");
+    let delivery = deliveries.try_recv().expect("an AgentChanged notice was written");
+    assert_eq!(delivery.task, task(2));
+}

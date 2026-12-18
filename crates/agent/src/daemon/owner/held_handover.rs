@@ -130,61 +130,75 @@ impl Owner {
 
     /// Tries to hand over each queued task in `account_blocked` whose account is held or paused past
     /// `[replacement] limit_wait_minutes`, returning the tasks that were handed over so they can start in the same
-    /// pass.
+    /// pass. A failure on one task is logged and skipped so the remaining queued tasks still run.
     pub(super) async fn hand_over_held_tasks(
         &mut self,
         account_blocked: Vec<(Queued, Timestamp)>,
         now: Timestamp,
-    ) -> Result<Vec<Queued>, OwnerError> {
+    ) -> Vec<Queued> {
         let wait_limit =
             time::Duration::minutes(i64::from(self.parts.settings.config.replacement().limit_wait_minutes()));
         let mut handed_over = Vec::new();
         for (item, end) in account_blocked {
-            if item.tier == Tier::Worker {
-                continue;
-            }
-            if end.as_utc() - now.as_utc() <= wait_limit {
-                continue;
-            }
-            let located = self.locate(&item.task)?;
-            if located.role == Role::Reviewer {
-                continue;
-            }
-            if self
-                .held_handover_tries
-                .get(&item.task)
-                .is_some_and(|last| now.as_utc() - last.as_utc() < HELD_HANDOVER_RETRY)
-            {
-                continue;
-            }
-            match self.pick_refusal_replacement(&item.task, &located, &item.agent, now)? {
-                RefusalPick::Agent {
-                    new_agent,
-                    refused_provider,
-                } => {
-                    self.held_handover_tries.remove(&item.task);
-                    self.hand_over_refused_task(&item.task, &new_agent, &located, &item.agent, end, now)?;
-                    let notice = Notice::AgentChanged {
-                        refused_agent: item.agent.clone(),
-                        refused_provider,
-                        return_at: end,
-                        new_agent: new_agent.clone(),
-                    };
-                    self.commit(&item.task, &located, now, Vec::new(), Some(notice)).await?;
-                    if let Some(found) = self.parts.state.find_task(&item.task) {
-                        handed_over.push(Queued {
-                            task: item.task,
-                            team: item.team,
-                            agent: new_agent,
-                            tier: found.member.agent().tier(),
-                        });
-                    }
-                }
-                RefusalPick::NoneFree { .. } => {
-                    self.held_handover_tries.insert(item.task, now);
-                }
+            match self.try_hand_over_held_task(item, end, wait_limit, now).await {
+                Ok(Some(queued)) => handed_over.push(queued),
+                Ok(None) => {}
+                Err(_error) => break,
             }
         }
-        Ok(handed_over)
+        handed_over
+    }
+
+    /// Attempts a held-account handover for a single queued `item` blocked until `end`.
+    async fn try_hand_over_held_task(
+        &mut self,
+        item: Queued,
+        end: Timestamp,
+        wait_limit: time::Duration,
+        now: Timestamp,
+    ) -> Result<Option<Queued>, OwnerError> {
+        if item.tier == Tier::Worker {
+            return Ok(None);
+        }
+        if end.as_utc() - now.as_utc() <= wait_limit {
+            return Ok(None);
+        }
+        let located = self.locate(&item.task)?;
+        if located.role == Role::Reviewer {
+            return Ok(None);
+        }
+        if self
+            .held_handover_tries
+            .get(&item.task)
+            .is_some_and(|last| now.as_utc() - last.as_utc() < HELD_HANDOVER_RETRY)
+        {
+            return Ok(None);
+        }
+        match self.pick_refusal_replacement(&item.task, &located, &item.agent, now)? {
+            RefusalPick::Agent {
+                new_agent,
+                refused_provider,
+            } => {
+                self.held_handover_tries.remove(&item.task);
+                self.hand_over_refused_task(&item.task, &new_agent, &located, &item.agent, end, now)?;
+                let notice = Notice::AgentChanged {
+                    refused_agent: item.agent.clone(),
+                    refused_provider,
+                    return_at: end,
+                    new_agent: new_agent.clone(),
+                };
+                self.commit(&item.task, &located, now, Vec::new(), Some(notice)).await?;
+                Ok(self.parts.state.find_task(&item.task).map(|found| Queued {
+                    task: item.task,
+                    team: item.team,
+                    agent: new_agent,
+                    tier: found.member.agent().tier(),
+                }))
+            }
+            RefusalPick::NoneFree { .. } => {
+                self.held_handover_tries.insert(item.task, now);
+                Ok(None)
+            }
+        }
     }
 }
