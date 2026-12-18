@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.384.0 — 18.12.2026 — PR #995
+
+### Bug fixes
+- [agent] `agent swap` of a task paused for its account's limit to an agent of another, free account starts it at once; before, the task stayed paused until `agent unpause`.
+
 ## agent 0.383.0 — 18.12.2026 — PR #991
 
 ### Bug fixes

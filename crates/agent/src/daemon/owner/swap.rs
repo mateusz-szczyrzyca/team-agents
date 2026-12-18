@@ -194,9 +194,13 @@ impl Owner {
         // 4. Hand the task over with Choice::Human and Trouble::Swap.
         self.hand_task_over(&request.task, &request.agent, &held, Choice::Human, Trouble::Swap, now)?;
 
-        // 5. Only a stopped run needs queuing; keep questions and other final results.
+        // An account pause belongs to the old holder; a human pause belongs to the task.
+        let account_released = status == TaskStatus::Paused && self.swap_releases_account_pause(&request, now);
+        if account_released {
+            self.wakes.remove(&request.task);
+        }
         let mut events = Vec::new();
-        if was_running && status == TaskStatus::Stopped {
+        if account_released || (was_running && status == TaskStatus::Stopped) {
             self.move_to(&request.task, &team_id, TaskStatus::Queued, &mut events)?;
         }
 
@@ -224,6 +228,16 @@ impl Owner {
         Ok(Ok(Reply::Applied {
             tasks: vec![request.task],
         }))
+    }
+
+    /// Whether this account-held task can run under the new holder's account at `now`.
+    fn swap_releases_account_pause(&self, request: &SwapRequest, now: Timestamp) -> bool {
+        self.parts
+            .state
+            .tasks_held_by_account()
+            .any(|task| task == &request.task)
+            && self.account_paused_until(request.agent.as_str(), now).is_none()
+            && !self.agent_is_held(request.agent.as_str(), &self.held_account_names(now))
     }
 }
 
