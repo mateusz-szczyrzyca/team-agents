@@ -1,6 +1,7 @@
 //! Idle removal with a temporary home and the daemon's fake dependencies.
 use super::super::fixture::{Daemon, pair_state};
 use crate::fixtures::{at, repo, task, team_id};
+use agent_core::protocol::{Client, RemoveRequest};
 use agent_core::status::TaskStatus;
 
 /// Idle fixtures have no run queued for the scheduler.
@@ -1258,4 +1259,33 @@ async fn a_failed_bundle_still_refuses_the_idle_removal_inline() {
     let notices = daemon.notifications();
     assert_eq!(notices.len(), 1);
     assert!(notices[0].contains("bundle"), "the notice names the bundle failure");
+}
+
+#[tokio::test]
+async fn the_human_remove_still_replies_with_the_freed_bytes() {
+    let daemon = Daemon::new(&idle_pair_state(), None);
+    files(&daemon);
+    let mut expected = 0;
+    for n in [1, 2] {
+        expected += agent_runtime::disk::directory_size(&daemon.home.worktree_dir(&repo(), &task(n))).unwrap();
+    }
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(removal.freed_bytes, expected, "the human reply counts the bytes it deleted");
+    for n in [1, 2] {
+        assert!(!daemon.home.worktree_dir(&repo(), &task(n)).exists());
+    }
+    assert_eq!(daemon.notifications().len(), 1);
 }
