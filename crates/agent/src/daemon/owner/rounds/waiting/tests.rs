@@ -1926,3 +1926,6 @@ async fn a_done_member_woken_again_that_slept_is_still_finished() {
 
     assert_eq!(finished, Some(task(2)));
 }
+
+#[path = "../tests/nothing_wakes.rs"]
+mod nothing_wakes;

@@ -141,6 +141,8 @@ impl Pulls {
 pub(super) struct PullWatch {
     /// Rounds whose missing scheduling obligation was already logged as an error.
     unowned: HashSet<agent_core::ids::RoundId>,
+    /// Bounded recovery episodes for rounds without a scheduling obligation.
+    nothing: HashMap<agent_core::ids::RoundId, waiting::NothingWait>,
     /// The next publication action owned by the harness, per round.
     waits: HashMap<agent_core::ids::RoundId, agent_core::decide::wait::Obligation>,
     /// The branches whose publication failed, and the time before which they are not tried again.
@@ -517,6 +519,8 @@ pub(super) enum AutopilotNotice {
     HandoverHeld,
     /// Team asleep.
     TeamAsleep,
+    /// An idle round still has no obligation after three recovery wakes.
+    WaitNothing,
     /// A member sleeps with its item unfinished while its team does not.
     MemberStuck,
     /// A failed member has work the lead's branch lacks, and the lead ended without it.
@@ -550,6 +554,7 @@ impl AutopilotNotice {
             Self::PublishFailed => AutopilotPrompt::NoticePublishFailed,
             Self::HandoverHeld => AutopilotPrompt::NoticeHandoverHeld,
             Self::TeamAsleep => AutopilotPrompt::NoticeTeamAsleep,
+            Self::WaitNothing => AutopilotPrompt::NoticeWaitNothing,
             Self::MemberStuck => AutopilotPrompt::NoticeMemberStuck,
             Self::MemberWorkLeft => AutopilotPrompt::NoticeMemberWorkLeft,
             Self::StandingItem => AutopilotPrompt::NoticeStandingItem,
@@ -570,7 +575,9 @@ impl AutopilotNotice {
             Self::ReviewerChanged | Self::ReviewerWaits => NoticeKind::Paused,
             Self::Opinion => NoticeKind::Opinion,
             Self::PublishFailed | Self::HandoverHeld | Self::GithubRefused => NoticeKind::PublishFailed,
-            Self::TeamAsleep | Self::MemberStuck | Self::StandingItem | Self::MemberWorkLeft => NoticeKind::TeamAsleep,
+            Self::TeamAsleep | Self::WaitNothing | Self::MemberStuck | Self::StandingItem | Self::MemberWorkLeft => {
+                NoticeKind::TeamAsleep
+            }
             Self::Closed => NoticeKind::Closed,
             Self::Approved => NoticeKind::Approved,
             Self::MergeFailed => NoticeKind::MergeFailed,
