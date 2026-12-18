@@ -36,8 +36,9 @@ use agent_runtime::history::{
     History, JudgementRecord, PlanRead as HistoryPlanRead, PlanRecord, ReadError, Reader, log_decision,
 };
 use agent_runtime::plan::check::{
-    CHECK_LOCK_WAIT_LIMIT, CheckContext, CheckError, JudgementResult, execute_command_check, execute_step_check,
-    execute_verified_command_check, execute_verified_step_check, recover_checks,
+    CHECK_LOCK_WAIT_LIMIT, CheckContext, CheckError, JudgementResult, LOCK_WAIT_NOT_JUDGED,
+    execute_command_check_with_lock_limit, execute_step_check, execute_verified_command_check,
+    execute_verified_step_check, recover_checks,
 };
 use agent_runtime::process::error_chain;
 use agent_runtime::run::compose::ComposeError;
@@ -615,13 +616,21 @@ async fn run_check_once(
     checkout: Option<&JudgedCheckout>,
     step: &Step,
     command: &str,
+    lock_wait_limit: Duration,
 ) -> JudgementResult {
     let run = match checkout {
         Some(checkout) => {
-            execute_verified_command_check(context, checkout.checkout(), checkout.agent_binary_dir(), step, command)
-                .await
+            execute_verified_command_check(
+                context,
+                checkout.checkout(),
+                checkout.agent_binary_dir(),
+                step,
+                command,
+                lock_wait_limit,
+            )
+            .await
         }
-        None => execute_command_check(context, step, command).await,
+        None => execute_command_check_with_lock_limit(context, step, command, lock_wait_limit).await,
     };
     match run {
         Ok(result) => result,
@@ -666,7 +675,7 @@ async fn run_check_until_the_lock_is_free(
     step: &Step,
     command: &str,
 ) -> JudgementResult {
-    let mut judged = run_check_once(context, checkout, step, command).await;
+    let mut judged = run_check_once(context, checkout, step, command, job.lock_wait_limit).await;
     for attempt in 1..=LOCK_RETRY_ATTEMPTS {
         if judged.state != JudgementState::Mismatch || !judged.tail.contains(LOCK_BUSY_MESSAGE) {
             return judged;
@@ -684,7 +693,7 @@ async fn run_check_until_the_lock_is_free(
             return judged;
         }
         tokio::time::sleep(job.lock_retry).await;
-        judged = run_check_once(context, checkout, step, command).await;
+        judged = run_check_once(context, checkout, step, command, job.lock_wait_limit).await;
     }
     judged
 }
@@ -748,6 +757,20 @@ async fn judge_commands(job: &CheckJob, checkout: Option<&JudgedCheckout>, not_j
             envs: &envs,
         };
         let mut judged = run_check_until_the_lock_is_free(job, &context, checkout, representative, command).await;
+        if judged
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with(LOCK_WAIT_NOT_JUDGED))
+        {
+            // The wait lasted at least the limit, which the stop comes after: the limit is the figure logged.
+            tracing::warn!(
+                event = LogEvent::PlanCheckNotJudged.as_str(),
+                task = %job.task,
+                step = %representative.id(),
+                waited_seconds = job.lock_wait_limit.as_secs(),
+                "step check waited in line for the test lock too long and was not judged",
+            );
+        }
         agent_runtime::plan::check::declare_build_timeout(&mut judged);
         if let Some(note) = not_judged {
             attach_note(&mut judged, note);

@@ -359,6 +359,9 @@ fn with_cleanup_result(reason: String, cleanup: Result<(), crate::process::Proce
 /// lock is held by other runs for too long: the check is stopped and not judged, never failed.
 pub const CHECK_LOCK_WAIT_LIMIT: Duration = Duration::from_mins(60);
 
+/// What the reason of a check stopped for a wait in the test lock's line starts with: such a check is not judged.
+pub const LOCK_WAIT_NOT_JUDGED: &str = "not judged: waited ";
+
 /// How often the wait mark of a step check is read while the check runs, so that a wait in line is seen within a second.
 const LOCK_MARK_TICK: Duration = Duration::from_secs(1);
 
@@ -379,9 +382,10 @@ async fn wait_child_outcome(
     mut process: RunningProcess,
     check_seconds: u64,
     lock_mark: Option<&Path>,
+    lock_wait_limit: Duration,
 ) -> (JudgementState, Option<String>) {
     let waited = match lock_mark {
-        Some(mark) => wait_watching_lock(&mut process, check_seconds, mark).await,
+        Some(mark) => wait_watching_lock(&mut process, check_seconds, mark, lock_wait_limit).await,
         None => timeout(Duration::from_secs(check_seconds), process.wait())
             .await
             .map_err(|_elapsed| Expired::Timeout),
@@ -429,7 +433,7 @@ async fn wait_child_outcome(
                 JudgementState::Declared,
                 Some(with_cleanup_result(
                     format!(
-                        "not judged: waited {} minutes in line for the test lock",
+                        "{LOCK_WAIT_NOT_JUDGED}{} minutes in line for the test lock",
                         waited.as_secs() / 60
                     ),
                     cleanup,
@@ -446,12 +450,9 @@ async fn wait_watching_lock(
     process: &mut RunningProcess,
     check_seconds: u64,
     mark: &Path,
+    lock_wait_limit: Duration,
 ) -> Result<Result<ExitReport, ProcessError>, Expired> {
-    let mut tracker = TimeoutTracker::new(
-        Instant::now(),
-        Duration::from_secs(check_seconds),
-        CHECK_LOCK_WAIT_LIMIT,
-    );
+    let mut tracker = TimeoutTracker::new(Instant::now(), Duration::from_secs(check_seconds), lock_wait_limit);
     loop {
         tokio::select! {
             exit = process.wait() => return Ok(exit),
@@ -694,9 +695,10 @@ async fn wait_recorded(
     record: &Path,
     check_seconds: u64,
     lock_mark: Option<&Path>,
+    lock_wait_limit: Duration,
 ) -> (JudgementState, Option<String>) {
     let (state, mut reason) = match record_running_process(&process, record).await {
-        Ok(()) => wait_child_outcome(process, check_seconds, lock_mark).await,
+        Ok(()) => wait_child_outcome(process, check_seconds, lock_mark, lock_wait_limit).await,
         Err(error) => {
             let cleanup = process.stop(Duration::ZERO).await.map(|_report| ());
             (
@@ -927,7 +929,21 @@ pub async fn execute_command_check(
     step: &Step,
     command_str: &str,
 ) -> Result<JudgementResult, CheckError> {
-    run_command_check(context, Placement::Worktree, step.id(), command_str).await
+    execute_command_check_with_lock_limit(context, step, command_str, CHECK_LOCK_WAIT_LIMIT).await
+}
+
+/// Executes a command check for `step` within `context`, as [`execute_command_check`] does, except that one wait in the
+/// test lock's line may last at most `lock_wait_limit` before the check is stopped and not judged.
+///
+/// # Errors
+/// [`CheckError::DurationOverflow`] if the measured check duration exceeds `u64` milliseconds.
+pub async fn execute_command_check_with_lock_limit(
+    context: &CheckContext<'_>,
+    step: &Step,
+    command_str: &str,
+    lock_wait_limit: Duration,
+) -> Result<JudgementResult, CheckError> {
+    run_command_check(context, Placement::Worktree, step.id(), command_str, lock_wait_limit).await
 }
 
 /// Runs `command_str` as the check of the step `id`, with the limits of `context`.
@@ -936,6 +952,7 @@ async fn run_command_check(
     placement: Placement<'_>,
     id: ItemId,
     command_str: &str,
+    lock_wait_limit: Duration,
 ) -> Result<JudgementResult, CheckError> {
     let start = Instant::now();
     if refuse_command(command_str, context.check_refuse) {
@@ -1031,7 +1048,7 @@ async fn run_command_check(
         }
     };
 
-    let (state, mut reason) = wait_recorded(process, &record, context.check_seconds, lock_mark).await;
+    let (state, mut reason) = wait_recorded(process, &record, context.check_seconds, lock_mark, lock_wait_limit).await;
     let tail = resolve_mismatch_tail(state, &log_path, &mut reason).await;
     let duration_ms = duration_millis(start.elapsed())?;
 
@@ -1071,7 +1088,9 @@ pub async fn execute_request_check(
 ) -> Result<JudgementResult, CheckError> {
     match check {
         Check::Exists(path) => check_exists(context.worktree, path, check.to_string()).await,
-        Check::Command(command) => run_command_check(context, Placement::Worktree, *id, command).await,
+        Check::Command(command) => {
+            run_command_check(context, Placement::Worktree, *id, command, CHECK_LOCK_WAIT_LIMIT).await
+        }
         Check::Reviewer => Ok(JudgementResult {
             state: JudgementState::Declared,
             check_line: Some(check.to_string()),
@@ -1227,7 +1246,14 @@ pub async fn execute_verified_request_check(
     match check {
         Check::Exists(path) => check_exists(checkout.checkout().as_path(), path, check.to_string()).await,
         Check::Command(command) => {
-            run_command_check(context, Placement::Verified(checkout, agent_binary_dir), *id, command).await
+            run_command_check(
+                context,
+                Placement::Verified(checkout, agent_binary_dir),
+                *id,
+                command,
+                CHECK_LOCK_WAIT_LIMIT,
+            )
+            .await
         }
         Check::Reviewer => Ok(JudgementResult {
             state: JudgementState::Declared,
@@ -1252,12 +1278,14 @@ pub async fn execute_verified_command_check(
     agent_binary_dir: &AbsolutePath,
     step: &Step,
     command_str: &str,
+    lock_wait_limit: Duration,
 ) -> Result<JudgementResult, CheckError> {
     run_command_check(
         context,
         Placement::Verified(checkout, agent_binary_dir),
         step.id(),
         command_str,
+        lock_wait_limit,
     )
     .await
 }
