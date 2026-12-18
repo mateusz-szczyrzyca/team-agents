@@ -285,6 +285,14 @@ pub enum RunError {
         /// The cgroup setup failure.
         source: crate::cgroup::CreateRunError,
     },
+    /// The blocking task that creates the run's cgroup failed to join.
+    #[error("cgroup creation task failed for {task}")]
+    CgroupCreateTask {
+        /// The task whose run cgroup creation task failed.
+        task: TaskId,
+        /// The tokio join failure.
+        source: tokio::task::JoinError,
+    },
     /// The adapter cannot build the run.
     #[error("cannot build the run of {task}")]
     Build {
@@ -999,15 +1007,9 @@ impl RunEngine {
                 task: job.task.clone(),
                 source,
             }),
-            Err(error) => Err(RunError::CgroupCreate {
+            Err(source) => Err(RunError::CgroupCreateTask {
                 task: job.task.clone(),
-                source: crate::cgroup::CreateRunError::CreateDir {
-                    path: self
-                        .cgroup_tree
-                        .as_ref()
-                        .map_or_else(PathBuf::new, |t| t.runs_dir().to_path_buf()),
-                    source: std::io::Error::other(error),
-                },
+                source,
             }),
         }
     }

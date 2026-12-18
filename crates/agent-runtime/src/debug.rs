@@ -641,8 +641,9 @@ fn unreadable_parts(collection: &collect::Collection) -> Vec<agent_core::debug_s
         .collect()
 }
 
-/// Appends the facts the daemon computed to the summary: the outside calls of a task and the control line. Both are
-/// counts or flags, so they need no redaction and are added after the summary was budgeted.
+/// Appends the daemon-computed facts to the summary: outside call count (when any), `[control]` status,
+/// GitHub agent access policy, and per-run cgroup limits status. None carry secret values, so they are added
+/// after the summary was budgeted.
 fn with_bundle_facts(
     summary: String,
     outside_calls: Option<usize>,

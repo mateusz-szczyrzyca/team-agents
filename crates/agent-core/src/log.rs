@@ -424,8 +424,8 @@ pub enum LogEvent {
     /// Per-run cgroup resource limits could not be set up at daemon start; runs start without limits.
     /// Fields: `limits`, `reason`.
     RunLimitsNotApplied,
-    /// Creating or tearing down a run's cgroup failed; logged without changing the run's result on teardown.
-    /// Fields: `path`, `error`.
+    /// Creating, tearing down, or updating status/marker files for a run's cgroup failed; logged without changing
+    /// the run's result on teardown. Fields: `error`, and where applicable `task`, `run`, `path`.
     RunCgroupFailed,
 }
 

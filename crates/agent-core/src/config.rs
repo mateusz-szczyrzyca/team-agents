@@ -679,8 +679,10 @@ pub struct Limits {
     /// an open round; `0` gives no bound.
     pub idle_run_minutes: u32,
     /// Per-run memory limit in MiB (`memory.max`, swap off when set); `0` means no limit.
+    #[serde(deserialize_with = "deserialize_run_memory_max_mib")]
     pub run_memory_max_mib: u64,
     /// Per-run CPU limit in percent of one CPU (`cpu.max`, `100` = one CPU); `0` means no limit.
+    #[serde(deserialize_with = "deserialize_run_cpu_percent")]
     pub run_cpu_percent: u64,
     /// Per-run process and thread limit (`pids.max`); `0` means no limit.
     pub run_tasks_max: u64,
@@ -695,6 +697,30 @@ fn deserialize_lead_shift_minutes<'de, D: serde::Deserializer<'de>>(deserializer
         ));
     }
     Ok(minutes)
+}
+
+/// Rejects `limits.run_memory_max_mib` values that overflow `memory.max` byte conversion.
+fn deserialize_run_memory_max_mib<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    let mib = u64::deserialize(deserializer)?;
+    let limits = crate::cgroup::RunLimits {
+        memory_max_mib: mib,
+        cpu_percent: 0,
+        tasks_max: 0,
+    };
+    limits.limit_files().map_err(serde::de::Error::custom)?;
+    Ok(mib)
+}
+
+/// Rejects `limits.run_cpu_percent` values that overflow `cpu.max` microsecond conversion.
+fn deserialize_run_cpu_percent<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    let percent = u64::deserialize(deserializer)?;
+    let limits = crate::cgroup::RunLimits {
+        memory_max_mib: 0,
+        cpu_percent: percent,
+        tasks_max: 0,
+    };
+    limits.limit_files().map_err(serde::de::Error::custom)?;
+    Ok(percent)
 }
 
 impl Limits {
