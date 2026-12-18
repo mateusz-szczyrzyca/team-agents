@@ -21,13 +21,7 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 | B — control socket tokens | a run may ask the daemon only for its own task's gate; daemon records and question answers are out of a run's reach (#835, #838, #839) | done |
 | A, narrowed | private build caches, own git refs only, base always fetched from GitHub, CLI settings checked and restored, own temporary directory without the sockets of `/tmp` (last part PR #881) | done |
 | C — scoped GitHub tokens | agents get read-only GitHub access or none; only the daemon pushes, with its own token | live since 17.12 (`agent_access = "read"`) |
-| D — per-run resource limits | see "Planned" | after C |
-
-## Bugfix teams
-
-| Issues | What | Team |
-|---|---|---|
-| #993 | a run that repeats one failing call is stopped; a worker's run is bounded while it runs; `agent stop` stops a worker's run | hijr (3 items; the stop of a looping run and the worker time bound are done; `agent stop` of a worker's run in progress) |
+| D — per-run resource limits | the daemon gives each run its own cgroup (no systemd) with limits of memory, CPU and processes; a run killed by a limit says so — `task-run-resource-limits.md`, 3 items in series | team 5dpk, item 1.1 (the cgroup code) |
 
 # Planned
 
@@ -37,14 +31,13 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 - **Step-ins are bugs:** every manual step-in needed to keep a team going (`agent say`, `agent resume`, ...) is
   treated as a harness bug.
 
-## Isolation: D, then `require_token` and `census`
+## Isolation: `require_token` and `census` after D
 
 - each step starts after the previous one is merged, live and has run 8 hours without a stall;
 - everything is off by default and is turned on one by one.
 
 | Step | Task file | Size | What it does |
 |---|---|---|---|
-| D | `task-run-resource-limits.md` | 3 items, ~1200 lines; starts when the #993 team finishes | the daemon gives each run its own cgroup (no systemd; in a container and on a host) with limits of memory, CPU and processes; a run killed by a limit says so |
 | then | — | configuration | `[verify] require_token` and `[verify] census = "nextest"` turned on |
 
 ## Project rules in their own file
