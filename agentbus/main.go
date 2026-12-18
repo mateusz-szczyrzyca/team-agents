@@ -685,7 +685,9 @@ func (s *Server) sendMessage(to, text string, wake bool) (string, *SendMessageEr
 }
 
 // read (MCP read_messages) returns unread messages and advances the cursor; with history it
-// returns the last N messages of everyone without touching the cursor.
+// returns the last N messages of everyone, and advances the cursor only when every unread message of the session is
+// among them: a message the agent was shown is read, so the daemon does not wake it again for it (#986), and one
+// left outside the window stays unread.
 func (s *Server) read(history int) (string, *ReadMessagesError) {
 	var sb strings.Builder
 	err := transact(s.bus, ReadMessagesStorage, func(st *State) *ReadMessagesError {
@@ -712,6 +714,9 @@ func (s *Server) read(history int) (string, *ReadMessagesError) {
 			for _, m := range shown {
 				sb.WriteString(fmtMsg(m) + "\n")
 			}
+			if !s.unreadBefore(st, msgs[:start]) {
+				advanceCursor(st, s.me, s.team)
+			}
 			return nil
 		}
 		cur := cursor(st, s.me, s.team)
@@ -729,6 +734,18 @@ func (s *Server) read(history int) (string, *ReadMessagesError) {
 		return nil
 	})
 	return sb.String(), err
+}
+
+// unreadBefore reports whether any of msgs, the messages before a history's window, is an unread message of this
+// session: such a message was not shown, so the history must not mark it read.
+func (s *Server) unreadBefore(st *State, msgs []Message) bool {
+	cur := cursor(st, s.me, s.team)
+	for _, m := range msgs {
+		if m.ID > cur && isForSession(st, m, s.me, s.team, s.info.Task, true) {
+			return true
+		}
+	}
+	return false
 }
 
 // setStatus (MCP set_status) sets the free-form stage text shown to others.
@@ -1157,7 +1174,7 @@ func toolDefs() []map[string]any {
 				"wake": map[string]any{"type": "boolean", "description": "Whether it wakes a sleeping recipient (default: yes). " +
 					"false for progress and notes that need no reaction: they are read on the recipient's next run, and a wake costs a whole run"}},
 				"to", "text")),
-		tool("read_messages", "Read new messages addressed to you and to 'all' (marks them read). With history=N returns the last N messages of all agents without changing read state.",
+		tool("read_messages", "Read new messages addressed to you and to 'all' (marks them read). With history=N returns the last N messages of all agents; they are marked read when every unread message of yours is among them.",
 			obj(map[string]any{"history": num("Optional: how many latest messages to show (history)")})),
 		tool("read_message", "Read one message whole by its number: a long message reaches its readers cut, and says its number.",
 			obj(map[string]any{"id": num("The message's number (\"read_message id=N\" in the cut message)")}, "id")),
