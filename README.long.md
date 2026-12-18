@@ -78,6 +78,8 @@ Files in `AGENTS_HOME` include:
 - `daemon.alive` — the time the daemon was last seen running, rewritten every minute.
 - `run-config/agents.toml` — the copy of `agents.toml` the daemon wrote at its start; the commit guard and the
   other in-run checks read it; do not edit it — edit `agents.toml` and restart the daemon.
+- `verify/<task>/` — the checkouts the step checks and gates of a task run in (see "The gate"): one directory per gate, `verify/<task>/<n>/<task>/`, and one per check, `verify/<task>/check-<pid>-<n>/<task>/`. The daemon removes them when the check has ended, and the task's verify directory together with its build directory when the task is done, stopped or failed; it also removes at its start the checkouts a previous daemon left behind.
+- `verify/census/` — the cached test listings of the round check, `verify/census/<commit>.json` (see "The gate"); a cache, kept for later rounds.
 
 With `[limits] lead_shift_minutes` enabled, a team's coordinator task passes between its agents in turns.
 The outgoing coordinator takes the incoming agent's member task; each task keeps its worktree, branch and
@@ -2371,15 +2373,15 @@ it after the harness asked, the answers are not taken: the task stays on the sam
 harness asked it (from `questions-<n>.asked.md` in the records of the task; every saved questions file is checked, also a question asked by an earlier version that has no copy; an earlier-version checks file is left as it is and the notification says so), `questions_self_answered` is logged as a warning with the `run`, the `at` and
 the `evidence`, and you are told which run wrote them. Answer the copy again or with `agent answer`, which is never
 checked. A one-line shell command that only reads the file does not count: one whose commands naming the file are
-`grep`, `head`, `tail`, `wc`, `rg` without `--pre`, or `sed -n` with scripts that only print lines by number or pattern
+`grep`, `head`, `tail`, `wc`, `cat`, `rg` without `--pre`, or `sed -n` with scripts that only print lines by number or pattern
 (`sed -n '1,20p'`, `sed -n '/Verdict/p'`), called by their bare names and each piped only into such readers. Every other
-command naming the file counts as writing it, `cat` included, and so does a reader on a line with a newline, `>`, `tee`,
+command naming the file counts as writing it, and so does a reader on a line with a newline, `>`, `tee`,
 `$(`, `<(`, a backquote, an unquoted `(` or `)`, a `$` or `{` expansion anywhere on the line (`${PATH:=...}` assigns), any other command on the line than
 `grep`, `rg`, `head`, `tail`, `wc`, `sed`, `cat`, `cut`, `date`, `diff`, `git`, `ls`, `nl`, `sort`, `tr`, `uniq`, `echo`,
-`pwd`, `test`, `[`, `true`, `false` and `:` (so a variable assignment, `export`, `printf -v`, `read`, `cd`, `for` and every
+`pwd`, `cd`, `test`, `[`, `true`, `false` and `:` (so a variable assignment, `export`, `printf -v`, `read`, `for` and every
 other builtin or keyword that could change what the reader runs count), a `test` or `[` with `-v` (bash's
 `test -v a[PATH=1]` sets `PATH`), a `sed` script with any other command (such as `w` or `s`) or a `sed` option other than `-n`, `-E`, `-r`, `-s`,
-`-u`, `-z` and `-e`: the daemon cannot always tell a read from a write, and a wrong refusal only asks you again. A history that
+`-u`, `-z` and `-e`: the daemon cannot always tell a read from a write, and a wrong refusal only asks you again. A `>` does not make a line a write when it is one of the words `N>&1`, `N>&2` or `N>/dev/null`, where `N` is empty or one digit (`2>&1`, `1>&2`, `>&2`, `2>/dev/null`, `>/dev/null`), standing alone between spaces or tabs or at the line's ends, so a `cat` of the questions file followed by `2>&1 | head` is no self-answer. Any other `>` (`> out`, `2>err.txt`, `>&3`, `&>out`, `>| out`, a quoted `>`, or one glued to another word) still counts as a write. A history that
 cannot be read refuses the save the same way, without a notification. The harness keeps the time of the ask in
 `questions-<n>.checked-since` in the records, and `questions-<n>.run-judged` once the run that put the questions has been looked at, so
 that a daemon that went down in between still judges a save from the ask.

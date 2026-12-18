@@ -204,6 +204,11 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
             "build_directory_removed",
             LogLevel::Info,
         ),
+        (
+            LogEvent::VerifyCheckoutRemoved,
+            "verify_checkout_removed",
+            LogLevel::Info,
+        ),
         (LogEvent::DecisionTaken, "decision_taken", LogLevel::Debug),
         (
             LogEvent::OutsideCallCompleted,

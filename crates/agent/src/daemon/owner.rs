@@ -87,6 +87,7 @@ mod teams;
 pub(in crate::daemon) mod test_lock;
 mod tier_questions;
 mod unasked;
+mod verify_cleanup;
 mod wakes;
 mod worker_quality;
 mod worker_result;
@@ -1445,6 +1446,7 @@ impl Owner {
 
     /// Ends the runs a restart left going and finds the pauses to wake.
     async fn recover(&mut self) -> Result<(), OwnerError> {
+        self.sweep_verify_checkouts().await;
         // A command check a dead daemon left running is ended before any run is looked at: nothing runs without its daemon.
         self.recover_leftover_checks().await?;
         let now = Timestamp::now(&self.parts.clock)?;
@@ -5042,16 +5044,24 @@ impl Owner {
         Ok(())
     }
 
-    /// Deletes the warm check build directory of `task` in the background once the task has ended: no check of an
+    /// Deletes the warm check build and verify directories of `task` in the background once it has ended: no check of an
     /// ended task reads it, and a task resumed later builds from empty. A check that still holds the build when it
     /// closes removes it then, because the task is marked ended first. A failure is logged and never fails the change
     /// of status.
     fn forget_check_build(&mut self, task: &TaskId) {
         let dir = self.parts.store.home().check_build_dir(task);
+        let home = self.parts.store.home().clone();
+        let verify_task = task.clone();
+        let task_git = self.task_git.clone();
+        let repo = self.parts.state.find_task(task).map(|found| found.team.repo().clone());
         self.spawn_check_build_operation(
             task,
             "cannot remove the check build directory of an ended task",
-            async move { agent_runtime::verification::retire_retained(dir).await },
+            async move {
+                let check_build = agent_runtime::verification::retire_retained(dir).await;
+                verify_cleanup::remove_task_verify_directory(&home, &task_git, &verify_task, repo.as_ref()).await;
+                check_build
+            },
         );
     }
 
