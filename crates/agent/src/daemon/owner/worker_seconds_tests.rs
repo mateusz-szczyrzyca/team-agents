@@ -709,6 +709,46 @@ async fn a_legacy_pool_worker_run_past_its_seconds_goes_to_the_next_try() {
 }
 
 #[tokio::test]
+async fn a_seconds_stopped_legacy_pool_request_records_its_end_in_history() {
+    use std::sync::Arc;
+
+    use agent_core::log::LogEvent;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Reader, Setup, TracingReporter};
+
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    let (daemon, _scripts, request) = fixture_with(2, 1, 1, &["glm-1"], false, &[], None);
+    let history_path = daemon.home.history_file();
+    let started = History::start(
+        HistoryDb::open(&history_path, agent_core::history::MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let mut owner = owner.with_history(started.history.clone());
+
+    stop_and_settle(&daemon, &mut owner, &request).await;
+    owner.team_life().await.unwrap();
+    started.writer.close().unwrap();
+
+    let rows: Vec<_> = Reader::open(&history_path)
+        .unwrap()
+        .daemon_logs()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.event() == LogEvent::WorkerRequestEnded)
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].fields()["outcome"], "returned");
+    assert_eq!(rows[0].fields()["request"], "H1");
+    assert_eq!(rows[0].fields()["worker"], "glm-1");
+    assert_eq!(rows[0].fields()["step"], "1.1");
+}
+
+#[tokio::test]
 async fn a_legacy_pool_worker_run_past_its_seconds_returns_the_past_seconds_reason() {
     let events = Events::default();
     let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
