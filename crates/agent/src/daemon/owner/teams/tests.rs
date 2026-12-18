@@ -4320,3 +4320,183 @@ async fn pool_worker_records_requester_round() {
         .unwrap();
     assert_eq!(runs[0].start.value.rounds, vec![round]);
 }
+
+/// Gives selected roster agents distinct accounts and a fixed admission time.
+fn run_account_fixture(accounts: &[(&str, &str)]) -> Fixture {
+    let mut f = Fixture::new(&all_agents());
+    f.clock = ManualClock::new("2026-12-18T12:00:00Z".parse().unwrap());
+    let mut config = std::fs::read_to_string(f.home.config_file()).unwrap();
+    for (name, account) in accounts {
+        let header = format!("[agents.{name}]\n");
+        assert!(config.contains(&header));
+        config = config.replace(&header, &format!("{header}account = \"{account}\"\n"));
+        let owner = name.split('-').next().unwrap();
+        write!(config, "\n[accounts.{account}]\nowner = \"{owner}\"\nhold_at = 0.5\n").unwrap();
+    }
+    std::fs::write(f.home.config_file(), config).unwrap();
+    f
+}
+
+/// Records an account hold before starting the daemon.
+fn record_run_hold(f: &Fixture, account: &str, until: &str) {
+    let mut state = f.state();
+    state.record_account_hold(account.parse().unwrap(), Some(until.parse().unwrap()));
+    std::fs::write(f.home.state_file(), state.to_json().unwrap()).unwrap();
+}
+
+/// Extracts the typed refusal while retaining its user-facing explanation.
+fn run_account_refusal(reply: Result<Reply, ClientError>) -> agent_core::protocol::Failure {
+    assert!(
+        matches!(&reply, Err(ClientError::Refused(_))),
+        "expected account refusal, got {reply:?}"
+    );
+    let Err(ClientError::Refused(failure)) = reply else {
+        panic!("expected account refusal, got {reply:?}");
+    };
+    assert_eq!(failure.kind, FailureKind::Refused);
+    failure
+}
+
+#[tokio::test]
+async fn a_member_of_an_account_held_for_days_is_refused_at_run() {
+    let mut f = run_account_fixture(&[("claude-2", "member-main")]);
+    record_run_hold(&f, "member-main", "2026-12-20T12:00:00Z");
+    f.start().await;
+    let reply = f.run(&["claude-1", "claude-2"], PLAIN, Some("claude-1")).await;
+    f.stop().await.unwrap();
+    let failure = run_account_refusal(reply);
+    assert_eq!(
+        failure.message,
+        "claude-2: account member-main cannot run until 2026-12-20 12:00; more than 60 minutes from now — choose another agent"
+    );
+    assert_nothing_started(&f);
+}
+
+#[tokio::test]
+async fn a_coordinator_of_a_paused_account_is_refused_at_run() {
+    let mut f = run_account_fixture(&[("claude-1", "lead-main")]);
+    let mut state = f.state();
+    state.record_account_pause(
+        "lead-main".parse().unwrap(),
+        Some(agent_core::state::AccountPause {
+            until: "2026-12-18T15:00:00Z".parse().unwrap(),
+            reason: agent_core::decide::limit::Limit::RateLimit,
+        }),
+    );
+    std::fs::write(f.home.state_file(), state.to_json().unwrap()).unwrap();
+    f.start().await;
+    let reply = f.run(&["claude-1", "claude-2"], PLAIN, Some("claude-1")).await;
+    f.stop().await.unwrap();
+    let failure = run_account_refusal(reply);
+    assert_eq!(
+        failure.message,
+        "claude-1: account lead-main cannot run until 2026-12-18 15:00; more than 60 minutes from now — choose another agent"
+    );
+    assert_nothing_started(&f);
+}
+
+#[tokio::test]
+async fn a_short_hold_does_not_refuse_the_run() {
+    for until in ["2026-12-18T12:30:00Z", "2026-12-18T13:00:00Z"] {
+        let mut f = run_account_fixture(&[("claude-2", "member-main")]);
+        record_run_hold(&f, "member-main", until);
+        f.start().await;
+        let reply = f.run(&["claude-1", "claude-2"], PLAIN, Some("claude-1")).await;
+        f.stop().await.unwrap();
+        assert!(matches!(reply.unwrap(), Reply::Started { .. }));
+        assert_eq!(f.state().teams().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_held_worker_does_not_refuse_the_run() {
+    let mut f = run_account_fixture(&[("glm-1", "worker-main")]);
+    record_run_hold(&f, "worker-main", "2026-12-20T12:00:00Z");
+    f.start().await;
+    let reply = f.run(&["claude-1", "claude-2", "glm-1"], PLAIN, Some("claude-1")).await;
+    f.stop().await.unwrap();
+    assert!(matches!(reply.unwrap(), Reply::Started { .. }));
+    assert_eq!(f.state().teams().len(), 1);
+}
+
+#[tokio::test]
+async fn a_held_solo_agent_is_refused() {
+    let mut f = run_account_fixture(&[("claude-1", "solo-main")]);
+    record_run_hold(&f, "solo-main", "2026-12-20T12:00:00Z");
+    f.start().await;
+    let reply = f.run(&["claude-1"], PLAIN, None).await;
+    f.stop().await.unwrap();
+    let failure = run_account_refusal(reply);
+    assert_eq!(
+        failure.message,
+        "claude-1: account solo-main cannot run until 2026-12-20 12:00; more than 60 minutes from now — choose another agent"
+    );
+    assert_nothing_started(&f);
+}
+
+#[tokio::test]
+async fn long_run_holds_report_roster_order_and_later_pause() {
+    let mut f = run_account_fixture(&[("claude-1", "lead-main"), ("claude-2", "member-main")]);
+    record_run_hold(&f, "lead-main", "2026-12-20T12:00:00Z");
+    record_run_hold(&f, "member-main", "2026-12-18T12:30:00Z");
+    let mut state = f.state();
+    for (account, until) in [
+        ("lead-main", "2026-12-18T12:30:00Z"),
+        ("member-main", "2026-12-18T15:00:00Z"),
+    ] {
+        state.record_account_pause(
+            account.parse().unwrap(),
+            Some(agent_core::state::AccountPause {
+                until: until.parse().unwrap(),
+                reason: agent_core::decide::limit::Limit::RateLimit,
+            }),
+        );
+    }
+    std::fs::write(f.home.state_file(), state.to_json().unwrap()).unwrap();
+    f.start().await;
+    let reply = f.run(&["claude-2", "claude-1"], PLAIN, Some("claude-1")).await;
+    f.stop().await.unwrap();
+    let failure = run_account_refusal(reply);
+    assert_eq!(
+        failure.message,
+        "claude-1: account lead-main cannot run until 2026-12-20 12:00; claude-2: account member-main cannot run until 2026-12-18 15:00; more than 60 minutes from now — choose another agent"
+    );
+    assert_nothing_started(&f);
+}
+
+#[tokio::test]
+async fn run_account_pauses_use_the_configured_wait_limit() {
+    for (until, expected) in [
+        ("2026-12-18T15:00:00Z", None),
+        (
+            "2026-12-18T15:00:01Z",
+            Some(
+                "claude-1: account solo-main cannot run until 2026-12-18 15:00; more than 180 minutes from now — choose another agent",
+            ),
+        ),
+    ] {
+        let mut f = run_account_fixture(&[("claude-1", "solo-main")]);
+        let mut config = std::fs::read_to_string(f.home.config_file()).unwrap();
+        config.push_str("\n[replacement]\nlimit_wait_minutes = 180\n");
+        std::fs::write(f.home.config_file(), config).unwrap();
+        let mut state = f.state();
+        state.record_account_pause(
+            "solo-main".parse().unwrap(),
+            Some(agent_core::state::AccountPause {
+                until: until.parse().unwrap(),
+                reason: agent_core::decide::limit::Limit::RateLimit,
+            }),
+        );
+        std::fs::write(f.home.state_file(), state.to_json().unwrap()).unwrap();
+        f.start().await;
+        let reply = f.run(&["claude-1"], PLAIN, None).await;
+        f.stop().await.unwrap();
+        if let Some(message) = expected {
+            assert_eq!(run_account_refusal(reply).message, message);
+            assert_nothing_started(&f);
+        } else {
+            assert!(matches!(reply.unwrap(), Reply::Started { .. }));
+            assert_eq!(f.state().teams().len(), 1);
+        }
+    }
+}
