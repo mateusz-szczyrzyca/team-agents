@@ -135,6 +135,9 @@ impl Owner {
     pub(in crate::daemon::owner) fn drop_closed_waits(&mut self) {
         let state = &self.parts.state;
         let closed = &self.closed;
+        self.watch
+            .requests
+            .retain_quiet_teams(|team| state.team(team).is_some() && !closed.contains(team));
         self.watch.nothing.retain(|round, _| {
             state
                 .find_round(round)

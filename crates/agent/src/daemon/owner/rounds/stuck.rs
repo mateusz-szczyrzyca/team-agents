@@ -80,7 +80,7 @@ struct Asking {
     delegating: HashSet<TaskId>,
 }
 
-/// The shared request read, including failures reported by eligible stuck-member watches.
+/// The shared request read, including failures reported by eligible team watches.
 #[derive(Debug, Default)]
 enum Observation {
     /// No request read has completed yet.
@@ -104,6 +104,23 @@ pub(super) struct Requests {
 }
 
 impl Requests {
+    /// Drops quiet-time floors for teams that no longer have an open watch.
+    pub(super) fn retain_quiet_teams(&mut self, mut keep: impl FnMut(&TeamId) -> bool) {
+        self.ended.retain(|team, _| keep(team));
+    }
+
+    /// Reports why a sleeping team's decision cannot account for worker requests.
+    pub(super) fn warn_sleep_failure(&self, team: &TeamId) {
+        if let Observation::Failed(error) = &self.observation {
+            tracing::warn!(
+                event = LogEvent::BusDown.as_str(),
+                team = %team,
+                error = %agent_runtime::process::error_chain(error),
+                "the requests of the bus cannot be read: checking the sleeping team without worker requests"
+            );
+        }
+    }
+
     /// Whether this task owns an open delegation in the current observation.
     pub(super) fn delegates(&self, task: &TaskId) -> bool {
         match &self.observation {
@@ -194,6 +211,9 @@ fn reported_done(team: &Team, progress: &ItemProgress, runs: &[Run]) -> bool {
 impl Owner {
     /// Acts on every member of `team_id` that sleeps on an unfinished item while the team as a whole does not.
     pub(super) async fn watch_stuck_members(&mut self, pulls: &Pulls, team_id: &TeamId) -> Result<(), OwnerError> {
+        if matches!(self.watch.requests.observation, Observation::Unavailable) {
+            self.observe_open_requests().await?;
+        }
         let candidates = self.stuck_candidates(team_id);
         self.forget_steps_of_members_that_moved_on(&candidates).await?;
         let Some(found) = self.look_at_sleep(team_id) else {
