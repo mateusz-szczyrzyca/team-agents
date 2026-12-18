@@ -10,7 +10,7 @@ use std::path::PathBuf;
 #[cfg(unix)]
 use std::process::Command;
 
-use agent_runtime::cgroup::{CgroupJoinError, join_self};
+use agent_runtime::cgroup::{CgroupJoinError, OomScoreAdjOutcome, join_self};
 use agent_runtime::sandbox::{
     RulesError, SANDBOX_UNAVAILABLE_EXIT, STRIPPED_DBUS_ENV, SandboxApplyError, SandboxRules, SandboxUnavailableError,
     apply, decide, probe_kernel,
@@ -103,8 +103,10 @@ pub(crate) fn run(args: &SandboxExecArgs, err: &mut impl Write) -> Result<(), Sa
     if args.cgroup.is_none() && args.rules.is_none() {
         return Err(SandboxExecError::MissingMode);
     }
-    if let Some(cgroup_dir) = &args.cgroup {
-        join_self(cgroup_dir)?;
+    if let Some(cgroup_dir) = &args.cgroup
+        && let OomScoreAdjOutcome::Failed(oom_err) = join_self(cgroup_dir)?
+    {
+        write_oom_warning(err, &oom_err)?;
     }
     if let Some(rules_path) = &args.rules {
         let rules = SandboxRules::from_file(rules_path)?;
@@ -114,6 +116,18 @@ pub(crate) fn run(args: &SandboxExecArgs, err: &mut impl Write) -> Result<(), Sa
         err.flush().map_err(SandboxExecError::Output)?;
     }
     exec_program(program, program_args)
+}
+
+/// Writes a warning line with the full cause chain when raising `oom_score_adj` fails.
+fn write_oom_warning(err: &mut impl Write, error: &dyn std::error::Error) -> Result<(), SandboxExecError> {
+    write!(err, "cgroup: cannot raise oom_score_adj: {error}").map_err(SandboxExecError::Output)?;
+    let mut current = error.source();
+    while let Some(source) = current {
+        write!(err, ": {source}").map_err(SandboxExecError::Output)?;
+        current = source.source();
+    }
+    writeln!(err).map_err(SandboxExecError::Output)?;
+    err.flush().map_err(SandboxExecError::Output)
 }
 
 /// Replaces the current process with `program` and `args`, with [`STRIPPED_DBUS_ENV`] removed.
