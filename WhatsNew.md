@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.320.0 · agent-runtime 0.266.0 — 18.12.2026 — PR #996
+
+### Bug fixes
+- [agent-core] [agent-runtime] A run that repeats one failing call (the same edit, command or tool call failing 30 times in a row with nothing succeeding in between) is stopped like a hung run, instead of looping until the human kills it; a worker's request then goes to another worker.
+
+### Configuration
+- [agent-core] new: `[watchdog] loop_failures` (default `30`) — failed ends of one same call in a row, with no call succeeding in between, after which a run is stopped as hung; `0` turns the check off.
+
 ## agent 0.384.0 — 18.12.2026 — PR #995
 
 ### Bug fixes

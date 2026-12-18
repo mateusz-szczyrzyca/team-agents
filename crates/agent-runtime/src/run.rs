@@ -33,6 +33,7 @@ use agent_core::cli::{
 use agent_core::config::{
     AbsolutePath, CliArgs, CommandLine, Config, EnvName, InvalidValue, ModelName, Secrets, Watchdog,
 };
+use agent_core::decide::loop_failures::{Due, LoopFailures};
 use agent_core::decide::outcome::{
     Classified, ClassifyError, ExitStatus, LimitContext, RunFinish, StoppedBy, classify_outcome,
 };
@@ -1035,6 +1036,7 @@ impl RunEngine {
             cli: job.cli,
             steps: 0,
             calls: call_steps::CallSteps::default(),
+            loop_failures: LoopFailures::new(self.parts.config.watchdog().loop_failures),
             progress: Progress::Nothing,
             used_tool: false,
             unreadable: Unreadable::default(),
@@ -1191,6 +1193,11 @@ impl RunEngine {
                 }
                 Watched::Tick => {
                     follow.read_new().await?;
+                    if let Some(due) = follow.loop_failures.due() {
+                        let report = process.stop(self.parts.timings.stop_grace).await.map_err(supervise)?;
+                        follow.record_repeated_failure_stop(&due)?;
+                        return Ok(Ended::By(StoppedBy::Watchdog, report.exit));
+                    }
                     let last = process.last_activity().await.map_err(supervise)?;
                     // A run that waits for something the daemon does for it is not silent: its limit counts from
                     // the later of its last output and the last time it was held.
@@ -1522,6 +1529,8 @@ struct Follow<'a> {
     steps: u32,
     /// The steps the parser returned and the ones recorded for them, to record the end of a call as a result.
     calls: call_steps::CallSteps,
+    /// The failed ends of one same call in a row, to stop the run when they reach its limit.
+    loop_failures: LoopFailures,
     /// Whether an event that is more than the start or an error was seen.
     progress: Progress,
     /// Whether a step that calls a tool was recorded in this run.
@@ -1665,6 +1674,7 @@ impl Follow<'_> {
                 let step_number = self.steps;
                 let recorded = self.engine.history.step(self.run, at, event.clone());
                 self.calls.returned(&event, recorded);
+                self.loop_failures.feed(&event);
                 if let Some(searches) = due {
                     self.log_reminder(step_number, searches);
                 }
@@ -1675,6 +1685,7 @@ impl Follow<'_> {
                 };
                 let at = Timestamp::now(&self.engine.parts.clock)?;
                 self.steps = self.steps.saturating_add(1);
+                self.loop_failures.feed(&result);
                 self.engine.history.step(self.run, at, result);
             }
             for unseen in self.parser.take_unseen_ends() {
@@ -1687,12 +1698,37 @@ impl Follow<'_> {
                     continue;
                 };
                 self.steps = self.steps.saturating_add(1);
+                self.loop_failures.feed(&result);
                 self.engine.history.step(self.run, at, result);
             }
         }
         if !lines.is_empty() {
             self.keep_context().await;
         }
+        Ok(())
+    }
+
+    /// Records in the history why the run was stopped for repeating one failing call, and logs the stop with its cause.
+    fn record_repeated_failure_stop(&mut self, due: &Due) -> Result<(), RunError> {
+        let at = Timestamp::now(&self.engine.parts.clock)?;
+        self.steps = self.steps.saturating_add(1);
+        self.engine.history.step(
+            self.run,
+            at,
+            ActivityEvent::Info(format!(
+                "stopped: the call \"{}\" failed {} times in a row",
+                due.label, due.failures
+            )),
+        );
+        tracing::warn!(
+            event = agent_core::log::LogEvent::RunHung.as_str(),
+            task = %self.task,
+            run = %self.run,
+            cause = "repeated_failure",
+            label = %due.label,
+            failures = due.failures,
+            "a run repeated a failing call and was stopped by the watchdog"
+        );
         Ok(())
     }
 
