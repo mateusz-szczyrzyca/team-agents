@@ -38,6 +38,83 @@ async fn finish_disk_jobs(owner: &mut super::super::Owner) {
     }
 }
 
+/// Starts an isolated history writer for one idle test: the writer, the tracing dispatch that feeds it, and the file
+/// its records land in.
+fn history_capture(
+    daemon: &Daemon,
+    name: &str,
+) -> (agent_runtime::history::Started, tracing::Dispatch, std::path::PathBuf) {
+    use std::sync::Arc;
+
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::LogLevel;
+    use agent_runtime::clock::SharedClock;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Problem, Reporter, Setup};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    /// A reporter for this isolated history writer, whose failure must fail the test.
+    #[derive(Debug)]
+    struct TestReporter;
+    impl Reporter for TestReporter {
+        fn report(&self, problem: &Problem) {
+            panic!("history failure: {problem:?}");
+        }
+    }
+
+    let path = daemon.home.root().join(name);
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TestReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    (started, dispatch, path)
+}
+
+/// Replaces the plain worktree directory of task 1 with a real Git worktree on the branch the team names. The commits
+/// carry the fixture's activity time, so the team still counts as idle. Returns the checkout and that branch.
+fn team_git_worktree(daemon: &Daemon) -> (tempfile::TempDir, agent_core::ids::BranchName) {
+    use agent_core::state::TaskRef;
+
+    use super::super::start::work_branch;
+
+    let repository = tempfile::tempdir().unwrap();
+    git(repository.path(), 0, &["init", "-q", "-b", "main"]);
+    git(repository.path(), 0, &["commit", "--allow-empty", "-qm", "Base work"]);
+    let path = daemon.home.worktree_dir(&repo(), &task(1));
+    std::fs::remove_dir_all(&path).unwrap();
+    let branch = {
+        let state = daemon.state();
+        let TaskRef { team, member, .. } = state.find_task(&task(1)).unwrap();
+        work_branch(team, member).unwrap()
+    };
+    git(
+        repository.path(),
+        0,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            branch.as_str(),
+            path.to_str().unwrap(),
+            "main",
+        ],
+    );
+    agent_runtime::git::identity::capture(&daemon.home, &path).unwrap();
+    (repository, branch)
+}
+
 #[tokio::test]
 async fn team_is_removed_at_the_bound_when_activity_and_startup_coincide() {
     let daemon = Daemon::new(&idle_pair_state(), None);
@@ -1188,24 +1265,7 @@ async fn a_member_the_harness_stopped_keeps_a_team_with_an_open_round() {
 
 #[tokio::test]
 async fn an_idle_removal_returns_before_its_files_are_deleted() {
-    use std::sync::Arc;
-
-    use agent_core::config::Secrets;
-    use agent_core::history::MaxTextBytes;
-    use agent_core::log::LogLevel;
-    use agent_runtime::clock::SharedClock;
-    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Problem, Reader, Reporter, Setup};
     use tracing::instrument::WithSubscriber;
-    use tracing_subscriber::layer::SubscriberExt;
-
-    /// A reporter for this isolated history writer, whose failure must fail the test.
-    #[derive(Debug)]
-    struct TestReporter;
-    impl Reporter for TestReporter {
-        fn report(&self, problem: &Problem) {
-            panic!("history failure: {problem:?}");
-        }
-    }
 
     let daemon = Daemon::new(&idle_pair_state(), None);
     daemon.configure("[limits]\nidle_team_restarts = 0\n");
@@ -1213,28 +1273,16 @@ async fn an_idle_removal_returns_before_its_files_are_deleted() {
     let build = daemon.home.check_build_dir(&task(1));
     std::fs::create_dir_all(&build).unwrap();
     std::fs::write(build.join("artifact.bin"), "built\n").unwrap();
-    let history_path = daemon.home.root().join("idle-removal-history.db");
-    let started = History::start(
-        HistoryDb::open(&history_path, MaxTextBytes::default()).unwrap(),
-        Setup {
-            reporter: Arc::new(TestReporter),
-            capacity: DEFAULT_QUEUE,
-        },
-    )
-    .unwrap();
-    let layer = HistoryLayer::new(
-        LogLevel::Debug,
-        SharedClock::new(daemon.clock.clone()),
-        Secrets::default(),
-        Some(started.history.clone()),
-    );
-    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    let (started, dispatch, history_path) = history_capture(&daemon, "idle-removal-history.db");
     let (mut owner, _sinks) = daemon.bare_owner().await;
     daemon.clock.advance(time::Duration::seconds(7200));
 
     owner.check_idle_teams().with_subscriber(dispatch).await.unwrap();
     started.writer.close().unwrap();
-    let rows = Reader::open(&history_path).unwrap().daemon_logs().unwrap();
+    let rows = agent_runtime::history::Reader::open(&history_path)
+        .unwrap()
+        .daemon_logs()
+        .unwrap();
     let removed: Vec<_> = rows
         .iter()
         .filter(|row| row.event().as_str() == "team_removed")
@@ -1269,56 +1317,14 @@ async fn an_idle_removal_returns_before_its_files_are_deleted() {
 
 #[tokio::test]
 async fn the_removal_job_deletes_the_files_and_then_reports_the_team_removed() {
-    use std::sync::Arc;
-
-    use agent_core::config::Secrets;
-    use agent_core::history::MaxTextBytes;
-    use agent_core::log::LogLevel;
-    use agent_runtime::clock::SharedClock;
-    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Problem, Reader, Reporter, Setup};
     use tracing::instrument::WithSubscriber;
-    use tracing_subscriber::layer::SubscriberExt;
-
-    /// A reporter for this isolated history writer, whose failure must fail the test.
-    #[derive(Debug)]
-    struct TestReporter;
-    impl Reporter for TestReporter {
-        fn report(&self, problem: &Problem) {
-            panic!("history failure: {problem:?}");
-        }
-    }
 
     let daemon = Daemon::new(&idle_pair_state(), None);
     daemon.configure("[limits]\nidle_team_restarts = 0\n");
     files(&daemon);
     // Task 1 has a real Git worktree on the branch the team names; task 2 keeps the plain directory of `files`.
-    // The commits carry the fixture's activity time, so the team still counts as idle.
-    let repository = tempfile::tempdir().unwrap();
-    git(repository.path(), 0, &["init", "-q", "-b", "main"]);
-    git(repository.path(), 0, &["commit", "--allow-empty", "-qm", "Base work"]);
+    let (repository, branch) = team_git_worktree(&daemon);
     let path = daemon.home.worktree_dir(&repo(), &task(1));
-    std::fs::remove_dir_all(&path).unwrap();
-    let branch = {
-        use super::super::start::work_branch;
-        use agent_core::state::TaskRef;
-        let state = daemon.state();
-        let TaskRef { team, member, .. } = state.find_task(&task(1)).unwrap();
-        work_branch(team, member).unwrap()
-    };
-    git(
-        repository.path(),
-        0,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            branch.as_str(),
-            path.to_str().unwrap(),
-            "main",
-        ],
-    );
-    agent_runtime::git::identity::capture(&daemon.home, &path).unwrap();
     std::fs::write(path.join("kept.txt"), "work\n").unwrap();
     // The task directory, the records directory and the check build directory of task 1.
     let task_dir = daemon.home.task_dir(&task(1));
@@ -1330,22 +1336,7 @@ async fn the_removal_job_deletes_the_files_and_then_reports_the_team_removed() {
     let build = daemon.home.check_build_dir(&task(1));
     std::fs::create_dir_all(&build).unwrap();
     std::fs::write(build.join("artifact.bin"), "built\n").unwrap();
-    let history_path = daemon.home.root().join("idle-job-history.db");
-    let started = History::start(
-        HistoryDb::open(&history_path, MaxTextBytes::default()).unwrap(),
-        Setup {
-            reporter: Arc::new(TestReporter),
-            capacity: DEFAULT_QUEUE,
-        },
-    )
-    .unwrap();
-    let layer = HistoryLayer::new(
-        LogLevel::Debug,
-        SharedClock::new(daemon.clock.clone()),
-        Secrets::default(),
-        Some(started.history.clone()),
-    );
-    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+    let (started, dispatch, history_path) = history_capture(&daemon, "idle-job-history.db");
     let (mut owner, _sinks) = daemon.bare_owner().await;
     daemon.clock.advance(time::Duration::seconds(7200));
 
@@ -1384,7 +1375,10 @@ async fn the_removal_job_deletes_the_files_and_then_reports_the_team_removed() {
         "",
         "the removal job deleted the team branch"
     );
-    let rows = Reader::open(&history_path).unwrap().daemon_logs().unwrap();
+    let rows = agent_runtime::history::Reader::open(&history_path)
+        .unwrap()
+        .daemon_logs()
+        .unwrap();
     let removed: Vec<_> = rows
         .iter()
         .filter(|row| row.event().as_str() == "team_removed")
