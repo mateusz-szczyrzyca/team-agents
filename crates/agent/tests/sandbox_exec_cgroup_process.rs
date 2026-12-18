@@ -24,6 +24,49 @@ impl Drop for ChildGuard {
     }
 }
 
+/// Spawns `agent sandbox-exec --cgroup <cgroup_dir> -- /bin/sh -c "echo ready; read dummy"`,
+/// waits until it prints `ready`, and returns the guarded child plus its open stdin pipe.
+fn spawn_cgroup_waiter(cgroup_dir: &Path) -> io::Result<(ChildGuard, std::process::ChildStdin)> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("sandbox-exec")
+        .arg("--cgroup")
+        .arg(cgroup_dir)
+        .arg("--")
+        .arg("/bin/sh")
+        .arg("-c")
+        .arg("echo ready; read dummy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("child stdout was not piped"))?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("child stdin was not piped"))?;
+    let guard = ChildGuard(child);
+    let mut line = String::new();
+    BufReader::new(stdout).read_line(&mut line)?;
+    if line.trim() != "ready" {
+        return Err(io::Error::other(format!("expected 'ready', got {line:?}")));
+    }
+    Ok((guard, stdin))
+}
+
+/// Sends a newline to a waiter spawned by [`spawn_cgroup_waiter`] so `read dummy` exits 0, and waits for it.
+fn stop_cgroup_waiter(
+    mut guard: ChildGuard,
+    mut stdin: std::process::ChildStdin,
+) -> io::Result<std::process::ExitStatus> {
+    writeln!(stdin, "go")?;
+    stdin.flush()?;
+    drop(stdin);
+    guard.0.wait()
+}
+
 /// Kills any leftover run cgroups and removes a temporary real sub-cgroup directory tree on drop.
 struct TempSubCgroupGuard(PathBuf);
 
@@ -41,7 +84,10 @@ impl Drop for TempSubCgroupGuard {
             }
         }
         drop(fs::remove_dir(&runs_dir));
-        drop(fs::remove_dir(self.0.join("daemon")));
+        let daemon_dir = self.0.join("daemon");
+        drop(fs::write(daemon_dir.join("cgroup.kill"), "1\n"));
+        drop(fs::remove_dir(&daemon_dir));
+        drop(fs::write(self.0.join("cgroup.kill"), "1\n"));
         drop(fs::remove_dir(&self.0));
     }
 }
@@ -361,7 +407,11 @@ fn real_cgroupfs_runs_child_in_pids_limited_cgroup_or_reports_not_applied() {
     let controllers = fs::read_to_string(sub_dir.join("cgroup.controllers")).expect("read sub_dir controllers");
     let pids_available = controllers.split_ascii_whitespace().any(|c| c == "pids");
 
-    let outcome = setup_tree(&sub_dir, std::process::id(), limits);
+    // Place an isolated helper process inside `sub_dir` so `setup_tree` exercises real PID migration into `daemon/`.
+    let (helper_guard, helper_stdin) = spawn_cgroup_waiter(&sub_dir).expect("spawn isolated helper in sub_dir");
+    let helper_pid = helper_guard.0.id();
+
+    let outcome = setup_tree(&sub_dir, helper_pid, limits);
     if !pids_available {
         assert!(
             matches!(
@@ -370,40 +420,28 @@ fn real_cgroupfs_runs_child_in_pids_limited_cgroup_or_reports_not_applied() {
             ),
             "when pids is not delegated to sub_dir, setup must report MissingControllers(pids), got {outcome:?}"
         );
+        let status = stop_cgroup_waiter(helper_guard, helper_stdin).expect("wait for helper");
+        assert!(status.success(), "helper must exit 0, got {status:?}");
         return;
     }
 
     let SetupOutcome::Applied(tree) = outcome else {
         panic!("writable delegated cgroupfs with pids controller must apply, got {outcome:?}");
     };
+    let helper_cgroup = fs::read_to_string(format!("/proc/{helper_pid}/cgroup")).expect("read helper /proc/cgroup");
+    let expected_daemon_suffix = format!("{sub_name}/daemon");
+    assert!(
+        helper_cgroup.contains(&expected_daemon_suffix),
+        "setup_tree must migrate helper PID {helper_pid} into {expected_daemon_suffix:?}, got {helper_cgroup:?}"
+    );
     let task: TaskId = "task-20261218-195314-cg01".parse().expect("valid task id");
     let run: RunId = "run-20261218-195314-cg01".parse().expect("valid run id");
     let run_cg = tree.create_run(&task, &run).expect("create real run cgroup");
     let run_path = run_cg.path().to_path_buf();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_agent"))
-        .arg("sandbox-exec")
-        .arg("--cgroup")
-        .arg(&run_path)
-        .arg("--")
-        .arg("/bin/sh")
-        .arg("-c")
-        .arg("echo ready; read dummy")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn sandbox-exec --cgroup in real cgroup");
-
-    let child_pid = child.id();
-    let stdout = child.stdout.take().expect("child stdout");
-    let mut stdin = child.stdin.take().expect("child stdin");
-    let mut guard = ChildGuard(child);
-
-    let mut line = String::new();
-    BufReader::new(stdout).read_line(&mut line).expect("read ready line");
-    assert_eq!(line.trim(), "ready");
-
+    let (child_guard, child_stdin) =
+        spawn_cgroup_waiter(&run_path).expect("spawn sandbox-exec --cgroup in real cgroup");
+    let child_pid = child_guard.0.id();
     let proc_cgroup = fs::read_to_string(format!("/proc/{child_pid}/cgroup")).expect("read /proc/<pid>/cgroup");
     let run_dir_name = run_path.file_name().expect("run dir name").to_string_lossy();
     assert!(
@@ -411,13 +449,12 @@ fn real_cgroupfs_runs_child_in_pids_limited_cgroup_or_reports_not_applied() {
         "child /proc/{child_pid}/cgroup ({proc_cgroup:?}) must contain {run_dir_name:?}"
     );
 
-    // Send a newline so `read dummy` exits 0 instead of 1 on EOF.
-    writeln!(stdin, "go").expect("send newline to child");
-    stdin.flush().expect("flush child stdin");
-    drop(stdin);
-    let status = guard.0.wait().expect("wait for child");
+    let status = stop_cgroup_waiter(child_guard, child_stdin).expect("wait for child");
     assert!(status.success(), "child must exit 0, got {status:?}");
 
     let _events = run_cg.finish().expect("finish real run cgroup");
     assert!(!run_path.exists(), "finish must remove the real run cgroup directory");
+
+    let helper_status = stop_cgroup_waiter(helper_guard, helper_stdin).expect("wait for helper");
+    assert!(helper_status.success(), "helper must exit 0, got {helper_status:?}");
 }

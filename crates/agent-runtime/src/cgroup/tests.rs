@@ -466,3 +466,31 @@ fn join_self_writes_zero_raises_oom_score_adj_and_fails_on_unwritable_procs() {
     let err = join_self_with_oom_path(&missing_cg, &oom).expect_err("missing procs must fail");
     assert!(matches!(err, CgroupJoinError::WriteProcs { .. }));
 }
+
+#[test]
+fn write_pid_line_sends_pid_and_newline_in_one_write_call() {
+    /// Emulates Linux `cgroup_procs_write`: rejects any write whose trimmed payload is empty (`EINVAL`)
+    /// and records every individual `write()` call.
+    struct CgroupProcsWriteRecorder {
+        writes: Vec<Vec<u8>>,
+    }
+
+    impl io::Write for CgroupProcsWriteRecorder {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let trimmed = std::str::from_utf8(buf).map_or("", str::trim);
+            if trimmed.is_empty() {
+                return Err(io::Error::from_raw_os_error(22));
+            }
+            self.writes.push(buf.to_vec());
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut recorder = CgroupProcsWriteRecorder { writes: Vec::new() };
+    write_pid_line(&mut recorder, 4242).expect("single complete PID line must succeed");
+    assert_eq!(recorder.writes, vec![b"4242\n".to_vec()]);
+}
