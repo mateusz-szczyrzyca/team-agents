@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.385.0 · agent-core 0.321.0 · agent-runtime 0.267.0 — 18.12.2026 — PR #997
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] A worker's run that lasts past `[workers] seconds` is stopped when it gets there and its request goes to another worker; before, the limit was only judged after the run ended, so a run that never ended was never stopped.
+
+### Configuration
+- [agent] [agent-core] [agent-runtime] changed: `[workers] seconds` (default `0`, no limit) — a worker's run that reaches the limit is stopped while it runs and counts as a wrong result; before, the limit was only judged after the run ended.
+
 ## agent-core 0.320.0 · agent-runtime 0.266.0 — 18.12.2026 — PR #996
 
 ### Bug fixes
