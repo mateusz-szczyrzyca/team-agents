@@ -9,6 +9,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod agentbus;
 pub mod autopilot_prompts;
+pub mod cgroup;
 pub mod checks_prompts;
 pub mod cli;
 mod cli_socket;

@@ -187,6 +187,17 @@ The hidden `agent _bus-relay <socket>` command connects a Unix socket to inherit
 
 During run launch (`agent_runtime::run::launch::prepare`), when an agent's effective sandbox mode (`[agents.NAME] sandbox` or `[investigators.NAME] sandbox`, falling back to `[sandbox] mode`) is `writes` or `full`, the daemon computes `sandbox-rules.json` via `agent_core::sandbox::sandbox_rules`, probes kernel support via `agent_runtime::sandbox::decide`, and wraps the CLI invocation in `agent sandbox-exec --rules <path> -- <program> <args>`. The bus directory is removed from writable and readable places, and the bus socket is connect-only. The hosted bus retains workspace scanning for delegation. If the kernel or OS lacks the required Landlock level, `launch::prepare` logs `sandbox_unavailable` and fails the task with a clear message before spawning any process. Otherwise it writes the active protections line (`sandbox: <mode> (<protections>)`) to `tasks/<task>/sandbox-status`, logs `sandbox_applied`, and `agent status <task>` and `agent debug` display that line (omitted when mode is `off`). When mode is `off`, the `ProcessSpec` is left unchanged.
 
+### The cgroup modules
+
+The per-run resource limits use Linux cgroup v2 and are split into a pure decision module and a runtime module:
+
+| Module | Responsibility |
+|---|---|
+| `agent_core::cgroup` | Pure cgroup v2 decisions: `RunLimits`, the required `Controller` values, the exact `LimitFile` lines for memory, CPU and process limits, the unique `<task>-<run>` cgroup name, the daemon's `OwnCgroup` check (`check_own_cgroup`), and parsers for `/proc/self/cgroup`, `cgroup.procs` and the cgroup event files. It performs no I/O. |
+| `agent_runtime::cgroup` | Carries those decisions out: `setup_tree` checks the daemon's own cgroup and the available controllers, moves the daemon's processes into its `daemon` child, enables the required controllers for the `daemon` and `runs` children and clears leftover run cgroups; `CgroupTree::create_run` creates and limits one run's `RunCgroup`; `RunCgroup::finish` reads its events, stops it and removes it; `join_self` moves the calling process into it and reports the `OomScoreAdjOutcome`. `SetupOutcome` says whether the tree was applied, and `SetupError`, `CgroupBaseError`, `CreateRunError`, `FinishRunError`, `CgroupJoinError` and `OomScoreAdjError` report the failures. |
+
+`agent sandbox-exec --cgroup <dir>` joins its own process to `<dir>` before it applies the `--rules` file, if one was given, and replaces itself with the requested program. With `--cgroup`, the rules file is optional; without it, the command keeps its existing rules-only form. If the join fails, the command reports the failure and does not start the program.
+
 ### The decisions (`agent-core`)
 
 | Module | What it decides |
