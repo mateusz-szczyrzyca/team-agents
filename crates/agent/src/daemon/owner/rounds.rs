@@ -139,6 +139,8 @@ impl Pulls {
 /// been told.
 #[derive(Debug, Default)]
 pub(super) struct PullWatch {
+    /// Shared bus requests and the quiet-time floor after each team finishes its delegated work.
+    requests: stuck::Requests,
     /// Rounds whose missing scheduling obligation was already logged as an error.
     unowned: HashSet<agent_core::ids::RoundId>,
     /// Bounded recovery episodes for rounds without a scheduling obligation.
@@ -925,6 +927,9 @@ pub(super) use self::prompts::{Addition, SectionError, sections_for_in};
 #[cfg(test)]
 #[path = "rounds/tests/asleep_wakes_reset.rs"]
 mod asleep_wakes_reset;
+#[cfg(test)]
+#[path = "rounds/tests/asleep_worker.rs"]
+mod asleep_worker;
 #[cfg(test)]
 #[path = "rounds/tests/base_tip_passes.rs"]
 mod base_tip_passes;
