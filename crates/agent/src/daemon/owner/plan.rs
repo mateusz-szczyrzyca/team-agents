@@ -36,9 +36,8 @@ use agent_runtime::history::{
     History, JudgementRecord, PlanRead as HistoryPlanRead, PlanRecord, ReadError, Reader, log_decision,
 };
 use agent_runtime::plan::check::{
-    CHECK_LOCK_WAIT_LIMIT, CheckContext, CheckError, JudgementResult, LOCK_WAIT_NOT_JUDGED,
-    execute_command_check_with_lock_limit, execute_step_check, execute_verified_command_check,
-    execute_verified_step_check, recover_checks,
+    CheckContext, CheckError, JudgementResult, LOCK_WAIT_NOT_JUDGED, execute_command_check_with_lock_limit,
+    execute_step_check, execute_verified_command_check, execute_verified_step_check, recover_checks,
 };
 use agent_runtime::process::error_chain;
 use agent_runtime::run::compose::ComposeError;
@@ -1699,7 +1698,7 @@ impl Owner {
                 history: self.history.clone(),
                 clock: self.parts.clock.clone(),
                 lock_retry: LOCK_RETRY,
-                lock_wait_limit: CHECK_LOCK_WAIT_LIMIT,
+                lock_wait_limit: self.check_lock_wait_limit,
             },
             checkout: judged,
         });

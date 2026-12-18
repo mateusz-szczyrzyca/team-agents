@@ -1031,6 +1031,10 @@ impl Owner {
     }
 
     /// An owner made of `parts`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the constructor lists every field of the owner; check_lock_wait_limit is the one that makes it 101 lines"
+    )]
     pub(super) fn new(mut parts: OwnerParts, shutdown: CancellationToken) -> Self {
         queue_legacy_team_replaces(&mut parts.state);
         let (watcher, saved) = question_watcher();
