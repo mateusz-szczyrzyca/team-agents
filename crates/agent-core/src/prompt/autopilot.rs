@@ -18,6 +18,8 @@ pub enum AutopilotPrompt {
     WaitMerge,
     /// Describe an idle round in status output.
     WaitNothing,
+    /// Wake a round whose next scheduling obligation is missing.
+    WaitNothingWake,
     /// Describe an idle round in status output.
     WaitCorrection,
     /// Describe an idle round in status output.
@@ -161,6 +163,8 @@ pub enum AutopilotPrompt {
     NoticeMergeFailed,
     /// The notification that a step of the harness waits for GitHub, which refuses it.
     NoticeGithubRefused,
+    /// Recovery wakes of an idle round are exhausted.
+    NoticeWaitNothing,
     /// The notification that a pull request was closed without being merged.
     NoticeClosed,
     /// What a reviewer is told about the pull request it reviews.
@@ -325,6 +329,7 @@ impl AutopilotPrompt {
         Self::WaitHuman,
         Self::WaitCorrection,
         Self::WaitNothing,
+        Self::WaitNothingWake,
         Self::ReviewFixNoCommit,
         Self::ReviewFixNoCommitReason,
         Self::ReviewFixNoCommitUndone,
@@ -376,6 +381,7 @@ impl AutopilotPrompt {
         Self::NoticeReportRefused,
         Self::NoticeMergeFailed,
         Self::NoticeGithubRefused,
+        Self::NoticeWaitNothing,
         Self::NoticeClosed,
         Self::ReviewRequest,
         Self::ReviewIndependent,
@@ -463,6 +469,7 @@ impl AutopilotPrompt {
                 | Self::NoticePublishQuestion
                 | Self::NoticeMergeFailed
                 | Self::NoticeGithubRefused
+                | Self::NoticeWaitNothing
                 | Self::NoticeClosed
                 | Self::NoticeNoVerdict
                 | Self::NoticeReviewerChanged
@@ -494,6 +501,7 @@ impl AutopilotPrompt {
             Self::DeliveryRefused => "harness/pr/delivery-refused.md",
             Self::WaitMerge => "harness/pr/wait-merge.md",
             Self::WaitNothing => "harness/pr/wait-nothing.md",
+            Self::WaitNothingWake => "harness/pr/wait-nothing-wake.md",
             Self::WaitCorrection => "harness/pr/wait-correction.md",
             Self::WaitHuman => "harness/pr/wait-human.md",
             Self::WaitOpinion => "harness/pr/wait-opinion.md",
@@ -565,6 +573,7 @@ impl AutopilotPrompt {
             Self::NoticeReportRefused => "harness/review/notice-report-refused.md",
             Self::NoticeMergeFailed => "harness/pr/notice-merge-failed.md",
             Self::NoticeGithubRefused => "harness/pr/notice-github-refused.md",
+            Self::NoticeWaitNothing => "harness/pr/notice-wait-nothing.md",
             Self::NoticeClosed => "harness/pr/notice-closed.md",
             Self::NoticeMerged => "harness/pr/notice-merged.md",
             Self::ReviewRequest => "harness/review/request.md",
@@ -643,6 +652,8 @@ impl AutopilotPrompt {
     const fn variables(self) -> &'static [&'static str] {
         match self {
             Self::DeliveryRefused => &["reason"],
+            Self::WaitNothingWake => &["round", "item"],
+            Self::NoticeWaitNothing => &["team", "round", "item"],
             Self::WaitMerge
             | Self::PrGateRetry
             | Self::PrNoLead

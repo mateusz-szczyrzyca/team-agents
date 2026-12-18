@@ -172,6 +172,7 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         ),
         (LogEvent::TeamRemoved, "team_removed", LogLevel::Info),
         (LogEvent::RoundChanged, "round_changed", LogLevel::Info),
+        (LogEvent::RoundNothingWoken, "round_nothing_woken", LogLevel::Warn),
         (LogEvent::DeliveryClosed, "delivery_closed", LogLevel::Warn),
         (LogEvent::ItemPhaseChanged, "item_phase_changed", LogLevel::Info),
         (LogEvent::TaskStatusChanged, "task_status_changed", LogLevel::Info),

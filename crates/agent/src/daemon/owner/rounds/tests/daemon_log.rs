@@ -845,6 +845,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
         );
         // warn (16)
         for variant in [
+            LogEvent::RoundNothingWoken,
             LogEvent::WorkerStepsUnread,
             LogEvent::AcceptanceCopyUnread,
             LogEvent::ShareReturned,
@@ -1686,6 +1687,7 @@ fn assert_owner_and_gate_failure_logs(logs: &[agent_core::log::LogEntry], observ
 async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_ids() {
     let mut observed = BTreeSet::new();
     record_autopilot_round_events(&mut observed).await;
+    record_round_nothing_woken(&mut observed).await;
     super::findings_tests::record_findings_events(&mut observed).await;
     super::merged_on_github_tests::record_publish_skipped(&mut observed).await;
     super::per_item_merge_up_to_date::record_per_item_merge_events(&mut observed).await;
@@ -2878,4 +2880,153 @@ async fn record_acceptance_copy_unread(observed: &mut BTreeSet<LogEvent>) {
         "{names:?}"
     );
     observed.insert(LogEvent::AcceptanceCopyUnread);
+}
+
+/// Provokes the recovery event through the owner's real timed wake path and persists its scope and wake count.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the approved real-path catalog helper keeps its isolated state, bus and history setup together"
+)]
+async fn record_round_nothing_woken(observed: &mut BTreeSet<LogEvent>) {
+    use crate::daemon::owner::fixture::agentbus_binary;
+    use agent_core::state::{NewRun, RunEnd};
+    use agent_core::status::{RunOutcome, TaskStatus};
+    use agent_runtime::agentbus::{BusTier, MemberState, NewMember, NewTeam};
+
+    let mut state = crate::fixtures::team_state();
+    let team = team_id(0);
+    let round: RoundId = "round-20261119-090000-idle".parse().unwrap();
+    {
+        let mut found = state.team_mut(&team).unwrap();
+        let item = "1.1".parse().unwrap();
+        found.open_round(round.clone(), Some(item), at(10)).unwrap();
+        found
+            .advance_item(
+                item,
+                ItemPhase::InProgress {
+                    assignee: "claude-1".parse().unwrap(),
+                    branch: "agents/inv-opus/task-1-1.1".parse().unwrap(),
+                },
+            )
+            .unwrap();
+        found
+            .begin_run(
+                &task(1),
+                NewRun {
+                    id: crate::fixtures::run(1),
+                    at: at(20),
+                    session: None,
+                    rounds: vec![round.clone()],
+                },
+            )
+            .unwrap();
+        let (_, mut lead) = found.find_mut(&task(1)).unwrap();
+        lead.transition(TaskStatus::Running).unwrap();
+        lead.end_run(
+            at(30),
+            RunEnd::Reported {
+                outcome: RunOutcome::Done,
+            },
+        )
+        .unwrap();
+        lead.transition(TaskStatus::Done).unwrap();
+        for number in [2, 3, 4] {
+            let (_, mut member) = found.find_mut(&task(number)).unwrap();
+            member.transition(TaskStatus::Running).unwrap();
+            member.transition(TaskStatus::Waiting).unwrap();
+        }
+    }
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    let secrets = daemon.home.root().join("secrets.toml");
+    std::fs::write(&secrets, "github_token = \"ghp_test_token_0123\"\n").unwrap();
+    std::fs::set_permissions(&secrets, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = owner.parts.settings.config.language();
+    let pulls = crate::daemon::owner::Pulls::new(
+        Arc::new(
+            agent_runtime::autopilot_prompts::AutopilotPrompts::load(&root, language)
+                .await
+                .unwrap(),
+        ),
+        Arc::new(
+            agent_runtime::checks_prompts::ChecksPrompts::load(&root, language)
+                .await
+                .unwrap(),
+        ),
+        &owner.parts.settings,
+    )
+    .unwrap()
+    .unwrap();
+    owner.set_pulls(pulls);
+    let found = owner.parts.state.team(&team).unwrap();
+    let members = found
+        .crew()
+        .roster()
+        .iter()
+        .map(|(_, member)| {
+            (
+                member.agent().agent_name(),
+                NewMember {
+                    task: member.task().clone(),
+                    branch: format!("agents/{}/work", member.agent().agent_name()).parse().unwrap(),
+                    worktree: daemon.home.absolute_root().clone(),
+                    tier: BusTier::Normal,
+                    state: MemberState::Sleeping,
+                    provider: None,
+                },
+            )
+        })
+        .collect();
+    owner
+        .parts
+        .bus
+        .team_create(&NewTeam {
+            id: team.clone(),
+            repo: found.repo().clone(),
+            lead: Some("inv-opus".parse().unwrap()),
+            members,
+        })
+        .await
+        .unwrap();
+    let path = daemon.home.history_file();
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    async {
+        owner
+            .wake_nothing_rounds(&team, &owner.round_waits(&team))
+            .await
+            .unwrap();
+        daemon.clock.advance(time::Duration::seconds(300));
+        owner
+            .wake_nothing_rounds(&team, &owner.round_waits(&team))
+            .await
+            .unwrap();
+    }
+    .with_subscriber(tracing_subscriber::registry().with(layer))
+    .await;
+    started.writer.close().unwrap();
+    let rows = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let row = rows
+        .iter()
+        .find(|row| row.event() == LogEvent::RoundNothingWoken)
+        .unwrap();
+    assert_eq!(row.level(), LogLevel::Warn);
+    assert_eq!(row.team(), Some(&team));
+    assert_eq!(row.task(), Some(&task(2)));
+    assert_eq!(row.rounds(), std::slice::from_ref(&round));
+    assert_eq!(row.fields().get("count"), Some(&json!(1)));
+    observed.insert(LogEvent::RoundNothingWoken);
 }

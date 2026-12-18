@@ -432,6 +432,14 @@ pub(crate) enum OwnerError {
     /// Every ID drawn for a round was used already.
     #[error("no round ID could be drawn that the state does not have")]
     NoFreeRoundId,
+    /// A round selected for recovery is no longer present.
+    #[error("cannot recover missing round {round} of team {team}")]
+    MissingWakeRound {
+        /// The team whose round was selected.
+        team: TeamId,
+        /// The selected round.
+        round: RoundId,
+    },
     /// A session ID is not valid.
     #[error("a session ID is not valid")]
     Session(#[from] InvalidValue),
@@ -544,6 +552,9 @@ pub(crate) enum OwnerError {
     /// A team prompt could not be rendered.
     #[error("cannot render a team prompt")]
     TeamText(#[from] agent_runtime::team_prompts::RenderTeamTextError),
+    /// The recovery chat of a round cannot be rendered.
+    #[error("cannot render the recovery chat of a round")]
+    RoundWakeText(#[from] agent_runtime::autopilot_prompts::RenderAutopilotTextError),
     /// The question to the human after a second overdue of a round cannot be written.
     #[error("the question after a second overdue of a round cannot be written")]
     OverdueQuestion(#[from] last_step::LastStepQuestionError),

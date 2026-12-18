@@ -579,7 +579,8 @@ impl Owner {
             self.look_at_worker_steps(team).await?;
             self.serve_requests(team, &mut look).await?;
             self.close_if_finished(team, &mut look).await?;
-            self.observe_round_waits(team);
+            let waits = self.observe_round_waits(team);
+            self.wake_nothing_rounds(team, &waits).await?;
             self.stop_all_runs_outside_rounds(team).await?;
             for task in self.tasks_with_a_run(team) {
                 self.look_for_commits(&task).await;
