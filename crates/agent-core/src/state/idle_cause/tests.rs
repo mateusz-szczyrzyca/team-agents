@@ -77,3 +77,16 @@ fn idle_cause_rejects_unknown_or_non_string_values() {
         assert_eq!(err.classify(), serde_json::error::Category::Data, "for {bad}: {err}");
     }
 }
+
+#[test]
+fn worker_seconds_idle_cause_has_its_text_and_round_trips_through_serde() {
+    let cause = IdleCause::Stopped(StopCause::WorkerSeconds);
+
+    assert_eq!(cause.as_str(), "worker_seconds");
+    assert_eq!(cause.to_string(), "worker_seconds");
+    assert_eq!(cause.text(), "by the harness: worker run past its seconds");
+    let json = serde_json::to_string(&cause).expect("serialize IdleCause");
+    assert_eq!(json, "\"worker_seconds\"");
+    let parsed: IdleCause = serde_json::from_str(&json).expect("deserialize IdleCause");
+    assert_eq!(parsed, cause);
+}
