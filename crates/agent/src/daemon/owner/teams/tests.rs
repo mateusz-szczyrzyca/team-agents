@@ -4331,7 +4331,7 @@ fn run_account_fixture(accounts: &[(&str, &str)]) -> Fixture {
         assert!(config.contains(&header));
         config = config.replace(&header, &format!("{header}account = \"{account}\"\n"));
         let owner = name.split('-').next().unwrap();
-        config.push_str(&format!("\n[accounts.{account}]\nowner = \"{owner}\"\nhold_at = 0.5\n"));
+        write!(config, "\n[accounts.{account}]\nowner = \"{owner}\"\nhold_at = 0.5\n").unwrap();
     }
     std::fs::write(f.home.config_file(), config).unwrap();
     f
@@ -4491,15 +4491,12 @@ async fn run_account_pauses_use_the_configured_wait_limit() {
         f.start().await;
         let reply = f.run(&["claude-1"], PLAIN, None).await;
         f.stop().await.unwrap();
-        match expected {
-            Some(message) => {
-                assert_eq!(run_account_refusal(reply).message, message);
-                assert_nothing_started(&f);
-            }
-            None => {
-                assert!(matches!(reply.unwrap(), Reply::Started { .. }));
-                assert_eq!(f.state().teams().len(), 1);
-            }
+        if let Some(message) = expected {
+            assert_eq!(run_account_refusal(reply).message, message);
+            assert_nothing_started(&f);
+        } else {
+            assert!(matches!(reply.unwrap(), Reply::Started { .. }));
+            assert_eq!(f.state().teams().len(), 1);
         }
     }
 }
