@@ -257,6 +257,22 @@ impl Owner {
         })
     }
 
+    /// Forms a roster avoiding task and team IDs already present in the state.
+    ///
+    /// # Errors
+    /// Returns the existing run refusal when the requested roster cannot be formed.
+    fn form_for_run(&mut self, request: &RunRequest) -> Result<Formed, Failure> {
+        form_avoiding(
+            request,
+            &self.parts.settings.config,
+            self.parts.store.home(),
+            &self.parts.clock,
+            &mut self.parts.rng,
+            &TakenIds::of(&self.parts.state),
+        )
+        .map_err(|refusal| refusal_of(&refusal))
+    }
+
     /// Forms and starts the team `request` asks for; the answer is the refusal when it cannot be started.
     ///
     /// # Errors
@@ -265,17 +281,9 @@ impl Owner {
         if let Err(refusal) = self.check_disk_for_run() {
             return Ok(Err(refusal));
         }
-        // The IDs the new team must avoid are those of the state it is inserted into.
-        let mut formed = match form_avoiding(
-            &request,
-            &self.parts.settings.config,
-            self.parts.store.home(),
-            &self.parts.clock,
-            &mut self.parts.rng,
-            &TakenIds::of(&self.parts.state),
-        ) {
+        let mut formed = match self.form_for_run(&request) {
             Ok(formed) => formed,
-            Err(refusal) => return Ok(Err(refusal_of(&refusal))),
+            Err(refusal) => return Ok(Err(refusal)),
         };
         let now = Timestamp::now(&self.parts.clock)?;
         if let Err(refusal) = self.check_holds_for_run(&formed, now) {
