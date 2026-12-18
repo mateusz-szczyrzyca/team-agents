@@ -456,6 +456,15 @@ async fn run_with_rng_and_log_layer(
     let (owner_token, run_tokens) = control_credentials(&log_layer)?;
     let access = access_gate(&settings, owner_token.clone(), run_tokens.clone());
     let task_git = agent_runtime::git::task::TaskGit::from_settings(store.home().clone(), &settings);
+    let notifier = Notifier::from_config(settings.config.notifications(), store.home(), &settings.secrets);
+    let cgroup_tree = setup_run_limits(
+        store.home(),
+        settings.config.limits().run_limits(),
+        &setup.clock,
+        &notifier,
+        &dispatch,
+    )
+    .await;
     let engine = build_run_engine(
         (&store, &daemon_texts, &settings, &setup),
         timings.run,
@@ -463,8 +472,8 @@ async fn run_with_rng_and_log_layer(
         opened.history.clone(),
         run_tokens.clone(),
         task_git.clone(),
+        cgroup_tree,
     );
-    let notifier = Notifier::from_config(settings.config.notifications(), store.home(), &settings.secrets);
     // The token is written before the socket is bound: a client that finds the socket must find the token too. A daemon
     // that fails to bind leaves the file behind; no daemon listens then, and the next start replaces it.
     write_owner_token(setup.home.root().to_path_buf(), owner_token.clone()).await?;
@@ -569,8 +578,9 @@ fn build_run_engine(
     history: agent_runtime::history::History,
     run_tokens: RunTokens,
     task_git: agent_runtime::git::task::TaskGit,
+    cgroup_tree: Option<Arc<agent_runtime::cgroup::CgroupTree>>,
 ) -> RunEngine {
-    RunEngine::new(EngineParts {
+    let mut engine = RunEngine::new(EngineParts {
         store: Arc::clone(store),
         texts: Arc::clone(&daemon_texts.texts),
         config: Arc::new(settings.config.clone()),
@@ -584,7 +594,170 @@ fn build_run_engine(
     .with_history(history)
     .with_control_tokens(run_tokens)
     .with_prompts_dir(setup.prompts_dir.clone())
-    .with_task_git(task_git)
+    .with_task_git(task_git);
+    if let Some(tree) = cgroup_tree {
+        engine = engine.with_cgroup_tree(tree);
+    }
+    engine
+}
+
+/// Sets up the daemon's per-run cgroup tree when any `[limits] run_*` key is non-zero.
+async fn setup_run_limits(
+    home: &Home,
+    limits: agent_core::cgroup::RunLimits,
+    clock: &SharedClock,
+    notifier: &Notifier,
+    dispatch: &tracing::Dispatch,
+) -> Option<Arc<agent_runtime::cgroup::CgroupTree>> {
+    if limits.is_empty() {
+        let path = home.run_limits_status_file();
+        if let Err(error) = tokio::fs::remove_file(&path).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::dispatcher::with_default(dispatch, || {
+                tracing::warn!(
+                    event = LogEvent::RunCgroupFailed.as_str(),
+                    path = %path.display(),
+                    error = %error,
+                    "failed to clear stale run-limits-status file"
+                );
+            });
+        }
+        return None;
+    }
+    let base = match tokio::task::spawn_blocking(agent_runtime::cgroup::daemon_cgroup_base).await {
+        Ok(Ok(base)) => base,
+        Ok(Err(error)) => {
+            record_run_limits_not_applied(home, limits, &error_chain(&error), clock, notifier, dispatch).await;
+            return None;
+        }
+        Err(error) => {
+            record_run_limits_not_applied(home, limits, &error_chain(&error), clock, notifier, dispatch).await;
+            return None;
+        }
+    };
+    setup_run_limits_on_base(home, base, std::process::id(), limits, clock, notifier, dispatch).await
+}
+
+/// Sets up per-run cgroup limits under `base`, recording the outcome in `run-limits-status`, logs, and notifications.
+pub(crate) async fn setup_run_limits_on_base(
+    home: &Home,
+    base: PathBuf,
+    self_pid: u32,
+    limits: agent_core::cgroup::RunLimits,
+    clock: &SharedClock,
+    notifier: &Notifier,
+    dispatch: &tracing::Dispatch,
+) -> Option<Arc<agent_runtime::cgroup::CgroupTree>> {
+    let outcome = tokio::task::spawn_blocking(move || agent_runtime::cgroup::setup_tree(&base, self_pid, limits)).await;
+    match outcome {
+        Ok(agent_runtime::cgroup::SetupOutcome::Applied(tree)) => {
+            let summary = limits.summary();
+            let line = format!("run limits: {summary} (applied: {})\n", tree.base().display());
+            write_run_limits_status(home, &line, dispatch).await;
+            tracing::dispatcher::with_default(dispatch, || {
+                tracing::info!(
+                    event = LogEvent::RunLimitsApplied.as_str(),
+                    base = %tree.base().display(),
+                    limits = %summary,
+                    "run limits applied"
+                );
+            });
+            Some(Arc::new(tree))
+        }
+        Ok(agent_runtime::cgroup::SetupOutcome::NotApplied(error)) => {
+            record_run_limits_not_applied(home, limits, &error_chain(&error), clock, notifier, dispatch).await;
+            None
+        }
+        Err(error) => {
+            record_run_limits_not_applied(home, limits, &error_chain(&error), clock, notifier, dispatch).await;
+            None
+        }
+    }
+}
+
+/// Writes `line` to `home.run_limits_status_file()`, logging any I/O failure under `dispatch`.
+async fn write_run_limits_status(home: &Home, line: &str, dispatch: &tracing::Dispatch) {
+    let path = home.run_limits_status_file();
+    if let Err(error) = replace_text_file(&path, line, 0o600).await {
+        tracing::dispatcher::with_default(dispatch, || {
+            tracing::warn!(
+                event = LogEvent::RunCgroupFailed.as_str(),
+                path = %path.display(),
+                error = %error_chain(&error),
+                "failed to write run-limits-status file"
+            );
+        });
+    }
+}
+
+/// Records `run limits: not applied (<reason>)` in status, logs once, and sends one notification per daemon start.
+async fn record_run_limits_not_applied(
+    home: &Home,
+    limits: agent_core::cgroup::RunLimits,
+    reason: &str,
+    clock: &SharedClock,
+    notifier: &Notifier,
+    dispatch: &tracing::Dispatch,
+) {
+    let summary = limits.summary();
+    let status_line = format!("run limits: not applied ({reason})");
+    write_run_limits_status(home, &format!("{status_line}\n"), dispatch).await;
+    tracing::dispatcher::with_default(dispatch, || {
+        tracing::warn!(
+            event = LogEvent::RunLimitsNotApplied.as_str(),
+            limits = %summary,
+            reason = %reason,
+            "{status_line}"
+        );
+    });
+    let body = format!("{status_line}\nConfigured limits: {summary}\nRuns will start without cgroup limits.");
+    let notification = match agent_runtime::notify::Notification::new("Run limits not applied", &body) {
+        Ok(notification) => notification,
+        Err(error) => {
+            tracing::dispatcher::with_default(dispatch, || {
+                tracing::warn!(
+                    event = LogEvent::NotificationFailed.as_str(),
+                    error = %error_chain(&error),
+                    "cannot build run limits notification"
+                );
+            });
+            return;
+        }
+    };
+    let now = match agent_core::state::Timestamp::now(clock) {
+        Ok(now) => now,
+        Err(error) => {
+            tracing::dispatcher::with_default(dispatch, || {
+                tracing::warn!(
+                    event = LogEvent::NotificationFailed.as_str(),
+                    error = %error_chain(&error),
+                    "cannot time run limits notification"
+                );
+            });
+            return;
+        }
+    };
+    match notifier.notify(now, &notification).await {
+        Ok(file) => {
+            tracing::dispatcher::with_default(dispatch, || {
+                tracing::info!(
+                    event = LogEvent::NotificationSent.as_str(),
+                    file = %file.display(),
+                    "run limits notification written"
+                );
+            });
+        }
+        Err(error) => {
+            tracing::dispatcher::with_default(dispatch, || {
+                tracing::warn!(
+                    event = LogEvent::NotificationFailed.as_str(),
+                    error = %error_chain(&error),
+                    "cannot deliver run limits notification"
+                );
+            });
+        }
+    }
 }
 
 /// Configures the installed process layer, or creates the isolated layer used by daemon tests.

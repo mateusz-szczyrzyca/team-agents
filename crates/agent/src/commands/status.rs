@@ -478,11 +478,19 @@ pub(crate) async fn status_shown(
         };
         out.write_all(guard.as_bytes()).map_err(StatusError::Output)?;
         let home = activity.home.clone();
-        let sandbox_line = match tokio::task::spawn_blocking(move || sandbox::line(&home, &task)).await {
-            Ok(line) => line,
-            Err(error) => format!("sandbox: cannot be read ({})\n", error_chain(&error)),
+        let (sandbox_line, cgroup_line) = match tokio::task::spawn_blocking(move || {
+            (sandbox::line(&home, &task), sandbox::cgroup_line(&home, &task))
+        })
+        .await
+        {
+            Ok(lines) => lines,
+            Err(error) => (
+                format!("sandbox: cannot be read ({})\n", error_chain(&error)),
+                String::new(),
+            ),
         };
         out.write_all(sandbox_line.as_bytes()).map_err(StatusError::Output)?;
+        out.write_all(cgroup_line.as_bytes()).map_err(StatusError::Output)?;
     }
     Ok(())
 }

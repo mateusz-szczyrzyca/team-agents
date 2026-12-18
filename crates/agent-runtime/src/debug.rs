@@ -448,6 +448,7 @@ async fn execute_debug_internal(
         collection.require_token,
         live_run_count,
         collection.github_access.as_deref(),
+        collection.run_limits.as_deref(),
     );
     let parent = args.out.unwrap_or_else(|| home.root().join("debug"));
     collect::persist(
@@ -648,6 +649,7 @@ fn with_bundle_facts(
     require_token: Option<bool>,
     live_run_count: usize,
     github_access: Option<&str>,
+    run_limits: Option<&str>,
 ) -> String {
     let summary = match outside_calls {
         Some(count) => format!(
@@ -657,7 +659,11 @@ fn with_bundle_facts(
         None => summary,
     };
     let github = github_access.unwrap_or("github: agents unknown (the configuration could not be read)");
-    format!("{summary}\n{}\n{github}\n", control_line(require_token, live_run_count))
+    let limits = run_limits.unwrap_or("run limits: unknown (the configuration could not be read)");
+    format!(
+        "{summary}\n{}\n{github}\n{limits}\n",
+        control_line(require_token, live_run_count)
+    )
 }
 
 /// The summary line about the daemon's control: whether `[control] require_token` is on, and how many run tokens are live.
@@ -692,6 +698,22 @@ async fn observe_config(collection: &mut collect::Collection, home: &Home, secre
         secret_keys.push(format!("notification_env.{key}"));
     }
     collection.summary.secret_keys = secret_keys;
+
+    match tokio::fs::read_to_string(home.run_limits_status_file()).await {
+        Ok(text) => {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                collection.run_limits = Some(trimmed.to_owned());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            collection.run_limits = Some(format!(
+                "run limits: status cannot be read ({})",
+                crate::process::error_chain(&error)
+            ));
+        }
+    }
 
     match config::collect_config(home).await {
         Ok(text) => {
@@ -729,6 +751,14 @@ fn observe_accounts(collection: &mut collect::Collection, text: &str, secrets: &
         Ok(config) => {
             collection.require_token = Some(config.control().require_token());
             collection.github_access = Some(github_access::configured_line(&config, secrets));
+            if collection.run_limits.is_none() {
+                let limits = config.limits().run_limits();
+                collection.run_limits = Some(if limits.is_empty() {
+                    "run limits: none".to_owned()
+                } else {
+                    format!("run limits: {} (status unavailable)", limits.summary())
+                });
+            }
             collection.accounts = agent_core::account_view::account_views(&config, secrets);
             let verify = config.verify();
             // The census is its own line: the `verify:` line keeps its shape for the tools that read it.
