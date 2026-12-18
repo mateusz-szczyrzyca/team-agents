@@ -291,3 +291,67 @@ async fn a_round_that_stops_waiting_for_nothing_is_not_woken() {
     owner.wake_nothing_rounds(&team).await.unwrap();
     assert_eq!(chats(&daemon).len(), 1);
 }
+
+/// The fields of each failed delivery log row, recorded without depending on the catalog variant.
+#[derive(Clone, Default)]
+struct Refusals(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+
+impl tracing_subscriber::Layer<tracing_subscriber::Registry> for Refusals {
+    fn on_event(&self, event: &tracing::Event<'_>, _context: tracing_subscriber::layer::Context<'_, Registry>) {
+        /// Structured fields of one event, as text.
+        #[derive(Default)]
+        struct Fields(BTreeMap<String, String>);
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.insert(field.name().to_owned(), format!("{value:?}"));
+            }
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                self.0.insert(field.name().to_owned(), value.to_owned());
+            }
+        }
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        if fields.0.get("event").map(String::as_str) == Some("notification_failed") {
+            self.0.lock().unwrap().push(fields.0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_refused_nothing_wake_is_logged_and_retried_at_the_next_look() {
+    let (daemon, mut owner, _sinks, team, _round) = fixture(true).await;
+    // The bus no longer takes chats for the team, so the chat of the wake is refused.
+    owner.parts.bus.team_done(&team).await.unwrap();
+    let refusals = Refusals::default();
+    let subscriber = tracing_subscriber::registry().with(refusals.clone());
+    async {
+        owner.wake_nothing_rounds(&team).await.unwrap();
+        daemon.clock.advance(time::Duration::seconds(300));
+        owner
+            .wake_nothing_rounds(&team)
+            .await
+            .expect("a refused wake does not fail the look");
+        daemon.clock.advance(time::Duration::seconds(1));
+        owner
+            .wake_nothing_rounds(&team)
+            .await
+            .expect("the next look retries the wake");
+    }
+    .with_subscriber(subscriber)
+    .await;
+    assert_eq!(chats(&daemon), Vec::<serde_json::Value>::new());
+    let rows = refusals.0.lock().unwrap();
+    assert_eq!(rows.len(), 2, "one warning per refused look");
+    assert_eq!(rows[0].get("team"), Some(&team.to_string()));
+    assert_eq!(rows[0].get("task"), Some(&task(2).to_string()));
+}
+
+#[tokio::test]
+async fn a_closed_team_loses_the_wake_episodes_of_its_rounds() {
+    let (_daemon, mut owner, _sinks, team, round) = fixture(true).await;
+    owner.wake_nothing_rounds(&team).await.unwrap();
+    assert!(owner.watch.nothing.contains_key(&round));
+    owner.closed.insert(team.clone());
+    owner.drop_closed_waits();
+    assert!(owner.watch.nothing.is_empty());
+}
