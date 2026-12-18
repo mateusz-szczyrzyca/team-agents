@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use agent_core::ids::TaskId;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{HarnessPrompt, Variables};
+use agent_core::protocol::Removal;
 use agent_runtime::disk::{
     BuildDirError, DirectorySizeError, FreeSpace, GIBIBYTE, WorktreeUsage, gibibytes_text, largest_worktrees,
     remove_build_directory,
@@ -18,12 +19,12 @@ use tokio::task::{Id, JoinError};
 use super::Owner;
 use super::rounds::cleanup::held_by_open_round;
 
-/// The build directory removals that have not ended. A task with one pending is not started: its new run would share
-/// the directory that the removal is deleting.
+/// The removals that have not ended, of a build directory or of a team's files. A task with one pending is not
+/// started: its new run would share the directory that the removal is deleting.
 #[derive(Debug, Default)]
 pub(super) struct PendingRemovals {
-    /// The task of each removal job that has not ended, by the job's id.
-    by_job: HashMap<Id, TaskId>,
+    /// The tasks of each removal job that has not ended, by the job's id.
+    by_job: HashMap<Id, Vec<TaskId>>,
     /// How many removals of each task have not ended.
     by_task: BTreeMap<TaskId, usize>,
 }
@@ -31,22 +32,31 @@ pub(super) struct PendingRemovals {
 impl PendingRemovals {
     /// Records that the removal job `job` of `task` has started.
     pub(super) fn start(&mut self, job: Id, task: &TaskId) {
-        self.by_job.insert(job, task.clone());
-        let count = self.by_task.entry(task.clone()).or_insert(0);
-        *count = count.saturating_add(1);
+        self.start_all(job, std::slice::from_ref(task));
+    }
+
+    /// Records that the removal job `job`, which removes every task in `tasks`, has started.
+    pub(super) fn start_all(&mut self, job: Id, tasks: &[TaskId]) {
+        for task in tasks {
+            let count = self.by_task.entry(task.clone()).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+        self.by_job.insert(job, tasks.to_vec());
     }
 
     /// Records that the removal job `job` has ended, whatever its outcome; an unknown job changes nothing.
     pub(super) fn finish(&mut self, job: Id) {
-        let Some(task) = self.by_job.remove(&job) else {
+        let Some(tasks) = self.by_job.remove(&job) else {
             return;
         };
-        let Some(count) = self.by_task.get_mut(&task) else {
-            return;
-        };
-        *count = count.saturating_sub(1);
-        if *count == 0 {
-            self.by_task.remove(&task);
+        for task in tasks {
+            let Some(count) = self.by_task.get_mut(&task) else {
+                continue;
+            };
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.by_task.remove(&task);
+            }
         }
     }
 
@@ -99,6 +109,14 @@ pub(super) enum DiskJob {
         limit_gb: u64,
         /// The largest worktrees, or why they could not be listed.
         largest: Result<Vec<WorktreeUsage>, DirectorySizeError>,
+    },
+    /// The files of a removed team are gone: the reply completed with what the deletion freed and left behind, and
+    /// the reason of the removal for its log record and notice.
+    Removal {
+        /// The reply built by the inline half of the removal.
+        removal: Box<Removal>,
+        /// Why the team was removed.
+        reason: String,
     },
 }
 
@@ -178,7 +196,8 @@ impl Owner {
         });
     }
 
-    /// Acts on the outcome of a disk job the loop has taken: logs a removal, sends the low-space notice.
+    /// Acts on the outcome of a disk job the loop has taken: logs and announces a finished team removal, logs a build
+    /// directory removal, sends the low-space notice.
     pub(super) async fn disk_job_done(&mut self, joined: Result<(Id, DiskJob), JoinError>) {
         match joined {
             Ok((job, DiskJob::Target { task, outcome })) => {
@@ -193,6 +212,11 @@ impl Owner {
                     largest,
                 },
             )) => self.send_low_space_notice(free_gb, limit_gb, largest).await,
+            Ok((job, DiskJob::Removal { removal, reason })) => {
+                self.pending_removals.finish(job);
+                super::removal::log_team_removed(&removal, &reason);
+                self.removal_notice(&removal, &reason).await;
+            }
             Err(error) => {
                 self.pending_removals.finish(error.id());
                 tracing::warn!(error = %error_chain(&error), "a disk job ended without an outcome");

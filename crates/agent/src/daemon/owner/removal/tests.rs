@@ -1507,3 +1507,67 @@ async fn removing_a_team_takes_away_the_ended_marker_of_a_task_without_a_build()
         removal.left_behind
     );
 }
+
+#[tokio::test]
+async fn a_removal_that_cannot_measure_a_directory_refuses_and_keeps_the_team() {
+    let state = pair_state();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let (unmerged, _) = make_team_files(&daemon, dir.path(), &state, 1);
+    // A regular file where a check build directory must be makes the measure of that directory fail.
+    let build = daemon.home.check_build_dir(&task(1));
+    std::fs::create_dir_all(build.parent().unwrap()).unwrap();
+    std::fs::write(&build, "not a directory\n").unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let failure = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+
+    assert_eq!(failure.kind, FailureKind::Internal);
+    assert!(daemon.state().team(&team_id(0)).is_some(), "the refusal keeps the team");
+    assert!(
+        daemon.home.worktree_dir(&repo(), &task(1)).join("work.txt").is_file(),
+        "the refusal touches no worktree"
+    );
+    assert!(daemon.home.task_dir(&task(1)).join("run.log").is_file());
+    assert_ne!(git(dir.path(), &["branch", "--list", unmerged.as_str()]).trim(), "");
+}
+
+#[tokio::test]
+async fn a_directory_that_cannot_be_measured_is_named_and_counted_as_none() {
+    let dir = tempfile::tempdir().unwrap();
+    // A regular file where a directory must be: reading its entries fails, so the walk cannot measure it.
+    let file = dir.path().join("not-a-directory");
+    std::fs::write(&file, "text\n").unwrap();
+    let mut removal = super::Removal {
+        team: team_id(0),
+        stopped: Vec::new(),
+        tasks: Vec::new(),
+        bundle: None,
+        bundled: Vec::new(),
+        branches: Vec::new(),
+        closed_pull_requests: Vec::new(),
+        dirty_worktrees: Vec::new(),
+        freed_bytes: 0,
+        left_behind: Vec::new(),
+    };
+
+    let bytes = super::measure_before_delete(&mut removal, "task directory of a task", &file).await;
+
+    assert_eq!(bytes, 0, "a directory that cannot be measured counts as none");
+    assert_eq!(removal.left_behind.len(), 1, "{:?}", removal.left_behind);
+    assert!(
+        removal.left_behind[0].contains("not measured:"),
+        "the failure names the measure: {:?}",
+        removal.left_behind
+    );
+}
