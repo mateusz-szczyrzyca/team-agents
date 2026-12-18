@@ -688,34 +688,6 @@ async fn apply_run_limits_on_base(
     }
 }
 
-/// Temporary bridge for `daemon_log.rs` until the following `TEST-FIX` commit updates it to [`apply_run_limits_on_base`].
-#[cfg(test)]
-async fn setup_run_limits_on_base(
-    home: &Home,
-    base: PathBuf,
-    self_pid: u32,
-    limits: agent_core::cgroup::RunLimits,
-    clock: &SharedClock,
-    notifier: &Notifier,
-    dispatch: &tracing::Dispatch,
-) -> Option<Arc<agent_runtime::cgroup::CgroupTree>> {
-    let prompts_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
-    let Ok(texts) =
-        agent_runtime::harness_prompts::HarnessPrompts::load(&prompts_dir, &agent_core::config::Language::default())
-            .await
-    else {
-        return None;
-    };
-    let ctx = RunLimitsContext {
-        home,
-        clock,
-        notifier,
-        texts: &texts,
-        dispatch,
-    };
-    apply_run_limits_on_base(&ctx, base, self_pid, limits).await
-}
-
 /// Writes `line` to `home.run_limits_status_file()`, logging any I/O failure under `dispatch`.
 async fn write_run_limits_status(home: &Home, line: &str, dispatch: &tracing::Dispatch) {
     let path = home.run_limits_status_file();
