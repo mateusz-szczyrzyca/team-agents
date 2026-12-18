@@ -709,9 +709,9 @@ impl Limits {
     #[must_use]
     pub const fn run_limits(&self) -> crate::cgroup::RunLimits {
         crate::cgroup::RunLimits {
-            memory_max_mib: 0,
-            cpu_percent: 0,
-            tasks_max: 0,
+            memory_max_mib: self.run_memory_max_mib,
+            cpu_percent: self.run_cpu_percent,
+            tasks_max: self.run_tasks_max,
         }
     }
 }

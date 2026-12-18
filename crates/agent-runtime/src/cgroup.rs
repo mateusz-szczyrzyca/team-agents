@@ -12,6 +12,7 @@ use agent_core::cgroup::{
     run_cgroup_name,
 };
 use agent_core::ids::{RunId, TaskId};
+use agent_core::log::LogEvent;
 use thiserror::Error;
 
 #[cfg(test)]
@@ -80,6 +81,7 @@ impl CgroupTree {
                 // Best-effort cleanup of the half-initialised cgroup directory while returning the write error.
                 if let Err(cleanup_err) = fs::remove_dir(&dir) {
                     tracing::warn!(
+                        event = LogEvent::RunCgroupFailed.as_str(),
                         path = %dir.display(),
                         error = %cleanup_err,
                         "failed to clean up cgroup after write error"
@@ -664,14 +666,24 @@ fn read_optional_event(path: &Path, parse: fn(&str) -> Result<u64, CgroupParseEr
         Ok(text) => text,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return None,
         Err(err) => {
-            tracing::warn!(path = %path.display(), error = %err, "cannot read cgroup events file");
+            tracing::warn!(
+                event = LogEvent::RunCgroupFailed.as_str(),
+                path = %path.display(),
+                error = %err,
+                "cannot read cgroup events file"
+            );
             return None;
         }
     };
     match parse(&text) {
         Ok(count) => Some(count),
         Err(err) => {
-            tracing::warn!(path = %path.display(), error = %err, "cannot parse cgroup events file");
+            tracing::warn!(
+                event = LogEvent::RunCgroupFailed.as_str(),
+                path = %path.display(),
+                error = %err,
+                "cannot parse cgroup events file"
+            );
             None
         }
     }

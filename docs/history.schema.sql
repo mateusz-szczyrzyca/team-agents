@@ -1,4 +1,4 @@
-PRAGMA user_version = 90;
+PRAGMA user_version = 91;
 
 CREATE TABLE teams (
     team TEXT NOT NULL PRIMARY KEY,
@@ -382,6 +382,14 @@ END,'') AS body
 FROM history_records h WHERE sequence=new.sequence;
 END;
 
+CREATE TABLE run_stop_causes (
+    run TEXT NOT NULL PRIMARY KEY REFERENCES runs (run),
+    cause TEXT NOT NULL CHECK (cause IN (
+        'commit_cut', 'round_overdue', 'lead_shift', 'swap', 'outside_round', 'silent_opinion', 'investigation',
+        'worker_seconds'
+    ))
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE daemon_logs (
     id INTEGER PRIMARY KEY,
     first_at TEXT NOT NULL,
@@ -403,7 +411,8 @@ CREATE TABLE daemon_logs (
         'commit_guard_off', 'commit_guard_bypassed', 'questions_self_answered', 'excluded_not_on_bus', 'plan_check_lock_busy', 'publish_foreign_commits', 'commit_refused_foreign_merge', 'commit_refused_worker_step', 'merge_queue_next',
         'merge_base_updated', 'merge_base_gate_failed', 'release_commit_made', 'release_conflict_resolved', 'worker_step_given', 'worker_step_waiting', 'worker_step_handed_back', 'worker_result_rated', 'plan_seeded',
         'coordinator_work_unpublished', 'worker_steps_unread', 'acceptance_copy_unread', 'serena_reminder_refused',
-        'sandbox_applied', 'sandbox_unavailable', 'bus_host_failed', 'cli_settings_changed', 'packed_refs_not_relocated', 'base_ref_moved', 'test_census_mismatch', 'control_refused', 'member_finished_repeat', 'owner_busy', 'gate_triage_asked', 'gate_triage_not_asked', 'review_checklist_asked', 'review_checklist_ended'
+        'sandbox_applied', 'sandbox_unavailable', 'bus_host_failed', 'cli_settings_changed', 'packed_refs_not_relocated', 'base_ref_moved', 'test_census_mismatch', 'control_refused', 'member_finished_repeat', 'owner_busy', 'gate_triage_asked', 'gate_triage_not_asked', 'review_checklist_asked', 'review_checklist_ended',
+        'run_limits_applied', 'run_limits_not_applied', 'run_cgroup_failed'
     )),
     team TEXT,
     task TEXT,
@@ -428,14 +437,16 @@ CREATE TABLE daemon_logs (
             'commit_guard_off', 'commit_guard_bypassed', 'questions_self_answered', 'excluded_not_on_bus', 'publish_foreign_commits', 'commit_refused_foreign_merge', 'commit_refused_worker_step',
             'merge_base_gate_failed', 'round_nothing_woken', 'plan_check_not_judged',
             'coordinator_work_unpublished', 'worker_steps_unread', 'acceptance_copy_unread', 'serena_reminder_refused',
-            'packed_refs_not_relocated', 'base_ref_moved', 'test_census_mismatch', 'control_refused', 'owner_busy', 'gate_triage_not_asked'
+            'packed_refs_not_relocated', 'base_ref_moved', 'test_census_mismatch', 'control_refused', 'owner_busy', 'gate_triage_not_asked',
+            'run_limits_not_applied', 'run_cgroup_failed'
         ))
         OR (level = 'info' AND event IN (
             'gate_finished', 'gate_triage_asked', 'review_checklist_asked', 'review_checklist_ended', 'gate_dropped', 'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed', 'run_started', 'run_ended',
             'daemon_started', 'daemon_outage_recorded', 'records_moved', 'daemon_stop_requested', 'daemon_stopped', 'request_delegated', 'questions_answered',
             'control_used', 'serena_reminded', 'checks_decided', 'reviews_requested', 'review_report_late', 'notification_sent',
             'questions_file_opened', 'build_directory_removed', 'verify_checkout_removed', 'github_step_resumed', 'task_handed_over',
-            'task_waits_for_agent', 'run_no_tool_retry', 'commit_reminded', 'commit_followed', 'context_reminded', 'commit_cut', 'worker_request_returned', 'worker_request_requeued', 'worker_wait_returned', 'worker_request_ended', 'worker_deprioritised', 'worker_restored', 'task_agent_changed', 'task_wait_for_free_agent', 'worktree_switched', 'investigation_started', 'investigation_answered', 'investigation_requeued', 'investigation_failed', 'merge_conflict_investigated', 'findings_shown', 'shift_no_free_agent', 'publish_skipped', 'members_traded', 'share_given', 'share_reminded', 'share_dropped', 'run_outside_round', 'plan_check_lock_busy', 'merge_queue_next', 'merge_base_updated', 'release_commit_made', 'release_conflict_resolved', 'worker_step_given', 'worker_step_waiting', 'worker_step_handed_back', 'worker_result_rated', 'plan_seeded', 'sandbox_applied', 'member_finished_repeat'
+            'task_waits_for_agent', 'run_no_tool_retry', 'commit_reminded', 'commit_followed', 'context_reminded', 'commit_cut', 'worker_request_returned', 'worker_request_requeued', 'worker_wait_returned', 'worker_request_ended', 'worker_deprioritised', 'worker_restored', 'task_agent_changed', 'task_wait_for_free_agent', 'worktree_switched', 'investigation_started', 'investigation_answered', 'investigation_requeued', 'investigation_failed', 'merge_conflict_investigated', 'findings_shown', 'shift_no_free_agent', 'publish_skipped', 'members_traded', 'share_given', 'share_reminded', 'share_dropped', 'run_outside_round', 'plan_check_lock_busy', 'merge_queue_next', 'merge_base_updated', 'release_commit_made', 'release_conflict_resolved', 'worker_step_given', 'worker_step_waiting', 'worker_step_handed_back', 'worker_result_rated', 'plan_seeded', 'sandbox_applied', 'member_finished_repeat',
+            'run_limits_applied'
         ))
         OR (level = 'debug' AND event IN ('decision_taken', 'outside_call_completed', 'peer_gone'))
     )
@@ -472,11 +483,3 @@ CREATE INDEX daemon_logs_by_time ON daemon_logs((substr(at,1,19)||'.'||substr(CA
 CREATE TRIGGER daemon_logs_cursor AFTER INSERT ON daemon_logs BEGIN
  UPDATE history_cursors SET value = max(value, new.id) WHERE name = 'daemon_logs';
 END;
-
-CREATE TABLE run_stop_causes (
-    run TEXT NOT NULL PRIMARY KEY REFERENCES runs (run),
-    cause TEXT NOT NULL CHECK (cause IN (
-        'commit_cut', 'round_overdue', 'lead_shift', 'swap', 'outside_round', 'silent_opinion', 'investigation',
-        'worker_seconds'
-    ))
-) STRICT, WITHOUT ROWID;

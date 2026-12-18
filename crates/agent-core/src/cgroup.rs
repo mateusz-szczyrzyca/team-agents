@@ -106,8 +106,21 @@ impl RunLimits {
     /// Human-readable summary of the active limits (`"none"` when all three are `0`).
     #[must_use]
     pub fn summary(self) -> String {
-        let _ = self;
-        String::new()
+        let mut parts = Vec::with_capacity(3);
+        if self.memory_max_mib > 0 {
+            parts.push(format!("memory={} MiB", self.memory_max_mib));
+        }
+        if self.cpu_percent > 0 {
+            parts.push(format!("cpu={}%", self.cpu_percent));
+        }
+        if self.tasks_max > 0 {
+            parts.push(format!("tasks={}", self.tasks_max));
+        }
+        if parts.is_empty() {
+            "none".to_owned()
+        } else {
+            parts.join(", ")
+        }
     }
 
     /// Controllers required by the non-zero limits, in deterministic order (`memory`, `cpu`, `pids`).

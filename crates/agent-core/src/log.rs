@@ -514,7 +514,9 @@ impl LogEvent {
             | Self::BaseRefMoved
             | Self::AcceptanceCopyUnread
             | Self::OwnerBusy
-            | Self::PlanCheckNotJudged => LogLevel::Warn,
+            | Self::PlanCheckNotJudged
+            | Self::RunLimitsNotApplied
+            | Self::RunCgroupFailed => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
             | Self::MembersTraded
@@ -584,13 +586,9 @@ impl LogEvent {
             | Self::InvestigationFailed
             | Self::TaskWaitForFreeAgent
             | Self::ShiftNoFreeAgent
-            | Self::SandboxApplied => LogLevel::Info,
-            Self::DecisionTaken
-            | Self::OutsideCallCompleted
-            | Self::PeerGone
-            | Self::RunLimitsApplied
-            | Self::RunLimitsNotApplied
-            | Self::RunCgroupFailed => LogLevel::Debug,
+            | Self::SandboxApplied
+            | Self::RunLimitsApplied => LogLevel::Info,
+            Self::DecisionTaken | Self::OutsideCallCompleted | Self::PeerGone => LogLevel::Debug,
         }
     }
 }
