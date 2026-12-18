@@ -1947,6 +1947,37 @@ fn the_context_line_of_a_task_is_its_last_runs_usage_or_not_told() {
 }
 
 #[test]
+fn an_untold_first_context_is_not_followed_by_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&AbsolutePath::from_str(dir.path().to_str().unwrap()).unwrap());
+    let written = story_history::write_history(&home.history_file());
+    let task = agent_runtime::history::Reader::open(&home.history_file())
+        .unwrap()
+        .runs_of_round(&written.rounds[0])
+        .unwrap()[0]
+        .start
+        .value
+        .task
+        .clone();
+
+    write_usage_of(
+        &home,
+        &task,
+        agent_core::cli::RunUsage {
+            first_context: None,
+            last_context: Some(2_500),
+            tokens_written: Some(400),
+            cost_usd: Some(0.25),
+        },
+    );
+
+    assert_eq!(
+        context_line(&home, &task),
+        "context: first not told, last 2500 tokens (last run)\n"
+    );
+}
+
+#[test]
 fn a_history_that_cannot_be_read_is_said_on_the_context_line() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::new(&AbsolutePath::from_str(dir.path().to_str().unwrap()).unwrap());
