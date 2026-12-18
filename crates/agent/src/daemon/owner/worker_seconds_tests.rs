@@ -526,6 +526,40 @@ fn running_crew_run(owner: &mut Owner) {
 }
 
 #[tokio::test]
+async fn stop_of_a_serving_worker_without_a_started_run_is_refused() {
+    use super::teams::Served;
+    let (daemon, _scripts, _request) = crew_fixture(1, 2, false);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let worker_task = task(3);
+    owner.serving.insert(
+        worker_task.clone(),
+        Served {
+            request: RequestId::new(NonZeroU64::MIN),
+            requester: "claude-2".parse().unwrap(),
+            requester_task: task(2),
+            worker: "glm-1".parse().unwrap(),
+            started: at(0),
+            base: None,
+        },
+    );
+
+    let answer = owner
+        .control_request(&Client::Cli, Steer::Stop, &Target::Task(worker_task.clone()))
+        .await
+        .unwrap();
+
+    let failure = answer.expect_err("a stop of a serving worker without a started run is refused");
+    assert_eq!(failure.kind, FailureKind::Conflict);
+    assert_eq!(
+        failure.message,
+        "the worker's run of request H1 of claude-2 has not started yet: nothing was stopped"
+    );
+    assert_eq!(owner.stop_causes.get(&worker_task), None);
+    assert!(!owner.request_stops.contains(&worker_task));
+    assert!(!owner.cancels.contains_key(&worker_task));
+}
+
+#[tokio::test]
 async fn stop_of_a_crew_worker_with_a_request_waits_for_the_request() {
     let (daemon, _scripts, _request) = crew_fixture(1, 2, false);
     let (mut owner, _sinks) = daemon.bare_owner().await;
