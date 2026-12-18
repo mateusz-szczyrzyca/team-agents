@@ -2974,9 +2974,15 @@ async fn record_round_nothing_woken(observed: &mut BTreeSet<LogEvent>) {
         Some(started.history.clone()),
     );
     async {
-        owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+        owner
+            .wake_nothing_rounds(&team, &owner.round_waits(&team))
+            .await
+            .unwrap();
         daemon.clock.advance(time::Duration::seconds(300));
-        owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+        owner
+            .wake_nothing_rounds(&team, &owner.round_waits(&team))
+            .await
+            .unwrap();
     }
     .with_subscriber(tracing_subscriber::registry().with(layer))
     .await;

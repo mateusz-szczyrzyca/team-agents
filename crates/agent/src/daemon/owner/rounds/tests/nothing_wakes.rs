@@ -109,12 +109,21 @@ async fn a_round_waiting_for_nothing_wakes_its_sleeping_member_after_five_minute
     let wakes = Wakes::default();
     let subscriber = tracing_subscriber::registry().with(wakes.clone());
     async {
-        owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+        owner
+            .wake_nothing_rounds(&team, &owner.round_waits(&team))
+            .await
+            .unwrap();
         daemon.clock.advance(time::Duration::seconds(299));
-        owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+        owner
+            .wake_nothing_rounds(&team, &owner.round_waits(&team))
+            .await
+            .unwrap();
         assert_eq!(chats(&daemon), Vec::<serde_json::Value>::new());
         daemon.clock.advance(time::Duration::seconds(1));
-        owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+        owner
+            .wake_nothing_rounds(&team, &owner.round_waits(&team))
+            .await
+            .unwrap();
     }
     .with_subscriber(subscriber)
     .await;
@@ -217,9 +226,15 @@ async fn a_waiting_lead_does_not_take_the_wake_from_its_sleeping_member() {
     let wakes = Wakes::default();
     let subscriber = tracing_subscriber::registry().with(wakes.clone());
     async {
-        owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+        owner
+            .wake_nothing_rounds(&team, &owner.round_waits(&team))
+            .await
+            .unwrap();
         daemon.clock.advance(time::Duration::seconds(300));
-        owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+        owner
+            .wake_nothing_rounds(&team, &owner.round_waits(&team))
+            .await
+            .unwrap();
     }
     .with_subscriber(subscriber)
     .await;
@@ -235,9 +250,15 @@ async fn a_waiting_lead_does_not_take_the_wake_from_its_sleeping_member() {
 #[tokio::test]
 async fn a_round_waiting_for_nothing_with_no_sleeping_member_wakes_the_lead() {
     let (daemon, mut owner, _sinks, team, _round) = fixture(false).await;
-    owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+    owner
+        .wake_nothing_rounds(&team, &owner.round_waits(&team))
+        .await
+        .unwrap();
     daemon.clock.advance(time::Duration::seconds(300));
-    owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+    owner
+        .wake_nothing_rounds(&team, &owner.round_waits(&team))
+        .await
+        .unwrap();
     let messages = chats(&daemon);
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0]["to"], "inv-opus");
@@ -248,10 +269,16 @@ async fn a_round_waiting_for_nothing_is_woken_three_times_then_the_human_is_told
     let (daemon, mut owner, _sinks, team, _round) = fixture(true).await;
     let (notices, mut deliveries) = tokio::sync::mpsc::channel(16);
     owner.parts.notices = notices;
-    owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+    owner
+        .wake_nothing_rounds(&team, &owner.round_waits(&team))
+        .await
+        .unwrap();
     for seconds in [300, 600, 600] {
         daemon.clock.advance(time::Duration::seconds(seconds));
-        owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+        owner
+            .wake_nothing_rounds(&team, &owner.round_waits(&team))
+            .await
+            .unwrap();
     }
     assert_eq!(chats(&daemon).len(), 3);
     assert!(matches!(
@@ -259,7 +286,10 @@ async fn a_round_waiting_for_nothing_is_woken_three_times_then_the_human_is_told
         Err(tokio::sync::mpsc::error::TryRecvError::Empty)
     ));
     daemon.clock.advance(time::Duration::seconds(599));
-    owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+    owner
+        .wake_nothing_rounds(&team, &owner.round_waits(&team))
+        .await
+        .unwrap();
     assert!(
         matches!(
             deliveries.try_recv(),
@@ -268,7 +298,10 @@ async fn a_round_waiting_for_nothing_is_woken_three_times_then_the_human_is_told
         "no human notice before +2100 seconds"
     );
     daemon.clock.advance(time::Duration::seconds(1));
-    owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+    owner
+        .wake_nothing_rounds(&team, &owner.round_waits(&team))
+        .await
+        .unwrap();
     let notice = deliveries.try_recv().expect("one human notice at +2100 seconds");
     assert_eq!(notice.team, team);
     assert_eq!(notice.task, task(1));
@@ -281,7 +314,10 @@ async fn a_round_waiting_for_nothing_is_woken_three_times_then_the_human_is_told
         notice.notification.body()
     );
     daemon.clock.advance(time::Duration::seconds(1900));
-    owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+    owner
+        .wake_nothing_rounds(&team, &owner.round_waits(&team))
+        .await
+        .unwrap();
     assert_eq!(chats(&daemon).len(), 3);
     assert!(matches!(
         deliveries.try_recv(),
@@ -292,20 +328,38 @@ async fn a_round_waiting_for_nothing_is_woken_three_times_then_the_human_is_told
 #[tokio::test]
 async fn a_round_that_stops_waiting_for_nothing_is_not_woken() {
     let (daemon, mut owner, _sinks, team, round) = fixture(true).await;
-    owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+    owner
+        .wake_nothing_rounds(&team, &owner.round_waits(&team))
+        .await
+        .unwrap();
     daemon.clock.advance(time::Duration::seconds(200));
     owner.watch.waits.insert(round.clone(), Obligation::FreeInvestigator);
-    owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+    owner
+        .wake_nothing_rounds(&team, &owner.round_waits(&team))
+        .await
+        .unwrap();
     daemon.clock.advance(time::Duration::seconds(100));
-    owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+    owner
+        .wake_nothing_rounds(&team, &owner.round_waits(&team))
+        .await
+        .unwrap();
     assert_eq!(chats(&daemon), Vec::<serde_json::Value>::new());
     owner.watch.waits.remove(&round);
-    owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+    owner
+        .wake_nothing_rounds(&team, &owner.round_waits(&team))
+        .await
+        .unwrap();
     daemon.clock.advance(time::Duration::seconds(299));
-    owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+    owner
+        .wake_nothing_rounds(&team, &owner.round_waits(&team))
+        .await
+        .unwrap();
     assert_eq!(chats(&daemon), Vec::<serde_json::Value>::new());
     daemon.clock.advance(time::Duration::seconds(1));
-    owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+    owner
+        .wake_nothing_rounds(&team, &owner.round_waits(&team))
+        .await
+        .unwrap();
     assert_eq!(chats(&daemon).len(), 1);
 }
 
@@ -342,7 +396,10 @@ async fn a_refused_nothing_wake_is_logged_and_retried_at_the_next_look() {
     let refusals = Refusals::default();
     let subscriber = tracing_subscriber::registry().with(refusals.clone());
     async {
-        owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+        owner
+            .wake_nothing_rounds(&team, &owner.round_waits(&team))
+            .await
+            .unwrap();
         daemon.clock.advance(time::Duration::seconds(300));
         owner
             .wake_nothing_rounds(&team, &owner.round_waits(&team))
@@ -366,7 +423,10 @@ async fn a_refused_nothing_wake_is_logged_and_retried_at_the_next_look() {
 #[tokio::test]
 async fn a_closed_team_loses_the_wake_episodes_of_its_rounds() {
     let (_daemon, mut owner, _sinks, team, round) = fixture(true).await;
-    owner.wake_nothing_rounds(&team, &owner.round_waits(&team)).await.unwrap();
+    owner
+        .wake_nothing_rounds(&team, &owner.round_waits(&team))
+        .await
+        .unwrap();
     assert!(owner.watch.nothing.contains_key(&round));
     owner.closed.insert(team.clone());
     owner.drop_closed_waits();
