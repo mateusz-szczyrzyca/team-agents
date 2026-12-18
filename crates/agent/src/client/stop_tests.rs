@@ -100,12 +100,7 @@ async fn a_run_stop_is_sent_directly_without_negotiation() {
 
     let reply = connection.request_stop(Client::Cli, command.clone()).await.unwrap();
 
-    assert_eq!(
-        reply,
-        Reply::Applied {
-            tasks: vec![task(1)]
-        }
-    );
+    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
     assert_eq!(connection.split_acknowledgement(), None);
     let requests = daemon.requests();
     assert_eq!(requests.len(), 1, "{requests:?}");
@@ -133,16 +128,8 @@ async fn a_stop_from_another_home_negotiates_split_replies() {
 
     let reply = connection.request_stop(Client::Cli, command.clone()).await.unwrap();
 
-    assert_eq!(
-        reply,
-        Reply::Applied {
-            tasks: vec![task(1)]
-        }
-    );
-    assert_eq!(
-        connection.split_acknowledgement(),
-        Some("stopped the worker's run")
-    );
+    assert_eq!(reply, Reply::Applied { tasks: vec![task(1)] });
+    assert_eq!(connection.split_acknowledgement(), Some("stopped the worker's run"));
     let requests = daemon.requests();
     assert_eq!(requests.len(), 2, "{requests:?}");
     assert!(matches!(
