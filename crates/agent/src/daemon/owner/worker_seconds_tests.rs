@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use agent_core::ids::{RoundId, TaskId};
-use agent_core::protocol::{Client, FailureKind, Target};
 use agent_core::protocol::ControlRequest;
 use agent_core::protocol::Reply;
+use agent_core::protocol::{Client, FailureKind, Target};
 use agent_core::state::{RoundEnd, State, StopCause};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{DelegationRequest, DelegationStatus, RequestId};
@@ -499,7 +499,7 @@ async fn the_request_of_a_stopped_worker_goes_to_the_next_try() {
 }
 
 /// Sets up a running crew worker run with a served request, without stopping it.
-async fn running_crew_run(owner: &mut Owner) {
+fn running_crew_run(owner: &mut Owner) {
     use super::teams::Served;
     let worker_task = task(3);
     let cancel = owner.shutdown.child_token();
@@ -529,19 +529,14 @@ async fn running_crew_run(owner: &mut Owner) {
 async fn stop_of_a_crew_worker_with_a_request_waits_for_the_request() {
     let (daemon, _scripts, _request) = crew_fixture(1, 2, false);
     let (mut owner, _sinks) = daemon.bare_owner().await;
-    running_crew_run(&mut owner).await;
+    running_crew_run(&mut owner);
 
     let answer = owner
         .control_request(&Client::Cli, Steer::Stop, &Target::Task(task(3)))
         .await
         .unwrap();
     let reply = answer.expect("the stop of a crew worker task answers successfully");
-    assert_eq!(
-        reply,
-        Reply::Applied {
-            tasks: vec![task(3)]
-        }
-    );
+    assert_eq!(reply, Reply::Applied { tasks: vec![task(3)] });
     let joined = owner.runs.join_next_with_id().await.unwrap();
     assert!(
         matches!(&joined, Ok((_, Ok(RunVerdict::Interrupted { .. })))),
@@ -555,7 +550,7 @@ async fn stop_of_a_crew_worker_with_a_request_waits_for_the_request() {
 async fn pause_of_a_crew_worker_with_a_request_pauses_it() {
     let (daemon, _scripts, _request) = crew_fixture(1, 2, false);
     let (mut owner, _sinks) = daemon.bare_owner().await;
-    running_crew_run(&mut owner).await;
+    running_crew_run(&mut owner);
 
     let answer = owner
         .control_request(&Client::Cli, Steer::Pause, &Target::Task(task(3)))
@@ -570,7 +565,7 @@ async fn pause_of_a_crew_worker_with_a_request_pauses_it() {
 async fn stop_of_a_crew_worker_team_with_a_request_stops_it() {
     let (daemon, _scripts, _request) = crew_fixture(1, 2, false);
     let (mut owner, _sinks) = daemon.bare_owner().await;
-    running_crew_run(&mut owner).await;
+    running_crew_run(&mut owner);
     daemon.clock.advance(time::Duration::seconds(2));
 
     let answer = owner
