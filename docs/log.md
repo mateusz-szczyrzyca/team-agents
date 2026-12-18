@@ -425,7 +425,7 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `item_phase_changed` | `info` | An item's phase changes. |
 | `task_status_changed` | `info` | A task's status changes. A move to `stopped` or `waiting` carries the field `cause` (the names of `IdleCause`, e.g. `outside_round`, `sleeping`); other moves have none. |
 | `run_started` | `info` | A model CLI run starts. A run that the bus's wake-up starts also has `why` (`wake_up`), `message_id`, `from` and `wake_ups` (the number of this wake-up for that message). |
-| `run_ended` | `info` | A model CLI run ends, including a pool worker interrupted by the harness. A stopped run carries the field `cause` — `human`, `commit_cut`, `round_overdue`, `lead_shift`, `swap`, `outside_round`, `silent_opinion` or `investigation`. |
+| `run_ended` | `info` | A model CLI run ends, including a pool worker interrupted by the harness. A stopped run carries the field `cause` — `human`, `commit_cut`, `round_overdue`, `lead_shift`, `swap`, `outside_round`, `silent_opinion`, `investigation` or `worker_seconds`. |
 | `daemon_started` | `info` | The daemon has opened its state and its history and serves its socket, with `home`. |
 | `daemon_outage_recorded` | `info` | At the start of the daemon: it was not running from `from` to `to` (`minutes`); the round clock leaves this time out. |
 | `records_moved` | `info` | At the start of the daemon, the records a task had in its task directory (`gate.json`, `checks.json`, the review reports, `context.json`, the worker ledgers) were moved into `records/<task>/`; fields: `task`, `files` (the names moved). Once per task. |

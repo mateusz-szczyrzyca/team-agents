@@ -95,6 +95,9 @@ mod verify_cleanup;
 mod wakes;
 mod worker_quality;
 mod worker_result;
+mod worker_seconds;
+#[cfg(test)]
+mod worker_seconds_tests;
 mod worker_steps;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -2388,10 +2391,11 @@ impl Owner {
         };
         let mut owned = false;
         if let Some(run_id) = self.request_runs.remove(&task) {
-            if self.parts.state.find_task(&task).is_none() {
+            let stop_cause = if self.parts.state.find_task(&task).is_none() {
                 let started = self.serving.get(&task).map(|served| served.started);
                 self.record_pool_run_end(&run_id, started, &outcome)?;
-                if let Some(cause) = self.stop_causes.remove(&task)
+                let cause = self.stop_causes.remove(&task);
+                if let Some(cause) = cause
                     && matches!(&outcome, Outcome::Verdict(verdict)
                         if matches!(verdict.as_ref(), RunVerdict::Interrupted { .. }))
                 {
@@ -2404,8 +2408,11 @@ impl Owner {
                         "run ended"
                     );
                 }
-            }
-            owned = self.settle_owned_run(&task, &run_id, &outcome).await?;
+                cause
+            } else {
+                self.stop_causes.get(&task).copied()
+            };
+            owned = self.settle_owned_run(&task, &run_id, &outcome, stop_cause).await?;
         }
         self.in_flight.remove(&task);
         self.pool_dispatch.first_runs.remove(&task);
@@ -2622,6 +2629,12 @@ impl Owner {
         self.attach_session(task, session)?;
         if unnamed {
             self.forget_unnamed_session(task)?;
+        }
+        if located.role == Role::Worker && self.stop_causes.get(task) == Some(&StopCause::WorkerSeconds) {
+            self.end_run(task, &located.team, now, RunEnd::Stopped, false, None, &mut events)?;
+            self.move_maybe_idle(task, &located.team, TaskStatus::Waiting, None, &mut events)?;
+            self.commit(task, &located, now, events, None).await?;
+            return self.after_run(task, &located, &RunEnd::Stopped, None);
         }
         // The order is for the run the cut ended; a human's stop of the task meanwhile drops it.
         let order = self.commit_cuts.remove(task);

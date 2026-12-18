@@ -253,3 +253,80 @@ fn a_stop_cause_written_before_the_end_uses_the_end_time_in_the_ledger() {
         );
     }
 }
+
+#[test]
+fn worker_seconds_stop_cause_round_trips_in_history() {
+    use agent_core::history::{Cut, Record};
+    use agent_core::state::StopCause;
+    use agent_runtime::history::Store;
+    let cause = StopCause::WorkerSeconds;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let mut world = super::support::complete(512);
+    world.runs[0].end.as_mut().unwrap().end = RunEnd::Stopped;
+    let run = &world.runs[0];
+    let record = Record::RunStopCause {
+        run: run.start.run.clone(),
+        cause,
+    };
+    let mut db = HistoryDb::open(&path, roomy()).unwrap();
+    db.write(&world.records()).unwrap();
+    db.write(std::slice::from_ref(&record)).unwrap();
+    let reader = Reader::open(&path).unwrap();
+    assert_eq!(reader.run(&run.start.run).unwrap().unwrap().stop_cause, Some(cause));
+    let records = reader.team_records(&world.team.team).unwrap();
+    let stored = records.last().unwrap();
+    assert_eq!(stored.record, record);
+    assert_eq!(stored.at, run.end.as_ref().unwrap().at);
+    assert_eq!(stored.rounds, run.start.rounds);
+    assert_eq!(stored.cut, Cut::default());
+    for round in &run.start.rounds {
+        assert_eq!(reader.round_records(round).unwrap().last(), Some(stored));
+    }
+    let json = agent_core::story::json_lines(
+        std::slice::from_ref(stored),
+        &agent_core::story::Selection::Team(world.team.team.clone()),
+    );
+    let value: serde_json::Value = serde_json::from_str(&json[0]).unwrap();
+    assert_eq!(value["kind"], "run_stop_cause");
+    assert_eq!(
+        value["record"],
+        serde_json::json!({"run": run.start.run.as_str(), "cause": cause.as_str()})
+    );
+    db.write(std::slice::from_ref(&record)).unwrap();
+    assert_eq!(reader.team_records(&world.team.team).unwrap(), records);
+}
+
+#[test]
+fn version_89_history_keeps_a_stop_cause_and_accepts_worker_seconds_after_upgrade() {
+    use agent_core::history::Record;
+    use agent_core::state::StopCause;
+    use agent_runtime::history::Store;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection
+        .execute_batch(include_str!("../fixtures/history-v89-before-worker-seconds.sql"))
+        .unwrap();
+    drop(connection);
+    let run = "run-20261117-120000-a1b2".parse().unwrap();
+    let before = Reader::open(&path).unwrap().run(&run).unwrap().unwrap();
+    assert_eq!(before.stop_cause, Some(StopCause::CommitCut));
+
+    let mut db = HistoryDb::open(&path, roomy()).unwrap();
+    let after = Reader::open(&path).unwrap().run(&run).unwrap().unwrap();
+    assert_eq!(after.stop_cause, Some(StopCause::CommitCut));
+    db.write(&[Record::RunStopCause {
+        run,
+        cause: StopCause::WorkerSeconds,
+    }])
+    .unwrap();
+
+    let reader = Reader::open(&path).unwrap();
+    let run = "run-20261117-120000-a1b2".parse().unwrap();
+    assert_eq!(
+        reader.run(&run).unwrap().unwrap().stop_cause,
+        Some(StopCause::CommitCut),
+        "the first recorded cause is kept"
+    );
+}
