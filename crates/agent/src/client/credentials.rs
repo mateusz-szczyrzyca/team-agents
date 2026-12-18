@@ -70,6 +70,17 @@ pub(super) async fn select(
     Ok((client, owner_token(home).await?))
 }
 
+/// Whether the captured run identity belongs to the daemon at `home`.
+///
+/// # Errors
+/// [`CredentialError::Home`] when either home cannot be resolved.
+pub(super) async fn is_run(home: &Path, run: &RunEnvironment) -> Result<bool, CredentialError> {
+    let (Some(_), Some(_), Some(run_home)) = (&run.task, &run.token, &run.home) else {
+        return Ok(false);
+    };
+    Ok(canonical_home(home).await? == canonical_home(run_home).await?)
+}
+
 /// Resolves directory aliases before deciding which daemon a run belongs to.
 async fn canonical_home(path: &Path) -> Result<PathBuf, CredentialError> {
     tokio::fs::canonicalize(path)

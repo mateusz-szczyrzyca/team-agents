@@ -17,7 +17,7 @@ pub(crate) async fn stop(
     out: &mut impl Write,
 ) -> Result<(), ControlError> {
     let reply = connection
-        .request_split(CLIENT, Command::Stop(ControlRequest { target }))
+        .request_stop(CLIENT, Command::Stop(ControlRequest { target }))
         .await?;
     if let Some(acknowledgement) = connection.split_acknowledgement() {
         writeln!(out, "{acknowledgement}").map_err(ControlError::Output)?;
