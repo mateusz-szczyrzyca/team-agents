@@ -190,11 +190,12 @@ async fn run_engine_with_cgroup_creates_wraps_finishes_and_preserves_verdict_on_
     let seen_cgroup = dir.path().join("seen-run-cgroup.txt");
     install_fake_agent_wrapper(&bin_dir, &record_file, &seen_cgroup, &home.task_run_cgroup_file(&task));
 
+    fs::write(worktree.join(".fake-scenario"), "done\n").expect("write fake scenario");
     let job = sample_job(
         task.clone(),
         run.clone(),
         &worktree,
-        CliArgs::try_from(vec!["--scenario".to_owned(), "done".to_owned()]).expect("args"),
+        CliArgs::try_from(Vec::<String>::new()).expect("args"),
     );
     let verdict = engine
         .run(job, &CancellationToken::new())
@@ -269,11 +270,12 @@ async fn run_engine_finishes_cgroup_when_run_is_stopped_by_cancel() {
         cancel_bg.cancel();
     });
 
+    fs::write(worktree.join(".fake-scenario"), "hang\n").expect("write fake scenario");
     let job = sample_job(
         task.clone(),
         run.clone(),
         &worktree,
-        CliArgs::try_from(vec!["--scenario".to_owned(), "hang".to_owned()]).expect("args"),
+        CliArgs::try_from(Vec::<String>::new()).expect("args"),
     );
     let verdict = engine
         .run(job, &cancel)
