@@ -1,0 +1,301 @@
+//! Process tests for daemon startup cgroup setup, `agent debug` run limits lines, `agent status <task>` cgroup line,
+//! and real-cgroupfs fake CLI execution (falling back to asserting "not applied" when `/sys/fs/cgroup` is not writable).
+
+#[cfg(test)]
+#[path = "support/recorded_worktree.rs"]
+mod recorded_worktree;
+
+#[cfg(test)]
+mod daemon_run_limits_process {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Output, Stdio};
+    use std::str::FromStr;
+    use std::time::{Duration, Instant};
+
+    use agent_core::config::AbsolutePath;
+    use agent_core::ids::TaskId;
+    use agent_runtime::store::Home;
+    use rustix::process::{Pid, Signal};
+
+    const PATIENCE: Duration = Duration::from_secs(30);
+    const TEAM: &str = "team-20261218-100000-cg01";
+    const TASK: &str = "task-20261218-100000-cg01";
+
+    struct Daemon(Option<Child>);
+
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            if let Some(child) = self.0.as_mut() {
+                let _ignored_kill = child.kill();
+                let _ignored_wait = child.wait();
+            }
+        }
+    }
+
+    fn agent() -> Command {
+        Command::new(env!("CARGO_BIN_EXE_agent"))
+    }
+
+    fn abs(path: &Path) -> AbsolutePath {
+        AbsolutePath::from_str(path.to_str().expect("utf8")).expect("abs")
+    }
+
+    fn prompts() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts")
+    }
+
+    fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+        let deadline = Instant::now() + PATIENCE;
+        while !check() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn stop(mut daemon: Daemon) -> Output {
+        let child = daemon.0.take().expect("daemon running");
+        let pid = Pid::from_raw(i32::try_from(child.id()).expect("pid")).expect("nonzero");
+        rustix::process::kill_process(pid, Signal::TERM).expect("SIGTERM");
+        child.wait_with_output().expect("wait daemon")
+    }
+
+    fn start_daemon(home: &Home) -> Daemon {
+        Daemon(Some(
+            agent()
+                .arg("daemon")
+                .arg("--prompts-dir")
+                .arg(prompts())
+                .env("AGENTS_HOME", home.root())
+                .env_remove("AGENT_RUN_HOME")
+                .env_remove("AGENT_RUN_TASK")
+                .env_remove("AGENT_RUN_TOKEN")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn daemon"),
+        ))
+    }
+
+    fn make_home(extra_limits: &str, cli_bin: &str) -> (tempfile::TempDir, Home) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = Home::new(&abs(dir.path()));
+        fs::write(
+            home.config_file(),
+            format!(
+                "[agents.claude-1]\ncli = \"claude\"\n[plan]\nbounces = 0\n[tiers]\nnormal = [\"claude-1\"]\n\
+                 [binaries]\nclaude = \"{cli_bin}\"\n\
+                 [sandbox]\nmode = \"off\"\n\
+                 [repos.team-agents]\nbase_branch = \"main\"\ngate = [\"true\"]\n\
+                 [disk]\nlow_free_gb = 0\nmin_free_gb = 0\n\
+                 [limits]\n{extra_limits}\n"
+            ),
+        )
+        .expect("write config");
+        let secrets = home.root().join("secrets.toml");
+        fs::write(&secrets, "").expect("write secrets");
+        fs::set_permissions(&secrets, fs::Permissions::from_mode(0o600)).expect("chmod secrets");
+        (dir, home)
+    }
+
+    fn seed_solo_task(home: &Home) -> PathBuf {
+        use agent_core::config::RepoName;
+        use agent_core::ids::TeamId;
+        use agent_core::state::{Crew, Member, MergeMode, Participant, State, TaskListText, Team, Timestamp};
+
+        let task = TaskId::from_str(TASK).expect("task");
+        let repo = RepoName::from_str("team-agents").expect("repo");
+        let member = Member::new(task.clone(), Participant::Normal("claude-1".parse().expect("agent")));
+        let team = Team::new(
+            TeamId::from_str(TEAM).expect("team"),
+            repo.clone(),
+            Timestamp::from_str("2026-12-18T10:00:00Z").expect("ts"),
+            MergeMode::Autopilot,
+            TaskListText::new("Build it.\n\n1. Feature\n[ ] 1.1 Item\n    Do it.\n".to_owned()).expect("list"),
+            Crew::solo(member).expect("solo"),
+        );
+        let mut state = State::new();
+        state.insert_team(team).expect("insert team");
+        fs::write(home.state_file(), state.to_json().expect("state json")).expect("write state");
+        let worktree = home.worktree_dir(&repo, &task);
+        super::recorded_worktree::create(home, &worktree, "cgroup test\n");
+        worktree
+    }
+
+    fn run_debug_summary(home: &Home, bundle_dir: &Path) -> String {
+        let out = agent()
+            .arg("debug")
+            .arg("--team")
+            .arg(TEAM)
+            .arg("--out")
+            .arg(bundle_dir)
+            .env("AGENTS_HOME", home.root())
+            .env_remove("AGENT_RUN_HOME")
+            .env_remove("AGENT_RUN_TASK")
+            .env_remove("AGENT_RUN_TOKEN")
+            .output()
+            .expect("run debug");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let mut stack = vec![bundle_dir.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).expect("read_dir") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.file_name().is_some_and(|n| n == "SUMMARY.md") {
+                    return fs::read_to_string(&path).expect("read SUMMARY.md");
+                }
+            }
+        }
+        panic!("SUMMARY.md not found under {}", bundle_dir.display());
+    }
+
+    fn install_probe_cli(path: &Path, probe_out: &Path, fake_claude: &str) {
+        let script = format!(
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+cat /proc/self/cgroup > "{probe}"
+exec "{fake}" "$@"
+"#,
+            probe = probe_out.display(),
+            fake = fake_claude,
+        );
+        fs::write(path, script).expect("write probe cli");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod probe cli");
+    }
+
+    #[test]
+    fn daemon_with_zero_run_limits_runs_baseline_and_debug_reports_none() {
+        let fake = format!(
+            "{}/../agent-runtime/tests/fixtures/run/fake-claude.sh",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let (dir, home) = make_home("", &fake);
+        let worktree = seed_solo_task(&home);
+        fs::write(worktree.join(".fake-scenario"), "done\n").expect("scenario");
+
+        let daemon = start_daemon(&home);
+        eventually("daemon socket", || home.socket_file().exists());
+        eventually("task done", || {
+            fs::read_to_string(home.state_file())
+                .map(|s| s.contains("\"status\": \"done\""))
+                .unwrap_or(false)
+        });
+
+        assert!(
+            !home.run_limits_status_file().exists(),
+            "zero limits must not write run-limits-status"
+        );
+        let summary = run_debug_summary(&home, &dir.path().join("bundle"));
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+
+        assert!(
+            summary.contains("run limits: none"),
+            "expected `run limits: none` in debug summary:\n{summary}"
+        );
+    }
+
+    #[test]
+    fn daemon_with_run_limits_applies_real_cgroup_or_logs_and_notifies_not_applied_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fake = format!(
+            "{}/../agent-runtime/tests/fixtures/run/fake-claude.sh",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let probe_cli = dir.path().join("probe-cli.sh");
+        let probe_out = dir.path().join("proc-cgroup.txt");
+        install_probe_cli(&probe_cli, &probe_out, &fake);
+
+        let (home_dir, home) = make_home("run_tasks_max = 32", probe_cli.to_str().expect("utf8"));
+        let worktree = seed_solo_task(&home);
+        fs::write(worktree.join(".fake-scenario"), "done\n").expect("scenario");
+
+        let daemon = start_daemon(&home);
+        eventually("daemon socket", || home.socket_file().exists());
+        eventually("task done", || {
+            fs::read_to_string(home.state_file())
+                .map(|s| s.contains("\"status\": \"done\""))
+                .unwrap_or(false)
+        });
+
+        let summary = run_debug_summary(&home, &home_dir.path().join("bundle"));
+        let status_file = home.run_limits_status_file();
+        let status_text = fs::read_to_string(&status_file).expect("run-limits-status must be written");
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+
+        if status_text.contains("(applied:") {
+            let proc_cg = fs::read_to_string(&probe_out).expect("probe cgroup output");
+            assert!(
+                proc_cg.contains(&format!("runs/{TASK}-")),
+                "expected child cgroup under runs/{TASK}-, got: {proc_cg}"
+            );
+            assert!(
+                summary.contains("run limits: tasks=32 (applied:"),
+                "debug summary must show applied limits:\n{summary}"
+            );
+        } else {
+            assert!(
+                status_text.starts_with("run limits: not applied ("),
+                "unexpected status line: {status_text}"
+            );
+            assert!(
+                summary.contains("run limits: not applied ("),
+                "debug summary must show not applied reason:\n{summary}"
+            );
+            let notif_dir = home.root().join("notifications");
+            let notices: Vec<PathBuf> = fs::read_dir(&notif_dir)
+                .expect("notifications dir")
+                .map(|e| e.expect("entry").path())
+                .filter(|p| {
+                    fs::read_to_string(p)
+                        .map(|t| t.contains("run limits: not applied ("))
+                        .unwrap_or(false)
+                })
+                .collect();
+            assert_eq!(notices.len(), 1, "expected exactly one not-applied notification");
+        }
+    }
+
+    #[test]
+    fn agent_status_task_shows_cgroup_line_when_run_cgroup_file_exists() {
+        let fake = format!(
+            "{}/../agent-runtime/tests/fixtures/run/fake-claude.sh",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let (_dir, home) = make_home("", &fake);
+        let worktree = seed_solo_task(&home);
+        fs::write(worktree.join(".fake-scenario"), "hold\n").expect("scenario");
+
+        let task_id = TaskId::from_str(TASK).expect("task");
+        let cgroup_marker = home.task_run_cgroup_file(&task_id);
+        fs::create_dir_all(cgroup_marker.parent().expect("parent")).expect("mkdir task");
+        fs::write(&cgroup_marker, "/sys/fs/cgroup/runs/task-20261218-100000-cg01-run-1\n").expect("write run-cgroup");
+
+        let daemon = start_daemon(&home);
+        eventually("daemon socket", || home.socket_file().exists());
+
+        let out = agent()
+            .arg("status")
+            .arg(TASK)
+            .env("AGENTS_HOME", home.root())
+            .env_remove("AGENT_RUN_HOME")
+            .env_remove("AGENT_RUN_TASK")
+            .env_remove("AGENT_RUN_TOKEN")
+            .output()
+            .expect("run status");
+        fs::write(worktree.join(".fake-continue"), "").expect("continue");
+        let ended = stop(daemon);
+        assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            stdout.contains("cgroup: /sys/fs/cgroup/runs/task-20261218-100000-cg01-run-1"),
+            "expected cgroup line in `agent status {TASK}` output:\n{stdout}"
+        );
+    }
+}
