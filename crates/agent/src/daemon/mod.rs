@@ -605,7 +605,6 @@ fn build_run_engine(
     engine
 }
 
-/// Sets up the daemon's per-run cgroup tree when any `[limits] run_*` key is non-zero.
 /// Borrowed daemon services needed to set up per-run cgroup limits and report the outcome.
 struct RunLimitsContext<'a> {
     /// Home directory holding `run-limits-status` and task markers.
@@ -620,6 +619,29 @@ struct RunLimitsContext<'a> {
     dispatch: &'a tracing::Dispatch,
 }
 
+/// Logs a cgroup status/marker filesystem error under `dispatch` as [`LogEvent::RunCgroupFailed`].
+fn log_cgroup_path_failed(dispatch: &tracing::Dispatch, path: &Path, error: &impl std::fmt::Display, message: &str) {
+    tracing::dispatcher::with_default(dispatch, || {
+        tracing::warn!(
+            event = LogEvent::RunCgroupFailed.as_str(),
+            path = %path.display(),
+            error = %error,
+            "{message}"
+        );
+    });
+}
+
+/// Logs a run-limits notification failure under `dispatch` as [`LogEvent::NotificationFailed`].
+fn log_notification_failed(dispatch: &tracing::Dispatch, error: &dyn std::error::Error, message: &str) {
+    tracing::dispatcher::with_default(dispatch, || {
+        tracing::error!(
+            event = LogEvent::NotificationFailed.as_str(),
+            error = %error_chain(error),
+            "{message}"
+        );
+    });
+}
+
 /// Sets up per-run cgroup limits at daemon startup when any `[limits] run_*` key is non-zero.
 async fn setup_run_limits(
     ctx: &RunLimitsContext<'_>,
@@ -630,14 +652,12 @@ async fn setup_run_limits(
         if let Err(error) = tokio::fs::remove_file(&path).await
             && error.kind() != std::io::ErrorKind::NotFound
         {
-            tracing::dispatcher::with_default(ctx.dispatch, || {
-                tracing::warn!(
-                    event = LogEvent::RunCgroupFailed.as_str(),
-                    path = %path.display(),
-                    error = %error,
-                    "failed to clear stale run-limits-status file"
-                );
-            });
+            log_cgroup_path_failed(
+                ctx.dispatch,
+                &path,
+                &error,
+                "failed to clear stale run-limits-status file",
+            );
         }
         return None;
     }
@@ -696,14 +716,7 @@ async fn clear_stale_run_cgroup_markers(home: &Home, dispatch: &tracing::Dispatc
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
         Err(error) => {
-            tracing::dispatcher::with_default(dispatch, || {
-                tracing::warn!(
-                    event = LogEvent::RunCgroupFailed.as_str(),
-                    path = %tasks_dir.display(),
-                    error = %error,
-                    "failed to read tasks directory while clearing stale run-cgroup markers"
-                );
-            });
+            log_cgroup_path_failed(dispatch, &tasks_dir, &error, "failed to read tasks directory");
             return;
         }
     };
@@ -714,26 +727,12 @@ async fn clear_stale_run_cgroup_markers(home: &Home, dispatch: &tracing::Dispatc
                 if let Err(error) = tokio::fs::remove_file(&marker).await
                     && error.kind() != std::io::ErrorKind::NotFound
                 {
-                    tracing::dispatcher::with_default(dispatch, || {
-                        tracing::warn!(
-                            event = LogEvent::RunCgroupFailed.as_str(),
-                            path = %marker.display(),
-                            error = %error,
-                            "failed to clear stale run-cgroup marker"
-                        );
-                    });
+                    log_cgroup_path_failed(dispatch, &marker, &error, "failed to clear stale run-cgroup marker");
                 }
             }
             Ok(None) => break,
             Err(error) => {
-                tracing::dispatcher::with_default(dispatch, || {
-                    tracing::warn!(
-                        event = LogEvent::RunCgroupFailed.as_str(),
-                        path = %tasks_dir.display(),
-                        error = %error,
-                        "failed to iterate tasks directory while clearing stale run-cgroup markers"
-                    );
-                });
+                log_cgroup_path_failed(dispatch, &tasks_dir, &error, "failed to iterate tasks directory");
                 break;
             }
         }
@@ -744,14 +743,12 @@ async fn clear_stale_run_cgroup_markers(home: &Home, dispatch: &tracing::Dispatc
 async fn write_run_limits_status(home: &Home, line: &str, dispatch: &tracing::Dispatch) {
     let path = home.run_limits_status_file();
     if let Err(error) = replace_text_file(&path, line, 0o600).await {
-        tracing::dispatcher::with_default(dispatch, || {
-            tracing::warn!(
-                event = LogEvent::RunCgroupFailed.as_str(),
-                path = %path.display(),
-                error = %error_chain(&error),
-                "failed to write run-limits-status file"
-            );
-        });
+        log_cgroup_path_failed(
+            dispatch,
+            &path,
+            &error_chain(&error),
+            "failed to write run-limits-status file",
+        );
     }
 }
 
@@ -778,13 +775,7 @@ async fn record_run_limits_not_applied(
     {
         Ok(values) => values,
         Err(error) => {
-            tracing::dispatcher::with_default(ctx.dispatch, || {
-                tracing::error!(
-                    event = LogEvent::NotificationFailed.as_str(),
-                    error = %error_chain(&error),
-                    "cannot build run limits notification values"
-                );
-            });
+            log_notification_failed(ctx.dispatch, &error, "cannot build run limits notification values");
             return;
         }
     };
@@ -794,13 +785,7 @@ async fn record_run_limits_not_applied(
     {
         Ok(rendered) => rendered,
         Err(error) => {
-            tracing::dispatcher::with_default(ctx.dispatch, || {
-                tracing::error!(
-                    event = LogEvent::NotificationFailed.as_str(),
-                    error = %error_chain(&error),
-                    "cannot render run limits notification"
-                );
-            });
+            log_notification_failed(ctx.dispatch, &error, "cannot render run limits notification");
             return;
         }
     };
@@ -810,26 +795,14 @@ async fn record_run_limits_not_applied(
     let notification = match agent_runtime::notify::Notification::new(title, body) {
         Ok(notification) => notification,
         Err(error) => {
-            tracing::dispatcher::with_default(ctx.dispatch, || {
-                tracing::error!(
-                    event = LogEvent::NotificationFailed.as_str(),
-                    error = %error_chain(&error),
-                    "cannot build run limits notification"
-                );
-            });
+            log_notification_failed(ctx.dispatch, &error, "cannot build run limits notification");
             return;
         }
     };
     let now = match agent_core::state::Timestamp::now(ctx.clock) {
         Ok(now) => now,
         Err(error) => {
-            tracing::dispatcher::with_default(ctx.dispatch, || {
-                tracing::error!(
-                    event = LogEvent::NotificationFailed.as_str(),
-                    error = %error_chain(&error),
-                    "cannot time run limits notification"
-                );
-            });
+            log_notification_failed(ctx.dispatch, &error, "cannot time run limits notification");
             return;
         }
     };
@@ -843,15 +816,7 @@ async fn record_run_limits_not_applied(
                 );
             });
         }
-        Err(error) => {
-            tracing::dispatcher::with_default(ctx.dispatch, || {
-                tracing::error!(
-                    event = LogEvent::NotificationFailed.as_str(),
-                    error = %error_chain(&error),
-                    "cannot deliver run limits notification"
-                );
-            });
-        }
+        Err(error) => log_notification_failed(ctx.dispatch, &error, "cannot deliver run limits notification"),
     }
 }
 
