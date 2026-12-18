@@ -1517,7 +1517,7 @@ fn finding(number: u32, severity: &str, status: &str) -> Value {
 }
 
 /// A findings ledger whose first fix pass is answered with `fixed` and whose explanations are `explanations`.
-fn ledger(entries: Value, explanations: Value, fixed: Value, checked_run: Option<RunId>) -> Findings {
+fn ledger(entries: &Value, explanations: &Value, fixed: &Value, checked_run: Option<&RunId>) -> Findings {
     serde_json::from_value(json!({
         "review_count": 2,
         "disputes": {
@@ -1642,10 +1642,10 @@ fn write_description(daemon: &Daemon, task: &TaskId, modified: SystemTime) {
 async fn described_unchanged_tip_uses_the_checked_run_when_a_later_run_exists() {
     let judged = crate::fixtures::run(1);
     let findings = ledger(
-        json!([finding(1, "MAJOR", "open")]),
-        json!({}),
-        json!({ "1": [1] }),
-        Some(judged),
+        &json!([finding(1, "MAJOR", "open")]),
+        &json!({}),
+        &json!({ "1": [1] }),
+        Some(&judged),
     );
     let state = fixing_state(findings, &[(1, 100), (2, 300)]);
     let (daemon, owner, _sinks, _pulls) = owner_of(&state).await;
@@ -1665,10 +1665,10 @@ async fn described_unchanged_tip_uses_the_checked_run_when_a_later_run_exists() 
 #[tokio::test]
 async fn an_unanswered_open_blocker_keeps_a_changed_description_from_verifying() {
     let findings = ledger(
-        json!([finding(1, "MAJOR", "open"), finding(2, "MAJOR", "open")]),
-        json!({}),
-        json!({ "1": [1] }),
-        Some(crate::fixtures::run(1)),
+        &json!([finding(1, "MAJOR", "open"), finding(2, "MAJOR", "open")]),
+        &json!({}),
+        &json!({ "1": [1] }),
+        Some(&crate::fixtures::run(1)),
     );
     let state = fixing_state(findings, &[(1, 100)]);
     let (daemon, owner, _sinks, _pulls) = owner_of(&state).await;
@@ -1688,10 +1688,10 @@ async fn an_unanswered_open_blocker_keeps_a_changed_description_from_verifying()
 #[tokio::test]
 async fn a_mixed_fixed_and_pending_explained_pass_verifies_with_a_changed_description() {
     let findings = ledger(
-        json!([finding(1, "MAJOR", "open"), finding(2, "MAJOR", "open")]),
-        json!({ "2": { "why": "the case is covered elsewhere", "status": "pending", "votes": {} } }),
-        json!({ "1": [1] }),
-        Some(crate::fixtures::run(1)),
+        &json!([finding(1, "MAJOR", "open"), finding(2, "MAJOR", "open")]),
+        &json!({ "2": { "why": "the case is covered elsewhere", "status": "pending", "votes": {} } }),
+        &json!({ "1": [1] }),
+        Some(&crate::fixtures::run(1)),
     );
     let state = fixing_state(findings, &[(1, 100)]);
     let (daemon, owner, _sinks, _pulls) = owner_of(&state).await;
@@ -1711,10 +1711,10 @@ async fn a_mixed_fixed_and_pending_explained_pass_verifies_with_a_changed_descri
 #[tokio::test]
 async fn a_description_modified_exactly_when_the_judged_run_started_verifies() {
     let findings = ledger(
-        json!([finding(1, "MAJOR", "open")]),
-        json!({}),
-        json!({ "1": [1] }),
-        Some(crate::fixtures::run(1)),
+        &json!([finding(1, "MAJOR", "open")]),
+        &json!({}),
+        &json!({ "1": [1] }),
+        Some(&crate::fixtures::run(1)),
     );
     let state = fixing_state(findings, &[(1, 100)]);
     let (daemon, owner, _sinks, _pulls) = owner_of(&state).await;
@@ -1734,10 +1734,10 @@ async fn a_description_modified_exactly_when_the_judged_run_started_verifies() {
 #[tokio::test]
 async fn a_description_modified_before_the_judged_run_started_does_not_verify() {
     let findings = ledger(
-        json!([finding(1, "MAJOR", "open")]),
-        json!({}),
-        json!({ "1": [1] }),
-        Some(crate::fixtures::run(1)),
+        &json!([finding(1, "MAJOR", "open")]),
+        &json!({}),
+        &json!({ "1": [1] }),
+        Some(&crate::fixtures::run(1)),
     );
     let state = fixing_state(findings, &[(1, 100)]);
     let (daemon, owner, _sinks, _pulls) = owner_of(&state).await;

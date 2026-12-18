@@ -343,12 +343,12 @@ async fn a_description_modified_exactly_when_the_fix_run_started_enters_verifica
     write_script(
         &rig,
         "hold-fix",
-        r#": > .fake-started-2
+        r": > .fake-started-2
 for _ in $(seq 1 3600); do
   [[ -f .fake-release-2 ]] && break
   sleep 0.05
 done
-[[ -f .fake-release-2 ]] || exit 65"#,
+[[ -f .fake-release-2 ]] || exit 65",
     );
     rig.start().await;
     let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
