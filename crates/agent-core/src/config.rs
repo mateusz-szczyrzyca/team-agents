@@ -617,6 +617,9 @@ pub struct Watchdog {
     pub hang_minutes: Minutes,
     /// Hangs in a row without progress after which the task is marked hung.
     pub hang_strikes: NonZeroU32,
+    /// Failed ends of one same call in a row after which a run is stopped as hung; zero turns the check off.
+    #[serde(skip)]
+    pub loop_failures: u32,
     /// Minutes for which every task of a team may sleep, with work of the team unfinished, before its lead is woken.
     pub asleep_minutes: Minutes,
     /// Minutes a round that waits for nothing (no run going, nobody owes a step) stands before the daemon wakes a member.
@@ -628,6 +631,7 @@ impl Default for Watchdog {
         Self {
             hang_minutes: Minutes::literal(DEFAULT_HANG_MINUTES),
             hang_strikes: DEFAULT_HANG_STRIKES,
+            loop_failures: 0,
             asleep_minutes: Minutes::literal(DEFAULT_ASLEEP_MINUTES),
             nothing_wake_minutes: Minutes::literal(DEFAULT_NOTHING_WAKE_MINUTES),
         }
@@ -2292,6 +2296,17 @@ cli = "claude"
     /// The line, counted from 1, of the first line of `text` that is `marker`.
     fn line_of(text: &str, marker: &str) -> usize {
         text.lines().position(|line| line == marker).unwrap() + 1
+    }
+
+    #[test]
+    fn loop_failures_defaults_to_30() {
+        assert_eq!(config("").watchdog().loop_failures, 30);
+    }
+
+    #[test]
+    fn loop_failures_is_read_from_the_file() {
+        assert_eq!(config("[watchdog]\nloop_failures = 7\n").watchdog().loop_failures, 7);
+        assert_eq!(config("[watchdog]\nloop_failures = 0\n").watchdog().loop_failures, 0);
     }
 
     #[test]
