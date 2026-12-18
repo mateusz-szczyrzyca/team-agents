@@ -700,8 +700,11 @@ repository.
    ```
 
    The unit mounts `/tmp` as a tmpfs (`Tmpfs=/tmp:rw,exec,mode=1777`), because some tests set file times past the year
-   2446, which an overlay on ext4 clamps. Keep that line when you edit the unit. The daemon in the container logs to
-   journald, not to `AGENTS_HOME/daemon.log`: read it with `journalctl --user -u team-agents-daemon`.
+   2446, which an overlay on ext4 clamps. Keep that line when you edit the unit. The unit also sets
+   `PodmanArgs=--cgroupns=private` and `Unmask=/sys/fs/cgroup` so the daemon gets its own writable cgroup v2 tree for
+   per-run resource limits (`[limits] run_memory_max_mib`, `run_cpu_percent`, `run_tasks_max`); without those two lines
+   `/sys/fs/cgroup` is read-only and runs start without cgroup limits (logged and notified once per start). The daemon in
+   the container logs to journald, not to `AGENTS_HOME/daemon.log`: read it with `journalctl --user -u team-agents-daemon`.
 
 #### Updating after a merge
 
