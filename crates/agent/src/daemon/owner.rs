@@ -1551,6 +1551,17 @@ impl Owner {
         Ok(())
     }
 
+    /// Whether `item` is blocked from starting by the refused-agent filter (fresh assignment or task with no runs yet).
+    pub(super) fn refused_for_start(&self, item: &Queued, refused: &[AgentName]) -> bool {
+        refused.contains(&item.agent)
+            && (matches!(self.reasons.get(&item.task), Some(Why::Assigned(_)))
+                || self
+                    .parts
+                    .state
+                    .find_task(&item.task)
+                    .is_some_and(|task| task.member.runs().is_empty()))
+    }
+
     /// The queued `waiting` that may start at `now`: those whose account is not paused or held and that are not a fresh
     /// assignment to an agent its provider refused. The others wait in the queue, not failed.
     fn startable(&self, waiting: Vec<Queued>, now: Timestamp) -> Vec<Queued> {
@@ -1561,15 +1572,7 @@ impl Owner {
             // No run of an account starts while its pause or its hold lasts; the tasks wait in the queue, not failed.
             .filter(|item| !self.account_is_paused(item.agent.as_str(), now))
             .filter(|item| !self.agent_is_held(item.agent.as_str(), &held))
-            .filter(|item| {
-                !(refused.contains(&item.agent)
-                    && (matches!(self.reasons.get(&item.task), Some(Why::Assigned(_)))
-                        || self
-                            .parts
-                            .state
-                            .find_task(&item.task)
-                            .is_some_and(|task| task.member.runs().is_empty())))
-            })
+            .filter(|item| !self.refused_for_start(item, &refused))
             .collect()
     }
 
@@ -1611,11 +1614,14 @@ impl Owner {
             .retain(|task| waiting.iter().any(|item| item.task == *task));
         self.account_waits
             .retain(|task| waiting.iter().any(|item| item.task == *task));
+        self.held_handover_tries
+            .retain(|task, _| waiting.iter().any(|item| item.task == *task));
         // Fresh assignments must wait even when a reused task has earlier runs. Incumbent retries
         // remain governed by their pause and explicit human resume.
         let now = Timestamp::now(&self.parts.clock)?;
+        let account_blocked = self.account_blocked_waiting(&waiting, now);
         let mut queued = self.startable(waiting, now);
-        queued.extend(self.hand_over_held_tasks(Vec::new(), now).await?);
+        queued.extend(self.hand_over_held_tasks(account_blocked, now).await?);
         if queued.is_empty() {
             return Ok(());
         }
@@ -3749,49 +3755,13 @@ impl Owner {
         until: Timestamp,
         now: Timestamp,
     ) -> Result<Option<RefusalHandled>, OwnerError> {
-        use agent_core::decide::replacement::refused::{Pick, Request, pick};
-        let config = &self.parts.settings.config;
-        let replacement = config.replacement();
-        let found = self
-            .parts
-            .state
-            .find_task(task)
-            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
-        let team_names: Vec<AgentName> = found
-            .team
-            .crew()
-            .roster()
-            .into_iter()
-            .map(|(_, member)| member)
-            .chain(found.team.reviewers())
-            .map(|member| member.agent().agent_name().clone())
-            .collect();
-        let refused_provider = self.refusal_provider(agent).unwrap_or(agent.as_str()).to_owned();
-        // A holder count larger than u32 already exhausts every permitted budget.
-        let taken_over = u32::try_from(found.member.harness_takeovers()).unwrap_or(u32::MAX);
-        let replacements_exhausted = taken_over >= replacement.replacements().get();
-        let holder_tier = found.member.agent().tier();
         let return_at = self.parts.state.refused_until(agent).unwrap_or(until);
-        let going = self.all_runs_going();
-        let replacement_agents = self.refusal_candidates(replacement.agents(), holder_tier, &going, now);
-        let normal_agents = self.refusal_candidates(config.normal_agents(), holder_tier, &going, now);
-        let inv_names: Vec<AgentName> = config.investigators().keys().map(AgentName::from).collect();
-        let investigators = self.refusal_candidates(&inv_names, holder_tier, &going, now);
-        let request = Request {
-            role: located.role,
-            team: &team_names,
-            refused_provider: &refused_provider,
-            replacement_agents: &replacement_agents,
-            normal_agents: &normal_agents,
-            investigators: &investigators,
-            now,
-            replacements_exhausted,
-        };
-
-        match pick(&request) {
-            Pick::Agent(new_agent) => {
-                let new_agent = new_agent.clone();
-                self.hand_over_refused_task(task, &new_agent, located, agent, now)?;
+        match self.pick_refusal_replacement(task, located, agent, now)? {
+            held_handover::RefusalPick::Agent {
+                new_agent,
+                refused_provider,
+            } => {
+                self.hand_over_refused_task(task, &new_agent, located, agent, return_at, now)?;
                 Ok(Some(RefusalHandled {
                     status: TaskStatus::Queued,
                     notice: Notice::AgentChanged {
@@ -3802,7 +3772,10 @@ impl Owner {
                     },
                 }))
             }
-            Pick::NoneFree { earliest_return } => {
+            held_handover::RefusalPick::NoneFree {
+                earliest_return,
+                refused_provider,
+            } => {
                 let until = earliest_return.map_or(until, |at| at.min(until));
                 let first_wait = !self.wakes.contains_key(task);
                 // Set the wake so the task is picked up when a candidate returns.
@@ -3837,6 +3810,7 @@ impl Owner {
         new_agent: &AgentName,
         located: &Located,
         refused_agent: &AgentName,
+        return_at: Timestamp,
         now: Timestamp,
     ) -> Result<(), OwnerError> {
         let held = self
@@ -3862,7 +3836,7 @@ impl Owner {
             refused_agent = refused_agent.as_str(),
             new_agent = new_agent.as_str(),
             refused_provider = self.refusal_provider(refused_agent).unwrap_or(refused_agent.as_str()),
-            return_at = %self.parts.state.refused_until(refused_agent).ok_or_else(|| OwnerError::LostTask { task: task.clone() })?,
+            return_at = %return_at,
             "a task whose agent was refused by its provider was handed over to a free agent"
         );
         Ok(())
