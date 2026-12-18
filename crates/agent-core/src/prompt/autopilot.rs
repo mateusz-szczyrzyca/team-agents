@@ -32,6 +32,8 @@ pub enum AutopilotPrompt {
     WaitInvestigator,
     /// Describe an idle round in status output.
     WaitGate,
+    /// Describe an idle round waiting for its holder's pool worker.
+    WaitWorker,
     /// Describe an idle round whose queued run has not started yet.
     WaitQueued,
     /// Add to a wait of a queued run that goes after the run of its agent in another team: the agent and the team.
@@ -310,6 +312,7 @@ impl AutopilotPrompt {
         Self::ReviewOpinionRequest,
         Self::WaitMerge,
         Self::WaitGate,
+        Self::WaitWorker,
         Self::WaitQueued,
         Self::WaitBehind,
         Self::WaitProvider,
@@ -507,6 +510,7 @@ impl AutopilotPrompt {
             Self::WaitOpinion => "harness/pr/wait-opinion.md",
             Self::WaitInvestigator => "harness/pr/wait-investigator.md",
             Self::WaitReview => "harness/pr/wait-review.md",
+            Self::WaitWorker => "harness/pr/wait-worker.md",
             Self::WaitGate => "harness/pr/wait-gate.md",
             Self::WaitQueued => "harness/pr/wait-queued.md",
             Self::WaitBehind => "harness/pr/wait-behind.md",
@@ -665,6 +669,7 @@ impl AutopilotPrompt {
             | Self::WaitInvestigator
             | Self::WaitReview
             | Self::WaitGate
+            | Self::WaitWorker
             | Self::WaitQueued
             | Self::WaitOwnerLead
             | Self::WaitOwnerHuman

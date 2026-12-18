@@ -20,6 +20,8 @@ pub enum Obligation {
     Merge,
     /// A harness gate is queued, running, or scheduled for retry.
     Gate,
+    /// The holder waits for its open delegation to a pool worker.
+    Worker,
     /// Reviewers or the publication scheduler must advance the review.
     Review,
     /// The review needs an available independent investigator.
@@ -69,9 +71,12 @@ impl Obligation {
     #[must_use]
     pub const fn owner(self) -> WaitOwner {
         match self {
-            Self::Merge | Self::Gate | Self::FreeInvestigator | Self::QueuedRun | Self::LeadPullRequest { .. } => {
-                WaitOwner::Harness
-            }
+            Self::Merge
+            | Self::Gate
+            | Self::Worker
+            | Self::FreeInvestigator
+            | Self::QueuedRun
+            | Self::LeadPullRequest { .. } => WaitOwner::Harness,
             Self::Review | Self::SecondOpinion => WaitOwner::Reviewers,
             Self::Human => WaitOwner::Human,
             Self::LeadCorrection => WaitOwner::Lead,
@@ -171,6 +176,7 @@ impl Waiting {
     pub const fn text(self) -> &'static str {
         match self {
             Self::For(Obligation::Merge) => include_str!("../../../../prompts/harness/pr/wait-merge.md"),
+            Self::For(Obligation::Worker) => include_str!("../../../../prompts/harness/pr/wait-worker.md"),
             Self::For(Obligation::Gate) => include_str!("../../../../prompts/harness/pr/wait-gate.md"),
             Self::For(Obligation::Review) => include_str!("../../../../prompts/harness/pr/wait-review.md"),
             Self::For(Obligation::FreeInvestigator) => {

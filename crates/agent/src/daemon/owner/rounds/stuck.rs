@@ -1,7 +1,7 @@
 //! A member that sleeps with its item unfinished while its team does not: it is told how the crew stands, then its lead
 //! is told, then the human. The whole-team watch ([`super::asleep`]) acts instead when every task of the team sleeps.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use agent_core::decide::stuck::{Sleeper, StuckStep, stuck_step};
@@ -80,6 +80,72 @@ struct Asking {
     delegating: HashSet<TaskId>,
 }
 
+/// The shared request read, including failures reported by eligible team watches.
+#[derive(Debug, Default)]
+enum Observation {
+    /// No request read has completed yet.
+    #[default]
+    Unavailable,
+    /// Open requests read successfully for this look.
+    Available(Asking),
+    /// A failed read retained for reporting in each eligible team's scope.
+    Failed(AskingError),
+}
+
+/// One bus observation shared by every team, and the end of each team's latest delegation stretch.
+#[derive(Debug, Default)]
+pub(super) struct Requests {
+    /// The current read; an unavailable or failed read keeps the ordinary whole-team sleep behavior.
+    observation: Observation,
+    /// Teams with at least one open delegation at the last successful observation.
+    active: HashSet<TeamId>,
+    /// When each team's last open delegation was first observed to have ended.
+    ended: HashMap<TeamId, Timestamp>,
+}
+
+impl Requests {
+    /// Drops quiet-time floors for teams that no longer have an open watch.
+    pub(super) fn retain_quiet_teams(&mut self, mut keep: impl FnMut(&TeamId) -> bool) {
+        self.ended.retain(|team, _| keep(team));
+    }
+
+    /// Reports why a sleeping team's decision cannot account for worker requests.
+    pub(super) fn warn_sleep_failure(&self, team: &TeamId) {
+        if let Observation::Failed(error) = &self.observation {
+            tracing::warn!(
+                event = LogEvent::BusDown.as_str(),
+                team = %team,
+                error = %agent_runtime::process::error_chain(error),
+                "the requests of the bus cannot be read: checking the sleeping team without worker requests"
+            );
+        }
+    }
+
+    /// Whether this task owns an open delegation in the current observation.
+    pub(super) fn delegates(&self, task: &TaskId) -> bool {
+        match &self.observation {
+            Observation::Available(asking) => asking.delegating.contains(task),
+            Observation::Unavailable | Observation::Failed(_) => false,
+        }
+    }
+
+    /// Whether the team's worker activity prevents a team-asleep escalation.
+    pub(super) fn keeps_awake(&self, team: &TeamId) -> bool {
+        match self.observation {
+            Observation::Available(_) => self.active.contains(team),
+            Observation::Unavailable | Observation::Failed(_) => false,
+        }
+    }
+
+    /// The new quiet-time floor, when the bus observation is available.
+    pub(super) fn quiet_since(&self, team: &TeamId) -> Option<Timestamp> {
+        match self.observation {
+            Observation::Available(_) => self.ended.get(team).copied(),
+            Observation::Unavailable | Observation::Failed(_) => None,
+        }
+    }
+}
+
 /// Why the requests of the bus cannot be read.
 #[derive(Debug, thiserror::Error)]
 #[error("the requests that are not over cannot be read from the bus")]
@@ -145,6 +211,9 @@ fn reported_done(team: &Team, progress: &ItemProgress, runs: &[Run]) -> bool {
 impl Owner {
     /// Acts on every member of `team_id` that sleeps on an unfinished item while the team as a whole does not.
     pub(super) async fn watch_stuck_members(&mut self, pulls: &Pulls, team_id: &TeamId) -> Result<(), OwnerError> {
+        if matches!(self.watch.requests.observation, Observation::Unavailable) {
+            self.observe_open_requests().await?;
+        }
         let candidates = self.stuck_candidates(team_id);
         self.forget_steps_of_members_that_moved_on(&candidates).await?;
         let Some(found) = self.look_at_sleep(team_id) else {
@@ -159,7 +228,6 @@ impl Owner {
             found: &found,
             now,
         };
-        // The bus is asked only when a member could be stuck and a step is left to take: most looks find none.
         let none = Asking::default();
         if !candidates
             .iter()
@@ -167,20 +235,25 @@ impl Owner {
         {
             return Ok(());
         }
-        let asking = match self.open_requests().await {
-            Ok(asking) => asking,
-            Err(error) => {
+        let asking = match &self.watch.requests.observation {
+            Observation::Available(asking) => asking,
+            Observation::Unavailable => return Ok(()),
+            Observation::Failed(error) => {
                 tracing::warn!(
                     event = LogEvent::BusDown.as_str(),
                     team = %team_id,
-                    error = %agent_runtime::process::error_chain(&error),
+                    error = %agent_runtime::process::error_chain(error),
                     "the requests of the bus cannot be read: stuck members are looked at again at the next look"
                 );
                 return Ok(());
             }
         };
-        for candidate in &candidates {
-            let step = self.step_of(candidate, &context, &asking);
+        let steps: Vec<_> = candidates
+            .iter()
+            .filter(|candidate| self.has_step(candidate, &context, asking))
+            .map(|candidate| (candidate, self.step_of(candidate, &context, asking)))
+            .collect();
+        for (candidate, step) in steps {
             self.act_on_stuck(&context, candidate, step).await?;
         }
         Ok(())
@@ -264,6 +337,37 @@ impl Owner {
             self.parts.state.escalations_mut().clear_stuck_wakes(&candidate.task);
         }
         self.save().await
+    }
+
+    /// Reads open requests once before looking at all teams, preserving a full quiet interval after worker activity.
+    pub(in crate::daemon::owner) async fn observe_open_requests(&mut self) -> Result<(), OwnerError> {
+        let asking = match self.open_requests().await {
+            Ok(asking) => asking,
+            Err(error) => {
+                self.watch.requests.observation = Observation::Failed(error);
+                return Ok(());
+            }
+        };
+        let active: HashSet<_> = asking
+            .delegating
+            .iter()
+            .filter_map(|task| {
+                self.parts
+                    .state
+                    .find_task(task)
+                    .map(|found| found.team.id().clone())
+                    .or_else(|| self.pool_dispatch.run_teams.get(task).cloned())
+            })
+            .collect();
+        if self.watch.requests.active.difference(&active).next().is_some() {
+            let now = Timestamp::now(&self.parts.clock)?;
+            for team in self.watch.requests.active.difference(&active) {
+                self.watch.requests.ended.insert(team.clone(), now);
+            }
+        }
+        self.watch.requests.active = active;
+        self.watch.requests.observation = Observation::Available(asking);
+        Ok(())
     }
 
     /// The investigations and delegations of the bus that are not over, by the task that asked.
@@ -471,3 +575,7 @@ impl Owner {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/request_watch.rs"]
+mod request_watch_tests;
