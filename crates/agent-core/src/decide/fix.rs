@@ -63,10 +63,10 @@ pub enum Step {
 #[must_use]
 pub fn fix_step(progress: Progress, budget: Budget) -> Step {
     let hold = match progress {
-        Progress::Committed | Progress::Unchanged(Answers::Accounted) => return Step::Verify,
+        Progress::Committed | Progress::Unchanged(Answers::Accounted | Answers::Described) => return Step::Verify,
         Progress::Gating => return Step::WaitGate,
         Progress::StaleGate => Hold::StaleGate,
-        Progress::Unchanged(Answers::Fixed | Answers::Described | Answers::Missing) => Hold::NoCommit,
+        Progress::Unchanged(Answers::Fixed | Answers::Missing) => Hold::NoCommit,
     };
     match budget {
         Budget::Available => Step::Correct(hold),
