@@ -775,6 +775,49 @@ async fn a_crew_worker_run_stopped_at_its_seconds_logs_its_cause() {
 }
 
 #[tokio::test]
+async fn a_seconds_stopped_crew_worker_ends_stopped_and_waits() {
+    use std::sync::Arc;
+
+    use agent_core::history::MaxTextBytes;
+    use agent_core::status::TaskStatus;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Reader, Setup, TracingReporter};
+
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    let (daemon, _scripts, _request) = crew_fixture(1, 2, false);
+    let history_path = daemon.home.history_file();
+    let started = History::start(
+        HistoryDb::open(&history_path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let mut owner = owner.with_history(started.history.clone());
+
+    stop_crew_run(&daemon, &mut owner).await;
+    started.writer.close().unwrap();
+
+    let ended = events.named("run_ended");
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0].get("end").map(String::as_str), Some("Stopped"));
+    assert_eq!(ended[0].get("cause").map(String::as_str), Some("worker_seconds"));
+    assert_eq!(
+        owner.parts.state.find_task(&task(3)).unwrap().member.status(),
+        TaskStatus::Waiting
+    );
+    let row = Reader::open(&history_path)
+        .unwrap()
+        .run(&crate::fixtures::run(3))
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.stop_cause, Some(StopCause::WorkerSeconds));
+    assert_eq!(row.end.unwrap().value.end, agent_core::state::RunEnd::Stopped);
+}
+
+#[tokio::test]
 async fn a_crew_worker_run_past_its_seconds_returns_the_past_seconds_reason() {
     let events = Events::default();
     let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
