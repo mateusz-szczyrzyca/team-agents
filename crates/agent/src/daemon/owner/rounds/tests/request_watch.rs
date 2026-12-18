@@ -27,39 +27,40 @@ fn sleeping_state(lead_end: RunOutcome, sibling_end: RunOutcome) -> State {
             crew,
         ))
         .unwrap();
-    let mut team = state.team_mut(&team_id(0)).unwrap();
-    for (number, outcome) in [(1, lead_end), (2, sibling_end), (3, RunOutcome::Sleeping)] {
-        let (_, mut member) = team.find_mut(&task(number)).unwrap();
-        member.begin_run(run(number), at(1), None).unwrap();
-        member.transition(TaskStatus::Running).unwrap();
-        member.end_run(at(2), RunEnd::Reported { outcome }).unwrap();
-        member
-            .transition(if outcome == RunOutcome::Failed {
-                TaskStatus::Failed
-            } else {
-                TaskStatus::Waiting
-            })
+    {
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        for (number, outcome) in [(1, lead_end), (2, sibling_end), (3, RunOutcome::Sleeping)] {
+            let (_, mut member) = team.find_mut(&task(number)).unwrap();
+            member.begin_run(run(number), at(1), None).unwrap();
+            member.transition(TaskStatus::Running).unwrap();
+            member.end_run(at(2), RunEnd::Reported { outcome }).unwrap();
+            member
+                .transition(if outcome == RunOutcome::Failed {
+                    TaskStatus::Failed
+                } else {
+                    TaskStatus::Waiting
+                })
+                .unwrap();
+        }
+        for (item, assignee) in [("1.1", "claude-2"), ("1.2", "claude-3")] {
+            team.open_round(
+                format!("round-20261111-15300{}-k3x9", if item == "1.1" { 1 } else { 2 })
+                    .parse()
+                    .unwrap(),
+                Some(item.parse().unwrap()),
+                at(1),
+            )
             .unwrap();
+            team.advance_item(
+                item.parse().unwrap(),
+                ItemPhase::InProgress {
+                    assignee: assignee.parse().unwrap(),
+                    branch: format!("agents/{assignee}/item").parse().unwrap(),
+                },
+            )
+            .unwrap();
+        }
     }
-    for (item, assignee) in [("1.1", "claude-2"), ("1.2", "claude-3")] {
-        team.open_round(
-            format!("round-20261111-15300{}-k3x9", if item == "1.1" { 1 } else { 2 })
-                .parse()
-                .unwrap(),
-            Some(item.parse().unwrap()),
-            at(1),
-        )
-        .unwrap();
-        team.advance_item(
-            item.parse().unwrap(),
-            ItemPhase::InProgress {
-                assignee: assignee.parse().unwrap(),
-                branch: format!("agents/{assignee}/item").parse().unwrap(),
-            },
-        )
-        .unwrap();
-    }
-    drop(team);
     state
 }
 
@@ -140,13 +141,14 @@ async fn a_worker_does_not_hide_a_failed_siblings_standing_item() {
         team: team_id(0),
         item: "1.1".to_owned()
     }));
-    let mut team = owner.parts.state.team_mut(&team_id(0)).unwrap();
-    team.find_mut(&task(2))
-        .unwrap()
-        .1
-        .transition(TaskStatus::Queued)
-        .unwrap();
-    drop(team);
+    {
+        let mut team = owner.parts.state.team_mut(&team_id(0)).unwrap();
+        team.find_mut(&task(2))
+            .unwrap()
+            .1
+            .transition(TaskStatus::Queued)
+            .unwrap();
+    }
     owner
         .wake_sleeping_team(&pulls, &team_id(0), &mut Look::default())
         .await
