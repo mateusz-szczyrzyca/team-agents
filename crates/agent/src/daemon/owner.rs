@@ -33,6 +33,9 @@ mod findings;
 mod fixture;
 mod gate;
 mod git_memo;
+mod held_handover;
+#[cfg(test)]
+mod held_handover_tests;
 mod history;
 #[cfg(test)]
 mod hold_tests;
@@ -788,6 +791,10 @@ pub(super) struct Owner {
     /// The queued tasks that wait for their account to have room for another run; the wait is logged once per task, apart
     /// from the wait for the agent.
     account_waits: HashSet<TaskId>,
+    /// When a queued task whose account is held or paused past `limit_wait_minutes` was last tried for a handover and
+    /// found no free agent; a task is tried again only after [`held_handover::HELD_HANDOVER_RETRY`]. Not persisted:
+    /// after a restart the first pass tries again.
+    held_handover_tries: BTreeMap<TaskId, Timestamp>,
     /// What stops the run of each task that has one going, by task.
     cancels: HashMap<TaskId, CancellationToken>,
     /// The tasks whose run the human has stopped, and how: the end of the run decides their status.
@@ -1068,6 +1075,7 @@ impl Owner {
             warned_investigation_deliveries: HashSet::new(),
             warned_team_replaces: BTreeSet::new(),
             account_waits: HashSet::new(),
+            held_handover_tries: BTreeMap::new(),
             cancels: HashMap::new(),
             halts: HashMap::new(),
             stop_causes: HashMap::new(),
@@ -1606,7 +1614,8 @@ impl Owner {
         // Fresh assignments must wait even when a reused task has earlier runs. Incumbent retries
         // remain governed by their pause and explicit human resume.
         let now = Timestamp::now(&self.parts.clock)?;
-        let queued = self.startable(waiting, now);
+        let mut queued = self.startable(waiting, now);
+        queued.extend(self.hand_over_held_tasks(Vec::new(), now).await?);
         if queued.is_empty() {
             return Ok(());
         }
