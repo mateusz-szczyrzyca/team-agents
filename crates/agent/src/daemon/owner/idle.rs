@@ -1,4 +1,5 @@
 //! Automatic idle removal uses the same safeguards as the human command.
+use super::removal::Measurement;
 use super::{IDLE_REMOVALS_PER_SCAN, IDLE_SCAN_SECONDS, Owner, OwnerError};
 use agent_core::decide::idle::{Decision, Hold, decide};
 use agent_core::decide::wait::Obligation;
@@ -112,7 +113,10 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved.
     async fn remove_idle(&mut self, request: RemoveRequest, reason: &str) -> Result<Result<(), Failure>, OwnerError> {
-        let state = match self.removal_inline(&Client::Cli, &request).await? {
+        let state = match self
+            .removal_inline(&Client::Cli, &request, Measurement::AtDeletion)
+            .await?
+        {
             Ok(state) => state,
             Err(failure) => return Ok(Err(failure)),
         };

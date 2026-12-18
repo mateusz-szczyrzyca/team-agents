@@ -24,20 +24,22 @@ use super::start::work_branch;
 use super::{Owner, OwnerError};
 use crate::daemon::control::Steer;
 
-/// What the removal measures and decides before it changes anything.
+/// What a removal decides before it changes anything: the directories to delete, the branches, the bundle, and the
+/// bytes read for the directories before the team left the state when the removal was measured inline.
 struct Plan {
     /// The agent whose identity git runs with; the removal makes no commit, so it only has to be one of the team's.
     agent: AgentName,
     /// The checkout of the repository, where git runs for what the worktrees share. It is not one of the worktrees
     /// that are removed, so it outlives them. `None` when no worktree of the repository is left.
     checkout: Option<AbsolutePath>,
-    /// The team's tasks that have a worktree on disk, with the directory of each. No size is walked here: the
-    /// deletion measures every directory right before it removes it.
-    worktrees: Vec<(TaskId, AbsolutePath)>,
-    /// The task directories of the team that exist, with their tasks.
-    task_dirs: Vec<(TaskId, PathBuf)>,
-    /// The check build directories of the team's tasks (a marker may still be there without a directory).
-    check_builds: Vec<(TaskId, PathBuf)>,
+    /// The team's tasks that have a worktree on disk, with the directory of each and the bytes read for it before the
+    /// team left the state. `None` bytes mean the deletion job reads the directory right before it removes it.
+    worktrees: Vec<(TaskId, AbsolutePath, Option<u64>)>,
+    /// The task directories of the team that exist, with their tasks and their bytes as in `worktrees`.
+    task_dirs: Vec<(TaskId, PathBuf, Option<u64>)>,
+    /// The check build directories of the team's tasks (a marker may still be there without a directory), with their
+    /// bytes as in `worktrees`.
+    check_builds: Vec<(TaskId, PathBuf, Option<u64>)>,
     /// Every local branch the team works on or worked on.
     branches: BTreeSet<BranchName>,
     /// The branches that exist in the repository and so are deleted.
@@ -49,11 +51,21 @@ struct Plan {
     /// Worktree HEAD commits absent from the base, whether or not a team branch also holds them.
     /// Each is kept under `refs/agent-removed/<task>` in the bundle before the worktree is removed.
     heads: Vec<(TaskId, CommitId)>,
-    /// What the measuring found that the reply must name, such as a worktree that is not a git checkout.
+    /// What the plan found that the reply must name, such as a worktree that is not a git checkout.
     notes: Vec<String>,
 }
 
-/// What a removal finds on disk before it measures anything: the worktrees and the task directories that exist, and
+/// How a removal learns the bytes of the directories it deletes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Measurement {
+    /// Read every directory inline, before the team leaves the state: a directory that cannot be read refuses the
+    /// removal and leaves the team and its files untouched, as the human command has always done.
+    Before,
+    /// Leave the bytes to the deletion job, which reads every directory right before it removes it.
+    AtDeletion,
+}
+
+/// What a removal finds on disk before it reads anything: the worktrees and the task directories that exist, and
 /// the check build directory of every task (a marker may be there without one).
 struct RemovalDirs {
     /// The team's tasks that have a worktree on disk, with the directory of each.
@@ -166,6 +178,25 @@ async fn size_of(path: PathBuf) -> Result<u64, Failure> {
         .await
         .map_err(|error| internal("the measure of a directory stopped", &error))?;
     measured.map_err(|error| internal("cannot measure a directory", &error))
+}
+
+/// Reads the bytes of every directory of a removal measured [`Measurement::Before`], refusing the removal when one of
+/// them cannot be read; with [`Measurement::AtDeletion`] the bytes stay `None` and the deletion job reads each
+/// directory right before it removes it. `path_of` reads the path out of the two kinds of directory in a plan.
+async fn measure_dirs<P>(
+    dirs: Vec<(TaskId, P)>,
+    measurement: Measurement,
+    path_of: impl Fn(&P) -> &Path,
+) -> Result<Vec<(TaskId, P, Option<u64>)>, Failure> {
+    let mut measured = Vec::with_capacity(dirs.len());
+    for (task, dir) in dirs {
+        let bytes = match measurement {
+            Measurement::Before => Some(size_of(path_of(&dir).to_path_buf()).await?),
+            Measurement::AtDeletion => None,
+        };
+        measured.push((task, dir, bytes));
+    }
+    Ok(measured)
 }
 
 /// Removes the tree under `path` on the blocking pool; the error is the file system's, or the failure to run the
@@ -315,7 +346,7 @@ impl Owner {
         request: RemoveRequest,
     ) -> Result<Result<Removal, Failure>, OwnerError> {
         let reason = "requested by the human";
-        let state = match self.removal_inline(client, &request).await? {
+        let state = match self.removal_inline(client, &request, Measurement::Before).await? {
             Ok(state) => state,
             Err(failure) => return Ok(Err(failure)),
         };
@@ -326,9 +357,9 @@ impl Owner {
         Ok(Ok(removal))
     }
 
-    /// The steps of a removal that the human command and an idle team run inline: the safeguards, the plan without the
-    /// directory sizes, the bundle, the pull requests, the state and the bus. The caller then deletes the files,
-    /// inline for the human command and in a background job for an idle team.
+    /// The steps of a removal that the human command and an idle team run inline: the safeguards, the plan (with the
+    /// directory bytes only for [`Measurement::Before`]), the bundle, the pull requests, the state and the bus. The
+    /// caller then deletes the files, inline for the human command and in a background job for an idle team.
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved; the inner [`Failure`] refuses the removal and leaves everything
@@ -337,6 +368,7 @@ impl Owner {
         &mut self,
         client: &Client,
         request: &RemoveRequest,
+        measurement: Measurement,
     ) -> Result<Result<RemovalState, Failure>, OwnerError> {
         let Some(team) = self.parts.state.team(&request.team) else {
             return Ok(Err(not_found(&request.team)));
@@ -368,7 +400,7 @@ impl Owner {
                 self.disk_job_done(joined).await;
             }
         }
-        let plan = match self.removal_plan(&request.team).await {
+        let plan = match self.removal_plan(&request.team, measurement).await {
             Ok(plan) => plan,
             Err(failure) => return Ok(Err(failure)),
         };
@@ -537,8 +569,10 @@ impl Owner {
         }
     }
 
-    /// Measures and decides the removal of `team_id`; nothing is changed.
-    async fn removal_plan(&self, team_id: &TeamId) -> Result<Plan, Failure> {
+    /// Decides the removal of `team_id`; nothing is changed. With [`Measurement::Before`] every directory is read here
+    /// and the removal is refused when one cannot be read; with [`Measurement::AtDeletion`] the deletion job reads
+    /// each directory right before it removes it.
+    async fn removal_plan(&self, team_id: &TeamId, measurement: Measurement) -> Result<Plan, Failure> {
         let Some(team) = self.parts.state.team(team_id) else {
             return Err(not_found(team_id));
         };
@@ -626,9 +660,9 @@ impl Owner {
         Ok(Plan {
             agent,
             checkout,
-            worktrees,
-            task_dirs,
-            check_builds,
+            worktrees: measure_dirs(worktrees, measurement, AbsolutePath::as_path).await?,
+            task_dirs: measure_dirs(task_dirs, measurement, PathBuf::as_path).await?,
+            check_builds: measure_dirs(check_builds, measurement, PathBuf::as_path).await?,
             branches,
             existing,
             bundled,
@@ -1019,12 +1053,12 @@ impl Owner {
     }
 }
 
-/// Deletes the worktrees, the task directories and the local branches of a removed team, measuring each directory
-/// right before it removes it, so `freed_bytes` counts what was actually deleted. A step that fails is named in
-/// `removal.left_behind`; nothing is ever deleted before its commits are in the bundle or on GitHub. It runs off the
-/// owner's loop, so `git` for the plan's checkout is built before the job starts.
+/// Deletes the worktrees, the task directories and the local branches of a removed team, counting for each directory
+/// the bytes read for it before the team left the state, or a fresh walk right before its removal when there are none.
+/// A step that fails is named in `removal.left_behind`; nothing is ever deleted before its commits are in the bundle or
+/// on GitHub. It runs off the owner's loop, so `git` for the plan's checkout is built before the job starts.
 async fn delete_local(git: Option<Git>, plan: Plan, mut removal: Removal) -> Removal {
-    for (task, dir) in &plan.worktrees {
+    for (task, dir, measured) in &plan.worktrees {
         let dir_path = dir.as_path().to_path_buf();
         // A directory without a `.git` entry is not a worktree of the repository (a document or art work kept
         // in the same place): it has no commits and nothing git would keep, so it is removed as a tree.
@@ -1037,20 +1071,37 @@ async fn delete_local(git: Option<Git>, plan: Plan, mut removal: Removal) -> Rem
                 continue;
             }
         };
-        let bytes = measure_before_delete(&mut removal, &format!("worktree of {task}"), &dir_path).await;
+        let what = format!("worktree of {task}");
         let outcome = match (is_worktree, &git) {
-            (false, _) => remove_tree(dir_path).await.map_err(|error| error_chain(&error)),
-            (true, Some(git)) => git
-                .worktree_remove(dir, RemoveMode::Force)
-                .await
-                .map_err(|error| error_chain(&error)),
-            (true, None) => Err("no repository checkout is available to remove this Git worktree".to_owned()),
+            // A Git worktree whose repository checkout is gone cannot be removed; it is named without walking it,
+            // because its bytes would only be discarded.
+            (true, None) => {
+                removal.left_behind.push(format!(
+                    "{what} at {}: no repository checkout is available to remove this Git worktree",
+                    dir.as_path().display()
+                ));
+                continue;
+            }
+            (false, _) => {
+                let bytes = bytes_of(&mut removal, *measured, &what, &dir_path).await;
+                remove_tree(dir_path)
+                    .await
+                    .map(|()| bytes)
+                    .map_err(|error| error_chain(&error))
+            }
+            (true, Some(git)) => {
+                let bytes = bytes_of(&mut removal, *measured, &what, &dir_path).await;
+                git.worktree_remove(dir, RemoveMode::Force)
+                    .await
+                    .map(|()| bytes)
+                    .map_err(|error| error_chain(&error))
+            }
         };
         match outcome {
-            Ok(()) => removal.freed_bytes = removal.freed_bytes.saturating_add(bytes),
+            Ok(bytes) => removal.freed_bytes = removal.freed_bytes.saturating_add(bytes),
             Err(cause) => removal
                 .left_behind
-                .push(format!("worktree of {task} at {}: {cause}", dir.as_path().display())),
+                .push(format!("{what} at {}: {cause}", dir.as_path().display())),
         }
     }
     if let Some(git) = &git {
@@ -1074,8 +1125,8 @@ async fn delete_local(git: Option<Git>, plan: Plan, mut removal: Removal) -> Rem
             .left_behind
             .push("branches not deleted: no worktree of the repository is left to reach them".to_owned());
     }
-    for (task, dir) in &plan.task_dirs {
-        let bytes = measure_before_delete(&mut removal, &format!("task directory of {task}"), dir).await;
+    for (task, dir, measured) in &plan.task_dirs {
+        let bytes = bytes_of(&mut removal, *measured, &format!("task directory of {task}"), dir).await;
         match remove_task_tree(dir.clone()).await {
             Ok(()) => removal.freed_bytes = removal.freed_bytes.saturating_add(bytes),
             Err(error) => removal.left_behind.push(format!(
@@ -1085,8 +1136,14 @@ async fn delete_local(git: Option<Git>, plan: Plan, mut removal: Removal) -> Rem
             )),
         }
     }
-    for (task, dir) in &plan.check_builds {
-        let bytes = measure_before_delete(&mut removal, &format!("check build directory of {task}"), dir).await;
+    for (task, dir, measured) in &plan.check_builds {
+        let bytes = bytes_of(
+            &mut removal,
+            *measured,
+            &format!("check build directory of {task}"),
+            dir,
+        )
+        .await;
         match agent_runtime::verification::remove_retained(dir.clone()).await {
             Ok(()) => removal.freed_bytes = removal.freed_bytes.saturating_add(bytes),
             Err(error) => removal.left_behind.push(format!(
@@ -1097,6 +1154,15 @@ async fn delete_local(git: Option<Git>, plan: Plan, mut removal: Removal) -> Rem
         }
     }
     removal
+}
+
+/// The bytes a removal counts for one directory: the ones read before the team left the state, or a fresh walk right
+/// before its deletion when there are none.
+async fn bytes_of(removal: &mut Removal, measured: Option<u64>, what: &str, path: &Path) -> u64 {
+    match measured {
+        Some(bytes) => bytes,
+        None => measure_before_delete(removal, what, path).await,
+    }
 }
 
 /// Measures `path` just before its deletion: a directory that cannot be measured is named in `left_behind` and counted
