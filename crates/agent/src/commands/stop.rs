@@ -18,3 +18,6 @@ pub(crate) async fn stop(
 ) -> Result<(), ControlError> {
     applied(connection, Command::Stop(ControlRequest { target }), "Stopped", out).await
 }
+
+#[cfg(test)]
+mod tests;

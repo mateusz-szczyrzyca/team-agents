@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 
 use agent_core::ids::{RoundId, TaskId};
 use agent_core::protocol::{Client, FailureKind, Target};
+use agent_core::protocol::Reply;
 use agent_core::state::{RoundEnd, State, StopCause};
+use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{DelegationRequest, DelegationStatus, RequestId};
 use agent_runtime::run::RunVerdict;
 use tracing_subscriber::layer::SubscriberExt;
@@ -451,6 +453,90 @@ async fn the_request_of_a_stopped_worker_goes_to_the_next_try() {
         settle["notice"].as_str().is_some_and(|text| text.contains(reason)),
         "the requester's notice does not name the human stop: {settle}"
     );
+}
+
+/// Sets up a running crew worker run with a served request, without stopping it.
+async fn running_crew_run(owner: &mut Owner) {
+    use super::teams::Served;
+    let worker_task = task(3);
+    let cancel = owner.shutdown.child_token();
+    owner.cancels.insert(worker_task.clone(), cancel.clone());
+    let waiting = cancel.clone();
+    let handle = owner.runs.spawn(async move {
+        waiting.cancelled().await;
+        Ok::<RunVerdict, super::EngineError>(RunVerdict::Interrupted { session: None })
+    });
+    owner.running.insert(handle.id(), worker_task.clone());
+    owner.in_flight.insert(worker_task.clone());
+    owner.request_runs.insert(worker_task.clone(), crate::fixtures::run(3));
+    owner.serving.insert(
+        worker_task.clone(),
+        Served {
+            request: RequestId::new(NonZeroU64::MIN),
+            requester: "claude-2".parse().unwrap(),
+            requester_task: task(2),
+            worker: "glm-1".parse().unwrap(),
+            started: at(0),
+            base: None,
+        },
+    );
+}
+
+#[tokio::test]
+async fn stop_of_a_crew_worker_with_a_request_waits_for_the_request() {
+    let (daemon, _scripts, _request) = crew_fixture(1, 2, false);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    running_crew_run(&mut owner).await;
+
+    let answer = owner
+        .control_request(&Client::Cli, Steer::Stop, &Target::Task(task(3)))
+        .await
+        .unwrap();
+    let reply = answer.expect("the stop of a crew worker task answers successfully");
+    assert_eq!(
+        reply,
+        Reply::Applied {
+            tasks: vec![task(3)]
+        }
+    );
+    let joined = owner.runs.join_next_with_id().await.unwrap();
+    assert!(
+        matches!(&joined, Ok((_, Ok(RunVerdict::Interrupted { .. })))),
+        "{joined:?}"
+    );
+    owner.settle_joined(joined).await.unwrap();
+    assert_eq!(owner.status_of(&task(3)).unwrap(), TaskStatus::Waiting);
+}
+
+#[tokio::test]
+async fn pause_of_a_crew_worker_with_a_request_pauses_it() {
+    let (daemon, _scripts, _request) = crew_fixture(1, 2, false);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    running_crew_run(&mut owner).await;
+
+    let answer = owner
+        .control_request(&Client::Cli, Steer::Pause, &Target::Task(task(3)))
+        .await
+        .unwrap();
+
+    assert!(matches!(answer, Ok(Reply::Applied { .. })), "{answer:?}");
+    assert_eq!(owner.status_of(&task(3)).unwrap(), TaskStatus::Paused);
+}
+
+#[tokio::test]
+async fn stop_of_a_crew_worker_team_with_a_request_stops_it() {
+    let (daemon, _scripts, _request) = crew_fixture(1, 2, false);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    running_crew_run(&mut owner).await;
+    daemon.clock.advance(time::Duration::seconds(2));
+
+    let answer = owner
+        .control_request(&Client::Cli, Steer::Stop, &Target::Team(team_id(0)))
+        .await
+        .unwrap();
+
+    assert!(matches!(answer, Ok(Reply::Applied { .. })), "{answer:?}");
+    assert_eq!(owner.status_of(&task(3)).unwrap(), TaskStatus::Stopped);
 }
 
 #[tokio::test]
