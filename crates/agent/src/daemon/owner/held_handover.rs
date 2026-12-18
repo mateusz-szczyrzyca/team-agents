@@ -140,10 +140,20 @@ impl Owner {
             time::Duration::minutes(i64::from(self.parts.settings.config.replacement().limit_wait_minutes()));
         let mut handed_over = Vec::new();
         for (item, end) in account_blocked {
-            match self.try_hand_over_held_task(item, end, wait_limit, now).await {
+            match self.try_hand_over_held_task(&item, end, wait_limit, now).await {
                 Ok(Some(queued)) => handed_over.push(queued),
                 Ok(None) => {}
-                Err(_error) => break,
+                // Skipping a failing handover keeps the rest of the queued start pass running; a later pass revisits
+                // the task if it is still queued.
+                Err(error) => {
+                    tracing::warn!(
+                        task = %item.task,
+                        team = %item.team,
+                        agent = %item.agent,
+                        error = %agent_runtime::process::error_chain(&error),
+                        "held-account handover failed; skipping task for this pass"
+                    );
+                }
             }
         }
         handed_over
@@ -152,7 +162,7 @@ impl Owner {
     /// Attempts a held-account handover for a single queued `item` blocked until `end`.
     async fn try_hand_over_held_task(
         &mut self,
-        item: Queued,
+        item: &Queued,
         end: Timestamp,
         wait_limit: time::Duration,
         now: Timestamp,
@@ -189,14 +199,14 @@ impl Owner {
                 };
                 self.commit(&item.task, &located, now, Vec::new(), Some(notice)).await?;
                 Ok(self.parts.state.find_task(&item.task).map(|found| Queued {
-                    task: item.task,
-                    team: item.team,
+                    task: item.task.clone(),
+                    team: item.team.clone(),
                     agent: new_agent,
                     tier: found.member.agent().tier(),
                 }))
             }
             RefusalPick::NoneFree { .. } => {
-                self.held_handover_tries.insert(item.task, now);
+                self.held_handover_tries.insert(item.task.clone(), now);
                 Ok(None)
             }
         }
