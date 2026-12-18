@@ -15,6 +15,58 @@ use crate::daemon::owner::fixture::agentbus_binary;
 /// The unstructured lookup needs no commit from the worker.
 const REQUEST: &str = r#"{"goal":"a look-up","workdir":"/tmp","steps":"ls","returns":"the list"}"#;
 
+#[tokio::test]
+async fn an_unreadable_bus_preserves_the_team_asleep_wake_and_reports_the_failure() {
+    let (mut rig, team, _tasks, _request) = delegated_team().await;
+    let directory = rig.home.root().join("bus");
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join("bus.lock"))
+        .unwrap();
+    // Transactions save by rename: holding their lock prevents a pending save repairing the corruption.
+    lock.lock().unwrap();
+    let saved = std::fs::read(directory.join("state.json")).unwrap();
+    std::fs::write(directory.join("state.json"), "not json").unwrap();
+    lock.unlock().unwrap();
+
+    advance_and_look(&rig, 8).await;
+    let wakes = rig.state().escalations().asleep_wakes(&team);
+
+    lock.lock().unwrap();
+    std::fs::write(directory.join("state.json"), saved).unwrap();
+    lock.unlock().unwrap();
+    rig.stop().await.unwrap();
+    let reader = agent_runtime::history::Reader::open(&rig.home.history_file()).unwrap();
+    let warnings: Vec<_> = reader
+        .daemon_logs()
+        .unwrap()
+        .into_iter()
+        .filter(|entry| {
+            entry.event() == agent_core::log::LogEvent::BusDown
+                && entry.team() == Some(&team)
+                && entry.message()
+                    == "the requests of the bus cannot be read: checking the sleeping team without worker requests"
+        })
+        .collect();
+    assert!(wakes > 0, "an unreadable bus keeps the ordinary team-asleep behavior");
+    assert!(
+        !warnings.is_empty(),
+        "the fallback reports the failed bus read with the team scope"
+    );
+    for warning in warnings {
+        assert!(
+            warning
+                .fields()
+                .get("error")
+                .and_then(serde_json::Value::as_str)
+                .is_some()
+        );
+    }
+}
+
 /// The bus used by the fake CLIs and by the daemon.
 fn bus(rig: &Rig) -> AgentBus {
     AgentBus::new(
