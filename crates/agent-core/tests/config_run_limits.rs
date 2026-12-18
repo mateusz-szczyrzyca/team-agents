@@ -87,3 +87,20 @@ fn cgroup_log_events_have_expected_names_and_levels() {
         assert_eq!(event.level(), level);
     }
 }
+
+#[test]
+fn limits_run_keys_reject_overflowing_memory_and_cpu_values() {
+    let mem_overflow = "[limits]\nrun_memory_max_mib = 17592186044416\n";
+    let mem_err = Config::from_toml_str(mem_overflow).expect_err("overflowing run_memory_max_mib must be rejected");
+    assert!(
+        matches!(mem_err, agent_core::config::ConfigError::Parse(_)),
+        "expected ConfigError::Parse, got {mem_err:?}"
+    );
+
+    let cpu_overflow = "[limits]\nrun_cpu_percent = 18446744073709552\n";
+    let cpu_err = Config::from_toml_str(cpu_overflow).expect_err("overflowing run_cpu_percent must be rejected");
+    assert!(
+        matches!(cpu_err, agent_core::config::ConfigError::Parse(_)),
+        "expected ConfigError::Parse, got {cpu_err:?}"
+    );
+}
