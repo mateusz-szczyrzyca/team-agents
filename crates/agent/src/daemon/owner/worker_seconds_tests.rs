@@ -565,3 +565,215 @@ async fn a_stopped_file_request_with_an_uncommitted_file_reports_past_seconds() 
         "the notice does not name the limit: {settle}"
     );
 }
+
+/// A team with two crew workers and a run going for the first worker task.
+fn crew_state(run_id: &agent_core::ids::RunId) -> State {
+    use agent_core::state::{Crew, MergeMode, NewRun, TaskListText, Team, TeamMembers};
+    use agent_core::status::TaskStatus;
+    use crate::fixtures::{member, normal, worker};
+    let crew = Crew::team(TeamMembers {
+        coordinator: member(1, normal("claude-1")),
+        members: vec![member(2, normal("claude-2"))],
+        workers: vec![member(3, worker("glm-1")), member(4, worker("glm-2"))],
+    })
+    .unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new("Fix the typo in the README.\n".to_owned()).unwrap(),
+        crew,
+    );
+    team.open_round(round(), None, at(1)).unwrap();
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    state
+        .begin_run(
+            &task(3),
+            NewRun {
+                id: run_id.clone(),
+                at: at(0),
+                session: None,
+                rounds: vec![round()],
+            },
+        )
+        .unwrap();
+    state
+        .find_task_mut(&task(3))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    state
+}
+
+/// A crew fixture with a legacy request from `claude-2` to `glm-1` already running.
+fn crew_fixture(seconds: u32, tries: u32, recovery: bool) -> (Daemon, tempfile::TempDir, DelegationRequest) {
+    let scripts = tempfile::tempdir().unwrap();
+    let bus = scripts.path().join("agentbus");
+    let run_id = crate::fixtures::run(3);
+    let daemon = Daemon::new(&crew_state(&run_id), Some(&bus));
+    let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+    std::fs::write(
+        daemon.home.config_file(),
+        config.replace(
+            "[tiers]",
+            "[agents.glm-1]\ncli = \"claude\"\n[agents.glm-2]\ncli = \"claude\"\n[tiers]\nworkers = [\"glm-1\", \"glm-2\"]",
+        ),
+    )
+    .unwrap();
+    daemon.append_config(&format!("[workers]\nseconds = {seconds}\ntries = {tries}\n"));
+    let worktree = daemon.scenario(2, "busy");
+    git(&worktree, &["init", "-b", "main"]);
+    git(&worktree, &["add", ".fake-scenario"]);
+    git(&worktree, &["commit", "-m", "Test repository"]);
+    write_bus_full(scripts.path(), &worktree, &task(2), "claude-2", recovery, &[], None);
+    std::fs::write(scripts.path().join("status"), "running").unwrap();
+    std::fs::write(scripts.path().join("worker"), "glm-1").unwrap();
+    std::fs::write(scripts.path().join("task"), task(3).as_str()).unwrap();
+    std::fs::write(scripts.path().join("run"), run_id.as_str()).unwrap();
+    let request = DelegationRequest {
+        id: RequestId::new(NonZeroU64::MIN),
+        from: "claude-2".parse().unwrap(),
+        from_task: task(2),
+        repo: repo(),
+        branch: "main".parse().unwrap(),
+        worktree,
+        request: "Inspect the files".to_owned(),
+        context: String::new(),
+        status: DelegationStatus::Running,
+        worker: Some("glm-1".parse().unwrap()),
+        helper_task: Some(task(3)),
+        summary: String::new(),
+    };
+    (daemon, scripts, request)
+}
+
+/// Runs a crew worker's request, stops its run past one second and settles the joined run.
+async fn stop_crew_run(daemon: &Daemon, owner: &mut Owner) {
+    use super::teams::Served;
+    let worker_task = task(3);
+    let cancel = owner.shutdown.child_token();
+    owner.cancels.insert(worker_task.clone(), cancel.clone());
+    let waiting = cancel.clone();
+    let handle = owner.runs.spawn(async move {
+        waiting.cancelled().await;
+        Ok::<RunVerdict, super::EngineError>(RunVerdict::Interrupted { session: None })
+    });
+    owner.running.insert(handle.id(), worker_task.clone());
+    owner.in_flight.insert(worker_task.clone());
+    owner
+        .request_runs
+        .insert(worker_task.clone(), crate::fixtures::run(3));
+    owner.serving.insert(
+        worker_task.clone(),
+        Served {
+            request: RequestId::new(NonZeroU64::MIN),
+            requester: "claude-2".parse().unwrap(),
+            requester_task: task(2),
+            worker: "glm-1".parse().unwrap(),
+            started: at(0),
+            base: None,
+        },
+    );
+    daemon.clock.advance(time::Duration::seconds(1));
+    owner.cut_overdue_workers(&team_id(0));
+    assert!(owner.cancels.get(&worker_task).unwrap().is_cancelled());
+    let joined = owner.runs.join_next_with_id().await.unwrap();
+    assert!(
+        matches!(&joined, Ok((_, Ok(RunVerdict::Interrupted { .. })))),
+        "{joined:?}"
+    );
+    owner.settle_joined(joined).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_legacy_pool_worker_run_past_its_seconds_goes_to_the_next_try() {
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    let (daemon, _scripts, request) = fixture_with(2, 1, 2, &["glm-1", "glm-2"], false, &[], None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    stop_and_settle(&daemon, &mut owner, &request).await;
+    owner.team_life().await.unwrap();
+
+    let workers = delegated_workers(&events);
+    assert_eq!(
+        workers,
+        ["glm-1", "glm-2"],
+        "the legacy request was not given to the next worker: {workers:?}"
+    );
+    owner.runs.abort_all();
+    while let Some(joined) = owner.runs.join_next().await {
+        assert!(joined.unwrap_err().is_cancelled());
+    }
+}
+
+#[tokio::test]
+async fn a_legacy_pool_worker_run_past_its_seconds_returns_the_past_seconds_reason() {
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    let (daemon, scripts, request) = fixture_with(2, 1, 1, &["glm-1"], false, &[], None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    stop_and_settle(&daemon, &mut owner, &request).await;
+    owner.team_life().await.unwrap();
+
+    let workers = delegated_workers(&events);
+    assert_eq!(workers, ["glm-1"], "the legacy request was given again: {workers:?}");
+    let reason = "the worker's run lasted past 1 seconds";
+    let summaries = std::fs::read_to_string(scripts.path().join("summaries.log")).unwrap_or_default();
+    assert!(summaries.contains(reason), "the requester's summary does not name the limit: {summaries}");
+    let sends = std::fs::read_to_string(scripts.path().join("send.log")).unwrap_or_default();
+    assert!(sends.contains(reason), "the requester's notice does not name the limit: {sends}");
+}
+
+#[tokio::test]
+async fn a_crew_worker_run_past_its_seconds_goes_to_the_next_try() {
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    let (daemon, _scripts, _request) = crew_fixture(1, 2, false);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    stop_crew_run(&daemon, &mut owner).await;
+    owner.settle_worker_results(&team_id(0)).await.unwrap();
+    owner.look_after(&team_id(0)).await.unwrap();
+
+    let delegated = events.named("request_delegated");
+    assert!(
+        delegated
+            .iter()
+            .any(|fields| fields.get("worker").map(String::as_str) == Some("glm-2")),
+        "the crew request was not given to the next worker: {delegated:?}"
+    );
+    assert!(
+        owner
+            .serving
+            .values()
+            .any(|served| served.worker == "glm-2".parse().unwrap()),
+        "the next crew worker does not serve the request"
+    );
+}
+
+#[tokio::test]
+async fn a_crew_worker_run_past_its_seconds_returns_the_past_seconds_reason() {
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    let (daemon, scripts, _request) = crew_fixture(1, 1, false);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    stop_crew_run(&daemon, &mut owner).await;
+    owner.settle_worker_results(&team_id(0)).await.unwrap();
+
+    let reason = "the worker's run lasted past 1 seconds";
+    let summaries = std::fs::read_to_string(scripts.path().join("summaries.log")).unwrap_or_default();
+    assert!(summaries.contains(reason), "the requester's summary does not name the limit: {summaries}");
+    let sends = std::fs::read_to_string(scripts.path().join("send.log")).unwrap_or_default();
+    assert!(sends.contains(reason), "the requester's notice does not name the limit: {sends}");
+    assert!(
+        events.named("request_delegated").is_empty(),
+        "the crew request was given again: {:?}",
+        events.named("request_delegated")
+    );
+}
