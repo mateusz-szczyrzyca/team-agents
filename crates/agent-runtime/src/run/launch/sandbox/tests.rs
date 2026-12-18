@@ -155,19 +155,8 @@ async fn wrap_process_spec_with_no_rules_and_no_cgroup_leaves_baseline_spec() {
     assert_eq!(spec.env, original_env);
 }
 
-#[tokio::test]
-async fn apply_sandbox_and_cgroup_with_git_full_mode_wraps_cgroup_and_excludes_cgroup_from_rules() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let home_dir = dir.path().join("home");
-    let bin = dir.path().join("bin");
-    let work = dir.path().join("work");
-    let claude_cfg = dir.path().join("claude-cfg");
-    let cgroup = dir.path().join("cg/runs/t1-r1");
-    std::fs::create_dir_all(&work).expect("mkdir work");
-    std::fs::create_dir_all(&claude_cfg).expect("mkdir claude cfg");
-    std::fs::create_dir_all(&cgroup).expect("mkdir cgroup");
-
-    let home = Home::new(&abs(&home_dir));
+async fn make_full_sandbox_parts(home_dir: &Path, bin: &Path, claude_cfg: &Path) -> EngineParts {
+    let home = Home::new(&abs(home_dir));
     let store = Arc::new(StateStore::open(home).await.expect("open store"));
     let config_toml = format!(
         r#"[sandbox]
@@ -193,7 +182,7 @@ account = "a1"
     )
     .await
     .expect("prompts");
-    let parts = EngineParts {
+    EngineParts {
         store,
         texts: Arc::new(texts),
         config: Arc::new(config),
@@ -206,8 +195,23 @@ account = "a1"
             hang: Duration::from_secs(2),
             stop_grace: Duration::from_secs(2),
         },
-        agent_binary_dir: abs(&bin),
-    };
+        agent_binary_dir: abs(bin),
+    }
+}
+
+#[tokio::test]
+async fn apply_sandbox_and_cgroup_with_git_full_mode_wraps_cgroup_and_excludes_cgroup_from_rules() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home_dir = dir.path().join("home");
+    let bin = dir.path().join("bin");
+    let work = dir.path().join("work");
+    let claude_cfg = dir.path().join("claude-cfg");
+    let cgroup = dir.path().join("cg/runs/t1-r1");
+    std::fs::create_dir_all(&work).expect("mkdir work");
+    std::fs::create_dir_all(&claude_cfg).expect("mkdir claude cfg");
+    std::fs::create_dir_all(&cgroup).expect("mkdir cgroup");
+
+    let parts = make_full_sandbox_parts(&home_dir, &bin, &claude_cfg).await;
 
     let task = agent_core::ids::TaskId::from_str("task-20261218-100000-sbx1").expect("task");
     let run = agent_core::ids::RunId::from_str("run-20261218-100000-sbx1").expect("run");
