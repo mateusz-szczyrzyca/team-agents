@@ -39,17 +39,35 @@ impl LoopFailures {
 
     /// Feeds `event` to the count. Only [`ActivityEvent::Ended`] changes it.
     pub fn feed(&mut self, event: &ActivityEvent) {
-        let _ = event;
+        let ActivityEvent::Ended { label, result, .. } = event else {
+            return;
+        };
+        match result.outcome {
+            CallOutcome::Ok => {
+                self.label = None;
+                self.failures = 0;
+            }
+            CallOutcome::Failed => {
+                if self.label.as_deref() == Some(label.as_str()) {
+                    self.failures = self.failures.saturating_add(1);
+                } else {
+                    self.label = Some(label.clone());
+                    self.failures = 1;
+                }
+            }
+        }
     }
 
     /// The call whose repeated failures reached the limit, and how many failed in a row; `None` until then and
     /// always with a limit of zero.
     #[must_use]
     pub fn due(&self) -> Option<Due> {
-        let _ = (self.limit, &self.label, self.failures);
+        if self.limit == 0 || self.failures < self.limit {
+            return None;
+        }
         Some(Due {
-            label: String::new(),
-            failures: 0,
+            label: self.label.clone()?,
+            failures: self.failures,
         })
     }
 }
