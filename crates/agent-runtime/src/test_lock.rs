@@ -145,3 +145,6 @@ fn parse_mark_timestamp(rest: &str) -> Option<std::time::SystemTime> {
     std::time::SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
 }
 
+
+#[cfg(test)]
+mod tests;
