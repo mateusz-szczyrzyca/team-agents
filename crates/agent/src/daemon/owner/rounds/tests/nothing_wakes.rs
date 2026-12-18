@@ -432,3 +432,21 @@ async fn a_closed_team_loses_the_wake_episodes_of_its_rounds() {
     owner.drop_closed_waits();
     assert!(owner.watch.nothing.is_empty());
 }
+
+#[tokio::test]
+async fn a_refused_nothing_wake_does_not_stop_the_team_life_of_the_daemon() {
+    let (daemon, mut owner, _sinks, team, _round) = fixture(true).await;
+    // The bus refuses the chat of the wake, as it does for a team that is lost or closed.
+    owner.parts.bus.team_done(&team).await.unwrap();
+    owner.looks.insert(team.clone());
+    owner
+        .team_life()
+        .await
+        .expect("a refused wake does not end the daemon's life");
+    daemon.clock.advance(time::Duration::seconds(300));
+    owner.looks.insert(team.clone());
+    owner
+        .team_life()
+        .await
+        .expect("the wake at five minutes does not end the daemon's life");
+}
