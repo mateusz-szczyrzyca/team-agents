@@ -28,6 +28,15 @@ fn files(daemon: &Daemon) {
     }
 }
 
+/// Takes every pending disk job back through the owner, as its loop does when a job is ready. The sizes and the
+/// deletion of an idle removal run in a background job, so a test that looks at the files of a removed team or at
+/// its notice waits for that job here instead of sleeping.
+async fn finish_disk_jobs(owner: &mut super::super::Owner) {
+    while let Some(joined) = owner.disk_jobs.join_next_with_id().await {
+        owner.disk_job_done(joined).await;
+    }
+}
+
 #[tokio::test]
 async fn team_is_removed_at_the_bound_when_activity_and_startup_coincide() {
     let daemon = Daemon::new(&idle_pair_state(), None);
@@ -1186,4 +1195,32 @@ async fn an_idle_removal_returns_before_its_files_are_deleted() {
         Vec::<String>::new(),
         "the removal notice waits for the files to go"
     );
+}
+
+#[tokio::test]
+async fn the_removal_job_deletes_the_files_and_then_reports_the_team_removed() {
+    let daemon = Daemon::new(&idle_pair_state(), None);
+    daemon.configure("[limits]\nidle_team_restarts = 0\n");
+    files(&daemon);
+    let path = daemon.home.worktree_dir(&repo(), &task(1));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7200));
+
+    owner.check_idle_teams().await.unwrap();
+    assert!(path.exists(), "the scan hands the deletion to the job");
+    assert_eq!(daemon.notifications(), Vec::<String>::new());
+
+    // The owner's loop takes the job back when it ends; this is that step.
+    finish_disk_jobs(&mut owner).await;
+
+    for n in [1, 2] {
+        assert!(
+            !daemon.home.worktree_dir(&repo(), &task(n)).exists(),
+            "the removal job deleted worktree {n}"
+        );
+    }
+    let notices = daemon.notifications();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].contains(&team_id(0).to_string()), "the notice names the team");
+    assert!(notices[0].contains("idle"), "the notice names the reason");
 }
