@@ -1237,7 +1237,10 @@ async fn the_removal_job_deletes_the_files_and_then_reports_the_team_removed() {
     }
     let notices = daemon.notifications();
     assert_eq!(notices.len(), 1);
-    assert!(notices[0].contains(&team_id(0).to_string()), "the notice names the team");
+    assert!(
+        notices[0].contains(&team_id(0).to_string()),
+        "the notice names the team"
+    );
     assert!(notices[0].contains("idle"), "the notice names the reason");
 }
 
@@ -1249,7 +1252,11 @@ async fn a_failed_bundle_still_refuses_the_idle_removal_inline() {
     let path = daemon.home.worktree_dir(&repo(), &task(1));
     let repository = tempfile::tempdir().unwrap();
     git(repository.path(), 7000, &["init", "-q", "-b", "main"]);
-    git(repository.path(), 7000, &["commit", "--allow-empty", "-qm", "Base work"]);
+    git(
+        repository.path(),
+        7000,
+        &["commit", "--allow-empty", "-qm", "Base work"],
+    );
     std::fs::remove_dir_all(&path).unwrap();
     let branch = format!("agents/current/{}", task(1));
     git(
@@ -1298,7 +1305,10 @@ async fn the_human_remove_still_replies_with_the_freed_bytes() {
         .unwrap()
         .unwrap();
 
-    assert_eq!(removal.freed_bytes, expected, "the human reply counts the bytes it deleted");
+    assert_eq!(
+        removal.freed_bytes, expected,
+        "the human reply counts the bytes it deleted"
+    );
     for n in [1, 2] {
         assert!(!daemon.home.worktree_dir(&repo(), &task(n)).exists());
     }
