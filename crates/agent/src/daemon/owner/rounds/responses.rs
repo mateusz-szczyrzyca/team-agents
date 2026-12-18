@@ -348,7 +348,7 @@ impl Owner {
 }
 
 /// The completed lead run that can supply a fix response.
-fn response_run<'a>(
+pub(super) fn response_run<'a>(
     team: &'a agent_core::state::Team,
     task: &agent_core::ids::TaskId,
 ) -> Option<&'a agent_core::state::Run> {

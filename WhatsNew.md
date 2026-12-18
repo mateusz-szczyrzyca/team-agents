@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.379.0 · agent-core 0.319.0 — 18.12.2026 — PR #985
+
+### Bug fixes
+- [agent] [agent-core] A finding fixed only in the pull request's description (for example a lint suppression or a test-first exception it must name) is accepted as FIXED without an empty commit; the verifiers check the new description.
+
 ## agent 0.378.0 · agent-core 0.318.0 — 18.12.2026 — PR #984
 
 ### Bug fixes

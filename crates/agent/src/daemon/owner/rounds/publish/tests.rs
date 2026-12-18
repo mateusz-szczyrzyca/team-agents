@@ -11,9 +11,11 @@ use crate::daemon::owner::rounds::Pulls;
 use crate::daemon::owner::rounds::publish::PublishQuestionError;
 use crate::daemon::pr::plan_publications;
 use agent_core::config::AbsolutePath;
-use agent_core::state::CommitId;
-use agent_core::status::TaskStatus;
+use agent_core::ids::RunId;
+use agent_core::state::{CommitId, Findings, Review, ReviewOutcome};
+use agent_core::status::{ReviewVerdict, TaskStatus};
 use agent_runtime::git::{CommitIdentity, Git};
+use serde_json::{Value, json};
 
 fn n(value: u32) -> std::num::NonZeroU32 {
     std::num::NonZeroU32::new(value).unwrap()
@@ -1495,4 +1497,259 @@ async fn carried_work_of_a_done_member_that_slept_afterwards_is_in_base() {
     }
     let found = classify_carried(&state).await;
     assert_eq!(found, [vec!["1.2".to_owned()], vec![], vec![], vec![]]);
+}
+
+/// One finding of `severity` and `status`, numbered `number`.
+fn finding(number: u32, severity: &str, status: &str) -> Value {
+    json!({
+        "number": number,
+        "finding": {
+            "severity": severity,
+            "rule": "TDD-2",
+            "place": "src/lib.rs:1",
+            "text": "the problem",
+            "check": "read src/lib.rs:1"
+        },
+        "reporter": "inv-r1",
+        "pass": 1,
+        "status": status
+    })
+}
+
+/// A findings ledger whose first fix pass is answered with `fixed` and whose explanations are `explanations`.
+fn ledger(entries: &Value, explanations: &Value, fixed: &Value, checked_run: Option<&RunId>) -> Findings {
+    serde_json::from_value(json!({
+        "review_count": 2,
+        "disputes": {
+            "explanations": explanations,
+            "raised": [],
+            "answered_pass": 1,
+            "bounces": 0,
+            "checked_run": checked_run,
+            "correction": null
+        },
+        "verification": { "reviewed_head": null, "lead_message": null, "extra_fix_passes": 0 },
+        "entries": entries,
+        "opinions": {},
+        "fixed": fixed,
+        "pending": {},
+        "comment": null
+    }))
+    .unwrap()
+}
+
+/// A solo team whose item 1.1 is fixing its first pass with `findings` and whose lead task 1 has the `runs` `(number, start)`
+/// completed as DONE.
+fn fixing_state(findings: Findings, runs: &[(u32, u32)]) -> agent_core::state::State {
+    let mut state = crate::fixtures::solo_state();
+    let team_id = crate::fixtures::team_id(0);
+    let item: ItemId = "1.1".parse().unwrap();
+    let round = "round-20261111-193000-fix1".parse().unwrap();
+    let branch: BranchName = "agents/claude-1/task-1-1.1".parse().unwrap();
+    let pr = PullRequest {
+        number: agent_core::state::PrNumber::new(n(7)),
+        branch: branch.clone(),
+        opened_at: crate::fixtures::at(10),
+    };
+    {
+        let mut team = state.team_mut(&team_id).unwrap();
+        team.open_round(round, Some(item), crate::fixtures::at(1)).unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: branch.clone(),
+            },
+        )
+        .unwrap();
+        let review = Review {
+            reviewer: "inv-r1".parse().unwrap(),
+            task: crate::fixtures::task(4),
+            requested_at: crate::fixtures::at(15),
+            outcome: ReviewOutcome::Submitted {
+                verdict: ReviewVerdict::RequestChanges,
+                at: crate::fixtures::at(20),
+            },
+        };
+        team.advance_item(
+            item,
+            ItemPhase::InReview {
+                pr: pr.clone(),
+                reviews: vec![review],
+            },
+        )
+        .unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::Fixing {
+                assignee: "claude-1".parse().unwrap(),
+                branch,
+                pr,
+            },
+        )
+        .unwrap();
+        {
+            let mut progress = team.item_mut(item).unwrap();
+            progress.start_findings();
+            *progress.findings_mut().unwrap() = findings;
+        }
+        for (index, (number, start)) in runs.iter().enumerate() {
+            team.begin_run(
+                &crate::fixtures::task(1),
+                agent_core::state::NewRun {
+                    id: crate::fixtures::run(*number),
+                    at: crate::fixtures::at(*start),
+                    session: None,
+                    rounds: Vec::new(),
+                },
+            )
+            .unwrap();
+            let (_, mut member) = team.find_mut(&crate::fixtures::task(1)).unwrap();
+            if index > 0 {
+                member.transition(TaskStatus::Queued).unwrap();
+            }
+            member.transition(TaskStatus::Running).unwrap();
+            member
+                .end_run(
+                    crate::fixtures::at(*start + 10),
+                    agent_core::state::RunEnd::Reported {
+                        outcome: agent_core::status::RunOutcome::Done,
+                    },
+                )
+                .unwrap();
+            member.transition(TaskStatus::Waiting).unwrap();
+        }
+    }
+    state
+}
+
+/// Writes the description of item 1.1 for `task` with its modification time set to `modified`.
+fn write_description(daemon: &Daemon, task: &TaskId, modified: SystemTime) {
+    let path = daemon
+        .home
+        .task_dir(task)
+        .join(crate::daemon::pr::description::lead_description_file(Some(
+            "1.1".parse().unwrap(),
+        )));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "description\n").unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn described_unchanged_tip_uses_the_checked_run_when_a_later_run_exists() {
+    let judged = crate::fixtures::run(1);
+    let findings = ledger(
+        &json!([finding(1, "MAJOR", "open")]),
+        &json!({}),
+        &json!({ "1": [1] }),
+        Some(&judged),
+    );
+    let state = fixing_state(findings, &[(1, 100), (2, 300)]);
+    let (daemon, owner, _sinks, _pulls) = owner_of(&state).await;
+    write_description(
+        &daemon,
+        &crate::fixtures::task(1),
+        SystemTime::from(crate::fixtures::at(200).as_utc()),
+    );
+
+    assert_eq!(
+        owner.unchanged_answers(&crate::fixtures::team_id(0), &["1.1".parse().unwrap()]),
+        Answers::Described,
+        "the description changed after the judged run started and before the later run started"
+    );
+}
+
+#[tokio::test]
+async fn an_unanswered_open_blocker_keeps_a_changed_description_from_verifying() {
+    let findings = ledger(
+        &json!([finding(1, "MAJOR", "open"), finding(2, "MAJOR", "open")]),
+        &json!({}),
+        &json!({ "1": [1] }),
+        Some(&crate::fixtures::run(1)),
+    );
+    let state = fixing_state(findings, &[(1, 100)]);
+    let (daemon, owner, _sinks, _pulls) = owner_of(&state).await;
+    write_description(
+        &daemon,
+        &crate::fixtures::task(1),
+        SystemTime::from(crate::fixtures::at(200).as_utc()),
+    );
+
+    assert_eq!(
+        owner.unchanged_answers(&crate::fixtures::team_id(0), &["1.1".parse().unwrap()]),
+        Answers::Missing,
+        "finding 2 is open and neither fixed nor explained"
+    );
+}
+
+#[tokio::test]
+async fn a_mixed_fixed_and_pending_explained_pass_verifies_with_a_changed_description() {
+    let findings = ledger(
+        &json!([finding(1, "MAJOR", "open"), finding(2, "MAJOR", "open")]),
+        &json!({ "2": { "why": "the case is covered elsewhere", "status": "pending", "votes": {} } }),
+        &json!({ "1": [1] }),
+        Some(&crate::fixtures::run(1)),
+    );
+    let state = fixing_state(findings, &[(1, 100)]);
+    let (daemon, owner, _sinks, _pulls) = owner_of(&state).await;
+    write_description(
+        &daemon,
+        &crate::fixtures::task(1),
+        SystemTime::from(crate::fixtures::at(200).as_utc()),
+    );
+
+    assert_eq!(
+        owner.unchanged_answers(&crate::fixtures::team_id(0), &["1.1".parse().unwrap()]),
+        Answers::Described,
+        "finding 1 is fixed and finding 2 has a pending explanation"
+    );
+}
+
+#[tokio::test]
+async fn a_description_modified_exactly_when_the_judged_run_started_verifies() {
+    let findings = ledger(
+        &json!([finding(1, "MAJOR", "open")]),
+        &json!({}),
+        &json!({ "1": [1] }),
+        Some(&crate::fixtures::run(1)),
+    );
+    let state = fixing_state(findings, &[(1, 100)]);
+    let (daemon, owner, _sinks, _pulls) = owner_of(&state).await;
+    write_description(
+        &daemon,
+        &crate::fixtures::task(1),
+        SystemTime::from(crate::fixtures::at(100).as_utc()),
+    );
+
+    assert_eq!(
+        owner.unchanged_answers(&crate::fixtures::team_id(0), &["1.1".parse().unwrap()]),
+        Answers::Described,
+        "the modification time equals the judged run's start"
+    );
+}
+
+#[tokio::test]
+async fn a_description_modified_before_the_judged_run_started_does_not_verify() {
+    let findings = ledger(
+        &json!([finding(1, "MAJOR", "open")]),
+        &json!({}),
+        &json!({ "1": [1] }),
+        Some(&crate::fixtures::run(1)),
+    );
+    let state = fixing_state(findings, &[(1, 100)]);
+    let (daemon, owner, _sinks, _pulls) = owner_of(&state).await;
+    write_description(
+        &daemon,
+        &crate::fixtures::task(1),
+        SystemTime::from(crate::fixtures::at(99).as_utc()),
+    );
+
+    assert_eq!(
+        owner.unchanged_answers(&crate::fixtures::team_id(0), &["1.1".parse().unwrap()]),
+        Answers::Missing,
+        "the modification time is one second before the judged run's start"
+    );
 }

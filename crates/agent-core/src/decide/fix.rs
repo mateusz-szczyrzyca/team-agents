@@ -22,6 +22,8 @@ pub enum Answers {
     Accounted,
     /// At least one line claims FIXED, including mixed responses.
     Fixed,
+    /// Every FIXED answer of the pass is on an unchanged tip, and the item's description changed in the fix pass.
+    Described,
     /// A legacy open finding has no response lines.
     Missing,
 }
@@ -61,7 +63,7 @@ pub enum Step {
 #[must_use]
 pub fn fix_step(progress: Progress, budget: Budget) -> Step {
     let hold = match progress {
-        Progress::Committed | Progress::Unchanged(Answers::Accounted) => return Step::Verify,
+        Progress::Committed | Progress::Unchanged(Answers::Accounted | Answers::Described) => return Step::Verify,
         Progress::Gating => return Step::WaitGate,
         Progress::StaleGate => Hold::StaleGate,
         Progress::Unchanged(Answers::Fixed | Answers::Missing) => Hold::NoCommit,

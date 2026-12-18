@@ -8,6 +8,8 @@ use agent_core::decide::wait::Obligation;
 use agent_core::history::{CheckpointCause, HistoryEvent};
 use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::daemon::pr::description::RequestWithSummary;
 use agent_core::config::PublicationMode;
@@ -16,7 +18,7 @@ use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::protocol::{EventKind, Failure, Reply};
 use agent_core::repo_path::PathPatterns;
-use agent_core::state::{CommitId, Completion, GateRecord, ItemPhase, PullRequest, Team, Timestamp};
+use agent_core::state::{CommitId, Completion, Findings, GateRecord, ItemPhase, PullRequest, Team, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::{DelegationStatus, TaskRequest};
 use agent_runtime::git::{CheckedTip, Foreign, Git, GitError, OtherItem, OtherStage, Revision, TreeState};
@@ -661,6 +663,81 @@ fn phase_branch(phase: &ItemPhase) -> Option<&BranchName> {
             Completion::Merged { pr, .. } => Some(&pr.branch),
         },
     }
+}
+
+/// When the lead run that judged `ledger`'s fix response started: the run recorded as checked for the item, or the
+/// lead's latest completed DONE run when no run was checked yet.
+fn judged_run_started(team: &Team, lead_task: &TaskId, ledger: &Findings) -> Option<Timestamp> {
+    match ledger.disputes().and_then(|disputes| disputes.checked_run.as_ref()) {
+        Some(run_id) => team
+            .find(lead_task)
+            .and_then(|(_, member)| member.runs().iter().find(|run| run.id() == run_id))
+            .map(agent_core::state::Run::started_at),
+        None => super::responses::response_run(team, lead_task).map(agent_core::state::Run::started_at),
+    }
+}
+
+/// The unchanged-tip decision before the description files are read.
+enum Unchanged {
+    /// Every blocking finding has a pending explanation and no FIXED answer claims a commit.
+    Accounted,
+    /// Every item has a FIXED answer for its open blockers and a description file to compare with its judged run.
+    Described(Vec<DescriptionCheck>),
+    /// The pass is sent back with the no-commit reason.
+    Missing,
+}
+
+/// One item's description file and the start of the lead run judged as its fix response.
+struct DescriptionCheck {
+    /// Item whose description file decides verification.
+    item: ItemId,
+    /// Path of the item's description file in the lead task's directory.
+    path: PathBuf,
+    /// Start of the lead run judged as the response to the fix pass.
+    started: Timestamp,
+}
+
+/// Whether a description file modified at `modified` counts as changed since `started`.
+fn modified_at_or_after(modified: SystemTime, started: Timestamp) -> bool {
+    modified >= SystemTime::from(started.as_utc())
+}
+
+/// Warns that the modification time of the description file `path` of `item` cannot be read.
+fn warn_description_mtime(team: &TeamId, item: ItemId, path: &Path, error: &std::io::Error) {
+    tracing::warn!(
+        event = LogEvent::RoundChanged.as_str(),
+        team = %team,
+        item = %item,
+        path = %path.display(),
+        error = %error,
+        change = "description_mtime_unreadable",
+        "the modification time of the item's description cannot be read: it does not count as changed"
+    );
+}
+
+/// Whether every blocking finding of `fixing` has a pending explanation and no FIXED answer claims a commit.
+fn unchanged_accounted(team: &Team, fixing: &[ItemId]) -> bool {
+    fixing.iter().all(|id| {
+        team.item(*id).is_some_and(|item| {
+            item.findings().is_some_and(|ledger| {
+                NonZeroU32::new(crate::daemon::merge::pull_passes(team, item))
+                    .is_none_or(|pass| ledger.fixed_answers(pass).is_empty())
+                    && ledger
+                        .entries()
+                        .iter()
+                        .filter(|entry| {
+                            entry.status == agent_core::state::FindingStatus::Open && entry.finding.severity.blocks()
+                        })
+                        .all(|entry| {
+                            ledger.disputes().is_some_and(|disputes| {
+                                disputes.explanations.get(&entry.number).is_some_and(|explanation| {
+                                    explanation.status == agent_core::state::ExplanationStatus::Pending
+                                })
+                            })
+                        })
+            })
+        })
+    })
 }
 
 impl Owner {
@@ -1489,38 +1566,127 @@ impl Owner {
         })
     }
 
-    /// Checks whether every blocking finding was answered without claiming a committed fix.
-    fn unchanged_answers(&self, team: &TeamId, fixing: &[ItemId]) -> Answers {
-        let accounted = fixing.iter().all(|id| {
-            self.parts
-                .state
-                .team(team)
-                .and_then(|t| Some((t, t.item(*id)?)))
-                .is_some_and(|(team, item)| {
-                    item.findings().is_some_and(|ledger| {
-                        NonZeroU32::new(crate::daemon::merge::pull_passes(team, item))
-                            .is_none_or(|pass| ledger.fixed_answers(pass).is_empty())
-                            && ledger
-                                .entries()
-                                .iter()
-                                .filter(|entry| {
-                                    entry.status == agent_core::state::FindingStatus::Open
-                                        && entry.finding.severity.blocks()
-                                })
-                                .all(|entry| {
-                                    ledger.disputes().is_some_and(|disputes| {
-                                        disputes.explanations.get(&entry.number).is_some_and(|explanation| {
-                                            explanation.status == agent_core::state::ExplanationStatus::Pending
-                                        })
-                                    })
-                                })
+    /// Plans the unchanged-tip decision without reading the description files.
+    fn unchanged_plan(&self, team: &TeamId, fixing: &[ItemId]) -> Unchanged {
+        let Some(found) = self.parts.state.team(team) else {
+            return Unchanged::Missing;
+        };
+        if unchanged_accounted(found, fixing) {
+            return Unchanged::Accounted;
+        }
+        let Some(pr) = fixing.iter().find_map(|id| {
+            found.item(*id).and_then(|item| match item.phase() {
+                ItemPhase::InReview { pr, .. } | ItemPhase::Approved { pr, .. } | ItemPhase::Fixing { pr, .. } => {
+                    Some(pr)
+                }
+                ItemPhase::Pending | ItemPhase::InProgress { .. } | ItemPhase::Done { .. } => None,
+            })
+        }) else {
+            return Unchanged::Missing;
+        };
+        let Some(lead_task) = publisher_of_pr(found, pr) else {
+            return Unchanged::Missing;
+        };
+        self.description_checks(found, fixing, &lead_task)
+            .map_or(Unchanged::Missing, Unchanged::Described)
+    }
+
+    /// The description file checks of every item in `fixing`, when each has a FIXED answer covering its open blockers and
+    /// a judged lead run.
+    fn description_checks(&self, team: &Team, fixing: &[ItemId], lead_task: &TaskId) -> Option<Vec<DescriptionCheck>> {
+        fixing
+            .iter()
+            .map(|id| {
+                let item = team.item(*id)?;
+                let ledger = item.findings()?;
+                let pass = NonZeroU32::new(crate::daemon::merge::pull_passes(team, item))?;
+                let fixed = ledger.fixed_answers(pass);
+                if fixed.is_empty() {
+                    return None;
+                }
+                let covered = ledger
+                    .entries()
+                    .iter()
+                    .filter(|entry| {
+                        entry.status == agent_core::state::FindingStatus::Open && entry.finding.severity.blocks()
                     })
+                    .all(|entry| {
+                        let pending = ledger.disputes().is_some_and(|disputes| {
+                            disputes.explanations.get(&entry.number).is_some_and(|explanation| {
+                                explanation.status == agent_core::state::ExplanationStatus::Pending
+                            })
+                        });
+                        pending || fixed.contains(&entry.number)
+                    });
+                if !covered {
+                    return None;
+                }
+                let started = judged_run_started(team, lead_task, ledger)?;
+                let path = self
+                    .parts
+                    .store
+                    .home()
+                    .task_dir(lead_task)
+                    .join(crate::daemon::pr::description::lead_description_file(Some(*id)));
+                Some(DescriptionCheck {
+                    item: *id,
+                    path,
+                    started,
                 })
-        });
-        if accounted {
-            Answers::Accounted
-        } else {
-            Answers::Missing
+            })
+            .collect()
+    }
+
+    /// Checks whether every blocking finding was answered without claiming a committed fix.
+    #[cfg(test)]
+    fn unchanged_answers(&self, team: &TeamId, fixing: &[ItemId]) -> Answers {
+        match self.unchanged_plan(team, fixing) {
+            Unchanged::Accounted => Answers::Accounted,
+            Unchanged::Missing => Answers::Missing,
+            Unchanged::Described(checks) => {
+                let changed = checks.iter().all(|check| {
+                    let modified = match std::fs::metadata(&check.path) {
+                        Ok(metadata) => metadata.modified(),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+                        Err(source) => Err(source),
+                    };
+                    match modified {
+                        Ok(modified) => modified_at_or_after(modified, check.started),
+                        Err(error) => {
+                            warn_description_mtime(team, check.item, &check.path, &error);
+                            false
+                        }
+                    }
+                });
+                if changed { Answers::Described } else { Answers::Missing }
+            }
+        }
+    }
+
+    /// Checks whether every blocking finding was answered without claiming a committed fix, reading description metadata
+    /// asynchronously.
+    async fn unchanged_answers_async(&self, team: &TeamId, fixing: &[ItemId]) -> Answers {
+        match self.unchanged_plan(team, fixing) {
+            Unchanged::Accounted => Answers::Accounted,
+            Unchanged::Missing => Answers::Missing,
+            Unchanged::Described(checks) => {
+                for check in checks {
+                    let modified = match tokio::fs::metadata(&check.path).await {
+                        Ok(metadata) => metadata.modified(),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Answers::Missing,
+                        Err(error) => Err(error),
+                    };
+                    match modified {
+                        Ok(modified) if modified_at_or_after(modified, check.started) => {}
+                        Ok(_) => return Answers::Missing,
+                        Err(error) => {
+                            warn_description_mtime(team, check.item, &check.path, &error);
+                            return Answers::Missing;
+                        }
+                    }
+                }
+                Answers::Described
+            }
         }
     }
 
@@ -1625,7 +1791,7 @@ impl Owner {
             if !lead.done {
                 return Ok(Attempt::Nothing);
             }
-            let answers = self.unchanged_answers(team, fixing);
+            let answers = self.unchanged_answers_async(team, fixing).await;
             let budget = if self.parts.state.escalations().sent_back(&lead.task) < GATE_SEND_BACKS {
                 Budget::Available
             } else {

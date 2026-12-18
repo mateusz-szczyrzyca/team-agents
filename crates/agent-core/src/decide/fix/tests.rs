@@ -37,6 +37,17 @@ fn completed_fix_passes_require_commits_only_for_claimed_or_missing_fixes() {
     }
 }
 
+#[test]
+fn described_on_an_unchanged_tip_verifies() {
+    for budget in [Budget::Available, Budget::Exhausted] {
+        assert_eq!(
+            fix_step(Progress::Unchanged(Answers::Described), budget),
+            Step::Verify,
+            "{budget:?}"
+        );
+    }
+}
+
 fn time(text: &str) -> crate::state::Timestamp {
     text.parse().unwrap()
 }
