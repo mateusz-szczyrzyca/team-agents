@@ -255,106 +255,119 @@ struct ReviewAnswersRig {
     history: agent_runtime::history::HistoryDb,
 }
 
-impl ReviewAnswersRig {
-    /// Creates a rig whose reviewer (`task(3)`) has a pending review on item `1.1`, either a first review
-    /// (`verification = false`) or verification pass 2 (`verification = true`).
-    fn new(verification: bool) -> Self {
-        use crate::fixtures::{at, investigator, member, normal, pr, repo, task, team_id};
-        use agent_core::config::ReviewCount;
-        use agent_core::history::{ItemText, MaxTextBytes, Record, RoundOpening, RoundSubject, TeamStart};
-        use agent_core::state::{
-            Crew, Findings, ItemPhase, MergeMode, Review, ReviewOutcome, State, TaskListText, Team, TeamMembers,
-        };
-        use agent_runtime::history::{HistoryDb, Store};
+/// Builds the [`agent_core::state::State`] for [`ReviewAnswersRig`] with item `item` in review on `round`.
+fn review_answers_state(
+    item: ItemId,
+    round: &agent_core::ids::RoundId,
+    verification: bool,
+) -> agent_core::state::State {
+    use crate::fixtures::{at, investigator, member, normal, pr, repo, task, team_id};
+    use agent_core::config::ReviewCount;
+    use agent_core::state::{
+        Crew, Findings, ItemPhase, MergeMode, Review, ReviewOutcome, State, TaskListText, Team, TeamMembers,
+    };
 
-        let item: ItemId = "1.1".parse().unwrap();
-        let round: agent_core::ids::RoundId = "round-20261115-090000-answ".parse().unwrap();
-        let mut team = Team::new(
-            team_id(0),
-            repo(),
-            at(0),
-            MergeMode::Autopilot,
-            TaskListText::new("Brief.\n\n1. Feature\n[ ] 1.1 Item\n    Do the item.\n".to_owned()).unwrap(),
-            Crew::team(TeamMembers {
-                coordinator: member(1, normal("claude-1")),
-                members: vec![member(2, normal("claude-2"))],
-                workers: vec![],
-            })
-            .unwrap(),
-        );
-        team.open_round(round.clone(), Some(item), at(100)).unwrap();
+    let mut team = Team::new(
+        team_id(0),
+        repo(),
+        at(0),
+        MergeMode::Autopilot,
+        TaskListText::new("Brief.\n\n1. Feature\n[ ] 1.1 Item\n    Do the item.\n".to_owned()).unwrap(),
+        Crew::team(TeamMembers {
+            coordinator: member(1, normal("claude-1")),
+            members: vec![member(2, normal("claude-2"))],
+            workers: vec![],
+        })
+        .unwrap(),
+    );
+    team.open_round(round.clone(), Some(item), at(100)).unwrap();
+    team.advance_item(
+        item,
+        ItemPhase::InProgress {
+            assignee: "claude-2".parse().unwrap(),
+            branch: "agents/claude-2/item-1-1".parse().unwrap(),
+        },
+    )
+    .unwrap();
+    if verification {
         team.advance_item(
             item,
-            ItemPhase::InProgress {
+            ItemPhase::InReview {
+                pr: pr(1),
+                reviews: vec![Review {
+                    reviewer: "inv-1".parse().unwrap(),
+                    task: task(3),
+                    requested_at: at(101),
+                    outcome: ReviewOutcome::Submitted {
+                        verdict: agent_core::status::ReviewVerdict::RequestChanges,
+                        at: at(102),
+                    },
+                }],
+            },
+        )
+        .unwrap();
+        {
+            let mut progress = team.item_mut(item).unwrap();
+            progress.start_findings();
+            *progress.findings_mut().unwrap() = Findings::verifying(ReviewCount::default());
+        }
+        team.advance_item(
+            item,
+            ItemPhase::Fixing {
+                pr: pr(1),
                 assignee: "claude-2".parse().unwrap(),
                 branch: "agents/claude-2/item-1-1".parse().unwrap(),
             },
         )
         .unwrap();
-        if verification {
-            team.advance_item(
-                item,
-                ItemPhase::InReview {
-                    pr: pr(1),
-                    reviews: vec![Review {
-                        reviewer: "inv-1".parse().unwrap(),
-                        task: task(3),
-                        requested_at: at(101),
-                        outcome: ReviewOutcome::Submitted {
-                            verdict: agent_core::status::ReviewVerdict::RequestChanges,
-                            at: at(102),
-                        },
-                    }],
-                },
-            )
-            .unwrap();
-            {
-                let mut progress = team.item_mut(item).unwrap();
-                progress.start_findings();
-                *progress.findings_mut().unwrap() = Findings::verifying(ReviewCount::default());
-            }
-            team.advance_item(
-                item,
-                ItemPhase::Fixing {
-                    pr: pr(1),
-                    assignee: "claude-2".parse().unwrap(),
-                    branch: "agents/claude-2/item-1-1".parse().unwrap(),
-                },
-            )
-            .unwrap();
-            team.advance_item(
-                item,
-                ItemPhase::InReview {
-                    pr: pr(1),
-                    reviews: vec![Review {
-                        reviewer: "inv-1".parse().unwrap(),
-                        task: task(3),
-                        requested_at: at(103),
-                        outcome: ReviewOutcome::Pending,
-                    }],
-                },
-            )
-            .unwrap();
-        } else {
-            team.advance_item(
-                item,
-                ItemPhase::InReview {
-                    pr: pr(1),
-                    reviews: vec![Review {
-                        reviewer: "inv-1".parse().unwrap(),
-                        task: task(3),
-                        requested_at: at(101),
-                        outcome: ReviewOutcome::Pending,
-                    }],
-                },
-            )
-            .unwrap();
-        }
-        let mut state = State::new();
-        state.insert_team(team).unwrap();
-        state
-            .add_reviewer(&team_id(0), member(3, investigator("inv-1")))
-            .unwrap();
+        team.advance_item(
+            item,
+            ItemPhase::InReview {
+                pr: pr(1),
+                reviews: vec![Review {
+                    reviewer: "inv-1".parse().unwrap(),
+                    task: task(3),
+                    requested_at: at(103),
+                    outcome: ReviewOutcome::Pending,
+                }],
+            },
+        )
+        .unwrap();
+    } else {
+        team.advance_item(
+            item,
+            ItemPhase::InReview {
+                pr: pr(1),
+                reviews: vec![Review {
+                    reviewer: "inv-1".parse().unwrap(),
+                    task: task(3),
+                    requested_at: at(101),
+                    outcome: ReviewOutcome::Pending,
+                }],
+            },
+        )
+        .unwrap();
+    }
+    let mut state = State::new();
+    state.insert_team(team).unwrap();
+    state
+        .add_reviewer(&team_id(0), member(3, investigator("inv-1")))
+        .unwrap();
+    state
+}
+
+impl ReviewAnswersRig {
+    /// Creates a rig whose reviewer (`task(3)`) has a pending review on item `1.1`, either a first review
+    /// (`verification = false`) or verification pass 2 (`verification = true`).
+    fn new(verification: bool) -> Self {
+        use crate::fixtures::{at, repo, task, team_id};
+        use agent_core::history::{ItemText, MaxTextBytes, Record, RoundOpening, RoundSubject, TeamStart};
+        use agent_core::state::MergeMode;
+        use agent_runtime::history::{HistoryDb, Store};
+
+        let item: ItemId = "1.1".parse().unwrap();
+        let round: agent_core::ids::RoundId = "round-20261115-090000-answ".parse().unwrap();
+        let state = review_answers_state(item, &round, verification);
 
         let daemon = crate::daemon::owner::fixture::Daemon::new(&state, None);
         let worktree = daemon.home.worktree_dir(&repo(), &task(3));
