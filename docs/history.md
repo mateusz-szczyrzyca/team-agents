@@ -620,6 +620,7 @@ of a run that started before — and counts them.
 
 ## Versions and migrations
 
+Migration `89` admits the `plan_check_not_judged` warn event alongside `round_nothing_woken`, preserving log IDs, round links, search entries and cursors. It adds no table or column.
 Migration `88` admits the `round_nothing_woken` warning, preserving log IDs, round links, search entries and cursors. It adds no table or column.
 
 Migration `87` admits the `verify_checkout_removed` info event while retaining the earlier log events, preserving log IDs, round links, search entries and cursors. It adds no table or column.

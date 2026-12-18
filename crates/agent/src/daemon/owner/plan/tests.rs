@@ -3791,6 +3791,7 @@ fn check_job(
         history: History::disabled(),
         clock: SharedClock::new(ManualClock::new(at(0))),
         lock_retry,
+        lock_wait_limit: agent_runtime::plan::check::CHECK_LOCK_WAIT_LIMIT,
     }
 }
 
@@ -4099,6 +4100,7 @@ fn multi_check_job_with_history(
         history,
         clock: SharedClock::new(ManualClock::new(at(0))),
         lock_retry,
+        lock_wait_limit: agent_runtime::plan::check::CHECK_LOCK_WAIT_LIMIT,
     }
 }
 
@@ -5438,4 +5440,540 @@ async fn the_plan_question_for_a_dropped_seeded_step_shows_its_seeded_title() {
     };
     assert!(entry.body().contains("Step 1.2 came from the task file"), "{text}");
     assert!(entry.body().lines().any(|line| line == "> Write żółć"), "{text}");
+}
+
+// ---- the test-lock environment of a step check ----
+
+#[tokio::test]
+async fn a_step_check_gets_the_test_lock_wait_environment() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    // Only the three test-lock variables are written: the whole environment holds secrets.
+    let seen = task_dir.join("lock-env.txt");
+    let command = format!(
+        "printf 'wait=%s\\npriority=%s\\nmark=%s\\n' \"${{TEST_LOCK_WAIT-}}\" \"${{TEST_LOCK_PRIORITY-}}\" \"${{TEST_LOCK_MARK-}}\" > {}",
+        seen.display()
+    );
+    let step = step_with_command("1.1", "Step", &command);
+    let job = check_job(&worktree, &task_dir, step, command, Duration::from_millis(5));
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 1, "one record for the one command");
+    assert_eq!(records[0].state, JudgementState::Confirmed);
+
+    let written = std::fs::read_to_string(&seen).unwrap();
+    let lines: Vec<&str> = written.lines().collect();
+    assert_eq!(lines.first(), Some(&"wait=1"), "{written}");
+    assert_eq!(lines.get(1), Some(&"priority=member"), "{written}");
+    let mark = lines
+        .get(2)
+        .and_then(|line| line.strip_prefix("mark="))
+        .map(std::path::PathBuf::from)
+        .expect("the command has a TEST_LOCK_MARK");
+    assert!(mark.starts_with(&task_dir), "{}", mark.display());
+}
+
+#[tokio::test]
+async fn a_step_check_waiting_in_line_is_not_timed_out() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    let command = "printf waiting > \"$TEST_LOCK_MARK\"; sleep 3; printf held > \"$TEST_LOCK_MARK\"";
+    let step = step_with_command("1.1", "Step", command);
+    let mut job = check_job(&worktree, &task_dir, step, command.to_owned(), Duration::from_millis(5));
+    job.check_seconds = 1;
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 1, "one record for the one command");
+    assert_eq!(records[0].state, JudgementState::Confirmed, "{:?}", records[0].reason);
+}
+
+#[tokio::test]
+async fn a_step_check_that_runs_past_its_time_after_the_lock_is_still_a_mismatch() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    let command = "printf held > \"$TEST_LOCK_MARK\"; sleep 3";
+    let step = step_with_command("1.1", "Step", command);
+    let mut job = check_job(&worktree, &task_dir, step, command.to_owned(), Duration::from_millis(5));
+    job.check_seconds = 1;
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 1, "one record for the one command");
+    assert_eq!(records[0].state, JudgementState::Mismatch);
+    assert_eq!(records[0].reason.as_deref(), Some("ran past 1 seconds"));
+}
+
+#[tokio::test]
+async fn a_step_check_with_a_test_lock_mark_of_its_own_is_watched_on_that_mark() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    // The job already names a mark file. The command gets the check's own mark from its environment, and the
+    // watcher must read that same file, so the wait in line is seen and does not count towards `check_seconds`.
+    let command = "printf waiting > \"$TEST_LOCK_MARK\"; sleep 3; printf held > \"$TEST_LOCK_MARK\"";
+    let step = step_with_command("1.1", "Step", command);
+    let mut job = check_job(&worktree, &task_dir, step, command.to_owned(), Duration::from_millis(5));
+    job.check_seconds = 1;
+    job.envs.push((
+        "TEST_LOCK_MARK".to_owned(),
+        task_dir.join("other.mark").display().to_string(),
+    ));
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 1, "one record for the one command");
+    assert_eq!(records[0].state, JudgementState::Confirmed, "{:?}", records[0].reason);
+}
+
+#[tokio::test]
+async fn a_stale_waiting_mark_of_an_earlier_run_is_removed_before_the_check_starts() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+    // An earlier run left `waiting` behind: the check must not inherit a wait it is not in.
+    std::fs::write(task_dir.join("check-lock.mark"), "waiting").unwrap();
+
+    let command = "sleep 3";
+    let step = step_with_command("1.1", "Step", command);
+    let mut job = check_job(&worktree, &task_dir, step, command.to_owned(), Duration::from_millis(5));
+    job.check_seconds = 1;
+    job.lock_wait_limit = Duration::from_secs(2);
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 1, "one record for the one command");
+    assert_eq!(records[0].state, JudgementState::Mismatch, "{:?}", records[0].reason);
+    assert_eq!(records[0].reason.as_deref(), Some("ran past 1 seconds"));
+}
+
+#[tokio::test]
+async fn a_step_check_whose_command_never_writes_its_mark_keeps_the_plain_time_bound() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    // The command has the mark variable but never creates the file: nothing says it waits in line, so its time counts.
+    let command = "sleep 3";
+    let step = step_with_command("1.1", "Step", command);
+    let mut job = check_job(&worktree, &task_dir, step, command.to_owned(), Duration::from_millis(5));
+    job.check_seconds = 1;
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 1, "one record for the one command");
+    assert_eq!(records[0].state, JudgementState::Mismatch, "{:?}", records[0].reason);
+    assert_eq!(records[0].reason.as_deref(), Some("ran past 1 seconds"));
+}
+
+#[tokio::test]
+async fn a_step_check_stopped_in_line_for_the_test_lock_is_not_left_running() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    // `exec` makes the command's own process the sleeping one, so its pid is the one that must be gone.
+    let pid_file = task_dir.join("pid");
+    let command = format!(
+        "printf waiting > \"$TEST_LOCK_MARK\"; echo $$ > {}; exec sleep 10",
+        pid_file.display()
+    );
+    let step = step_with_command("1.1", "Step", &command);
+    let mut job = check_job(&worktree, &task_dir, step, command.clone(), Duration::from_millis(5));
+    job.lock_wait_limit = Duration::from_secs(1);
+
+    let batch = run_command_checks(job).await;
+    let records = batch.records.unwrap();
+    assert_eq!(records[0].state, JudgementState::Declared, "{:?}", records[0].reason);
+    let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_owned();
+    assert!(
+        !std::path::Path::new("/proc").join(&pid).exists(),
+        "process {pid} still runs after its check was stopped"
+    );
+}
+
+/// Counts the `plan_check_not_judged` events that reach the subscriber it is installed in.
+#[derive(Clone, Default)]
+struct NotJudgedEvents(std::sync::Arc<std::sync::Mutex<usize>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for NotJudgedEvents {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        /// The `event` field of one event.
+        #[derive(Default)]
+        struct Fields {
+            /// The event name, as the log declares it.
+            event: String,
+        }
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "event" {
+                    value.clone_into(&mut self.event);
+                }
+            }
+        }
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        if fields.event == agent_core::log::LogEvent::PlanCheckNotJudged.as_str() {
+            *self.0.lock().unwrap() += 1;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_step_check_waiting_in_line_past_the_limit_is_not_judged() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    let command = "printf waiting > \"$TEST_LOCK_MARK\"; sleep 10";
+    let step = step_with_command("1.1", "Step", command);
+    let mut job = check_job(&worktree, &task_dir, step, command.to_owned(), Duration::from_millis(5));
+    job.lock_wait_limit = Duration::from_secs(2);
+
+    let not_judged = NotJudgedEvents::default();
+    let batch = {
+        use tracing_subscriber::layer::SubscriberExt;
+        let _installed = tracing::subscriber::set_default(tracing_subscriber::registry().with(not_judged.clone()));
+        run_command_checks(job).await
+    };
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 1, "one record for the one command");
+    assert_eq!(records[0].state, JudgementState::Declared, "{:?}", records[0].reason);
+    assert!(
+        records[0]
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with("not judged: waited")),
+        "{:?}",
+        records[0].reason
+    );
+    assert_eq!(*not_judged.0.lock().unwrap(), 1, "one plan_check_not_judged event");
+}
+
+#[tokio::test]
+async fn a_step_check_in_a_verified_checkout_gets_its_mark_in_that_checkout() {
+    let daemon = with_bounces(&solo_state(), 0);
+    let worktree = daemon.scenario(1, "done");
+    std::fs::write(worktree.join("committed.txt"), "judged").unwrap();
+    for args in [vec!["init", "-q"], vec!["add", "-A"], vec!["commit", "-qm", "Initial"]] {
+        let output = std::process::Command::new("git")
+            .current_dir(&worktree)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let directory = AbsolutePath::from_str(worktree.to_str().unwrap()).unwrap();
+    let checkout = owner.prepare_judged_checkout(&task(1), &directory).await.unwrap();
+    let temporary = checkout.checkout().temporary().as_path().to_owned();
+
+    let task_dir = daemon.home.task_dir(&task(1));
+    let seen = task_dir.join("mark-path.txt");
+    let text = format!(
+        "1. Checks\n[x] 1.1 Note the mark\n    Check: /bin/sh -c 'printf \"%s\" \"$TEST_LOCK_MARK\" > {}'\n",
+        seen.display()
+    );
+    let job = multi_check_job_with_history(&worktree, &task_dir, &text, Duration::ZERO, History::disabled());
+    let records = super::run_command_checks_in_checkout(super::PlanJob { job, checkout })
+        .await
+        .records
+        .unwrap();
+
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].state, JudgementState::Confirmed, "{:?}", records[0].reason);
+    let mark = std::path::PathBuf::from(std::fs::read_to_string(&seen).unwrap());
+    assert_eq!(mark, temporary.join("check-lock.mark"));
+}
+
+/// The `step` and `waited_seconds` fields of each `plan_check_not_judged` event that reaches the subscriber.
+#[derive(Clone, Default)]
+struct NotJudgedFields(std::sync::Arc<std::sync::Mutex<Vec<(String, u64)>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for NotJudgedFields {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        /// The fields of one event that the log contract names.
+        #[derive(Default)]
+        struct Fields {
+            /// The event name, as the log declares it.
+            event: String,
+            /// The step the check belongs to.
+            step: String,
+            /// The limit the wait was stopped at, in seconds.
+            waited_seconds: Option<u64>,
+        }
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "step" {
+                    self.step = format!("{value:?}");
+                }
+            }
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "event" {
+                    value.clone_into(&mut self.event);
+                }
+            }
+            fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+                if field.name() == "waited_seconds" {
+                    self.waited_seconds = Some(value);
+                }
+            }
+        }
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        if fields.event == agent_core::log::LogEvent::PlanCheckNotJudged.as_str() {
+            let waited = fields.waited_seconds.unwrap_or(u64::MAX);
+            self.0.lock().unwrap().push((fields.step, waited));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_step_check_not_judged_logs_its_step_and_its_limit() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    let command = "printf waiting > \"$TEST_LOCK_MARK\"; sleep 10";
+    let step = step_with_command("1.1", "Step", command);
+    let mut job = check_job(&worktree, &task_dir, step, command.to_owned(), Duration::from_millis(5));
+    job.lock_wait_limit = Duration::from_secs(2);
+
+    let fields = NotJudgedFields::default();
+    let batch = {
+        use tracing_subscriber::layer::SubscriberExt;
+        let _installed = tracing::subscriber::set_default(tracing_subscriber::registry().with(fields.clone()));
+        run_command_checks(job).await
+    };
+    let records = batch.records.unwrap();
+    assert_eq!(records[0].state, JudgementState::Declared, "{:?}", records[0].reason);
+    assert_eq!(
+        *fields.0.lock().unwrap(),
+        vec![("1.1".to_owned(), 2)],
+        "one event, with its step and the limit in seconds"
+    );
+}
+
+/// Makes `dir` a git repository whose one commit holds the files a check reads.
+fn commit_check_inputs(dir: &std::path::Path) {
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "Commit the check inputs"],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(dir)
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_over_limit_wait_of_a_step_check_under_bounces_is_declared_and_sends_nothing_back() {
+    use agent_core::decide::outcome::{Classified, ExitStatus, RunFinish, StoppedBy};
+    use agent_core::state::{NewRun, RunEnd};
+    use agent_core::status::RunOutcome;
+    use agent_runtime::run::{FinishedRun, Progress};
+
+    let daemon = with_bounces(&solo_state(), 1);
+    let dir = daemon.scenario(1, "done");
+    std::fs::create_dir_all(dir.join(".agent")).unwrap();
+    std::fs::write(
+        dir.join(".agent/plan.md"),
+        "Finish it.\n\n1. Work\n[x] 1.1 Command\n    Check: /bin/sh -c 'printf waiting > \"$TEST_LOCK_MARK\"; sleep 10'\n",
+    )
+    .unwrap();
+    commit_check_inputs(&dir);
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.check_lock_wait_limit = Duration::from_secs(2);
+    let run_id: agent_core::ids::RunId = "run-20261122-060000-abcd".parse().unwrap();
+    owner
+        .parts
+        .state
+        .begin_run(
+            &task(1),
+            NewRun {
+                id: run_id,
+                at: at(0),
+                session: None,
+                rounds: Vec::new(),
+            },
+        )
+        .unwrap();
+    owner
+        .parts
+        .state
+        .find_task_mut(&task(1))
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+
+    owner
+        .finished(
+            &task(1),
+            FinishedRun {
+                classified: Classified {
+                    end: RunEnd::Reported {
+                        outcome: RunOutcome::Done,
+                    },
+                    pause: None,
+                },
+                finish: RunFinish {
+                    exit: ExitStatus::Code(0),
+                    stopped_by: StoppedBy::Nobody,
+                },
+                progress: Progress::Made,
+                used_tool: true,
+                session: None,
+                final_message: Some("STATUS: DONE".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+
+    let joined = owner.checks.join_next_with_id().await.expect("command check batch");
+    owner.check_batch_done(joined).await.unwrap();
+
+    let summaries = owner.task_plans.get(&task(1)).expect("cached task plan summaries");
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(
+        summaries[0].state,
+        Some(agent_core::plan::judge::JudgementState::Declared),
+        "{:?}",
+        summaries[0].reason
+    );
+    assert!(
+        summaries[0]
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with("not judged: waited")),
+        "{:?}",
+        summaries[0].reason
+    );
+    let sent_back = owner
+        .parts
+        .state
+        .find_task(&task(1))
+        .and_then(|found| found.member.plan().map(|keeping| keeping.sent_back() == 0));
+    assert_eq!(sent_back, Some(true), "a check that was not judged sends nothing back");
+}
+
+/// The level and task of each `plan_check_not_judged` event that reaches the subscriber it is installed in.
+#[derive(Clone, Default)]
+struct NotJudgedLog(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for NotJudgedLog {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        /// The `event` and `task` fields of one event.
+        #[derive(Default)]
+        struct Fields {
+            /// The event name, as the log declares it.
+            event: String,
+            /// The task the event is about, as the daemon writes it.
+            task: String,
+        }
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "task" {
+                    self.task = format!("{value:?}");
+                }
+            }
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "event" {
+                    value.clone_into(&mut self.event);
+                }
+            }
+        }
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        if fields.event == agent_core::log::LogEvent::PlanCheckNotJudged.as_str() {
+            self.0.lock().unwrap().push((*event.metadata().level(), fields.task));
+        }
+    }
+}
+
+/// Produces the event `plan_check_not_judged` through a step check that waits in line for the test lock longer than its
+/// limit, with its level and task checked, and records it in `observed` for the log-coverage tests. The limit is two
+/// seconds, so the check is stopped at once.
+pub(in crate::daemon::owner) async fn record_plan_check_not_judged(
+    observed: &mut std::collections::BTreeSet<agent_core::log::LogEvent>,
+) {
+    use agent_core::log::LogEvent;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    let command = "printf waiting > \"$TEST_LOCK_MARK\"; sleep 10";
+    let step = step_with_command("1.1", "Step", command);
+    let mut job = check_job(&worktree, &task_dir, step, command.to_owned(), Duration::from_millis(5));
+    job.lock_wait_limit = Duration::from_secs(2);
+
+    let logged = NotJudgedLog::default();
+    let batch = {
+        let _installed = tracing::subscriber::set_default(tracing_subscriber::registry().with(logged.clone()));
+        run_command_checks(job).await
+    };
+    let records = batch.records.unwrap();
+    assert_eq!(records[0].state, JudgementState::Declared, "{:?}", records[0].reason);
+
+    let rows = logged.0.lock().unwrap().clone();
+    let [(level, logged_task)] = rows.as_slice() else {
+        panic!("one plan_check_not_judged event expected: {rows:?}");
+    };
+    assert_eq!(*level, tracing::Level::WARN);
+    assert_eq!(logged_task, &task(1).to_string());
+    observed.insert(LogEvent::PlanCheckNotJudged);
 }

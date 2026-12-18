@@ -711,4 +711,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 88,
         sql: include_str!("088-round-nothing-woken-event.sql"),
     },
+    Migration {
+        version: 89,
+        sql: include_str!("089-plan-check-not-judged-event.sql"),
+    },
 ];
