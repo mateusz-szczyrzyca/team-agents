@@ -1507,3 +1507,41 @@ async fn removing_a_team_takes_away_the_ended_marker_of_a_task_without_a_build()
         removal.left_behind
     );
 }
+
+#[tokio::test]
+async fn a_removal_that_cannot_measure_a_directory_refuses_and_keeps_the_team() {
+    let state = pair_state();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let (unmerged, _) = make_team_files(&daemon, dir.path(), &state, 1);
+    // A regular file where a check build directory must be makes the measure of that directory fail.
+    let build = daemon.home.check_build_dir(&task(1));
+    std::fs::create_dir_all(build.parent().unwrap()).unwrap();
+    std::fs::write(&build, "not a directory\n").unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let failure = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+
+    assert_eq!(failure.kind, FailureKind::Internal);
+    assert!(daemon.state().team(&team_id(0)).is_some(), "the refusal keeps the team");
+    assert!(
+        daemon
+            .home
+            .worktree_dir(&repo(), &task(1))
+            .join("work.txt")
+            .is_file(),
+        "the refusal touches no worktree"
+    );
+    assert!(daemon.home.task_dir(&task(1)).join("run.log").is_file());
+    assert_ne!(git(dir.path(), &["branch", "--list", unmerged.as_str()]).trim(), "");
+}
