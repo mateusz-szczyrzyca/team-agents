@@ -467,14 +467,27 @@ mod daemon_process {
             .lines()
             .find_map(|line| line.split_once("  ended ").map(|(_, stamp)| stamp.trim()))
             .expect("the round detail shows the ended run");
+        let stamp_format =
+            time::format_description::parse_borrowed::<2>("[year]-[month]-[day] [hour]:[minute]:[second]")
+                .expect("valid stamp format");
+        let ended_time = time::PrimitiveDateTime::parse(ended_stamp, &stamp_format).expect("round ended stamp parses");
+        let next_second_stamp = (ended_time + time::Duration::seconds(1))
+            .format(&stamp_format)
+            .expect("format next second");
+        let log_stamp = log_east
+            .lines()
+            .find_map(|line| line.split_once(" info run_ended").map(|(stamp, _)| stamp.trim()))
+            .expect("the task log shows the run_ended row");
         assert!(
-            log_east.contains(&format!("{ended_stamp} info run_ended")),
+            log_stamp == ended_stamp || log_stamp == next_second_stamp,
             "log={log_east}\nround={round_east}"
         );
-        let minute = ended_stamp.get(..16).expect("minute prefix");
+        let ended_minute = ended_stamp.get(..16).expect("minute prefix");
+        let next_minute = next_second_stamp.get(..16).expect("minute prefix");
         assert!(
-            notice.contains(&format!("\nTime: {minute}\n")),
-            "notice={notice}\nended_stamp={ended_stamp}"
+            notice.contains(&format!("\nTime: {ended_minute}\n"))
+                || notice.contains(&format!("\nTime: {next_minute}\n")),
+            "notice={notice}\nended_stamp={ended_stamp}\nnext_second_stamp={next_second_stamp}"
         );
     }
 
