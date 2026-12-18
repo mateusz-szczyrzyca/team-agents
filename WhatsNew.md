@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.373.0 · agent-core 0.315.0 · agent-runtime 0.264.0 — 18.12.2026 — PR #974
+
+### Bug fixes
+- [agent] [agent-core] [agent-runtime] A round that waits for nothing (no run going, nobody owes a step) is woken by the daemon after 5 minutes instead of standing still until the human steps in.
+
+### Configuration
+- [agent] [agent-core] new: `[watchdog] nothing_wake_minutes` (default `5`) — how long a round that waits for nothing stands before the daemon wakes a sleeping member of it (else its lead).
+
 ## agent 0.372.0 · agent-core 0.314.0 · agent-runtime 0.263.0 — 18.12.2026 — PR #970
 
 ### Bug fixes
