@@ -20,9 +20,12 @@ use thiserror::Error;
 /// The arguments of `agent sandbox-exec`.
 #[derive(Debug, Args)]
 pub(crate) struct SandboxExecArgs {
-    /// Path to the JSON rules file (`sandbox-rules.json`).
-    #[arg(long, value_name = "FILE")]
-    pub(crate) rules: PathBuf,
+    /// Path to the JSON rules file (`sandbox-rules.json`); optional when `--cgroup` is given.
+    #[arg(long, value_name = "FILE", required_unless_present = "cgroup")]
+    pub(crate) rules: Option<PathBuf>,
+    /// Path to the run's cgroup directory to join before applying rules or executing the program.
+    #[arg(long, value_name = "DIR")]
+    pub(crate) cgroup: Option<PathBuf>,
     /// Program to replace this process with, followed by its arguments.
     #[arg(
         required = true,
@@ -84,7 +87,10 @@ pub(crate) fn run(args: &SandboxExecArgs, err: &mut impl Write) -> Result<(), Sa
     let Some((program, program_args)) = args.command.split_first() else {
         return Err(SandboxExecError::MissingProgram);
     };
-    let rules = SandboxRules::from_file(&args.rules)?;
+    let Some(rules_path) = &args.rules else {
+        return Err(SandboxExecError::MissingProgram);
+    };
+    let rules = SandboxRules::from_file(rules_path)?;
     let plan = decide(&rules, probe_kernel())?;
     apply(&rules, &plan)?;
     writeln!(err, "{}", plan.status_line()).map_err(SandboxExecError::Output)?;
