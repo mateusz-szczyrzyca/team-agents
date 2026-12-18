@@ -2630,7 +2630,12 @@ impl Owner {
         if unnamed {
             self.forget_unnamed_session(task)?;
         }
-        if located.role == Role::Worker && self.stop_causes.get(task) == Some(&StopCause::WorkerSeconds) {
+        if located.role == Role::Worker
+            && matches!(
+                self.stop_causes.get(task),
+                Some(StopCause::WorkerSeconds | StopCause::Human)
+            )
+        {
             self.end_run(task, &located.team, now, RunEnd::Stopped, false, None, &mut events)?;
             self.move_maybe_idle(task, &located.team, TaskStatus::Waiting, None, &mut events)?;
             self.commit(task, &located, now, events, None).await?;

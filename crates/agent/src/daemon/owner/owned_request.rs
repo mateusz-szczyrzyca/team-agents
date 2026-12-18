@@ -78,9 +78,12 @@ impl Owner {
         };
         let interrupted = matches!(outcome, Outcome::Verdict(verdict)
             if matches!(verdict.as_ref(), RunVerdict::Interrupted { .. }));
-        let stopped_for_seconds = interrupted && stop_cause == Some(StopCause::WorkerSeconds);
-        let owned = if stopped_for_seconds {
-            self.settle_stopped_request(task, run_id, summary).await?
+        let stopped_by = interrupted
+            .then_some(stop_cause)
+            .flatten()
+            .filter(|cause| matches!(cause, StopCause::WorkerSeconds | StopCause::Human));
+        let owned = if let Some(cause) = stopped_by {
+            self.settle_stopped_request(task, run_id, summary, cause).await?
         } else if ending == WorkerEnding::NoStatus {
             let cause = match outcome {
                 Outcome::Verdict(verdict) => match verdict.as_ref() {
@@ -110,24 +113,40 @@ impl Owner {
         Ok(owned)
     }
 
-    /// Settles a seconds-stopped request through the wrong-result path, with or without a recovery journal.
+    /// Settles a stopped request through the wrong-result path, with or without a recovery journal.
     async fn settle_stopped_request(
         &mut self,
         task: &TaskId,
         run_id: &RunId,
         summary: String,
+        stop_cause: StopCause,
     ) -> Result<bool, OwnerError> {
         let Some(served) = self.serving.get(task).cloned() else {
             return Ok(false);
         };
-        if self
-            .owned_journal(&served.requester_task, served.request)
-            .await?
-            .is_some()
-        {
+        let journal = self.owned_journal(&served.requester_task, served.request).await?;
+        if stop_cause == StopCause::WorkerSeconds && journal.is_some() {
             return self
                 .observe_owned_request(task, run_id, WorkerEnding::NoStatus, summary)
                 .await;
+        }
+        if let Some(journal) = journal {
+            let current = matches!(journal.phase(), Phase::Running(attempt) if &attempt.run == run_id && attempt.worker == served.worker)
+                && &journal.current_workspace().record().worker_task == task;
+            if !current {
+                tracing::warn!(event = "worker_result_dropped", request = %served.request, %run_id, "late worker result dropped: execution no longer owns the request");
+                return Ok(true);
+            }
+            let dir = self.parts.store.home().records_dir(&served.requester_task);
+            recovery::advance(
+                &dir,
+                served.request,
+                Transition::Observed {
+                    run: run_id.clone(),
+                    ending: WorkerEnding::NoStatus,
+                },
+            )
+            .await?;
         }
         let Some(team) = self
             .parts
@@ -137,7 +156,8 @@ impl Owner {
         else {
             return Ok(false);
         };
-        self.keep_stopped_result(&team, &served, task, summary).await?;
+        self.keep_stopped_result(&team, &served, task, summary, stop_cause)
+            .await?;
         self.serving.remove(task);
         self.look_at(&team);
         Ok(true)

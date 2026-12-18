@@ -20,7 +20,7 @@ use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::plan::Check;
 use agent_core::plan::judge::{CheckRun, JudgementState, check_run};
-use agent_core::state::{CommitId, InvalidCommitId, Timestamp};
+use agent_core::state::{CommitId, InvalidCommitId, StopCause, Timestamp};
 use agent_runtime::agentbus::{
     DelegationRequest, DelegationStatus, DelegationUpdate, FailureClass, HelperRated, HelperVerdict, OwnedOutcome,
     RequestId,
@@ -184,7 +184,7 @@ impl Owner {
         })
     }
 
-    /// Keeps the request of a seconds-stopped run without a recovery journal as a wrong result for the next look.
+    /// Keeps the request of a stopped run as a wrong result for the next look.
     ///
     /// # Errors
     /// [`OwnerError`] when the clock or the bus cannot be read or the file cannot be written.
@@ -194,6 +194,7 @@ impl Owner {
         served: &Served,
         worker_task: &TaskId,
         summary: String,
+        stop_cause: StopCause,
     ) -> Result<(), OwnerError> {
         let mut pending = self.pending_for(team, served, worker_task, summary, Stage::Ended)?;
         let step = match self.parts.bus.helper_work(served.request).await {
@@ -219,19 +220,20 @@ impl Owner {
         let limit = self.parts.settings.config.workers().seconds();
         let mut facts = facts_of(&checked, pending.run_seconds, limit);
         facts.ending = WorkerEnding::NoStatus;
-        facts.past_seconds = true;
+        facts.past_seconds = stop_cause == StopCause::WorkerSeconds;
         let tried = self.try_of(&pending);
         facts.try_number = tried.number;
         facts.tries = self.parts.settings.config.workers().tries();
         facts.elsewhere = self.elsewhere_of(&pending).await;
+        let human_reason = (stop_cause == StopCause::Human).then(|| "the human stopped the worker's run".to_owned());
+        let reasons = |wrong: &[Wrong]| match &human_reason {
+            Some(reason) => vec![reason.clone()],
+            None => reasons_of(&checked, wrong, limit),
+        };
         let settlement = match decide(&facts) {
-            Verdict::GiveToAnother { wrong } => {
-                self.wrong_settlement(&pending, reasons_of(&checked, &wrong, limit), true)
-            }
-            Verdict::Return { wrong } => self.wrong_settlement(&pending, reasons_of(&checked, &wrong, limit), false),
-            Verdict::Accept => {
-                self.wrong_settlement(&pending, reasons_of(&checked, &[Wrong::PastSeconds], limit), false)
-            }
+            Verdict::GiveToAnother { wrong } => self.wrong_settlement(&pending, reasons(&wrong), true),
+            Verdict::Return { wrong } => self.wrong_settlement(&pending, reasons(&wrong), false),
+            Verdict::Accept => self.wrong_settlement(&pending, reasons(&[Wrong::PastSeconds]), false),
         };
         pending.stage = Stage::Settled {
             checked: Box::new(checked),
