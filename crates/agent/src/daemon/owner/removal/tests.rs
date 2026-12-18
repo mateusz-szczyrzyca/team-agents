@@ -1535,11 +1535,7 @@ async fn a_removal_that_cannot_measure_a_directory_refuses_and_keeps_the_team() 
     assert_eq!(failure.kind, FailureKind::Internal);
     assert!(daemon.state().team(&team_id(0)).is_some(), "the refusal keeps the team");
     assert!(
-        daemon
-            .home
-            .worktree_dir(&repo(), &task(1))
-            .join("work.txt")
-            .is_file(),
+        daemon.home.worktree_dir(&repo(), &task(1)).join("work.txt").is_file(),
         "the refusal touches no worktree"
     );
     assert!(daemon.home.task_dir(&task(1)).join("run.log").is_file());
