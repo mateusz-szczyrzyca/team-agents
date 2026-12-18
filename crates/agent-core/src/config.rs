@@ -704,8 +704,7 @@ fn deserialize_run_memory_max_mib<'de, D: serde::Deserializer<'de>>(deserializer
     let mib = u64::deserialize(deserializer)?;
     let limits = crate::cgroup::RunLimits {
         memory_max_mib: mib,
-        cpu_percent: 0,
-        tasks_max: 0,
+        ..Default::default()
     };
     limits.limit_files().map_err(serde::de::Error::custom)?;
     Ok(mib)
@@ -715,9 +714,8 @@ fn deserialize_run_memory_max_mib<'de, D: serde::Deserializer<'de>>(deserializer
 fn deserialize_run_cpu_percent<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     let percent = u64::deserialize(deserializer)?;
     let limits = crate::cgroup::RunLimits {
-        memory_max_mib: 0,
         cpu_percent: percent,
-        tasks_max: 0,
+        ..Default::default()
     };
     limits.limit_files().map_err(serde::de::Error::custom)?;
     Ok(percent)
