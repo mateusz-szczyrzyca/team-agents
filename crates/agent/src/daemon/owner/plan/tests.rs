@@ -3791,6 +3791,7 @@ fn check_job(
         history: History::disabled(),
         clock: SharedClock::new(ManualClock::new(at(0))),
         lock_retry,
+        lock_wait_limit: agent_runtime::plan::check::CHECK_LOCK_WAIT_LIMIT,
     }
 }
 
@@ -4099,6 +4100,7 @@ fn multi_check_job_with_history(
         history,
         clock: SharedClock::new(ManualClock::new(at(0))),
         lock_retry,
+        lock_wait_limit: agent_runtime::plan::check::CHECK_LOCK_WAIT_LIMIT,
     }
 }
 
@@ -5513,4 +5515,65 @@ async fn a_step_check_that_runs_past_its_time_after_the_lock_is_still_a_mismatch
     assert_eq!(records.len(), 1, "one record for the one command");
     assert_eq!(records[0].state, JudgementState::Mismatch);
     assert_eq!(records[0].reason.as_deref(), Some("ran past 1 seconds"));
+}
+
+/// Counts the `plan_check_not_judged` events that reach the subscriber it is installed in.
+#[derive(Clone, Default)]
+struct NotJudgedEvents(std::sync::Arc<std::sync::Mutex<usize>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for NotJudgedEvents {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        /// The `event` field of one event.
+        #[derive(Default)]
+        struct Fields {
+            /// The event name, as the log declares it.
+            event: String,
+        }
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "event" {
+                    value.clone_into(&mut self.event);
+                }
+            }
+        }
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        if fields.event == agent_core::log::LogEvent::PlanCheckNotJudged.as_str() {
+            *self.0.lock().unwrap() += 1;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_step_check_waiting_in_line_past_the_limit_is_not_judged() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let worktree = dir.path().join("worktree");
+    let task_dir = dir.path().join("task");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    let command = "printf waiting > \"$TEST_LOCK_MARK\"; sleep 10";
+    let step = step_with_command("1.1", "Step", command);
+    let mut job = check_job(&worktree, &task_dir, step, command.to_owned(), Duration::from_millis(5));
+    job.lock_wait_limit = Duration::from_secs(2);
+
+    let not_judged = NotJudgedEvents::default();
+    let batch = {
+        use tracing_subscriber::layer::SubscriberExt;
+        let _installed = tracing::subscriber::set_default(tracing_subscriber::registry().with(not_judged.clone()));
+        run_command_checks(job).await
+    };
+    let records = batch.records.unwrap();
+    assert_eq!(records.len(), 1, "one record for the one command");
+    assert_eq!(records[0].state, JudgementState::Declared, "{:?}", records[0].reason);
+    assert!(
+        records[0]
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with("not judged: waited")),
+        "{:?}",
+        records[0].reason
+    );
+    assert_eq!(*not_judged.0.lock().unwrap(), 1, "one plan_check_not_judged event");
 }

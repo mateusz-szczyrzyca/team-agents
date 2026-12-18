@@ -36,7 +36,7 @@ use agent_runtime::history::{
     History, JudgementRecord, PlanRead as HistoryPlanRead, PlanRecord, ReadError, Reader, log_decision,
 };
 use agent_runtime::plan::check::{
-    CheckContext, CheckError, JudgementResult, execute_command_check, execute_step_check,
+    CHECK_LOCK_WAIT_LIMIT, CheckContext, CheckError, JudgementResult, execute_command_check, execute_step_check,
     execute_verified_command_check, execute_verified_step_check, recover_checks,
 };
 use agent_runtime::process::error_chain;
@@ -468,6 +468,9 @@ pub(super) struct CheckJob {
     clock: SharedClock,
     /// How long to wait before retrying a check that was refused by the busy test lock.
     lock_retry: Duration,
+    /// How long one uninterrupted wait of a command check in the test lock's line may last before the check is stopped
+    /// and not judged; the wait is not a failed check.
+    lock_wait_limit: Duration,
 }
 
 /// The results of a command check batch, one per command, in the order of the commands.
@@ -1662,6 +1665,7 @@ impl Owner {
                 history: self.history.clone(),
                 clock: self.parts.clock.clone(),
                 lock_retry: LOCK_RETRY,
+                lock_wait_limit: CHECK_LOCK_WAIT_LIMIT,
             },
             checkout: judged,
         });
