@@ -361,10 +361,7 @@ async fn stop_by_human(owner: &mut Owner, worker_task: &TaskId) {
         .control_request(&Client::Cli, Steer::Stop, &Target::Task(worker_task.clone()))
         .await
         .unwrap();
-    assert!(
-        answer.is_err(),
-        "the stop of a worker task did not answer: {answer:?}"
-    );
+    assert!(answer.is_err(), "the stop of a worker task did not answer: {answer:?}");
     assert!(owner.cancels.get(worker_task).unwrap().is_cancelled());
     let joined = owner.runs.join_next_with_id().await.unwrap();
     assert!(
