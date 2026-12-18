@@ -622,6 +622,20 @@ async fn a_word_that_the_bus_does_not_take_is_refused_and_not_recorded() {
 }
 
 #[tokio::test]
+async fn stopping_a_done_task_says_done_once() {
+    let mut daemon = Daemon::new(&solo_state(), None);
+    daemon.scenario(1, "done");
+    daemon.start().await;
+    daemon.status_is(1, TaskStatus::Done).await;
+
+    let (kind, message) = refusal(daemon.ask(control(ControlAction::Stop, of_task(1))).await);
+
+    assert_eq!(kind, FailureKind::Conflict);
+    assert_eq!(message, format!("task {} is done: it has nothing left to do", task(1)));
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_word_to_a_task_that_is_done_is_refused() {
     let mut daemon = Daemon::new(&solo_state(), Some(agentbus_binary()));
     daemon.scenario(1, "done");
