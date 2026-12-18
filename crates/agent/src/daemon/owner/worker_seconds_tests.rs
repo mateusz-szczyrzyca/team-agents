@@ -371,23 +371,8 @@ async fn a_worker_run_below_its_seconds_is_not_stopped() {
     }
 }
 
-/// Writes a stand-in bus with configurable recovery flag, requested files and check.
-fn write_bus_full(
-    scripts: &Path,
-    worktree: &Path,
-    from_task: &TaskId,
-    from: &str,
-    recovery: bool,
-    files: &[&str],
-    check: Option<&str>,
-) {
-    let bus = scripts.join("agentbus");
-    std::fs::write(scripts.join("worktree"), worktree.to_str().unwrap()).unwrap();
-    std::fs::write(scripts.join("from_task"), from_task.as_str()).unwrap();
-    std::fs::write(scripts.join("from"), from).unwrap();
-    let files_json = serde_json::to_string(files).unwrap();
-    let check_json = check.map_or_else(|| "null".to_owned(), |text| serde_json::to_string(text).unwrap());
-    let template = r#"#!/bin/sh
+/// Stand-in agentbus script with configurable recovery, requested files and check.
+const FULL_BUS_SCRIPT: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 status_of() { if [ -f "$dir/status" ]; then cat "$dir/status"; else printf 'queued'; fi; }
 worker_json() { if [ -s "$dir/worker" ]; then printf '"%s"' "$(cat "$dir/worker")"; else printf 'null'; fi; }
@@ -480,7 +465,24 @@ case "$cmd" in
   *) exit 3 ;;
 esac
 "#;
-    let script = template
+
+/// Writes a stand-in bus with configurable recovery flag, requested files and check.
+fn write_bus_full(
+    scripts: &Path,
+    worktree: &Path,
+    from_task: &TaskId,
+    from: &str,
+    recovery: bool,
+    files: &[&str],
+    check: Option<&str>,
+) {
+    let bus = scripts.join("agentbus");
+    std::fs::write(scripts.join("worktree"), worktree.to_str().unwrap()).unwrap();
+    std::fs::write(scripts.join("from_task"), from_task.as_str()).unwrap();
+    std::fs::write(scripts.join("from"), from).unwrap();
+    let files_json = serde_json::to_string(files).unwrap();
+    let check_json = check.map_or_else(|| "null".to_owned(), |text| serde_json::to_string(text).unwrap());
+    let script = FULL_BUS_SCRIPT
         .replace("__RECOVERY__", if recovery { "true" } else { "false" })
         .replace("__FILES__", &files_json)
         .replace("__CHECK__", &check_json);
