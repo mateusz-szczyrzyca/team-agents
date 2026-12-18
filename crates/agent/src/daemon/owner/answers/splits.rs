@@ -19,7 +19,7 @@ pub(super) fn prepare(team: &Team, role: Role, file: &QuestionsFile) -> Decision
     let mut mentions_split = false;
     for verdict in file.entries().iter().filter_map(agent_core::questions::Entry::verdict) {
         if let agent_core::questions::Verdict::Own(text) = verdict {
-            mentions_split |= text.as_str().to_lowercase().contains("split");
+            mentions_split |= role == Role::Coordinator && names_split(text.as_str());
         }
         match agent_core::questions::split::read_split(verdict) {
             Ok(Some(plan)) => plans.push(plan),
@@ -62,6 +62,19 @@ pub(super) fn prepare(team: &Team, role: Role, file: &QuestionsFile) -> Decision
         plan: Some(plan),
         acknowledgement: Some(format!("Recorded split parts: {parts}.")),
     }
+}
+
+/// Whether `text` uses split, splits or splitting as a word rather than as part of a file name or identifier.
+///
+/// Ordinary coordinator answers often name files or identifiers containing the letters "split"; only the
+/// coordinator's own free words about splitting should produce the split refusal.
+fn names_split(text: &str) -> bool {
+    text.split_whitespace().any(|token| {
+        let word = token
+            .trim_matches(|character: char| !character.is_ascii_alphanumeric())
+            .to_lowercase();
+        matches!(word.as_str(), "split" | "splits" | "splitting")
+    })
 }
 
 /// A split-related answer whose refusal must be visible while the ordinary answer still resumes its task.
