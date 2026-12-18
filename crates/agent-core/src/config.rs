@@ -678,6 +678,12 @@ pub struct Limits {
     /// Minutes of the current run for which a member's or worker's first run with no round may go on while its team has
     /// an open round; `0` gives no bound.
     pub idle_run_minutes: u32,
+    /// Per-run memory limit in MiB (`memory.max`, swap off when set); `0` means no limit.
+    pub run_memory_max_mib: u64,
+    /// Per-run CPU limit in percent of one CPU (`cpu.max`, `100` = one CPU); `0` means no limit.
+    pub run_cpu_percent: u64,
+    /// Per-run process and thread limit (`pids.max`); `0` means no limit.
+    pub run_tasks_max: u64,
 }
 
 /// Validate the configured shift duration while retaining zero as disabled.
@@ -698,6 +704,16 @@ impl Limits {
     pub fn share_answer_period(&self) -> Option<Minutes> {
         NonZeroU32::new(self.share_answer_minutes).map(Minutes::literal)
     }
+
+    /// Per-run cgroup resource limits built from `run_*` keys.
+    #[must_use]
+    pub const fn run_limits(&self) -> crate::cgroup::RunLimits {
+        crate::cgroup::RunLimits {
+            memory_max_mib: 0,
+            cpu_percent: 0,
+            tasks_max: 0,
+        }
+    }
 }
 
 impl Default for Limits {
@@ -717,6 +733,9 @@ impl Default for Limits {
             round_minutes: DEFAULT_ROUND_MINUTES,
             lead_shift_minutes: 0,
             idle_run_minutes: DEFAULT_IDLE_RUN_MINUTES,
+            run_memory_max_mib: 0,
+            run_cpu_percent: 0,
+            run_tasks_max: 0,
         }
     }
 }

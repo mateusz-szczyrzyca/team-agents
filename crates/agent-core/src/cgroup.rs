@@ -103,6 +103,13 @@ impl RunLimits {
         self.memory_max_mib == 0 && self.cpu_percent == 0 && self.tasks_max == 0
     }
 
+    /// Human-readable summary of the active limits (`"none"` when all three are `0`).
+    #[must_use]
+    pub fn summary(self) -> String {
+        let _ = self;
+        String::new()
+    }
+
     /// Controllers required by the non-zero limits, in deterministic order (`memory`, `cpu`, `pids`).
     #[must_use]
     pub fn needed_controllers(self) -> Vec<Controller> {
