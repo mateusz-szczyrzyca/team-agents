@@ -3752,3 +3752,25 @@ nothing. In the worktree of a task, run the gate as
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+## This repository in numbers
+
+team-agents is developed mostly by its own agents. The numbers below were taken on 18.12.2026; the ones marked
+"since 22.11" come from the daemon's history, which the Rust daemon keeps since that day.
+
+| What | Number |
+|---|---|
+| Age of the repository | 59 days (first commit 20.10.2026) |
+| Commits on `main` | 15,212, of them 14,047 (92%) by agents |
+| Pull requests merged | 651, of them 550 (85%) from agents' branches |
+| Released versions (entries of `WhatsNew.md`) | 384 |
+| Agent identities that committed | 48 |
+| Agent CLIs | 4 (Claude Code, Codex, Gemini, OpenCode) |
+| Models that ran (since 22.11) | 31 |
+| Agent runs (since 22.11) | 3,271, about 471 hours |
+| Tasks (since 22.11) | 690: 246 reviewers, 245 workers, 80 members, 72 investigators, 43 coordinators, 4 solo |
+| Teams and rounds (since 22.11) | 47 teams, 110 rounds |
+| Harness bugs filed as GitHub issues | 307, 253 of them closed |
+| Stalls that needed a step-in from outside | about 107 — each one a bug the harness should handle by itself |
+| Rust code and tests | about 604,000 lines, about 11,270 tests |
+| `agentbus` (Go) code and tests | about 33,000 lines, 531 tests |
