@@ -2678,6 +2678,10 @@ that finding, and a repeated `FIXED` is accepted (after it the tip must carry a 
 you instead of being sent back has no run to read a new answer, and a pass whose first answer was accepted with a
 commit does not read a second one.
 
+A reviewer's request and a verifier's request list the human's answers to the questions that the item's members
+asked since the round opened: the question's title and the verdict, under "THE HUMAN'S ANSWERS IN THIS ROUND".
+Reviewers do not need to read the questions files, which their sandbox does not let them open.
+
 The first run of the lead after a verdict with findings gets the full text of every open finding, with its number, its
 reviewer and its level. Before each fix run the harness writes the findings to
 `fix-pass-<n>-pr<pr>-findings.md` in the lead's task directory, where `<n>` is the completed review pass

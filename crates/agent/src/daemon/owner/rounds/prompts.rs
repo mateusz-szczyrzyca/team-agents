@@ -980,6 +980,259 @@ fn open_findings_section(
     )?))
 }
 
+/// Maximum number of characters kept in a single human verdict shown to reviewers.
+const MAX_HUMAN_VERDICT_CHARS: usize = 600;
+
+/// A questions file answered during an open round, ordered by when it was answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AnsweredFile {
+    /// When the answer was recorded in `daemon_logs`.
+    at: Timestamp,
+    /// Primary key of the `daemon_logs` row, preserving write order on equal timestamps.
+    log_id: i64,
+    /// Task whose questions file was answered.
+    task: agent_core::ids::TaskId,
+    /// Questions file number.
+    number: std::num::NonZeroU32,
+}
+
+/// Whether answered questions of a task with `role` are shown to reviewers and verifiers of the round.
+const fn role_answers_shown_to_reviewers(role: Role) -> bool {
+    match role {
+        Role::Solo | Role::Coordinator | Role::Member => true,
+        Role::Worker | Role::Reviewer | Role::Investigator => false,
+    }
+}
+
+/// Parses the `number` field of a `questions_answered` daemon log entry.
+///
+/// Returns `None` when the entry has no `number` field (such as a split answer) or when the value is not a positive
+/// integer.
+fn answered_number(entry: &agent_core::log::LogEntry) -> Option<std::num::NonZeroU32> {
+    let value = entry.fields().get("number")?;
+    match value {
+        serde_json::Value::String(text) => match text.parse::<std::num::NonZeroU32>() {
+            Ok(number) => Some(number),
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::HistoryRecordIncomplete.as_str(),
+                    id = entry.id(),
+                    value = %text,
+                    error = %error,
+                    "ignoring a questions_answered log row whose number field is not a positive integer"
+                );
+                None
+            }
+        },
+        other => {
+            tracing::warn!(
+                event = LogEvent::HistoryRecordIncomplete.as_str(),
+                id = entry.id(),
+                value = %other,
+                "ignoring a questions_answered log row whose number field has an unexpected type"
+            );
+            None
+        }
+    }
+}
+
+/// Collects the answered questions files of `rounds` from the history at `history_path`, in the order answered.
+async fn collect_round_answered_files(
+    history_path: std::path::PathBuf,
+    rounds: Vec<agent_core::ids::RoundId>,
+) -> Vec<AnsweredFile> {
+    if rounds.is_empty() {
+        return Vec::new();
+    }
+    let read = tokio::task::spawn_blocking(move || {
+        let reader = agent_runtime::history::Reader::open(&history_path)?;
+        let mut candidates = Vec::new();
+        for round_id in rounds {
+            let Some(opening) = reader.round(&round_id)? else {
+                continue;
+            };
+            let opened_at = opening.value.at;
+            let mut tasks = std::collections::BTreeSet::new();
+            for run in reader.runs_of_round(&round_id)? {
+                if role_answers_shown_to_reviewers(run.start.value.role) {
+                    tasks.insert(run.start.value.task);
+                }
+            }
+            for task in tasks {
+                for entry in reader.daemon_logs_for_task(&task)? {
+                    if entry.event() != LogEvent::QuestionsAnswered || entry.at() < opened_at {
+                        continue;
+                    }
+                    candidates.push((task.clone(), entry));
+                }
+            }
+        }
+        Ok::<_, agent_runtime::history::ReadError>(candidates)
+    })
+    .await;
+    let candidates = match read {
+        Ok(Ok(entries)) => entries,
+        Ok(Err(error)) => {
+            tracing::warn!(
+                event = LogEvent::HistoryRecordIncomplete.as_str(),
+                error = %agent_runtime::process::error_chain(&error),
+                "cannot read the round's answered questions from history: omitting the human's answers section"
+            );
+            return Vec::new();
+        }
+        Err(error) => {
+            tracing::warn!(
+                event = LogEvent::HistoryRecordIncomplete.as_str(),
+                error = %agent_runtime::process::error_chain(&error),
+                "the read of the round's answered questions failed: omitting the human's answers section"
+            );
+            return Vec::new();
+        }
+    };
+    let mut answered = Vec::new();
+    for (task, entry) in candidates {
+        let Some(number) = answered_number(&entry) else {
+            continue;
+        };
+        answered.push(AnsweredFile {
+            at: entry.at(),
+            log_id: entry.id(),
+            task,
+            number,
+        });
+    }
+    answered.sort_by_key(|entry| (entry.at, entry.log_id));
+    let mut seen = std::collections::BTreeSet::new();
+    answered.retain(|entry| seen.insert((entry.task.clone(), entry.number)));
+    answered
+}
+
+/// Formats one human answer's verdict, cutting after [`MAX_HUMAN_VERDICT_CHARS`] characters with `…`.
+fn format_human_verdict(choice: &agent_core::questions::Choice) -> String {
+    let full = match choice {
+        agent_core::questions::Choice::Recommendation(text) => {
+            format!("accepted the recommendation: {text}")
+        }
+        agent_core::questions::Choice::Own(text) => text.clone(),
+    };
+    let mut chars = full.chars();
+    let prefix: String = chars.by_ref().take(MAX_HUMAN_VERDICT_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        full
+    }
+}
+
+/// Reads and parses one answered questions file; logs a warning and returns `None` when it is missing, unreadable,
+/// unparseable or holds invalid answers.
+async fn read_answered_file(
+    home: &agent_runtime::store::Home,
+    answered: &AnsweredFile,
+) -> Option<Vec<agent_core::questions::Answer>> {
+    let path = home.questions_file(&answered.task, answered.number);
+    let text = match read_text_file(&path, MAX_REPORT_BYTES).await {
+        Ok(Some(file)) => file.text,
+        Ok(None) => {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %answered.task,
+                number = %answered.number,
+                path = %path.display(),
+                "an answered questions file of the round is missing: leaving it out of the review request"
+            );
+            return None;
+        }
+        Err(error) => {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %answered.task,
+                number = %answered.number,
+                path = %path.display(),
+                error = %agent_runtime::process::error_chain(&error),
+                "an answered questions file of the round cannot be read: leaving it out of the review request"
+            );
+            return None;
+        }
+    };
+    let parsed = match agent_core::questions::QuestionsFile::parse(&text) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %answered.task,
+                number = %answered.number,
+                path = %path.display(),
+                error = %agent_runtime::process::error_chain(&error),
+                "an answered questions file of the round cannot be parsed: leaving it out of the review request"
+            );
+            return None;
+        }
+    };
+    match parsed.answers() {
+        Ok(answers) => Some(answers),
+        Err(error) => {
+            tracing::warn!(
+                event = LogEvent::QuestionsFileInvalid.as_str(),
+                task = %answered.task,
+                number = %answered.number,
+                path = %path.display(),
+                error = %agent_runtime::process::error_chain(&error),
+                "an answered questions file of the round has no valid answers: leaving it out of the review request"
+            );
+            None
+        }
+    }
+}
+
+/// The human's answers given to the round's members and lead since each item's open round opened; `None` when none
+/// exist or when they cannot be read.
+async fn human_answers_section(
+    ctx: &Context<'_>,
+    texts: &AutopilotPrompts,
+    team: &agent_core::state::Team,
+    items: &[&ItemProgress],
+) -> Result<Option<String>, SectionError> {
+    let mut seen_rounds = std::collections::BTreeSet::new();
+    let mut rounds = Vec::new();
+    for progress in items {
+        if let Some(round) = team.round_of(progress.id()).filter(|round| round.is_open())
+            && seen_rounds.insert(round.id().clone())
+        {
+            rounds.push(round.id().clone());
+        }
+    }
+    let files = collect_round_answered_files(ctx.home.history_file(), rounds).await;
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let mut entries = Vec::new();
+    for answered in files {
+        let Some(answers) = read_answered_file(ctx.home, &answered).await else {
+            continue;
+        };
+        for answer in answers {
+            let values = Variables::new()
+                .with("task", answered.task.as_str())?
+                .with("number", answered.number.to_string())?
+                .with("question", answer.number.to_string())?
+                .with("title", answer.title)?
+                .with("verdict", format_human_verdict(&answer.choice))?;
+            entries.push(
+                texts
+                    .render(AutopilotPrompt::ReviewHumanAnswer, &values)?
+                    .trim_end()
+                    .to_owned(),
+            );
+        }
+    }
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let values = Variables::new().with("answers", entries.join("\n"))?;
+    Ok(Some(texts.render(AutopilotPrompt::ReviewHumanAnswers, &values)?))
+}
+
 /// What a reviewer's request says of its job: the file it writes its findings to as it has them, so that a reviewer that
 /// replaces it starts from them, and, when it replaces one, the briefing of that one's last checkpoint.
 async fn review_job_sections(
@@ -1079,6 +1332,7 @@ pub(super) async fn review_request(
         sections.push(texts.render(AutopilotPrompt::ReviewIndependent, &Variables::new())?);
     }
     sections.extend(open_findings_section(texts, &verification)?);
+    sections.extend(human_answers_section(ctx, texts, team, &items).await?);
     let harness = PromptTexts {
         harness: ctx.texts,
         rules: ctx.rules,
