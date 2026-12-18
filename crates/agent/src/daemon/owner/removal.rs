@@ -1017,7 +1017,6 @@ impl Owner {
         self.solo_splits.forget_tasks(tasks);
         self.checkpoints.plan_told.forget_tasks(tasks);
     }
-
 }
 
 /// Deletes the worktrees, the task directories and the local branches of a removed team, measuring each directory
@@ -1106,9 +1105,11 @@ async fn measure_before_delete(removal: &mut Removal, what: &str, path: &Path) -
     match size_of(path.to_path_buf()).await {
         Ok(bytes) => bytes,
         Err(failure) => {
-            removal
-                .left_behind
-                .push(format!("{what} at {}: not measured: {}", path.display(), failure.message));
+            removal.left_behind.push(format!(
+                "{what} at {}: not measured: {}",
+                path.display(),
+                failure.message
+            ));
             0
         }
     }
