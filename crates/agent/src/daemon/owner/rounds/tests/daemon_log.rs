@@ -1029,6 +1029,9 @@ fn emit_the_names_of_the_daemon_causes(daemon: &Daemon) {
         LogEvent::CliSettingsChanged,
         LogEvent::BaseRefMoved,
         LogEvent::OwnerBusy,
+        LogEvent::RunLimitsApplied,
+        LogEvent::RunLimitsNotApplied,
+        LogEvent::RunCgroupFailed,
     ] {
         daemon.clock.advance(time::Duration::seconds(1));
         match variant.level() {
@@ -1882,6 +1885,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     record_gate_dropped(&mut observed).await;
     record_member_finished_repeat(&mut observed).await;
     record_owner_busy(&mut observed).await;
+    record_run_limits_events(&mut observed).await;
     super::worker_quality_tests::record_worker_quality_events(&mut observed).await;
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
@@ -2454,6 +2458,97 @@ async fn record_sandbox_events(observed: &mut BTreeSet<LogEvent>) {
     assert_eq!(applied_row.task(), Some(&applied_task));
     assert_eq!(applied_row.run(), Some(&applied_run));
     observed.insert(LogEvent::SandboxApplied);
+}
+
+/// Provokes `RunLimitsApplied`, `RunLimitsNotApplied`, and `RunCgroupFailed` through daemon cgroup setup and teardown.
+async fn record_run_limits_events(observed: &mut BTreeSet<LogEvent>) {
+    use std::str::FromStr as _;
+
+    use agent_core::cgroup::RunLimits;
+    use agent_core::config::{AbsolutePath, Notifications, Secrets};
+    use agent_core::ids::{RunId, TaskId};
+    use agent_runtime::clock::SystemClock;
+    use agent_runtime::notify::Notifier;
+    use agent_runtime::store::Home;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&AbsolutePath::from_str(dir.path().to_str().unwrap()).unwrap());
+    let db = HistoryDb::open(&home.history_file(), MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let clock = SharedClock::new(SystemClock);
+    let layer = HistoryLayer::new(
+        LogLevel::Info,
+        clock.clone(),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+    let notifier = Notifier::from_config(&Notifications::default(), &home, &Secrets::default());
+    let limits = RunLimits {
+        memory_max_mib: 0,
+        cpu_percent: 0,
+        tasks_max: 32,
+    };
+
+    let applied_base = dir.path().join("cg-ok");
+    std::fs::create_dir_all(applied_base.join("daemon")).unwrap();
+    std::fs::create_dir_all(applied_base.join("runs")).unwrap();
+    let pid = std::process::id();
+    std::fs::write(applied_base.join("cgroup.procs"), format!("{pid}\n")).unwrap();
+    std::fs::write(applied_base.join("cgroup.controllers"), "pids\n").unwrap();
+    std::fs::write(applied_base.join("cgroup.subtree_control"), "").unwrap();
+    std::fs::write(applied_base.join("daemon/cgroup.procs"), "").unwrap();
+    std::fs::write(applied_base.join("runs/cgroup.subtree_control"), "").unwrap();
+
+    let tree = crate::daemon::setup_run_limits_on_base(&home, applied_base, pid, limits, &clock, &notifier, &dispatch)
+        .await
+        .expect("fake base must apply");
+
+    let not_applied_base = dir.path().join("cg-missing");
+    let none =
+        crate::daemon::setup_run_limits_on_base(&home, not_applied_base, pid, limits, &clock, &notifier, &dispatch)
+            .await;
+    assert!(none.is_none());
+
+    let task = TaskId::from_str("task-20261218-100000-cg01").unwrap();
+    let run = RunId::from_str("run-20261218-100000-cg01").unwrap();
+    let run_cg = tree.create_run(&task, &run).unwrap();
+    std::fs::write(run_cg.path().join("memory.events"), "oom_kill not_a_number\n").unwrap();
+    std::fs::write(run_cg.path().join("cgroup.events"), "populated 0\n").unwrap();
+    tracing::dispatcher::with_default(&dispatch, || {
+        let _expected_rmdir_err = run_cg.finish();
+    });
+
+    started.writer.close().unwrap();
+    let logs = Reader::open(&home.history_file()).unwrap().daemon_logs().unwrap();
+
+    let applied_row = logs
+        .iter()
+        .find(|row| row.event() == LogEvent::RunLimitsApplied)
+        .expect("missing RunLimitsApplied row");
+    assert_eq!(applied_row.level(), LogLevel::Info);
+    observed.insert(LogEvent::RunLimitsApplied);
+
+    let not_applied_row = logs
+        .iter()
+        .find(|row| row.event() == LogEvent::RunLimitsNotApplied)
+        .expect("missing RunLimitsNotApplied row");
+    assert_eq!(not_applied_row.level(), LogLevel::Warn);
+    observed.insert(LogEvent::RunLimitsNotApplied);
+
+    let failed_row = logs
+        .iter()
+        .find(|row| row.event() == LogEvent::RunCgroupFailed)
+        .expect("missing RunCgroupFailed row");
+    assert_eq!(failed_row.level(), LogLevel::Warn);
+    observed.insert(LogEvent::RunCgroupFailed);
 }
 
 /// Provokes `GateLogCopyFailed` through a real gate: the first gate of the task has a kept-copy name already taken,
