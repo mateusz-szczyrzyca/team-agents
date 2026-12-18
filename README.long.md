@@ -2075,8 +2075,8 @@ that held the task before is kept in the task's `past_holders` in `state.json`.
 
 A run that is going on is ended first, as `agent stop` ends it, and the task is queued again: the new agent's next run
 starts in a new session, briefed from the task's checkpoint, its commits and its unread messages, with the reason
-`swap`. A task that waits for your answers, that is paused or that is stopped keeps that state and starts no run; the
-open question stays open and is the new holder's to answer.
+`swap`. A task that waits for your answers, that is paused by you or that is stopped keeps that state and starts no run; the
+open question stays open and is the new holder's to answer. A task paused because its account reached its limit is queued at once when the new agent's account is neither paused nor held; to an agent of the same account, or of another paused or held one, it stays paused.
 
 Any agent of your configuration that is not a worker fits, whatever its tier: an investigator may take a task that a
 normal agent held, and a normal agent may take one that an investigator held. The swap is refused, with the reason,
