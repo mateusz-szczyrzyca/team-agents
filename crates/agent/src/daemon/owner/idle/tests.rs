@@ -59,6 +59,7 @@ async fn team_is_removed_at_the_bound_when_activity_and_startup_coincide() {
     );
     daemon.clock.advance(time::Duration::seconds(1));
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
     assert_eq!(owner.parts.state.teams().len(), 0);
     assert_eq!(daemon.state().teams().len(), 0);
     for n in [1, 2] {
@@ -212,6 +213,7 @@ async fn git_dates_survive_startup_and_changed_tips_reset_activity() {
     assert_eq!(owner.parts.state.teams().len(), 1);
     daemon.clock.advance(time::Duration::seconds(1));
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
     assert_eq!(owner.parts.state.teams().len(), 0);
     assert!(!path.exists());
 }
@@ -489,6 +491,7 @@ async fn old_team_is_kept_until_the_current_daemon_has_run_for_the_idle_bound() 
     assert_eq!(owner.parts.state.teams().len(), 1);
     daemon.clock.advance(time::Duration::seconds(1));
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
     assert_eq!(owner.parts.state.teams().len(), 0);
     for n in [1, 2] {
         assert!(!daemon.home.worktree_dir(&repo(), &task(n)).exists());
@@ -567,6 +570,7 @@ async fn refused_idle_removal_recovers_without_new_activity_on_a_later_scan() {
         assert_eq!(owner.parts.state.teams().len(), 1);
         daemon.clock.advance(time::Duration::seconds(1));
         owner.check_idle_teams().await.unwrap();
+        finish_disk_jobs(&mut owner).await;
         assert_eq!(
             owner.parts.state.teams().len(),
             0,
@@ -610,6 +614,7 @@ async fn persisted_idle_refusal_does_not_prevent_removal_after_restart() {
     assert_eq!(daemon.notifications(), notices);
     daemon.clock.advance(time::Duration::seconds(7200));
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
     assert_eq!(owner.parts.state.teams().len(), 0);
     assert_eq!(daemon.state().teams().len(), 0);
     assert_eq!(daemon.notifications().len(), 2);
@@ -660,6 +665,7 @@ async fn one_scan_removes_at_most_three_teams_idlest_first() {
     daemon.clock.advance(time::Duration::seconds(7300));
 
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
     let remaining: Vec<_> = owner.parts.state.teams().iter().map(|team| team.id().clone()).collect();
     assert_eq!(
         remaining,
@@ -674,6 +680,7 @@ async fn one_scan_removes_at_most_three_teams_idlest_first() {
     assert_eq!(daemon.notifications().len(), 3);
 
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
     let remaining: Vec<_> = owner.parts.state.teams().iter().map(|team| team.id().clone()).collect();
     assert_eq!(remaining, [0u32, 1].into_iter().map(team_id).collect::<Vec<_>>());
     for removed in [4u32, 3, 2] {
@@ -685,6 +692,7 @@ async fn one_scan_removes_at_most_three_teams_idlest_first() {
     assert_eq!(daemon.notifications().len(), 6);
 
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
     assert_eq!(owner.parts.state.teams().len(), 0);
     for removed in [1u32, 0] {
         assert!(
@@ -706,6 +714,7 @@ async fn two_due_teams_are_both_removed_in_one_scan() {
     daemon.clock.advance(time::Duration::seconds(7300));
 
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
 
     assert_eq!(owner.parts.state.teams().len(), 0);
     assert_eq!(daemon.notifications().len(), 2);
@@ -723,6 +732,7 @@ async fn a_refused_removal_counts_against_the_scan_cap() {
     daemon.clock.advance(time::Duration::seconds(7300));
 
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
     let remaining: Vec<_> = owner.parts.state.teams().iter().map(|team| team.id().clone()).collect();
     assert_eq!(remaining, [0u32, 3].into_iter().map(team_id).collect::<Vec<_>>());
     assert!(daemon.home.worktree_dir(&repo(), &task(1)).exists());
@@ -732,6 +742,7 @@ async fn a_refused_removal_counts_against_the_scan_cap() {
 
     // The refused idlest team is not retried within the minute, so the next scan reaches the team the cap left.
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
     assert_eq!(owner.parts.state.teams().len(), 1);
     assert!(owner.parts.state.team(&team_id(3)).is_some());
     assert!(!daemon.home.worktree_dir(&repo(), &task(1)).exists());
@@ -778,6 +789,7 @@ async fn each_removed_team_gets_exactly_one_notice_naming_it() {
     let mut removed: Vec<u32> = Vec::new();
     for batch in [vec![7u32, 6, 5], vec![4, 3, 2], vec![1, 0]] {
         owner.check_idle_teams().await.unwrap();
+        finish_disk_jobs(&mut owner).await;
         removed.extend(batch);
         let notices = daemon.notifications();
         assert_eq!(notices.len(), removed.len());
@@ -804,6 +816,7 @@ async fn minute_scans_reach_untried_teams_despite_three_older_refusals() {
 
     for _ in 0..5 {
         owner.check_idle_teams().await.unwrap();
+        finish_disk_jobs(&mut owner).await;
         daemon.clock.advance(time::Duration::seconds(60));
     }
 
@@ -828,6 +841,7 @@ async fn persisted_refusals_leave_a_slot_for_an_untried_team() {
     let (mut owner, _sinks) = daemon.bare_owner().await;
     daemon.clock.advance(time::Duration::seconds(7300));
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
 
     let remaining: Vec<_> = owner.parts.state.teams().iter().map(|team| team.id().clone()).collect();
     assert_eq!(remaining, [1u32, 2, 3].into_iter().map(team_id).collect::<Vec<_>>());
@@ -1116,6 +1130,7 @@ async fn a_team_whose_member_the_harness_stopped_is_removed_when_idle() {
     daemon.clock.advance(time::Duration::seconds(7200));
 
     owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
 
     assert_eq!(owner.parts.state.teams().len(), 0);
     for n in [1, 2] {
