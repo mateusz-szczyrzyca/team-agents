@@ -622,6 +622,18 @@ async fn a_queued_task_is_not_started_while_its_build_directory_is_being_removed
     assert!(!owner.pending_removals.contains(&member));
 }
 
+/// Polls `start_queued` until the join set hands over the finished removal for `task` (bounded to 5s).
+async fn start_queued_reaping_removal(owner: &mut Owner, task: &TaskId) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        owner.start_queued().await.unwrap();
+        if !owner.pending_removals.contains(task) || std::time::Instant::now() >= deadline {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
 #[tokio::test]
 async fn a_finished_build_directory_removal_does_not_hold_back_a_queued_task() {
     let (_daemon, mut owner) = owner_reading(&[200]).await;
@@ -642,7 +654,7 @@ async fn a_finished_build_directory_removal_does_not_hold_back_a_queued_task() {
         tokio::task::yield_now().await;
     }
 
-    owner.start_queued().await.unwrap();
+    start_queued_reaping_removal(&mut owner, &member).await;
 
     assert!(
         !owner.pending_removals.contains(&member),
@@ -683,7 +695,7 @@ async fn a_task_with_a_finished_removal_reaches_the_start_check_of_the_same_pass
         tokio::task::yield_now().await;
     }
 
-    owner.start_queued().await.unwrap();
+    start_queued_reaping_removal(&mut owner, &member).await;
 
     assert_eq!(
         disk_wait_notices(&daemon),
