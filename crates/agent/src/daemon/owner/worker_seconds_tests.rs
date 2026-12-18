@@ -526,15 +526,8 @@ async fn stop_dispatched(daemon: &Daemon, owner: &mut Owner, worker_task: &TaskI
 
 #[tokio::test]
 async fn a_stopped_file_request_with_an_uncommitted_file_reports_past_seconds() {
-    let (daemon, scripts, request) = fixture_with(
-        2,
-        1,
-        1,
-        &["glm-1"],
-        true,
-        &["src/lib.rs"],
-        Some("exists src/lib.rs"),
-    );
+    let (daemon, scripts, request) =
+        fixture_with(2, 1, 1, &["glm-1"], true, &["src/lib.rs"], Some("exists src/lib.rs"));
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let worker_task = dispatch(&mut owner, &daemon, &request).await;
     let worktree = agent_runtime::request_workspace::worktree_of(&daemon.home, &repo(), &worker_task).unwrap();
@@ -557,7 +550,9 @@ async fn a_stopped_file_request_with_an_uncommitted_file_reports_past_seconds() 
         "the summary does not name the limit: {settle}"
     );
     assert!(
-        settle["summary"].as_str().is_some_and(|text| text.contains("uncommitted")),
+        settle["summary"]
+            .as_str()
+            .is_some_and(|text| text.contains("uncommitted")),
         "the summary does not report the failed gathering: {settle}"
     );
     assert!(
@@ -568,9 +563,9 @@ async fn a_stopped_file_request_with_an_uncommitted_file_reports_past_seconds() 
 
 /// A team with two crew workers and a run going for the first worker task.
 fn crew_state(run_id: &agent_core::ids::RunId) -> State {
+    use crate::fixtures::{member, normal, worker};
     use agent_core::state::{Crew, MergeMode, NewRun, TaskListText, Team, TeamMembers};
     use agent_core::status::TaskStatus;
-    use crate::fixtures::{member, normal, worker};
     let crew = Crew::team(TeamMembers {
         coordinator: member(1, normal("claude-1")),
         members: vec![member(2, normal("claude-2"))],
@@ -666,9 +661,7 @@ async fn stop_crew_run(daemon: &Daemon, owner: &mut Owner) {
     });
     owner.running.insert(handle.id(), worker_task.clone());
     owner.in_flight.insert(worker_task.clone());
-    owner
-        .request_runs
-        .insert(worker_task.clone(), crate::fixtures::run(3));
+    owner.request_runs.insert(worker_task.clone(), crate::fixtures::run(3));
     owner.serving.insert(
         worker_task.clone(),
         Served {
@@ -727,9 +720,15 @@ async fn a_legacy_pool_worker_run_past_its_seconds_returns_the_past_seconds_reas
     assert_eq!(workers, ["glm-1"], "the legacy request was given again: {workers:?}");
     let reason = "the worker's run lasted past 1 seconds";
     let summaries = std::fs::read_to_string(scripts.path().join("summaries.log")).unwrap_or_default();
-    assert!(summaries.contains(reason), "the requester's summary does not name the limit: {summaries}");
+    assert!(
+        summaries.contains(reason),
+        "the requester's summary does not name the limit: {summaries}"
+    );
     let sends = std::fs::read_to_string(scripts.path().join("send.log")).unwrap_or_default();
-    assert!(sends.contains(reason), "the requester's notice does not name the limit: {sends}");
+    assert!(
+        sends.contains(reason),
+        "the requester's notice does not name the limit: {sends}"
+    );
 }
 
 #[tokio::test]
@@ -771,9 +770,15 @@ async fn a_crew_worker_run_past_its_seconds_returns_the_past_seconds_reason() {
 
     let reason = "the worker's run lasted past 1 seconds";
     let summaries = std::fs::read_to_string(scripts.path().join("summaries.log")).unwrap_or_default();
-    assert!(summaries.contains(reason), "the requester's summary does not name the limit: {summaries}");
+    assert!(
+        summaries.contains(reason),
+        "the requester's summary does not name the limit: {summaries}"
+    );
     let sends = std::fs::read_to_string(scripts.path().join("send.log")).unwrap_or_default();
-    assert!(sends.contains(reason), "the requester's notice does not name the limit: {sends}");
+    assert!(
+        sends.contains(reason),
+        "the requester's notice does not name the limit: {sends}"
+    );
     let dispatched: Vec<_> = events
         .named("request_delegated")
         .into_iter()
