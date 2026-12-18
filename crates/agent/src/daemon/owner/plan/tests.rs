@@ -5450,8 +5450,12 @@ async fn a_step_check_gets_the_test_lock_wait_environment() {
     std::fs::create_dir_all(&worktree).unwrap();
     std::fs::create_dir_all(&task_dir).unwrap();
 
-    let seen = task_dir.join("env.txt");
-    let command = format!("env > {}", seen.display());
+    // Only the three test-lock variables are written: the whole environment holds secrets.
+    let seen = task_dir.join("lock-env.txt");
+    let command = format!(
+        "printf 'wait=%s\\npriority=%s\\nmark=%s\\n' \"${{TEST_LOCK_WAIT-}}\" \"${{TEST_LOCK_PRIORITY-}}\" \"${{TEST_LOCK_MARK-}}\" > {}",
+        seen.display()
+    );
     let step = step_with_command("1.1", "Step", &command);
     let job = check_job(&worktree, &task_dir, step, command, Duration::from_millis(5));
 
@@ -5460,13 +5464,13 @@ async fn a_step_check_gets_the_test_lock_wait_environment() {
     assert_eq!(records.len(), 1, "one record for the one command");
     assert_eq!(records[0].state, JudgementState::Confirmed);
 
-    let env = std::fs::read_to_string(&seen).unwrap();
-    let lines: Vec<&str> = env.lines().collect();
-    assert!(lines.contains(&"TEST_LOCK_WAIT=1"), "{env}");
-    assert!(lines.contains(&"TEST_LOCK_PRIORITY=member"), "{env}");
+    let written = std::fs::read_to_string(&seen).unwrap();
+    let lines: Vec<&str> = written.lines().collect();
+    assert_eq!(lines.first(), Some(&"wait=1"), "{written}");
+    assert_eq!(lines.get(1), Some(&"priority=member"), "{written}");
     let mark = lines
-        .iter()
-        .find_map(|line| line.strip_prefix("TEST_LOCK_MARK="))
+        .get(2)
+        .and_then(|line| line.strip_prefix("mark="))
         .map(std::path::PathBuf::from)
         .expect("the command has a TEST_LOCK_MARK");
     assert!(mark.starts_with(&task_dir), "{}", mark.display());
