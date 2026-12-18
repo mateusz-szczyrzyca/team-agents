@@ -58,6 +58,12 @@ impl Owner {
         steer: Steer,
         target: &Target,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
+        if steer == Steer::Stop
+            && let Target::Task(task) = target
+            && let Some(answer) = self.stop_worker_task(task)
+        {
+            return Ok(answer.map(|(reply, _ack)| reply));
+        }
         let aimed = match self.aim(target, Reach::CrewAndReviewers) {
             Ok(aimed) => aimed,
             Err(failure) => return Ok(Err(failure)),
@@ -93,6 +99,94 @@ impl Owner {
                 Step::Skip(why) => skipped.push((task.clone(), status, why)),
             }
         }
+        let kept = self.clear_stop_notices(steer, &aimed, &reached).await?;
+        if reached.is_empty() {
+            if kept {
+                self.save().await?;
+            }
+            return Ok(Err(nothing_done(steer, target, &skipped)));
+        }
+        self.parts.state.record_activities(Timestamp::now(&self.parts.clock)?);
+        self.save().await?;
+        // The control is recorded before what it causes: a team stopped ends its rounds after it.
+        self.record_controlled(now, client, steer.into(), target, &aimed, &reached);
+        for event in events {
+            self.publish(now, event);
+        }
+        for Aimed { team, .. } in &aimed {
+            self.publish_summary(now, team);
+        }
+        self.settle_halted(&halted).await?;
+        for Aimed { task, team } in &aimed {
+            if reached.contains(task) {
+                self.after_move(task, team, steer)?;
+            }
+        }
+        if steer == Steer::Stop {
+            self.abandon_stopped_teams(&aimed).await?;
+        }
+        self.record_control(client, steer.into(), target, &aimed, &reached)
+            .await?;
+        Ok(Ok(Reply::Applied { tasks: reached }))
+    }
+
+    /// Carries out `agent stop` and returns the reply with the acknowledgement of a worker's stop, when there is one.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state cannot be saved.
+    pub(super) async fn stop_request(
+        &mut self,
+        client: &Client,
+        request: ControlRequest,
+    ) -> Result<Result<(Reply, Option<String>), Failure>, OwnerError> {
+        if let Target::Task(task) = &request.target
+            && let Some(answer) = self.stop_worker_task(task)
+        {
+            return Ok(answer.map(|(reply, ack)| (reply, Some(ack))));
+        }
+        Ok(self
+            .control_request(client, Steer::Stop, &request.target)
+            .await?
+            .map(|reply| (reply, None)))
+    }
+
+    /// Stops the run of a worker's task `task` and answers with what becomes of its request; `None` when `task` is not a
+    /// worker's task whose request is being served.
+    fn stop_worker_task(&mut self, task: &TaskId) -> Option<Result<(Reply, String), Failure>> {
+        let served = self.serving.get(task)?.clone();
+        let Some(cancel) = self.cancels.get(task) else {
+            return Some(Err(Failure {
+                kind: FailureKind::Conflict,
+                message: format!(
+                    "the worker's run of request H{} of {} has not started yet: nothing was stopped",
+                    served.request.number(),
+                    served.requester
+                ),
+            }));
+        };
+        cancel.cancel();
+        self.stop_causes.insert(task.clone(), StopCause::Human);
+        self.request_stops.insert(task.clone());
+        Some(Ok((
+            Reply::Applied {
+                tasks: vec![task.clone()],
+            },
+            format!(
+                "stopped the worker's run of request H{} of {}: the request goes to another worker or back to its requester",
+                served.request.number(),
+                served.requester
+            ),
+        )))
+    }
+
+    /// Clears the outside-round notice of the tasks a stop reached and keeps the stop in the state where the notice
+    /// cannot be removed; returns whether any stop was kept there.
+    async fn clear_stop_notices(
+        &mut self,
+        steer: Steer,
+        aimed: &[Aimed],
+        reached: &[TaskId],
+    ) -> Result<bool, OwnerError> {
         // A stop is a lasting stop: it clears the outside-round notice, so the human's stop is never taken for the
         // harness's. The stop is already applied, so a record that cannot be removed is logged and the request answers.
         // The record is then rewritten where it lies, so that it no longer counts as a claim for any later daemon, and
@@ -100,7 +194,7 @@ impl Owner {
         // the record cannot say it (no run to name, a pending rearm, a file that cannot be written). A control that
         // moved the task ends that.
         let mut kept = false;
-        for Aimed { task, .. } in &aimed {
+        for Aimed { task, .. } in aimed {
             if steer != Steer::Stop {
                 if reached.contains(task) {
                     self.parts.state.clear_lasting_stop(task);
@@ -132,34 +226,7 @@ impl Owner {
                 }
             }
         }
-        if reached.is_empty() {
-            if kept {
-                self.save().await?;
-            }
-            return Ok(Err(nothing_done(steer, target, &skipped)));
-        }
-        self.parts.state.record_activities(Timestamp::now(&self.parts.clock)?);
-        self.save().await?;
-        // The control is recorded before what it causes: a team stopped ends its rounds after it.
-        self.record_controlled(now, client, steer.into(), target, &aimed, &reached);
-        for event in events {
-            self.publish(now, event);
-        }
-        for Aimed { team, .. } in &aimed {
-            self.publish_summary(now, team);
-        }
-        self.settle_halted(&halted).await?;
-        for Aimed { task, team } in &aimed {
-            if reached.contains(task) {
-                self.after_move(task, team, steer)?;
-            }
-        }
-        if steer == Steer::Stop {
-            self.abandon_stopped_teams(&aimed).await?;
-        }
-        self.record_control(client, steer.into(), target, &aimed, &reached)
-            .await?;
-        Ok(Ok(Reply::Applied { tasks: reached }))
+        Ok(kept)
     }
 
     /// Abandons the open rounds of the teams that a stop left with nobody to work: no task of their crew is left to run,
@@ -302,6 +369,7 @@ impl Owner {
 
     /// Has the run of `task` stopped; the end of the run sets the status of the task.
     pub(super) fn halt(&mut self, task: &TaskId, halt: Halt) {
+        self.request_stops.remove(task);
         self.halts.insert(task.clone(), halt);
         self.stop_gates(task);
         if let Some(cancel) = self.cancels.get(task) {

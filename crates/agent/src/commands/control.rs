@@ -44,7 +44,7 @@ pub(super) async fn applied(
 ///
 /// # Errors
 /// [`ControlError`].
-fn print_reached(reply: Reply, verb: &str, out: &mut impl Write) -> Result<(), ControlError> {
+pub(super) fn print_reached(reply: Reply, verb: &str, out: &mut impl Write) -> Result<(), ControlError> {
     let (tasks, outside) = match reply {
         Reply::Applied { tasks } => (tasks, Vec::new()),
         Reply::ResumedOutsideRound { tasks, outside } => (tasks, outside),

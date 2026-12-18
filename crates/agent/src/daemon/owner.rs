@@ -126,8 +126,8 @@ use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::task_list::ShareId;
 
 use agent_core::protocol::{
-    Client, Command, Event, EventKind, Failure, FailureKind, PlanStepSummary, Reply, RoundDetail, RoundTask, Target,
-    TeamSummary, mark_runs_elsewhere,
+    Client, Command, ControlRequest, Event, EventKind, Failure, FailureKind, PlanStepSummary, Reply, RoundDetail,
+    RoundTask, Target, TeamSummary, mark_runs_elsewhere,
 };
 use agent_core::sandbox::TeammatePlaces;
 use agent_core::state::{
@@ -218,6 +218,15 @@ pub(super) enum Message {
         /// The answers to record.
         request: agent_core::protocol::AnswerRequest,
         /// Where the ordinary reply and optional split interpretation go.
+        reply: oneshot::Sender<Result<(Reply, Option<String>), Failure>>,
+    },
+    /// A stop request whose acknowledgement accompanies the ordinary reply.
+    Stop {
+        /// Who asks.
+        client: Client,
+        /// What it asks.
+        request: ControlRequest,
+        /// Where the ordinary reply and optional acknowledgement go.
         reply: oneshot::Sender<Result<(Reply, Option<String>), Failure>>,
     },
     /// A subscription: the teams as they are, and the events from then on.
@@ -804,6 +813,9 @@ pub(super) struct Owner {
     halts: HashMap<TaskId, Halt>,
     /// Requested stop causes for current runs, removed when each run ends.
     stop_causes: HashMap<TaskId, StopCause>,
+    /// Worker tasks whose run the human stopped with `agent stop`: their request is settled as stopped, not the task
+    /// halt of an ordinary stop or pause. Removed when the run's join is settled.
+    request_stops: HashSet<TaskId>,
     /// When each paused task is queued again.
     wakes: HashMap<TaskId, Timestamp>,
     /// The tasks the human paused with `agent pause`, with when, `None` when the clock could not be read: a task in it is
@@ -1082,6 +1094,7 @@ impl Owner {
             cancels: HashMap::new(),
             halts: HashMap::new(),
             stop_causes: HashMap::new(),
+            request_stops: HashSet::new(),
             wakes: HashMap::new(),
             human_pauses: HashMap::new(),
             hangs: HashMap::new(),
@@ -1938,6 +1951,7 @@ impl Owner {
         let explicitly_resumed = self.explicit_resumes.remove(&task);
         // An order of a cut that did not end its run in the daemon's own stop is not for this run.
         self.stop_causes.remove(&task);
+        self.request_stops.remove(&task);
         self.commit_cuts.remove(&task);
         self.overdue_cuts.remove(&task);
         self.waits_told.retain(|(lead, _)| lead != &task);
@@ -2420,12 +2434,14 @@ impl Owner {
         self.holds.remove(&task);
         if self.parts.state.find_task(&task).is_none() && !self.serving.contains_key(&task) {
             self.pool_dispatch.run_teams.remove(&task);
+            self.request_stops.remove(&task);
             return Ok(());
         }
         if self.parts.state.find_task(&task).is_none()
             && let Some(served) = self.serving.remove(&task)
         {
             self.pool_dispatch.run_teams.remove(&task);
+            self.request_stops.remove(&task);
             return self.settle_pool_worker_run(&task, &served, outcome);
         }
         let result = match outcome {
@@ -2446,6 +2462,7 @@ impl Owner {
             },
             Outcome::Failed(reason) => self.fail_run(&task, reason, failure_notice).await,
         };
+        self.request_stops.remove(&task);
         if !self.parked.contains_key(&task) {
             self.release_run_worktree_targets(&task);
         }
@@ -2630,7 +2647,9 @@ impl Owner {
         if unnamed {
             self.forget_unnamed_session(task)?;
         }
-        if located.role == Role::Worker && self.stop_causes.get(task) == Some(&StopCause::WorkerSeconds) {
+        if located.role == Role::Worker
+            && (self.stop_causes.get(task) == Some(&StopCause::WorkerSeconds) || self.request_stops.contains(task))
+        {
             self.end_run(task, &located.team, now, RunEnd::Stopped, false, None, &mut events)?;
             self.move_maybe_idle(task, &located.team, TaskStatus::Waiting, None, &mut events)?;
             self.commit(task, &located, now, events, None).await?;
@@ -4590,6 +4609,16 @@ impl Owner {
                     if reply.send(answer).is_err() {
                         // The connection closed while the answer was being recorded: there is nobody left to notify.
                         tracing::debug!(event = LogEvent::PeerGone.as_str(), "the answer connection closed");
+                    }
+                }
+                Message::Stop { client, request, reply } => {
+                    let answer = self.stop_request(&client, request).await?;
+                    if let Err(ref failure) = answer {
+                        tracing::warn!(event = LogEvent::RequestRefused.as_str(),
+                            kind = ?failure.kind, reason = %failure.message, "a stop request was refused");
+                    }
+                    if reply.send(answer).is_err() {
+                        tracing::debug!(event = LogEvent::PeerGone.as_str(), "the stop connection closed");
                     }
                 }
                 Message::Subscribe { team, reply } => {
