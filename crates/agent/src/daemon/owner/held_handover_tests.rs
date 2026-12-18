@@ -95,9 +95,9 @@ async fn a_queued_member_of_an_account_held_for_days_goes_to_a_free_agent() {
     let delivery = deliveries.try_recv().expect("an AgentChanged notice was written");
     assert_eq!(delivery.task, task(2));
     assert!(
-        delivery.notification.title().contains("changed agent"),
-        "unexpected notice title: {}",
-        delivery.notification.title()
+        delivery.notification.body().contains("changed agent"),
+        "unexpected notice body: {}",
+        delivery.notification.body()
     );
     assert!(
         delivery.notification.body().contains("codex-free"),
@@ -129,9 +129,9 @@ async fn a_queued_lead_of_a_held_account_goes_to_a_free_agent() {
     let delivery = deliveries.try_recv().expect("an AgentChanged notice was written");
     assert_eq!(delivery.task, task(1));
     assert!(
-        delivery.notification.title().contains("changed agent"),
-        "unexpected notice title: {}",
-        delivery.notification.title()
+        delivery.notification.body().contains("changed agent"),
+        "unexpected notice body: {}",
+        delivery.notification.body()
     );
     assert!(
         delivery.notification.body().contains("codex-inv"),
