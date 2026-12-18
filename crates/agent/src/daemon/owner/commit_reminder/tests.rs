@@ -790,3 +790,37 @@ async fn resumed_commit_cut_omits_stop_cause_when_the_run_finishes() {
     assert_eq!(finished.len(), 1);
     assert_eq!(finished[0].fields().get("cause"), None);
 }
+
+#[tokio::test]
+async fn a_completed_worktree_look_records_its_timestamp_for_the_task() {
+    let round: agent_core::ids::RoundId = "round-20261111-193001-q1w2".parse().unwrap();
+    let daemon = Daemon::new(&team_with_runs(std::slice::from_ref(&round)), None);
+    daemon.configure("[commit_reminder]\nlines = 300\nminutes = 1\n");
+    let worktree = daemon.scenario(1, "dirty-late");
+    repository(&worktree);
+    let looks = daemon.surroundings.commit_looks.clone();
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let mut owner = owner.with_commit_looks(looks.clone());
+
+    assert_eq!(looks.last(&task(1)), None);
+
+    // Run started at at(10): at at(40) the run is still younger than 1 minute, so no look happens.
+    daemon.clock.advance(time::Duration::seconds(40));
+    owner.remind_to_commit(&task(1)).await;
+    assert_eq!(looks.last(&task(1)), None);
+
+    // At at(130) (2 minutes after run start), the clean worktree is looked at and its timestamp is recorded.
+    daemon.clock.advance(time::Duration::seconds(90));
+    owner.remind_to_commit(&task(1)).await;
+    assert_eq!(looks.last(&task(1)), Some(crate::fixtures::at(130)));
+
+    // 59 seconds later (at(189)), the look is throttled so the recorded timestamp stays at(130).
+    daemon.clock.advance(time::Duration::seconds(59));
+    owner.remind_to_commit(&task(1)).await;
+    assert_eq!(looks.last(&task(1)), Some(crate::fixtures::at(130)));
+
+    // 1 second later (at(190)), the next look runs and updates the recorded timestamp.
+    daemon.clock.advance(time::Duration::seconds(1));
+    owner.remind_to_commit(&task(1)).await;
+    assert_eq!(looks.last(&task(1)), Some(crate::fixtures::at(190)));
+}

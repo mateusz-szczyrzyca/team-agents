@@ -48,7 +48,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::instrument::WithSubscriber;
 use tracing_subscriber::layer::SubscriberExt;
 
-use self::owner::{EVENT_BACKLOG, INBOX, MAX_RUNS, Owner, OwnerError, OwnerParts, Pulls, PullsError};
+use self::owner::{CommitLooks, EVENT_BACKLOG, INBOX, MAX_RUNS, Owner, OwnerError, OwnerParts, Pulls, PullsError};
 use self::server::ServerError;
 
 mod access;
@@ -260,6 +260,8 @@ pub(crate) struct Surroundings {
     pub(crate) fallback_dir: PathBuf,
     /// The measure of free disk space of the file system of the home; the system measure in a running daemon.
     pub(crate) free_space: agent_runtime::disk::SharedFreeSpace,
+    /// The latest completed commit-reminder worktree look time per task.
+    pub(crate) commit_looks: CommitLooks,
 }
 
 impl Surroundings {
@@ -274,6 +276,7 @@ impl Surroundings {
             runtime_dir,
             fallback_dir: PathBuf::from("/tmp"),
             free_space: agent_runtime::disk::SharedFreeSpace::system(),
+            commit_looks: CommitLooks::new(),
         }
     }
 }
@@ -539,7 +542,8 @@ async fn run_with_rng_and_log_layer(
     )
     .with_gate(gates.with_census(census))
     .with_history(opened.history.clone())
-    .with_task_git(task_git);
+    .with_task_git(task_git)
+    .with_commit_looks(surroundings.commit_looks.clone());
     let owner = attach_pulls(owner, daemon_texts.pulls, &dispatch);
     log_start(&setup.home, &dispatch);
     let owned_end = Scoped::new(owner.run(requests), dispatch.clone()).await;
