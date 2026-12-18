@@ -1442,6 +1442,18 @@ async fn a_failed_bundle_still_refuses_the_idle_removal_inline() {
     assert_eq!(owner.parts.state.teams().len(), 1, "the refusal keeps the team");
     assert!(path.exists(), "the refusal touches no file");
     assert!(!owner.pending_removals.contains(&task(1)), "the refusal starts no job");
+    assert!(owner.disk_jobs.is_empty(), "the refusal leaves no disk job pending");
+    let persisted = daemon.state();
+    assert!(
+        persisted
+            .team(&team_id(0))
+            .unwrap()
+            .idle_watch()
+            .unwrap()
+            .refusal
+            .is_some(),
+        "the refusal is recorded in the persisted state"
+    );
     let notices = daemon.notifications();
     assert_eq!(notices.len(), 1);
     assert!(notices[0].contains("bundle"), "the notice names the bundle failure");
