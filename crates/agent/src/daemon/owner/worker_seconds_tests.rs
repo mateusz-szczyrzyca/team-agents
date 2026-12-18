@@ -761,6 +761,20 @@ async fn a_crew_worker_run_past_its_seconds_goes_to_the_next_try() {
 }
 
 #[tokio::test]
+async fn a_crew_worker_run_stopped_at_its_seconds_logs_its_cause() {
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    let (daemon, _scripts, _request) = crew_fixture(1, 2, false);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    stop_crew_run(&daemon, &mut owner).await;
+
+    let ended = events.named("run_ended");
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0].get("cause").map(String::as_str), Some("worker_seconds"));
+}
+
+#[tokio::test]
 async fn a_crew_worker_run_past_its_seconds_returns_the_past_seconds_reason() {
     let events = Events::default();
     let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
