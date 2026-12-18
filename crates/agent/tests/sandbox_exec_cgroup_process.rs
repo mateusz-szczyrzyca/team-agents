@@ -2,14 +2,14 @@
 //! cgroupfs integration when the host cgroup tree is writable.
 
 use std::fs;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
 use agent_core::cgroup::RunLimits;
 use agent_core::ids::{RunId, TaskId};
-use agent_runtime::cgroup::{SetupOutcome, daemon_cgroup_base, setup_tree};
+use agent_runtime::cgroup::{RUN_OOM_SCORE_ADJ, SetupError, SetupOutcome, daemon_cgroup_base, setup_tree};
 use agent_runtime::sandbox::{KernelSupport, SANDBOX_UNAVAILABLE_EXIT, probe_kernel};
 use serde_json::json;
 
@@ -24,13 +24,23 @@ impl Drop for ChildGuard {
     }
 }
 
-/// Removes a temporary real sub-cgroup directory tree on drop.
+/// Kills any leftover run cgroups and removes a temporary real sub-cgroup directory tree on drop.
 struct TempSubCgroupGuard(PathBuf);
 
 impl Drop for TempSubCgroupGuard {
     fn drop(&mut self) {
-        // Best-effort cleanup of temporary cgroup directories created during a real-cgroupfs test.
-        drop(fs::remove_dir(self.0.join("runs")));
+        // Best-effort cleanup of any run cgroups left behind on panic before removing the temporary sub-cgroup.
+        let runs_dir = self.0.join("runs");
+        if let Ok(entries) = fs::read_dir(&runs_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    drop(fs::write(path.join("cgroup.kill"), "1\n"));
+                    drop(fs::remove_dir(&path));
+                }
+            }
+        }
+        drop(fs::remove_dir(&runs_dir));
         drop(fs::remove_dir(self.0.join("daemon")));
         drop(fs::remove_dir(&self.0));
     }
@@ -100,6 +110,37 @@ fn cgroup_only_writes_zero_to_procs_before_exec_with_no_status_line() {
         !stderr.contains("sandbox:"),
         "without --rules, no sandbox status line may be printed, got:\n{stderr}"
     );
+}
+
+#[test]
+fn cgroup_only_raises_oom_score_adj_or_warns_visibly_on_stderr() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cgroup_dir = dir.path().join("run-cg");
+    fs::create_dir(&cgroup_dir).expect("mkdir cgroup");
+    fs::write(cgroup_dir.join("cgroup.procs"), "").expect("create fake cgroup.procs");
+
+    let output = run_sandbox_exec(
+        Some(&cgroup_dir),
+        None,
+        "/bin/sh",
+        &["-c", "cat /proc/self/oom_score_adj"],
+    )
+    .expect("run sandbox-exec --cgroup");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "expected exit 0, got {:?}, stderr:\n{stderr}",
+        output.status
+    );
+    let score: i32 = stdout.trim().parse().expect("parse child oom_score_adj");
+    if score < RUN_OOM_SCORE_ADJ {
+        assert!(
+            stderr.contains("cgroup: cannot raise oom_score_adj:"),
+            "failed oom_score_adj raise (score stayed {score}) must warn on stderr, got:\n{stderr}"
+        );
+    }
 }
 
 #[test]
@@ -284,11 +325,11 @@ fn real_cgroupfs_runs_child_in_pids_limited_cgroup_or_reports_not_applied() {
         tasks_max: 32,
     };
     let Ok(base) = daemon_cgroup_base() else {
-        // Host has no unified cgroup v2 hierarchy; setup_tree on a non-existent path reports NotApplied.
+        // Host has no unified cgroup v2 hierarchy; setup_tree on /sys/fs/cgroup reports Read failure.
         let outcome = setup_tree(Path::new("/sys/fs/cgroup"), std::process::id(), limits);
         assert!(
-            matches!(outcome, SetupOutcome::NotApplied { ref reason } if !reason.is_empty()),
-            "expected NotApplied with reason, got {outcome:?}"
+            matches!(outcome, SetupOutcome::NotApplied(SetupError::Read { .. })),
+            "expected NotApplied(Read) without cgroup v2, got {outcome:?}"
         );
         return;
     };
@@ -297,62 +338,86 @@ fn real_cgroupfs_runs_child_in_pids_limited_cgroup_or_reports_not_applied() {
     let sub_name = format!("agent-test-{}", std::process::id());
     let sub_dir = base.join(&sub_name);
     if fs::create_dir(&sub_dir).is_err() {
-        // Real cgroupfs is not writable here (e.g. read-only mount or Landlock); assert NotApplied with a reason.
+        // Real cgroupfs is not writable here (e.g. read-only mount or Landlock); assert a typed environmental reason.
         let outcome = setup_tree(&base, std::process::id(), limits);
         assert!(
-            matches!(outcome, SetupOutcome::NotApplied { ref reason } if !reason.is_empty()),
-            "expected NotApplied with reason on non-writable cgroupfs, got {outcome:?}"
+            matches!(
+                outcome,
+                SetupOutcome::NotApplied(
+                    SetupError::Shared { .. }
+                        | SetupError::MissingControllers { .. }
+                        | SetupError::CreateDir { .. }
+                        | SetupError::Read { .. }
+                        | SetupError::Write { .. }
+                )
+            ),
+            "expected typed environmental NotApplied on non-writable cgroupfs, got {outcome:?}"
         );
         return;
     }
     let _guard = TempSubCgroupGuard(sub_dir.clone());
 
-    match setup_tree(&sub_dir, std::process::id(), limits) {
-        SetupOutcome::NotApplied { reason } => {
-            assert!(!reason.is_empty(), "NotApplied must include a reason");
-        }
-        SetupOutcome::Applied(tree) => {
-            let task: TaskId = "task-20261218-195314-cg01".parse().expect("valid task id");
-            let run: RunId = "run-20261218-195314-cg01".parse().expect("valid run id");
-            let run_cg = tree.create_run(&task, &run).expect("create real run cgroup");
-            let run_path = run_cg.path().to_path_buf();
+    // Check whether `pids` is actually delegated to `sub_dir` before calling setup_tree.
+    let controllers = fs::read_to_string(sub_dir.join("cgroup.controllers")).expect("read sub_dir controllers");
+    let pids_available = controllers.split_ascii_whitespace().any(|c| c == "pids");
 
-            let mut child = Command::new(env!("CARGO_BIN_EXE_agent"))
-                .arg("sandbox-exec")
-                .arg("--cgroup")
-                .arg(&run_path)
-                .arg("--")
-                .arg("/bin/sh")
-                .arg("-c")
-                .arg("echo ready; read dummy")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("spawn sandbox-exec --cgroup in real cgroup");
-
-            let child_pid = child.id();
-            let stdout = child.stdout.take().expect("child stdout");
-            let stdin = child.stdin.take().expect("child stdin");
-            let mut guard = ChildGuard(child);
-
-            let mut line = String::new();
-            BufReader::new(stdout).read_line(&mut line).expect("read ready line");
-            assert_eq!(line.trim(), "ready");
-
-            let proc_cgroup = fs::read_to_string(format!("/proc/{child_pid}/cgroup")).expect("read /proc/<pid>/cgroup");
-            let run_dir_name = run_path.file_name().expect("run dir name").to_string_lossy();
-            assert!(
-                proc_cgroup.contains(run_dir_name.as_ref()),
-                "child /proc/{child_pid}/cgroup ({proc_cgroup:?}) must contain {run_dir_name:?}"
-            );
-
-            drop(stdin);
-            let status = guard.0.wait().expect("wait for child");
-            assert!(status.success(), "child must exit 0, got {status:?}");
-
-            let _events = run_cg.finish().expect("finish real run cgroup");
-            assert!(!run_path.exists(), "finish must remove the real run cgroup directory");
-        }
+    let outcome = setup_tree(&sub_dir, std::process::id(), limits);
+    if !pids_available {
+        assert!(
+            matches!(
+                outcome,
+                SetupOutcome::NotApplied(SetupError::MissingControllers { ref names }) if names == "pids"
+            ),
+            "when pids is not delegated to sub_dir, setup must report MissingControllers(pids), got {outcome:?}"
+        );
+        return;
     }
+
+    let SetupOutcome::Applied(tree) = outcome else {
+        panic!("writable delegated cgroupfs with pids controller must apply, got {outcome:?}");
+    };
+    let task: TaskId = "task-20261218-195314-cg01".parse().expect("valid task id");
+    let run: RunId = "run-20261218-195314-cg01".parse().expect("valid run id");
+    let run_cg = tree.create_run(&task, &run).expect("create real run cgroup");
+    let run_path = run_cg.path().to_path_buf();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_agent"))
+        .arg("sandbox-exec")
+        .arg("--cgroup")
+        .arg(&run_path)
+        .arg("--")
+        .arg("/bin/sh")
+        .arg("-c")
+        .arg("echo ready; read dummy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn sandbox-exec --cgroup in real cgroup");
+
+    let child_pid = child.id();
+    let stdout = child.stdout.take().expect("child stdout");
+    let mut stdin = child.stdin.take().expect("child stdin");
+    let mut guard = ChildGuard(child);
+
+    let mut line = String::new();
+    BufReader::new(stdout).read_line(&mut line).expect("read ready line");
+    assert_eq!(line.trim(), "ready");
+
+    let proc_cgroup = fs::read_to_string(format!("/proc/{child_pid}/cgroup")).expect("read /proc/<pid>/cgroup");
+    let run_dir_name = run_path.file_name().expect("run dir name").to_string_lossy();
+    assert!(
+        proc_cgroup.contains(run_dir_name.as_ref()),
+        "child /proc/{child_pid}/cgroup ({proc_cgroup:?}) must contain {run_dir_name:?}"
+    );
+
+    // Send a newline so `read dummy` exits 0 instead of 1 on EOF.
+    writeln!(stdin, "go").expect("send newline to child");
+    stdin.flush().expect("flush child stdin");
+    drop(stdin);
+    let status = guard.0.wait().expect("wait for child");
+    assert!(status.success(), "child must exit 0, got {status:?}");
+
+    let _events = run_cg.finish().expect("finish real run cgroup");
+    assert!(!run_path.exists(), "finish must remove the real run cgroup directory");
 }
