@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.375.0 — 18.12.2026 — PR #976
+
+### Bug fixes
+- [agent] The daemon writes down when a look at the worktree of a task finished, and the test of the reminder to commit waits for that look instead of racing with it; before, it failed now and then.
+
 ## agent 0.374.0 · agent-core 0.316.0 · agent-runtime 0.265.0 — 18.12.2026 — PR #975
 
 ### Bug fixes

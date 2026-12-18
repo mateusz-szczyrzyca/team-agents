@@ -4,8 +4,11 @@
 //! The daemon looks at the worktree of every task with a run going, at most once a minute. What it keeps between two looks
 //! is in memory only: a restart of the daemon re-arms the reminder.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::str::FromStr;
+
+use tokio::sync::watch;
 
 use agent_core::config::AbsolutePath;
 use agent_core::config::RepoName;
@@ -28,6 +31,75 @@ use crate::daemon::team::Why;
 
 /// The seconds between two looks at the worktree of one task.
 const LOOK_SECONDS: i64 = 60;
+
+/// The time each task's worktree was last looked at for the reminder to commit, shared so a caller holding a clone can
+/// observe completed looks of a running daemon.
+#[derive(Debug, Clone)]
+pub(crate) struct CommitLooks {
+    /// Latest completed look timestamp per task.
+    looks: watch::Sender<HashMap<TaskId, Timestamp>>,
+}
+
+impl Default for CommitLooks {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CommitLooks {
+    /// An empty record of completed worktree looks.
+    pub(crate) fn new() -> Self {
+        let (looks, _initial) = watch::channel(HashMap::new());
+        Self { looks }
+    }
+
+    /// Records that the worktree of `task` was looked at at `at`.
+    pub(super) fn record(&self, task: TaskId, at: Timestamp) {
+        self.looks.send_modify(|looks| {
+            looks.insert(task, at);
+        });
+    }
+
+    /// The time the worktree of `task` was last looked at, or `None` before the first completed look.
+    #[cfg(test)]
+    pub(crate) fn last(&self, task: &TaskId) -> Option<Timestamp> {
+        self.looks.borrow().get(task).copied()
+    }
+}
+
+/// The owner's per-task commit-reminder look timestamps: when a look was last attempted (to throttle git calls) and
+/// when a look last completed (shared with callers observing the running daemon).
+#[derive(Debug, Default)]
+pub(super) struct CommitLookState {
+    /// When each task's worktree was last attempted to be looked at, so git runs at most once a minute.
+    attempted: HashMap<TaskId, Timestamp>,
+    /// Shared record of completed looks per task.
+    completed: CommitLooks,
+}
+
+impl CommitLookState {
+    /// Replaces the shared completed-look observer with `looks`.
+    pub(super) fn set_shared(&mut self, looks: CommitLooks) {
+        self.completed = looks;
+    }
+
+    /// Whether `task` was already looked at less than [`LOOK_SECONDS`] before `now`.
+    fn throttled(&self, task: &TaskId, now: Timestamp) -> bool {
+        self.attempted
+            .get(task)
+            .is_some_and(|last| (now.as_utc() - last.as_utc()).whole_seconds() < LOOK_SECONDS)
+    }
+
+    /// Records that a look at `task` started at `now`.
+    fn mark_attempted(&mut self, task: TaskId, now: Timestamp) {
+        self.attempted.insert(task, now);
+    }
+
+    /// Records that a look at `task` completed at `now`.
+    fn mark_completed(&self, task: TaskId, now: Timestamp) {
+        self.completed.record(task, now);
+    }
+}
 
 /// What a run that ignored the reminder to commit is told when its session is resumed after the cut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,14 +359,10 @@ impl Owner {
         if minutes_between(target.run_started, now) < u64::from(minutes) {
             return Ok(());
         }
-        if self
-            .commit_looked_at
-            .get(&target.task)
-            .is_some_and(|last| (now.as_utc() - last.as_utc()).whole_seconds() < LOOK_SECONDS)
-        {
+        if self.commit_looks.throttled(&target.task, now) {
             return Ok(());
         }
-        self.commit_looked_at.insert(target.task.clone(), now);
+        self.commit_looks.mark_attempted(target.task.clone(), now);
         let git = self.commit_git(target)?;
         let head = git
             .rev_parse(&Revision::Head)
@@ -347,7 +415,9 @@ impl Owner {
                 head_moved,
                 lines: look.uncommitted,
             };
-            return self.cut_if_ignored(target, now, cut_after, ignored);
+            self.cut_if_ignored(target, now, cut_after, ignored)?;
+            self.commit_looks.mark_completed(target.task.clone(), now);
+            return Ok(());
         };
         self.put_commit_reminder(target, due_lines, due_minutes).await?;
         self.commit_reminded.insert(target.task.clone(), (head, now));
@@ -360,6 +430,7 @@ impl Owner {
             minutes = due_minutes,
             "a run with uncommitted work was reminded to commit"
         );
+        self.commit_looks.mark_completed(target.task.clone(), now);
         Ok(())
     }
 
