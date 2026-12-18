@@ -16,8 +16,11 @@ You may consult other verifiers through the bus.
 Start your final report with `VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES`. Before new findings, answer every open
 finding below exactly once, with one of the answers its `ANSWER:` line names, as `FINDING 3: <answer>` on one line.
 APPROVE requires no open BLOCKER or MAJOR, old or new;
-REQUEST_CHANGES requires at least one. MINOR never blocks approval. Use this format for new findings; the harness assigns
-permanent numbers:
+REQUEST_CHANGES requires at least one. MINOR never blocks approval.
+
+An EXPLAINED answer that cites the human's approval is accepted when that approval is in THE HUMAN'S ANSWERS IN THIS ROUND; do not reject it because you cannot open a file under records/.
+
+Use this format for new findings; the harness assigns permanent numbers:
 
 ```text
 FINDINGS
