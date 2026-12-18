@@ -452,8 +452,9 @@ impl Owner {
         Ok(Ok(RemovalState { plan, removal, git }))
     }
 
-    /// Starts the background job that measures and deletes the files of a removal whose inline half is done. The
-    /// tasks count as pending until the job ends, so no run starts on a directory that is being deleted.
+    /// Starts the background job that deletes the files of a removal whose inline half is done, reading each directory
+    /// it was not measured for right before it removes it. The tasks count as pending until the job ends, so no run
+    /// starts on a directory that is being deleted.
     pub(super) fn start_removal_job(&mut self, state: RemovalState, reason: String) {
         let RemovalState { plan, removal, git } = state;
         let tasks = removal.tasks.clone();
@@ -820,7 +821,8 @@ impl Owner {
     }
 
     /// The worktrees of `team` that exist and its task directories that exist, and the check build directory of every
-    /// task. No size is walked here: the deletion measures each directory right before it removes it.
+    /// task. No size is walked here: the plan reads the bytes later, inline for the human command and in the deletion
+    /// job for an idle team.
     async fn locate_removal(&self, team: &Team, repo: &RepoName) -> Result<RemovalDirs, Failure> {
         let home = self.parts.store.home();
         let mut worktrees = Vec::new();

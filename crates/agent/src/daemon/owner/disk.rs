@@ -19,8 +19,8 @@ use tokio::task::{Id, JoinError};
 use super::Owner;
 use super::rounds::cleanup::held_by_open_round;
 
-/// The build directory removals that have not ended. A task with one pending is not started: its new run would share
-/// the directory that the removal is deleting.
+/// The removals that have not ended, of a build directory or of a team's files. A task with one pending is not
+/// started: its new run would share the directory that the removal is deleting.
 #[derive(Debug, Default)]
 pub(super) struct PendingRemovals {
     /// The tasks of each removal job that has not ended, by the job's id.
@@ -196,7 +196,8 @@ impl Owner {
         });
     }
 
-    /// Acts on the outcome of a disk job the loop has taken: logs a removal, sends the low-space notice.
+    /// Acts on the outcome of a disk job the loop has taken: logs and announces a finished team removal, logs a build
+    /// directory removal, sends the low-space notice.
     pub(super) async fn disk_job_done(&mut self, joined: Result<(Id, DiskJob), JoinError>) {
         match joined {
             Ok((job, DiskJob::Target { task, outcome })) => {
