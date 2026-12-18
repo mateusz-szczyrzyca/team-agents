@@ -644,9 +644,20 @@ async fn run_check_once(
 /// The environment of a step check's command: the environment of the job, and the variables that make
 /// `tools/test-lock.sh` wait in line for the machine's test lock as a gate does, instead of refusing at once, and
 /// name the file of its wait mark. A mark path that is not UTF-8 is not added: the command check then fails on its
-/// running record, which lies in the same directory and must be a UTF-8 path too.
+/// running record, which lies in the same directory and must be a UTF-8 path too. The job's own values of these
+/// variables are dropped: the command and the watcher must agree on one value, and a duplicate would not be read the
+/// same way by both.
 fn member_lock_envs(envs: &[(String, String)], mark: &Path) -> Vec<(String, String)> {
-    let mut with_lock = envs.to_vec();
+    let managed = [
+        TEST_LOCK_WAIT_VARIABLE,
+        TEST_LOCK_PRIORITY_VARIABLE,
+        TEST_LOCK_MARK_VARIABLE,
+    ];
+    let mut with_lock: Vec<(String, String)> = envs
+        .iter()
+        .filter(|(name, _)| !managed.contains(&name.as_str()))
+        .cloned()
+        .collect();
     with_lock.push((TEST_LOCK_WAIT_VARIABLE.to_owned(), "1".to_owned()));
     with_lock.push((TEST_LOCK_PRIORITY_VARIABLE.to_owned(), CHECK_LOCK_PRIORITY.to_owned()));
     if let Some(text) = mark.to_str() {
