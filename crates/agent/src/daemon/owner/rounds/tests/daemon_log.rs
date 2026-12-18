@@ -2507,14 +2507,24 @@ async fn record_run_limits_events(observed: &mut BTreeSet<LogEvent>) {
     std::fs::write(applied_base.join("daemon/cgroup.procs"), "").unwrap();
     std::fs::write(applied_base.join("runs/cgroup.subtree_control"), "").unwrap();
 
-    let tree = crate::daemon::setup_run_limits_on_base(&home, applied_base, pid, limits, &clock, &notifier, &dispatch)
+    let prompts_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let texts =
+        agent_runtime::harness_prompts::HarnessPrompts::load(&prompts_dir, &agent_core::config::Language::default())
+            .await
+            .expect("load harness prompts");
+    let ctx = crate::daemon::RunLimitsContext {
+        home: &home,
+        clock: &clock,
+        notifier: &notifier,
+        texts: &texts,
+        dispatch: &dispatch,
+    };
+    let tree = crate::daemon::apply_run_limits_on_base(&ctx, applied_base, pid, limits)
         .await
         .expect("fake base must apply");
 
     let not_applied_base = dir.path().join("cg-missing");
-    let none =
-        crate::daemon::setup_run_limits_on_base(&home, not_applied_base, pid, limits, &clock, &notifier, &dispatch)
-            .await;
+    let none = crate::daemon::apply_run_limits_on_base(&ctx, not_applied_base, pid, limits).await;
     assert!(none.is_none());
 
     let task = TaskId::from_str("task-20261218-100000-cg01").unwrap();
