@@ -95,6 +95,9 @@ mod verify_cleanup;
 mod wakes;
 mod worker_quality;
 mod worker_result;
+mod worker_seconds;
+#[cfg(test)]
+mod worker_seconds_tests;
 mod worker_steps;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};

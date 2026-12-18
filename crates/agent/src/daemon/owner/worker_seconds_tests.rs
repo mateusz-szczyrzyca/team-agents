@@ -1,0 +1,277 @@
+//! A worker run that lasts past `[workers] seconds` is stopped by the team look and logs its cause; a limit of zero
+//! stops nothing.
+
+use std::collections::BTreeMap;
+use std::num::NonZeroU64;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use agent_core::ids::{RoundId, TaskId};
+use agent_core::state::{RoundEnd, State, StopCause};
+use agent_runtime::agentbus::{DelegationRequest, DelegationStatus, RequestId};
+use agent_runtime::run::RunVerdict;
+use tracing_subscriber::layer::SubscriberExt;
+
+use crate::daemon::owner::Owner;
+use crate::daemon::owner::fixture::{Daemon, pair_state};
+use crate::fixtures::{at, repo, task, team_id};
+
+/// The longest any wait of these tests lasts.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// Structured events produced while a test drives the owner.
+#[derive(Clone, Default)]
+struct Events(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Events {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        #[derive(Default)]
+        struct Fields(BTreeMap<String, String>);
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.insert(field.name().to_owned(), format!("{value:?}"));
+            }
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                self.0.insert(field.name().to_owned(), value.to_owned());
+            }
+        }
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        self.0.lock().unwrap().push(fields.0);
+    }
+}
+
+impl Events {
+    /// The records of the log event `name` seen so far, each with its fields.
+    fn named(&self, name: &str) -> Vec<BTreeMap<String, String>> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|fields| fields.get("event").map(String::as_str) == Some(name))
+            .cloned()
+            .collect()
+    }
+}
+
+/// The itemless round that keeps the requester's pool request admitted.
+fn round() -> RoundId {
+    "round-20261111-153001-q1w2".parse().unwrap()
+}
+
+/// A stopped coordinator and member with one open or abandoned round.
+fn state(open: bool) -> State {
+    let mut state = pair_state();
+    state.open_round(&team_id(0), round(), None, at(1)).unwrap();
+    if !open {
+        state.close_round(&round(), at(2), RoundEnd::Abandoned).unwrap();
+    }
+    state
+}
+
+/// Runs a git command in the requester's repository and checks its exit status.
+fn git(path: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .current_dir(path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+/// Writes the stand-in bus script that keeps one recovery-enabled request and records what the daemon asks it.
+fn write_bus(scripts: &Path, worktree: &Path, from_task: &TaskId) {
+    let bus = scripts.join("agentbus");
+    std::fs::write(scripts.join("worktree"), worktree.to_str().unwrap()).unwrap();
+    std::fs::write(scripts.join("from_task"), from_task.as_str()).unwrap();
+    let script = r#"#!/bin/sh
+dir=$(dirname "$0")
+status_of() { if [ -f "$dir/status" ]; then cat "$dir/status"; else printf 'queued'; fi; }
+worker_json() { if [ -s "$dir/worker" ]; then printf '"%s"' "$(cat "$dir/worker")"; else printf 'null'; fi; }
+task_json() { if [ -s "$dir/task" ]; then printf '"%s"' "$(cat "$dir/task")"; else printf 'null'; fi; }
+print_request() {
+  status=$(status_of)
+  worker=$(worker_json)
+  task=$(task_json)
+  printf '{"id":1,"from":"claude-1","from_task":"%s","repo":"team-agents","branch":"main","worktree":"%s","request":"Inspect the files","context":"","status":"%s","worker":%s,"helper_task":%s,"summary":"","recovery":true,"step":"1.1","files":[]}\n' \
+    "$(cat "$dir/from_task")" "$(cat "$dir/worktree")" "$status" "$worker" "$task"
+}
+cmd=$1
+shift
+case "$cmd" in
+  helper-get) print_request ;;
+  helper-next)
+    if [ "$(status_of)" = queued ]; then print_request; fi
+    ;;
+  helper-list)
+    status=$(status_of)
+    worker=$(worker_json)
+    printf '[{"id":1,"from":"claude-1","from_task":"%s","repo":"team-agents","branch":"main","status":"%s","worker":%s,"requires":[],"step":"1.1","request":"Inspect the files"}]\n' \
+      "$(cat "$dir/from_task")" "$status" "$worker"
+    ;;
+  helper-owned)
+    input=
+    while [ $# -gt 0 ]; do
+      if [ "$1" = --input ]; then shift; input=$1; fi
+      shift
+    done
+    printf '%s\n' "$input" >> "$dir/owned.log"
+    action=$(printf '%s' "$input" | sed -n 's/.*"action":"\([^"]*\)".*/\1/p')
+    case "$action" in
+      start)
+        printf '%s' "$(printf '%s' "$input" | sed -n 's/.*"worker":"\([^"]*\)".*/\1/p')" > "$dir/worker"
+        printf '%s' "$(printf '%s' "$input" | sed -n 's/.*"task":"\([^"]*\)".*/\1/p')" > "$dir/task"
+        printf '%s' "$(printf '%s' "$input" | sed -n 's/.*"run":"\([^"]*\)".*/\1/p')" > "$dir/run"
+        printf 'running' > "$dir/status"
+        printf '"applied"\n'
+        ;;
+      retry)
+        printf 'queued' > "$dir/status"
+        : > "$dir/worker"
+        : > "$dir/task"
+        printf '"applied"\n'
+        ;;
+      settle)
+        printf '%s' "$(printf '%s' "$input" | sed -n 's/.*"status":"\([^"]*\)".*/\1/p')" > "$dir/status"
+        printf '"applied"\n'
+        ;;
+      *) exit 2 ;;
+    esac
+    ;;
+  helper-set)
+    printf '%s\n' "$*" >> "$dir/set.log"
+    ;;
+  helper-dump) printf '[]\n' ;;
+  inv-list) printf '[]\n' ;;
+  *) exit 3 ;;
+esac
+"#;
+    std::fs::write(&bus, script).unwrap();
+    std::fs::set_permissions(&bus, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// An actual repository and held fake worker, with a request from `requester`'s task.
+fn fixture(
+    requester: u32,
+    seconds: u32,
+    tries: u32,
+    workers: &[&str],
+) -> (Daemon, tempfile::TempDir, DelegationRequest) {
+    let scripts = tempfile::tempdir().unwrap();
+    let bus = scripts.path().join("agentbus");
+    let daemon = Daemon::new(&state(true), Some(&bus));
+    let worker_tables: String = workers
+        .iter()
+        .map(|name| format!("[agents.{name}]\ncli = \"claude\"\n"))
+        .collect();
+    let worker_list: Vec<String> = workers.iter().map(|name| format!("\"{name}\"")).collect();
+    let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+    std::fs::write(
+        daemon.home.config_file(),
+        config.replace(
+            "[tiers]",
+            &format!("{worker_tables}[tiers]\nworkers = [{}]", worker_list.join(", ")),
+        ),
+    )
+    .unwrap();
+    daemon.append_config(&format!("[workers]\nseconds = {seconds}\ntries = {tries}\n"));
+    let worktree = daemon.scenario(requester, "busy");
+    git(&worktree, &["init", "-b", "main"]);
+    git(&worktree, &["add", ".fake-scenario"]);
+    git(&worktree, &["commit", "-m", "Test repository"]);
+    write_bus(scripts.path(), &worktree, &task(requester));
+    let request = DelegationRequest {
+        id: RequestId::new(NonZeroU64::MIN),
+        from: format!("claude-{requester}").parse().unwrap(),
+        from_task: task(requester),
+        repo: repo(),
+        branch: "main".parse().unwrap(),
+        worktree,
+        request: "Inspect the files".to_owned(),
+        context: String::new(),
+        status: DelegationStatus::Queued,
+        worker: None,
+        helper_task: None,
+        summary: String::new(),
+    };
+    (daemon, scripts, request)
+}
+
+/// Waits until the stand-in CLI of the pool worker task has written its arguments, so its run is going.
+async fn wait_started(daemon: &Daemon, worker_task: &TaskId) {
+    let worktree = agent_runtime::request_workspace::worktree_of(&daemon.home, &repo(), worker_task).unwrap();
+    let marker = worktree.as_path().join(".fake-args");
+    let deadline = Instant::now() + PATIENCE;
+    while !marker.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the fake worker to start"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Starts the request on `glm-1` and returns the worker's task.
+async fn dispatch(owner: &mut Owner, daemon: &Daemon, request: &DelegationRequest) -> TaskId {
+    owner
+        .try_dispatch_pool_request(&"glm-1".parse().unwrap(), request)
+        .await
+        .unwrap();
+    let worker_task = owner.serving.keys().next().unwrap().clone();
+    wait_started(daemon, &worker_task).await;
+    worker_task
+}
+
+#[test]
+fn worker_seconds_stop_cause_has_its_stable_name() {
+    assert_eq!(StopCause::WorkerSeconds.as_str(), "worker_seconds");
+    assert_eq!(StopCause::WorkerSeconds.to_string(), "worker_seconds");
+}
+
+#[tokio::test]
+async fn a_worker_run_past_its_seconds_is_stopped() {
+    let (daemon, _scripts, request) = fixture(2, 1, 1, &["glm-1"]);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    let worker_task = dispatch(&mut owner, &daemon, &request).await;
+    daemon.clock.advance(time::Duration::seconds(1));
+
+    owner.look_after(&team_id(0)).await.unwrap();
+
+    assert!(
+        owner.cancels.get(&worker_task).unwrap().is_cancelled(),
+        "the worker run past its seconds was not cancelled"
+    );
+    let joined = owner.runs.join_next_with_id().await.unwrap();
+    assert!(
+        matches!(&joined, Ok((_, Ok(RunVerdict::Interrupted { .. })))),
+        "{joined:?}"
+    );
+    owner.settle_joined(joined).await.unwrap();
+    let ended = events.named("run_ended");
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0].get("cause").map(String::as_str), Some("worker_seconds"));
+}
+
+#[tokio::test]
+async fn a_seconds_limit_of_zero_stops_no_worker() {
+    let (daemon, _scripts, request) = fixture(2, 0, 1, &["glm-1"]);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let worker_task = dispatch(&mut owner, &daemon, &request).await;
+    daemon.clock.advance(time::Duration::seconds(10));
+
+    owner.look_after(&team_id(0)).await.unwrap();
+
+    assert!(!owner.cancels.get(&worker_task).unwrap().is_cancelled());
+    assert_eq!(owner.stop_causes.get(&worker_task), None);
+    assert!(owner.in_flight.contains(&worker_task));
+    owner.runs.abort_all();
+    while let Some(joined) = owner.runs.join_next().await {
+        assert!(joined.unwrap_err().is_cancelled());
+    }
+}

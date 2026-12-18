@@ -1619,6 +1619,7 @@ fn read_stop_cause(snapshot: &Transaction<'_>, run: &RunId) -> Result<Option<Sto
             "outside_round" => Ok(StopCause::OutsideRound),
             "silent_opinion" => Ok(StopCause::SilentOpinion),
             "investigation" => Ok(StopCause::Investigation),
+            "worker_seconds" => Ok(StopCause::WorkerSeconds),
             _ => Err(Row_::of(table, run.as_str()).rule("cause", "a stop cause must name a harness stop")),
         })
         .transpose()

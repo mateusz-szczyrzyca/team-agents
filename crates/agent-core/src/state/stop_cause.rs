@@ -19,6 +19,8 @@ pub enum StopCause {
     SilentOpinion,
     /// An investigation was stopped.
     Investigation,
+    /// A worker's run lasted past `[workers] seconds`.
+    WorkerSeconds,
 }
 
 impl StopCause {
@@ -34,6 +36,7 @@ impl StopCause {
             Self::OutsideRound => "outside_round",
             Self::SilentOpinion => "silent_opinion",
             Self::Investigation => "investigation",
+            Self::WorkerSeconds => "worker_seconds",
         }
     }
 }
