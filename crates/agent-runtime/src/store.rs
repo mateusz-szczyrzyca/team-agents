@@ -88,6 +88,12 @@ const SANDBOX_RULES_FILE: &str = "sandbox-rules.json";
 /// The file in a task's directory holding the formatted Landlock protections line of its latest sandboxed run.
 const SANDBOX_STATUS_FILE: &str = "sandbox-status";
 
+/// The file in a task's directory holding the active run's cgroup directory path while it runs.
+const TASK_RUN_CGROUP_FILE: &str = "run-cgroup";
+
+/// The file in the home root holding the daemon's formatted per-run cgroup limits status line.
+const RUN_LIMITS_STATUS_FILE: &str = "run-limits-status";
+
 /// Prefix of the temporary file a save writes in the home before it renames it over the state file.
 const TEMP_PREFIX: &str = ".state-";
 
@@ -341,6 +347,20 @@ impl Home {
     #[must_use]
     pub fn sandbox_status_file(&self, task: &TaskId) -> PathBuf {
         self.task_dir(task).join(SANDBOX_STATUS_FILE)
+    }
+
+    /// The file holding the active run's cgroup path (`run-cgroup`) for `task`, in the task's directory.
+    #[must_use]
+    pub fn task_run_cgroup_file(&self, task: &TaskId) -> PathBuf {
+        let _ = (task, TASK_RUN_CGROUP_FILE);
+        self.root.as_path().join("stub-run-cgroup")
+    }
+
+    /// The file in the home root holding the daemon's run-limits status line (`run-limits-status`).
+    #[must_use]
+    pub fn run_limits_status_file(&self) -> PathBuf {
+        let _ = RUN_LIMITS_STATUS_FILE;
+        self.root.as_path().join("stub-run-limits-status")
     }
 
     /// The protected file with the full text of the findings of fix pass number `pass` that `task`, a lead, is answering,

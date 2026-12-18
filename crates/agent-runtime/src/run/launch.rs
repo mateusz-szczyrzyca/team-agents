@@ -384,9 +384,30 @@ pub(super) async fn prepare_with_git(
     sandbox_ctx: Option<&SandboxRunContext>,
     kernel_support: Option<crate::sandbox::KernelSupport>,
 ) -> Result<Launch, RunError> {
+    prepare_with_git_and_cgroup(parts, job, git, account, sandbox_ctx, kernel_support, None).await
+}
+
+/// Makes `job` ready using `git` and an optional per-run cgroup directory.
+pub(super) async fn prepare_with_git_and_cgroup(
+    parts: &EngineParts,
+    job: &RunJob,
+    git: &Git,
+    account: Option<&AccountName>,
+    sandbox_ctx: Option<&SandboxRunContext>,
+    kernel_support: Option<crate::sandbox::KernelSupport>,
+    cgroup_dir: Option<&Path>,
+) -> Result<Launch, RunError> {
     let mut launch = prepare_unsandboxed_with_git(parts, job, git, account).await?;
-    launch.settings_plan =
-        sandbox::apply_sandbox_with_git(parts, job, git, sandbox_ctx, kernel_support, &mut launch.process).await?;
+    launch.settings_plan = sandbox::apply_sandbox_and_cgroup_with_git(
+        parts,
+        job,
+        git,
+        sandbox_ctx,
+        kernel_support,
+        cgroup_dir,
+        &mut launch.process,
+    )
+    .await?;
     Ok(launch)
 }
 

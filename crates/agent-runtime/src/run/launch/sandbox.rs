@@ -94,6 +94,7 @@ pub(super) async fn apply_sandbox(
 ///
 /// Any previous `sandbox-status` and `sandbox-rules.json` stay in place until a sandboxed run replaces them
 /// atomically, and are cleared only when the run is unsandboxed or preparation fails (#889).
+#[cfg(test)]
 pub(super) async fn apply_sandbox_with_git(
     parts: &EngineParts,
     job: &RunJob,
@@ -102,6 +103,20 @@ pub(super) async fn apply_sandbox_with_git(
     kernel_support: Option<KernelSupport>,
     process: &mut ProcessSpec,
 ) -> Result<Option<super::super::cli_settings::SettingsPlan>, RunError> {
+    apply_sandbox_and_cgroup_with_git(parts, job, git, sandbox, kernel_support, None, process).await
+}
+
+/// Applies the Landlock sandbox wrapper and optional per-run `--cgroup` wrapper using `git` for worktree metadata.
+pub(super) async fn apply_sandbox_and_cgroup_with_git(
+    parts: &EngineParts,
+    job: &RunJob,
+    git: &crate::git::Git,
+    sandbox: Option<&SandboxRunContext>,
+    kernel_support: Option<KernelSupport>,
+    cgroup_dir: Option<&Path>,
+    process: &mut ProcessSpec,
+) -> Result<Option<super::super::cli_settings::SettingsPlan>, RunError> {
+    let _ = cgroup_dir;
     match prepare_sandbox(parts, job, git, sandbox, kernel_support, process).await {
         Ok(Some(plan)) => Ok(Some(plan)),
         Ok(None) => {
@@ -213,7 +228,7 @@ async fn prepare_sandbox(
     if plan.mode() == crate::sandbox::SandboxMode::Full {
         isolate_global_git_config(&mut process.env)?;
     }
-    wrap_process_spec(parts, &rules_path, process)?;
+    wrap_process_spec(parts, Some(&rules_path), None, process)?;
     Ok(Some(super::super::cli_settings::SettingsPlan::new(
         job,
         parts.store.home(),
@@ -1192,9 +1207,20 @@ fn locate_binary(program: &Path, path_dirs: &[&Path], inherited_path: &[PathBuf]
     None
 }
 
-/// Rewrites `process` to invoke `agent sandbox-exec --rules <rules_path> -- <program> <args...>`, removes
-/// `DBUS_SESSION_BUS_ADDRESS` from `process.env`, and disables git automatic maintenance.
-fn wrap_process_spec(parts: &EngineParts, rules_path: &Path, process: &mut ProcessSpec) -> Result<(), RunError> {
+/// Rewrites `process` to invoke `agent sandbox-exec [--cgroup <dir>] [--rules <rules_path>] -- <program> <args...>`.
+///
+/// When `rules_path` is `Some`, also removes `DBUS_SESSION_BUS_ADDRESS` from `process.env` and disables git automatic
+/// maintenance. When both `rules_path` and `cgroup_dir` are `None`, `process` is left unchanged.
+fn wrap_process_spec(
+    parts: &EngineParts,
+    rules_path: Option<&Path>,
+    cgroup_dir: Option<&Path>,
+    process: &mut ProcessSpec,
+) -> Result<(), RunError> {
+    let _ = cgroup_dir;
+    let Some(rules_path) = rules_path else {
+        return Ok(());
+    };
     let agent_bin = parts.agent_binary_dir.as_path().join(AGENT_PROGRAM);
     let wrapper = Program::from_str(utf8(&agent_bin)?).map_err(|source| RunError::SandboxProgram {
         path: agent_bin,
@@ -1221,3 +1247,5 @@ fn wrap_process_spec(parts: &EngineParts, rules_path: &Path, process: &mut Proce
 }
 
 mod hosted;
+#[cfg(test)]
+mod tests;

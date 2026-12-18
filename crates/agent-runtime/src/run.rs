@@ -277,6 +277,14 @@ pub enum RunError {
         /// The credential lifecycle failure.
         source: crate::control_tokens::TokenError,
     },
+    /// Creating or configuring the run's cgroup directory failed before spawn.
+    #[error("cannot create cgroup for {task}")]
+    CgroupCreate {
+        /// The task whose run cgroup could not be created.
+        task: TaskId,
+        /// The cgroup setup failure.
+        source: crate::cgroup::CreateRunError,
+    },
     /// The adapter cannot build the run.
     #[error("cannot build the run of {task}")]
     Build {
@@ -618,6 +626,8 @@ pub struct RunEngine {
     prompts_dir: Option<PathBuf>,
     /// Shared daemon factory binding task worktree Git commands to recorded creation identities.
     task_git: Option<crate::git::task::TaskGit>,
+    /// Active cgroup v2 tree used to isolate each run when `[limits] run_*` limits are applied.
+    cgroup_tree: Option<Arc<crate::cgroup::CgroupTree>>,
 }
 
 impl RunEngine {
@@ -634,7 +644,15 @@ impl RunEngine {
             kernel_support: None,
             prompts_dir: None,
             task_git: None,
+            cgroup_tree: None,
         }
+    }
+
+    /// The same engine, isolating every run in a per-run cgroup under `tree`.
+    #[must_use]
+    pub fn with_cgroup_tree(mut self, tree: Arc<crate::cgroup::CgroupTree>) -> Self {
+        self.cgroup_tree = Some(tree);
+        self
     }
 
     /// The same engine, using `support` as the Landlock kernel probe result instead of probing the running host.
