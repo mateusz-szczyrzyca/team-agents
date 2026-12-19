@@ -95,7 +95,7 @@ fn security_defaults_to_off_with_the_default_paths_and_document() {
             .paths()
             .as_slice()
             .iter()
-            .map(|p| p.as_str())
+            .map(crate::repo_path::PathPattern::as_str)
             .collect::<Vec<_>>(),
         PATHS
     );
@@ -198,7 +198,15 @@ fn security_refuses_an_empty_document_even_when_off() {
 fn the_template_has_the_security_section_at_its_defaults() {
     let template = include_str!("../../../../../config/agents.example.toml");
     assert!(template.contains("[security]"));
-    let value: toml::Value = toml::from_str(template).unwrap();
+    let example = template
+        .lines()
+        .skip_while(|line| *line != "# [security]")
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.strip_prefix("# "))
+        .filter(|line| line.starts_with('[') || line.contains(" = ") || line.starts_with("    ") || *line == "]")
+        .collect::<Vec<_>>()
+        .join("\n");
+    let value: toml::Value = toml::from_str(&example).unwrap();
     assert_eq!(value["security"]["check"].as_str(), Some("off"));
     assert_eq!(value["security"]["agents"].as_array().unwrap().len(), 0);
     assert_eq!(
