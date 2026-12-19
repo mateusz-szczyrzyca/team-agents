@@ -636,6 +636,8 @@ pub struct RunEngine {
     task_git: Option<crate::git::task::TaskGit>,
     /// Active cgroup v2 tree used to isolate each run when `[limits] run_*` limits are applied.
     cgroup_tree: Option<Arc<crate::cgroup::CgroupTree>>,
+    /// Most recent cgroup limit hit per task, taken once by the daemon when settling the finished run.
+    run_limit_hits: Arc<Mutex<BTreeMap<TaskId, agent_core::cgroup::RunLimitHit>>>,
 }
 
 impl RunEngine {
@@ -653,6 +655,7 @@ impl RunEngine {
             prompts_dir: None,
             task_git: None,
             cgroup_tree: None,
+            run_limit_hits: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -706,6 +709,16 @@ impl RunEngine {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         )
+    }
+
+    /// Takes the cgroup limit hit recorded for the most recent finished run of `task`, if any.
+    #[must_use]
+    pub fn take_run_limit_hit(&self, task: &TaskId) -> Option<agent_core::cgroup::RunLimitHit> {
+        // A poisoned lock still holds consistent data: the map is only inserted into and removed from per task.
+        self.run_limit_hits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(task)
     }
 
     /// Enables credentials only for run processes, with authority scoped to their lifetime.
@@ -1031,13 +1044,24 @@ impl RunEngine {
         }
     }
 
-    /// Removes the task's active cgroup marker and tears down `run_cgroup`; failures are logged without changing the run result.
-    async fn finish_run_cgroup(&self, job: &RunJob, run_cgroup: crate::cgroup::RunCgroup) {
+    /// Removes the task's active cgroup marker and tears down `run_cgroup`; returns event counts read before
+    /// teardown, logging failures without changing the run result.
+    async fn finish_run_cgroup(
+        &self,
+        job: &RunJob,
+        run_cgroup: crate::cgroup::RunCgroup,
+    ) -> Option<crate::cgroup::RunCgroupEvents> {
         self.remove_run_cgroup_marker(job, "failed to remove active run cgroup marker")
             .await;
-        match tokio::task::spawn_blocking(move || run_cgroup.finish()).await {
-            Ok(Ok(_events)) => {}
-            Ok(Err(error)) => {
+        match tokio::task::spawn_blocking(move || {
+            let events = run_cgroup.read_events();
+            let finish_result = run_cgroup.finish();
+            (events, finish_result)
+        })
+        .await
+        {
+            Ok((_, Ok(events))) => Some(events),
+            Ok((events, Err(error))) => {
                 tracing::warn!(
                     event = agent_core::log::LogEvent::RunCgroupFailed.as_str(),
                     task = %job.task,
@@ -1045,6 +1069,7 @@ impl RunEngine {
                     error = %crate::process::error_chain(&error),
                     "failed to finish run cgroup"
                 );
+                Some(events)
             }
             Err(error) => {
                 tracing::warn!(
@@ -1054,6 +1079,67 @@ impl RunEngine {
                     error = %crate::process::error_chain(&error),
                     "run cgroup finish task failed"
                 );
+                None
+            }
+        }
+    }
+
+    /// Stores `hit` in memory for the daemon and writes or clears `tasks/<task>/run-limit-hit` for `agent status`.
+    async fn record_run_limit_hit(&self, job: &RunJob, hit: Option<agent_core::cgroup::RunLimitHit>) {
+        {
+            let mut hits = self
+                .run_limit_hits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match hit {
+                Some(hit) => {
+                    hits.insert(job.task.clone(), hit);
+                }
+                None => {
+                    hits.remove(&job.task);
+                }
+            }
+        }
+        let path = self.parts.store.home().task_run_limit_hit_file(&job.task);
+        match hit {
+            Some(hit) => {
+                if let Some(parent) = path.parent()
+                    && let Err(error) = tokio::fs::create_dir_all(parent).await
+                {
+                    tracing::warn!(
+                        event = agent_core::log::LogEvent::RunCgroupFailed.as_str(),
+                        task = %job.task,
+                        run = %job.run,
+                        path = %parent.display(),
+                        error = %error,
+                        "failed to create directory for run limit hit marker"
+                    );
+                    return;
+                }
+                if let Err(error) = tokio::fs::write(&path, format!("{}\n", hit.message())).await {
+                    tracing::warn!(
+                        event = agent_core::log::LogEvent::RunCgroupFailed.as_str(),
+                        task = %job.task,
+                        run = %job.run,
+                        path = %path.display(),
+                        error = %error,
+                        "failed to write run limit hit marker"
+                    );
+                }
+            }
+            None => {
+                if let Err(error) = tokio::fs::remove_file(&path).await
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(
+                        event = agent_core::log::LogEvent::RunCgroupFailed.as_str(),
+                        task = %job.task,
+                        run = %job.run,
+                        path = %path.display(),
+                        error = %error,
+                        "failed to remove stale run limit hit marker"
+                    );
+                }
             }
         }
     }
@@ -1068,6 +1154,8 @@ impl RunEngine {
         hold: &WatchdogHold,
     ) -> Result<RunVerdict, RunError> {
         let git = self.git_for(&job);
+        // Clear any stale limit-hit marker before the new run starts (also covers `create_run_cgroup` errors).
+        self.record_run_limit_hit(&job, None).await;
         let run_cgroup = self.create_run_cgroup(&job).await?;
         let cgroup_dir = run_cgroup.as_ref().map(crate::cgroup::RunCgroup::path);
         let result = async {
@@ -1121,8 +1209,20 @@ impl RunEngine {
             result
         }
         .await;
-        if let Some(cgroup) = run_cgroup {
-            self.finish_run_cgroup(&job, cgroup).await;
+        let cgroup_events = if let Some(cgroup) = run_cgroup {
+            self.finish_run_cgroup(&job, cgroup).await
+        } else {
+            None
+        };
+        if let Ok(RunVerdict::Finished(ref finished)) = result {
+            let limit_hit = agent_core::cgroup::run_limit_hit(
+                finished.finish.exit,
+                cgroup_events,
+                self.parts.config.limits().run_limits(),
+            );
+            self.record_run_limit_hit(&job, limit_hit).await;
+        } else {
+            self.record_run_limit_hit(&job, None).await;
         }
         result
     }

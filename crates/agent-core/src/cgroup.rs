@@ -373,3 +373,63 @@ pub fn parse_memory_oom_kill(text: &str) -> Result<u64, CgroupParseError> {
 pub fn parse_pids_max_events(text: &str) -> Result<u64, CgroupParseError> {
     parse_event_count(text, "max")
 }
+
+/// Event counts read from a run cgroup before teardown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunCgroupEvents {
+    /// `oom_kill` count from `memory.events`, when readable.
+    pub oom_kill: Option<u64>,
+    /// `max` count from `pids.events`, when readable.
+    pub pids_max: Option<u64>,
+}
+
+/// Which configured cgroup resource limit a run hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunLimitHit {
+    /// The run ended by a signal while its cgroup's `memory.events` `oom_kill` count went up.
+    Memory {
+        /// Configured `[limits] run_memory_max_mib`, in MiB.
+        limit_mib: u64,
+    },
+    /// The run's cgroup `pids.events` `max` count went up.
+    Processes {
+        /// Configured `[limits] run_tasks_max`.
+        limit_tasks: u64,
+    },
+}
+
+impl RunLimitHit {
+    /// Human-readable cause sentence shown in the run's end log, task notice, and `agent status <task>`.
+    #[must_use]
+    pub fn message(self) -> String {
+        match self {
+            Self::Memory { limit_mib } => format!("the run went over its memory limit of {limit_mib} MiB"),
+            Self::Processes { limit_tasks } => format!("the run reached its limit of {limit_tasks} processes"),
+        }
+    }
+}
+
+/// Decides whether a run hit its configured memory or process cgroup limit from how the process exited and
+/// the event counts read before cgroup teardown.
+#[must_use]
+pub fn run_limit_hit(
+    exit: crate::decide::outcome::ExitStatus,
+    events: Option<RunCgroupEvents>,
+    limits: RunLimits,
+) -> Option<RunLimitHit> {
+    let events = events?;
+    if exit == crate::decide::outcome::ExitStatus::Signal
+        && limits.memory_max_mib > 0
+        && events.oom_kill.is_some_and(|count| count > 0)
+    {
+        return Some(RunLimitHit::Memory {
+            limit_mib: limits.memory_max_mib,
+        });
+    }
+    if limits.tasks_max > 0 && events.pids_max.is_some_and(|count| count > 0) {
+        return Some(RunLimitHit::Processes {
+            limit_tasks: limits.tasks_max,
+        });
+    }
+    None
+}

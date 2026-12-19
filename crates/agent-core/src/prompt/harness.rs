@@ -190,6 +190,8 @@ pub enum HarnessPrompt {
     NoticeLowDisk,
     /// The notification that per-run cgroup resource limits could not be applied at daemon start.
     NoticeRunLimitsNotApplied,
+    /// The notification that a run hit its configured memory or process cgroup limit.
+    NoticeRunLimitHit,
     /// The removal of a team, its backup and released bytes.
     NoticeTeamRemoved,
     /// A run of a task outside an open round was refused or stopped.
@@ -348,6 +350,7 @@ impl HarnessPrompt {
         Self::NoticeAccountHeld,
         Self::NoticeLowDisk,
         Self::NoticeRunLimitsNotApplied,
+        Self::NoticeRunLimitHit,
         Self::NoticeTeamRemoved,
         Self::NoticeRunOutsideRound,
         Self::NoticeRunOutsideRoundNone,
@@ -699,6 +702,11 @@ impl HarnessPrompt {
                 "harness/run/notice-run-limits-not-applied.md",
                 Audience::Human,
                 &["reason", "limits"],
+            ),
+            Self::NoticeRunLimitHit => PromptSpec::new(
+                "harness/run/notice-run-limit-hit.md",
+                Audience::Human,
+                &["agent", "task", "reason"],
             ),
             Self::NoticeDiskWait => {
                 PromptSpec::new("harness/run/notice-disk-wait.md", Audience::Human, &["free", "min"])

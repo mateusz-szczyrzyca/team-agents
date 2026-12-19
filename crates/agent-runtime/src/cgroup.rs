@@ -103,20 +103,22 @@ pub struct RunCgroup {
     dir: PathBuf,
 }
 
-/// Event counts read from a run cgroup before teardown.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct RunCgroupEvents {
-    /// `oom_kill` count from `memory.events`, when readable.
-    pub oom_kill: Option<u64>,
-    /// `max` count from `pids.events`, when readable.
-    pub pids_max: Option<u64>,
-}
+pub use agent_core::cgroup::RunCgroupEvents;
 
 impl RunCgroup {
     /// Path to this run's cgroup directory.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.dir
+    }
+
+    /// Reads `memory.events` (`oom_kill`) and `pids.events` (`max`) from this run's cgroup directory.
+    #[must_use]
+    pub fn read_events(&self) -> RunCgroupEvents {
+        RunCgroupEvents {
+            oom_kill: read_optional_event(&self.dir.join("memory.events"), parse_memory_oom_kill),
+            pids_max: read_optional_event(&self.dir.join("pids.events"), parse_pids_max_events),
+        }
     }
 
     /// Reads event counts, writes `1` to `cgroup.kill`, waits for `populated 0`, and removes the directory.
@@ -133,10 +135,7 @@ impl RunCgroup {
 
     /// Internal teardown implementation using `ops` for filesystem removal and polling.
     fn finish_with_fs(self, ops: &mut impl CgroupFs, max_polls: usize) -> Result<RunCgroupEvents, FinishRunError> {
-        let events = RunCgroupEvents {
-            oom_kill: read_optional_event(&self.dir.join("memory.events"), parse_memory_oom_kill),
-            pids_max: read_optional_event(&self.dir.join("pids.events"), parse_pids_max_events),
-        };
+        let events = self.read_events();
         let kill_path = self.dir.join("cgroup.kill");
         fs::write(&kill_path, "1\n").map_err(|source| finish_io(&kill_path, "write cgroup.kill", source))?;
         wait_unpopulated(&self.dir, max_polls, ops)?;
