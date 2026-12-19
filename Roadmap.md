@@ -23,7 +23,15 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 | C — scoped GitHub tokens | agents get read-only GitHub access or none; only the daemon pushes, with its own token | live since 17.12 (`agent_access = "read"`) |
 | D — per-run resource limits | the daemon gives each run its own cgroup (no systemd) with limits of memory, CPU and processes; a run killed by a limit says so | live since 19.12 (PRs #1003, #1005, #1008; `[limits] run_*`) |
 
-- The 8-hour watch after D starts with the first team that runs under the limits; no team runs at the moment.
+- The 8-hour watch after D runs with the bugfix team below, the first team under the limits.
+
+## Bugfix team: #734, #879, #1012
+
+| Item | Issue | What changes |
+|---|---|---|
+| 1.1 | #734 | a round that waits for a gate the harness runs itself is not taken for asleep: no lead wake-ups, no false notice |
+| 2.1 | #879 | the human's "stop" answer after a member's last step gives its work to the lead only where the lead can use it |
+| 3.1 | #1012 | a team's removal also deletes the task directories of the pool workers that worked for it |
 
 # Planned
 
@@ -77,7 +85,6 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 | Runs and takeovers | #473, #293, #201, #226, #216 |
 | Rounds | #462, #418, #407, #466, #202, #204, #454 |
 | Questions | #211 (two parts), #298, #199 |
-| Workers | #1012 (a team's removal leaves its workers' task directories) |
 | To close after a live check | #509 (PR #693, #701), #847 (a live step check that reuses the warm build), #1007 (PR #1010: an item change gives its worker steps) |
 
 # Future
