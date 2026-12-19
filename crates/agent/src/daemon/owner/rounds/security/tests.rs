@@ -749,3 +749,37 @@ async fn a_block_at_the_fix_pass_limit_asks_the_human_as_today() {
     assert_eq!(check_of(&owner).state, SecurityState::Blocked);
     assert_eq!(Owner::security_check_obligation(item), Some(Obligation::Human));
 }
+
+#[tokio::test]
+async fn any_other_answer_refuses_and_starts_a_fix_pass() {
+    let (mut owner, _sinks, _tip) = running_check().await;
+    start_ledger(&mut owner);
+    let located = owner.locate(&task(20)).unwrap();
+    owner
+        .security_ended(&task(20), &located, Some(ASK_REPORT))
+        .await
+        .unwrap();
+    let question = asked_question(&owner);
+
+    let request = AnswerRequest {
+        task: task(20),
+        number: question,
+        answers: answers(&[(1, "b")]),
+    };
+    let reply = owner.answer_request(&Client::Cli, request).await.unwrap();
+    let Ok(_) = reply else {
+        panic!("the human's answer is refused: {reply:?}");
+    };
+
+    assert_eq!(check_of(&owner).state, SecurityState::Refused);
+    let item = item_1_1(&owner);
+    assert!(matches!(item.phase(), ItemPhase::Fixing { .. }), "{:?}", item.phase());
+    let [pass] = item.fix_passes() else {
+        panic!("one fix pass, got {:?}", item.fix_passes());
+    };
+    assert_eq!(pass.requested_by.iter().map(|review| review.task.clone()).collect::<Vec<_>>(), vec![task(20)]);
+    let [recorded] = item.findings().unwrap().entries() else {
+        panic!("one finding, got {:?}", item.findings().unwrap().entries());
+    };
+    assert_eq!(recorded.finding.place, "crates/agent/src/x.rs:3");
+}
