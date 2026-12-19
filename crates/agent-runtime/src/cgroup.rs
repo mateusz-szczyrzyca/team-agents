@@ -103,14 +103,7 @@ pub struct RunCgroup {
     dir: PathBuf,
 }
 
-/// Event counts read from a run cgroup before teardown.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct RunCgroupEvents {
-    /// `oom_kill` count from `memory.events`, when readable.
-    pub oom_kill: Option<u64>,
-    /// `max` count from `pids.events`, when readable.
-    pub pids_max: Option<u64>,
-}
+pub use agent_core::cgroup::RunCgroupEvents;
 
 impl RunCgroup {
     /// Path to this run's cgroup directory.

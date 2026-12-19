@@ -703,7 +703,11 @@ impl HarnessPrompt {
                 Audience::Human,
                 &["reason", "limits"],
             ),
-            Self::NoticeRunLimitHit => PromptSpec::new("harness/run/notice-run-limit-hit.md", Audience::Human, &[]),
+            Self::NoticeRunLimitHit => PromptSpec::new(
+                "harness/run/notice-run-limit-hit.md",
+                Audience::Human,
+                &["agent", "task", "reason"],
+            ),
             Self::NoticeDiskWait => {
                 PromptSpec::new("harness/run/notice-disk-wait.md", Audience::Human, &["free", "min"])
             }
