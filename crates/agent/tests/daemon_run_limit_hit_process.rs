@@ -241,7 +241,7 @@ mod daemon_run_limit_hit_process {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
-    /// Fake CLI that allocates 128 MiB of touched memory when `AGENT_TEST_OOM=1` (exceeding a tiny `run_memory_max_mib`),
+    /// Fake CLI that allocates 128 MiB of touched memory when `trigger_oom` is `true` (exceeding a tiny `run_memory_max_mib`),
     /// or delegates to `fake-claude.sh` otherwise.
     fn install_oom_alloc_cli(path: &Path, fake_claude: &str, trigger_oom: bool) {
         let body = if trigger_oom {
