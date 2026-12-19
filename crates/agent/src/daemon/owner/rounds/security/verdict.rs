@@ -14,7 +14,8 @@ use agent_core::questions::QuestionsFile;
 use agent_core::review_findings::{Finding, Report, Severity};
 use agent_core::security_verdict::{self, SecurityFinding, SecurityReport, SecurityReportProblem, SecurityVerdict};
 use agent_core::state::{
-    IdleCause, ItemPhase, PullRequest, Review, ReviewOutcome, SecurityCheckState, SecurityState, StopCause, Timestamp,
+    IdleCause, ItemPhase, ItemProgress, PullRequest, Review, ReviewOutcome, SecurityCheckState, SecurityState,
+    StopCause, Timestamp,
 };
 use agent_core::status::{ItemStatus, ReviewVerdict, TaskStatus};
 use agent_runtime::process::error_chain;
@@ -27,9 +28,11 @@ use crate::daemon::owner::start::next_number;
 use crate::daemon::owner::{Asked, QuestionOrigin};
 use crate::daemon::team::Why;
 
-/// The pass a security checker's report is kept under: one report per pull request in this part, so the pass is the
-/// first one.
-pub(super) const SECURITY_PASS: u32 = 0;
+/// The pass a security checker's report is kept under: the number of review passes the item completed before the pass
+/// this report asks for, which is the pass the lead's fix-pass prompt reads.
+pub(super) fn report_pass(progress: &ItemProgress) -> u32 {
+    count(progress.completed_review_passes())
+}
 
 /// How many correction runs an unreadable report gets before the human is asked: one.
 const SECURITY_CORRECTIONS: u32 = 1;
@@ -54,11 +57,21 @@ impl Owner {
             return Ok(());
         };
         let now = Timestamp::now(&self.parts.clock).map_err(OwnerError::from)?;
+        let pass = self
+            .parts
+            .state
+            .team(&located.team)
+            .and_then(|team| team.item(id))
+            .map(report_pass)
+            .ok_or_else(|| OwnerError::LostItem {
+                team: located.team.clone(),
+                item: id,
+            })?;
         let parsed = match message {
             Some(text) => {
                 self.parts
                     .store
-                    .save_review_report(task, pr.number, SECURITY_PASS, text)
+                    .save_review_report(task, pr.number, pass, text)
                     .await?;
                 security_verdict::parse(text)
             }
@@ -404,10 +417,20 @@ impl Owner {
         else {
             return Ok(());
         };
+        let pass = self
+            .parts
+            .state
+            .team(&located.team)
+            .and_then(|team| team.item(id))
+            .map(report_pass)
+            .ok_or_else(|| OwnerError::LostItem {
+                team: located.team.clone(),
+                item: id,
+            })?;
         let text = self
             .parts
             .store
-            .load_review_report(&task, pr.number, SECURITY_PASS)
+            .load_review_report(&task, pr.number, pass)
             .await?;
         let findings = refused_findings(text.as_deref());
         if self.send_back_for_security(located, id, &check, &pr, &findings, now)? {
