@@ -813,3 +813,31 @@ async fn an_unreadable_report_gets_one_correction_then_asks_the_human() {
         check_of(&owner).state
     );
 }
+
+#[tokio::test]
+async fn a_failed_checker_is_replaced_by_another_agent() {
+    let daemon = approved("always");
+    daemon.configure("[investigators.inv-2]\ncli = \"claude\"\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    let first = check_of(&owner);
+    let first_task = first.task.clone().unwrap();
+    {
+        let (_, mut checker) = owner.parts.state.find_task_mut(&first_task).unwrap();
+        checker.transition(TaskStatus::Running).unwrap();
+        checker.transition(TaskStatus::Failed).unwrap();
+    }
+
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+
+    let second = check_of(&owner);
+    assert_eq!(second.state, SecurityState::Running);
+    assert_ne!(second.task, Some(first_task), "the failed checker is replaced");
+    assert_ne!(second.agent, first.agent, "the replacement is another agent");
+}
