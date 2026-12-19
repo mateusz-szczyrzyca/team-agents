@@ -1047,3 +1047,33 @@ async fn a_refused_missing_document_question_keeps_the_diagnostic() {
         recorded.finding.text
     );
 }
+
+#[tokio::test]
+async fn a_failed_agent_is_not_chosen_again_while_another_is_free() {
+    let daemon = approved("always");
+    daemon.configure("[investigators.inv-2]\ncli = \"claude\"\n");
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let config = &owner.parts.settings.config;
+    let state = &owner.parts.state;
+    let item: agent_core::ids::ItemId = "1.1".parse().unwrap();
+    let first = crate::daemon::review::security_checker(
+        state,
+        config,
+        &team_id(0),
+        item,
+        at(0),
+        &std::collections::BTreeSet::new(),
+    )
+    .expect("a free checker");
+    let failed: std::collections::BTreeSet<agent_core::ids::AgentName> =
+        std::collections::BTreeSet::from([first.name.as_str().parse().unwrap()]);
+
+    let second = crate::daemon::review::security_checker(state, config, &team_id(0), item, at(0), &failed)
+        .expect("another free checker");
+
+    assert_ne!(
+        second.name.as_str(),
+        first.name.as_str(),
+        "the agent that already failed is not chosen again"
+    );
+}
