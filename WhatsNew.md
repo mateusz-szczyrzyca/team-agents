@@ -9,6 +9,24 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.392.0 — 19.12.2026 — PR #1017
+
+### Bug fixes
+- [agent] Removing a team, by `agent remove` or as idle, also deletes the task directories of the pool workers that worked for it; before, they stayed in `tasks/` for good.
+
+## agent-core 0.327.0 — 19.12.2026 — PR #1020
+
+### Enhancements
+- [agent-core] The harness reads a security checker's answer in a fixed form — `SECURITY VERDICT: PASS`, `ASK HUMAN` or `BLOCK`, each finding as `FINDING S<n> [T<n>] <file>:<line>` — and has the texts of the security check's request, correction and question; no run is asked for a security check by this version.
+
+## agent-core 0.326.0 — 19.12.2026 — PR #1021
+
+### Configuration
+- [agent-core] new: `[security] check` (default `"off"`) — `"always"` or `"paths"` asks one investigator to check an approved pull request for security before the merge.
+- [agent-core] new: `[security] paths` (default: the sandbox, container, control-socket, GitHub, secrets, git-boundary, judges, bus, prompts and build-time paths) — with `check = "paths"`, only a pull request touching one of them is checked.
+- [agent-core] new: `[security] agents` (default empty: any free investigator) — the agents that may do the security check.
+- [agent-core] new: `[security] document` (default `security/security-threats.md` under AGENTS_HOME) — the threat document the security checker reads.
+
 ## agent 0.391.0 — 19.12.2026 — PR #1016
 
 ### Bug fixes

@@ -10,13 +10,14 @@ use std::str::FromStr;
 
 use agent_core::config::{AbsolutePath, EnvName, RepoName};
 use agent_core::ids::{AgentName, BranchName, TaskId, TeamId};
+use agent_core::kinds::Role;
 use agent_core::prompt::{HarnessPrompt, Variables};
 use agent_core::protocol::{Client, Failure, FailureKind, Removal, RemoveRequest, Reply, Target};
-use agent_core::state::CommitId;
-use agent_core::state::{ItemPhase, Team, WakeDelivery};
+use agent_core::state::{CommitId, ItemPhase, StopCause, Team, WakeDelivery};
 use agent_runtime::disk::directory_size;
 use agent_runtime::git::{CommitIdentity, DeleteMode, Git, RemoveMode, Revision, StatusEntry, TreeState};
 use agent_runtime::github::{PullRequestUpdate, RepoSlug, StateChange};
+use agent_runtime::history::Reader;
 use agent_runtime::process::error_chain;
 use agent_runtime::store::Home;
 
@@ -65,6 +66,20 @@ pub(super) enum Measurement {
     AtDeletion,
 }
 
+/// Why the pool workers' tasks of a team could not be read from the history.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ReadError {
+    /// Opening or querying the history failed.
+    #[error(transparent)]
+    History(#[from] agent_runtime::history::ReadError),
+    /// The blocking reader task failed to finish.
+    #[error("the history reader task did not finish")]
+    Join {
+        /// What tokio said.
+        source: tokio::task::JoinError,
+    },
+}
+
 /// What a removal finds on disk before it reads anything: the worktrees and the task directories that exist, and
 /// the check build directory of every task (a marker may be there without one).
 struct RemovalDirs {
@@ -74,6 +89,8 @@ struct RemovalDirs {
     task_dirs: Vec<(TaskId, PathBuf)>,
     /// The check build directories of the team's tasks.
     check_builds: Vec<(TaskId, PathBuf)>,
+    /// What locating the directories could not include, such as an unreadable history.
+    notes: Vec<String>,
 }
 
 /// A removal whose state and bus are done inline: what to delete, the reply so far, and the checkout git runs in.
@@ -374,11 +391,13 @@ impl Owner {
             return Ok(Err(not_found(&request.team)));
         };
         let tasks = tasks_of(team);
+        let pool_workers = self.active_pool_workers_of(&request.team, &tasks);
         while let Some(joined) = self.gate_answers.try_join_next_with_id() {
             self.gate_answer_done(joined)?;
         }
         let running: Vec<TaskId> = tasks
             .iter()
+            .chain(&pool_workers)
             .filter(|task| {
                 self.in_flight.contains(*task)
                     || self.parked.contains_key(*task)
@@ -391,11 +410,18 @@ impl Owner {
             })
             .cloned()
             .collect();
-        let stopped = match self.settle_removal(client, request, &tasks, running).await? {
+        let stopped = match self
+            .settle_removal(client, request, &tasks, &pool_workers, running)
+            .await?
+        {
             Ok(stopped) => stopped,
             Err(failure) => return Ok(Err(failure)),
         };
-        while tasks.iter().any(|task| self.pending_removals.contains(task)) {
+        while tasks
+            .iter()
+            .chain(&pool_workers)
+            .any(|task| self.pending_removals.contains(task))
+        {
             if let Some(joined) = self.disk_jobs.join_next_with_id().await {
                 self.disk_job_done(joined).await;
             }
@@ -467,12 +493,35 @@ impl Owner {
         self.pending_removals.start_all(job.id(), &tasks);
     }
 
+    /// Active pool worker tasks currently running, serving a request, or running a result check for `team`, excluding
+    /// `roster_tasks`, in deterministic order.
+    fn active_pool_workers_of(&self, team: &TeamId, roster_tasks: &[TaskId]) -> Vec<TaskId> {
+        let mut found = BTreeSet::new();
+        for (task, run_team) in &self.pool_dispatch.run_teams {
+            if run_team == team && !roster_tasks.contains(task) {
+                found.insert(task.clone());
+            }
+        }
+        for (task, served) in &self.serving {
+            if roster_tasks.contains(&served.requester_task) && !roster_tasks.contains(task) {
+                found.insert(task.clone());
+            }
+        }
+        for checking in self.request_checking.values() {
+            if checking.team() == team && !roster_tasks.contains(checking.task()) {
+                found.insert(checking.task().clone());
+            }
+        }
+        found.into_iter().collect()
+    }
+
     /// Refuses active work unless forced, then ends and joins it before removal can touch its files.
     async fn settle_removal(
         &mut self,
         client: &Client,
         request: &RemoveRequest,
         tasks: &[TaskId],
+        pool_workers: &[TaskId],
         running: Vec<TaskId>,
     ) -> Result<Result<Vec<TaskId>, Failure>, OwnerError> {
         if !running.is_empty() {
@@ -488,7 +537,7 @@ impl Owner {
                     ),
                 }));
             }
-            for task in tasks {
+            for task in tasks.iter().chain(pool_workers) {
                 self.stop_gates(task);
             }
             if tasks
@@ -500,11 +549,25 @@ impl Owner {
             {
                 return Ok(Err(failure));
             }
+            let mut halted_workers = Vec::new();
+            for task in pool_workers {
+                if self.in_flight.contains(task) || self.parked.contains_key(task) {
+                    self.stop_causes.insert(task.clone(), StopCause::Human);
+                    self.request_stops.insert(task.clone());
+                    if let Some(cancel) = self.cancels.get(task) {
+                        cancel.cancel();
+                    }
+                    halted_workers.push(task.clone());
+                }
+            }
+            if !halted_workers.is_empty() {
+                self.settle_halted(&halted_workers).await?;
+            }
             while self
                 .shift_tracking
                 .gate_answer_tasks
                 .values()
-                .any(|task| tasks.contains(task))
+                .any(|task| tasks.contains(task) || pool_workers.contains(task))
             {
                 if let Some(joined) = self.gate_answers.join_next_with_id().await {
                     self.gate_answer_done(joined)?;
@@ -513,13 +576,17 @@ impl Owner {
             while self
                 .request_checking
                 .values()
-                .any(|checking| tasks.contains(checking.task()))
+                .any(|checking| tasks.contains(checking.task()) || pool_workers.contains(checking.task()))
             {
                 if let Some(joined) = self.request_checks.join_next_with_id().await {
                     self.request_check_done(joined).await?;
                 }
             }
-            if tasks.iter().any(|task| self.in_flight.contains(task)) {
+            if tasks
+                .iter()
+                .chain(pool_workers)
+                .any(|task| self.in_flight.contains(task))
+            {
                 return Ok(Err(Failure {
                     kind: FailureKind::Conflict,
                     message: format!(
@@ -597,15 +664,17 @@ impl Owner {
             worktrees,
             task_dirs,
             check_builds,
+            mut notes,
         } = self.locate_removal(team, &repo).await?;
         let mut branches = branches_of(team)?;
         // With none of its own worktrees left (the cleanup after a merge takes them), the team's branches are still
         // reached through any other worktree of the same repository: every worktree shares the repository's branches.
-        let (checkout, notes) = if worktrees.is_empty() {
+        let (checkout, checkout_notes) = if worktrees.is_empty() {
             (self.repository_checkout(&repo, &agent).await?, Vec::new())
         } else {
             self.removal_checkout(&worktrees, &agent).await?
         };
+        notes.extend(checkout_notes);
         if checkout.is_none() && worktrees.is_empty() {
             let names: Vec<&str> = branches.iter().map(BranchName::as_str).collect();
             return Err(Failure {
@@ -820,6 +889,29 @@ impl Owner {
         Ok(None)
     }
 
+    /// The distinct tasks of the pool workers that ran for `team`, as the history records them.
+    ///
+    /// # Errors
+    /// [`ReadError`] when the history cannot be opened or queried, or the blocking reader task fails.
+    pub(super) async fn worker_tasks_of(&self, team: &TeamId) -> Result<Vec<TaskId>, ReadError> {
+        let path = self.parts.store.home().history_file();
+        let team = team.clone();
+        tokio::task::spawn_blocking(move || {
+            let reader = Reader::open(&path)?;
+            let runs = reader.runs_of_team(&team)?;
+            let mut seen = BTreeSet::new();
+            let mut tasks = Vec::new();
+            for row in runs {
+                if row.start.value.role == Role::Worker && seen.insert(row.start.value.task.clone()) {
+                    tasks.push(row.start.value.task);
+                }
+            }
+            Ok(tasks)
+        })
+        .await
+        .map_err(|source| ReadError::Join { source })?
+    }
+
     /// The worktrees of `team` that exist and its task directories that exist, and the check build directory of every
     /// task. No size is walked here: the plan reads the bytes later, inline for the human command and in the deletion
     /// job for an idle team.
@@ -828,7 +920,10 @@ impl Owner {
         let mut worktrees = Vec::new();
         let mut task_dirs = Vec::new();
         let mut check_builds = Vec::new();
-        for task in tasks_of(team) {
+        let mut notes = Vec::new();
+        let members = tasks_of(team);
+        let member_set: BTreeSet<TaskId> = members.iter().cloned().collect();
+        for task in members {
             let dir = home.worktree_dir(repo, &task);
             if exists(&dir).await? {
                 worktrees.push((task.clone(), absolute(&dir)?));
@@ -842,10 +937,32 @@ impl Owner {
             // only its ended marker, and the removal takes that away with the directory (`remove_retained`).
             check_builds.push((task.clone(), home.check_build_dir(&task)));
         }
+        match self.worker_tasks_of(team.id()).await {
+            Ok(worker_tasks) => {
+                for task in worker_tasks {
+                    if member_set.contains(&task) {
+                        continue;
+                    }
+                    for dir in [home.task_dir(&task), home.records_dir(&task)] {
+                        if exists(&dir).await? {
+                            task_dirs.push((task.clone(), dir));
+                        }
+                    }
+                    check_builds.push((task.clone(), home.check_build_dir(&task)));
+                }
+            }
+            Err(error) => {
+                notes.push(format!(
+                    "the task directories of the team's workers are kept: the history cannot be read: {}",
+                    error_chain(&error)
+                ));
+            }
+        }
         Ok(RemovalDirs {
             worktrees,
             task_dirs,
             check_builds,
+            notes,
         })
     }
 

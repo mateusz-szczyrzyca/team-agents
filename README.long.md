@@ -2025,7 +2025,7 @@ nothing left to do`, and a team or round lists one such line per task.
 
 ### Removing a team
 
-`agent remove <team>` removes only that team's state, local branches, worktrees, task directories and the build directories of its tasks' checks (`AGENTS_HOME/verify/check-build/<task>/`).
+`agent remove <team>` removes only that team's state, local branches, worktrees, task directories and the build directories of its tasks' checks (`AGENTS_HOME/verify/check-build/<task>/`). The task directories of the pool workers that worked for the team are deleted with it; the history names them.
 It refuses an unknown team or a team with active runs, gates or worker checks. With `--force`, it ends and joins
 that work before deleting files. Previously halted checks are joined even without `--force`; pending disk cleanup
 finishes before the freed bytes are measured. Plain document or artwork directories are removed without Git inspection,
@@ -2458,6 +2458,11 @@ The harness holds every report and its findings until the last verdict arrives, 
 and the findings table. A replacement reviewer performs its own full review while the received reports keep waiting.
 Later passes retain the bus and post reports as they arrive. After a fix pass they verify the open findings and
 changes since the preceding reviewed commit, with the lead's final fix message.
+
+The optional [`[security]` configuration](docs/configuration.md#security) stores a policy for an additional
+investigator check of approved pull requests: `check = "off"` (default), `"always"`, or `"paths"`. It also selects
+sensitive path patterns, eligible investigators and the threat document (relative to `AGENTS_HOME` unless absolute).
+These settings are reserved for later daemon activation; this release does not launch a security checker.
 
 Every review, verification, second opinion and replacement uses the same deterministic order. Investigators with
 no activity in this team come first; then the one whose latest assignment in this team is oldest. Ties use the

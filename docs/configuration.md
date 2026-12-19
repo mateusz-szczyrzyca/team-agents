@@ -52,6 +52,7 @@ Top-level key and tables:
 | `[watchdog]` | table | see below | when a silent run is hung |
 | `[limits]` | table | see below | pauses for quotas and rate limits |
 | `[review]` | table | `fix_passes = 5`, `check_passes = 2`, `replace_after_minutes = 15` | the review loop, the checks before it and the reviewers that cannot work |
+| `[security]` | table | `check = "off"`, `agents = []`, `document = "security/security-threats.md"` | optional security review policy for approved pull requests; see [security](#security) |
 | `[split]` | table | `part_limit = 1500`, `corrections = 2`, `unit = "lines"` | automatic coordinator proposal policy |
 | `[plan]` | table | `roles = ["solo", "member", "coordinator"]`, `bounces = 3` | whose runs keep a plan of their task, and how often one goes back for it |
 | `[replacement]` | table | `new_sessions = 1`, `replacements = 1`, `mode = "auto"`, `agents = []` | how a task whose runs went bad is kept going: in a new session, then by another agent, by the team's lead, or by the human |
@@ -326,6 +327,25 @@ of the history requirement. Set `idle_team_minutes = 0` before upgrading to reta
 | `fix_passes` | `5` | "changes requested" goes back to the team at most this many times; then the human is asked. `0` asks at once |
 | `check_passes` | `2` | the checks before a review ([`[repos.NAME.checks]`](#reposnamechecks)) send a round back to the team at most this many times; then the human is asked. `0` asks at once |
 | `replace_after_minutes` | `15` | a reviewer that is paused this long with its review still to come is replaced by another free investigator — counted from its last run that its provider did not refuse (a rate limit or a used-up quota), never before the review was asked; one whose task failed or was stopped is replaced at once. A reviewer its provider refused (a rate limit, an overload, a used-up quota) is not held to it: when `[replacement] limit_retries` are used up, or a quota's reset is further away than `limit_wait_minutes`, its review goes at once to a free investigator of another provider. With no investigator free the human is told |
+
+### `[security]`
+
+Optional security review policy for an approved pull request before merging. This release stores the policy for
+later daemon activation; it does not start security checker runs. Omitting the section keeps checks off.
+
+| Key | Values | Default | Meaning |
+|---|---|---|---|
+| `check` | `"off"`, `"always"`, `"paths"` | `"off"` | disable checks, check every approved pull request, or check only one whose diff matches `paths`; other values are refused |
+| `paths` | list of path patterns, as [`protected_paths`](#reposnamechecks) | sensitive paths in the example | paths that request a check with `check = "paths"`; an empty list matches nothing |
+| `agents` | list of distinct configured investigator names | `[]` | eligible security checkers; empty means any free investigator. Unknown names, duplicates and normal agents or workers are refused |
+| `document` | nonempty path | `"security/security-threats.md"` | the threat document; relative paths start at `AGENTS_HOME`, absolute paths are accepted. Configuration parsing does not read or install the document |
+
+Default paths cover sandbox and container setup, cgroups, the control socket and tokens, GitHub and merge/review
+code, settings and secret redaction, git and commit boundaries, the checks themselves, judging rules and tools,
+the bus, prompts and build inputs. The complete default list is in the commented `[security]` section of
+[`config/agents.example.toml`](../config/agents.example.toml). Module prefixes have a file glob (`sandbox*`) and a
+directory glob (`sandbox*/`) so both the module file and its descendants match; a single `*` does not cross `/`.
+Custom patterns use the same syntax and limits as repository checks.
 
 ### `[plan]`
 
