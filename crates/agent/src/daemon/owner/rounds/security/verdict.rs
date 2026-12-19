@@ -193,8 +193,8 @@ impl Owner {
             Asked::Recorded(notice) => (TaskStatus::Questions, notice),
             Asked::Unusable { notice, .. } => (TaskStatus::Failed, Some(notice)),
         };
-        // A checker that runs or waits takes the question's status, and one whose run never started stops with it. Any
-        // other status is left as it is, and the question still waits in the file.
+        // A checker that runs or waits takes the question's status, and one whose run never started takes it through
+        // Running. Any other status is left as it is, and the question still waits in the file.
         match self.member_mut(&task)?.1.status() {
             TaskStatus::Running | TaskStatus::Waiting => self.move_to(&task, &located.team, status, &mut events)?,
             // A checker whose run never started (its document cannot be read) takes the question's status through the
