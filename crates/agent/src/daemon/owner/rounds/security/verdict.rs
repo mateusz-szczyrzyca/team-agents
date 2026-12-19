@@ -58,7 +58,7 @@ impl Owner {
                 verdict: SecurityVerdict::Pass,
                 ..
             }) => {
-                self.settle(located, id, &pr, &check, SecurityState::Passed, "pass")
+                self.settle(located, id, &pr, &check, SecurityState::Passed, "pass", 0)
                     .await
             }
             Ok(SecurityReport {
@@ -66,8 +66,16 @@ impl Owner {
                 findings,
             }) => {
                 let reason = format!("{} finding(s); the change is not merged as it is", findings.len());
-                self.settle(located, id, &pr, &check, SecurityState::Blocked, "block")
-                    .await?;
+                self.settle(
+                    located,
+                    id,
+                    &pr,
+                    &check,
+                    SecurityState::Blocked,
+                    "block",
+                    findings.len(),
+                )
+                .await?;
                 self.notify_security(&pulls, located, &pr, task, &reason, now)
             }
             Ok(SecurityReport {
@@ -120,9 +128,10 @@ impl Owner {
         check: &SecurityCheckState,
         state: SecurityState,
         verdict: &str,
+        findings: usize,
     ) -> Result<(), OwnerError> {
         self.set_check(&located.team, id, check, state)?;
-        log_ended(&located.team, pr, check, verdict);
+        self.log_ended(located, id, pr, check, verdict, findings)?;
         let look = Look {
             changed: true,
             ..Look::default()
@@ -169,7 +178,7 @@ impl Owner {
         let Some(task) = check.task.clone() else {
             return Ok(());
         };
-        log_ended(&located.team, pr, check, verdict);
+        self.log_ended(located, id, pr, check, verdict, 0)?;
         let number = next_number(&self.member_mut(&task)?.1)
             .ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
         let agent = check.agent.as_ref().map_or_else(String::new, ToString::to_string);
@@ -293,8 +302,33 @@ struct Asking<'a> {
     reason: &'a str,
 }
 
-/// Logs the outcome `verdict` of the security check of `pr` at `check`'s tip.
-fn log_ended(team: &TeamId, pr: &PullRequest, check: &SecurityCheckState, verdict: &str) {
-    tracing::info!(event = LogEvent::SecurityCheckEnded.as_str(), team = %team, pr = %pr.number,
-        tip = %check.tip, verdict, "the security checker's answer is read and acted on");
+impl Owner {
+    /// Logs the outcome `verdict` with its `findings` of the security check of item `id`: the event has one fixed level,
+    /// so the verdict word tells the outcome apart.
+    fn log_ended(
+        &self,
+        located: &Located,
+        id: ItemId,
+        pr: &PullRequest,
+        check: &SecurityCheckState,
+        verdict: &str,
+        findings: usize,
+    ) -> Result<(), OwnerError> {
+        let round = self
+            .parts
+            .state
+            .team(&located.team)
+            .and_then(|team| team.round_of(id))
+            .map(|round| round.id().clone())
+            .ok_or_else(|| OwnerError::LostItem {
+                team: located.team.clone(),
+                item: id,
+            })?;
+        let task = check.task.as_ref().map_or_else(String::new, ToString::to_string);
+        let agent = check.agent.as_ref().map_or_else(String::new, ToString::to_string);
+        tracing::info!(event = LogEvent::SecurityCheckEnded.as_str(), team = %located.team, round = %round,
+            task = %task, agent = %agent, pr = %pr.number, tip = %check.tip, verdict, findings,
+            "the security checker's answer is read and acted on");
+        Ok(())
+    }
 }

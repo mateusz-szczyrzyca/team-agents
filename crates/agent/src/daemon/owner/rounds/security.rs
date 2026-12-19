@@ -158,7 +158,7 @@ impl Owner {
                     source: source_error,
                 })?;
         let Some(document) = loaded else {
-            return self.announce_missing_document(team, pr, &source, now);
+            return self.announce_missing_document(team, pr, &source, tip, &round, now);
         };
         let mut prepared = Prepared::default();
         let result = async {
@@ -237,6 +237,8 @@ impl Owner {
         team: &TeamId,
         pr: &PullRequest,
         path: &std::path::Path,
+        tip: &CommitId,
+        round: &RoundId,
         now: Timestamp,
     ) -> Result<(), PublishError> {
         // Without GitHub there are no texts to tell with: the next look tells the human.
@@ -250,6 +252,9 @@ impl Owner {
         if !self.watch.announced.insert(announcement) {
             return Ok(());
         }
+        tracing::info!(event = LogEvent::SecurityCheckEnded.as_str(), team = %team, round = %round,
+            task = "", agent = "", pr = %pr.number, tip = %tip, verdict = "document_missing", findings = 0,
+            "the security document is missing: the checker is not started");
         let lead = self.lead_of(team)?;
         let reason = format!("the security document is missing at {}", path.display());
         let values = agent_core::prompt::Variables::new()
