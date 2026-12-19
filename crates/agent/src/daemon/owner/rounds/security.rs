@@ -17,7 +17,7 @@ use super::reviewers::Prepared;
 use super::{Lead, Look, PublishError};
 use crate::daemon::review::{Reviewer, security_checker};
 use crate::daemon::team::Why;
-use verdict::Asking;
+use verdict::{Asking, SECURITY_PASS};
 
 /// File name of the threat document copied into a checker's task directory.
 pub(super) const SECURITY_DOCUMENT: &str = "security-threats.md";
@@ -371,6 +371,12 @@ impl Owner {
                 unreadable.path.display(),
                 unreadable.reason
             );
+            // The diagnostic is kept as the checker's report: a refusal of the question turns it into the fix
+            // pass's finding, and no checker has run to write a report of its own.
+            self.parts
+                .store
+                .save_review_report(&task, unreadable.pr.number, SECURITY_PASS, &reason)
+                .await?;
             let asked = self.locate(&task).map_err(PublishError::from);
             let outcome = match asked {
                 Ok(located) => {

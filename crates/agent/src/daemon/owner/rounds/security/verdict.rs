@@ -28,7 +28,7 @@ use crate::daemon::team::Why;
 
 /// The pass a security checker's report is kept under: one report per pull request in this part, so the pass is the
 /// first one.
-const SECURITY_PASS: u32 = 0;
+pub(super) const SECURITY_PASS: u32 = 0;
 
 /// How many correction runs an unreadable report gets before the human is asked: one.
 const SECURITY_CORRECTIONS: u32 = 1;
@@ -391,15 +391,7 @@ impl Owner {
             .store
             .load_review_report(&task, pr.number, SECURITY_PASS)
             .await?;
-        let findings = match text.as_deref().map(security_verdict::parse) {
-            Some(Ok(report)) if !report.findings.is_empty() => report.findings,
-            Some(Ok(_) | Err(_)) | None => vec![SecurityFinding {
-                id: String::new(),
-                threat: String::new(),
-                place: "the security check".to_owned(),
-                text: "the human refused the security checker's question; its report gives no finding".to_owned(),
-            }],
-        };
+        let findings = refused_findings(text.as_deref());
         if self.send_back_for_security(located, id, &check, &pr, &findings, now)? {
             let look = Look {
                 changed: true,
@@ -544,5 +536,28 @@ fn security_finding(finding: &SecurityFinding) -> Finding {
         place: finding.place.clone(),
         text: finding.text.clone(),
         check: format!("the problem at {} is gone", finding.place),
+    }
+}
+
+/// The findings a refused check hands to its fix pass. A report with findings gives them; a text the parser cannot
+/// read is the diagnostic the harness saved for the question (the document that cannot be read), and it is the
+/// finding itself; otherwise the report gives nothing and the finding says so.
+fn refused_findings(text: Option<&str>) -> Vec<SecurityFinding> {
+    let generic = || SecurityFinding {
+        id: String::new(),
+        threat: String::new(),
+        place: "the security check".to_owned(),
+        text: "the human refused the security checker's question; its report gives no finding".to_owned(),
+    };
+    match text.map(security_verdict::parse) {
+        Some(Ok(report)) if !report.findings.is_empty() => report.findings,
+        // The parser's problem is not needed: the text itself is the diagnostic, and an empty text falls back below.
+        Some(Err(_)) if text.is_some_and(|raw| !raw.trim().is_empty()) => vec![SecurityFinding {
+            id: String::new(),
+            threat: String::new(),
+            place: "the security check".to_owned(),
+            text: text.unwrap_or_default().trim().to_owned(),
+        }],
+        Some(Ok(_) | Err(_)) | None => vec![generic()],
     }
 }
