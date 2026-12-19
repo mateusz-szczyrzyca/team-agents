@@ -199,6 +199,7 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::ReviewsRequested, "reviews_requested", LogLevel::Info),
         (LogEvent::SecurityCheckStarted, "security_check_started", LogLevel::Info),
         (LogEvent::SecurityCheckSkipped, "security_check_skipped", LogLevel::Info),
+        (LogEvent::SecurityCheckEnded, "security_check_ended", LogLevel::Info),
         (LogEvent::ReviewReportLate, "review_report_late", LogLevel::Info),
         (LogEvent::NotificationSent, "notification_sent", LogLevel::Info),
         (LogEvent::QuestionsFileOpened, "questions_file_opened", LogLevel::Info),
