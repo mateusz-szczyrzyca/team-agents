@@ -696,3 +696,56 @@ async fn a_block_starts_a_fix_pass_with_the_findings() {
     };
     assert_eq!(recorded.finding.place, "crates/agent/src/x.rs:12");
 }
+
+/// Like [`running_check`], with the configuration's `[review]` section `review` written after the security section.
+async fn running_check_with(review: &str) -> (Owner, crate::daemon::owner::fixture::Sinks, agent_core::state::CommitId) {
+    let daemon = approved("always");
+    daemon.configure(review);
+    let (mut owner, sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(github_pulls(&owner).await);
+    let tip: agent_core::state::CommitId = "0123456789012345678901234567890123456789".parse().unwrap();
+    owner
+        .parts
+        .state
+        .add_reviewer(
+            &team_id(0),
+            crate::fixtures::member(20, crate::fixtures::investigator("inv-1")).with_role(Role::Security),
+        )
+        .unwrap();
+    {
+        let (_, mut checker) = owner.parts.state.find_task_mut(&task(20)).unwrap();
+        checker.transition(TaskStatus::Running).unwrap();
+    }
+    owner
+        .parts
+        .state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .item_mut("1.1".parse().unwrap())
+        .unwrap()
+        .set_security_check(agent_core::state::SecurityCheckState {
+            tip: tip.clone(),
+            task: Some(task(20)),
+            agent: Some("inv-1".parse().unwrap()),
+            state: SecurityState::Running,
+        });
+    (owner, sinks, tip)
+}
+
+#[tokio::test]
+async fn a_block_at_the_fix_pass_limit_asks_the_human_as_today() {
+    let (mut owner, _sinks, _tip) = running_check_with("[review]\nfix_passes = 0").await;
+    start_ledger(&mut owner);
+    let located = owner.locate(&task(20)).unwrap();
+
+    owner
+        .security_ended(&task(20), &located, Some(BLOCK_REPORT))
+        .await
+        .unwrap();
+
+    let item = item_1_1(&owner);
+    assert!(matches!(item.phase(), ItemPhase::Approved { .. }), "{:?}", item.phase());
+    assert!(item.fix_passes().is_empty(), "{:?}", item.fix_passes());
+    assert_eq!(check_of(&owner).state, SecurityState::Blocked);
+    assert_eq!(Owner::security_check_obligation(item), Some(Obligation::Human));
+}
