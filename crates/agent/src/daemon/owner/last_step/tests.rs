@@ -13,6 +13,8 @@ use crate::daemon::owner::fixture::Daemon;
 use crate::fixtures::run;
 use crate::fixtures::{at, member, normal, repo, task, team_id};
 
+use super::LastStepQuestionError;
+
 fn nz(n: u32) -> NonZeroU32 {
     NonZeroU32::new(n).unwrap()
 }
@@ -324,4 +326,48 @@ async fn the_last_step_question_of_a_per_item_member_says_the_item_waits_for_the
     let text = std::fs::read_to_string(daemon.questions_file(2, 1)).unwrap();
     assert!(text.contains("the lead of this team cannot use a member"), "{text}");
     assert!(!text.contains("goes to its lead"), "{text}");
+}
+
+#[tokio::test]
+async fn the_last_step_question_of_an_integration_member_with_an_unsandboxed_lead_says_the_work_goes_to_its_lead() {
+    let state = last_step_member_state(PublicationMode::Integration);
+    let daemon = Daemon::new(&state, None);
+    daemon.append_config("[sandbox]\nmode = \"off\"\n");
+    let (owner, _sinks) = daemon.bare_owner().await;
+
+    owner
+        .put_last_step_question(
+            &task(2),
+            &("claude-2".into(), "claude-1".into()),
+            Trouble::NoStatus,
+            nz(1),
+            at(20),
+        )
+        .await
+        .unwrap();
+
+    let text = std::fs::read_to_string(daemon.questions_file(2, 1)).unwrap();
+    assert!(text.contains("goes to its lead"), "{text}");
+    assert!(!text.contains("the lead of this team cannot use a member"), "{text}");
+}
+
+#[tokio::test]
+async fn the_last_step_question_of_an_absent_task_reports_the_lost_task_and_writes_no_file() {
+    let daemon = Daemon::new(&crate::fixtures::solo_state(), None);
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let missing = task(2);
+
+    let error = owner
+        .put_last_step_question(
+            &missing,
+            &("agent".into(), "none".into()),
+            Trouble::NoStatus,
+            nz(1),
+            at(42),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, LastStepQuestionError::LostTask { ref task } if *task == missing));
+    assert!(!daemon.questions_file(2, 1).exists(), "no questions file is written");
 }
