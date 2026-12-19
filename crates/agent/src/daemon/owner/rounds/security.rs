@@ -1,6 +1,5 @@
 //! Starting independent security checks of approved items.
 
-use agent_core::config::RepoName;
 use agent_core::config::SecurityCheck;
 use agent_core::decide::security::{SecurityStep, next};
 use agent_core::decide::wait::Obligation;
@@ -25,8 +24,7 @@ pub(super) const SECURITY_DOCUMENT: &str = "security-threats.md";
 const DOCUMENT_BYTES: usize = 1024 * 1024;
 
 impl Owner {
-    /// Starts the security checks of approved items whose reviewed tip has no verdict, and records the checks the
-    /// paths policy skips.
+    /// Starts security checks of approved items whose reviewed tip has no verdict.
     pub(super) async fn ask_security_checks(&mut self, team: &TeamId, look: &mut Look) -> Result<(), PublishError> {
         let policy = self.parts.settings.config.security().check();
         if policy == SecurityCheck::Off {
@@ -38,11 +36,12 @@ impl Owner {
             let Some(tip) = git.reviewed_tip(&pr.branch).await? else {
                 continue;
             };
-            // The diff is read only for a tip that some item has no check on: a decided item does not read it.
-            let touches = if self.some_check_undecided(team, &items, &tip) {
-                self.touches_for_policy(policy, &lead.repo, &git, &tip).await?
-            } else {
-                true
+            let touches = match policy {
+                SecurityCheck::Paths if self.some_check_undecided(team, &items, &tip) => {
+                    self.touches_security_paths(&git, &self.base_branch(&lead.repo)?, &tip)
+                        .await?
+                }
+                SecurityCheck::Paths | SecurityCheck::Always | SecurityCheck::Off => true,
             };
             for id in items {
                 match self.security_step(team, id, policy, touches, &tip)? {
@@ -59,17 +58,14 @@ impl Owner {
         Ok(())
     }
 
-    /// Whether some item of `items` has no security check at `tip`; an unknown team or item counts as undecided, so
-    /// that the next step reports the missing one.
+    /// Whether some item of `items` has no security check at `tip`; an unknown item counts as undecided.
     fn some_check_undecided(&self, team: &TeamId, items: &[ItemId], tip: &CommitId) -> bool {
         let Some(team) = self.parts.state.team(team) else {
             return true;
         };
         items.iter().any(|id| {
-            let Some(item) = team.item(*id) else {
-                return true;
-            };
-            item.security.as_ref().is_none_or(|check| check.tip != *tip)
+            team.item(*id)
+                .is_none_or(|item| item.security.as_ref().is_none_or(|check| check.tip != *tip))
         })
     }
 
@@ -92,24 +88,6 @@ impl Owner {
             return Ok(SecurityStep::NotAsked);
         }
         Ok(next(policy, touches, tip, item.security.as_ref()))
-    }
-
-    /// Whether the check of `policy` applies to the tip: only the paths mode reads the diff against the base branch
-    /// of `repo`, and the other modes check every approved tip.
-    async fn touches_for_policy(
-        &self,
-        policy: SecurityCheck,
-        repo: &RepoName,
-        git: &Git,
-        tip: &CommitId,
-    ) -> Result<bool, PublishError> {
-        match policy {
-            SecurityCheck::Paths => {
-                let base = self.base_branch(repo)?;
-                self.touches_security_paths(git, &base, tip).await
-            }
-            SecurityCheck::Always | SecurityCheck::Off => Ok(true),
-        }
     }
 
     /// Records the security check of the approved item `id` as skipped at `tip`, and logs it.
@@ -172,14 +150,14 @@ impl Owner {
             .home()
             .root()
             .join(self.parts.settings.config.security().document());
-        let Some(document) =
+        let loaded =
             read_text_file(&source, DOCUMENT_BYTES)
                 .await
                 .map_err(|source_error| PublishError::SecurityDocument {
                     path: source,
                     source: source_error,
-                })?
-        else {
+                })?;
+        let Some(document) = loaded else {
             return Ok(());
         };
         let mut prepared = Prepared::default();
