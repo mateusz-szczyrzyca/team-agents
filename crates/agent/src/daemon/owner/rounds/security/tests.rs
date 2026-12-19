@@ -335,12 +335,14 @@ async fn a_round_waiting_for_a_free_security_checker_keeps_its_team_alive() {
 const PASS_REPORT: &str = "SECURITY VERDICT: PASS\n";
 
 /// The report of a checker that blocks the change at one finding.
-const BLOCK_REPORT: &str = "SECURITY VERDICT: BLOCK\n\nFINDING S1 [T2] crates/agent/src/x.rs:12\nthe token is logged\n\nSTATUS: DONE\n";
+const BLOCK_REPORT: &str =
+    "SECURITY VERDICT: BLOCK\n\nFINDING S1 [T2] crates/agent/src/x.rs:12\nthe token is logged\n\nSTATUS: DONE\n";
 
 /// An approved item whose security checker, `task(20)`, runs at the reviewed tip.
 async fn running_check() -> (Owner, crate::daemon::owner::fixture::Sinks, agent_core::state::CommitId) {
     let daemon = approved("always");
     let (mut owner, sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(github_pulls(&owner).await);
     let tip: agent_core::state::CommitId = "0123456789012345678901234567890123456789".parse().unwrap();
     owner
         .parts
@@ -428,4 +430,25 @@ async fn an_ask_human_report_writes_the_question_and_asks_the_human() {
         panic!("the check asks the human: {:?}", check_of(&owner).state)
     };
     assert!(owner.parts.store.home().questions_file(&task(20), question).exists());
+}
+
+/// The texts of the pull requests, without GitHub behind them: the tests of the verdict need the texts only.
+async fn github_pulls(owner: &Owner) -> crate::daemon::owner::rounds::Pulls {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = owner.parts.settings.config.language();
+    crate::daemon::owner::rounds::Pulls {
+        texts: Arc::new(
+            agent_runtime::autopilot_prompts::AutopilotPrompts::load(&root, language)
+                .await
+                .unwrap(),
+        ),
+        checks: Arc::new(
+            agent_runtime::checks_prompts::ChecksPrompts::load(&root, language)
+                .await
+                .unwrap(),
+        ),
+        settings: agent_runtime::github::GitHubSettings::default(),
+        token: agent_core::config::Secret::try_from("invented-test-token".to_owned()).unwrap(),
+        trusted: vec![],
+    }
 }
