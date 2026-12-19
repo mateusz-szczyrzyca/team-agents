@@ -1014,6 +1014,7 @@ fn emit_the_names_of_the_daemon_causes(daemon: &Daemon) {
         LogEvent::ReviewsRequested,
         LogEvent::SecurityCheckStarted,
         LogEvent::SecurityCheckSkipped,
+        LogEvent::SecurityCheckEnded,
         LogEvent::ReviewReportLate,
         LogEvent::NotificationSent,
         LogEvent::QuestionsFileOpened,
