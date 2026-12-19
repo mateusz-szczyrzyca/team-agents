@@ -122,7 +122,7 @@ pub(super) fn line(
         (_, Role::Reviewer) => {
             reviewer::status(member, &team.activities, zone).unwrap_or_else(|| status_with_idle(member))
         }
-        (_, Role::Solo | Role::Coordinator | Role::Member | Role::Worker | Role::Investigator) => {
+        (_, Role::Solo | Role::Coordinator | Role::Member | Role::Worker | Role::Investigator | Role::Security) => {
             status_with_idle(member)
         }
     };
