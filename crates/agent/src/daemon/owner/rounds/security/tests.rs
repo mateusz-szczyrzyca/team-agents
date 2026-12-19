@@ -647,6 +647,8 @@ async fn a_missing_document_question_is_answerable() {
         answers: answers(&[(1, "a")]),
     };
     let reply = owner.answer_request(&Client::Cli, request).await.unwrap();
-    assert!(matches!(reply, Ok(_)), "the human's answer is accepted: {reply:?}");
+    let Ok(_) = reply else {
+        panic!("the human's answer is refused: {reply:?}");
+    };
     assert_eq!(check_of(&owner).state, SecurityState::Allowed);
 }
