@@ -25,7 +25,7 @@ async fn a_queued_checker_of_a_running_check_recovers_its_wake_up() {
             agent: Some("inv-1".parse().unwrap()),
             state: SecurityState::Running,
         });
-    let mut daemon = Daemon::new(&state, None);
+    let daemon = Daemon::new(&state, None);
     daemon.configure("\n[security]\ncheck = \"always\"\n");
     let (mut owner, _sinks) = daemon.bare_owner().await;
     owner.resume_security_checks(&team_id(0), &mut Look::default()).unwrap();
@@ -57,7 +57,7 @@ async fn a_waiting_checker_of_a_running_check_is_not_requeued() {
             agent: Some("inv-1".parse().unwrap()),
             state: SecurityState::Running,
         });
-    let mut daemon = Daemon::new(&state, None);
+    let daemon = Daemon::new(&state, None);
     daemon.configure("\n[security]\ncheck = \"always\"\n");
     let (mut owner, _sinks) = daemon.bare_owner().await;
     owner.resume_security_checks(&team_id(0), &mut Look::default()).unwrap();
