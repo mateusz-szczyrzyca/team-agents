@@ -211,7 +211,8 @@ pub(in crate::daemon::owner::rounds) async fn record_security_check_ended_events
 
 #[tokio::test]
 async fn a_security_check_ended_carries_its_fields() {
-    const BLOCK: &str = "SECURITY VERDICT: BLOCK\n\nFINDING S1 [T2] crates/agent/src/x.rs:12\nthe token is logged\n\nSTATUS: DONE\n";
+    const BLOCK: &str =
+        "SECURITY VERDICT: BLOCK\n\nFINDING S1 [T2] crates/agent/src/x.rs:12\nthe token is logged\n\nSTATUS: DONE\n";
     let (mut owner, _sinks, _tip) = super::running_check().await;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.db");
@@ -233,10 +234,7 @@ async fn a_security_check_ended_carries_its_fields() {
 
     async {
         let located = owner.locate(&task(20)).unwrap();
-        owner
-            .security_ended(&task(20), &located, Some(BLOCK))
-            .await
-            .unwrap();
+        owner.security_ended(&task(20), &located, Some(BLOCK)).await.unwrap();
     }
     .with_subscriber(dispatch)
     .await;
