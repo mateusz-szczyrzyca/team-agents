@@ -1071,9 +1071,10 @@ fn check_reviewer(crew: &Crew, reviewers: &[Member], member: &Member) -> Result<
         });
     }
     if member.role() != Some(Role::Investigator)
-        && reviewers
-            .iter()
-            .any(|reviewer| reviewer.role() != Some(Role::Investigator) && reviewer.agent().name() == name)
+        && reviewers.iter().any(|reviewer| {
+            reviewer.role().unwrap_or(Role::Reviewer) == member.role().unwrap_or(Role::Reviewer)
+                && reviewer.agent().name() == name
+        })
     {
         return Err(ReviewerProblem::DuplicateName {
             agent: member.agent().clone(),
