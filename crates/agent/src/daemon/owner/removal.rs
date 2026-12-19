@@ -65,6 +65,20 @@ pub(super) enum Measurement {
     AtDeletion,
 }
 
+/// Why the pool workers' tasks of a team could not be read from the history.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ReadError {
+    /// Opening or querying the history failed.
+    #[error(transparent)]
+    History(#[from] agent_runtime::history::ReadError),
+    /// The blocking reader task failed to finish.
+    #[error("the history reader task did not finish")]
+    Join {
+        /// What tokio said.
+        source: tokio::task::JoinError,
+    },
+}
+
 /// What a removal finds on disk before it reads anything: the worktrees and the task directories that exist, and
 /// the check build directory of every task (a marker may be there without one).
 struct RemovalDirs {
@@ -818,6 +832,14 @@ impl Owner {
             }
         }
         Ok(None)
+    }
+
+    /// The distinct tasks of the pool workers that ran for `team`, as the history records them.
+    ///
+    /// # Errors
+    /// [`ReadError`] when the history cannot be opened or queried, or the blocking reader task fails.
+    pub(super) async fn worker_tasks_of(&self, _team: &TeamId) -> Result<Vec<TaskId>, ReadError> {
+        Ok(Vec::new())
     }
 
     /// The worktrees of `team` that exist and its task directories that exist, and the check build directory of every

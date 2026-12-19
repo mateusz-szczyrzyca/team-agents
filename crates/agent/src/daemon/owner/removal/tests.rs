@@ -1571,3 +1571,252 @@ async fn a_directory_that_cannot_be_measured_is_named_and_counted_as_none() {
         removal.left_behind
     );
 }
+
+/// Writes `runs` — each `(team, task, role, run_number)` — into the history of `daemon`.
+fn record_history_runs(
+    daemon: &Daemon,
+    worktree: &Path,
+    runs: &[(
+        &agent_core::ids::TeamId,
+        &agent_core::ids::TaskId,
+        agent_core::kinds::Role,
+        u32,
+    )],
+) {
+    use agent_core::history::{AgentIdentity, MaxTextBytes, Record, RunStart, RunWhy};
+    use agent_core::ids::RunId;
+    use agent_core::kinds::{CliKind, Tier};
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Setup, TracingReporter};
+
+    let db = HistoryDb::open(&daemon.home.history_file(), MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: std::sync::Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    for (team, task_id, role, number) in runs {
+        let run = RunId::from_str(&format!("run-20261219-062902-{number:04}")).unwrap();
+        started.history.record(Record::Run(Box::new(RunStart {
+            run,
+            team: (*team).clone(),
+            task: (*task_id).clone(),
+            at: at(*number),
+            agent: AgentIdentity {
+                name: "worker-1".to_owned(),
+                tier: Tier::Worker,
+                cli: CliKind::Claude,
+                model: None,
+            },
+            role: *role,
+            rounds: Vec::new(),
+            why: RunWhy::FirstRun,
+            prompt: "Do the step.".to_owned(),
+            worktree: abs(worktree),
+            branch: BranchName::from_str("main").unwrap(),
+            session: None,
+        })));
+    }
+    started.history.flush();
+    started.writer.close().unwrap();
+}
+
+#[tokio::test]
+async fn worker_tasks_of_returns_distinct_worker_tasks_of_the_team_only() {
+    use agent_core::kinds::Role;
+
+    let state = two_teams();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let team0 = team_id(0);
+    let team1 = team_id(1);
+    let worker_a = task(20);
+    let worker_b = task(21);
+    let member_task = task(1);
+    let investigator_task = task(22);
+    let other_worker = task(23);
+    record_history_runs(
+        &daemon,
+        dir.path(),
+        &[
+            (&team0, &worker_a, Role::Worker, 1),
+            (&team0, &worker_a, Role::Worker, 2),
+            (&team0, &member_task, Role::Member, 3),
+            (&team0, &investigator_task, Role::Investigator, 4),
+            (&team1, &other_worker, Role::Worker, 5),
+            (&team0, &worker_b, Role::Worker, 6),
+        ],
+    );
+    let (owner, _sinks) = daemon.bare_owner().await;
+
+    let found = owner.worker_tasks_of(&team0).await.unwrap();
+
+    assert_eq!(found, vec![worker_a, worker_b]);
+}
+
+#[tokio::test]
+async fn a_removal_deletes_the_task_directories_of_the_teams_workers() {
+    use agent_core::kinds::Role;
+
+    let state = pair_state();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let _files = make_team_files(&daemon, dir.path(), &state, 1);
+    let team0 = team_id(0);
+    let worker_task = task(20);
+    record_history_runs(
+        &daemon,
+        dir.path(),
+        &[
+            (&team0, &worker_task, Role::Worker, 1),
+            (&team0, &worker_task, Role::Worker, 2),
+        ],
+    );
+    let worker_task_dir = daemon.home.task_dir(&worker_task);
+    let worker_records_dir = daemon.home.records_dir(&worker_task);
+    let worker_check_build = daemon.home.check_build_dir(&worker_task);
+    std::fs::create_dir_all(&worker_task_dir).unwrap();
+    std::fs::write(worker_task_dir.join("run.log"), "worker run log\n").unwrap();
+    std::fs::create_dir_all(&worker_records_dir).unwrap();
+    std::fs::write(worker_records_dir.join("record.json"), "{\"ok\":true}\n").unwrap();
+    std::fs::create_dir_all(&worker_check_build).unwrap();
+    std::fs::write(worker_check_build.join("artifact.bin"), "build output\n").unwrap();
+
+    let sized = |path: &Path| agent_runtime::disk::directory_size(path).unwrap();
+    let expected_bytes = sized(&daemon.home.worktree_dir(&repo(), &task(1)))
+        + sized(&daemon.home.worktree_dir(&repo(), &task(2)))
+        + sized(&daemon.home.task_dir(&task(1)))
+        + sized(&daemon.home.task_dir(&task(2)))
+        + sized(&worker_task_dir)
+        + sized(&worker_records_dir)
+        + sized(&worker_check_build);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team0,
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(!worker_task_dir.exists(), "tasks/W must be deleted");
+    assert!(!worker_records_dir.exists(), "records/W must be deleted");
+    assert!(!worker_check_build.exists(), "check_build_dir of W must be deleted");
+    assert_eq!(removal.freed_bytes, expected_bytes);
+    assert!(
+        !removal
+            .left_behind
+            .iter()
+            .any(|line| line.contains("the team's workers")),
+        "{:?}",
+        removal.left_behind
+    );
+}
+
+#[tokio::test]
+async fn a_removal_keeps_the_task_directory_of_another_teams_worker() {
+    use agent_core::kinds::Role;
+
+    let state = two_teams();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let _files = make_team_files(&daemon, dir.path(), &state, 1);
+    let team0 = team_id(0);
+    let team1 = team_id(1);
+    let own_worker = task(20);
+    let other_worker = task(22);
+    record_history_runs(
+        &daemon,
+        dir.path(),
+        &[
+            (&team0, &own_worker, Role::Worker, 1),
+            (&team1, &other_worker, Role::Worker, 2),
+        ],
+    );
+    let own_task_dir = daemon.home.task_dir(&own_worker);
+    let other_task_dir = daemon.home.task_dir(&other_worker);
+    let other_records_dir = daemon.home.records_dir(&other_worker);
+    std::fs::create_dir_all(&own_task_dir).unwrap();
+    std::fs::write(own_task_dir.join("run.log"), "own worker\n").unwrap();
+    std::fs::create_dir_all(&other_task_dir).unwrap();
+    std::fs::write(other_task_dir.join("run.log"), "other team worker\n").unwrap();
+    std::fs::create_dir_all(&other_records_dir).unwrap();
+    std::fs::write(other_records_dir.join("record.json"), "{}\n").unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team0,
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(!own_task_dir.exists(), "own team worker directory must be deleted");
+    assert!(
+        other_task_dir.join("run.log").is_file(),
+        "another team's worker task directory must stay"
+    );
+    assert!(
+        other_records_dir.join("record.json").is_file(),
+        "another team's worker records directory must stay"
+    );
+    assert!(
+        !removal
+            .left_behind
+            .iter()
+            .any(|line| line.contains("the team's workers")),
+        "{:?}",
+        removal.left_behind
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_history_keeps_the_workers_directories_and_says_so() {
+    let state = pair_state();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let _files = make_team_files(&daemon, dir.path(), &state, 1);
+    std::fs::write(daemon.home.history_file(), b"not a sqlite database\n").unwrap();
+    let worker_task = task(20);
+    let worker_task_dir = daemon.home.task_dir(&worker_task);
+    std::fs::create_dir_all(&worker_task_dir).unwrap();
+    std::fs::write(worker_task_dir.join("run.log"), "worker run\n").unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(daemon.state().team(&team_id(0)).is_none(), "removal must succeed");
+    assert!(
+        worker_task_dir.join("run.log").is_file(),
+        "worker directory stays when history cannot be read"
+    );
+    assert!(
+        removal.left_behind.iter().any(|line| {
+            line.starts_with("the task directories of the team's workers are kept: the history cannot be read: ")
+        }),
+        "expected history-read note in left_behind, got: {:?}",
+        removal.left_behind
+    );
+}
