@@ -208,3 +208,53 @@ pub(in crate::daemon::owner::rounds) async fn record_security_check_ended_events
     assert_eq!(field(row, "verdict"), "pass", "{row:?}");
     observed.insert(row.event());
 }
+
+#[tokio::test]
+async fn a_security_check_ended_carries_its_fields() {
+    const BLOCK: &str = "SECURITY VERDICT: BLOCK\n\nFINDING S1 [T2] crates/agent/src/x.rs:12\nthe token is logged\n\nSTATUS: DONE\n";
+    let (mut owner, _sinks, _tip) = super::running_check().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Info,
+        SharedClock::new(owner.parts.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+
+    async {
+        let located = owner.locate(&task(20)).unwrap();
+        owner
+            .security_ended(&task(20), &located, Some(BLOCK))
+            .await
+            .unwrap();
+    }
+    .with_subscriber(dispatch)
+    .await;
+    started.writer.close().unwrap();
+
+    let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let row = logs
+        .iter()
+        .find(|entry| entry.event().as_str() == ENDED)
+        .unwrap_or_else(|| panic!("no {ENDED} row in {logs:#?}"));
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    let check = team.item(ITEM.parse().unwrap()).unwrap().security.as_ref().unwrap();
+    let round: RoundId = ROUND.parse().unwrap();
+    assert_eq!(row.rounds(), std::slice::from_ref(&round), "{row:?}");
+    assert_eq!(row.task(), check.task.as_ref(), "{row:?}");
+    assert_eq!(field(row, "agent"), check.agent.as_ref().unwrap().as_str(), "{row:?}");
+    assert_eq!(row.fields().get("pr"), Some(&serde_json::json!("1")), "{row:?}");
+    assert_eq!(field(row, "tip"), check.tip.as_str(), "{row:?}");
+    assert_eq!(field(row, "verdict"), "block", "{row:?}");
+    assert_eq!(row.fields().get("findings"), Some(&serde_json::json!(1)), "{row:?}");
+}
