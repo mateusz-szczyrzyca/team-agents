@@ -195,11 +195,28 @@ fn slot_in(team: &Team, name: &InvestigatorName) -> Option<Slot> {
     }
 }
 
-/// Where the security investigator `name` reviews for `team`: its security task of the team when it waits, a new one when it has
-/// none, nowhere when its security task of the team is over (the team has one task for a security investigator, and it does not end its
-/// review to be used again).
-pub(super) fn security_slot_in(_team: &Team, _name: &InvestigatorName) -> Option<Slot> {
-    None
+/// Reuses an idle security task after its verdict is settled, or allocates its first task.
+pub(super) fn security_slot_in(team: &Team, name: &InvestigatorName) -> Option<Slot> {
+    let own = team.reviewers().iter().find(|member| {
+        member.role() == Some(agent_core::kinds::Role::Security)
+            && investigator_of(member).is_some_and(|checking| checking == name)
+    });
+    let Some(member) = own else {
+        return Some(Slot::New);
+    };
+    if member.status() != TaskStatus::Waiting {
+        return None;
+    }
+    let pending = team.items().iter().any(|item| {
+        item.security.as_ref().is_some_and(|check| {
+            check.task.as_ref() == Some(member.task())
+                && matches!(
+                    check.state,
+                    agent_core::state::SecurityState::Running | agent_core::state::SecurityState::AskingHuman { .. }
+                )
+        })
+    });
+    (!pending).then(|| Slot::Task(member.task().clone()))
 }
 
 /// Applies the common activity selector and preserves each chosen investigator's
