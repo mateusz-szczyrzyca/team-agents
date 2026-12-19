@@ -59,3 +59,23 @@ fn security_check_started_upgrade_preserves_old_logs_links_search_and_cursor() {
         .unwrap();
     assert_eq!(violations, 0);
 }
+
+#[test]
+fn security_check_skipped_upgrade_admits_the_skipped_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch(include_str!("fixtures/history-before-security.sql"))
+        .unwrap();
+    drop(raw);
+    drop(HistoryDb::open(&path, MaxTextBytes::default()).unwrap());
+    let raw = Connection::open(&path).unwrap();
+    let inserted = raw.execute(
+        "INSERT INTO daemon_logs VALUES (12, '2026-12-19T03:00:00Z', '2026-12-19T03:00:00Z',
+         'info', 'agent::daemon::owner', 'security_check_skipped', 'team-20261211-010000-abcd', NULL,
+         NULL, 'a security check is skipped for an approved pull request',
+         '{\"pr\":\"268\",\"tip\":\"abc1234\"}', 1, '')",
+        [],
+    );
+    assert!(matches!(inserted, Ok(1)), "{inserted:?}");
+}

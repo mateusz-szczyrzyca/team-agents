@@ -700,6 +700,10 @@ impl Owner {
         }
         match item.map(agent_core::state::ItemProgress::phase) {
             Some(ItemPhase::InReview { .. }) => Some(Obligation::Review),
+            // The item's security checker runs: the round waits for its verdict, and the merge waits with it.
+            Some(ItemPhase::Approved { .. }) if item.is_some_and(Self::security_check_running) => {
+                Some(Obligation::Security)
+            }
             Some(ItemPhase::Approved { .. }) => match item.and_then(agent_core::state::ItemProgress::merge_conflict) {
                 Some(agent_core::state::MergeConflict::MergingBase { .. }) => Some(Obligation::LeadCorrection),
                 Some(agent_core::state::MergeConflict::AskingHuman { .. }) => Some(Obligation::Human),

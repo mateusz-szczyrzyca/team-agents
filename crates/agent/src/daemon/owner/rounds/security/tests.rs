@@ -1,9 +1,16 @@
 //! Security launches use the reviewed tip and an investigator outside the review pass.
 
+use std::sync::Arc;
+
+use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::Daemon;
 use crate::daemon::owner::rounds::{Look, rig};
 use crate::fixtures::{at, task, team_id, team_state};
+use agent_core::decide::wait::{Obligation, Waiting};
+use agent_core::ids::RoundId;
 use agent_core::state::{ItemPhase, PrNumber, PullRequest, SecurityState};
+use agent_core::status::TaskStatus;
+use agent_runtime::settings::Settings;
 
 /// An approved item, a real scratch checkout and a local threat document.
 fn approved(mode: &str) -> Daemon {
@@ -98,3 +105,227 @@ pub(in crate::daemon::owner::rounds) mod events;
 
 #[path = "request.rs"]
 mod request;
+
+/// Replaces the `[security]` block that [`approved`] appended, and drops its only investigator, so that no
+/// investigator is free for a check.
+fn without_investigators(daemon: &Daemon, security: &str) {
+    let path = daemon.config_file();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let base = text
+        .split("[security]")
+        .next()
+        .unwrap()
+        .replace("[investigators.inv-1]\ncli = \"claude\"\n", "");
+    std::fs::write(&path, format!("{base}{security}")).unwrap();
+}
+
+/// Commits `file` on the security branch of [`approved`] above `origin/main`, and reviews that new tip.
+fn change_on_approved_branch(daemon: &Daemon, file: &str) {
+    let checkout = daemon.home.worktree_dir(&"team-agents".parse().unwrap(), &task(1));
+    let base = rig::git(&checkout, &["rev-parse", "HEAD"]);
+    rig::git(&checkout, &["update-ref", "refs/remotes/origin/main", &base]);
+    let path = checkout.join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "changed\n").unwrap();
+    rig::git(&checkout, &["add", file]);
+    rig::git(&checkout, &["commit", "-q", "-m", "Change a file"]);
+    let tip = rig::git(&checkout, &["rev-parse", "HEAD"]);
+    rig::git(
+        &checkout,
+        &["update-ref", "refs/team-agents/reviewed/security-topic", &tip],
+    );
+}
+
+#[tokio::test]
+async fn paths_mode_skips_a_diff_outside_the_paths_and_logs_it() {
+    let daemon = approved("paths");
+    change_on_approved_branch(&daemon, "docs/notes.md");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    let check = team.item("1.1".parse().unwrap()).unwrap().security.as_ref().unwrap();
+    let checkout = daemon.home.worktree_dir(team.repo(), &task(1));
+    assert_eq!(check.state, SecurityState::Skipped);
+    assert_eq!(check.tip.as_str(), rig::git(&checkout, &["rev-parse", "HEAD"]));
+    assert_eq!(check.task, None);
+}
+
+#[tokio::test]
+async fn paths_mode_checks_a_diff_touching_a_path() {
+    let daemon = approved("paths");
+    change_on_approved_branch(&daemon, "crates/agent-core/src/sandbox.rs");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    let check = team.item("1.1".parse().unwrap()).unwrap().security.as_ref().unwrap();
+    assert_eq!(check.state, SecurityState::Running);
+    assert!(check.task.is_some());
+}
+
+#[tokio::test]
+async fn no_free_checker_says_waits_for_a_free_security_checker() {
+    let daemon = approved("always");
+    without_investigators(&daemon, "[security]\ncheck = \"always\"\ndocument = \"threats.md\"\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    let round = team.round_of("1.1".parse().unwrap()).unwrap();
+    assert_eq!(
+        owner.round_obligation(team, round),
+        Some(Obligation::FreeSecurityChecker)
+    );
+    assert_eq!(
+        Waiting::For(Obligation::FreeSecurityChecker).text(),
+        "a free security checker"
+    );
+}
+
+#[tokio::test]
+async fn a_running_check_says_waits_for_the_security_check() {
+    let daemon = approved("always");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    let round = team.round_of("1.1".parse().unwrap()).unwrap();
+    assert_eq!(owner.round_obligation(team, round), Some(Obligation::Security));
+    assert_eq!(Waiting::For(Obligation::Security).text(), "the security check");
+}
+
+/// Restores the investigator that [`without_investigators`] dropped, and gives `owner` the configuration of `daemon`.
+async fn restore_investigator(daemon: &Daemon, owner: &mut Owner, security: &str) {
+    let path = daemon.config_file();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let base = text.split("[security]").next().unwrap();
+    std::fs::write(
+        &path,
+        format!("{base}[investigators.inv-1]\ncli = \"claude\"\n{security}"),
+    )
+    .unwrap();
+    owner.parts.settings = Arc::new(Settings::load(&daemon.home).await.unwrap());
+}
+
+/// The round of the item 1.1 of the team of [`approved`].
+fn round_of_the_item(owner: &Owner) -> RoundId {
+    owner
+        .parts
+        .state
+        .team(&team_id(0))
+        .unwrap()
+        .round_of("1.1".parse().unwrap())
+        .unwrap()
+        .id()
+        .clone()
+}
+
+#[tokio::test]
+async fn a_started_check_replaces_the_free_checker_wait() {
+    let security = "[security]\ncheck = \"always\"\ndocument = \"threats.md\"\n";
+    let daemon = approved("always");
+    without_investigators(&daemon, security);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    {
+        let team = owner.parts.state.team(&team_id(0)).unwrap();
+        let round = team.round_of("1.1".parse().unwrap()).unwrap();
+        assert_eq!(
+            owner.round_obligation(team, round),
+            Some(Obligation::FreeSecurityChecker)
+        );
+    }
+    restore_investigator(&daemon, &mut owner, security).await;
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    let round = team.round_of("1.1".parse().unwrap()).unwrap();
+    assert_eq!(owner.round_obligation(team, round), Some(Obligation::Security));
+}
+
+#[tokio::test]
+async fn a_skipped_check_clears_a_stale_free_checker_wait() {
+    let daemon = approved("paths");
+    change_on_approved_branch(&daemon, "docs/notes.md");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let round = round_of_the_item(&owner);
+    owner.watch.waits.insert(round, Obligation::FreeSecurityChecker);
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    let round = team.round_of("1.1".parse().unwrap()).unwrap();
+    assert_ne!(
+        owner.round_obligation(team, round),
+        Some(Obligation::FreeSecurityChecker)
+    );
+}
+
+#[tokio::test]
+async fn a_found_checker_without_a_document_clears_the_free_checker_wait() {
+    let daemon = approved("always");
+    std::fs::remove_file(daemon.home.root().join("threats.md")).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let round = round_of_the_item(&owner);
+    owner.watch.waits.insert(round, Obligation::FreeSecurityChecker);
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    let round = team.round_of("1.1".parse().unwrap()).unwrap();
+    assert_ne!(
+        owner.round_obligation(team, round),
+        Some(Obligation::FreeSecurityChecker)
+    );
+    assert!(team.item("1.1".parse().unwrap()).unwrap().security.is_none());
+}
+
+#[tokio::test]
+async fn a_round_waiting_for_a_free_security_checker_keeps_its_team_alive() {
+    let daemon = approved("always");
+    without_investigators(&daemon, "[security]\ncheck = \"always\"\ndocument = \"threats.md\"\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    // The fixture's crew members are queued, and a queued member holds the team on its own: they wait instead, so
+    // that only the security wait is left to hold the team.
+    let queued: Vec<agent_core::ids::TaskId> = {
+        let team = owner.parts.state.team(&team_id(0)).unwrap();
+        team.crew()
+            .roster()
+            .into_iter()
+            .map(|(_, member)| member)
+            .chain(team.reviewers())
+            .filter(|member| member.status() == TaskStatus::Queued)
+            .map(|member| member.task().clone())
+            .collect()
+    };
+    for task in queued {
+        let (_, mut member) = owner.parts.state.find_task_mut(&task).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member.transition(TaskStatus::Waiting).unwrap();
+    }
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    // The first scan only records the team's idle watch; the second one, a day later, would remove the team.
+    owner.check_idle_teams().await.unwrap();
+    daemon.clock.advance(time::Duration::days(400));
+    owner.check_idle_teams().await.unwrap();
+    assert_eq!(owner.parts.state.teams().len(), 1);
+}

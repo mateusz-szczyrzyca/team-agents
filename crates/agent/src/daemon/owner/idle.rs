@@ -130,7 +130,11 @@ impl Owner {
             return Ok(Hold::ExternalMerge);
         }
         if team.rounds().iter().any(|round| {
-            *round.life() == RoundLife::Open && self.round_obligation(team, round) == Some(Obligation::FreeInvestigator)
+            *round.life() == RoundLife::Open
+                && matches!(
+                    self.round_obligation(team, round),
+                    Some(Obligation::FreeInvestigator | Obligation::FreeSecurityChecker)
+                )
         }) {
             return Ok(Hold::Queued);
         }

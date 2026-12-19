@@ -99,3 +99,66 @@ async fn starting_a_security_check_logs_its_scope() {
     record_security_check_events(&mut observed).await;
     assert_eq!(observed.len(), 1, "{observed:?}");
 }
+
+/// The name of the event of a security check that is skipped.
+const SKIPPED: &str = "security_check_skipped";
+
+/// Records the daemon's log of a security check that is skipped, in `observed`.
+///
+/// The paths mode skips the approved item of the fixture: its diff changes a file no configured path names, and the
+/// row of the event says which team, round, pull request and commit the skip is about.
+pub(in crate::daemon::owner::rounds) async fn record_security_check_skipped_events(observed: &mut BTreeSet<LogEvent>) {
+    let daemon = approved("paths");
+    change_on_approved_branch(&daemon, "docs/notes.md");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Info,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+
+    async {
+        owner
+            .ask_security_checks(&team_id(0), &mut Look::default())
+            .await
+            .unwrap();
+    }
+    .with_subscriber(dispatch)
+    .await;
+    started.writer.close().unwrap();
+
+    let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let row = logs
+        .iter()
+        .find(|entry| entry.event().as_str() == SKIPPED)
+        .unwrap_or_else(|| panic!("no {SKIPPED} row in {logs:#?}"));
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    let check = team.item(ITEM.parse().unwrap()).unwrap().security.as_ref().unwrap();
+    let round: RoundId = ROUND.parse().unwrap();
+    assert_eq!(row.level(), LogLevel::Info, "{row:?}");
+    assert_eq!(row.team(), Some(&team_id(0)), "{row:?}");
+    assert_eq!(row.rounds(), std::slice::from_ref(&round), "{row:?}");
+    assert_eq!(row.task(), None, "{row:?}");
+    assert_eq!(row.fields().get("pr"), Some(&serde_json::json!("1")), "{row:?}");
+    assert_eq!(field(row, "tip"), check.tip.as_str(), "{row:?}");
+    observed.insert(row.event());
+}
+
+#[tokio::test]
+async fn skipping_a_security_check_logs_its_scope() {
+    let mut observed = BTreeSet::new();
+    record_security_check_skipped_events(&mut observed).await;
+    assert_eq!(observed.len(), 1, "{observed:?}");
+}
