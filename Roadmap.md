@@ -23,7 +23,8 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 | C — scoped GitHub tokens | agents get read-only GitHub access or none; only the daemon pushes, with its own token | live since 17.12 (`agent_access = "read"`) |
 | D — per-run resource limits | the daemon gives each run its own cgroup (no systemd) with limits of memory, CPU and processes; a run killed by a limit says so | live since 19.12 (PRs #1003, #1005, #1008; `[limits] run_*`) |
 
-- The 8-hour watch after D started at 07:29 with the first team under the limits; it goes on with the security-check team.
+- The 8-hour watch after D runs with the security-check team; it restarted at 17:35 on 19.12 after a stall (#784), so
+  the next step comes no earlier than 01:35 on 20.12.
 
 ## Security check before the merge
 
