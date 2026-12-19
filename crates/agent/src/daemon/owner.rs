@@ -3969,7 +3969,7 @@ impl Owner {
             let takes_the_ladder = match role {
                 Role::Member => true,
                 Role::Solo | Role::Coordinator => !self.merge_conflict_under_way(task)?,
-                Role::Worker | Role::Reviewer | Role::Investigator => false,
+                Role::Worker | Role::Reviewer | Role::Investigator | Role::Security => false,
             };
             if takes_the_ladder {
                 return self.after_declared_failure(task, role, notice);
@@ -4540,7 +4540,7 @@ impl Owner {
                 && let Some(agent_core::state::RunState::Ended { at, end }) =
                     found.member.runs().last().map(agent_core::state::Run::state)
                 && let Some(limit) = limit_of(end, *at)
-                && !matches!(located.role, Role::Reviewer | Role::Investigator)
+                && !matches!(located.role, Role::Reviewer | Role::Investigator | Role::Security)
                 && decide(&self.refusal_facts(limit, self.parts.state.limit_refusals(&task).max(1)))
                     == Decision::ChangeAgent
                 && let Some(handled) = self.handle_change_agent(&task, &located, &agent, until, now)?
@@ -5526,7 +5526,7 @@ enum NoticeItem {
 /// items) or when the list does not have it.
 fn item_line_of_task(team: &agent_core::state::Team, role: Role, member: &agent_core::state::Member) -> Option<String> {
     match role {
-        Role::Coordinator | Role::Investigator => None,
+        Role::Coordinator | Role::Investigator | Role::Security => None,
         Role::Solo | Role::Member | Role::Worker | Role::Reviewer => {
             let rounds = member.runs().last()?.rounds();
             let round = rounds

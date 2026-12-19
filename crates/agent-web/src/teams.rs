@@ -398,6 +398,7 @@ fn role_label(role: Role) -> &'static str {
         Role::Worker => "worker",
         Role::Reviewer => "reviewer",
         Role::Investigator => "investigator",
+        Role::Security => "security",
     }
 }
 
@@ -440,7 +441,7 @@ fn item_href(team: &Team, item: ItemId, progress: Option<&ItemProgress>) -> Opti
         && let Some((_, member)) = team.crew().roster().into_iter().find(|(role, member)| {
             let eligible = match role {
                 Role::Member | Role::Worker => true,
-                Role::Solo | Role::Coordinator | Role::Reviewer | Role::Investigator => false,
+                Role::Solo | Role::Coordinator | Role::Reviewer | Role::Investigator | Role::Security => false,
             };
             eligible && member.agent().name() == assignee.as_str()
         })

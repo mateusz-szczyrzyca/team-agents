@@ -61,7 +61,7 @@ impl Owner {
         // Role check: only solo, coordinator or member.
         match found.role {
             Role::Solo | Role::Coordinator | Role::Member => {}
-            Role::Worker | Role::Reviewer | Role::Investigator => {
+            Role::Worker | Role::Reviewer | Role::Investigator | Role::Security => {
                 return Err(SwapRefusal::Role {
                     task: request.task.clone(),
                     role: found.role,

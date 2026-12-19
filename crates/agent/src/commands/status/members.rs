@@ -150,7 +150,13 @@ pub(super) const fn listed(member: &MemberSummary) -> bool {
 /// wants to see who is in the team and who reviewed, also once the work is done, stopped or failed.
 pub(super) const fn alive(role: Role) -> bool {
     match role {
-        Role::Solo | Role::Coordinator | Role::Member | Role::Worker | Role::Reviewer | Role::Investigator => true,
+        Role::Solo
+        | Role::Coordinator
+        | Role::Member
+        | Role::Worker
+        | Role::Reviewer
+        | Role::Investigator
+        | Role::Security => true,
     }
 }
 

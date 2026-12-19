@@ -1046,7 +1046,7 @@ fn check_items(team: &TeamId, task_list: &TaskListText, items: &[ItemProgress]) 
 /// Checks a proposed reviewer against a crew and the reviewers already before it.
 fn check_reviewer(crew: &Crew, reviewers: &[Member], member: &Member) -> Result<(), ReviewerProblem> {
     match member.role() {
-        None | Some(Role::Reviewer | Role::Investigator) => {}
+        None | Some(Role::Reviewer | Role::Investigator | Role::Security) => {}
         Some(role @ (Role::Solo | Role::Coordinator | Role::Member | Role::Worker)) => {
             return Err(ReviewerProblem::CrewRole { role });
         }
@@ -1111,7 +1111,10 @@ const fn tier_fits(role: Role, participant: &Participant) -> bool {
             Role::Solo | Role::Coordinator | Role::Member,
             Participant::Normal(_) | Participant::Investigator(_)
         ) | (Role::Worker, Participant::Worker(_))
-            | (Role::Reviewer | Role::Investigator, Participant::Investigator(_))
+            | (
+                Role::Reviewer | Role::Investigator | Role::Security,
+                Participant::Investigator(_)
+            )
     )
 }
 

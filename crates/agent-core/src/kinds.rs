@@ -197,6 +197,8 @@ pub enum Role {
     Reviewer,
     /// Investigates an investigation request for a team.
     Investigator,
+    /// Checks an approved pull request of a team it is not in for security.
+    Security,
 }
 
 impl Keyword for Role {

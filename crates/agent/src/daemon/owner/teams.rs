@@ -227,7 +227,7 @@ impl Owner {
         for (role, member) in formed.team.crew().roster() {
             match role {
                 Role::Solo | Role::Coordinator | Role::Member => {}
-                Role::Worker | Role::Reviewer | Role::Investigator => continue,
+                Role::Worker | Role::Reviewer | Role::Investigator | Role::Security => continue,
             }
             let agent = member.agent().name();
             let Some(account) = self.account_named(agent) else {

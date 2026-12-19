@@ -235,7 +235,10 @@ impl Owner {
             // Only the tasks of a team's own agents are paused. The task of a worker, a reviewer or an investigator
             // stays queued: the queue filter of the owner starts none of the account's runs while its pause lasts, so
             // the task waits there, not failed, and starts when the pause ends.
-            if matches!(located.role, Role::Worker | Role::Reviewer | Role::Investigator) {
+            if matches!(
+                located.role,
+                Role::Worker | Role::Reviewer | Role::Investigator | Role::Security
+            ) {
                 continue;
             }
             let mut events = Vec::new();
