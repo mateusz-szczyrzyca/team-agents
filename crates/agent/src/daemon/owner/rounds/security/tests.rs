@@ -841,3 +841,38 @@ async fn a_failed_checker_is_replaced_by_another_agent() {
     assert_ne!(second.task, Some(first_task), "the failed checker is replaced");
     assert_ne!(second.agent, first.agent, "the replacement is another agent");
 }
+#[tokio::test]
+async fn a_release_commit_keeps_the_pass() {
+    let daemon = approved("always");
+    change_on_approved_branch(&daemon, "src/lib.rs");
+    let checkout = daemon.home.worktree_dir(&"team-agents".parse().unwrap(), &task(1));
+    let reviewed: agent_core::state::CommitId = rig::git(&checkout, &["rev-parse", "HEAD"]).parse().unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner
+        .parts
+        .state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .item_mut("1.1".parse().unwrap())
+        .unwrap()
+        .set_security_check(agent_core::state::SecurityCheckState {
+            tip: reviewed.clone(),
+            task: None,
+            agent: None,
+            state: SecurityState::Passed,
+        });
+
+    // The harness's release commit goes on the branch after the reviewed tip: the reviewed ref does not move, so the pass holds.
+    std::fs::write(checkout.join("RELEASE"), "release\n").unwrap();
+    rig::git(&checkout, &["add", "RELEASE"]);
+    rig::git(&checkout, &["commit", "-q", "-m", "Release agent-core"]);
+
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+
+    assert_eq!(check_of(&owner).state, SecurityState::Passed);
+    assert_eq!(check_of(&owner).tip, reviewed);
+    assert_eq!(check_of(&owner).task, None, "no new checker is started");
+}
