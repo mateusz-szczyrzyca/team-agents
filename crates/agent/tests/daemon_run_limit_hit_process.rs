@@ -245,13 +245,13 @@ mod daemon_run_limit_hit_process {
     /// or delegates to `fake-claude.sh` otherwise.
     fn install_oom_alloc_cli(path: &Path, fake_claude: &str, trigger_oom: bool) {
         let body = if trigger_oom {
-            r#"#!/usr/bin/env bash
+            r"#!/usr/bin/env bash
 set -euo pipefail
 python3 -c 'b = bytearray(128 * 1024 * 1024)
 for i in range(0, len(b), 4096):
     b[i] = 1
 '
-"#
+"
             .to_owned()
         } else {
             format!("#!/usr/bin/env bash\nset -euo pipefail\nexec \"{fake_claude}\" \"$@\"\n")
