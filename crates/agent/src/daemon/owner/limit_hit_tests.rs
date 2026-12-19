@@ -188,7 +188,7 @@ async fn run_engine_job(owner: &Owner, task_id: TaskId, run_id: RunId, worktree:
         .expect("engine run")
     {
         RunVerdict::Finished(finished) => *finished,
-        other => panic!("expected RunVerdict::Finished, got {other:?}"),
+        other @ RunVerdict::Interrupted { .. } => panic!("expected RunVerdict::Finished, got {other:?}"),
     }
 }
 
