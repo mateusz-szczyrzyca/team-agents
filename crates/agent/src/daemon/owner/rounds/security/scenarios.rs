@@ -4,14 +4,33 @@ use super::*;
 use crate::daemon::owner::Owner;
 use crate::daemon::owner::round_state::rounds_for;
 use crate::daemon::owner::rounds::PublishError;
+use crate::daemon::owner::rounds::rig::{ONE, Rig, investigator, normal, open_store};
 use crate::daemon::owner::rounds::security::DOCUMENT_BYTES;
+use crate::daemon::owner::{MAX_RUNS, OwnerParts, Pulls};
 use crate::daemon::team::Why;
 use agent_core::decide::visible::RunPermit;
 use agent_core::ids::{BranchName, ItemId, TaskId};
+use agent_core::state::MergeMode;
 use agent_core::state::{ItemPhase, PrNumber, PullRequest, State};
 use agent_core::status::ReviewVerdict;
+use agent_runtime::agentbus::AgentBus;
+use agent_runtime::autopilot_prompts::AutopilotPrompts;
+use agent_runtime::checks_prompts::ChecksPrompts;
+use agent_runtime::harness_prompts::HarnessPrompts;
+use agent_runtime::process::Supervisor;
+use agent_runtime::prompts::PromptLoader;
+use agent_runtime::questions_prompts::QuestionsPrompts;
+use agent_runtime::run::{EngineParts, RunEngine, RunTimings};
+use agent_runtime::settings::Settings;
+use agent_runtime::team_prompts::TeamPrompts;
 use agent_runtime::text_file::TextFileError;
+use rand::{SeedableRng, rngs::StdRng};
 use std::num::NonZeroU32;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{broadcast, mpsc};
+use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
 async fn no_check_starts_when_check_is_off() {
@@ -380,4 +399,105 @@ async fn the_merge_waits_for_the_security_check_of_the_reviewed_tip() {
         item.set_security_check(check);
     }
     assert!(owner.security_allows_merge(&team_id(0), &publisher, &pr, &items).await);
+}
+
+/// An owner of the rig's own home, opened as the daemon opens it, so that the lead's worktree and the state are the run's.
+async fn owner_of_the_rig(rig: &Rig) -> (Owner, mpsc::Receiver<crate::daemon::notifier::Delivery>) {
+    let store = open_store(rig).await;
+    let settings = Arc::new(Settings::load(&rig.home).await.unwrap());
+    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = settings.config.language();
+    let texts = Arc::new(HarnessPrompts::load(&prompts, language).await.unwrap());
+    let engine = RunEngine::new(EngineParts {
+        store: Arc::clone(&store),
+        texts: Arc::clone(&texts),
+        config: Arc::new(settings.config.clone()),
+        secrets: Arc::new(settings.secrets.clone()),
+        supervisor: Supervisor::new(MAX_RUNS),
+        clock: rig.history_test_clock(),
+        local_offset: time::UtcOffset::UTC,
+        timings: RunTimings {
+            poll: Duration::from_millis(20),
+            hang: Duration::from_secs(20),
+            stop_grace: Duration::from_secs(5),
+        },
+        agent_binary_dir: "/opt/bin".parse().unwrap(),
+    });
+    let (notices, deliveries) = mpsc::channel(64);
+    let (events, _kept) = broadcast::channel(64);
+    let pulls = Pulls::new(
+        Arc::new(AutopilotPrompts::load(&prompts, language).await.unwrap()),
+        Arc::new(ChecksPrompts::load(&prompts, language).await.unwrap()),
+        &settings,
+    )
+    .unwrap()
+    .unwrap();
+    let parts = OwnerParts {
+        state: store.load().await.unwrap(),
+        team_texts: Arc::new(TeamPrompts::load(&prompts, language).await.unwrap()),
+        question_texts: Arc::new(QuestionsPrompts::load(&prompts, language).await.unwrap()),
+        rules: Arc::new(PromptLoader::load(&prompts, language).await.unwrap()),
+        bus: AgentBus::new(
+            settings.config.binaries().agentbus.clone(),
+            rig.home.absolute_root().clone(),
+        ),
+        opens: None,
+        engine,
+        clock: rig.history_test_clock(),
+        rng: StdRng::seed_from_u64(88),
+        notices,
+        events,
+        zone: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
+        tick: Duration::from_millis(25),
+        store,
+        notifier: agent_runtime::notify::Notifier::from_config(
+            settings.config.notifications(),
+            &rig.home,
+            &settings.secrets,
+        ),
+        free_space: agent_runtime::disk::SharedFreeSpace::new(rig.free_space.clone()),
+        settings,
+        texts,
+    };
+    let owner = Owner::new(parts, CancellationToken::new()).with_pulls(pulls);
+    (owner, deliveries)
+}
+
+/// An item approved by two reviewers in a real repository, whose team merges in autopilot with `[security] check = "always"`.
+/// The security check has no free checker in this rig, so the item carries no verdict for its reviewed tip, and the look
+/// that would merge it must leave it unmerged.
+#[tokio::test]
+async fn merge_approved_leaves_an_item_whose_security_check_runs_unmerged() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    std::fs::write(
+        rig.home.config_file(),
+        format!("{config}\n[security]\ncheck = \"always\"\n"),
+    )
+    .unwrap();
+    rig.start().await;
+    let (team, _) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    rig.item_where("1.1", "approved", |phase| matches!(phase, ItemPhase::Approved { .. }))
+        .await;
+    rig.stop().await.unwrap();
+    let (mut owner, mut deliveries) = owner_of_the_rig(&rig).await;
+    owner.watch.polled.clear();
+    owner.refresh_merge_queue();
+    let pulls = owner.pulls.clone().unwrap();
+    owner.merge_approved(&pulls, &team, &mut Look::default()).await.unwrap();
+    assert!(matches!(deliveries.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+    let item: ItemId = "1.1".parse().unwrap();
+    assert!(matches!(
+        owner.parts.state.team(&team).unwrap().item(item).unwrap().phase(),
+        ItemPhase::Approved { .. }
+    ));
 }
