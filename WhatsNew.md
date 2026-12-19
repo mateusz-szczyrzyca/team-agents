@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.326.0 — 19.12.2026 — PR #1021
+
+### Configuration
+- [agent-core] new: `[security] check` (default `"off"`) — `"always"` or `"paths"` asks one investigator to check an approved pull request for security before the merge.
+- [agent-core] new: `[security] paths` (default: the sandbox, container, control-socket, GitHub, secrets, git-boundary, judges, bus, prompts and build-time paths) — with `check = "paths"`, only a pull request touching one of them is checked.
+- [agent-core] new: `[security] agents` (default empty: any free investigator) — the agents that may do the security check.
+- [agent-core] new: `[security] document` (default `security/security-threats.md` under AGENTS_HOME) — the threat document the security checker reads.
+
 ## agent 0.391.0 — 19.12.2026 — PR #1016
 
 ### Bug fixes
