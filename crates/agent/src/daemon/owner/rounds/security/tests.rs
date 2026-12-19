@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::Daemon;
+use crate::daemon::owner::fixture::answers;
+use agent_core::protocol::{AnswerRequest, Client};
 use crate::daemon::owner::rounds::{Look, rig};
 use crate::fixtures::{at, task, team_id, team_state};
 use agent_core::decide::wait::{Obligation, Waiting};
@@ -621,4 +623,30 @@ async fn check_off_merges_as_before() {
     let tip: agent_core::state::CommitId = "0123456789012345678901234567890123456789".parse().unwrap();
 
     assert!(owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &tip));
+}
+
+#[tokio::test]
+async fn a_missing_document_question_is_answerable() {
+    let daemon = approved("always");
+    std::fs::remove_file(daemon.home.root().join("threats.md")).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(github_pulls(&owner).await);
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+
+    let task = check_of(&owner).task.clone().expect("the checker has a task");
+    let question = asked_question(&owner);
+    let status = owner.parts.state.find_task(&task).unwrap().member.status();
+    assert_eq!(status, TaskStatus::Questions);
+
+    let request = AnswerRequest {
+        task,
+        number: question,
+        answers: answers(&[(1, "a")]),
+    };
+    let reply = owner.answer_request(&Client::Cli, request).await.unwrap();
+    assert!(matches!(reply, Ok(_)), "the human's answer is accepted: {reply:?}");
+    assert_eq!(check_of(&owner).state, SecurityState::Allowed);
 }
