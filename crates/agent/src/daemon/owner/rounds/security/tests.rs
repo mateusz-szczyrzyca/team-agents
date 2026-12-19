@@ -513,3 +513,32 @@ async fn any_other_answer_refuses() {
     assert_eq!(check_of(&owner).state, SecurityState::Refused);
     assert!(!owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &tip));
 }
+
+#[tokio::test]
+async fn a_missing_document_tells_the_human_once() {
+    let daemon = approved("always");
+    std::fs::remove_file(daemon.home.root().join("threats.md")).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(github_pulls(&owner).await);
+    let (sender, mut notices) = tokio::sync::mpsc::channel(4);
+    owner.parts.notices = sender;
+
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+
+    let notice = notices.try_recv().expect("the human is told that the document is missing");
+    assert!(notice.notification.body().contains("is missing at"), "{:?}", notice.notification);
+    assert!(notices.try_recv().is_err(), "the human is told once");
+    assert!(check_of_or_none(&owner).is_none(), "the item waits: no check is started");
+}
+
+/// The security check of the approved item `1.1`, if it has one.
+fn check_of_or_none(owner: &Owner) -> Option<agent_core::state::SecurityCheckState> {
+    owner.parts.state.team(&team_id(0))?.item("1.1".parse().ok()?)?.security.clone()
+}
