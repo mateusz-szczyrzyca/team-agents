@@ -13,8 +13,9 @@ use agent_runtime::text_file::{ReplaceError, read_text_file, replace_text_file};
 
 use super::super::{Owner, OwnerError};
 use super::reviewers::Prepared;
-use super::{Announcement, AutopilotNotice, Look, PublishError};
-use crate::daemon::review::security_checker;
+use verdict::Asking;
+use super::{Lead, Look, PublishError};
+use crate::daemon::review::{Reviewer, security_checker};
 use crate::daemon::team::Why;
 
 /// File name of the threat document copied into a checker's task directory.
@@ -22,6 +23,23 @@ pub(super) const SECURITY_DOCUMENT: &str = "security-threats.md";
 
 /// Maximum UTF-8 threat document size, limiting memory read from the configured file.
 const DOCUMENT_BYTES: usize = 1024 * 1024;
+
+/// A threat document that cannot be read, and the approved item whose check it holds back: the question names the
+/// path and the reason.
+struct Unreadable<'a> {
+    /// The team of the item.
+    team: &'a TeamId,
+    /// The approved item whose check cannot start.
+    id: ItemId,
+    /// The pull request of the item.
+    pr: &'a PullRequest,
+    /// The configured path of the document, as the question names it.
+    path: &'a std::path::Path,
+    /// The reviewed tip the checker would have checked.
+    tip: &'a CommitId,
+    /// Why the document cannot be read: the file does not exist, or the read failed.
+    reason: String,
+}
 
 impl Owner {
     /// Starts security checks of approved items whose reviewed tip has no verdict.
@@ -150,15 +168,26 @@ impl Owner {
             .home()
             .root()
             .join(self.parts.settings.config.security().document());
-        let loaded =
-            read_text_file(&source, DOCUMENT_BYTES)
-                .await
-                .map_err(|source_error| PublishError::SecurityDocument {
+        let document = match read_text_file(&source, DOCUMENT_BYTES).await {
+            Ok(Some(document)) => document,
+            Ok(None) => {
+                let unreadable = Unreadable {
+                    team,
+                    id,
+                    pr,
+                    path: &source,
+                    tip,
+                    reason: "the file does not exist".to_owned(),
+                };
+                return self.ask_unreadable_document(&git, &lead, checker, &unreadable, now).await;
+            }
+            // A document that is too large or not UTF-8 fails the round, as it always did: only a missing file is asked.
+            Err(source_error) => {
+                return Err(PublishError::SecurityDocument {
                     path: source.clone(),
                     source: source_error,
-                })?;
-        let Some(document) = loaded else {
-            return self.announce_missing_document(team, pr, &source, tip, &round, now);
+                });
+            }
         };
         let mut prepared = Prepared::default();
         let result = async {
@@ -231,38 +260,76 @@ impl Owner {
             .ok_or(PublishError::Lost)
     }
 
-    /// Tells the human once that the threat document at `path` is missing: the item waits until it is there.
-    fn announce_missing_document(
+    /// Asks the human about a threat document that cannot be read. The checker is prepared at the tip as a run is, but
+    /// its run never starts: its task stops with the question on it, and the check holds the merge until the answer.
+    async fn ask_unreadable_document(
         &mut self,
-        team: &TeamId,
-        pr: &PullRequest,
-        path: &std::path::Path,
-        tip: &CommitId,
-        round: &RoundId,
+        git: &Git,
+        lead: &Lead,
+        checker: Reviewer,
+        unreadable: &Unreadable<'_>,
         now: Timestamp,
     ) -> Result<(), PublishError> {
-        // Without GitHub there are no texts to tell with: the next look tells the human.
+        // Without GitHub there are no texts for the question: the next look asks, as the checker is not started yet.
         let Some(pulls) = self.pulls.clone() else {
             return Ok(());
         };
-        let announcement = Announcement::SecurityDocument {
-            team: team.clone(),
-            pr: pr.number,
-        };
-        if !self.watch.announced.insert(announcement) {
-            return Ok(());
+        let mut prepared = Prepared::default();
+        let result = async {
+            self.prepare_reviewer(git, lead, checker, unreadable.tip, now, &mut prepared)
+                .await?;
+            let review = prepared.reviews().first().ok_or(PublishError::Lost)?;
+            let task = review.task.clone();
+            let check = SecurityCheckState {
+                tip: unreadable.tip.clone(),
+                task: Some(task.clone()),
+                agent: Some(review.reviewer.as_str().parse()?),
+                state: SecurityState::Running,
+            };
+            let mut state = self.parts.state.clone();
+            for member in prepared.members() {
+                state.add_reviewer(unreadable.team, member.clone().with_role(Role::Security))?;
+            }
+            state
+                .team_mut(unreadable.team)
+                .ok_or(PublishError::Lost)?
+                .item_mut(unreadable.id)
+                .ok_or(PublishError::Lost)?
+                .set_security_check(check.clone());
+            state.record_activities(now);
+            let previous = std::mem::replace(&mut self.parts.state, state);
+            let reason = format!(
+                "the security document cannot be read at {}: {}",
+                unreadable.path.display(),
+                unreadable.reason
+            );
+            let asked = self.locate(&task).map_err(PublishError::from);
+            let outcome = match asked {
+                Ok(located) => {
+                    let asking = Asking {
+                        id: unreadable.id,
+                        pr: unreadable.pr,
+                        check: &check,
+                        verdict: "document_missing",
+                        reason: &reason,
+                    };
+                    self.ask_security_question(&pulls, &located, asking, now)
+                        .await
+                        .map_err(PublishError::from)
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = outcome {
+                self.parts.state = previous;
+                return Err(error);
+            }
+            Ok::<(), PublishError>(())
         }
-        tracing::info!(event = LogEvent::SecurityCheckEnded.as_str(), team = %team, round = %round,
-            task = "", agent = "", pr = %pr.number, tip = %tip, verdict = "document_missing", findings = 0,
-            "the security document is missing: the checker is not started");
-        let lead = self.lead_of(team)?;
-        let reason = format!("the security document is missing at {}", path.display());
-        let values = agent_core::prompt::Variables::new()
-            .with("team", team.as_str())
-            .and_then(|values| values.with("pr", pr.number.to_string()))
-            .and_then(|values| values.with("task", lead.task.as_str()))
-            .and_then(|values| values.with("reason", reason));
-        self.tell_human(&pulls, AutopilotNotice::Security, values, &lead, now);
+        .await;
+        if let Err(error) = result {
+            self.undo(git, prepared.made()).await;
+            return Err(error);
+        }
         Ok(())
     }
 

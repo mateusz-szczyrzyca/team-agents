@@ -149,7 +149,7 @@ impl Owner {
     }
 
     /// Writes the question of a checker whose report asks the human, or cannot be read, and waits for the answer.
-    async fn ask_security_question(
+    pub(super) async fn ask_security_question(
         &mut self,
         pulls: &Pulls,
         located: &Located,
@@ -193,13 +193,19 @@ impl Owner {
             Asked::Recorded(notice) => (TaskStatus::Questions, notice),
             Asked::Unusable { notice, .. } => (TaskStatus::Failed, Some(notice)),
         };
-        // The checker's run has ended and it waits, or it is still running: only those two take the question. Any other
-        // status is left as it is, and the question still waits in the file.
-        if matches!(
-            self.member_mut(&task)?.1.status(),
-            TaskStatus::Running | TaskStatus::Waiting
-        ) {
-            self.move_to(&task, &located.team, status, &mut events)?;
+        // A checker that runs or waits takes the question's status, and one whose run never started stops with it. Any
+        // other status is left as it is, and the question still waits in the file.
+        match self.member_mut(&task)?.1.status() {
+            TaskStatus::Running | TaskStatus::Waiting => self.move_to(&task, &located.team, status, &mut events)?,
+            // A checker whose run never started (its document cannot be read) stops with the question on it.
+            TaskStatus::Queued => self.move_idle(
+                &task,
+                &located.team,
+                TaskStatus::Stopped,
+                IdleCause::Stopped(StopCause::Human),
+                &mut events,
+            )?,
+            TaskStatus::Stopped | TaskStatus::Questions | TaskStatus::Paused | TaskStatus::Failed | TaskStatus::Done => {}
         }
         self.commit(&task, located, now, events, notice).await
     }
@@ -277,17 +283,17 @@ impl Owner {
 
 /// A security check that asks the human: the item, its pull request and check, the verdict word for the log and the
 /// reason the question gives.
-struct Asking<'a> {
+pub(super) struct Asking<'a> {
     /// The item whose check asks.
-    id: ItemId,
+    pub(super) id: ItemId,
     /// The pull request of the item.
-    pr: &'a PullRequest,
+    pub(super) pr: &'a PullRequest,
     /// The check as the item keeps it while the checker runs.
-    check: &'a SecurityCheckState,
-    /// The verdict word for the log: `ask_human` or `unreadable`.
-    verdict: &'static str,
+    pub(super) check: &'a SecurityCheckState,
+    /// The verdict word for the log: `ask_human`, `unreadable` or `document_missing`.
+    pub(super) verdict: &'static str,
     /// What the question tells the human.
-    reason: &'a str,
+    pub(super) reason: &'a str,
 }
 
 impl Owner {

@@ -209,13 +209,6 @@ impl PullWatch {
 /// Something the human is told once.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum Announcement {
-    /// The threat document of the security check cannot be read: the human is told once per pull request.
-    SecurityDocument {
-        /// The team.
-        team: TeamId,
-        /// The pull request.
-        pr: PrNumber,
-    },
     /// The pull request is approved and the team does not merge by itself.
     Approved {
         /// The team.
