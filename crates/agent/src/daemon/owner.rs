@@ -2593,6 +2593,7 @@ impl Owner {
         reason: String,
         notice: cli_settings::FailureNotice,
     ) -> Result<(), OwnerError> {
+        self.discard_run_limit_hit(task);
         // Ordinary tasks remain failed; an unanswered opinion retains its bounded replacement request.
         self.halts.remove(task);
         let located = self.locate(task)?;
