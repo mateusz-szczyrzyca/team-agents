@@ -1587,6 +1587,9 @@ struct RawConfig {
     /// See [`Config::review`].
     #[serde(default)]
     review: Review,
+    /// Optional security review policy, defaulted for older configurations.
+    #[serde(default)]
+    security: Security,
     /// See [`Config::git`].
     #[serde(default)]
     git: GitIdentity,
@@ -1669,6 +1672,7 @@ impl RawConfig {
             publish,
             merge,
             review,
+            security,
             git,
             github,
             notifications,
@@ -1693,6 +1697,7 @@ impl RawConfig {
         check_snapshot(&snapshot)?;
         let worker_settings = check_workers(worker_settings)?;
         replacement::check(replacement.agents(), &agents, &investigators)?;
+        security.check_agents(&agents, &investigators)?;
         check_list(Tier::Normal, &normal, &agents)?;
         check_list(Tier::Worker, &worker_names, &agents)?;
         check_tiers(&normal, &worker_names, &agents, &investigators)?;
@@ -1728,7 +1733,7 @@ impl RawConfig {
             publish,
             merge,
             review,
-            security: Security::default(),
+            security,
             git,
             github,
             notifications,
