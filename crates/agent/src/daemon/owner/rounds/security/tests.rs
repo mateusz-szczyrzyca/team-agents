@@ -92,3 +92,6 @@ async fn an_approved_item_starts_a_security_check_when_check_is_always() {
 
 #[path = "scenarios.rs"]
 mod scenarios;
+
+#[path = "events.rs"]
+pub(in crate::daemon::owner::rounds) mod events;
