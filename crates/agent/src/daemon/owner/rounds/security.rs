@@ -123,6 +123,8 @@ impl Owner {
                 agent: None,
                 state: SecurityState::Skipped,
             });
+        // A skipped check waits for no checker, even one that a look before the tip moved was waiting for.
+        self.watch.waits.remove(&round);
         self.parts.state.record_activities(now);
         look.changed = true;
         tracing::info!(event = LogEvent::SecurityCheckSkipped.as_str(), team = %team, round = %round,
@@ -150,6 +152,8 @@ impl Owner {
             self.watch.waits.insert(round, Obligation::FreeSecurityChecker);
             return Ok(());
         };
+        // A checker is chosen, so the round no longer waits for one, whether or not the check starts below.
+        self.watch.waits.remove(&round);
         let source = self
             .parts
             .store
@@ -201,7 +205,6 @@ impl Owner {
                 self.parts.state = previous;
                 return Err(error.into());
             }
-            self.watch.waits.remove(&round);
             look.changed = true;
             tracing::info!(event = LogEvent::SecurityCheckStarted.as_str(), team = %team, round = %round,
                 task = %task, agent = %review.reviewer, pr = %pr.number, tip = %tip,
