@@ -205,7 +205,11 @@ impl Owner {
                 IdleCause::Stopped(StopCause::Human),
                 &mut events,
             )?,
-            TaskStatus::Stopped | TaskStatus::Questions | TaskStatus::Paused | TaskStatus::Failed | TaskStatus::Done => {}
+            TaskStatus::Stopped
+            | TaskStatus::Questions
+            | TaskStatus::Paused
+            | TaskStatus::Failed
+            | TaskStatus::Done => {}
         }
         self.commit(&task, located, now, events, notice).await
     }

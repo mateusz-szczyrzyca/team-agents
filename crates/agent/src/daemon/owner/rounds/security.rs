@@ -13,10 +13,10 @@ use agent_runtime::text_file::{ReplaceError, read_text_file, replace_text_file};
 
 use super::super::{Owner, OwnerError};
 use super::reviewers::Prepared;
-use verdict::Asking;
 use super::{Lead, Look, PublishError};
 use crate::daemon::review::{Reviewer, security_checker};
 use crate::daemon::team::Why;
+use verdict::Asking;
 
 /// File name of the threat document copied into a checker's task directory.
 pub(super) const SECURITY_DOCUMENT: &str = "security-threats.md";
@@ -179,7 +179,9 @@ impl Owner {
                     tip,
                     reason: "the file does not exist".to_owned(),
                 };
-                return self.ask_unreadable_document(&git, &lead, checker, &unreadable, now).await;
+                return self
+                    .ask_unreadable_document(&git, &lead, checker, &unreadable, now)
+                    .await;
             }
             // A document that is too large or not UTF-8 fails the round, as it always did: only a missing file is asked.
             Err(source_error) => {
