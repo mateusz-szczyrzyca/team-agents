@@ -107,9 +107,16 @@ mod daemon_run_limits_process {
         fs::read_to_string(path).is_ok_and(|text| text.split_whitespace().any(|ctrl| ctrl == name))
     }
 
-    fn remove_cgroup_dir(dir: &Path) {
+    fn remove_cgroup_tree(dir: &Path) {
         if !dir.exists() {
             return;
+        }
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                    remove_cgroup_tree(&entry.path());
+                }
+            }
         }
         let kill_file = dir.join("cgroup.kill");
         if kill_file.exists() {
@@ -152,34 +159,8 @@ mod daemon_run_limits_process {
             {
                 return Some(cg);
             }
-            // 3. Fresh writable delegated cgroup where `pids` is available in `cgroup.controllers`.
-            if !has_controller(&self_base.join("cgroup.controllers"), "pids") {
-                return None;
-            }
-            if fs::write(self_base.join("cgroup.subtree_control"), "+pids\n").is_ok()
-                && let Some(cg) = Self::try_child_with_pids(&self_base, &name)
-            {
-                return Some(cg);
-            }
-            // Non-root cgroups enforce the no-internal-processes rule: move current PIDs into a leaf first.
-            let runner = self_base.join("agent-test-runner");
-            if !runner.exists() && fs::create_dir(&runner).is_err() {
-                return None;
-            }
-            let procs_text = fs::read_to_string(self_base.join("cgroup.procs")).ok()?;
-            let pids = agent_core::cgroup::parse_cgroup_procs(&procs_text).ok()?;
-            let runner_procs = runner.join("cgroup.procs");
-            for pid in pids {
-                if let Err(err) = fs::write(&runner_procs, format!("{pid}\n"))
-                    && err.raw_os_error() != Some(rustix::io::Errno::SRCH.raw_os_error())
-                {
-                    return None;
-                }
-            }
-            if fs::write(self_base.join("cgroup.subtree_control"), "+pids\n").is_err() {
-                return None;
-            }
-            Self::try_child_with_pids(&self_base, &name)
+            // Never mutate a shared parent's `cgroup.subtree_control` or migrate unrelated PIDs.
+            None
         }
 
         fn try_child_with_pids(parent: &Path, name: &str) -> Option<Self> {
@@ -203,10 +184,7 @@ mod daemon_run_limits_process {
 
     impl Drop for IsolatedTestCgroup {
         fn drop(&mut self) {
-            for sub in ["runs", "daemon"] {
-                remove_cgroup_dir(&self.dir.join(sub));
-            }
-            remove_cgroup_dir(&self.dir);
+            remove_cgroup_tree(&self.dir);
         }
     }
 
@@ -545,5 +523,20 @@ exec "{fake}" "$@"
             !stdout.contains("cgroup:"),
             "`agent status {TASK}` must not print cgroup: for a non-running task:\n{stdout}"
         );
+    }
+
+    #[test]
+    fn isolated_test_cgroup_drop_removes_nested_run_descendants() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = tmp.path().join("agent-test-base");
+        let leftover = base.join("runs").join("leftover").join("nested");
+        let daemon = base.join("daemon");
+        fs::create_dir_all(&leftover).expect("create leftover cgroup hierarchy");
+        fs::create_dir_all(&daemon).expect("create daemon cgroup");
+
+        drop(IsolatedTestCgroup { dir: base.clone() });
+
+        assert!(!leftover.exists(), "leftover descendant must be removed on drop");
+        assert!(!base.exists(), "temporary cgroup base must be removed on drop");
     }
 }
