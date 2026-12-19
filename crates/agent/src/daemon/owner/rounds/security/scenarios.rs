@@ -1,6 +1,17 @@
 //! Security policy and threat-document launch contracts.
 
 use super::*;
+use crate::daemon::owner::Owner;
+use crate::daemon::owner::round_state::rounds_for;
+use crate::daemon::owner::rounds::PublishError;
+use crate::daemon::owner::rounds::security::DOCUMENT_BYTES;
+use crate::daemon::team::Why;
+use agent_core::decide::visible::RunPermit;
+use agent_core::ids::{BranchName, ItemId, TaskId};
+use agent_core::state::{ItemPhase, PrNumber, PullRequest, State};
+use agent_core::status::ReviewVerdict;
+use agent_runtime::text_file::TextFileError;
+use std::num::NonZeroU32;
 
 #[tokio::test]
 async fn no_check_starts_when_check_is_off() {
@@ -192,4 +203,170 @@ async fn security_merge_does_not_wait_when_checks_are_off() {
         &["1.1".parse().unwrap()],
         &"0123456789012345678901234567890123456789".parse().unwrap(),
     ));
+}
+
+/// The checker of item `item`, which must have one.
+pub(super) fn checker_of(owner: &Owner, item: &str) -> TaskId {
+    owner
+        .parts
+        .state
+        .team(&team_id(0))
+        .unwrap()
+        .item(item.parse().unwrap())
+        .unwrap()
+        .security
+        .as_ref()
+        .unwrap()
+        .task
+        .clone()
+        .unwrap()
+}
+
+/// Configures the single investigator `name` as the security checker of the team.
+pub(super) fn configure_only_agent(daemon: &Daemon, name: &str) {
+    daemon.configure(&format!("[investigators.{name}]\ncli = \"claude\"\n"));
+    let path = daemon.home.config_file();
+    let config = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        config.replace("check = \"always\"", &format!("check = \"always\"\nagents = [\"{name}\"]")),
+    )
+    .unwrap();
+}
+
+/// Approves item 1.2 on the pull request of item 1.1 of the approved fixture, with the same reviews.
+pub(super) fn approve_second_item(state: &mut State) {
+    let id: ItemId = "1.2".parse().unwrap();
+    let branch: BranchName = "security-topic".parse().unwrap();
+    let pr = PullRequest {
+        number: PrNumber::new(NonZeroU32::new(1).unwrap()),
+        branch: branch.clone(),
+        opened_at: at(1),
+    };
+    let mut team = state.team_mut(&team_id(0)).unwrap();
+    team.open_round("round-20261219-090002-test".parse().unwrap(), Some(id), at(0))
+        .unwrap();
+    team.advance_item(
+        id,
+        ItemPhase::InProgress {
+            assignee: "claude-1".parse().unwrap(),
+            branch,
+        },
+    )
+    .unwrap();
+    team.advance_item(
+        id,
+        ItemPhase::InReview {
+            pr: pr.clone(),
+            reviews: vec![crate::fixtures::review("inv-codex", 4)],
+        },
+    )
+    .unwrap();
+    let reviews = {
+        let mut item = team.item_mut(id).unwrap();
+        item.submit_review(&task(4), ReviewVerdict::Approve, at(2)).unwrap();
+        let ItemPhase::InReview { reviews, .. } = item.phase() else {
+            panic!("review phase")
+        };
+        reviews.clone()
+    };
+    team.advance_item(id, ItemPhase::Approved { pr, reviews }).unwrap();
+}
+
+#[tokio::test]
+async fn a_security_checker_runs_in_the_round_of_its_check() {
+    let daemon = approved("always");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    let checker = checker_of(&owner, "1.1");
+    let round = owner
+        .parts
+        .state
+        .team(&team_id(0))
+        .unwrap()
+        .round_of("1.1".parse().unwrap())
+        .unwrap()
+        .id()
+        .clone();
+    let rounds = rounds_for(&owner.parts.state, &checker, Some(&Why::Security)).unwrap();
+    assert_eq!(rounds, vec![round]);
+    assert_eq!(owner.run_permit_of(&checker, &rounds).await.unwrap(), RunPermit::Allowed);
+}
+
+#[tokio::test]
+async fn a_document_of_exactly_the_limit_is_copied() {
+    let daemon = approved("always");
+    std::fs::write(daemon.home.root().join("threats.md"), vec![b'a'; DOCUMENT_BYTES]).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    let copy = std::fs::read(daemon.home.task_dir(&checker_of(&owner, "1.1")).join("security-threats.md"));
+    assert!(matches!(&copy, Ok(bytes) if bytes.len() == DOCUMENT_BYTES), "{copy:?}");
+}
+
+#[tokio::test]
+async fn a_document_one_byte_over_the_limit_starts_no_run() {
+    let daemon = approved("always");
+    std::fs::write(daemon.home.root().join("threats.md"), vec![b'a'; DOCUMENT_BYTES + 1]).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let before = owner.parts.state.clone();
+    let result = owner.ask_security_checks(&team_id(0), &mut Look::default()).await;
+    assert!(
+        matches!(
+            &result,
+            Err(PublishError::SecurityDocument {
+                source: TextFileError::TooLarge { limit },
+                ..
+            }) if *limit == DOCUMENT_BYTES
+        ),
+        "{result:?}"
+    );
+    assert_eq!(owner.parts.state, before);
+}
+
+#[tokio::test]
+async fn a_document_that_is_not_utf8_starts_no_run() {
+    let daemon = approved("always");
+    std::fs::write(daemon.home.root().join("threats.md"), [0xff_u8, 0xfe]).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let before = owner.parts.state.clone();
+    let result = owner.ask_security_checks(&team_id(0), &mut Look::default()).await;
+    assert!(
+        matches!(
+            &result,
+            Err(PublishError::SecurityDocument {
+                source: TextFileError::NotUtf8(_),
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+    assert_eq!(owner.parts.state, before);
+}
+
+#[tokio::test]
+async fn the_merge_waits_for_the_security_check_of_the_reviewed_tip() {
+    let daemon = approved("always");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let (pr, items) = owner.approved_pull_requests(&team_id(0)).into_iter().next().unwrap();
+    let publisher = owner.pr_publisher(&team_id(0), &pr).unwrap().unwrap();
+    assert!(!owner.security_allows_merge(&team_id(0), &publisher, &pr, &items).await);
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    assert!(!owner.security_allows_merge(&team_id(0), &publisher, &pr, &items).await);
+    {
+        let mut team = owner.parts.state.team_mut(&team_id(0)).unwrap();
+        let mut item = team.item_mut("1.1".parse().unwrap()).unwrap();
+        let mut check = item.security.clone().unwrap();
+        check.state = SecurityState::Passed;
+        item.set_security_check(check);
+    }
+    assert!(owner.security_allows_merge(&team_id(0), &publisher, &pr, &items).await);
 }
