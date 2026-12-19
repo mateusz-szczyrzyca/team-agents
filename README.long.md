@@ -2471,6 +2471,7 @@ of the round's reviews and its verdict is not one of the approvals. An older `st
 default `check = "off"` nothing is asked and approved items are merged exactly as before.
 With `check = "always"`, an investigator outside the crew and the last review pass checks the approved tip.
 The daemon copies the threat document into the checker’s task directory and holds the merge while the check runs.
+A missing or unreadable document starts no run and leaves the merge waiting; documents must be UTF-8 and at most 1 MiB.
 An unfinished check is released again after a restart. Until path filtering is delivered, `check = "paths"` also
 checks every approved tip.
 
