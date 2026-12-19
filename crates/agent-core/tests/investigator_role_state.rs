@@ -150,7 +150,7 @@ fn adding_a_reviewer_rejects_every_crew_role_with_its_typed_cause() {
         let team = state.teams()[0].id().clone();
         let participant = match role {
             Role::Worker => Participant::Worker("worker-other".parse().unwrap()),
-            Role::Solo | Role::Coordinator | Role::Member | Role::Reviewer | Role::Investigator => {
+            Role::Solo | Role::Coordinator | Role::Member | Role::Reviewer | Role::Investigator | Role::Security => {
                 Participant::Investigator("inv-other".parse().unwrap())
             }
         };
