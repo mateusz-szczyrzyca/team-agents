@@ -1,2 +1,0 @@
-### New features
-- [agent] [agent-core] [agent-runtime] **Action:** keep `[security] check = "off"` until the version that sends a blocked pull request back to its team with its findings is delivered. Until then, a security check that blocks a pull request holds its merge and tells you; one that has doubts, or a threat document that is missing, asks you in a question file, and the merge waits for your answer.
