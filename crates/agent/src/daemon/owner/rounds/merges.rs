@@ -265,7 +265,13 @@ impl Owner {
     }
 
     /// Holds the merge when the reviewed tip or its security verdict is unavailable.
-    pub(super) async fn security_allows_merge(&self, team: &TeamId, publisher: &Lead, pr: &PullRequest, items: &[ItemId]) -> bool {
+    pub(super) async fn security_allows_merge(
+        &self,
+        team: &TeamId,
+        publisher: &Lead,
+        pr: &PullRequest,
+        items: &[ItemId],
+    ) -> bool {
         if self.parts.settings.config.security().check() == agent_core::config::SecurityCheck::Off {
             return true;
         }
