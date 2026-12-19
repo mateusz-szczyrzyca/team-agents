@@ -195,6 +195,13 @@ fn slot_in(team: &Team, name: &InvestigatorName) -> Option<Slot> {
     }
 }
 
+/// Where the security investigator `name` reviews for `team`: its security task of the team when it waits, a new one when it has
+/// none, nowhere when its security task of the team is over (the team has one task for a security investigator, and it does not end its
+/// review to be used again).
+pub(super) fn security_slot_in(_team: &Team, _name: &InvestigatorName) -> Option<Slot> {
+    None
+}
+
 /// Applies the common activity selector and preserves each chosen investigator's
 /// team-specific worktree slot. Caller exclusions are never relaxed.
 pub(super) fn select_reviewers(
@@ -256,3 +263,7 @@ pub(super) fn independent_first_review(team: &Team, task: &TaskId) -> bool {
 #[cfg(test)]
 #[path = "review/security/tests.rs"]
 mod security_tests;
+
+#[cfg(test)]
+#[path = "review/security/slots.rs"]
+mod security_slots_tests;
