@@ -264,6 +264,27 @@ impl Owner {
         })
     }
 
+    /// Holds the merge when the reviewed tip or its security verdict is unavailable.
+    async fn security_allows_merge(&self, team: &TeamId, publisher: &Lead, pr: &PullRequest, items: &[ItemId]) -> bool {
+        if self.parts.settings.config.security().check() == agent_core::config::SecurityCheck::Off {
+            return true;
+        }
+        let reviewed = async {
+            let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent)?;
+            git.reviewed_tip(&pr.branch).await.map_err(PublishError::from)
+        }
+        .await;
+        match reviewed {
+            Ok(Some(tip)) => self.security_merge_ready(team, items, &tip),
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team,
+                    error = %error_chain(&error), "cannot read the security check's reviewed tip; merge waits");
+                false
+            }
+        }
+    }
+
     /// Merges approved pull requests and completes their items.
     pub(super) async fn merge_approved(
         &mut self,
@@ -288,21 +309,8 @@ impl Owner {
             let Some(publisher) = self.pr_publisher(team_id, &pr)? else {
                 continue;
             };
-            if self.parts.settings.config.security().check() != agent_core::config::SecurityCheck::Off {
-                let reviewed = async {
-                    let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent)?;
-                    git.reviewed_tip(&pr.branch).await.map_err(PublishError::from)
-                }
-                .await;
-                match reviewed {
-                    Ok(Some(tip)) if self.security_merge_ready(team_id, &items, &tip) => {}
-                    Ok(_) => continue,
-                    Err(error) => {
-                        tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team_id,
-                            error = %error_chain(&error), "cannot read the security check's reviewed tip; merge waits");
-                        continue;
-                    }
-                }
+            if !self.security_allows_merge(team_id, &publisher, &pr, &items).await {
+                continue;
             }
             if !self.fixing_head_reviewed(team_id, &items, &publisher, &pr).await? {
                 continue;
