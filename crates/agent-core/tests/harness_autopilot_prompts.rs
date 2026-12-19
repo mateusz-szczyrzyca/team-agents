@@ -28,6 +28,16 @@ mod harness_autopilot_prompts {
         .unwrap_or_else(|error| panic!("{path}: {error}"))
     }
 
+    fn render(id: AutopilotPrompt) -> String {
+        let spec = id.spec();
+        let values = spec
+            .variables()
+            .iter()
+            .fold(Variables::new(), |values, name| values.with(name, "value").unwrap());
+        spec.render(&read(spec.path()), &values)
+            .unwrap_or_else(|error| panic!("{id:?}: {}: {error}", spec.path()))
+    }
+
     #[test]
     fn the_catalog_has_the_texts_of_a_pull_request_and_its_reviews() {
         let listed = listed();
@@ -142,5 +152,40 @@ mod harness_autopilot_prompts {
         assert_eq!(lines.len(), 2);
         assert!(lines[0].starts_with("warning:"));
         assert!(lines[1].contains("add investigators"));
+    }
+
+    #[test]
+    fn the_security_request_reads_the_document_and_wants_the_verdict_form() {
+        let spec = AutopilotPrompt::SecurityRequest.spec();
+
+        for name in ["pr", "head", "base", "document", "item"] {
+            assert!(spec.variables().contains(&name), "no variable {name}");
+        }
+        let rendered = render(AutopilotPrompt::SecurityRequest);
+        assert!(rendered.contains("SECURITY VERDICT: PASS"), "{rendered}");
+        assert!(rendered.contains("SECURITY VERDICT: ASK HUMAN"), "{rendered}");
+        assert!(rendered.contains("SECURITY VERDICT: BLOCK"), "{rendered}");
+    }
+
+    #[test]
+    fn the_security_question_offers_the_human_allow_and_refuse() {
+        let spec = AutopilotPrompt::SecurityQuestion.spec();
+
+        for name in ["task", "pr", "head", "agent", "verdict", "findings"] {
+            assert!(spec.variables().contains(&name), "no variable {name}");
+        }
+        let rendered = render(AutopilotPrompt::SecurityQuestion);
+        assert!(rendered.contains("a) allow"), "{rendered}");
+        assert!(rendered.contains("b) refuse"), "{rendered}");
+    }
+
+    #[test]
+    fn the_missing_security_verdict_gives_the_problem_and_the_form() {
+        let spec = AutopilotPrompt::SecurityVerdictMissing.spec();
+
+        assert!(spec.variables().contains(&"problem"), "no variable problem");
+        let rendered = render(AutopilotPrompt::SecurityVerdictMissing);
+        assert!(rendered.contains("first line is exactly"), "{rendered}");
+        assert!(rendered.contains("STATUS: DONE"), "{rendered}");
     }
 }

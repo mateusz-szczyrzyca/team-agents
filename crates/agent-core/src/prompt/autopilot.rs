@@ -259,6 +259,12 @@ pub enum AutopilotPrompt {
     ReviewAskHuman,
     /// What a reviewer is told when its report has no verdict.
     ReviewVerdictMissing,
+    /// What a security checker of an approved pull request is asked.
+    SecurityRequest,
+    /// The question the human is asked when the security checker cannot say the change is safe.
+    SecurityQuestion,
+    /// What a security checker that gave no readable verdict is told.
+    SecurityVerdictMissing,
     /// What a solo task that a message woke is told first: to read its messages.
     SoloWake,
     /// Structured findings protocol and presentation.
@@ -434,6 +440,9 @@ impl AutopilotPrompt {
         Self::ReviewFinding,
         Self::ReviewAskHuman,
         Self::ReviewVerdictMissing,
+        Self::SecurityRequest,
+        Self::SecurityQuestion,
+        Self::SecurityVerdictMissing,
         Self::SoloWake,
         Self::ReviewSeverityMinor,
         Self::ReviewSeverityMajor,
@@ -641,6 +650,9 @@ impl AutopilotPrompt {
             Self::ReviewSeverityMajor => "harness/review/severity-major.md",
             Self::ReviewSeverityMinor => "harness/review/severity-minor.md",
             Self::ReviewVerdictMissing => "harness/review/verdict-missing.md",
+            Self::SecurityRequest => "harness/review/security-request.md",
+            Self::SecurityQuestion => "harness/review/security-question.md",
+            Self::SecurityVerdictMissing => "harness/review/security-verdict-missing.md",
             Self::SoloWake => "harness/pr/solo-wake.md",
             Self::OpinionAttemptFailed => "harness/review/opinion-attempt-failed.md",
             Self::OpinionAttemptNoStatus => "harness/review/opinion-attempt-nostatus.md",
@@ -709,6 +721,9 @@ impl AutopilotPrompt {
             | Self::ReviewVerdictMissing
             | Self::ReviewMemberFixPerItem
             | Self::SoloWake => &[],
+            Self::SecurityRequest => &["pr", "head", "base", "document", "item"],
+            Self::SecurityQuestion => &["task", "pr", "head", "agent", "verdict", "findings"],
+            Self::SecurityVerdictMissing => &["problem"],
             Self::ReviewFixNoCommit => &["branch", "tip", "sent", "limit"],
             Self::ReviewFixNoCommitReason => &["tip"],
             Self::NoticeHandoverHeld => &["team", "items", "reason", "rounds", "task"],
