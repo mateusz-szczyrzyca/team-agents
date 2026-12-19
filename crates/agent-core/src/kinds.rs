@@ -406,3 +406,7 @@ mod activity_tests;
 
 #[cfg(test)]
 mod tier_order_tests;
+
+#[cfg(test)]
+#[path = "kinds/security/tests.rs"]
+mod security_tests;
