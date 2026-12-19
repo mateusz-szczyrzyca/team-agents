@@ -3638,6 +3638,9 @@ These records belong to one item's plan: when a run starts on another item than 
 (the next item, or a return to an earlier one), the harness removes them, because every item's plan numbers its steps
 anew. If the plan left in the worktree is the old item's, its text and steps are kept in `worker-step-refusals.json`,
 so its steps are not given to a worker again until the holder rewrites the plan or the new item's steps replace it.
+The earlier item's worker requests stay on the bus under the same step numbers, so the harness also keeps the task's
+highest request number in `worker-step-floor.json`: requests at or below it are not counted for the new plan, and a
+finished request for step 1.1 of the earlier item no longer keeps the new item's step 1.1 from the workers.
 A fix pass, a resume or another split part of the same item keeps the records.
 Return notices are marked sent after the bus accepts them. An interruption between bus acceptance and
 saving the notice status can repeat the notice; the step remains returned and is never assigned again.
