@@ -442,3 +442,57 @@ async fn owner_settle_joined_drains_limit_hit_on_unknown_task() {
         "early exit on unknown task must drain run_limit_hits entry"
     );
 }
+
+#[tokio::test]
+async fn owner_settle_joined_drains_limit_hit_on_sticky_task_git_refusal() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let worktree = dir.path().join("wt");
+    let cg_base = dir.path().join("cg");
+    let bin_dir = dir.path().join("bin");
+    install_fake_agent_wrapper(&bin_dir, 1, 0);
+    let cli = install_script_cli(dir.path(), "oom-cli.sh", "kill -9 $$");
+
+    let limits = RunLimits {
+        memory_max_mib: 64,
+        cpu_percent: 0,
+        tasks_max: 0,
+    };
+    let state = running_pair_state();
+    let (_daemon, mut owner, _deliveries) =
+        owner_with_fake_cgroup(&state, &worktree, &cg_base, &bin_dir, &cli, limits).await;
+
+    let finished = run_engine_job(&owner, task(1), run(1), &worktree).await;
+
+    // Trigger a sticky task_git refusal for task(1) by invoking git on an unrecorded worktree path.
+    let wt_abs = AbsolutePath::try_from(worktree.to_str().expect("utf8").to_owned()).expect("abs worktree");
+    let refused = owner
+        .task_git
+        .git(
+            &task(1),
+            &wt_abs,
+            CommitIdentity::new("Agent".to_owned(), "agent@example.com".to_owned(), None),
+        )
+        .local_branches()
+        .await
+        .expect_err("unrecorded worktree must be refused by task_git");
+    drop(refused);
+    let refusal = owner
+        .task_git
+        .check(&task(1))
+        .expect_err("sticky refusal must be recorded on task_git before settle_joined");
+    assert_eq!(refusal.task, task(1));
+
+    let mut set = tokio::task::JoinSet::new();
+    let join_id = set.spawn(async {}).id();
+    owner.running.insert(join_id, task(1));
+    owner
+        .settle_joined(Ok((join_id, Ok(RunVerdict::Finished(Box::new(finished))))))
+        .await
+        .expect("settle_joined");
+
+    assert_eq!(
+        owner.parts.engine.take_run_limit_hit(&task(1)),
+        None,
+        "sticky task_git refusal in settle_joined must drain run_limit_hits entry"
+    );
+}
