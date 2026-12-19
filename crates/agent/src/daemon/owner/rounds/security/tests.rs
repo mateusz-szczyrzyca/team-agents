@@ -105,7 +105,11 @@ mod request;
 fn without_investigators(daemon: &Daemon, security: &str) {
     let path = daemon.config_file();
     let text = std::fs::read_to_string(&path).unwrap();
-    let base = text.split("[security]").next().unwrap().replace("[investigators.inv-1]\ncli = \"claude\"\n", "");
+    let base = text
+        .split("[security]")
+        .next()
+        .unwrap()
+        .replace("[investigators.inv-1]\ncli = \"claude\"\n", "");
     std::fs::write(&path, format!("{base}{security}")).unwrap();
 }
 
@@ -120,7 +124,10 @@ fn change_on_approved_branch(daemon: &Daemon, file: &str) {
     rig::git(&checkout, &["add", file]);
     rig::git(&checkout, &["commit", "-q", "-m", "Change a file"]);
     let tip = rig::git(&checkout, &["rev-parse", "HEAD"]);
-    rig::git(&checkout, &["update-ref", "refs/team-agents/reviewed/security-topic", &tip]);
+    rig::git(
+        &checkout,
+        &["update-ref", "refs/team-agents/reviewed/security-topic", &tip],
+    );
 }
 
 #[tokio::test]
