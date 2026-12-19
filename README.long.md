@@ -2472,8 +2472,11 @@ default `check = "off"` nothing is asked and approved items are merged exactly a
 With `check = "always"`, an investigator outside the crew and the last review pass checks the approved tip.
 The daemon copies the threat document into the checker’s task directory and holds the merge while the check runs.
 A missing or unreadable document starts no run and leaves the merge waiting; documents must be UTF-8 and at most 1 MiB.
-An unfinished check is released again after a restart. Until path filtering is delivered, `check = "paths"` also
-checks every approved tip.
+An unfinished check is released again after a restart. With `check = "paths"`, an approved tip is checked only when
+its diff against the base branch touches a path of `[security] paths`; otherwise the check is recorded as `skipped`, the
+merge goes on, and the log has a `security_check_skipped` event ([`docs/log.md`](docs/log.md)). While an approved item
+waits for a free checker, `agent status` says it waits for a free security checker; while the checker runs, it says it
+waits for the security check.
 
 Every review, verification, second opinion and replacement uses the same deterministic order. Investigators with
 no activity in this team come first; then the one whose latest assignment in this team is oldest. Ties use the
