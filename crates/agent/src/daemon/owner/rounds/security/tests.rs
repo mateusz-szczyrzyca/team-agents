@@ -555,6 +555,35 @@ async fn a_missing_document_tells_the_human_once() {
     );
 }
 
+#[tokio::test]
+async fn a_missing_document_asks_the_human() {
+    let daemon = approved("always");
+    std::fs::remove_file(daemon.home.root().join("threats.md")).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(github_pulls(&owner).await);
+
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+
+    let check = check_of(&owner);
+    let task = check.task.clone().expect("the checker has a task");
+    let question = asked_question(&owner);
+    let located = owner.locate(&task).unwrap();
+    let path = owner.parts.store.home().questions_file(&task, question);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("threats.md"), "the question names the document: {text}");
+    assert!(!owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &check.tip));
+
+    owner
+        .after_answer_with_cause(&task, &located, question, &answered("a"))
+        .unwrap();
+
+    assert_eq!(check_of(&owner).state, SecurityState::Allowed);
+    assert!(owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &check.tip));
+}
+
 /// The security check of the approved item `1.1`, if it has one.
 fn check_of_or_none(owner: &Owner) -> Option<agent_core::state::SecurityCheckState> {
     owner
