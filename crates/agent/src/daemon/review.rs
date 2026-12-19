@@ -148,11 +148,7 @@ pub(super) fn security_checker(
                     .agents()
                     .iter()
                     .any(|agent| agent.as_str() == name.as_str()))
-                && !team
-                    .crew()
-                    .roster()
-                    .iter()
-                    .any(|(_, member)| member.agent().name() == name.as_str())
+                && !in_crew(team, name)
                 && !reviews.iter().any(|review| review.reviewer == *name)
         })
         .find_map(|name| security_slot_in(team, &name).map(|slot| Reviewer { name, slot }))

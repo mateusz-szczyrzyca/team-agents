@@ -177,3 +177,6 @@ mod lifecycle_tests;
 #[cfg(test)]
 #[path = "security/recovery.rs"]
 mod recovery_tests;
+
+#[cfg(test)]
+pub(super) use tests::events::record_security_check_events;
