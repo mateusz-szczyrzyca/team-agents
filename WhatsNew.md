@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.392.0 — 19.12.2026 — PR #1017
+
+### Bug fixes
+- [agent] Removing a team, by `agent remove` or as idle, also deletes the task directories of the pool workers that worked for it; before, they stayed in `tasks/` for good.
+
 ## agent-core 0.327.0 — 19.12.2026 — PR #1020
 
 ### New features
