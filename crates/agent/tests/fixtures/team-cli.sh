@@ -53,7 +53,6 @@
 #                   for `.fake-gate-done-N` (N is the number of the run; the test creates it once the daemon ran the gate), then
 #                   ends with STATUS: DONE: the gate that gates the commit is the daemon's own
 #   integrate-step:STEP  integrates like `integrate`, and gives each merge the line `Step: STEP` of the plan's steps
-#   integrate-step:STEP  integrates like `integrate`, and gives each merge the line `Step: STEP` of the plan's steps
 #   integrate-gated  integrates like `integrate` and waits for the daemon's gate like `gated`
 #   merge-base       as the lead of a merge conflict: waits until the test says the base moved (`.fake-base-ready`), merges
 #                   `origin/main` into the branch and ends with STATUS: DONE
@@ -1630,17 +1629,6 @@ case $action in
     current=$(git rev-parse --abbrev-ref HEAD)
     for other in $(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/*/task-*-*.*'); do
       [[ $other == "$current" ]] || git "${GIT_FIXTURE[@]}" merge --no-edit "$other" > /dev/null
-    done
-    record_gate
-    result 'Integrated.\nSTATUS: DONE'
-    ;;
-  integrate-step:*)
-    # Integrates like `integrate`, and gives each merge commit the `Step:` line of the plan step the action names, as the
-    # commit hook of a plan with requirements demands.
-    step=${action#*:}
-    current=$(git rev-parse --abbrev-ref HEAD)
-    for other in $(git for-each-ref --format='%(refname:short)' 'refs/heads/agents/*/task-*-*.*'); do
-      [[ $other == "$current" ]] || git "${GIT_FIXTURE[@]}" merge --no-edit -m "Integrate $other" -m "Step: $step" "$other" > /dev/null
     done
     record_gate
     result 'Integrated.\nSTATUS: DONE'
