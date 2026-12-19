@@ -33,6 +33,8 @@ Since 06.12 the repository runs with `publication = "per-item"`:
   the findings) or ASK HUMAN (a question; the merge waits);
 - the verdict is bound to the reviewed commit and is redone whenever the approval is;
 - five items in three parts: settings and state, the verdict parser and texts, the daemon's run and merge hold.
+- parts 1 and 2 and item 3.1 merged (PRs #1020, #1021, #1025, #1028, #1030; `"paths"` mode works); item 3.2, acting
+  on the verdict, is in progress — keep `check = "off"` until it merges.
 
 # Planned
 
@@ -86,7 +88,7 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 | Runs and takeovers | #473, #293, #201, #226, #216 |
 | Rounds | #462, #418, #407, #466, #202, #204, #454 |
 | Questions | #211 (two parts), #298, #199 |
-| To close after a live check | #509 (PR #693, #701), #847 (a live step check that reuses the warm build), #1007 (PR #1010: an item change gives its worker steps), #1012 (PR #1017: a team's removal deletes its workers' task directories) |
+| To close after a live check | #509 (PR #693, #701), #847 (a live step check that reuses the warm build), #1007 (PR #1010: an item change gives its worker steps) |
 
 # Future
 
