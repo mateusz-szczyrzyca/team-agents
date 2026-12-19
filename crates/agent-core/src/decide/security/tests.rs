@@ -4,7 +4,6 @@ use std::num::NonZeroU32;
 
 use crate::config::SecurityCheck;
 use crate::decide::security::{SecurityStep, next};
-use crate::ids::{AgentName, TaskId};
 use crate::state::{CommitId, SecurityCheckState, SecurityState};
 
 /// A commit ID for tests.
@@ -18,7 +17,7 @@ fn other_commit_id() -> CommitId {
 }
 
 #[test]
-fn off_always_returns_not_asked() {
+fn off_is_never_asked() {
     let check = SecurityCheck::Off;
     let touches_paths = true;
     let item_tip = commit_id();
@@ -30,7 +29,7 @@ fn off_always_returns_not_asked() {
 }
 
 #[test]
-fn paths_untouched_no_state_returns_skip_then_same_tip_skipped_merge() {
+fn paths_mode_skips_an_untouched_diff() {
     let check = SecurityCheck::Paths;
     let touches_paths = false;
     let item_tip = commit_id();
@@ -54,7 +53,7 @@ fn paths_untouched_no_state_returns_skip_then_same_tip_skipped_merge() {
 }
 
 #[test]
-fn always_no_state_returns_start() {
+fn no_state_starts_a_check() {
     let check = SecurityCheck::Always;
     let touches_paths = false; // doesn't matter for Always
     let item_tip = commit_id();
@@ -66,7 +65,7 @@ fn always_no_state_returns_start() {
 }
 
 #[test]
-fn always_stale_tip_returns_start_regardless_state() {
+fn a_state_of_another_tip_starts_a_new_check() {
     let check = SecurityCheck::Always;
     let touches_paths = false; // doesn't matter for Always
     let item_tip = commit_id();
@@ -84,7 +83,7 @@ fn always_stale_tip_returns_start_regardless_state() {
 }
 
 #[test]
-fn running_returns_wait() {
+fn a_running_check_waits() {
     let check = SecurityCheck::Always;
     let touches_paths = false;
     let item_tip = commit_id();
@@ -101,7 +100,7 @@ fn running_returns_wait() {
 }
 
 #[test]
-fn passed_skipped_allowed_returns_merge() {
+fn passed_skipped_and_allowed_merge() {
     for state in &[SecurityState::Passed, SecurityState::Skipped, SecurityState::Allowed] {
         let check = SecurityCheck::Always;
         let touches_paths = false;
@@ -120,7 +119,7 @@ fn passed_skipped_allowed_returns_merge() {
 }
 
 #[test]
-fn blocked_refused_returns_fix_pass() {
+fn blocked_and_refused_start_a_fix_pass() {
     for state in &[SecurityState::Blocked, SecurityState::Refused] {
         let check = SecurityCheck::Always;
         let touches_paths = false;
@@ -139,7 +138,7 @@ fn blocked_refused_returns_fix_pass() {
 }
 
 #[test]
-fn asking_human_returns_wait() {
+fn asking_human_waits() {
     let check = SecurityCheck::Always;
     let touches_paths = false;
     let item_tip = commit_id();
