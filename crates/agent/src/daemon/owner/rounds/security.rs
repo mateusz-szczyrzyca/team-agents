@@ -79,6 +79,10 @@ impl Owner {
                             });
                         self.parts.state.record_activities(now);
                         look.changed = true;
+                        let round = self.security_round_of(team, id)?;
+                        tracing::info!(event = LogEvent::SecurityCheckSkipped.as_str(), team = %team, round = %round,
+                            pr = %pr.number, tip = %tip,
+                            "a security check is skipped: its diff touches no path of the security paths");
                         continue;
                     }
                     SecurityStep::NotAsked
