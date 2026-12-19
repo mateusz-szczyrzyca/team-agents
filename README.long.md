@@ -2465,10 +2465,11 @@ sensitive path patterns, eligible investigators and the threat document (relativ
 An item's progress keeps the security check of the item's reviewed tip ([`docs/state.md`](docs/state.md)): the
 checker's `task` and `agent`, and the `state` of the check — `running`, `passed`, `skipped`, `blocked`,
 `asking_human` with its `question` for the human, then `allowed` or `refused` on the answer; absent when no check
-was asked. A check belongs to the tip it ran on: a newer reviewed tip invalidates the recorded check and it is
-asked again. The check is done in a role of its own, `security`: its task is not one of the round's reviews and its
-verdict is not one of the approvals. An older `state.json` has no recorded check and loads as "no check"; with the
+was asked. A check belongs to the tip it ran on: reopening the review or starting a fix pass clears it, and
+a different reviewed tip requires a new check. The checker has a role of its own, `security`: its task is not one
+of the round's reviews and its verdict is not one of the approvals. An older `state.json` has no recorded check and loads as "no check"; with the
 default `check = "off"` nothing is asked and approved items are merged exactly as before.
+This state and decision support is preparatory; the daemon does not launch a security checker yet.
 
 Every review, verification, second opinion and replacement uses the same deterministic order. Investigators with
 no activity in this team come first; then the one whose latest assignment in this team is oldest. Ties use the
