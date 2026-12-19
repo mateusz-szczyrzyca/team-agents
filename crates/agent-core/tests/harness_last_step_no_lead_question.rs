@@ -45,7 +45,10 @@ mod harness_last_step_no_lead_question {
             ),
             "{text}"
         );
-        assert!(text.contains("any answer other than a), `ok` included, stops the task too"), "{text}");
+        assert!(
+            text.contains("any answer other than a), `ok` included, stops the task too"),
+            "{text}"
+        );
         assert!(!text.contains("goes to its lead"), "{text}");
     }
 
