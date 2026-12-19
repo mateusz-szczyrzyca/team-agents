@@ -247,3 +247,7 @@ pub(super) fn independent_first_review(team: &Team, task: &TaskId) -> bool {
     }
     independent
 }
+
+#[cfg(test)]
+#[path = "review/security/tests.rs"]
+mod security_tests;
