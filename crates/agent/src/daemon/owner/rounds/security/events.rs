@@ -103,6 +103,9 @@ async fn starting_a_security_check_logs_its_scope() {
 /// The name of the event of a security check that is skipped.
 const SKIPPED: &str = "security_check_skipped";
 
+/// The event of a security checker's verdict, as the history keeps it.
+const ENDED: &str = "security_check_ended";
+
 /// Records the daemon's log of a security check that is skipped, in `observed`.
 ///
 /// The paths mode skips the approved item of the fixture: its diff changes a file no configured path names, and the
@@ -161,4 +164,47 @@ async fn skipping_a_security_check_logs_its_scope() {
     let mut observed = BTreeSet::new();
     record_security_check_skipped_events(&mut observed).await;
     assert_eq!(observed.len(), 1, "{observed:?}");
+}
+
+/// Records the event of a security checker's verdict: a pass is read, and the row is the one `security_check_ended`.
+pub(in crate::daemon::owner::rounds) async fn record_security_check_ended_events(observed: &mut BTreeSet<LogEvent>) {
+    let (mut owner, _sinks, _tip) = super::running_check().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Info,
+        SharedClock::new(owner.parts.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+
+    async {
+        let located = owner.locate(&task(20)).unwrap();
+        owner
+            .security_ended(&task(20), &located, Some("SECURITY VERDICT: PASS\n"))
+            .await
+            .unwrap();
+    }
+    .with_subscriber(dispatch)
+    .await;
+    started.writer.close().unwrap();
+
+    let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let row = logs
+        .iter()
+        .find(|entry| entry.event().as_str() == ENDED)
+        .unwrap_or_else(|| panic!("no {ENDED} row in {logs:#?}"));
+    assert_eq!(row.level(), LogLevel::Info, "{row:?}");
+    assert_eq!(row.team(), Some(&team_id(0)), "{row:?}");
+    assert_eq!(field(row, "verdict"), "pass", "{row:?}");
+    observed.insert(row.event());
 }

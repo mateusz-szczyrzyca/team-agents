@@ -331,4 +331,6 @@ mod lifecycle_tests;
 mod recovery_tests;
 
 #[cfg(test)]
-pub(super) use tests::events::{record_security_check_events, record_security_check_skipped_events};
+pub(super) use tests::events::{
+    record_security_check_ended_events, record_security_check_events, record_security_check_skipped_events,
+};
