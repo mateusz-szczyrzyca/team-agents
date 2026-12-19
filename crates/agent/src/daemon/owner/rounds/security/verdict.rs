@@ -1,0 +1,329 @@
+//! The verdict of a security checker's run: what its report decides for the approved item, and the human's answer to
+//! the question it leaves.
+
+use std::num::NonZeroU32;
+
+use agent_core::decide::security::answer_allows;
+use agent_core::ids::{ItemId, TaskId, TeamId};
+use agent_core::log::LogEvent;
+use agent_core::prompt::{AutopilotPrompt, Variables};
+use agent_core::questions::QuestionsFile;
+use agent_core::security_verdict::{self, SecurityReport, SecurityReportProblem, SecurityVerdict};
+use agent_core::state::{IdleCause, ItemPhase, PullRequest, SecurityCheckState, SecurityState, StopCause, Timestamp};
+use agent_core::status::TaskStatus;
+use agent_runtime::process::error_chain;
+
+use super::super::super::{Located, Owner, OwnerError};
+use super::super::{Look, Pulls};
+use crate::daemon::owner::rounds::AutopilotNotice;
+use crate::daemon::owner::start::next_number;
+use crate::daemon::owner::{Asked, QuestionOrigin};
+
+/// The pass a security checker's report is kept under: one report per pull request in this part, so the pass is the
+/// first one.
+const SECURITY_PASS: u32 = 0;
+
+impl Owner {
+    /// Takes the final message of the security checker `task` whose run ended with `STATUS: DONE`: the verdict is saved,
+    /// recorded on the item and acted on. A report that cannot be read is put to the human as a question.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state or a file of the home cannot be written.
+    pub(in crate::daemon::owner) async fn security_ended(
+        &mut self,
+        task: &TaskId,
+        located: &Located,
+        message: Option<&str>,
+    ) -> Result<(), OwnerError> {
+        // Without GitHub there are no texts of the pull requests, and the verdict waits for a run that has them.
+        let Some(pulls) = self.pulls.clone() else {
+            return Ok(());
+        };
+        let Some((id, pr, check)) = self.running_check(&located.team, task) else {
+            return Ok(());
+        };
+        let now = Timestamp::now(&self.parts.clock).map_err(OwnerError::from)?;
+        let parsed = match message {
+            Some(text) => {
+                self.parts
+                    .store
+                    .save_review_report(task, pr.number, SECURITY_PASS, text)
+                    .await?;
+                security_verdict::parse(text)
+            }
+            None => Err(SecurityReportProblem::Missing),
+        };
+        match parsed {
+            Ok(SecurityReport {
+                verdict: SecurityVerdict::Pass,
+                ..
+            }) => self.settle(located, id, &check, SecurityState::Passed, "pass", 0).await,
+            Ok(SecurityReport {
+                verdict: SecurityVerdict::Block,
+                findings,
+            }) => {
+                let reason = format!("{} finding(s); the change is not merged as it is", findings.len());
+                self.settle(located, id, &check, SecurityState::Blocked, "block", findings.len())
+                    .await?;
+                self.notify_security(&pulls, located, &pr, task, &reason, now)
+            }
+            Ok(SecurityReport {
+                verdict: SecurityVerdict::AskHuman,
+                ..
+            }) => {
+                let asked = Asking {
+                    id,
+                    pr: &pr,
+                    check: &check,
+                    verdict: "ask_human",
+                    reason: "the checker asks the human",
+                };
+                self.ask_security_question(&pulls, located, asked, now).await
+            }
+            Err(problem) => {
+                let reason = format!("its report cannot be read: {}", error_chain(&problem));
+                let asked = Asking {
+                    id,
+                    pr: &pr,
+                    check: &check,
+                    verdict: "unreadable",
+                    reason: &reason,
+                };
+                self.ask_security_question(&pulls, located, asked, now).await
+            }
+        }
+    }
+
+    /// The item of `team` whose security check `task` runs and waits for its verdict, with its pull request and check.
+    fn running_check(&self, team: &TeamId, task: &TaskId) -> Option<(ItemId, PullRequest, SecurityCheckState)> {
+        self.parts.state.team(team)?.items().iter().find_map(|item| {
+            let check = item.security.as_ref()?;
+            if check.task.as_ref() != Some(task) || check.state != SecurityState::Running {
+                return None;
+            }
+            let ItemPhase::Approved { pr, .. } = item.phase() else {
+                return None;
+            };
+            Some((item.id(), pr.clone(), check.clone()))
+        })
+    }
+
+    /// Records `state` as the outcome of the security check of item `id`, logs `verdict` and saves the team's state.
+    async fn settle(
+        &mut self,
+        located: &Located,
+        id: ItemId,
+        check: &SecurityCheckState,
+        state: SecurityState,
+        verdict: &str,
+        findings: usize,
+    ) -> Result<(), OwnerError> {
+        self.set_check(&located.team, id, check, state)?;
+        self.log_ended(located, id, check, verdict, findings)?;
+        let look = Look {
+            changed: true,
+            ..Look::default()
+        };
+        self.finish_look(&located.team, look).await
+    }
+
+    /// Stores `state` in the security check of item `id`, keeping its tip, task and agent.
+    fn set_check(
+        &mut self,
+        team: &TeamId,
+        id: ItemId,
+        check: &SecurityCheckState,
+        state: SecurityState,
+    ) -> Result<(), OwnerError> {
+        let mut team_mut = self
+            .parts
+            .state
+            .team_mut(team)
+            .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
+        let mut item = team_mut.item_mut(id).ok_or_else(|| OwnerError::LostItem {
+            team: team.clone(),
+            item: id,
+        })?;
+        item.set_security_check(SecurityCheckState { state, ..check.clone() });
+        Ok(())
+    }
+
+    /// Writes the question of a checker whose report asks the human, or cannot be read, and waits for the answer.
+    pub(super) async fn ask_security_question(
+        &mut self,
+        pulls: &Pulls,
+        located: &Located,
+        asked: Asking<'_>,
+        now: Timestamp,
+    ) -> Result<(), OwnerError> {
+        let Asking {
+            id,
+            pr,
+            check,
+            verdict,
+            reason,
+        } = asked;
+        let Some(task) = check.task.clone() else {
+            return Ok(());
+        };
+        self.log_ended(located, id, check, verdict, 0)?;
+        let number = next_number(&self.member_mut(&task)?.1)
+            .ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
+        let agent = check.agent.as_ref().map_or_else(String::new, ToString::to_string);
+        let values = Variables::new()
+            .with("task", task.as_str())?
+            .with("pr", pr.number.to_string())?
+            .with("head", check.tip.to_string())?
+            .with("agent", agent)?
+            .with("verdict", "ASK HUMAN")?
+            .with("findings", reason)?;
+        let text = pulls.texts().render(AutopilotPrompt::SecurityQuestion, &values)?;
+        self.write_question_rendered(&task, &text, number, now).await?;
+        self.set_check(
+            &located.team,
+            id,
+            check,
+            SecurityState::AskingHuman { question: number },
+        )?;
+        let mut events = Vec::new();
+        let (status, notice) = match self
+            .ask(&task, located, now, &mut events, QuestionOrigin::Harness)
+            .await?
+        {
+            Asked::Recorded(notice) => (TaskStatus::Questions, notice),
+            Asked::Unusable { notice, .. } => (TaskStatus::Failed, Some(notice)),
+        };
+        // A checker that runs or waits takes the question's status, and one whose run never started takes it through
+        // Running. Any other status is left as it is, and the question still waits in the file.
+        match self.member_mut(&task)?.1.status() {
+            TaskStatus::Running | TaskStatus::Waiting => self.move_to(&task, &located.team, status, &mut events)?,
+            // A checker whose run never started (its document cannot be read) takes the question's status through the
+            // legal transitions, without a run: Queued -> Running -> status. Its question then waits for the human.
+            TaskStatus::Queued => {
+                self.move_to(&task, &located.team, TaskStatus::Running, &mut events)?;
+                self.move_to(&task, &located.team, status, &mut events)?;
+            }
+            TaskStatus::Stopped
+            | TaskStatus::Questions
+            | TaskStatus::Paused
+            | TaskStatus::Failed
+            | TaskStatus::Done => {}
+        }
+        self.commit(&task, located, now, events, notice).await
+    }
+
+    /// Tells the human about a block of the security check of `pr`, through the notice of the team's lead.
+    fn notify_security(
+        &mut self,
+        pulls: &Pulls,
+        located: &Located,
+        pr: &PullRequest,
+        task: &TaskId,
+        reason: &str,
+        now: Timestamp,
+    ) -> Result<(), OwnerError> {
+        let lead = self.lead_of(&located.team)?;
+        let values = Variables::new()
+            .with("team", located.team.as_str())
+            .and_then(|values| values.with("pr", pr.number.to_string()))
+            .and_then(|values| values.with("task", task.as_str()))
+            .and_then(|values| values.with("reason", reason));
+        self.tell_human(pulls, AutopilotNotice::Security, values, &lead, now);
+        Ok(())
+    }
+
+    /// The question a checker asks the human is answered `a` (merge) or anything else (refuse); the item's check
+    /// records the answer, and the checker's task stops.
+    pub(in crate::daemon::owner) fn security_question_item(
+        &self,
+        team: &TeamId,
+        task: &TaskId,
+        number: NonZeroU32,
+    ) -> Option<ItemId> {
+        self.parts
+            .state
+            .team(team)?
+            .items()
+            .iter()
+            .find(|item| {
+                item.security.as_ref().is_some_and(|check| {
+                    check.task.as_ref() == Some(task)
+                        && check.state == (SecurityState::AskingHuman { question: number })
+                })
+            })
+            .map(agent_core::state::ItemProgress::id)
+    }
+
+    /// Records the human's answer to the security question of item `id`: `a` or `allow` allows the change, any other
+    /// answer refuses it.
+    pub(in crate::daemon::owner) fn answer_security_question(
+        &mut self,
+        team: &TeamId,
+        id: ItemId,
+        file: &QuestionsFile,
+    ) -> Result<(TaskStatus, Option<IdleCause>), OwnerError> {
+        let verdict = file.entries().first().and_then(agent_core::questions::Entry::verdict);
+        let state = if answer_allows(verdict) {
+            SecurityState::Allowed
+        } else {
+            SecurityState::Refused
+        };
+        let check = self
+            .parts
+            .state
+            .team(team)
+            .and_then(|team| team.item(id))
+            .and_then(|item| item.security.clone())
+            .ok_or_else(|| OwnerError::LostItem {
+                team: team.clone(),
+                item: id,
+            })?;
+        self.set_check(team, id, &check, state)?;
+        Ok((TaskStatus::Stopped, Some(IdleCause::Stopped(StopCause::Human))))
+    }
+}
+
+/// A security check that asks the human: the item, its pull request and check, the verdict word for the log and the
+/// reason the question gives.
+pub(super) struct Asking<'a> {
+    /// The item whose check asks.
+    pub(super) id: ItemId,
+    /// The pull request of the item.
+    pub(super) pr: &'a PullRequest,
+    /// The check as the item keeps it while the checker runs.
+    pub(super) check: &'a SecurityCheckState,
+    /// The verdict word for the log: `ask_human`, `unreadable` or `document_missing`.
+    pub(super) verdict: &'static str,
+    /// What the question tells the human.
+    pub(super) reason: &'a str,
+}
+
+impl Owner {
+    /// Logs the outcome `verdict` with its `findings` of the security check of item `id`: the event has one fixed level,
+    /// so the verdict word tells the outcome apart.
+    fn log_ended(
+        &self,
+        located: &Located,
+        id: ItemId,
+        check: &SecurityCheckState,
+        verdict: &str,
+        findings: usize,
+    ) -> Result<(), OwnerError> {
+        let lost = || OwnerError::LostItem {
+            team: located.team.clone(),
+            item: id,
+        };
+        let team = self.parts.state.team(&located.team).ok_or_else(lost)?;
+        let item = team.item(id).ok_or_else(lost)?;
+        let ItemPhase::Approved { pr, .. } = item.phase() else {
+            return Err(lost());
+        };
+        let round = team.round_of(id).ok_or_else(lost)?.id().clone();
+        let task = check.task.as_ref().map_or_else(String::new, ToString::to_string);
+        let agent = check.agent.as_ref().map_or_else(String::new, ToString::to_string);
+        tracing::info!(event = LogEvent::SecurityCheckEnded.as_str(), team = %located.team, round = %round,
+            task = %task, agent = %agent, pr = %pr.number, tip = %check.tip, verdict, findings,
+            "the security checker's answer is read and acted on");
+        Ok(())
+    }
+}

@@ -7,6 +7,7 @@
 pub(crate) mod tests;
 
 use crate::config::SecurityCheck;
+use crate::questions::Verdict;
 use crate::state::{CommitId, SecurityCheckState, SecurityState};
 
 /// What to do next in a security check.
@@ -55,4 +56,19 @@ pub fn next(
         SecurityState::Passed | SecurityState::Skipped | SecurityState::Allowed => SecurityStep::Merge,
         SecurityState::Blocked | SecurityState::Refused => SecurityStep::FixPass,
     }
+}
+
+/// Whether the human's answer to a security question allows the pull request: option `a`, or the word `allow`.
+///
+/// Anything else refuses it, including an answer of `ok` (which accepts the question's recommendation, option `b`) and no
+/// answer at all.
+#[must_use]
+pub fn answer_allows(verdict: Option<&Verdict>) -> bool {
+    let Some(Verdict::Own(answer)) = verdict else {
+        return false;
+    };
+    let Some(word) = answer.as_str().split_whitespace().next() else {
+        return false;
+    };
+    word.trim_end_matches(['.', ')', ',']).eq_ignore_ascii_case("a") || word.eq_ignore_ascii_case("allow")
 }

@@ -13,15 +13,33 @@ use agent_runtime::text_file::{ReplaceError, read_text_file, replace_text_file};
 
 use super::super::{Owner, OwnerError};
 use super::reviewers::Prepared;
-use super::{Look, PublishError};
-use crate::daemon::review::security_checker;
+use super::{Lead, Look, PublishError};
+use crate::daemon::review::{Reviewer, security_checker};
 use crate::daemon::team::Why;
+use verdict::Asking;
 
 /// File name of the threat document copied into a checker's task directory.
 pub(super) const SECURITY_DOCUMENT: &str = "security-threats.md";
 
 /// Maximum UTF-8 threat document size, limiting memory read from the configured file.
 const DOCUMENT_BYTES: usize = 1024 * 1024;
+
+/// A threat document that cannot be read, and the approved item whose check it holds back: the question names the
+/// path and the reason.
+struct Unreadable<'a> {
+    /// The team of the item.
+    team: &'a TeamId,
+    /// The approved item whose check cannot start.
+    id: ItemId,
+    /// The pull request of the item.
+    pr: &'a PullRequest,
+    /// The configured path of the document, as the question names it.
+    path: &'a std::path::Path,
+    /// The reviewed tip the checker would have checked.
+    tip: &'a CommitId,
+    /// Why the document cannot be read: the file does not exist, or the read failed.
+    reason: String,
+}
 
 impl Owner {
     /// Starts security checks of approved items whose reviewed tip has no verdict.
@@ -150,15 +168,28 @@ impl Owner {
             .home()
             .root()
             .join(self.parts.settings.config.security().document());
-        let loaded =
-            read_text_file(&source, DOCUMENT_BYTES)
-                .await
-                .map_err(|source_error| PublishError::SecurityDocument {
-                    path: source,
+        let document = match read_text_file(&source, DOCUMENT_BYTES).await {
+            Ok(Some(document)) => document,
+            Ok(None) => {
+                let unreadable = Unreadable {
+                    team,
+                    id,
+                    pr,
+                    path: &source,
+                    tip,
+                    reason: "the file does not exist".to_owned(),
+                };
+                return self
+                    .ask_unreadable_document(&git, &lead, checker, &unreadable, now)
+                    .await;
+            }
+            // A document that is too large or not UTF-8 fails the round, as it always did: only a missing file is asked.
+            Err(source_error) => {
+                return Err(PublishError::SecurityDocument {
+                    path: source.clone(),
                     source: source_error,
-                })?;
-        let Some(document) = loaded else {
-            return Ok(());
+                });
+            }
         };
         let mut prepared = Prepared::default();
         let result = async {
@@ -209,12 +240,16 @@ impl Owner {
         Ok(())
     }
 
-    /// Whether the approved item `progress` has a security check whose checker runs.
-    pub(in crate::daemon::owner) fn security_check_running(progress: &ItemProgress) -> bool {
-        progress
-            .security
-            .as_ref()
-            .is_some_and(|check| check.state == SecurityState::Running)
+    /// What an approved item with a security check waits for: its checker runs (the round waits for the verdict), or the
+    /// human decides (the checker asks a question, or its verdict holds the merge: a block or a refusal).
+    pub(in crate::daemon::owner) fn security_check_obligation(progress: &ItemProgress) -> Option<Obligation> {
+        match progress.security.as_ref()?.state {
+            SecurityState::Running => Some(Obligation::Security),
+            SecurityState::AskingHuman { .. } | SecurityState::Blocked | SecurityState::Refused => {
+                Some(Obligation::Human)
+            }
+            SecurityState::Passed | SecurityState::Skipped | SecurityState::Allowed => None,
+        }
     }
 
     /// The round of the approved item `id` of `team`, which waits for its security check.
@@ -225,6 +260,79 @@ impl Owner {
             .and_then(|team| team.round_of(id))
             .map(|round| round.id().clone())
             .ok_or(PublishError::Lost)
+    }
+
+    /// Asks the human about a threat document that cannot be read. The checker is prepared at the tip as a run is, but
+    /// its run never starts: its task stops with the question on it, and the check holds the merge until the answer.
+    async fn ask_unreadable_document(
+        &mut self,
+        git: &Git,
+        lead: &Lead,
+        checker: Reviewer,
+        unreadable: &Unreadable<'_>,
+        now: Timestamp,
+    ) -> Result<(), PublishError> {
+        // Without GitHub there are no texts for the question: the next look asks, as the checker is not started yet.
+        let Some(pulls) = self.pulls.clone() else {
+            return Ok(());
+        };
+        let mut prepared = Prepared::default();
+        let result = async {
+            self.prepare_reviewer(git, lead, checker, unreadable.tip, now, &mut prepared)
+                .await?;
+            let review = prepared.reviews().first().ok_or(PublishError::Lost)?;
+            let task = review.task.clone();
+            let check = SecurityCheckState {
+                tip: unreadable.tip.clone(),
+                task: Some(task.clone()),
+                agent: Some(review.reviewer.as_str().parse()?),
+                state: SecurityState::Running,
+            };
+            let mut state = self.parts.state.clone();
+            for member in prepared.members() {
+                state.add_reviewer(unreadable.team, member.clone().with_role(Role::Security))?;
+            }
+            state
+                .team_mut(unreadable.team)
+                .ok_or(PublishError::Lost)?
+                .item_mut(unreadable.id)
+                .ok_or(PublishError::Lost)?
+                .set_security_check(check.clone());
+            state.record_activities(now);
+            let previous = std::mem::replace(&mut self.parts.state, state);
+            let reason = format!(
+                "the security document cannot be read at {}: {}",
+                unreadable.path.display(),
+                unreadable.reason
+            );
+            let asked = self.locate(&task).map_err(PublishError::from);
+            let outcome = match asked {
+                Ok(located) => {
+                    let asking = Asking {
+                        id: unreadable.id,
+                        pr: unreadable.pr,
+                        check: &check,
+                        verdict: "document_missing",
+                        reason: &reason,
+                    };
+                    self.ask_security_question(&pulls, &located, asking, now)
+                        .await
+                        .map_err(PublishError::from)
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = outcome {
+                self.parts.state = previous;
+                return Err(error);
+            }
+            Ok::<(), PublishError>(())
+        }
+        .await;
+        if let Err(error) = result {
+            self.undo(git, prepared.made()).await;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Whether the diff of `tip` against the base branch `base` touches a path of `[security] paths`.
@@ -283,6 +391,8 @@ impl Owner {
     }
 }
 
+mod verdict;
+
 #[cfg(test)]
 mod tests;
 
@@ -295,4 +405,6 @@ mod lifecycle_tests;
 mod recovery_tests;
 
 #[cfg(test)]
-pub(super) use tests::events::{record_security_check_events, record_security_check_skipped_events};
+pub(super) use tests::events::{
+    record_security_check_ended_events, record_security_check_events, record_security_check_skipped_events,
+};

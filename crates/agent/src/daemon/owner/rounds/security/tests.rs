@@ -4,10 +4,13 @@ use std::sync::Arc;
 
 use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::Daemon;
+use crate::daemon::owner::fixture::answers;
 use crate::daemon::owner::rounds::{Look, rig};
 use crate::fixtures::{at, task, team_id, team_state};
 use agent_core::decide::wait::{Obligation, Waiting};
 use agent_core::ids::RoundId;
+use agent_core::kinds::Role;
+use agent_core::protocol::{AnswerRequest, Client};
 use agent_core::state::{ItemPhase, PrNumber, PullRequest, SecurityState};
 use agent_core::status::TaskStatus;
 use agent_runtime::settings::Settings;
@@ -328,4 +331,324 @@ async fn a_round_waiting_for_a_free_security_checker_keeps_its_team_alive() {
     daemon.clock.advance(time::Duration::days(400));
     owner.check_idle_teams().await.unwrap();
     assert_eq!(owner.parts.state.teams().len(), 1);
+}
+
+/// The report of a checker that passes the change.
+const PASS_REPORT: &str = "SECURITY VERDICT: PASS\n";
+
+/// The report of a checker that blocks the change at one finding.
+const BLOCK_REPORT: &str =
+    "SECURITY VERDICT: BLOCK\n\nFINDING S1 [T2] crates/agent/src/x.rs:12\nthe token is logged\n\nSTATUS: DONE\n";
+
+/// An approved item whose security checker, `task(20)`, runs at the reviewed tip.
+pub(super) async fn running_check() -> (Owner, crate::daemon::owner::fixture::Sinks, agent_core::state::CommitId) {
+    let daemon = approved("always");
+    let (mut owner, sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(github_pulls(&owner).await);
+    let tip: agent_core::state::CommitId = "0123456789012345678901234567890123456789".parse().unwrap();
+    owner
+        .parts
+        .state
+        .add_reviewer(
+            &team_id(0),
+            crate::fixtures::member(20, crate::fixtures::investigator("inv-1")).with_role(Role::Security),
+        )
+        .unwrap();
+    {
+        let (_, mut checker) = owner.parts.state.find_task_mut(&task(20)).unwrap();
+        checker.transition(TaskStatus::Running).unwrap();
+    }
+    owner
+        .parts
+        .state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .item_mut("1.1".parse().unwrap())
+        .unwrap()
+        .set_security_check(agent_core::state::SecurityCheckState {
+            tip: tip.clone(),
+            task: Some(task(20)),
+            agent: Some("inv-1".parse().unwrap()),
+            state: SecurityState::Running,
+        });
+    (owner, sinks, tip)
+}
+
+/// The security check of the approved item `1.1`.
+fn check_of(owner: &Owner) -> agent_core::state::SecurityCheckState {
+    owner
+        .parts
+        .state
+        .team(&team_id(0))
+        .unwrap()
+        .item("1.1".parse().unwrap())
+        .unwrap()
+        .security
+        .clone()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_pass_records_the_check_as_passed() {
+    let (mut owner, _sinks, _tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+
+    owner
+        .security_ended(&task(20), &located, Some(PASS_REPORT))
+        .await
+        .unwrap();
+
+    assert_eq!(check_of(&owner).state, SecurityState::Passed);
+}
+
+#[tokio::test]
+async fn a_block_records_the_check_as_blocked() {
+    let (mut owner, _sinks, _tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+
+    owner
+        .security_ended(&task(20), &located, Some(BLOCK_REPORT))
+        .await
+        .unwrap();
+
+    assert_eq!(check_of(&owner).state, SecurityState::Blocked);
+}
+
+#[tokio::test]
+async fn an_ask_human_report_writes_the_question_and_asks_the_human() {
+    let (mut owner, _sinks, _tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+
+    owner
+        .security_ended(
+            &task(20),
+            &located,
+            Some("SECURITY VERDICT: ASK HUMAN\n\nFINDING S1 [T1] crates/agent/src/x.rs:3\nunclear\n"),
+        )
+        .await
+        .unwrap();
+
+    let SecurityState::AskingHuman { question } = check_of(&owner).state else {
+        panic!("the check asks the human: {:?}", check_of(&owner).state)
+    };
+    assert!(owner.parts.store.home().questions_file(&task(20), question).exists());
+}
+
+/// The texts of the pull requests, without GitHub behind them: the tests of the verdict need the texts only.
+async fn github_pulls(owner: &Owner) -> crate::daemon::owner::rounds::Pulls {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = owner.parts.settings.config.language();
+    crate::daemon::owner::rounds::Pulls {
+        texts: Arc::new(
+            agent_runtime::autopilot_prompts::AutopilotPrompts::load(&root, language)
+                .await
+                .unwrap(),
+        ),
+        checks: Arc::new(
+            agent_runtime::checks_prompts::ChecksPrompts::load(&root, language)
+                .await
+                .unwrap(),
+        ),
+        settings: agent_runtime::github::GitHubSettings::default(),
+        token: agent_core::config::Secret::try_from("invented-test-token".to_owned()).unwrap(),
+        trusted: vec![],
+    }
+}
+
+/// The report of a checker that asks the human, with the one finding it names.
+const ASK_REPORT: &str =
+    "SECURITY VERDICT: ASK HUMAN\n\nFINDING S1 [T1] crates/agent/src/x.rs:3\nunclear\n\nSTATUS: DONE\n";
+
+/// The question number the checker of the approved item asks the human with.
+fn asked_question(owner: &Owner) -> std::num::NonZeroU32 {
+    match check_of(owner).state {
+        SecurityState::AskingHuman { question } => question,
+        other => panic!("the check asks the human: {other:?}"),
+    }
+}
+
+/// The questions file of the checker `task(20)` with the human's `answer` to its question.
+fn answered(answer: &str) -> agent_core::questions::QuestionsFile {
+    let text = format!(
+        "# Questions — {}\n\n## 1. Merge the pull request?\na) allow — merge it\nb) refuse — send it back\n\n**Recommended:** b) — refuse\n\n**Verdict:** {answer}\n",
+        task(20)
+    );
+    agent_core::questions::QuestionsFile::parse(&text).unwrap()
+}
+
+#[tokio::test]
+async fn ask_human_writes_the_question_and_holds_the_merge() {
+    let (mut owner, _sinks, tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+    owner
+        .security_ended(&task(20), &located, Some(ASK_REPORT))
+        .await
+        .unwrap();
+
+    assert!(!owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &tip));
+    let question = asked_question(&owner);
+    assert!(owner.parts.store.home().questions_file(&task(20), question).exists());
+}
+
+#[tokio::test]
+async fn allow_merges() {
+    let (mut owner, _sinks, tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+    owner
+        .security_ended(&task(20), &located, Some(ASK_REPORT))
+        .await
+        .unwrap();
+    let question = asked_question(&owner);
+
+    owner
+        .after_answer_with_cause(&task(20), &located, question, &answered("a"))
+        .unwrap();
+
+    assert_eq!(check_of(&owner).state, SecurityState::Allowed);
+    assert!(owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &tip));
+}
+
+#[tokio::test]
+async fn any_other_answer_refuses() {
+    let (mut owner, _sinks, tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+    owner
+        .security_ended(&task(20), &located, Some(ASK_REPORT))
+        .await
+        .unwrap();
+    let question = asked_question(&owner);
+
+    owner
+        .after_answer_with_cause(&task(20), &located, question, &answered("b"))
+        .unwrap();
+
+    assert_eq!(check_of(&owner).state, SecurityState::Refused);
+    assert!(!owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &tip));
+}
+
+#[tokio::test]
+async fn a_missing_document_tells_the_human_once() {
+    let daemon = approved("always");
+    std::fs::remove_file(daemon.home.root().join("threats.md")).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(github_pulls(&owner).await);
+    let (sender, mut notices) = tokio::sync::mpsc::channel(4);
+    owner.parts.notices = sender;
+
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+
+    notices
+        .try_recv()
+        .expect("the human is told that the document is missing");
+    assert!(notices.try_recv().is_err(), "the human is told once");
+    assert!(
+        matches!(
+            check_of_or_none(&owner).map(|check| check.state),
+            Some(SecurityState::AskingHuman { .. })
+        ),
+        "the question about the missing document holds the check: no checker run is started"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_document_asks_the_human() {
+    let daemon = approved("always");
+    std::fs::remove_file(daemon.home.root().join("threats.md")).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(github_pulls(&owner).await);
+
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+
+    let check = check_of(&owner);
+    let task = check.task.clone().expect("the checker has a task");
+    let question = asked_question(&owner);
+    let located = owner.locate(&task).unwrap();
+    let path = owner.parts.store.home().questions_file(&task, question);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("threats.md"), "the question names the document: {text}");
+    assert!(!owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &check.tip));
+
+    owner
+        .after_answer_with_cause(&task, &located, question, &answered("a"))
+        .unwrap();
+
+    assert_eq!(check_of(&owner).state, SecurityState::Allowed);
+    assert!(owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &check.tip));
+}
+
+/// The security check of the approved item `1.1`, if it has one.
+fn check_of_or_none(owner: &Owner) -> Option<agent_core::state::SecurityCheckState> {
+    owner
+        .parts
+        .state
+        .team(&team_id(0))?
+        .item("1.1".parse().ok()?)?
+        .security
+        .clone()
+}
+
+#[tokio::test]
+async fn the_merge_waits_while_the_check_runs() {
+    let (owner, _sinks, tip) = running_check().await;
+
+    assert!(!owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &tip));
+}
+
+#[tokio::test]
+async fn a_pass_merges_the_pull_request() {
+    let (mut owner, _sinks, tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+    owner
+        .security_ended(&task(20), &located, Some(PASS_REPORT))
+        .await
+        .unwrap();
+
+    assert!(owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &tip));
+}
+
+#[tokio::test]
+async fn check_off_merges_as_before() {
+    let daemon = approved("off");
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let tip: agent_core::state::CommitId = "0123456789012345678901234567890123456789".parse().unwrap();
+
+    assert!(owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &tip));
+}
+
+#[tokio::test]
+async fn a_missing_document_question_is_answerable() {
+    let daemon = approved("always");
+    std::fs::remove_file(daemon.home.root().join("threats.md")).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(github_pulls(&owner).await);
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+
+    let task = check_of(&owner).task.clone().expect("the checker has a task");
+    let question = asked_question(&owner);
+    let status = owner.parts.state.find_task(&task).unwrap().member.status();
+    assert_eq!(status, TaskStatus::Questions);
+
+    let request = AnswerRequest {
+        task,
+        number: question,
+        answers: answers(&[(1, "a")]),
+    };
+    let reply = owner.answer_request(&Client::Cli, request).await.unwrap();
+    let Ok(_) = reply else {
+        panic!("the human's answer is refused: {reply:?}");
+    };
+    assert_eq!(check_of(&owner).state, SecurityState::Allowed);
 }

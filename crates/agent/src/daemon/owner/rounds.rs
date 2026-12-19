@@ -524,6 +524,8 @@ pub(super) enum AutopilotNotice {
     ResponseRefused,
     /// A reviewer supplied a verdict but its report was refused.
     ReportRefused,
+    /// A security checker blocked the pull request or its report needs the human.
+    Security,
     /// Branch publish failed.
     PublishFailed,
     /// Automatic handover corrections are exhausted.
@@ -562,6 +564,7 @@ impl AutopilotNotice {
             Self::Opinion => AutopilotPrompt::NoticeOpinion,
             Self::ResponseRefused => AutopilotPrompt::NoticeResponseRefused,
             Self::ReportRefused => AutopilotPrompt::NoticeReportRefused,
+            Self::Security => AutopilotPrompt::NoticeSecurity,
             Self::PublishFailed => AutopilotPrompt::NoticePublishFailed,
             Self::HandoverHeld => AutopilotPrompt::NoticeHandoverHeld,
             Self::TeamAsleep => AutopilotPrompt::NoticeTeamAsleep,
@@ -581,7 +584,7 @@ impl AutopilotNotice {
     #[must_use]
     pub(super) const fn kind(self) -> NoticeKind {
         match self {
-            Self::Decision | Self::ResponseRefused | Self::ReportRefused => NoticeKind::Decision,
+            Self::Decision | Self::ResponseRefused | Self::ReportRefused | Self::Security => NoticeKind::Decision,
             Self::NoVerdict => NoticeKind::NoVerdict,
             Self::ReviewerChanged | Self::ReviewerWaits => NoticeKind::Paused,
             Self::Opinion => NoticeKind::Opinion,

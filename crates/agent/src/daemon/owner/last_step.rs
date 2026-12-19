@@ -199,6 +199,17 @@ impl Owner {
         now: Timestamp,
     ) -> Result<(), LastStepQuestionError> {
         let text = self.parts.texts.render(prompt, values)?;
+        self.write_question_rendered(task, &text, number, now).await
+    }
+
+    /// Writes the already rendered question `text` into the questions file `number` of `task`, and keeps it as asked.
+    pub(super) async fn write_question_rendered(
+        &self,
+        task: &TaskId,
+        text: &str,
+        number: NonZeroU32,
+        now: Timestamp,
+    ) -> Result<(), LastStepQuestionError> {
         let path = self.parts.store.home().questions_file(task, number);
         if let Some(directory) = path.parent() {
             tokio::fs::create_dir_all(directory)
@@ -208,9 +219,9 @@ impl Owner {
                     source,
                 })?;
         }
-        super::question_files::set_aside_stray(self.parts.store.home(), task, number, &text).await?;
-        replace_text_file(&path, &text, QUESTIONS_MODE).await?;
-        super::question_files::keep_as_asked(self.parts.store.home(), task, number, &text, now, QUESTIONS_MODE).await?;
+        super::question_files::set_aside_stray(self.parts.store.home(), task, number, text).await?;
+        replace_text_file(&path, text, QUESTIONS_MODE).await?;
+        super::question_files::keep_as_asked(self.parts.store.home(), task, number, text, now, QUESTIONS_MODE).await?;
         Ok(())
     }
 
@@ -246,6 +257,9 @@ impl Owner {
         number: NonZeroU32,
         file: &QuestionsFile,
     ) -> Result<(TaskStatus, Option<agent_core::state::IdleCause>), OwnerError> {
+        if let Some(id) = self.security_question_item(&located.team, task, number) {
+            return self.answer_security_question(&located.team, id, file);
+        }
         let found = self
             .parts
             .state
