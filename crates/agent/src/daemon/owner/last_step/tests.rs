@@ -264,7 +264,9 @@ fn last_step_member_state(publication: PublicationMode) -> State {
         .1
         .end_run(at(11), RunEnd::NoStatus { exit_code: Some(0) })
         .unwrap();
-    state.ask_after_last_step(&task(2), Trouble::NoStatus, nz(1), at(12)).unwrap();
+    state
+        .ask_after_last_step(&task(2), Trouble::NoStatus, nz(1), at(12))
+        .unwrap();
     state
 }
 
@@ -276,9 +278,7 @@ async fn a_stop_answer_in_a_per_item_team_owes_nothing_to_the_lead() {
     let located = owner.locate(&task(2)).unwrap();
     let file = QuestionsFile::parse("# Questions\n\n## 1. Stop?\n**Verdict:** b\n").unwrap();
 
-    let (status, cause) = owner
-        .after_answer_with_cause(&task(2), &located, nz(1), &file)
-        .unwrap();
+    let (status, cause) = owner.after_answer_with_cause(&task(2), &located, nz(1), &file).unwrap();
 
     assert_eq!(status, TaskStatus::Stopped);
     assert_eq!(cause, Some(IdleCause::Stopped(StopCause::Human)));
@@ -296,9 +296,7 @@ async fn a_stop_answer_in_an_integration_team_with_an_unsandboxed_lead_still_giv
     let located = owner.locate(&task(2)).unwrap();
     let file = QuestionsFile::parse("# Questions\n\n## 1. Stop?\n**Verdict:** b\n").unwrap();
 
-    let (status, cause) = owner
-        .after_answer_with_cause(&task(2), &located, nz(1), &file)
-        .unwrap();
+    let (status, cause) = owner.after_answer_with_cause(&task(2), &located, nz(1), &file).unwrap();
 
     assert_eq!(status, TaskStatus::Stopped);
     assert_eq!(cause, Some(IdleCause::WorkToLead));
