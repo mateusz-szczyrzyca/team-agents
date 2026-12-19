@@ -1,0 +1,190 @@
+//! Optional security review policy for approved pull requests.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use super::{AgentConfig, ConfigError, InvestigatorConfig};
+use crate::ids::{AgentName, InvestigatorName};
+use crate::repo_path::PathPatterns;
+
+/// Which approved pull requests request a security check.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityCheck {
+    /// Do not request security checks.
+    #[default]
+    Off,
+    /// Check every approved pull request.
+    Always,
+    /// Check pull requests touching configured paths.
+    Paths,
+}
+
+/// The optional `[security]` policy.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Security {
+    /// When security review is requested.
+    check: SecurityCheck,
+    /// Repository paths that request review in paths mode.
+    paths: PathPatterns,
+    /// Eligible configured investigators; empty means any free investigator.
+    agents: Vec<AgentName>,
+    /// Threat document path, relative to `AGENTS_HOME` unless absolute.
+    document: PathBuf,
+}
+
+/// Default security-sensitive prefixes, including both module files and their submodules.
+const DEFAULT_PATHS: &[&str] = &[
+    "crates/agent-core/src/sandbox*",
+    "crates/agent-core/src/sandbox*/",
+    "crates/agent-runtime/src/sandbox*",
+    "crates/agent-runtime/src/sandbox*/",
+    "crates/agent-runtime/src/run/launch*",
+    "crates/agent-runtime/src/run/launch*/",
+    "crates/agent/src/commands/sandbox_exec.rs",
+    "crates/agent-runtime/src/contained_file.rs",
+    "config/quadlet/",
+    "config/systemd/",
+    "Containerfile",
+    "crates/agent-core/src/cgroup*",
+    "crates/agent-core/src/cgroup*/",
+    "crates/agent-runtime/src/cgroup*",
+    "crates/agent-runtime/src/cgroup*/",
+    "crates/agent-core/src/decide/control.rs",
+    "crates/agent/src/daemon/access.rs",
+    "crates/agent/src/daemon/control*",
+    "crates/agent/src/daemon/control*/",
+    "crates/agent-runtime/src/control_tokens*",
+    "crates/agent-runtime/src/control_tokens*/",
+    "crates/agent-runtime/src/cli_socket*",
+    "crates/agent-runtime/src/cli_socket*/",
+    "crates/agent-runtime/src/github*",
+    "crates/agent-runtime/src/github*/",
+    "crates/agent/src/daemon/merge*",
+    "crates/agent/src/daemon/merge*/",
+    "crates/agent/src/daemon/pr*",
+    "crates/agent/src/daemon/pr*/",
+    "crates/agent/src/daemon/review*",
+    "crates/agent/src/daemon/review*/",
+    "crates/agent-runtime/src/settings*",
+    "crates/agent-runtime/src/settings*/",
+    "crates/agent-runtime/src/debug_redaction*",
+    "crates/agent-runtime/src/debug_redaction*/",
+    "crates/agent-runtime/src/git*",
+    "crates/agent-runtime/src/git*/",
+    "crates/agent-runtime/src/commit_guard*",
+    "crates/agent-runtime/src/commit_guard*/",
+    "crates/agent-core/src/decide/checks*",
+    "crates/agent-core/src/decide/checks*/",
+    "crates/agent-core/src/decide/commit_guard*",
+    "crates/agent-core/src/decide/commit_guard*/",
+    "crates/agent-core/src/config/security*",
+    "crates/agent-core/src/config/security*/",
+    "tools/",
+    "Makefile",
+    ".github/",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "crates/agent/src/daemon/bus_host*",
+    "crates/agent/src/daemon/bus_host*/",
+    "crates/agent/src/daemon/bus_security.rs",
+    "agentbus/",
+    "prompts/",
+    "build.rs",
+    ".cargo/",
+    "rust-toolchain.toml",
+    "Cargo.toml",
+    "Cargo.lock",
+];
+
+impl Default for Security {
+    fn default() -> Self {
+        Self {
+            check: SecurityCheck::Off,
+            paths: default_paths(),
+            agents: Vec::new(),
+            document: PathBuf::from("security/security-threats.md"),
+        }
+    }
+}
+
+/// Parses the fixed, bounded list; the defaults test checks every literal and matching semantics.
+///
+/// # Panics
+/// Panics only if the source literals cease to be valid patterns or exceed the pattern count bound.
+#[expect(
+    clippy::expect_used,
+    reason = "fixed default patterns and their count are covered by the defaults test"
+)]
+fn default_paths() -> PathPatterns {
+    let patterns = DEFAULT_PATHS
+        .iter()
+        .map(|pattern| pattern.parse())
+        .collect::<Result<Vec<_>, _>>()
+        .expect("default security patterns are valid literals");
+    PathPatterns::try_from(patterns).expect("default security patterns fit the pattern limit")
+}
+
+impl Security {
+    /// Checks the threat document and checker names at the configuration boundary.
+    ///
+    /// # Errors
+    /// Returns [`ConfigError::SecurityDocumentEmpty`] for an empty threat document path,
+    /// [`ConfigError::SecurityAgentUnknown`] for an unconfigured name,
+    /// [`ConfigError::SecurityAgentTwice`] for a duplicate, or
+    /// [`ConfigError::SecurityAgentNotInvestigator`] for a normal agent or worker.
+    pub(super) fn check_agents(
+        &self,
+        configured: &BTreeMap<AgentName, AgentConfig>,
+        investigators: &BTreeMap<InvestigatorName, InvestigatorConfig>,
+    ) -> Result<(), ConfigError> {
+        if self.document.as_os_str().is_empty() {
+            return Err(ConfigError::SecurityDocumentEmpty);
+        }
+        let investigators: HashSet<_> = investigators.keys().map(InvestigatorName::as_str).collect();
+        let mut seen = HashSet::new();
+        for name in &self.agents {
+            let investigator = investigators.contains(name.as_str());
+            if !investigator && !configured.contains_key(name) {
+                return Err(ConfigError::SecurityAgentUnknown { name: name.clone() });
+            }
+            if !seen.insert(name) {
+                return Err(ConfigError::SecurityAgentTwice { name: name.clone() });
+            }
+            if !investigator {
+                return Err(ConfigError::SecurityAgentNotInvestigator { name: name.clone() });
+            }
+        }
+        Ok(())
+    }
+
+    /// When security review is requested.
+    #[must_use]
+    pub const fn check(&self) -> SecurityCheck {
+        self.check
+    }
+
+    /// Repository path patterns checked in paths mode.
+    #[must_use]
+    pub const fn paths(&self) -> &PathPatterns {
+        &self.paths
+    }
+
+    /// Eligible investigators; empty means any free investigator.
+    #[must_use]
+    pub fn agents(&self) -> &[AgentName] {
+        &self.agents
+    }
+
+    /// Threat document path, relative to `AGENTS_HOME` unless absolute.
+    #[must_use]
+    pub fn document(&self) -> &Path {
+        &self.document
+    }
+}
+
+#[cfg(test)]
+mod tests;
