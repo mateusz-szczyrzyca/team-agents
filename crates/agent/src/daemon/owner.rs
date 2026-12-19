@@ -3364,6 +3364,24 @@ impl Owner {
             };
             self.job_ended(task, cause).await;
         }
+        if located.role == Role::Security {
+            let submitted = held == plan::PlanHeld::No
+                && matches!(
+                    end,
+                    RunEnd::Reported {
+                        outcome: RunOutcome::Done
+                    }
+                );
+            if submitted {
+                self.security_ended(task, located, message).await?;
+            }
+            let cause = if submitted {
+                CheckpointCause::ReviewSubmitted
+            } else {
+                CheckpointCause::RunEnded
+            };
+            self.job_ended(task, cause).await;
+        }
         if located.role == Role::Investigator {
             return match cause.filter(|cause| *cause != StopCause::Human) {
                 Some(cause) => {

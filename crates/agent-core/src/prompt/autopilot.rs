@@ -165,6 +165,8 @@ pub enum AutopilotPrompt {
     NoticeResponseRefused,
     /// A verdict was present but the reviewer report was refused.
     NoticeReportRefused,
+    /// A security checker blocked an approved pull request, or its report needs the human.
+    NoticeSecurity,
     /// The notification that an approved pull request could not be merged.
     NoticeMergeFailed,
     /// The notification that a step of the harness waits for GitHub, which refuses it.
@@ -398,6 +400,7 @@ impl AutopilotPrompt {
         Self::NoticePublishFailed,
         Self::NoticeResponseRefused,
         Self::NoticeReportRefused,
+        Self::NoticeSecurity,
         Self::NoticeMergeFailed,
         Self::NoticeGithubRefused,
         Self::NoticeWaitNothing,
@@ -489,6 +492,7 @@ impl AutopilotPrompt {
                 | Self::NoticeApproved
                 | Self::NoticeResponseRefused
                 | Self::NoticeReportRefused
+                | Self::NoticeSecurity
                 | Self::NoticePublishFailed
                 | Self::NoticePublishQuestion
                 | Self::NoticeMergeFailed
@@ -598,6 +602,7 @@ impl AutopilotPrompt {
             Self::NoticePublishFailed => "harness/pr/notice-publish-failed.md",
             Self::NoticeResponseRefused => "harness/pr/notice-response-refused.md",
             Self::NoticeReportRefused => "harness/review/notice-report-refused.md",
+            Self::NoticeSecurity => "harness/review/notice-security.md",
             Self::NoticeMergeFailed => "harness/pr/notice-merge-failed.md",
             Self::NoticeGithubRefused => "harness/pr/notice-github-refused.md",
             Self::NoticeWaitNothing => "harness/pr/notice-wait-nothing.md",
@@ -787,6 +792,7 @@ impl AutopilotPrompt {
                 &["team", "items", "reason", "bounces", "task", "reviewer", "pr"]
             }
             Self::NoticeMergeFailed => &["team", "pr", "url", "reason"],
+            Self::NoticeSecurity => &["team", "pr", "task", "reason"],
             Self::NoticeGithubRefused => &["team", "operation", "answer"],
             Self::NoticeClosed => &["team", "pr", "url"],
             Self::NoticeMerged => &["team", "pr", "url", "items"],

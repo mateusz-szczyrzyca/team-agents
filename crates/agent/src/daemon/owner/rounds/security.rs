@@ -209,12 +209,16 @@ impl Owner {
         Ok(())
     }
 
-    /// Whether the approved item `progress` has a security check whose checker runs.
-    pub(in crate::daemon::owner) fn security_check_running(progress: &ItemProgress) -> bool {
-        progress
-            .security
-            .as_ref()
-            .is_some_and(|check| check.state == SecurityState::Running)
+    /// What an approved item with a security check waits for: its checker runs (the round waits for the verdict), or the
+    /// human decides (the checker asks a question, or its verdict holds the merge: a block or a refusal).
+    pub(in crate::daemon::owner) fn security_check_obligation(progress: &ItemProgress) -> Option<Obligation> {
+        match progress.security.as_ref()?.state {
+            SecurityState::Running => Some(Obligation::Security),
+            SecurityState::AskingHuman { .. } | SecurityState::Blocked | SecurityState::Refused => {
+                Some(Obligation::Human)
+            }
+            SecurityState::Passed | SecurityState::Skipped | SecurityState::Allowed => None,
+        }
     }
 
     /// The round of the approved item `id` of `team`, which waits for its security check.

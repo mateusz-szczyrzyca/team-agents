@@ -240,6 +240,9 @@ pub enum LogEvent {
     SecurityCheckStarted,
     /// The security check of an approved pull request is skipped: its diff touches no path the check is configured for.
     SecurityCheckSkipped,
+    /// The final answer of a security checker is read and acted on: pass, block, a question to the human, or a report
+    /// that cannot be read.
+    SecurityCheckEnded,
     /// A reviewer's report comes when no review waits for it: it is kept or left out, and changes nothing.
     ReviewReportLate,
     /// A notification for the human is delivered.
@@ -555,6 +558,7 @@ impl LogEvent {
             | Self::ReviewsRequested
             | Self::SecurityCheckStarted
             | Self::SecurityCheckSkipped
+            | Self::SecurityCheckEnded
             | Self::ReviewReportLate
             | Self::NotificationSent
             | Self::QuestionsFileOpened
