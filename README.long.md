@@ -2537,13 +2537,15 @@ nor a reviewer of the last review pass. With `check = "off"` (the default) no ch
 
 The checker reads the threat document named by `[security] document` (relative paths start at `AGENTS_HOME`). The daemon
 copies it into the checker's own task directory, where no other run can read it; the source under `AGENTS_HOME` stays
-out of every run's reach. A document that cannot be read is not guessed at: the human is told once, and the item waits.
+out of every run's reach. A missing document is not guessed at: the daemon asks the human a question on the checker's
+task, and the merge waits for the answer. A document that is too large or not UTF-8 does not start a check: the item waits.
 
 The checker's final message ends in a `SECURITY VERDICT:` line. `PASS` lets the merge go on. `BLOCK` holds the merge
 and tells the human, and the report is kept in the checker's task directory. Sending a blocked change back to its team
 (a fix pass with the findings) is not part of this version: a blocked item stays held. `ASK HUMAN`, or a report that cannot be read,
 writes a question to the checker's questions file, and the merge waits for the answer. Answer `a` (or `allow`) to merge
-the pull request; any other answer refuses it, and the pull request stays unmerged.
+the pull request; any other answer refuses it, and the pull request stays unmerged. Sending a refused pull request back to
+its team (a fix pass) is not part of this version either: it stays held until a later version delivers the fix pass.
 
 A verdict belongs to the reviewed tip: when the approval is redone (a fix pass, a new review), the verdict goes with it,
 and the next approval asks for a new check. Commits that keep the approval, such as the harness's release commits, keep
