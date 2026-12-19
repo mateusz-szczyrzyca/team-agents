@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.391.0 — 19.12.2026 — PR #1016
+
+### Bug fixes
+- [agent] A team whose round waits for a gate the harness runs itself is no longer taken for asleep: its lead is not woken and the human is not told that nothing happens.
+
 ## agent 0.390.0 · agent-core 0.325.0 — 19.12.2026 — PR #1010
 
 ### Bug fixes
