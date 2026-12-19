@@ -71,11 +71,11 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 
 | Group | Issues |
 |---|---|
-| Diagnostics and documentation | #386, #307, #329, #388, #194, #195 |
+| Diagnostics and documentation | #386, #329, #388, #194, #195 |
 | Runs and takeovers | #473, #293, #201, #226, #216 |
-| Rounds | #462, #545, #418, #407, #466, #202, #204, #454 |
+| Rounds | #462, #418, #407, #466, #202, #204, #454 |
 | Questions | #211 (two parts), #298, #199 |
-| To close after a live check | #509 (PR #693, #701), #847 (a live step check that reuses the warm build), #897, #978 (an idle-team removal in the background) |
+| To close after a live check | #509 (PR #693, #701), #847 (a live step check that reuses the warm build), #978 (an idle-team removal in the background) |
 
 # Future
 
