@@ -831,6 +831,11 @@ pub struct ConflictInvestigation {
 pub type ItemMut<'a> = CheckedMut<'a, ItemProgress>;
 
 impl CheckedMut<'_, ItemProgress> {
+    /// Records the security check bound to this item's reviewed tip.
+    pub fn set_security_check(&mut self, check: super::SecurityCheckState) {
+        self.value.security = Some(check);
+    }
+
     /// Records the automatic request for this item's pull request head.
     pub fn set_conflict_investigation(&mut self, investigation: ConflictInvestigation) {
         self.value.conflict_investigation = Some(investigation);

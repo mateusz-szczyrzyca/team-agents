@@ -242,6 +242,55 @@ impl Owner {
         }
     }
 
+    /// Whether every item has a security verdict permitting this reviewed tip to merge.
+    pub(super) fn security_merge_ready(&self, team: &TeamId, items: &[ItemId], tip: &CommitId) -> bool {
+        use agent_core::decide::security::{SecurityStep, next};
+        items.iter().all(|id| {
+            self.parts
+                .state
+                .team(team)
+                .and_then(|team| team.item(*id))
+                .is_some_and(|item| {
+                    matches!(
+                        next(
+                            self.parts.settings.config.security().check(),
+                            true,
+                            tip,
+                            item.security.as_ref()
+                        ),
+                        SecurityStep::NotAsked | SecurityStep::Merge
+                    )
+                })
+        })
+    }
+
+    /// Holds the merge when the reviewed tip or its security verdict is unavailable.
+    pub(super) async fn security_allows_merge(
+        &self,
+        team: &TeamId,
+        publisher: &Lead,
+        pr: &PullRequest,
+        items: &[ItemId],
+    ) -> bool {
+        if self.parts.settings.config.security().check() == agent_core::config::SecurityCheck::Off {
+            return true;
+        }
+        let reviewed = async {
+            let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent)?;
+            git.reviewed_tip(&pr.branch).await.map_err(PublishError::from)
+        }
+        .await;
+        match reviewed {
+            Ok(Some(tip)) => self.security_merge_ready(team, items, &tip),
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team,
+                    error = %error_chain(&error), "cannot read the security check's reviewed tip; merge waits");
+                false
+            }
+        }
+    }
+
     /// Merges approved pull requests and completes their items.
     pub(super) async fn merge_approved(
         &mut self,
@@ -266,6 +315,9 @@ impl Owner {
             let Some(publisher) = self.pr_publisher(team_id, &pr)? else {
                 continue;
             };
+            if !self.security_allows_merge(team_id, &publisher, &pr, &items).await {
+                continue;
+            }
             if !self.fixing_head_reviewed(team_id, &items, &publisher, &pr).await? {
                 continue;
             }

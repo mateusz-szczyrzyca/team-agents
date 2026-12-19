@@ -52,7 +52,7 @@ pub fn rounds_of_run(role: Role, start: RunStart<'_>, task: &TaskRounds<'_>) -> 
     match (role, start) {
         (_, RunStart::Continuation { previous }) => previous.to_vec(),
         (Role::Worker, RunStart::Request { asked_by }) => asked_by.to_vec(),
-        (Role::Reviewer, RunStart::Review { round }) => round.into_iter().cloned().collect(),
+        (Role::Reviewer | Role::Security, RunStart::Review { round }) => round.into_iter().cloned().collect(),
         (Role::Solo | Role::Member, _) => task.item.into_iter().cloned().collect(),
         (Role::Coordinator, _) => task.open.to_vec(),
         (Role::Worker | Role::Reviewer | Role::Investigator | Role::Security, _) => Vec::new(),

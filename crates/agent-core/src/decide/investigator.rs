@@ -232,6 +232,17 @@ pub fn investigator_of(member: &crate::state::Member) -> Option<&InvestigatorNam
 /// assigned to it.
 #[must_use]
 pub fn has_pending_review(team: &crate::state::Team, member: &crate::state::Member) -> bool {
+    if team.items().iter().any(|item| {
+        item.security.as_ref().is_some_and(|check| {
+            check.task.as_ref() == Some(member.task())
+                && matches!(
+                    check.state,
+                    crate::state::SecurityState::Running | crate::state::SecurityState::AskingHuman { .. }
+                )
+        })
+    }) {
+        return true;
+    }
     if pending_opinion(team, member.task()).is_some() {
         return true;
     }

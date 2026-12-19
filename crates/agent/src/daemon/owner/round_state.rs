@@ -11,7 +11,9 @@ use agent_core::ids::{ItemId, RoundId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::protocol::EventKind;
-use agent_core::state::{ItemPhase, Member, Participant, ReviewOutcome, RoundEnd, State, Team, Timestamp};
+use agent_core::state::{
+    ItemPhase, Member, Participant, ReviewOutcome, RoundEnd, SecurityState, State, Team, Timestamp,
+};
 use agent_core::status::TaskStatus;
 
 use super::start::assigned_item;
@@ -50,11 +52,16 @@ pub(super) fn rounds_for(state: &State, task: &TaskId, why: Option<&Why>) -> Res
         _ => Vec::new(),
     };
     let reviewed = reviewed_round(team, task);
+    let checked = security_round(team, task);
     let goes_on = !member.runs().is_empty();
     let start = match why {
         Some(Why::Delegated(_)) => RunStart::Request { asked_by: &asked_by },
         Some(Why::Review | Why::VerdictMissing | Why::ReviewFormat(_)) => RunStart::Review {
             round: reviewed.as_ref(),
+        },
+        // A checker is asked about the item whose approved pull request its check is for: it runs in that round.
+        Some(Why::Security) => RunStart::Review {
+            round: checked.as_ref(),
         },
         // A reviewer's task is made when its review is asked: its first run is that review, with no reason given.
         None if role == Role::Reviewer && !goes_on => RunStart::Review {
@@ -161,6 +168,17 @@ fn requester_rounds(team: &Team, requester: &TaskId) -> Vec<RoundId> {
 }
 
 /// The round of the pull request that the reviewer task `task` has a review pending of.
+/// The round of the item whose security check `task` is running, the round the checker works for; none when no
+/// running check of the team is its.
+fn security_round(team: &Team, task: &TaskId) -> Option<RoundId> {
+    team.items().iter().find_map(|progress| {
+        let check = progress.security.as_ref()?;
+        (check.task.as_ref() == Some(task) && check.state == SecurityState::Running)
+            .then(|| team.round_of(progress.id()).map(|round| round.id().clone()))
+            .flatten()
+    })
+}
+
 fn reviewed_round(team: &Team, task: &TaskId) -> Option<RoundId> {
     if let Some((id, _, _)) = crate::daemon::review::pending_opinion(team, task) {
         return team.round_of(id).map(|round| round.id().clone());

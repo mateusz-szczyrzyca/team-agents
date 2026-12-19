@@ -330,12 +330,13 @@ of the history requirement. Set `idle_team_minutes = 0` before upgrading to reta
 
 ### `[security]`
 
-Optional security review policy for an approved pull request before merging. This release stores the policy for
-later daemon activation; it does not start security checker runs. Omitting the section keeps checks off.
+Optional security review policy for an approved pull request before merging. With `check = "always"` the daemon starts
+an investigator check of each approved pull request and holds its merge until the check passes. `check = "paths"`
+currently behaves like `"always"` until path filtering is delivered. Omitting the section keeps checks off.
 
 | Key | Values | Default | Meaning |
 |---|---|---|---|
-| `check` | `"off"`, `"always"`, `"paths"` | `"off"` | disable checks, check every approved pull request, or check only one whose diff matches `paths`; other values are refused |
+| `check` | `"off"`, `"always"`, `"paths"` | `"off"` | disable checks, check every approved pull request, or (`"paths"`, for now as `"always"`) check only one whose diff matches `paths`; other values are refused |
 | `paths` | list of path patterns, as [`protected_paths`](#reposnamechecks) | sensitive paths in the example | paths that request a check with `check = "paths"`; an empty list matches nothing |
 | `agents` | list of distinct configured investigator names | `[]` | eligible security checkers; empty means any free investigator. Unknown names, duplicates and normal agents or workers are refused |
 | `document` | nonempty path | `"security/security-threats.md"` | the threat document; relative paths start at `AGENTS_HOME`, absolute paths are accepted. Configuration parsing does not read or install the document |

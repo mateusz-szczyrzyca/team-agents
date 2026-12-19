@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.395.0 · agent-core 0.330.0 · agent-runtime 0.272.0 — 19.12.2026 — PR #1028
+
+### New features
+- [agent] [agent-core] [agent-runtime] Approved pull requests can run an independent security check before merging; unfinished checks resume after a daemon restart.
+
 ## agent 0.394.0 · agent-core 0.329.0 · agent-runtime 0.271.0 · agent-web 0.151.0 — 19.12.2026 — PR #1025
 
 ### New features

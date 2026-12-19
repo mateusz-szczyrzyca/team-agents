@@ -14,7 +14,7 @@ use agent_core::plan::Plan;
 use agent_core::prompt::{AutopilotPrompt, HarnessPrompt, Variables, VariablesError};
 use agent_core::state::{
     CommitId, Findings, ItemPhase, ItemProgress, MergeConflict, PrNumber, PullRequest, QuestionState, Review,
-    ReviewOutcome, TaskRef, Timestamp,
+    ReviewOutcome, SecurityState, TaskRef, Timestamp,
 };
 use agent_runtime::autopilot_prompts::{AutopilotPrompts, RenderAutopilotTextError};
 use agent_runtime::git::{CommitIdentity, Git, GitError, Revision};
@@ -294,6 +294,7 @@ async fn round_sections_for(
             )
         }
         (Role::Investigator, _) => investigator_section(ctx, found).await,
+        (Role::Security, Some(Why::Security)) => Ok(security_request(ctx, texts, found)?.map(Addition::Append)),
         (Role::Security, _) => Ok(None),
     }
 }
@@ -1260,6 +1261,44 @@ async fn review_job_sections(
 }
 
 /// The request for a review that the reviewer `found` has pending, with the items of the pull request.
+/// The request of a security checker's run: the copied threat document, the base branch and the reviewed tip.
+///
+/// # Errors
+/// [`SectionError`] when the prompt does not render or the repository is gone.
+fn security_request(
+    ctx: &Context<'_>,
+    texts: &AutopilotPrompts,
+    found: &TaskRef<'_>,
+) -> Result<Option<String>, SectionError> {
+    let team = found.team;
+    let task = found.member.task();
+    let Some((item, check)) = team.items().iter().find_map(|progress| {
+        let check = progress.security.as_ref()?;
+        (check.task.as_ref() == Some(task) && check.state == SecurityState::Running).then_some((progress, check))
+    }) else {
+        return Ok(None);
+    };
+    let ItemPhase::Approved { pr, .. } = item.phase() else {
+        return Ok(None);
+    };
+    let base = ctx
+        .settings
+        .config
+        .repo(team.repo())
+        .map(|repo| repo.base_branch.clone())
+        .ok_or_else(|| SectionError::RepoGone {
+            repo: team.repo().clone(),
+        })?;
+    let document = ctx.home.task_dir(task).join(super::security::SECURITY_DOCUMENT);
+    let values = Variables::new()
+        .with("pr", pr.number.to_string())?
+        .with("item", item.id().to_string())?
+        .with("base", base.as_str())?
+        .with("head", check.tip.as_str())?
+        .with("document", document.display().to_string())?;
+    Ok(Some(texts.render(AutopilotPrompt::SecurityRequest, &values)?))
+}
+
 pub(super) async fn review_request(
     ctx: &Context<'_>,
     task_git: &agent_runtime::git::task::TaskGit,

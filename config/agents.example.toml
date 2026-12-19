@@ -185,8 +185,8 @@ check_passes = 2
 replace_after_minutes = 15
 
 # [security]
-# Optional security review of approved pull requests; stored for later daemon activation, off by default.
-# "off" disables checks; "always" checks every approved pull request; "paths" checks only matching diffs.
+# Optional security check of approved pull requests, off by default. "always" checks every approved pull request before its merge.
+# "off" disables checks; "always" checks every approved pull request; "paths" is treated as "always" until path filtering is delivered.
 # check = "off"
 # Glob patterns (as protected_paths) that request a check in "paths" mode.
 # paths = [

@@ -1532,6 +1532,7 @@ impl Owner {
             self.save().await?;
         }
         self.ask_unanswered_reviews().await?;
+        self.recover_security_checks().await?;
         self.hold_restarted_opinions().await?;
         self.remember_closed_teams();
         self.look_at_every_team();

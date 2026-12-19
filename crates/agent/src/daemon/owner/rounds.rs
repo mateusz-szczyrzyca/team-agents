@@ -29,6 +29,7 @@ mod responses;
 pub(crate) use opinions::OpinionDaemonError;
 pub(crate) use responses::ResponseTextError;
 mod reviewers;
+mod security;
 mod stuck;
 mod verdicts;
 mod waiting;
@@ -354,6 +355,14 @@ pub(in crate::daemon::owner) enum PublishError {
         /// The read failure.
         source: agent_runtime::text_file::TextFileError,
     },
+    /// The configured threat document could not be read.
+    #[error("cannot read security document {path:?}")]
+    SecurityDocument {
+        /// The configured document.
+        path: std::path::PathBuf,
+        /// Why the bounded read failed.
+        source: agent_runtime::text_file::TextFileError,
+    },
     /// Git refused.
     #[error("git failed")]
     Git(#[from] GitError),
@@ -627,6 +636,14 @@ impl Owner {
         }
         self.take_held_verdicts(team).await?;
         self.advance_merge_conflicts(&pulls, team, look, now).await?;
+        if let Err(error) = self.ask_security_checks(team, look).await {
+            tracing::warn!(
+                event = agent_core::log::LogEvent::GitCallFailed.as_str(),
+                team = %team,
+                error = %agent_runtime::process::error_chain(&error),
+                "the security check cannot be prepared; it will be tried again"
+            );
+        }
         self.merge_approved(&pulls, team, look).await?;
         Box::pin(self.complete_merged_elsewhere(&pulls, team, look)).await?;
         self.poll_deliveries(&pulls, team, look).await?;

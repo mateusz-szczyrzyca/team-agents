@@ -723,4 +723,8 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 91,
         sql: include_str!("091-run-limits-events.sql"),
     },
+    Migration {
+        version: 92,
+        sql: include_str!("092-security-check-started-event.sql"),
+    },
 ];

@@ -1,0 +1,185 @@
+//! Starting independent security checks of approved items.
+
+use agent_core::config::SecurityCheck;
+use agent_core::decide::security::{SecurityStep, next};
+use agent_core::ids::TeamId;
+use agent_core::kinds::Role;
+use agent_core::log::LogEvent;
+use agent_core::state::{ItemPhase, SecurityCheckState, SecurityState, Timestamp};
+use agent_core::status::TaskStatus;
+use agent_runtime::text_file::{ReplaceError, read_text_file, replace_text_file};
+
+use super::super::{Owner, OwnerError};
+use super::reviewers::Prepared;
+use super::{Look, PublishError};
+use crate::daemon::review::security_checker;
+use crate::daemon::team::Why;
+
+/// File name of the threat document copied into a checker's task directory.
+pub(super) const SECURITY_DOCUMENT: &str = "security-threats.md";
+
+/// Maximum UTF-8 threat document size, limiting memory read from the configured file.
+const DOCUMENT_BYTES: usize = 1024 * 1024;
+
+impl Owner {
+    /// Starts security checks of approved items whose reviewed tip has no verdict.
+    pub(super) async fn ask_security_checks(&mut self, team: &TeamId, look: &mut Look) -> Result<(), PublishError> {
+        let policy = self.parts.settings.config.security().check();
+        if policy == SecurityCheck::Off {
+            return Ok(());
+        }
+        let lead = self.lead_of(team)?;
+        let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
+        for (pr, items) in self.approved_pull_requests(team) {
+            let Some(tip) = git.reviewed_tip(&pr.branch).await? else {
+                continue;
+            };
+            for id in items {
+                let item = self
+                    .parts
+                    .state
+                    .team(team)
+                    .and_then(|team| team.item(id))
+                    .ok_or(PublishError::Lost)?;
+                if !matches!(item.phase(), ItemPhase::Approved { .. })
+                    || next(policy, true, &tip, item.security.as_ref()) != SecurityStep::Start
+                {
+                    continue;
+                }
+                let now = Timestamp::now(&self.parts.clock).map_err(OwnerError::from)?;
+                let Some(checker) = security_checker(&self.parts.state, &self.parts.settings.config, team, id, now)
+                else {
+                    continue;
+                };
+                let source = self
+                    .parts
+                    .store
+                    .home()
+                    .root()
+                    .join(self.parts.settings.config.security().document());
+                let Some(document) = read_text_file(&source, DOCUMENT_BYTES).await.map_err(|source_error| {
+                    PublishError::SecurityDocument {
+                        path: source,
+                        source: source_error,
+                    }
+                })?
+                else {
+                    continue;
+                };
+                let round = self
+                    .parts
+                    .state
+                    .team(team)
+                    .and_then(|team| team.round_of(id))
+                    .map(|round| round.id().clone())
+                    .ok_or(PublishError::Lost)?;
+                let mut prepared = Prepared::default();
+                let result = async {
+                    self.prepare_reviewer(&git, &lead, checker, &tip, now, &mut prepared)
+                        .await?;
+                    let review = prepared.reviews().first().ok_or(PublishError::Lost)?;
+                    let task = &review.task;
+                    let directory = self.parts.store.home().task_dir(task);
+                    tokio::fs::create_dir_all(&directory)
+                        .await
+                        .map_err(|source| ReplaceError::Write {
+                            path: directory.clone(),
+                            source,
+                        })?;
+                    replace_text_file(&directory.join(SECURITY_DOCUMENT), &document.text, 0o600).await?;
+                    let mut state = self.parts.state.clone();
+                    for member in prepared.members() {
+                        state.add_reviewer(team, member.clone().with_role(Role::Security))?;
+                    }
+                    state
+                        .team_mut(team)
+                        .ok_or(PublishError::Lost)?
+                        .item_mut(id)
+                        .ok_or(PublishError::Lost)?
+                        .set_security_check(SecurityCheckState {
+                            tip: tip.clone(),
+                            task: Some(task.clone()),
+                            agent: Some(review.reviewer.as_str().parse()?),
+                            state: SecurityState::Running,
+                        });
+                    state.record_activities(now);
+                    let previous = std::mem::replace(&mut self.parts.state, state);
+                    if let Err(error) = self.release(task, Why::Security, look) {
+                        self.parts.state = previous;
+                        return Err(error.into());
+                    }
+                    look.changed = true;
+                    tracing::info!(event = LogEvent::SecurityCheckStarted.as_str(), team = %team, round = %round,
+                        task = %task, agent = %review.reviewer, pr = %pr.number, tip = %tip,
+                        "an investigator starts the security check of an approved pull request");
+                    Ok::<(), PublishError>(())
+                }
+                .await;
+                if let Err(error) = result {
+                    self.undo(&git, prepared.made()).await;
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Restores queued security checks after a restart without requeuing reports awaiting settlement.
+    pub(in crate::daemon::owner) fn resume_security_checks(
+        &mut self,
+        team: &TeamId,
+        look: &mut Look,
+    ) -> Result<(), OwnerError> {
+        if self.parts.settings.config.security().check() == SecurityCheck::Off {
+            return Ok(());
+        }
+        let tasks: Vec<_> = self
+            .parts
+            .state
+            .team(team)
+            .into_iter()
+            .flat_map(agent_core::state::Team::items)
+            .filter_map(|item| {
+                let check = item.security.as_ref()?;
+                let task = check.task.as_ref()?;
+                let found = self.parts.state.find_task(task)?;
+                (check.state == SecurityState::Running
+                    && found.role == Role::Security
+                    && found.member.status() == TaskStatus::Queued)
+                    .then(|| task.clone())
+            })
+            .collect();
+        for task in tasks {
+            self.release(&task, Why::Security, look)?;
+        }
+        Ok(())
+    }
+
+    /// Recovers security wake-ups of every team before startup schedules their runs.
+    pub(in crate::daemon::owner) async fn recover_security_checks(&mut self) -> Result<(), OwnerError> {
+        if self.parts.settings.config.security().check() == SecurityCheck::Off {
+            return Ok(());
+        }
+        let teams: Vec<_> = self.parts.state.teams().iter().map(|team| team.id().clone()).collect();
+        for team in teams {
+            let mut look = Look::default();
+            self.resume_security_checks(&team, &mut look)?;
+            self.finish_look(&team, look).await?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+#[path = "security/lifecycle.rs"]
+mod lifecycle_tests;
+
+#[cfg(test)]
+#[path = "security/recovery.rs"]
+mod recovery_tests;
+
+#[cfg(test)]
+pub(super) use tests::events::record_security_check_events;

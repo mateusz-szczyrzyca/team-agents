@@ -2574,7 +2574,8 @@ impl Owner {
     pub(super) fn reviewer_waits(&self, role: Role, team: &TeamId, settled: super::Settled) -> super::Settled {
         match settled {
             super::Settled::Status(TaskStatus::Done)
-                if role == Role::Reviewer && self.parts.state.team(team).is_some_and(|found| !is_finished(found)) =>
+                if matches!(role, Role::Reviewer | Role::Security)
+                    && self.parts.state.team(team).is_some_and(|found| !is_finished(found)) =>
             {
                 super::Settled::Status(TaskStatus::Waiting)
             }

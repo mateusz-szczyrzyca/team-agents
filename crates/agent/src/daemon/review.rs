@@ -127,6 +127,33 @@ pub(super) struct Reviewer {
     pub(super) slot: Slot,
 }
 
+/// Chooses a free security investigator outside the crew and the item's last review pass.
+pub(super) fn security_checker(
+    state: &State,
+    config: &Config,
+    team_id: &TeamId,
+    item: ItemId,
+    now: agent_core::state::Timestamp,
+) -> Option<Reviewer> {
+    let team = state.team(team_id)?;
+    let ItemPhase::Approved { reviews, .. } = team.item(item)?.phase() else {
+        return None;
+    };
+    agent_core::decide::investigator::free_for_request(state, config, now, team_id)
+        .into_iter()
+        .filter(|name| {
+            (config.security().agents().is_empty()
+                || config
+                    .security()
+                    .agents()
+                    .iter()
+                    .any(|agent| agent.as_str() == name.as_str()))
+                && !in_crew(team, name)
+                && !reviews.iter().any(|review| review.reviewer == *name)
+        })
+        .find_map(|name| security_slot_in(team, &name).map(|slot| Reviewer { name, slot }))
+}
+
 /// The investigators that may review a pull request of `team` now, by name: configured, outside its crew, with no task
 /// that is running or queued, and not holding an unfinished crew or reviewer task in another team. A sleeping crew
 /// member that holds an unfinished task elsewhere may not serve another team.
@@ -195,6 +222,30 @@ fn slot_in(team: &Team, name: &InvestigatorName) -> Option<Slot> {
     }
 }
 
+/// Reuses an idle security task after its verdict is settled, or allocates its first task.
+pub(super) fn security_slot_in(team: &Team, name: &InvestigatorName) -> Option<Slot> {
+    let own = team.reviewers().iter().find(|member| {
+        member.role() == Some(agent_core::kinds::Role::Security)
+            && investigator_of(member).is_some_and(|checking| checking == name)
+    });
+    let Some(member) = own else {
+        return Some(Slot::New);
+    };
+    if member.status() != TaskStatus::Waiting {
+        return None;
+    }
+    let pending = team.items().iter().any(|item| {
+        item.security.as_ref().is_some_and(|check| {
+            check.task.as_ref() == Some(member.task())
+                && matches!(
+                    check.state,
+                    agent_core::state::SecurityState::Running | agent_core::state::SecurityState::AskingHuman { .. }
+                )
+        })
+    });
+    (!pending).then(|| Slot::Task(member.task().clone()))
+}
+
 /// Applies the common activity selector and preserves each chosen investigator's
 /// team-specific worktree slot. Caller exclusions are never relaxed.
 pub(super) fn select_reviewers(
@@ -256,3 +307,7 @@ pub(super) fn independent_first_review(team: &Team, task: &TaskId) -> bool {
 #[cfg(test)]
 #[path = "review/security/tests.rs"]
 mod security_tests;
+
+#[cfg(test)]
+#[path = "review/security/slots.rs"]
+mod security_slots_tests;
