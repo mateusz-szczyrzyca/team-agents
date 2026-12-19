@@ -177,3 +177,15 @@ fn a_finding_line_with_a_word_after_the_place_is_no_finding_head() {
     let problem = parse("SECURITY VERDICT: BLOCK\nFINDING S1 [T1] a.rs:1 why\n").unwrap_err();
     assert_eq!(problem, SecurityReportProblem::NoFindings);
 }
+
+#[test]
+fn a_status_line_ends_the_last_finding_text() {
+    let text = "SECURITY VERDICT: BLOCK\n\
+                FINDING S1 [T1] a.rs:1\n\
+                x\n\
+                STATUS: DONE\n";
+    let report = parse(text).unwrap();
+
+    assert_eq!(report.findings.len(), 1);
+    assert_eq!(report.findings[0].text, "x");
+}
