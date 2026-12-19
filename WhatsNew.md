@@ -9,6 +9,16 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.388.0 · agent-core 0.323.0 · agent-runtime 0.269.0 — 19.12.2026 — PR #1005
+
+### New features
+- [agent] [agent-core] [agent-runtime] Each agent's run can be given its own memory, CPU and process limits in a cgroup of its own, so one runaway run cannot slow or kill the others; it works in the Podman container and on the host.
+
+### Configuration
+- [agent-core] new: `[limits] run_memory_max_mib` (default `0`, no limit) — the most memory of one run, in MiB.
+- [agent-core] new: `[limits] run_cpu_percent` (default `0`, no limit) — the most CPU of one run, `100` = one CPU.
+- [agent-core] new: `[limits] run_tasks_max` (default `0`, no limit) — the most processes and threads of one run.
+
 ## agent 0.387.0 · agent-core 0.322.0 · agent-runtime 0.268.0 — 18.12.2026 — PR #1003
 
 ### Enhancements
