@@ -343,4 +343,37 @@ Integrate the work of the item.
         eventually("the pull request merged into main", || world.origin_main() != before);
         assert_eq!(world.checker_runs(), 0, "no checker runs with the check off");
     }
+
+    #[test]
+    fn a_new_tip_after_a_fix_pass_gets_a_new_check() {
+        let mut world = World::new(Some("\n[security]\ncheck = \"always\"\n"));
+        let config_path = world.home.join("agents.toml");
+        let config = std::fs::read_to_string(&config_path).unwrap();
+        let config = config
+            .replace("\"security-verdict:PASS\"", "\"security-block-once\"")
+            .replace(
+                "\"plan-sleep:lead,integrate-step:1.1\"",
+                "\"plan-sleep:lead,integrate-step:1.1,fix-script:check-fix\"",
+            );
+        assert!(config.contains("security-block-once"), "{config}");
+        assert!(config.contains("fix-script:check-fix"), "{config}");
+        std::fs::write(&config_path, config).unwrap();
+        std::fs::create_dir_all(world.home.join("fake-scripts")).unwrap();
+        std::fs::write(
+            world.home.join("fake-scripts/check-fix.sh"),
+            "#!/usr/bin/env bash\nset -eu\ngrep -qF 'crates/agent/src/x.rs:12' .fake-prompt-3\necho fixed > fix.txt\ngit add fix.txt\ngit -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false commit -q -m 'Fix the security finding' -m 'Step: 1.1'\n",
+        )
+        .unwrap();
+        world.start();
+        let before = world.origin_main();
+        world.run();
+        eventually("the pull request merged into main after the fix pass", || {
+            world.origin_main() != before
+        });
+        assert_eq!(
+            world.checker_runs(),
+            2,
+            "the checker runs for the approved tip, blocks, and runs again for the fixed tip"
+        );
+    }
 }
