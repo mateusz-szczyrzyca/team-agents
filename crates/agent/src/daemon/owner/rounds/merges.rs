@@ -242,6 +242,16 @@ impl Owner {
         }
     }
 
+    /// Whether every item has a security verdict permitting this reviewed tip to merge.
+    pub(super) fn security_merge_ready(
+        &self,
+        _team: &TeamId,
+        _items: &[agent_core::ids::ItemId],
+        _tip: &CommitId,
+    ) -> bool {
+        true
+    }
+
     /// Merges approved pull requests and completes their items.
     pub(super) async fn merge_approved(
         &mut self,

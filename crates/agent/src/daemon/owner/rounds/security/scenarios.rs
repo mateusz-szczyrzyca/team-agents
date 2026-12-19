@@ -138,3 +138,58 @@ async fn a_settled_check_of_the_reviewed_tip_is_not_started_again() {
     assert_eq!(owner.reasons, reasons);
     assert!(!look.changed);
 }
+
+#[tokio::test]
+async fn security_merge_waits_for_a_verdict_of_the_reviewed_tip() {
+    let daemon = approved("always");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let id = "1.1".parse().unwrap();
+    let tip = "0123456789012345678901234567890123456789".parse().unwrap();
+    assert!(!owner.security_merge_ready(&team_id(0), &[id], &tip));
+    for (state, expected) in [
+        (SecurityState::Running, false),
+        (SecurityState::Passed, true),
+        (SecurityState::Allowed, true),
+        (SecurityState::Skipped, true),
+        (SecurityState::Blocked, false),
+        (SecurityState::Refused, false),
+        (
+            SecurityState::AskingHuman {
+                question: std::num::NonZeroU32::MIN,
+            },
+            false,
+        ),
+    ] {
+        owner
+            .parts
+            .state
+            .team_mut(&team_id(0))
+            .unwrap()
+            .item_mut(id)
+            .unwrap()
+            .set_security_check(agent_core::state::SecurityCheckState {
+                tip: tip.clone(),
+                task: None,
+                agent: None,
+                state: state.clone(),
+            });
+        assert_eq!(
+            owner.security_merge_ready(&team_id(0), &[id], &tip),
+            expected,
+            "{state:?}"
+        );
+        let other = "1123456789012345678901234567890123456789".parse().unwrap();
+        assert!(!owner.security_merge_ready(&team_id(0), &[id], &other), "{state:?}");
+    }
+}
+
+#[tokio::test]
+async fn security_merge_does_not_wait_when_checks_are_off() {
+    let daemon = approved("off");
+    let (owner, _sinks) = daemon.bare_owner().await;
+    assert!(owner.security_merge_ready(
+        &team_id(0),
+        &["1.1".parse().unwrap()],
+        &"0123456789012345678901234567890123456789".parse().unwrap(),
+    ));
+}
