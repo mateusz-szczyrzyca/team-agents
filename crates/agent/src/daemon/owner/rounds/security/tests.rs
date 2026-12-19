@@ -1077,3 +1077,20 @@ async fn a_failed_agent_is_not_chosen_again_while_another_is_free() {
         "the agent that already failed is not chosen again"
     );
 }
+
+#[tokio::test]
+async fn a_fix_pass_look_tells_the_item_is_back_at_work() {
+    let (owner, _sinks, _tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+
+    let look = owner.fixing_look(&located, "1.1".parse().unwrap()).unwrap();
+
+    assert!(look.changed);
+    let [event] = look.events.as_slice() else {
+        panic!("one event for the item's status");
+    };
+    let agent_core::protocol::EventKind::ItemStatus { status, .. } = event else {
+        panic!("the event is the item's status");
+    };
+    assert_eq!(*status, agent_core::status::ItemStatus::InProgress);
+}

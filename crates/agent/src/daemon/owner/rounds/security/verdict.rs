@@ -9,13 +9,14 @@ use agent_core::ids::InvestigatorName;
 use agent_core::ids::{ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
+use agent_core::protocol::EventKind;
 use agent_core::questions::QuestionsFile;
 use agent_core::review_findings::{Finding, Report, Severity};
 use agent_core::security_verdict::{self, SecurityFinding, SecurityReport, SecurityReportProblem, SecurityVerdict};
 use agent_core::state::{
     IdleCause, ItemPhase, PullRequest, Review, ReviewOutcome, SecurityCheckState, SecurityState, StopCause, Timestamp,
 };
-use agent_core::status::{ReviewVerdict, TaskStatus};
+use agent_core::status::{ItemStatus, ReviewVerdict, TaskStatus};
 use agent_runtime::process::error_chain;
 
 use super::super::super::{Located, Owner, OwnerError};
@@ -82,10 +83,7 @@ impl Owner {
                     .await?;
                 let started = self.send_back_for_security(located, id, &check, &pr, &findings, now)?;
                 if started {
-                    let look = Look {
-                        changed: true,
-                        ..Look::default()
-                    };
+                    let look = self.fixing_look(located, id)?;
                     self.finish_look(&located.team, look).await?;
                     return self.notify_security(&pulls, located, &pr, task, &reason, now);
                 }
@@ -346,6 +344,26 @@ impl Owner {
         Ok(true)
     }
 
+    /// The look of a fix pass that has just started on item `id`: it carries the item's status change to the event
+    /// stream, as the human's answer that starts a fix pass does, so subscribers see the item go back to work.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the item's round cannot be found.
+    pub(super) fn fixing_look(&self, located: &Located, id: ItemId) -> Result<Look, OwnerError> {
+        let round = self.round_of_item(&located.team, id)?;
+        let mut look = Look {
+            changed: true,
+            ..Look::default()
+        };
+        look.events.push(EventKind::ItemStatus {
+            team: located.team.clone(),
+            item: id,
+            round,
+            status: ItemStatus::InProgress,
+        });
+        Ok(look)
+    }
+
     /// Sends item `id` back to fix the findings of its refused security check: the findings are those the checker's saved
     /// report gives, or one finding saying that the report gives none. The human is told when nothing starts.
     ///
@@ -393,10 +411,7 @@ impl Owner {
             .await?;
         let findings = refused_findings(text.as_deref());
         if self.send_back_for_security(located, id, &check, &pr, &findings, now)? {
-            let look = Look {
-                changed: true,
-                ..Look::default()
-            };
+            let look = self.fixing_look(located, id)?;
             return self.finish_look(&located.team, look).await;
         }
         if let Some(pulls) = self.pulls.clone() {
