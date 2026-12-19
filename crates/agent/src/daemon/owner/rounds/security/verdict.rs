@@ -63,6 +63,11 @@ impl Owner {
             }
             None => Err(SecurityReportProblem::Missing),
         };
+        if parsed.is_ok() {
+            // A readable verdict ends the corrections of this checker: a later unreadable report of a reused checker gets
+            // its own correction.
+            self.watch.bounces.remove(task);
+        }
         match parsed {
             Ok(SecurityReport {
                 verdict: SecurityVerdict::Pass,

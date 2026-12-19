@@ -958,3 +958,44 @@ async fn a_block_at_the_fix_pass_limit_holds_when_the_human_refuses() {
     assert_eq!(check_of(&owner).state, SecurityState::Refused);
     assert!(!owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &tip));
 }
+
+#[tokio::test]
+async fn a_correction_budget_is_renewed_by_a_verdict() {
+    let (mut owner, _sinks, _tip) = running_check().await;
+    {
+        let (_, mut checker) = owner.parts.state.find_task_mut(&task(20)).unwrap();
+        checker.transition(TaskStatus::Waiting).unwrap();
+    }
+    let located = owner.locate(&task(20)).unwrap();
+    owner
+        .security_ended(&task(20), &located, Some("a report without a verdict"))
+        .await
+        .unwrap();
+    owner
+        .security_ended(&task(20), &located, Some(PASS_REPORT))
+        .await
+        .unwrap();
+    assert_eq!(check_of(&owner).state, SecurityState::Passed);
+
+    // The same checker runs the check of a new tip: its first unreadable report gets a correction again.
+    {
+        let mut team = owner.parts.state.team_mut(&team_id(0)).unwrap();
+        let mut item = team.item_mut("1.1".parse().unwrap()).unwrap();
+        let mut check = item.security.clone().unwrap();
+        check.state = SecurityState::Running;
+        item.set_security_check(check);
+    }
+    {
+        let (_, mut checker) = owner.parts.state.find_task_mut(&task(20)).unwrap();
+        checker.transition(TaskStatus::Running).unwrap();
+        checker.transition(TaskStatus::Waiting).unwrap();
+    }
+    owner
+        .security_ended(&task(20), &located, Some("a new report without a verdict"))
+        .await
+        .unwrap();
+
+    assert_eq!(check_of(&owner).state, SecurityState::Running, "a correction, not a question");
+    let status = owner.parts.state.find_task(&task(20)).unwrap().member.status();
+    assert_eq!(status, TaskStatus::Queued, "the checker is asked to correct its report");
+}
