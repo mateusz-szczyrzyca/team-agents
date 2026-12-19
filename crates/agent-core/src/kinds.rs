@@ -197,6 +197,8 @@ pub enum Role {
     Reviewer,
     /// Investigates an investigation request for a team.
     Investigator,
+    /// Checks an approved pull request of a team it is not in for security.
+    Security,
 }
 
 impl Keyword for Role {
@@ -307,6 +309,7 @@ pub(crate) mod tests {
         (Role::Worker, "worker"),
         (Role::Reviewer, "reviewer"),
         (Role::Investigator, "investigator"),
+        (Role::Security, "security"),
     ];
 
     #[test]
@@ -406,3 +409,7 @@ mod activity_tests;
 
 #[cfg(test)]
 mod tier_order_tests;
+
+#[cfg(test)]
+#[path = "kinds/security/tests.rs"]
+mod security_tests;

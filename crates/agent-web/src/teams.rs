@@ -324,7 +324,11 @@ pub(crate) fn team_body_with_history(
         .raw(if is_closed(team) { "closed" } else { "open" })
         .raw("</p><h2>People</h2><table id=\"crew\"><thead><tr><th>Name</th><th>Role</th><th>Task</th><th>Status</th><th>Plan</th></tr></thead><tbody>");
     let mut people: Vec<(Role, &Member)> = team.crew().roster();
-    people.extend(team.reviewers().iter().map(|reviewer| (Role::Reviewer, reviewer)));
+    people.extend(
+        team.reviewers()
+            .iter()
+            .map(|reviewer| (reviewer.role().unwrap_or(Role::Reviewer), reviewer)),
+    );
     people.sort_by_cached_key(|(_, member)| task_order(member.status(), &RunTimes::of_runs(member.runs())));
     for (role, member) in people {
         crew_row(&mut html, role, member, task_plans.get(member.task()));
@@ -398,6 +402,7 @@ fn role_label(role: Role) -> &'static str {
         Role::Worker => "worker",
         Role::Reviewer => "reviewer",
         Role::Investigator => "investigator",
+        Role::Security => "security",
     }
 }
 
@@ -440,7 +445,7 @@ fn item_href(team: &Team, item: ItemId, progress: Option<&ItemProgress>) -> Opti
         && let Some((_, member)) = team.crew().roster().into_iter().find(|(role, member)| {
             let eligible = match role {
                 Role::Member | Role::Worker => true,
-                Role::Solo | Role::Coordinator | Role::Reviewer | Role::Investigator => false,
+                Role::Solo | Role::Coordinator | Role::Reviewer | Role::Investigator | Role::Security => false,
             };
             eligible && member.agent().name() == assignee.as_str()
         })
@@ -540,3 +545,7 @@ fn round_row(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "teams/security/tests.rs"]
+mod security_tests;

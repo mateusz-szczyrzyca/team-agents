@@ -438,7 +438,7 @@ const fn role_prompt(role: Role, publication: PublicationMode) -> HarnessPrompt 
         (Role::Member, PublicationMode::Integration) => HarnessPrompt::RoleMember,
         (Role::Solo, _) => HarnessPrompt::RoleSolo,
         (Role::Worker, _) => HarnessPrompt::RoleWorker,
-        (Role::Reviewer | Role::Investigator, _) => HarnessPrompt::RoleReviewer,
+        (Role::Reviewer | Role::Investigator | Role::Security, _) => HarnessPrompt::RoleReviewer,
     }
 }
 
@@ -446,7 +446,7 @@ const fn role_prompt(role: Role, publication: PublicationMode) -> HarnessPrompt 
 const fn rules_prompt(role: Role, tier: Tier) -> PromptId {
     match (role, tier) {
         (Role::Reviewer, _) => PromptId::InvestigatorCodeReview,
-        (Role::Investigator, _) => PromptId::InvestigatorRustDeveloper,
+        (Role::Investigator | Role::Security, _) => PromptId::InvestigatorRustDeveloper,
         (Role::Solo | Role::Coordinator | Role::Member | Role::Worker, Tier::Normal) => PromptId::AgentRustDeveloper,
         (Role::Solo | Role::Coordinator | Role::Member | Role::Worker, Tier::Worker) => {
             PromptId::WorkerAgentRustDeveloper

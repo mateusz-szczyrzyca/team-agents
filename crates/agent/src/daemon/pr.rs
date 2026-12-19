@@ -92,7 +92,7 @@ pub(super) fn team_branch(team: &Team) -> Result<Option<BranchName>, PlanError> 
 fn lead_branch(role: Role, lead: &Member) -> Result<Option<BranchName>, PlanError> {
     match role {
         Role::Solo => Ok(None),
-        Role::Coordinator | Role::Member | Role::Worker | Role::Reviewer | Role::Investigator => {
+        Role::Coordinator | Role::Member | Role::Worker | Role::Reviewer | Role::Investigator | Role::Security => {
             // A lead's own branch is named after the agent its task was first given to, whoever holds it now.
             Ok(Some(task_branch(&agent_name(lead.bus_agent())?, lead.task())?))
         }

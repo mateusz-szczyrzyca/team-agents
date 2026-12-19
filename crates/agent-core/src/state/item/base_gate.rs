@@ -162,6 +162,7 @@ impl ItemProgress {
             pr: pr.clone(),
         };
         let requested_by = std::mem::take(reviews);
+        self.security = None;
         self.phase = next;
         self.fix_passes.push(super::FixPass { requested_by });
         self.base_gate_fix_passes.push(BaseGateFixPass {

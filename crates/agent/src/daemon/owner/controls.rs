@@ -551,7 +551,7 @@ impl Owner {
             | TaskStatus::Paused
             | TaskStatus::Stopped
             | TaskStatus::Failed => match role {
-                Role::Worker | Role::Reviewer | Role::Investigator => {
+                Role::Worker | Role::Reviewer | Role::Investigator | Role::Security => {
                     Some(format!("{task} is a {role}: only a lead or a member can be renewed"))
                 }
                 Role::Solo | Role::Coordinator | Role::Member if found.member.runs().is_empty() => {
@@ -764,7 +764,7 @@ impl Owner {
             .filter(|found| {
                 let is_crew = match found.role {
                     Role::Solo | Role::Coordinator | Role::Member | Role::Worker => true,
-                    Role::Reviewer | Role::Investigator => false,
+                    Role::Reviewer | Role::Investigator | Role::Security => false,
                 };
                 is_crew && found.team.crew().coordinator().is_some()
             })

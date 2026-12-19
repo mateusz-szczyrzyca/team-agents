@@ -271,7 +271,7 @@ impl Owner {
         };
         match found.role {
             Role::Coordinator | Role::Member => {}
-            Role::Solo | Role::Worker | Role::Reviewer | Role::Investigator => return false,
+            Role::Solo | Role::Worker | Role::Reviewer | Role::Investigator | Role::Security => return false,
         }
         if self.cancels.contains_key(task) || found.member.open_question().is_some() {
             return false;

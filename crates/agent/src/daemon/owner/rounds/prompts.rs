@@ -294,6 +294,7 @@ async fn round_sections_for(
             )
         }
         (Role::Investigator, _) => investigator_section(ctx, found).await,
+        (Role::Security, _) => Ok(None),
     }
 }
 
@@ -1000,7 +1001,7 @@ struct AnsweredFile {
 const fn role_answers_shown_to_reviewers(role: Role) -> bool {
     match role {
         Role::Solo | Role::Coordinator | Role::Member => true,
-        Role::Worker | Role::Reviewer | Role::Investigator => false,
+        Role::Worker | Role::Reviewer | Role::Investigator | Role::Security => false,
     }
 }
 

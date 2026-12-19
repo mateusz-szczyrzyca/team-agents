@@ -1,0 +1,58 @@
+//! Next step of a security check: whether to start one, skip it or wait.
+//!
+//! Pure function of the configuration, whether the item touches sensitive paths, the current tip and the check's
+//! previous state.
+
+#[cfg(test)]
+pub(crate) mod tests;
+
+use crate::config::SecurityCheck;
+use crate::state::{CommitId, SecurityCheckState, SecurityState};
+
+/// What to do next in a security check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityStep {
+    /// The check was never asked for.
+    NotAsked,
+    /// The check is skipped.
+    Skip,
+    /// The check is started.
+    Start,
+    /// The check continues running.
+    Wait,
+    /// The item is merged without waiting for the check.
+    Merge,
+    /// The item enters the fix-pass phase without waiting for the check.
+    FixPass,
+    /// The check asks a human.
+    AskHuman,
+}
+
+/// Decides the security action for the reviewed tip and configured policy.
+#[must_use]
+pub fn next(
+    check: SecurityCheck,
+    touches_paths: bool,
+    item_tip: &CommitId,
+    current: Option<&SecurityCheckState>,
+) -> SecurityStep {
+    match check {
+        SecurityCheck::Off => return SecurityStep::NotAsked,
+        SecurityCheck::Paths if !touches_paths => {
+            return if current.is_some_and(|check| check.tip == *item_tip && check.state == SecurityState::Skipped) {
+                SecurityStep::Merge
+            } else {
+                SecurityStep::Skip
+            };
+        }
+        SecurityCheck::Always | SecurityCheck::Paths => {}
+    }
+    let Some(current) = current.filter(|current| current.tip == *item_tip) else {
+        return SecurityStep::Start;
+    };
+    match current.state {
+        SecurityState::Running | SecurityState::AskingHuman { .. } => SecurityStep::Wait,
+        SecurityState::Passed | SecurityState::Skipped | SecurityState::Allowed => SecurityStep::Merge,
+        SecurityState::Blocked | SecurityState::Refused => SecurityStep::FixPass,
+    }
+}

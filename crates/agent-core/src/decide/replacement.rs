@@ -79,7 +79,7 @@ pub const fn rank(tier: Tier) -> u8 {
 pub fn choose<'a>(role: Role, replaced: Tier, candidates: &[Candidate<'a>], mode: ReplacementMode) -> Handover<'a> {
     // A worker's and a reviewer's task is outside this choice, whatever the configuration names.
     match role {
-        Role::Worker | Role::Reviewer | Role::Investigator => return Handover::Human,
+        Role::Worker | Role::Reviewer | Role::Investigator | Role::Security => return Handover::Human,
         Role::Solo | Role::Coordinator | Role::Member => {}
     }
     match mode {
@@ -109,7 +109,7 @@ fn fallback_fit<'a, 'b>(role: Role, replaced: Tier, candidates: &'b [Candidate<'
     match (role, replaced) {
         (Role::Solo | Role::Coordinator, Tier::Investigator) => first_fit(Tier::Normal, candidates),
         (Role::Solo | Role::Coordinator, Tier::Normal | Tier::Worker)
-        | (Role::Member | Role::Worker | Role::Reviewer | Role::Investigator, _) => None,
+        | (Role::Member | Role::Worker | Role::Reviewer | Role::Investigator | Role::Security, _) => None,
     }
 }
 
@@ -118,7 +118,9 @@ fn fallback_fit<'a, 'b>(role: Role, replaced: Tier, candidates: &'b [Candidate<'
 const fn lead_of(role: Role) -> Handover<'static> {
     match role {
         Role::Member => Handover::Lead,
-        Role::Solo | Role::Coordinator | Role::Worker | Role::Reviewer | Role::Investigator => Handover::Human,
+        Role::Solo | Role::Coordinator | Role::Worker | Role::Reviewer | Role::Investigator | Role::Security => {
+            Handover::Human
+        }
     }
 }
 

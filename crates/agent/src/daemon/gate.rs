@@ -241,7 +241,7 @@ impl GatePriority {
     pub(super) fn of_role(role: Role) -> Self {
         match role {
             Role::Solo | Role::Coordinator | Role::Member | Role::Worker => Self::Member,
-            Role::Reviewer | Role::Investigator => Self::Review,
+            Role::Reviewer | Role::Investigator | Role::Security => Self::Review,
         }
     }
 
@@ -894,7 +894,7 @@ impl Service {
 
     /// Drops a queued reviewer or investigator gate when the shared state shows its task has no live run.
     async fn check_asking_run_live(&self, job: &GateJob) -> Result<(), GateError> {
-        if !matches!(job.role, Role::Reviewer | Role::Investigator) {
+        if !matches!(job.role, Role::Reviewer | Role::Investigator | Role::Security) {
             return Ok(());
         }
         match self.parts.store.load().await {

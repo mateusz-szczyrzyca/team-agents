@@ -978,7 +978,7 @@ pub fn explain_plan(
             Role::Solo | Role::Member => HowChosen::Named,
             Role::Worker => HowChosen::ConfiguredOrder,
             Role::Coordinator => coordinator_how(request, config, named)?,
-            Role::Reviewer | Role::Investigator => {
+            Role::Reviewer | Role::Investigator | Role::Security => {
                 return Err(ExplainError::NotFormed {
                     agent: agent.clone(),
                     role: *role,

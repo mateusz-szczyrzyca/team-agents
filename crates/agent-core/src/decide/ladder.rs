@@ -121,7 +121,7 @@ pub fn next_step(
     }
     match role {
         Role::Solo | Role::Coordinator | Role::Member => LadderStep::NewSession,
-        Role::Worker | Role::Reviewer | Role::Investigator => LadderStep::GiveUp,
+        Role::Worker | Role::Reviewer | Role::Investigator | Role::Security => LadderStep::GiveUp,
     }
 }
 

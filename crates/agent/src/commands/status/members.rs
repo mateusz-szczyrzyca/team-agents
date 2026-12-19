@@ -122,7 +122,7 @@ pub(super) fn line(
         (_, Role::Reviewer) => {
             reviewer::status(member, &team.activities, zone).unwrap_or_else(|| status_with_idle(member))
         }
-        (_, Role::Solo | Role::Coordinator | Role::Member | Role::Worker | Role::Investigator) => {
+        (_, Role::Solo | Role::Coordinator | Role::Member | Role::Worker | Role::Investigator | Role::Security) => {
             status_with_idle(member)
         }
     };
@@ -150,7 +150,13 @@ pub(super) const fn listed(member: &MemberSummary) -> bool {
 /// wants to see who is in the team and who reviewed, also once the work is done, stopped or failed.
 pub(super) const fn alive(role: Role) -> bool {
     match role {
-        Role::Solo | Role::Coordinator | Role::Member | Role::Worker | Role::Reviewer | Role::Investigator => true,
+        Role::Solo
+        | Role::Coordinator
+        | Role::Member
+        | Role::Worker
+        | Role::Reviewer
+        | Role::Investigator
+        | Role::Security => true,
     }
 }
 

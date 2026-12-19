@@ -869,6 +869,14 @@ impl Team {
         self.reviewers.iter_mut().map(MemberMut::new).collect()
     }
 
+    /// Adds an outside investigator as a security checker, independently of review passes.
+    ///
+    /// # Errors
+    /// [`ReviewerProblem`] if the investigator belongs to the crew, is duplicated, or reuses a task.
+    pub fn add_security_checker(&mut self, member: Member) -> Result<(), ReviewerProblem> {
+        self.add_reviewer(member.with_role(Role::Security))
+    }
+
     /// Adds a reviewer.
     pub(super) fn add_reviewer(&mut self, member: Member) -> Result<(), ReviewerProblem> {
         check_reviewer(&self.crew, &self.reviewers, &member)?;
@@ -1046,7 +1054,7 @@ fn check_items(team: &TeamId, task_list: &TaskListText, items: &[ItemProgress]) 
 /// Checks a proposed reviewer against a crew and the reviewers already before it.
 fn check_reviewer(crew: &Crew, reviewers: &[Member], member: &Member) -> Result<(), ReviewerProblem> {
     match member.role() {
-        None | Some(Role::Reviewer | Role::Investigator) => {}
+        None | Some(Role::Reviewer | Role::Investigator | Role::Security) => {}
         Some(role @ (Role::Solo | Role::Coordinator | Role::Member | Role::Worker)) => {
             return Err(ReviewerProblem::CrewRole { role });
         }
@@ -1063,9 +1071,10 @@ fn check_reviewer(crew: &Crew, reviewers: &[Member], member: &Member) -> Result<
         });
     }
     if member.role() != Some(Role::Investigator)
-        && reviewers
-            .iter()
-            .any(|reviewer| reviewer.role() != Some(Role::Investigator) && reviewer.agent().name() == name)
+        && reviewers.iter().any(|reviewer| {
+            reviewer.role().unwrap_or(Role::Reviewer) == member.role().unwrap_or(Role::Reviewer)
+                && reviewer.agent().name() == name
+        })
     {
         return Err(ReviewerProblem::DuplicateName {
             agent: member.agent().clone(),
@@ -1111,7 +1120,10 @@ const fn tier_fits(role: Role, participant: &Participant) -> bool {
             Role::Solo | Role::Coordinator | Role::Member,
             Participant::Normal(_) | Participant::Investigator(_)
         ) | (Role::Worker, Participant::Worker(_))
-            | (Role::Reviewer | Role::Investigator, Participant::Investigator(_))
+            | (
+                Role::Reviewer | Role::Investigator | Role::Security,
+                Participant::Investigator(_)
+            )
     )
 }
 
@@ -1846,3 +1858,7 @@ mod add_tests;
 #[cfg(test)]
 #[path = "team/publication_tests.rs"]
 mod publication_tests;
+
+#[cfg(test)]
+#[path = "team/security/tests.rs"]
+mod security_tests;

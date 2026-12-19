@@ -9,6 +9,12 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.394.0 · agent-core 0.329.0 · agent-runtime 0.271.0 · agent-web 0.151.0 — 19.12.2026 — PR #1025
+
+### New features
+- [agent-core] An item's progress keeps the security check of the item's reviewed tip: the checker's task and agent and the state of the check (`running`, `passed`, `skipped`, `blocked`, `asking_human` with its question for the human, `allowed`, `refused`); reopening a review or starting a fix pass clears the check.
+- [agent] [agent-core] [agent-runtime] [agent-web] The security checker has a role of its own, `security`: its task is not one of the round's reviews and its verdict is not one of the approvals. An older `state.json` has no recorded check and loads as "no check"; with the default `[security] check = "off"` nothing is asked and approved items merge as before.
+
 ## agent 0.393.0 · agent-core 0.328.0 — 19.12.2026 — PR #1019
 
 ### Bug fixes
