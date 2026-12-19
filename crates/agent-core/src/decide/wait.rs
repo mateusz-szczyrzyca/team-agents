@@ -26,6 +26,10 @@ pub enum Obligation {
     Review,
     /// The review needs an available independent investigator.
     FreeInvestigator,
+    /// An approved item needs a security checker, and no free investigator may take the check now.
+    FreeSecurityChecker,
+    /// A security check of an approved item runs in a checker's task; the harness waits for its verdict.
+    Security,
     /// An independent investigator must answer a disputed finding.
     SecondOpinion,
     /// Only an instruction or answer from the human can advance the round.
@@ -75,6 +79,8 @@ impl Obligation {
             | Self::Gate
             | Self::Worker
             | Self::FreeInvestigator
+            | Self::FreeSecurityChecker
+            | Self::Security
             | Self::QueuedRun
             | Self::LeadPullRequest { .. } => WaitOwner::Harness,
             Self::Review | Self::SecondOpinion => WaitOwner::Reviewers,
@@ -182,6 +188,10 @@ impl Waiting {
             Self::For(Obligation::FreeInvestigator) => {
                 include_str!("../../../../prompts/harness/pr/wait-investigator.md")
             }
+            Self::For(Obligation::FreeSecurityChecker) => {
+                include_str!("../../../../prompts/harness/pr/wait-security-checker.md")
+            }
+            Self::For(Obligation::Security) => include_str!("../../../../prompts/harness/pr/wait-security.md"),
             Self::For(Obligation::SecondOpinion) => include_str!("../../../../prompts/harness/pr/wait-opinion.md"),
             Self::For(Obligation::Human) => include_str!("../../../../prompts/harness/pr/wait-human.md"),
             Self::For(Obligation::LeadCorrection) => include_str!("../../../../prompts/harness/pr/wait-correction.md"),

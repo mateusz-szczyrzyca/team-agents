@@ -3,6 +3,7 @@
 use crate::daemon::owner::fixture::Daemon;
 use crate::daemon::owner::rounds::{Look, rig};
 use crate::fixtures::{at, task, team_id, team_state};
+use agent_core::decide::wait::{Obligation, Waiting};
 use agent_core::state::{ItemPhase, PrNumber, PullRequest, SecurityState};
 
 /// An approved item, a real scratch checkout and a local threat document.
@@ -98,3 +99,93 @@ pub(in crate::daemon::owner::rounds) mod events;
 
 #[path = "request.rs"]
 mod request;
+
+/// Replaces the `[security]` block that [`approved`] appended, and drops its only investigator, so that no
+/// investigator is free for a check.
+fn without_investigators(daemon: &Daemon, security: &str) {
+    let path = daemon.config_file();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let base = text.split("[security]").next().unwrap().replace("[investigators.inv-1]\ncli = \"claude\"\n", "");
+    std::fs::write(&path, format!("{base}{security}")).unwrap();
+}
+
+/// Commits `file` on the security branch of [`approved`] above `origin/main`, and reviews that new tip.
+fn change_on_approved_branch(daemon: &Daemon, file: &str) {
+    let checkout = daemon.home.worktree_dir(&"team-agents".parse().unwrap(), &task(1));
+    let base = rig::git(&checkout, &["rev-parse", "HEAD"]);
+    rig::git(&checkout, &["update-ref", "refs/remotes/origin/main", &base]);
+    let path = checkout.join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "changed\n").unwrap();
+    rig::git(&checkout, &["add", file]);
+    rig::git(&checkout, &["commit", "-q", "-m", "Change a file"]);
+    let tip = rig::git(&checkout, &["rev-parse", "HEAD"]);
+    rig::git(&checkout, &["update-ref", "refs/team-agents/reviewed/security-topic", &tip]);
+}
+
+#[tokio::test]
+async fn paths_mode_skips_a_diff_outside_the_paths_and_logs_it() {
+    let daemon = approved("paths");
+    change_on_approved_branch(&daemon, "docs/notes.md");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    let check = team.item("1.1".parse().unwrap()).unwrap().security.as_ref().unwrap();
+    let checkout = daemon.home.worktree_dir(team.repo(), &task(1));
+    assert_eq!(check.state, SecurityState::Skipped);
+    assert_eq!(check.tip.as_str(), rig::git(&checkout, &["rev-parse", "HEAD"]));
+    assert_eq!(check.task, None);
+}
+
+#[tokio::test]
+async fn paths_mode_checks_a_diff_touching_a_path() {
+    let daemon = approved("paths");
+    change_on_approved_branch(&daemon, "crates/agent-core/src/sandbox.rs");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    let check = team.item("1.1".parse().unwrap()).unwrap().security.as_ref().unwrap();
+    assert_eq!(check.state, SecurityState::Running);
+    assert!(check.task.is_some());
+}
+
+#[tokio::test]
+async fn no_free_checker_says_waits_for_a_free_security_checker() {
+    let daemon = approved("always");
+    without_investigators(&daemon, "[security]\ncheck = \"always\"\ndocument = \"threats.md\"\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    let round = team.round_of("1.1".parse().unwrap()).unwrap();
+    assert_eq!(
+        owner.round_obligation(team, round),
+        Some(Obligation::FreeSecurityChecker)
+    );
+    assert_eq!(
+        Waiting::For(Obligation::FreeSecurityChecker).text().trim(),
+        "a free security checker"
+    );
+}
+
+#[tokio::test]
+async fn a_running_check_says_waits_for_the_security_check() {
+    let daemon = approved("always");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    let round = team.round_of("1.1".parse().unwrap()).unwrap();
+    assert_eq!(owner.round_obligation(team, round), Some(Obligation::Security));
+    assert_eq!(Waiting::For(Obligation::Security).text().trim(), "the security check");
+}
