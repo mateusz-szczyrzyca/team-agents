@@ -661,7 +661,13 @@ fn start_ledger(owner: &mut Owner) {
 
 /// The approved item `1.1` of the fixture.
 fn item_1_1(owner: &Owner) -> &agent_core::state::ItemProgress {
-    owner.parts.state.team(&team_id(0)).unwrap().item("1.1".parse().unwrap()).unwrap()
+    owner
+        .parts
+        .state
+        .team(&team_id(0))
+        .unwrap()
+        .item("1.1".parse().unwrap())
+        .unwrap()
 }
 
 #[tokio::test]
@@ -698,7 +704,9 @@ async fn a_block_starts_a_fix_pass_with_the_findings() {
 }
 
 /// Like [`running_check`], with the configuration's `[review]` section `review` written after the security section.
-async fn running_check_with(review: &str) -> (Owner, crate::daemon::owner::fixture::Sinks, agent_core::state::CommitId) {
+async fn running_check_with(
+    review: &str,
+) -> (Owner, crate::daemon::owner::fixture::Sinks, agent_core::state::CommitId) {
     let daemon = approved("always");
     daemon.configure(review);
     let (mut owner, sinks) = daemon.bare_owner().await;
@@ -777,7 +785,13 @@ async fn any_other_answer_refuses_and_starts_a_fix_pass() {
     let [pass] = item.fix_passes() else {
         panic!("one fix pass, got {:?}", item.fix_passes());
     };
-    assert_eq!(pass.requested_by.iter().map(|review| review.task.clone()).collect::<Vec<_>>(), vec![task(20)]);
+    assert_eq!(
+        pass.requested_by
+            .iter()
+            .map(|review| review.task.clone())
+            .collect::<Vec<_>>(),
+        vec![task(20)]
+    );
     let [recorded] = item.findings().unwrap().entries() else {
         panic!("one finding, got {:?}", item.findings().unwrap().entries());
     };
