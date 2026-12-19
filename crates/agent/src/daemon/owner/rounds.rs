@@ -628,7 +628,14 @@ impl Owner {
         }
         self.take_held_verdicts(team).await?;
         self.advance_merge_conflicts(&pulls, team, look, now).await?;
-        self.ask_security_checks(team, look).await?;
+        if let Err(error) = self.ask_security_checks(team, look).await {
+            tracing::warn!(
+                event = agent_core::log::LogEvent::GitCallFailed.as_str(),
+                team = %team,
+                error = %agent_runtime::process::error_chain(&error),
+                "the security check cannot be prepared; it will be tried again"
+            );
+        }
         self.merge_approved(&pulls, team, look).await?;
         Box::pin(self.complete_merged_elsewhere(&pulls, team, look)).await?;
         self.poll_deliveries(&pulls, team, look).await?;
