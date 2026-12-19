@@ -2,11 +2,12 @@
 
 use agent_core::config::SecurityCheck;
 use agent_core::decide::security::{SecurityStep, next};
-use agent_core::ids::TeamId;
+use agent_core::ids::{BranchName, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
-use agent_core::state::{ItemPhase, SecurityCheckState, SecurityState, Timestamp};
+use agent_core::state::{CommitId, ItemPhase, SecurityCheckState, SecurityState, Timestamp};
 use agent_core::status::TaskStatus;
+use agent_runtime::git::{Git, Revision};
 use agent_runtime::text_file::{ReplaceError, read_text_file, replace_text_file};
 
 use super::super::{Owner, OwnerError};
@@ -34,6 +35,21 @@ impl Owner {
             let Some(tip) = git.reviewed_tip(&pr.branch).await? else {
                 continue;
             };
+            // Only the paths mode reads the diff: the other modes check every approved tip.
+            let touches = match policy {
+                SecurityCheck::Paths => {
+                    let base = self
+                        .parts
+                        .settings
+                        .config
+                        .repo(&lead.repo)
+                        .ok_or(PublishError::Lost)?
+                        .base_branch
+                        .clone();
+                    self.touches_security_paths(&git, &base, &tip).await?
+                }
+                SecurityCheck::Always | SecurityCheck::Off => true,
+            };
             for id in items {
                 let item = self
                     .parts
@@ -41,10 +57,34 @@ impl Owner {
                     .team(team)
                     .and_then(|team| team.item(id))
                     .ok_or(PublishError::Lost)?;
-                if !matches!(item.phase(), ItemPhase::Approved { .. })
-                    || next(policy, true, &tip, item.security.as_ref()) != SecurityStep::Start
-                {
+                if !matches!(item.phase(), ItemPhase::Approved { .. }) {
                     continue;
+                }
+                match next(policy, touches, &tip, item.security.as_ref()) {
+                    SecurityStep::Start => {}
+                    SecurityStep::Skip => {
+                        let now = Timestamp::now(&self.parts.clock).map_err(OwnerError::from)?;
+                        self.parts
+                            .state
+                            .team_mut(team)
+                            .ok_or(PublishError::Lost)?
+                            .item_mut(id)
+                            .ok_or(PublishError::Lost)?
+                            .set_security_check(SecurityCheckState {
+                                tip: tip.clone(),
+                                task: None,
+                                agent: None,
+                                state: SecurityState::Skipped,
+                            });
+                        self.parts.state.record_activities(now);
+                        look.changed = true;
+                        continue;
+                    }
+                    SecurityStep::NotAsked
+                    | SecurityStep::Wait
+                    | SecurityStep::Merge
+                    | SecurityStep::FixPass
+                    | SecurityStep::AskHuman => continue,
                 }
                 let now = Timestamp::now(&self.parts.clock).map_err(OwnerError::from)?;
                 let Some(checker) = security_checker(&self.parts.state, &self.parts.settings.config, team, id, now)
@@ -122,6 +162,21 @@ impl Owner {
             }
         }
         Ok(())
+    }
+
+    /// Whether the diff of `tip` against the base branch `base` touches a path of `[security] paths`.
+    async fn touches_security_paths(
+        &self,
+        git: &Git,
+        base: &BranchName,
+        tip: &CommitId,
+    ) -> Result<bool, PublishError> {
+        let merge_base = git
+            .merge_base(&Revision::RemoteBranch(base.clone()), &Revision::Commit(tip.clone()))
+            .await?;
+        let changed = git.changed_between(&merge_base, tip).await?;
+        let patterns = self.parts.settings.config.security().paths();
+        Ok(changed.iter().any(|path| patterns.matches(path)))
     }
 
     /// Restores queued security checks after a restart without requeuing reports awaiting settlement.
