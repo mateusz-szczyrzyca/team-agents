@@ -652,3 +652,47 @@ async fn a_missing_document_question_is_answerable() {
     };
     assert_eq!(check_of(&owner).state, SecurityState::Allowed);
 }
+
+/// Starts the numbered findings of the approved item `1.1`, as a pull request does when it is opened.
+fn start_ledger(owner: &mut Owner) {
+    let mut team = owner.parts.state.team_mut(&team_id(0)).unwrap();
+    team.item_mut("1.1".parse().unwrap()).unwrap().start_findings();
+}
+
+/// The approved item `1.1` of the fixture.
+fn item_1_1(owner: &Owner) -> &agent_core::state::ItemProgress {
+    owner.parts.state.team(&team_id(0)).unwrap().item("1.1".parse().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn a_block_starts_a_fix_pass_with_the_findings() {
+    let (mut owner, _sinks, _tip) = running_check().await;
+    start_ledger(&mut owner);
+    let located = owner.locate(&task(20)).unwrap();
+
+    owner
+        .security_ended(&task(20), &located, Some(BLOCK_REPORT))
+        .await
+        .unwrap();
+
+    let item = item_1_1(&owner);
+    assert!(matches!(item.phase(), ItemPhase::Fixing { .. }), "{:?}", item.phase());
+    let [pass] = item.fix_passes() else {
+        panic!("one fix pass, got {:?}", item.fix_passes());
+    };
+    let [review] = pass.requested_by.as_slice() else {
+        panic!("one review of the checker, got {:?}", pass.requested_by);
+    };
+    assert_eq!(review.task, task(20));
+    assert!(matches!(
+        review.outcome,
+        agent_core::state::ReviewOutcome::Submitted {
+            verdict: agent_core::status::ReviewVerdict::RequestChanges,
+            ..
+        }
+    ));
+    let [recorded] = item.findings().unwrap().entries() else {
+        panic!("one finding, got {:?}", item.findings().unwrap().entries());
+    };
+    assert_eq!(recorded.finding.place, "crates/agent/src/x.rs:12");
+}
