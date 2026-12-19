@@ -754,7 +754,7 @@ async fn a_block_at_the_fix_pass_limit_asks_the_human_as_today() {
     let item = item_1_1(&owner);
     assert!(matches!(item.phase(), ItemPhase::Approved { .. }), "{:?}", item.phase());
     assert!(item.fix_passes().is_empty(), "{:?}", item.fix_passes());
-    assert_eq!(check_of(&owner).state, SecurityState::Blocked);
+    assert!(matches!(check_of(&owner).state, SecurityState::AskingHuman { .. }), "{:?}", check_of(&owner).state);
     assert_eq!(Owner::security_check_obligation(item), Some(Obligation::Human));
 }
 
@@ -919,4 +919,42 @@ async fn a_new_tip_after_a_fix_pass_gets_a_new_check() {
     assert_eq!(check_of(&owner).tip, new_tip, "the check is for the new reviewed tip");
     assert_eq!(check_of(&owner).state, SecurityState::Running);
     assert!(check_of(&owner).task.is_some(), "a new checker is started");
+}
+
+#[tokio::test]
+async fn a_block_at_the_fix_pass_limit_asks_the_human_and_allow_merges() {
+    let (mut owner, _sinks, tip) = running_check_with("[review]\nfix_passes = 0").await;
+    start_ledger(&mut owner);
+    let located = owner.locate(&task(20)).unwrap();
+    owner
+        .security_ended(&task(20), &located, Some(BLOCK_REPORT))
+        .await
+        .unwrap();
+    let question = asked_question(&owner);
+
+    owner
+        .after_answer_with_cause(&task(20), &located, question, &answered("a"))
+        .unwrap();
+
+    assert_eq!(check_of(&owner).state, SecurityState::Allowed);
+    assert!(owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &tip));
+}
+
+#[tokio::test]
+async fn a_block_at_the_fix_pass_limit_holds_when_the_human_refuses() {
+    let (mut owner, _sinks, tip) = running_check_with("[review]\nfix_passes = 0").await;
+    start_ledger(&mut owner);
+    let located = owner.locate(&task(20)).unwrap();
+    owner
+        .security_ended(&task(20), &located, Some(BLOCK_REPORT))
+        .await
+        .unwrap();
+    let question = asked_question(&owner);
+
+    owner
+        .after_answer_with_cause(&task(20), &located, question, &answered("b"))
+        .unwrap();
+
+    assert_eq!(check_of(&owner).state, SecurityState::Refused);
+    assert!(!owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &tip));
 }
