@@ -238,6 +238,9 @@ fn only_option_a_or_the_word_allow_allows_the_change() {
     assert!(!answer_allows(Some(&own("b"))));
     assert!(!answer_allows(Some(&own("ab"))));
     assert!(!answer_allows(Some(&own("refuse, a"))));
-    assert!(!answer_allows(Some(&Verdict::Accept)), "ok accepts the recommended refusal");
+    assert!(
+        !answer_allows(Some(&Verdict::Accept)),
+        "ok accepts the recommended refusal"
+    );
     assert!(!answer_allows(None));
 }

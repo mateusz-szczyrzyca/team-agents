@@ -13,7 +13,7 @@ use agent_runtime::text_file::{ReplaceError, read_text_file, replace_text_file};
 
 use super::super::{Owner, OwnerError};
 use super::reviewers::Prepared;
-use super::{Look, PublishError};
+use super::{Announcement, AutopilotNotice, Look, PublishError};
 use crate::daemon::review::security_checker;
 use crate::daemon::team::Why;
 
@@ -154,11 +154,11 @@ impl Owner {
             read_text_file(&source, DOCUMENT_BYTES)
                 .await
                 .map_err(|source_error| PublishError::SecurityDocument {
-                    path: source,
+                    path: source.clone(),
                     source: source_error,
                 })?;
         let Some(document) = loaded else {
-            return Ok(());
+            return self.announce_missing_document(team, pr, &source, now);
         };
         let mut prepared = Prepared::default();
         let result = async {
@@ -229,6 +229,36 @@ impl Owner {
             .and_then(|team| team.round_of(id))
             .map(|round| round.id().clone())
             .ok_or(PublishError::Lost)
+    }
+
+    /// Tells the human once that the threat document at `path` is missing: the item waits until it is there.
+    fn announce_missing_document(
+        &mut self,
+        team: &TeamId,
+        pr: &PullRequest,
+        path: &std::path::Path,
+        now: Timestamp,
+    ) -> Result<(), PublishError> {
+        // Without GitHub there are no texts to tell with: the next look tells the human.
+        let Some(pulls) = self.pulls.clone() else {
+            return Ok(());
+        };
+        let announcement = Announcement::SecurityDocument {
+            team: team.clone(),
+            pr: pr.number,
+        };
+        if !self.watch.announced.insert(announcement) {
+            return Ok(());
+        }
+        let lead = self.lead_of(team)?;
+        let reason = format!("the security document is missing at {}", path.display());
+        let values = agent_core::prompt::Variables::new()
+            .with("team", team.as_str())
+            .and_then(|values| values.with("pr", pr.number.to_string()))
+            .and_then(|values| values.with("task", lead.task.as_str()))
+            .and_then(|values| values.with("reason", reason));
+        self.tell_human(&pulls, AutopilotNotice::Security, values, &lead, now);
+        Ok(())
     }
 
     /// Whether the diff of `tip` against the base branch `base` touches a path of `[security] paths`.
