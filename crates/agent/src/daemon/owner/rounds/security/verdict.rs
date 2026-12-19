@@ -71,8 +71,14 @@ impl Owner {
                 let reason = format!("{} finding(s); the change is not merged as it is", findings.len());
                 self.settle(located, id, &check, SecurityState::Blocked, "block", findings.len())
                     .await?;
-                self.start_security_fix_pass(located, id, &check, &pr, &findings, now)
-                    .await?;
+                let started = self.send_back_for_security(located, id, &check, &pr, &findings, now)?;
+                if started {
+                    let look = Look {
+                        changed: true,
+                        ..Look::default()
+                    };
+                    self.finish_look(&located.team, look).await?;
+                }
                 self.notify_security(&pulls, located, &pr, task, &reason, now)
             }
             Ok(SecurityReport {
@@ -220,13 +226,13 @@ impl Owner {
         self.commit(&task, located, now, events, notice).await
     }
 
-    /// Starts the fix pass that a block of the security check of item `id` asks for: the findings are recorded as the
-    /// item's review findings, and the item goes back to its team to fix them. Nothing starts at the fix-pass limit, or
-    /// when no member can fix; the human is told about the block either way. Returns whether the fix pass started.
+    /// Sends the item `id` back to fix the `findings` its security checker of `check` reported: they are recorded as the
+    /// item's review findings, and the item goes to its team to fix them. Nothing starts at the fix-pass limit, or when no
+    /// member can fix; the caller tells the human then. The item must be approved. Returns whether the fix pass started.
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be changed.
-    async fn start_security_fix_pass(
+    pub(super) fn send_back_for_security(
         &mut self,
         located: &Located,
         id: ItemId,
@@ -303,16 +309,74 @@ impl Owner {
                 ledger.finish(std::slice::from_ref(&review), pass)?;
             }
         }
-        let mut look = Look {
-            changed: true,
-            ..Look::default()
-        };
         tracing::info!(event = LogEvent::ItemPhaseChanged.as_str(), team = %located.team, item = %id,
             phase = "fixing", pr = %pr.number, task = %task,
             "a security check's block sends the item back to fix its findings");
-        look.changed = true;
-        self.finish_look(&located.team, look).await?;
         Ok(true)
+    }
+
+    /// Sends item `id` back to fix the findings of its refused security check: the findings are those the checker's saved
+    /// report gives, or one finding saying that the report gives none. The human is told when nothing starts.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the report cannot be read or the state cannot be changed.
+    pub(in crate::daemon::owner) async fn send_back_refused_check(
+        &mut self,
+        located: &Located,
+        id: ItemId,
+        now: Timestamp,
+    ) -> Result<(), OwnerError> {
+        let Some(check) = self
+            .parts
+            .state
+            .team(&located.team)
+            .and_then(|team| team.item(id))
+            .and_then(|item| item.security.clone())
+            .filter(|check| check.state == SecurityState::Refused)
+        else {
+            return Ok(());
+        };
+        let Some(task) = check.task.clone() else {
+            return Ok(());
+        };
+        let Some(pr) = self
+            .parts
+            .state
+            .team(&located.team)
+            .and_then(|team| team.item(id))
+            .and_then(|item| match item.phase() {
+                ItemPhase::Approved { pr, .. } => Some(pr.clone()),
+                ItemPhase::Pending
+                | ItemPhase::InProgress { .. }
+                | ItemPhase::InReview { .. }
+                | ItemPhase::Fixing { .. }
+                | ItemPhase::Done { .. } => None,
+            })
+        else {
+            return Ok(());
+        };
+        let text = self.parts.store.load_review_report(&task, pr.number, SECURITY_PASS).await?;
+        let findings = match text.as_deref().map(security_verdict::parse) {
+            Some(Ok(report)) if !report.findings.is_empty() => report.findings,
+            Some(Ok(_) | Err(_)) | None => vec![SecurityFinding {
+                id: String::new(),
+                threat: String::new(),
+                place: "the security check".to_owned(),
+                text: "the human refused the security checker's question; its report gives no finding".to_owned(),
+            }],
+        };
+        if self.send_back_for_security(located, id, &check, &pr, &findings, now)? {
+            let look = Look {
+                changed: true,
+                ..Look::default()
+            };
+            return self.finish_look(&located.team, look).await;
+        }
+        if let Some(pulls) = self.pulls.clone() {
+            let reason = "the change is refused, and the fix passes are used up";
+            self.notify_security(&pulls, located, &pr, &task, reason, now)?;
+        }
+        Ok(())
     }
 
     /// Tells the human about a block of the security check of `pr`, through the notice of the team's lead.
@@ -431,13 +495,19 @@ impl Owner {
     }
 }
 
-/// The review finding a security finding stands for: a blocking finding of the threat's rule, at its place.
+/// The review finding a security finding stands for: a blocking finding of the threat's rule, at its place. A finding
+/// without a threat is filed under the security check as a whole.
 fn security_finding(finding: &SecurityFinding) -> Finding {
+    let rule = if finding.threat.is_empty() {
+        "security".to_owned()
+    } else {
+        finding.threat.clone()
+    };
     Finding {
         severity: Severity::Blocker,
-        rule: finding.threat.clone(),
+        rule,
         place: finding.place.clone(),
         text: finding.text.clone(),
-        check: format!("the threat {} is no longer present at {}", finding.threat, finding.place),
+        check: format!("the problem at {} is gone", finding.place),
     }
 }

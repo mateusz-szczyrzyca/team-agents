@@ -863,6 +863,7 @@ impl Owner {
             number: open.number,
             via,
         });
+        let security_item = self.security_question_item(&open.located.team, task, open.number);
         let applied = self.apply_plan_answer(task, open.number, file)?;
         let settled_done = matches!(applied, PlanApplied::GoOn { done: true });
         if settled_done {
@@ -884,6 +885,9 @@ impl Owner {
         }
         self.unwatch_task(task);
         self.commit(task, &open.located, now, events, None).await?;
+        if let Some(id) = security_item {
+            self.send_back_refused_check(&open.located, id, now).await?;
+        }
         if settled_done {
             self.notify_plan_answer_settled_done(task, &open.located).await?;
         }
