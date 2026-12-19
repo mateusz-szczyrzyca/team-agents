@@ -2032,3 +2032,64 @@ async fn forced_removal_stops_and_joins_an_in_flight_pool_worker_before_deleting
     assert!(!worker_records_dir.exists());
     assert!(daemon.state().team(&team0).is_none());
 }
+
+#[tokio::test]
+async fn a_removal_refuses_a_pool_worker_known_only_through_serving() {
+    use std::num::NonZeroU64;
+
+    use agent_core::kinds::Role;
+    use agent_runtime::agentbus::RequestId;
+
+    use super::super::teams::Served;
+
+    let state = pair_state();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let _files = make_team_files(&daemon, dir.path(), &state, 1);
+    let team0 = team_id(0);
+    let worker_task = task(20);
+    record_history_runs(&daemon, dir.path(), &[(&team0, &worker_task, Role::Worker, 1)]);
+    let worker_task_dir = daemon.home.task_dir(&worker_task);
+    let worker_records_dir = daemon.home.records_dir(&worker_task);
+    std::fs::create_dir_all(&worker_task_dir).unwrap();
+    std::fs::write(worker_task_dir.join("run.log"), "serving worker\n").unwrap();
+    std::fs::create_dir_all(&worker_records_dir).unwrap();
+    std::fs::write(worker_records_dir.join("record.json"), "{\"serving\":true}\n").unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    assert!(owner.pool_dispatch.run_teams.is_empty());
+    owner.in_flight.insert(worker_task.clone());
+    owner.serving.insert(
+        worker_task.clone(),
+        Served {
+            request: RequestId::new(NonZeroU64::new(1).unwrap()),
+            requester: "claude-1".parse().unwrap(),
+            requester_task: task(1),
+            worker: "worker-1".parse().unwrap(),
+            started: at(1),
+            base: None,
+        },
+    );
+
+    let failure = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team0.clone(),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .expect_err("non-forced removal must refuse a pool worker known only through serving");
+
+    assert_eq!(failure.kind, FailureKind::Conflict);
+    assert!(daemon.state().team(&team0).is_some(), "the team must remain in state");
+    assert!(
+        worker_task_dir.join("run.log").is_file(),
+        "the serving worker's task directory must be preserved"
+    );
+    assert!(
+        worker_records_dir.join("record.json").is_file(),
+        "the serving worker's records directory must be preserved"
+    );
+}
