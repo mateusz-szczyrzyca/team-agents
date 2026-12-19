@@ -55,6 +55,12 @@ pub(crate) enum LastStepQuestionError {
     /// The file cannot be written.
     #[error("the questions file cannot be written")]
     Write(#[from] ReplaceError),
+    /// The task is not in the state.
+    #[error("the task {task} is not in the state")]
+    LostTask {
+        /// The task that was looked up.
+        task: TaskId,
+    },
 }
 
 impl Owner {
@@ -172,8 +178,14 @@ impl Owner {
             .with("agent", agent.as_str())?
             .with("held", held.as_str())?
             .with("reason", reason_word(trouble))?;
-        self.write_question_text(task, HarnessPrompt::NoticeLastStep, &values, number, now)
-            .await
+        let prompt = match self.parts.state.find_task(task) {
+            Some(found) if found.role == Role::Member && !self.lead_can_use_work(found.team) => {
+                HarnessPrompt::NoticeLastStepNoLead
+            }
+            Some(_) => HarnessPrompt::NoticeLastStep,
+            None => return Err(LastStepQuestionError::LostTask { task: task.clone() }),
+        };
+        self.write_question_text(task, prompt, &values, number, now).await
     }
 
     /// Writes the question `prompt`, rendered with `values`, into the questions file `number` of `task`, and keeps it as
@@ -314,24 +326,40 @@ impl Owner {
             return Ok((TaskStatus::Queued, None));
         }
         let reason = found.member.renewals().map(agent_core::state::Renewals::reason);
+        let lead_can_use_work = self.lead_can_use_work(found.team);
         let at = self.after_last_run(task)?;
         let answer = last_step_answer(file.entries().first().and_then(Entry::verdict));
         log_decision("last_step_answer", &task.as_str(), &format!("{answer:?}"));
         match answer {
             LastStepAnswer::OnceMore => Ok((TaskStatus::Queued, None)),
             LastStepAnswer::Stop => {
-                // The work is owed to the lead in the state, which is saved with the answer, so that a restart before the
-                // lead is told tells it all the same.
-                let cause = if located.role == Role::Member
-                    && let Some(trouble) = reason
-                {
-                    self.parts.state.owe_lead(task, trouble, at)?;
-                    agent_core::state::IdleCause::WorkToLead
-                } else {
-                    agent_core::state::IdleCause::Stopped(agent_core::state::StopCause::Human)
-                };
+                let cause = self.last_step_stop_cause(task, located, reason, lead_can_use_work, at)?;
                 Ok((TaskStatus::Stopped, Some(cause)))
             }
+        }
+    }
+
+    /// The idle cause of a task stopped by the last-step answer: a member's work is owed to its lead in the state, which
+    /// is saved with the answer, when the lead can use it, so that a restart before the lead is told tells it all the
+    /// same; otherwise the task is stopped by the human.
+    fn last_step_stop_cause(
+        &mut self,
+        task: &TaskId,
+        located: &Located,
+        reason: Option<Trouble>,
+        lead_can_use_work: bool,
+        at: Timestamp,
+    ) -> Result<agent_core::state::IdleCause, OwnerError> {
+        if located.role == Role::Member
+            && lead_can_use_work
+            && let Some(trouble) = reason
+        {
+            self.parts.state.owe_lead(task, trouble, at)?;
+            Ok(agent_core::state::IdleCause::WorkToLead)
+        } else {
+            Ok(agent_core::state::IdleCause::Stopped(
+                agent_core::state::StopCause::Human,
+            ))
         }
     }
 }
