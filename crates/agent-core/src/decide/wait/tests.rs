@@ -78,12 +78,14 @@ fn the_queued_run_and_the_unowned_defect_have_texts_of_their_own() {
 
 // Rule: every wait state has an owner, and the owner is told how: a lead or a reviewer by its prompt, the human by a
 // notification, and the harness's own work needs no telling.
-const OWNERS: [(Obligation, WaitOwner, Told); 10] = [
+const OWNERS: [(Obligation, WaitOwner, Told); 12] = [
     (Obligation::Merge, WaitOwner::Harness, Told::NoOneToTell),
     (Obligation::Gate, WaitOwner::Harness, Told::NoOneToTell),
     (Obligation::Worker, WaitOwner::Harness, Told::NoOneToTell),
     (Obligation::Review, WaitOwner::Reviewers, Told::ByPrompt),
     (Obligation::FreeInvestigator, WaitOwner::Harness, Told::NoOneToTell),
+    (Obligation::FreeSecurityChecker, WaitOwner::Harness, Told::NoOneToTell),
+    (Obligation::Security, WaitOwner::Harness, Told::NoOneToTell),
     (Obligation::SecondOpinion, WaitOwner::Reviewers, Told::ByPrompt),
     (Obligation::Human, WaitOwner::Human, Told::ByNotification),
     (Obligation::LeadCorrection, WaitOwner::Lead, Told::ByPrompt),
