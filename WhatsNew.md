@@ -11,8 +11,8 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 
 ## agent-core 0.327.0 — 19.12.2026 — PR #1020
 
-### New features
-- [agent-core] With `[security] check` on, one more investigator checks an approved pull request for security before the merge: a pass merges it, a block sends it back with the findings, and a doubt asks you.
+### Enhancements
+- [agent-core] The harness reads a security checker's answer in a fixed form — `SECURITY VERDICT: PASS`, `ASK HUMAN` or `BLOCK`, each finding as `FINDING S<n> [T<n>] <file>:<line>` — and has the texts of the security check's request, correction and question; no run is asked for a security check by this version.
 
 ## agent-core 0.326.0 — 19.12.2026 — PR #1021
 
