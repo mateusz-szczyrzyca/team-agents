@@ -1154,6 +1154,8 @@ impl RunEngine {
         hold: &WatchdogHold,
     ) -> Result<RunVerdict, RunError> {
         let git = self.git_for(&job);
+        // Clear any stale limit-hit marker before the new run starts (also covers `create_run_cgroup` errors).
+        self.record_run_limit_hit(&job, None).await;
         let run_cgroup = self.create_run_cgroup(&job).await?;
         let cgroup_dir = run_cgroup.as_ref().map(crate::cgroup::RunCgroup::path);
         let result = async {
@@ -1220,10 +1222,7 @@ impl RunEngine {
             );
             self.record_run_limit_hit(&job, limit_hit).await;
         } else {
-            self.run_limit_hits
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&job.task);
+            self.record_run_limit_hit(&job, None).await;
         }
         result
     }
