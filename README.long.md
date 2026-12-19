@@ -2025,7 +2025,7 @@ nothing left to do`, and a team or round lists one such line per task.
 
 ### Removing a team
 
-`agent remove <team>` removes only that team's state, local branches, worktrees, task directories and the build directories of its tasks' checks (`AGENTS_HOME/verify/check-build/<task>/`).
+`agent remove <team>` removes only that team's state, local branches, worktrees, task directories and the build directories of its tasks' checks (`AGENTS_HOME/verify/check-build/<task>/`). The task directories of the pool workers that worked for the team are deleted with it; the history names them.
 It refuses an unknown team or a team with active runs, gates or worker checks. With `--force`, it ends and joins
 that work before deleting files. Previously halted checks are joined even without `--force`; pending disk cleanup
 finishes before the freed bytes are measured. Plain document or artwork directories are removed without Git inspection,
