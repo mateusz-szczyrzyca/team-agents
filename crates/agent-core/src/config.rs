@@ -22,6 +22,8 @@ mod findings;
 pub use findings::{Findings, FindingsKey, InvalidFindings};
 mod commit_reminder;
 pub use commit_reminder::{CommitReminder, DEFAULT_CONTEXT_PERCENT, DEFAULT_CUT_AFTER, DEFAULT_LINES, DEFAULT_MINUTES};
+mod security;
+pub use security::{Security, SecurityCheck};
 mod replacement;
 #[cfg(test)]
 mod replacement_limit_tests;
@@ -279,6 +281,27 @@ pub enum ConfigError {
         /// The refused percentage.
         value: u8,
     },
+    /// A security checker name has no configured agent or investigator.
+    #[error("[security] agents names {name}, which is not configured")]
+    SecurityAgentUnknown {
+        /// The unconfigured name.
+        name: AgentName,
+    },
+    /// A security checker name appears more than once.
+    #[error("[security] agents names {name} more than once")]
+    SecurityAgentTwice {
+        /// The repeated name.
+        name: AgentName,
+    },
+    /// A security checker is configured outside the investigators table.
+    #[error("[security] agents names {name}, which is not an investigator")]
+    SecurityAgentNotInvestigator {
+        /// The configured agent without investigator membership.
+        name: AgentName,
+    },
+    /// The threat document path is empty.
+    #[error("[security] document must not be empty")]
+    SecurityDocumentEmpty,
     /// `[replacement] agents` names an agent that has no table in the file.
     #[error("[replacement] agents names {name}, which is not defined in [agents] or [investigators]")]
     ReplacementAgentUnknown {
@@ -1419,6 +1442,8 @@ pub struct Config {
     merge: Merge,
     /// The review fix passes.
     review: Review,
+    /// Optional security review policy.
+    security: Security,
     /// The identity of the agents' commits.
     git: GitIdentity,
     /// The trusted GitHub accounts.
@@ -1703,6 +1728,7 @@ impl RawConfig {
             publish,
             merge,
             review,
+            security: Security::default(),
             git,
             github,
             notifications,
@@ -2106,6 +2132,12 @@ impl Config {
     #[must_use]
     pub fn review(&self) -> &Review {
         &self.review
+    }
+
+    /// Optional security review policy.
+    #[must_use]
+    pub const fn security(&self) -> &Security {
+        &self.security
     }
 
     /// The identity of the agents' commits.
