@@ -876,3 +876,33 @@ async fn a_release_commit_keeps_the_pass() {
     assert_eq!(check_of(&owner).tip, reviewed);
     assert_eq!(check_of(&owner).task, None, "no new checker is started");
 }
+
+#[tokio::test]
+async fn a_new_tip_after_a_fix_pass_gets_a_new_check() {
+    let daemon = approved("always");
+    change_on_approved_branch(&daemon, "src/lib.rs");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let old_tip: agent_core::state::CommitId = "0123456789012345678901234567890123456789".parse().unwrap();
+    {
+        let mut team = owner.parts.state.team_mut(&team_id(0)).unwrap();
+        let mut item = team.item_mut("1.1".parse().unwrap()).unwrap();
+        item.set_security_check(agent_core::state::SecurityCheckState {
+            tip: old_tip.clone(),
+            task: None,
+            agent: None,
+            state: SecurityState::Passed,
+        });
+    }
+
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+
+    let checkout = daemon.home.worktree_dir(&"team-agents".parse().unwrap(), &task(1));
+    let new_tip: agent_core::state::CommitId = rig::git(&checkout, &["rev-parse", "HEAD"]).parse().unwrap();
+    assert_ne!(new_tip, old_tip);
+    assert_eq!(check_of(&owner).tip, new_tip, "the check is for the new reviewed tip");
+    assert_eq!(check_of(&owner).state, SecurityState::Running);
+    assert!(check_of(&owner).task.is_some(), "a new checker is started");
+}
