@@ -2528,6 +2528,26 @@ split rounds whose resolutions were never published resume merge attempts automa
 
 A merge GitHub refuses with 409 "Head branch was modified" is retried automatically at the next look (up to three times in a row for the same pull request) after reading the fresh head from GitHub, without notifying you or marking the pull request refused. On the third refusal in a row, you are told and the pull request is marked refused, as for any other non-conflict refusal. The count survives a restart of the daemon. A refused merge remains refused after a restart.
 
+### The security check before the merge
+
+With `[security] check = "always"`, or `"paths"` for a pull request whose diff touches one of `[security] paths`, the
+daemon starts an investigator from outside the team on an approved pull request, at the reviewed tip, before it merges
+it. The checker is chosen from `[security] agents`, or from the free investigators; it is never a member of the team
+nor a reviewer of the last review pass. With `check = "off"` (the default) no check runs and nothing changes.
+
+The checker reads the threat document named by `[security] document` (relative paths start at `AGENTS_HOME`). The daemon
+copies it into the checker's own task directory, where no other run can read it; the source under `AGENTS_HOME` stays
+out of every run's reach. A document that cannot be read is not guessed at: the human is told once, and the item waits.
+
+The checker's final message ends in a `SECURITY VERDICT:` line. `PASS` lets the merge go on. `BLOCK` holds the merge
+and tells the human; the report is kept in the checker's task directory. `ASK HUMAN`, or a report that cannot be read,
+writes a question to the checker's questions file, and the merge waits for the answer. Answer `a` (or `allow`) to merge
+the pull request; any other answer refuses it, and the pull request stays unmerged.
+
+A verdict belongs to the reviewed tip: when the approval is redone (a fix pass, a new review), the verdict goes with it,
+and the next approval asks for a new check. Commits that keep the approval, such as the harness's release commits, keep
+the verdict.
+
 ### How a per-item PR is merged
 
 For teams with `publication = "per-item"` in their repository configuration, the daemon tries only one approved
