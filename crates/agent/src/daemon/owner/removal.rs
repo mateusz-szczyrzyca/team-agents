@@ -10,6 +10,7 @@ use std::str::FromStr;
 
 use agent_core::config::{AbsolutePath, EnvName, RepoName};
 use agent_core::ids::{AgentName, BranchName, TaskId, TeamId};
+use agent_core::kinds::Role;
 use agent_core::prompt::{HarnessPrompt, Variables};
 use agent_core::protocol::{Client, Failure, FailureKind, Removal, RemoveRequest, Reply, Target};
 use agent_core::state::CommitId;
@@ -17,6 +18,7 @@ use agent_core::state::{ItemPhase, Team, WakeDelivery};
 use agent_runtime::disk::directory_size;
 use agent_runtime::git::{CommitIdentity, DeleteMode, Git, RemoveMode, Revision, StatusEntry, TreeState};
 use agent_runtime::github::{PullRequestUpdate, RepoSlug, StateChange};
+use agent_runtime::history::Reader;
 use agent_runtime::process::error_chain;
 use agent_runtime::store::Home;
 
@@ -88,6 +90,8 @@ struct RemovalDirs {
     task_dirs: Vec<(TaskId, PathBuf)>,
     /// The check build directories of the team's tasks.
     check_builds: Vec<(TaskId, PathBuf)>,
+    /// What locating the directories could not include, such as an unreadable history.
+    notes: Vec<String>,
 }
 
 /// A removal whose state and bus are done inline: what to delete, the reply so far, and the checkout git runs in.
@@ -611,15 +615,17 @@ impl Owner {
             worktrees,
             task_dirs,
             check_builds,
+            mut notes,
         } = self.locate_removal(team, &repo).await?;
         let mut branches = branches_of(team)?;
         // With none of its own worktrees left (the cleanup after a merge takes them), the team's branches are still
         // reached through any other worktree of the same repository: every worktree shares the repository's branches.
-        let (checkout, notes) = if worktrees.is_empty() {
+        let (checkout, checkout_notes) = if worktrees.is_empty() {
             (self.repository_checkout(&repo, &agent).await?, Vec::new())
         } else {
             self.removal_checkout(&worktrees, &agent).await?
         };
+        notes.extend(checkout_notes);
         if checkout.is_none() && worktrees.is_empty() {
             let names: Vec<&str> = branches.iter().map(BranchName::as_str).collect();
             return Err(Failure {
@@ -838,8 +844,23 @@ impl Owner {
     ///
     /// # Errors
     /// [`ReadError`] when the history cannot be opened or queried, or the blocking reader task fails.
-    pub(super) async fn worker_tasks_of(&self, _team: &TeamId) -> Result<Vec<TaskId>, ReadError> {
-        Ok(Vec::new())
+    pub(super) async fn worker_tasks_of(&self, team: &TeamId) -> Result<Vec<TaskId>, ReadError> {
+        let path = self.parts.store.home().history_file();
+        let team = team.clone();
+        tokio::task::spawn_blocking(move || {
+            let reader = Reader::open(&path)?;
+            let runs = reader.runs_of_team(&team)?;
+            let mut seen = BTreeSet::new();
+            let mut tasks = Vec::new();
+            for row in runs {
+                if row.start.value.role == Role::Worker && seen.insert(row.start.value.task.clone()) {
+                    tasks.push(row.start.value.task);
+                }
+            }
+            Ok(tasks)
+        })
+        .await
+        .map_err(|source| ReadError::Join { source })?
     }
 
     /// The worktrees of `team` that exist and its task directories that exist, and the check build directory of every
@@ -850,7 +871,10 @@ impl Owner {
         let mut worktrees = Vec::new();
         let mut task_dirs = Vec::new();
         let mut check_builds = Vec::new();
-        for task in tasks_of(team) {
+        let mut notes = Vec::new();
+        let members = tasks_of(team);
+        let member_set: BTreeSet<TaskId> = members.iter().cloned().collect();
+        for task in members {
             let dir = home.worktree_dir(repo, &task);
             if exists(&dir).await? {
                 worktrees.push((task.clone(), absolute(&dir)?));
@@ -864,10 +888,32 @@ impl Owner {
             // only its ended marker, and the removal takes that away with the directory (`remove_retained`).
             check_builds.push((task.clone(), home.check_build_dir(&task)));
         }
+        match self.worker_tasks_of(team.id()).await {
+            Ok(worker_tasks) => {
+                for task in worker_tasks {
+                    if member_set.contains(&task) {
+                        continue;
+                    }
+                    for dir in [home.task_dir(&task), home.records_dir(&task)] {
+                        if exists(&dir).await? {
+                            task_dirs.push((task.clone(), dir));
+                        }
+                    }
+                    check_builds.push((task.clone(), home.check_build_dir(&task)));
+                }
+            }
+            Err(error) => {
+                notes.push(format!(
+                    "the task directories of the team's workers are kept: the history cannot be read: {}",
+                    error_chain(&error)
+                ));
+            }
+        }
         Ok(RemovalDirs {
             worktrees,
             task_dirs,
             check_builds,
+            notes,
         })
     }
 
