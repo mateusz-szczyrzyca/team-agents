@@ -1,6 +1,7 @@
 //! Starting independent security checks of approved items.
 
 use agent_core::config::SecurityCheck;
+use agent_core::decide::reviewer::{Awaited, replace_after_refusal, replace_for_account_hold};
 use agent_core::decide::security::{SecurityStep, next};
 use agent_core::decide::wait::Obligation;
 use agent_core::ids::{AgentName, BranchName, ItemId, RoundId, TeamId};
@@ -48,6 +49,7 @@ impl Owner {
         if policy == SecurityCheck::Off {
             return Ok(());
         }
+        let now = Timestamp::now(&self.parts.clock).map_err(OwnerError::from)?;
         let lead = self.lead_of(team)?;
         let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
         for (pr, items) in self.approved_pull_requests(team) {
@@ -62,7 +64,7 @@ impl Owner {
                 SecurityCheck::Paths | SecurityCheck::Always | SecurityCheck::Off => true,
             };
             for id in items {
-                if let Some(agent) = self.failed_checker(team, id) {
+                if let Some(agent) = self.failed_checker(team, id, now) {
                     // A checker whose run failed is replaced by another agent, and never by this one again.
                     self.watch
                         .security_failed
@@ -89,18 +91,48 @@ impl Owner {
         Ok(())
     }
 
-    /// The agent of the security check of the approved item `id` when its checker's run has failed; the check then waits
-    /// for another checker.
-    fn failed_checker(&self, team: &TeamId, id: ItemId) -> Option<AgentName> {
-        let check = self.parts.state.team(team)?.item(id)?.security.as_ref()?;
-        if check.state != SecurityState::Running {
-            return None;
+    /// The agent of the security check of the approved item `id` whose checker must be replaced: its run failed, its
+    /// provider refused it, or its account is held longer than the replacement limit. The check then waits for another
+    /// checker, and the agent that failed is never chosen again for this check.
+    fn failed_checker(&self, team: &TeamId, id: ItemId, now: Timestamp) -> Option<AgentName> {
+        let check = self
+            .parts
+            .state
+            .team(team)
+            .and_then(|team| team.item(id))
+            .and_then(|item| item.security.as_ref())
+            .filter(|check| check.state == SecurityState::Running)?;
+        let task = check.task.as_ref()?;
+        let found = self.parts.state.find_task(task)?;
+        if found.member.status() == TaskStatus::Failed {
+            return check.agent.clone();
         }
-        let found = self.parts.state.find_task(check.task.as_ref()?)?;
-        if found.member.status() != TaskStatus::Failed {
-            return None;
+        // The checker has no review request to wait from, so its quiet time counts as spent: a refusal or a held account
+        // replaces it by the rules of the reviewers, with the patience of `[review] replace_after_minutes` at most.
+        let patience = self.parts.settings.config.review().replace_after_minutes.as_duration();
+        let lead = self
+            .parts
+            .state
+            .team(team)
+            .and_then(|team| team.crew().roster().first().map(|(_, member)| member.status()))
+            .unwrap_or(TaskStatus::Running);
+        let awaited = Awaited {
+            reviewer: found.member.status(),
+            lead,
+            quiet_for: std::time::Duration::MAX,
+            patience,
+        };
+        let refusal = self.refusal_of(found.member);
+        let hold_until = self
+            .account_named(found.member.agent().name())
+            .and_then(|account| self.parts.state.account_hold_until(&account));
+        let wait_limit =
+            time::Duration::minutes(i64::from(self.parts.settings.config.replacement().limit_wait_minutes()));
+        let held = replace_for_account_hold(&awaited, hold_until, now, wait_limit);
+        if held || replace_after_refusal(&awaited, refusal) {
+            return check.agent.clone();
         }
-        check.agent.clone()
+        None
     }
 
     /// Whether some item of `items` has no security check at `tip`; an unknown item counts as undecided.

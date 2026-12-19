@@ -299,7 +299,7 @@ impl Owner {
     /// run ended; `None` when that run was not refused by its provider, or was refused before the daemon counted refusals
     /// (a pause from before the upgrade): such a reviewer is held to `replace_after_minutes` as it was, until its next
     /// run is counted. The run's own end time is used, so the answer does not change as a named reset comes nearer.
-    fn refusal_of(&self, member: &Member) -> Option<Decision> {
+    pub(super) fn refusal_of(&self, member: &Member) -> Option<Decision> {
         let Some(RunState::Ended { at, end }) = member.runs().last().map(Run::state) else {
             return None;
         };
