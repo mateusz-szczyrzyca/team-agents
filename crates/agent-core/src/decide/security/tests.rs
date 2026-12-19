@@ -114,7 +114,7 @@ fn passed_skipped_and_allowed_merge() {
 
         let step = next(check, touches_paths, &item_tip, Some(&current));
 
-        assert_eq!(step, SecurityStep::Merge, "Failed for state {:?}", state);
+        assert_eq!(step, SecurityStep::Merge, "Failed for state {state:?}");
     }
 }
 
@@ -133,7 +133,7 @@ fn blocked_and_refused_start_a_fix_pass() {
 
         let step = next(check, touches_paths, &item_tip, Some(&current));
 
-        assert_eq!(step, SecurityStep::FixPass, "Failed for state {:?}", state);
+        assert_eq!(step, SecurityStep::FixPass, "Failed for state {state:?}");
     }
 }
 
