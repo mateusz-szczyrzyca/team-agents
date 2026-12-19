@@ -71,3 +71,25 @@ mod tests;
 #[cfg(test)]
 #[path = "security/lifecycle.rs"]
 mod lifecycle_tests;
+
+impl Owner {
+    /// Restores the wake-ups of security checks that were started before a restart of the daemon: a checker whose run
+    /// never left the queue is woken again, a checker that already reported is left waiting.
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired into the restart path by step 9.7"))]
+    #[expect(clippy::unused_self, reason = "no-op stub until step 9.7 implements the recovery")]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the recovery contract returns Result; the step 9.7 implementation propagates errors"
+    )]
+    pub(in crate::daemon::owner) fn resume_security_checks(
+        &mut self,
+        _team: &TeamId,
+        _look: &mut Look,
+    ) -> Result<(), OwnerError> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "security/recovery.rs"]
+mod recovery_tests;
