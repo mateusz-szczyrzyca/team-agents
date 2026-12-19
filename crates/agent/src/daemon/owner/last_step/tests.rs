@@ -5,13 +5,13 @@ use std::num::NonZeroU32;
 use agent_core::config::PublicationMode;
 use agent_core::decide::ladder::Trouble;
 use agent_core::questions::QuestionsFile;
-use agent_core::state::{
-    Crew, IdleCause, ItemPhase, MergeMode, NewRun, RunEnd, State, StopCause, TaskListText, Team, TeamMembers,
-};
+use agent_core::state::{Crew, ItemPhase, State, TaskListText, Team, TeamMembers};
+use agent_core::state::{IdleCause, MergeMode, NewRun, RunEnd, StopCause};
 use agent_core::status::TaskStatus;
 
 use crate::daemon::owner::fixture::Daemon;
-use crate::fixtures::{at, member, normal, repo, run, task, team_id};
+use crate::fixtures::run;
+use crate::fixtures::{at, member, normal, repo, task, team_id};
 
 fn nz(n: u32) -> NonZeroU32 {
     NonZeroU32::new(n).unwrap()
