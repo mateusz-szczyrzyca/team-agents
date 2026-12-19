@@ -1677,12 +1677,15 @@ async fn a_removal_deletes_the_task_directories_of_the_teams_workers() {
     let worker_task_dir = daemon.home.task_dir(&worker_task);
     let worker_records_dir = daemon.home.records_dir(&worker_task);
     let worker_check_build = daemon.home.check_build_dir(&worker_task);
+    let worker_worktree = daemon.home.worktree_dir(&repo(), &worker_task);
     std::fs::create_dir_all(&worker_task_dir).unwrap();
     std::fs::write(worker_task_dir.join("run.log"), "worker run log\n").unwrap();
     std::fs::create_dir_all(&worker_records_dir).unwrap();
     std::fs::write(worker_records_dir.join("record.json"), "{\"ok\":true}\n").unwrap();
     std::fs::create_dir_all(&worker_check_build).unwrap();
     std::fs::write(worker_check_build.join("artifact.bin"), "build output\n").unwrap();
+    std::fs::create_dir_all(&worker_worktree).unwrap();
+    std::fs::write(worker_worktree.join("keep.txt"), "worker worktree stays\n").unwrap();
 
     let sized = |path: &Path| agent_runtime::disk::directory_size(path).unwrap();
     let expected_bytes = sized(&daemon.home.worktree_dir(&repo(), &task(1)))
@@ -1709,6 +1712,10 @@ async fn a_removal_deletes_the_task_directories_of_the_teams_workers() {
     assert!(!worker_task_dir.exists(), "tasks/W must be deleted");
     assert!(!worker_records_dir.exists(), "records/W must be deleted");
     assert!(!worker_check_build.exists(), "check_build_dir of W must be deleted");
+    assert!(
+        worker_worktree.join("keep.txt").is_file(),
+        "no worktree is collected for a pool worker"
+    );
     assert_eq!(removal.freed_bytes, expected_bytes);
     assert!(
         !removal
