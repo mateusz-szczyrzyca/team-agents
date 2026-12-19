@@ -23,6 +23,8 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 | C — scoped GitHub tokens | agents get read-only GitHub access or none; only the daemon pushes, with its own token | live since 17.12 (`agent_access = "read"`) |
 | D — per-run resource limits | the daemon gives each run its own cgroup (no systemd) with limits of memory, CPU and processes; a run killed by a limit says so | live since 19.12 (PRs #1003, #1005, #1008; `[limits] run_*`) |
 
+- The 8-hour watch after D starts with the first team that runs under the limits; no team runs at the moment.
+
 # Planned
 
 - **Order:** the entries below start from top to bottom.
@@ -75,7 +77,8 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 | Runs and takeovers | #473, #293, #201, #226, #216 |
 | Rounds | #462, #418, #407, #466, #202, #204, #454 |
 | Questions | #211 (two parts), #298, #199 |
-| To close after a live check | #509 (PR #693, #701), #847 (a live step check that reuses the warm build), #978 (an idle-team removal in the background) |
+| Workers | #1007 (an item's worker steps held back by an earlier item's requests; fix in PR #1010), #1012 (a team's removal leaves its workers' task directories) |
+| To close after a live check | #509 (PR #693, #701), #847 (a live step check that reuses the warm build) |
 
 # Future
 
