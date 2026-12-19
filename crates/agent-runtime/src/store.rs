@@ -360,8 +360,8 @@ impl Home {
 
     /// The file holding the last run's cgroup limit-hit sentence (`run-limit-hit`) for `task`, in the task's directory.
     #[must_use]
-    pub fn task_run_limit_hit_file(&self, _task: &TaskId) -> PathBuf {
-        PathBuf::new()
+    pub fn task_run_limit_hit_file(&self, task: &TaskId) -> PathBuf {
+        self.task_dir(task).join(TASK_RUN_LIMIT_HIT_FILE)
     }
 
     /// The file in the home root holding the daemon's run-limits status line (`run-limits-status`).
