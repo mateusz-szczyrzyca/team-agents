@@ -2,7 +2,8 @@
 
 use agent_core::config::SecurityCheck;
 use agent_core::decide::security::{SecurityStep, next};
-use agent_core::ids::{BranchName, TeamId};
+use agent_core::decide::wait::Obligation;
+use agent_core::ids::{BranchName, ItemId, RoundId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::state::{CommitId, ItemPhase, SecurityCheckState, SecurityState, Timestamp};
@@ -87,8 +88,11 @@ impl Owner {
                     | SecurityStep::AskHuman => continue,
                 }
                 let now = Timestamp::now(&self.parts.clock).map_err(OwnerError::from)?;
+                let round = self.security_round_of(team, id)?;
                 let Some(checker) = security_checker(&self.parts.state, &self.parts.settings.config, team, id, now)
                 else {
+                    // No free checker: the round waits for one, and the next look asks again.
+                    self.watch.waits.insert(round, Obligation::FreeSecurityChecker);
                     continue;
                 };
                 let source = self
@@ -106,13 +110,6 @@ impl Owner {
                 else {
                     continue;
                 };
-                let round = self
-                    .parts
-                    .state
-                    .team(team)
-                    .and_then(|team| team.round_of(id))
-                    .map(|round| round.id().clone())
-                    .ok_or(PublishError::Lost)?;
                 let mut prepared = Prepared::default();
                 let result = async {
                     self.prepare_reviewer(&git, &lead, checker, &tip, now, &mut prepared)
@@ -148,6 +145,7 @@ impl Owner {
                         self.parts.state = previous;
                         return Err(error.into());
                     }
+                    self.watch.waits.remove(&round);
                     look.changed = true;
                     tracing::info!(event = LogEvent::SecurityCheckStarted.as_str(), team = %team, round = %round,
                         task = %task, agent = %review.reviewer, pr = %pr.number, tip = %tip,
@@ -162,6 +160,16 @@ impl Owner {
             }
         }
         Ok(())
+    }
+
+    /// The round of the approved item `id` of `team`, which waits for its security check.
+    fn security_round_of(&self, team: &TeamId, id: ItemId) -> Result<RoundId, PublishError> {
+        self.parts
+            .state
+            .team(team)
+            .and_then(|team| team.round_of(id))
+            .map(|round| round.id().clone())
+            .ok_or(PublishError::Lost)
     }
 
     /// Whether the diff of `tip` against the base branch `base` touches a path of `[security] paths`.

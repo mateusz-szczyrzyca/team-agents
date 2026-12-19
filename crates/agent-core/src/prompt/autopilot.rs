@@ -30,6 +30,10 @@ pub enum AutopilotPrompt {
     WaitReview,
     /// Describe a review waiting for an available independent investigator.
     WaitInvestigator,
+    /// Describe an approved item waiting for a free security checker.
+    WaitSecurityChecker,
+    /// Describe an approved item whose security check runs in a checker's task.
+    WaitSecurity,
     /// Describe an idle round in status output.
     WaitGate,
     /// Describe an idle round waiting for its holder's pool worker.
@@ -338,6 +342,8 @@ impl AutopilotPrompt {
         Self::WaitOwnerHarness,
         Self::WaitReview,
         Self::WaitInvestigator,
+        Self::WaitSecurityChecker,
+        Self::WaitSecurity,
         Self::WaitOpinion,
         Self::WaitHuman,
         Self::WaitCorrection,
@@ -525,6 +531,8 @@ impl AutopilotPrompt {
             Self::WaitOpinion => "harness/pr/wait-opinion.md",
             Self::WaitInvestigator => "harness/pr/wait-investigator.md",
             Self::WaitReview => "harness/pr/wait-review.md",
+            Self::WaitSecurityChecker => "harness/pr/wait-security-checker.md",
+            Self::WaitSecurity => "harness/pr/wait-security.md",
             Self::WaitWorker => "harness/pr/wait-worker.md",
             Self::WaitGate => "harness/pr/wait-gate.md",
             Self::WaitQueued => "harness/pr/wait-queued.md",
@@ -687,6 +695,8 @@ impl AutopilotPrompt {
             | Self::WaitHuman
             | Self::WaitOpinion
             | Self::WaitInvestigator
+            | Self::WaitSecurityChecker
+            | Self::WaitSecurity
             | Self::WaitReview
             | Self::WaitGate
             | Self::WaitWorker
