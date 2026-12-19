@@ -339,7 +339,7 @@ const BLOCK_REPORT: &str =
     "SECURITY VERDICT: BLOCK\n\nFINDING S1 [T2] crates/agent/src/x.rs:12\nthe token is logged\n\nSTATUS: DONE\n";
 
 /// An approved item whose security checker, `task(20)`, runs at the reviewed tip.
-async fn running_check() -> (Owner, crate::daemon::owner::fixture::Sinks, agent_core::state::CommitId) {
+pub(super) async fn running_check() -> (Owner, crate::daemon::owner::fixture::Sinks, agent_core::state::CommitId) {
     let daemon = approved("always");
     let (mut owner, sinks) = daemon.bare_owner().await;
     owner.pulls = Some(github_pulls(&owner).await);
