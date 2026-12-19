@@ -870,18 +870,7 @@ impl Owner {
             self.settle_plan_answer_done(task, &open.located, &mut events)?;
         } else {
             let (next, cause) = self.after_answer_with_cause(task, &open.located, open.number, file)?;
-            // A member stopped for its overdue round that answers b is stopped already: nothing moves.
-            let unchanged = self
-                .parts
-                .state
-                .find_task(task)
-                .is_some_and(|found| found.member.status() == next && found.member.idle() == cause);
-            if unchanged {
-            } else if let Some(cause) = cause {
-                self.move_idle(task, &open.located.team, next, cause, &mut events)?;
-            } else {
-                self.move_to(task, &open.located.team, next, &mut events)?;
-            }
+            self.move_after_answer(task, &open.located, next, cause, &mut events)?;
         }
         self.unwatch_task(task);
         self.commit(task, &open.located, now, events, None).await?;
@@ -928,6 +917,30 @@ impl Owner {
         );
         self.look_at(&open.located.team);
         Ok(decision.acknowledgement)
+    }
+
+    /// Moves `task` to the state the answer asks for; a member already in that state (stopped for its overdue round, then
+    /// answered b) stays where it is.
+    fn move_after_answer(
+        &mut self,
+        task: &TaskId,
+        located: &Located,
+        next: TaskStatus,
+        cause: Option<agent_core::state::IdleCause>,
+        events: &mut Vec<EventKind>,
+    ) -> Result<(), OwnerError> {
+        let unchanged = self
+            .parts
+            .state
+            .find_task(task)
+            .is_some_and(|found| found.member.status() == next && found.member.idle() == cause);
+        if unchanged {
+            return Ok(());
+        }
+        match cause {
+            Some(cause) => self.move_idle(task, &located.team, next, cause, events),
+            None => self.move_to(task, &located.team, next, events),
+        }
     }
 
     /// Moves a task whose plan question was answered `a)` directly to its post-`DONE` status without starting a CLI.

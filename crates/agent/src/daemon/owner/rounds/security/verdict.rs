@@ -104,7 +104,7 @@ impl Owner {
                 *count = count.saturating_add(1);
                 if *count <= SECURITY_CORRECTIONS {
                     let mut look = Look::default();
-                    self.release(&task, Why::SecurityReport(detail), &mut look)?;
+                    self.release(task, Why::SecurityReport(detail), &mut look)?;
                     return self.finish_look(&located.team, look).await;
                 }
                 let reason = format!("its report cannot be read: {detail}");
