@@ -80,10 +80,7 @@ impl Owner {
             })?;
         let parsed = match message {
             Some(text) => {
-                self.parts
-                    .store
-                    .save_review_report(task, pr.number, pass, text)
-                    .await?;
+                self.parts.store.save_review_report(task, pr.number, pass, text).await?;
                 security_verdict::parse(text)
             }
             None => Err(SecurityReportProblem::Missing),
@@ -444,11 +441,7 @@ impl Owner {
                 team: located.team.clone(),
                 item: id,
             })?;
-        let text = self
-            .parts
-            .store
-            .load_review_report(&task, pr.number, pass)
-            .await?;
+        let text = self.parts.store.load_review_report(&task, pr.number, pass).await?;
         let findings = refused_findings(text.as_deref());
         let mut outcome = self.send_back_for_security(located, id, &check, &pr, &findings, now)?;
         if outcome == SendBack::Limit {
@@ -464,13 +457,13 @@ impl Owner {
                 })?;
             if policy.fix_passes > 0 {
                 {
-                    let mut team_mut = self
-                        .parts
-                        .state
-                        .team_mut(&located.team)
-                        .ok_or_else(|| OwnerError::LostTeam {
-                            team: located.team.clone(),
-                        })?;
+                    let mut team_mut =
+                        self.parts
+                            .state
+                            .team_mut(&located.team)
+                            .ok_or_else(|| OwnerError::LostTeam {
+                                team: located.team.clone(),
+                            })?;
                     let mut item = team_mut.item_mut(id).ok_or_else(|| OwnerError::LostItem {
                         team: located.team.clone(),
                         item: id,
