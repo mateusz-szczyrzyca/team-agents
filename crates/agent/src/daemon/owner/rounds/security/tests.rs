@@ -1007,3 +1007,43 @@ async fn a_correction_budget_is_renewed_by_a_verdict() {
     let status = owner.parts.state.find_task(&task(20)).unwrap().member.status();
     assert_eq!(status, TaskStatus::Queued, "the checker is asked to correct its report");
 }
+
+#[tokio::test]
+async fn a_refused_missing_document_question_keeps_the_diagnostic() {
+    let daemon = approved("always");
+    std::fs::remove_file(daemon.home.root().join("threats.md")).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(github_pulls(&owner).await);
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    start_ledger(&mut owner);
+    let task = check_of(&owner).task.clone().expect("the checker has a task");
+    let question = asked_question(&owner);
+
+    let request = AnswerRequest {
+        task,
+        number: question,
+        answers: answers(&[(1, "b")]),
+    };
+    let reply = owner.answer_request(&Client::Cli, request).await.unwrap();
+    let Ok(_) = reply else {
+        panic!("the human's answer is refused: {reply:?}");
+    };
+
+    let item = item_1_1(&owner);
+    let [recorded] = item.findings().unwrap().entries() else {
+        panic!("one finding, got {:?}", item.findings().unwrap().entries());
+    };
+    assert!(
+        recorded.finding.text.contains("cannot be read at"),
+        "the finding keeps the diagnostic: {}",
+        recorded.finding.text
+    );
+    assert!(
+        recorded.finding.text.contains("threats.md"),
+        "the finding names the document: {}",
+        recorded.finding.text
+    );
+}
