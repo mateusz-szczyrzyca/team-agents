@@ -1192,10 +1192,7 @@ async fn a_refused_checker_is_replaced_by_another_agent() {
         let (_, mut checker) = owner.parts.state.find_task_mut(&task(20)).unwrap();
         checker.begin_run(crate::fixtures::run(20), at(0), None).unwrap();
         checker
-            .end_run(
-                at(1),
-                agent_core::state::RunEnd::QuotaExhausted { resets_at: None },
-            )
+            .end_run(at(1), agent_core::state::RunEnd::QuotaExhausted { resets_at: None })
             .unwrap();
         checker.transition(TaskStatus::Paused).unwrap();
     }
