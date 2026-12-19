@@ -33,6 +33,15 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 | 2.1 | #879 | the human's "stop" answer after a member's last step gives its work to the lead only where the lead can use it |
 | 3.1 | #1012 | a team's removal also deletes the task directories of the pool workers that worked for it |
 
+## Security check before the merge
+
+- an optional review step (`[security] check`, off by default, since it costs tokens): when a pull request has all
+  its reviewer approvals, one more investigator from outside the team checks it for security before the merge;
+- it reads a threat document kept outside every other run's reach and answers PASS (merge), BLOCK (a fix pass with
+  the findings) or ASK HUMAN (a question; the merge waits);
+- the verdict is bound to the reviewed commit and is redone whenever the approval is;
+- five items in three parts: settings and state, the verdict parser and texts, the daemon's run and merge hold.
+
 # Planned
 
 - **Order:** the entries below start from top to bottom.
