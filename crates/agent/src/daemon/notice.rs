@@ -294,6 +294,11 @@ pub(super) enum Notice {
         /// Why, as the chain of its errors.
         reason: String,
     },
+    /// The run hit its configured memory or process cgroup limit.
+    RunLimitHit {
+        /// Human-readable cause sentence from `RunLimitHit::message`.
+        reason: String,
+    },
     /// The task was handed to another agent after the refused agent's retries were spent.
     AgentChanged {
         /// The agent that was refused by its provider.
@@ -472,6 +477,7 @@ impl Notice {
                 common.with("reason", reason)?,
                 NoticeKind::RunFailed,
             ),
+            Self::RunLimitHit { reason: _ } => (HarnessPrompt::NoticeNoStatusSignal, common, NoticeKind::RunFailed),
             Self::AgentChanged {
                 refused_agent,
                 refused_provider,
@@ -506,6 +512,8 @@ impl Notice {
     }
 }
 
+#[cfg(test)]
+mod limit_hit_tests;
 #[cfg(test)]
 mod tests;
 

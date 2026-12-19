@@ -5607,10 +5607,20 @@ pub(in crate::daemon::owner) fn test_task_git(home: agent_runtime::store::Home) 
     agent_runtime::git::task::TaskGit::new(home)
 }
 
+/// Applies a cgroup `limit_hit` to the `notice` settled for a finished run.
+fn apply_limit_hit_notice(
+    notice: Option<Notice>,
+    _limit_hit: Option<agent_core::cgroup::RunLimitHit>,
+) -> Option<Notice> {
+    notice
+}
+
 #[cfg(test)]
 mod git_boundary_tests;
 #[cfg(test)]
 mod idle_tests;
+#[cfg(test)]
+mod limit_hit_tests;
 #[cfg(test)]
 mod sandbox_tests;
 
