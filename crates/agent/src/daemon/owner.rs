@@ -2977,29 +2977,28 @@ impl Owner {
         } else {
             run.classified.end.clone()
         };
+        let limit_hit = self.parts.engine.take_run_limit_hit(task);
         if overruled.is_none() {
             let _entered = settle_span.enter();
-            log_unusual_end(&end);
+            log_unusual_end(&end, limit_hit);
         }
         let stop_cause = self.stop_causes.get(task).copied();
-        let stop_kind = match settled {
-            Settled::Hung => FinishStopKind::Hung,
-            Settled::Status(_)
-            | Settled::Failed(_)
-            | Settled::Questions
-            | Settled::Paused(_)
-            | Settled::TurnLimit
-            | Settled::NoStatus { .. } => FinishStopKind::Other,
+        let stop_kind = if matches!(settled, Settled::Hung) {
+            FinishStopKind::Hung
+        } else {
+            FinishStopKind::Other
         };
-        self.end_run(
+        let recorded_limit_hit = overruled.is_none().then_some(limit_hit).flatten();
+        let input = EndRunRecordInput {
             task,
-            &located.team,
-            now,
-            end.clone(),
-            run.used_tool,
-            run.final_message.as_deref(),
-            &mut events,
-        )?;
+            team: &located.team,
+            at: now,
+            end: end.clone(),
+            used_tool: run.used_tool,
+            final_message: run.final_message.as_deref(),
+            limit_hit: recorded_limit_hit,
+        };
+        self.end_run_recorded(input, &mut events)?;
         if let Some((_, mut member)) = self.parts.state.find_task_mut(task) {
             member.set_plan_running_check(None);
         }
@@ -3018,9 +3017,11 @@ impl Owner {
                 end: end.clone(),
                 used_tool: run.used_tool,
             };
-            self.settled_status(ended, &mut events)
+            let (status, notice) = self
+                .settled_status(ended, &mut events)
                 .instrument(settle_span.clone())
-                .await?
+                .await?;
+            (status, apply_limit_hit_notice(notice, limit_hit))
         };
         let status = halt.map_or(status, |halt| after_halt(halt, status));
         let cause = idle_cause_for_finish(status, halt, stop_cause, stop_kind, &run.classified.end, located.role);
@@ -5162,6 +5163,35 @@ impl Owner {
         final_message: Option<&str>,
         events: &mut Vec<EventKind>,
     ) -> Result<(), OwnerError> {
+        self.end_run_recorded(
+            EndRunRecordInput {
+                task,
+                team,
+                at,
+                end,
+                used_tool,
+                final_message,
+                limit_hit: None,
+            },
+            events,
+        )
+    }
+
+    /// Records a finished run end (including any cgroup limit hit) in state, logs, history, and `events`.
+    fn end_run_recorded(
+        &mut self,
+        input: EndRunRecordInput<'_>,
+        events: &mut Vec<EventKind>,
+    ) -> Result<(), OwnerError> {
+        let EndRunRecordInput {
+            task,
+            team,
+            at,
+            end,
+            used_tool,
+            final_message,
+            limit_hit,
+        } = input;
         // The exemption is for the run that was started with it; every ending of a run, normal or not, ends it.
         self.done_exempt.remove(task);
         let (_, mut member) = self.member_mut(task)?;
@@ -5199,6 +5229,7 @@ impl Owner {
             task = %task,
             run = %run
         );
+        let limit_hit_msg = limit_hit.map(agent_core::cgroup::RunLimitHit::message);
         {
             let _entered = span.enter();
             tracing::info!(
@@ -5207,6 +5238,7 @@ impl Owner {
                 run = %run,
                 end = ?end,
                 cause,
+                limit_hit = limit_hit_msg.as_deref(),
                 "run ended"
             );
         }
@@ -5383,12 +5415,14 @@ impl Owner {
 }
 
 /// Emits the corresponding `warn` event when a run ended without a status line, hit a limit, or hung.
-fn log_unusual_end(end: &RunEnd) {
+fn log_unusual_end(end: &RunEnd, limit_hit: Option<agent_core::cgroup::RunLimitHit>) {
     match end {
         RunEnd::NoStatus { exit_code } => {
+            let reason = limit_hit.map(agent_core::cgroup::RunLimitHit::message);
             tracing::warn!(
                 event = LogEvent::RunEndedWithoutStatus.as_str(),
                 exit_code = ?exit_code,
+                reason = reason.as_deref(),
                 "a run ended without a STATUS line"
             );
         }
@@ -5607,12 +5641,46 @@ pub(in crate::daemon::owner) fn test_task_git(home: agent_runtime::store::Home) 
     agent_runtime::git::task::TaskGit::new(home)
 }
 
+/// Inputs for [`Owner::end_run_recorded`].
+struct EndRunRecordInput<'a> {
+    /// Task whose run ended.
+    task: &'a TaskId,
+    /// Team owning the task.
+    team: &'a TeamId,
+    /// Timestamp of the run end.
+    at: Timestamp,
+    /// How the run ended.
+    end: RunEnd,
+    /// Whether the run invoked a tool step.
+    used_tool: bool,
+    /// Final message reported by the CLI, if any.
+    final_message: Option<&'a str>,
+    /// Cgroup resource limit hit detected before teardown, if any.
+    limit_hit: Option<agent_core::cgroup::RunLimitHit>,
+}
+
 /// Applies a cgroup `limit_hit` to the `notice` settled for a finished run.
+///
+/// Replaces a generic failure/no-status notice with [`Notice::RunLimitHit`], supplies one when a
+/// process-limit hit occurred on an otherwise silent run, and never overwrites a questions or pause notice.
 fn apply_limit_hit_notice(
     notice: Option<Notice>,
-    _limit_hit: Option<agent_core::cgroup::RunLimitHit>,
+    limit_hit: Option<agent_core::cgroup::RunLimitHit>,
 ) -> Option<Notice> {
-    notice
+    let Some(hit) = limit_hit else {
+        return notice;
+    };
+    let reason = hit.message();
+    match notice {
+        None => match hit {
+            agent_core::cgroup::RunLimitHit::Processes { .. } => Some(Notice::RunLimitHit { reason }),
+            agent_core::cgroup::RunLimitHit::Memory { .. } => None,
+        },
+        Some(
+            Notice::NoStatus { .. } | Notice::Failed { .. } | Notice::FailedNoTool { .. } | Notice::RunFailed { .. },
+        ) => Some(Notice::RunLimitHit { reason }),
+        Some(other) => Some(other),
+    }
 }
 
 #[cfg(test)]

@@ -31,8 +31,8 @@ pub(crate) fn cgroup_line(home: &Home, task: &TaskId) -> String {
 
 /// The `limit:` line for `task`, read from `tasks/<task>/run-limit-hit`; empty when the last run hit no cgroup limit.
 #[must_use]
-pub(crate) fn limit_hit_line(_home: &Home, _task: &TaskId) -> String {
-    String::new()
+pub(crate) fn limit_hit_line(home: &Home, task: &TaskId) -> String {
+    read_bounded_line(&home.task_run_limit_hit_file(task), "limit", Some("limit: "))
 }
 
 /// Reads a single trimmed status line from `path` within [`MAX_SANDBOX_STATUS_BYTES`], prefixing `prefix` when given.

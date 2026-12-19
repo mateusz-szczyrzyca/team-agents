@@ -477,7 +477,11 @@ impl Notice {
                 common.with("reason", reason)?,
                 NoticeKind::RunFailed,
             ),
-            Self::RunLimitHit { reason: _ } => (HarnessPrompt::NoticeNoStatusSignal, common, NoticeKind::RunFailed),
+            Self::RunLimitHit { reason } => (
+                HarnessPrompt::NoticeRunLimitHit,
+                common.with("reason", reason)?,
+                NoticeKind::RunFailed,
+            ),
             Self::AgentChanged {
                 refused_agent,
                 refused_provider,
