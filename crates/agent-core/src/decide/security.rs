@@ -11,7 +11,6 @@ use crate::state::{CommitId, SecurityCheckState, SecurityState};
 
 /// What to do next in a security check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(clippy::exhaustive_enums)]
 pub enum SecurityStep {
     /// The check was never asked for.
     NotAsked,
@@ -29,14 +28,7 @@ pub enum SecurityStep {
     AskHuman,
 }
 
-/// Decides what to do next in a security check.
-///
-/// # Panics
-/// Panics only on bugs: the arguments are checked at the boundary.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "stub function, unused arguments will be used in real implementation"
-)]
+/// Decides the security action for the reviewed tip and configured policy.
 #[must_use]
 pub fn next(
     check: SecurityCheck,
@@ -44,6 +36,23 @@ pub fn next(
     item_tip: &CommitId,
     current: Option<&SecurityCheckState>,
 ) -> SecurityStep {
-    let _ = (check, touches_paths, item_tip, current);
-    SecurityStep::AskHuman
+    match check {
+        SecurityCheck::Off => return SecurityStep::NotAsked,
+        SecurityCheck::Paths if !touches_paths => {
+            return if current.is_some_and(|check| check.tip == *item_tip && check.state == SecurityState::Skipped) {
+                SecurityStep::Merge
+            } else {
+                SecurityStep::Skip
+            };
+        }
+        SecurityCheck::Always | SecurityCheck::Paths => {}
+    }
+    let Some(current) = current.filter(|current| current.tip == *item_tip) else {
+        return SecurityStep::Start;
+    };
+    match current.state {
+        SecurityState::Running | SecurityState::AskingHuman { .. } => SecurityStep::Wait,
+        SecurityState::Passed | SecurityState::Skipped | SecurityState::Allowed => SecurityStep::Merge,
+        SecurityState::Blocked | SecurityState::Refused => SecurityStep::FixPass,
+    }
 }
