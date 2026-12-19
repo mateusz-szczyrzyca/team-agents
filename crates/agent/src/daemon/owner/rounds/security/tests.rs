@@ -1078,6 +1078,105 @@ async fn a_failed_agent_is_not_chosen_again_while_another_is_free() {
     );
 }
 
+/// Moves the fixing item `1.1` back to approved with two approving reviews, keeping its fix passes.
+fn reapprove_after_fix(owner: &mut Owner) {
+    use agent_core::state::{Review, ReviewOutcome};
+    use agent_core::status::ReviewVerdict;
+    let mut team = owner.parts.state.team_mut(&team_id(0)).unwrap();
+    let mut item = team.item_mut("1.1".parse().unwrap()).unwrap();
+    let ItemPhase::Fixing { pr, .. } = item.phase().clone() else {
+        panic!("the item is fixing");
+    };
+    let review = |reviewer: &str, number: u32| Review {
+        reviewer: reviewer.parse().unwrap(),
+        task: task(number),
+        requested_at: at(1),
+        outcome: ReviewOutcome::Submitted {
+            verdict: ReviewVerdict::Approve,
+            at: at(2),
+        },
+    };
+    let reviews = vec![review("inv-a", 40), review("inv-b", 41)];
+    item.advance(ItemPhase::InReview {
+        pr: pr.clone(),
+        reviews: reviews.clone(),
+    })
+    .unwrap();
+    item.advance(ItemPhase::Approved { pr, reviews }).unwrap();
+}
+
+/// Renders the prompt the fixer of item `1.1` gets for its current fix pass.
+async fn fix_pass_prompt(owner: &Owner) -> String {
+    use crate::daemon::owner::rounds::prompts::{Addition, sections_for};
+    use crate::daemon::owner::start::Context;
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    let assignee = match team.item("1.1".parse().unwrap()).unwrap().phase() {
+        ItemPhase::Fixing { assignee, .. } => assignee.clone(),
+        other => panic!("the item is not fixing: {other:?}"),
+    };
+    let task_id = team
+        .crew()
+        .roster()
+        .into_iter()
+        .find(|(_, member)| member.agent().name() == assignee.as_str())
+        .map(|(_, member)| member.task().clone())
+        .expect("a crew member fixes the item");
+    let texts = agent_runtime::autopilot_prompts::AutopilotPrompts::load(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts"),
+        owner.parts.settings.config.language(),
+    )
+    .await
+    .unwrap();
+    let ctx = Context {
+        state: &owner.parts.state,
+        settings: &owner.parts.settings,
+        texts: &owner.parts.texts,
+        team_texts: &owner.parts.team_texts,
+        question_texts: &owner.parts.question_texts,
+        rules: &owner.parts.rules,
+        home: owner.parts.store.home(),
+        clock: &owner.parts.clock,
+        why: None,
+        autopilot: Some(&texts),
+        checks: None,
+    };
+    let found = owner.parts.state.find_task(&task_id).unwrap();
+    let working = owner.parts.store.home().root().to_path_buf();
+    match sections_for(&ctx, &texts, &found, &working, None).await.unwrap() {
+        Some(Addition::Append(text) | Addition::Replace(text)) => text,
+        None => panic!("the fixer gets a fix-pass prompt"),
+    }
+}
+
+#[tokio::test]
+async fn a_second_fix_pass_prompt_names_the_finding_and_keeps_its_report() {
+    let (mut owner, _sinks, _tip) = running_check().await;
+    start_ledger(&mut owner);
+    let located = owner.locate(&task(20)).unwrap();
+    owner
+        .security_ended(&task(20), &located, Some(BLOCK_REPORT))
+        .await
+        .unwrap();
+    reapprove_after_fix(&mut owner);
+    {
+        let mut team = owner.parts.state.team_mut(&team_id(0)).unwrap();
+        let mut item = team.item_mut("1.1".parse().unwrap()).unwrap();
+        let mut check = item.security.clone().unwrap();
+        check.state = SecurityState::Running;
+        item.set_security_check(check);
+    }
+    owner
+        .security_ended(&task(20), &located, Some(BLOCK_REPORT))
+        .await
+        .unwrap();
+
+    let prompt = fix_pass_prompt(&owner).await;
+
+    assert!(prompt.contains("crates/agent/src/x.rs:12"), "{prompt}");
+    assert!(prompt.contains("the token is logged"), "{prompt}");
+    assert!(prompt.contains("### Review by inv-1"), "{prompt}");
+}
+
 #[tokio::test]
 async fn a_fix_pass_look_tells_the_item_is_back_at_work() {
     let (owner, _sinks, _tip) = running_check().await;
