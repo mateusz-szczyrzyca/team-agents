@@ -554,6 +554,118 @@ async fn removal_refuses_or_joins_a_workers_pending_check() {
 }
 
 #[tokio::test]
+async fn removal_refuses_or_joins_a_pool_workers_pending_check() {
+    use std::num::NonZeroU64;
+    use std::str::FromStr;
+
+    use agent_core::config::AbsolutePath;
+    use agent_core::history::{AgentIdentity, MaxTextBytes, Record, RunStart, RunWhy};
+    use agent_core::ids::{BranchName, RunId};
+    use agent_core::kinds::{CliKind, Role, Tier};
+    use agent_core::protocol::{Client, FailureKind, RemoveRequest};
+    use agent_runtime::agentbus::RequestId;
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, Setup, TracingReporter};
+    use agent_runtime::worker_request::{Pending, Stage};
+
+    use super::super::fixture::{Daemon, pair_state};
+    use crate::fixtures::{at, repo, task, team_id};
+
+    for force in [false, true] {
+        let daemon = Daemon::new(&pair_state(), None);
+        let worker_task = task(20);
+        let worker_task_dir = daemon.home.task_dir(&worker_task);
+        let worker_records_dir = daemon.home.records_dir(&worker_task);
+        std::fs::create_dir_all(&worker_task_dir).unwrap();
+        std::fs::write(worker_task_dir.join("run.log"), "pending check\n").unwrap();
+        std::fs::create_dir_all(&worker_records_dir).unwrap();
+        std::fs::write(worker_records_dir.join("record.json"), "{\"pending\":true}\n").unwrap();
+        for number in [1, 2] {
+            std::fs::create_dir_all(daemon.home.worktree_dir(&repo(), &task(number))).unwrap();
+        }
+        let db = HistoryDb::open(&daemon.home.history_file(), MaxTextBytes::default()).unwrap();
+        let started = History::start(
+            db,
+            Setup {
+                reporter: std::sync::Arc::new(TracingReporter),
+                capacity: DEFAULT_QUEUE,
+            },
+        )
+        .unwrap();
+        started.history.record(Record::Run(Box::new(RunStart {
+            run: RunId::from_str("run-20261219-062902-0001").unwrap(),
+            team: team_id(0),
+            task: worker_task.clone(),
+            at: at(1),
+            agent: AgentIdentity {
+                name: "worker-1".to_owned(),
+                tier: Tier::Worker,
+                cli: CliKind::Claude,
+                model: None,
+            },
+            role: Role::Worker,
+            rounds: Vec::new(),
+            why: RunWhy::FirstRun,
+            prompt: "Do the step.".to_owned(),
+            worktree: AbsolutePath::from_str(daemon.home.worktree_dir(&repo(), &task(1)).to_str().unwrap()).unwrap(),
+            branch: BranchName::from_str("main").unwrap(),
+            session: None,
+        })));
+        started.history.flush();
+        started.writer.close().unwrap();
+
+        let (mut owner, _sinks) = daemon.bare_owner().await;
+        assert!(owner.pool_dispatch.run_teams.is_empty());
+        assert!(owner.serving.is_empty());
+        let pending = Pending {
+            request: RequestId::new(NonZeroU64::new(1).unwrap()),
+            team: team_id(0),
+            requester: "claude-1".parse().unwrap(),
+            requester_task: task(1),
+            worker: "worker-1".parse().unwrap(),
+            worker_task: worker_task.clone(),
+            summary: "finished".to_owned(),
+            run_seconds: 0,
+            base: None,
+            stage: Stage::Ended,
+        };
+        owner.start_request_check(
+            &worker_task_dir,
+            pending,
+            checked(&[], &[], None),
+            "1.1".parse().unwrap(),
+            "/bin/true".to_owned(),
+            None,
+        );
+
+        let result = owner
+            .remove_request(
+                &Client::Cli,
+                RemoveRequest {
+                    team: team_id(0),
+                    force,
+                },
+            )
+            .await
+            .unwrap();
+
+        if force {
+            assert_eq!(owner.request_checking.len(), 0);
+            assert!(owner.request_checks.is_empty());
+            assert_eq!(result.unwrap().stopped, vec![worker_task.clone()]);
+            assert!(!worker_task_dir.exists());
+            assert!(!worker_records_dir.exists());
+        } else {
+            assert_eq!(result.unwrap_err().kind, FailureKind::Conflict);
+            assert!(owner.parts.state.team(&team_id(0)).is_some());
+            assert!(worker_task_dir.join("run.log").is_file());
+            assert!(worker_records_dir.join("record.json").is_file());
+            let joined = owner.request_checks.join_next_with_id().await.unwrap();
+            owner.request_check_done(joined).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
 async fn starting_a_workspace_check_preserves_the_joined_path_length_error() {
     use std::sync::Arc;
 
