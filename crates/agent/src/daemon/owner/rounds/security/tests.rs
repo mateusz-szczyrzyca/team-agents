@@ -754,7 +754,11 @@ async fn a_block_at_the_fix_pass_limit_asks_the_human_as_today() {
     let item = item_1_1(&owner);
     assert!(matches!(item.phase(), ItemPhase::Approved { .. }), "{:?}", item.phase());
     assert!(item.fix_passes().is_empty(), "{:?}", item.fix_passes());
-    assert!(matches!(check_of(&owner).state, SecurityState::AskingHuman { .. }), "{:?}", check_of(&owner).state);
+    assert!(
+        matches!(check_of(&owner).state, SecurityState::AskingHuman { .. }),
+        "{:?}",
+        check_of(&owner).state
+    );
     assert_eq!(Owner::security_check_obligation(item), Some(Obligation::Human));
 }
 
@@ -995,7 +999,11 @@ async fn a_correction_budget_is_renewed_by_a_verdict() {
         .await
         .unwrap();
 
-    assert_eq!(check_of(&owner).state, SecurityState::Running, "a correction, not a question");
+    assert_eq!(
+        check_of(&owner).state,
+        SecurityState::Running,
+        "a correction, not a question"
+    );
     let status = owner.parts.state.find_task(&task(20)).unwrap().member.status();
     assert_eq!(status, TaskStatus::Queued, "the checker is asked to correct its report");
 }
