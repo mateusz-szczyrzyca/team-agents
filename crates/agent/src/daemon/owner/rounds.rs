@@ -29,6 +29,7 @@ mod responses;
 pub(crate) use opinions::OpinionDaemonError;
 pub(crate) use responses::ResponseTextError;
 mod reviewers;
+mod security;
 mod stuck;
 mod verdicts;
 mod waiting;
@@ -627,6 +628,7 @@ impl Owner {
         }
         self.take_held_verdicts(team).await?;
         self.advance_merge_conflicts(&pulls, team, look, now).await?;
+        self.ask_security_checks(team, look).await?;
         self.merge_approved(&pulls, team, look).await?;
         Box::pin(self.complete_merged_elsewhere(&pulls, team, look)).await?;
         self.poll_deliveries(&pulls, team, look).await?;
