@@ -224,3 +224,20 @@ fn paths_mode_records_skip_for_an_untouched_diff_with_another_verdict() {
         SecurityStep::Skip
     );
 }
+
+#[test]
+fn only_option_a_or_the_word_allow_allows_the_change() {
+    use crate::decide::security::answer_allows;
+    use crate::questions::{OwnAnswer, Verdict};
+
+    let own = |text: &str| Verdict::Own(OwnAnswer::try_from(text.to_owned()).unwrap());
+    assert!(answer_allows(Some(&own("a"))));
+    assert!(answer_allows(Some(&own("a) merge it"))));
+    assert!(answer_allows(Some(&own("allow"))));
+    assert!(answer_allows(Some(&own("A"))));
+    assert!(!answer_allows(Some(&own("b"))));
+    assert!(!answer_allows(Some(&own("ab"))));
+    assert!(!answer_allows(Some(&own("refuse, a"))));
+    assert!(!answer_allows(Some(&Verdict::Accept)), "ok accepts the recommended refusal");
+    assert!(!answer_allows(None));
+}

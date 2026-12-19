@@ -452,3 +452,64 @@ async fn github_pulls(owner: &Owner) -> crate::daemon::owner::rounds::Pulls {
         trusted: vec![],
     }
 }
+
+/// The report of a checker that asks the human, with the one finding it names.
+const ASK_REPORT: &str = "SECURITY VERDICT: ASK HUMAN\n\nFINDING S1 [T1] crates/agent/src/x.rs:3\nunclear\n\nSTATUS: DONE\n";
+
+/// The question number the checker of the approved item asks the human with.
+fn asked_question(owner: &Owner) -> std::num::NonZeroU32 {
+    match check_of(owner).state {
+        SecurityState::AskingHuman { question } => question,
+        other => panic!("the check asks the human: {other:?}"),
+    }
+}
+
+/// The questions file of the checker `task(20)` with the human's `answer` to its question.
+fn answered(answer: &str) -> agent_core::questions::QuestionsFile {
+    let text = format!(
+        "# Questions — {}\n\n## 1. Merge the pull request?\na) allow — merge it\nb) refuse — send it back\n\n**Recommended:** b) — refuse\n\n**Verdict:** {answer}\n",
+        task(20)
+    );
+    agent_core::questions::QuestionsFile::parse(&text).unwrap()
+}
+
+#[tokio::test]
+async fn ask_human_writes_the_question_and_holds_the_merge() {
+    let (mut owner, _sinks, tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+    owner.security_ended(&task(20), &located, Some(ASK_REPORT)).await.unwrap();
+
+    assert!(!owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &tip));
+    let question = asked_question(&owner);
+    assert!(owner.parts.store.home().questions_file(&task(20), question).exists());
+}
+
+#[tokio::test]
+async fn allow_merges() {
+    let (mut owner, _sinks, tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+    owner.security_ended(&task(20), &located, Some(ASK_REPORT)).await.unwrap();
+    let question = asked_question(&owner);
+
+    owner
+        .after_answer_with_cause(&task(20), &located, question, &answered("a"))
+        .unwrap();
+
+    assert_eq!(check_of(&owner).state, SecurityState::Allowed);
+    assert!(owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &tip));
+}
+
+#[tokio::test]
+async fn any_other_answer_refuses() {
+    let (mut owner, _sinks, tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+    owner.security_ended(&task(20), &located, Some(ASK_REPORT)).await.unwrap();
+    let question = asked_question(&owner);
+
+    owner
+        .after_answer_with_cause(&task(20), &located, question, &answered("b"))
+        .unwrap();
+
+    assert_eq!(check_of(&owner).state, SecurityState::Refused);
+    assert!(!owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &tip));
+}
