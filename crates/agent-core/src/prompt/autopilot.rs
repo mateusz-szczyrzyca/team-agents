@@ -721,7 +721,9 @@ impl AutopilotPrompt {
             | Self::ReviewVerdictMissing
             | Self::ReviewMemberFixPerItem
             | Self::SoloWake => &[],
-            Self::SecurityRequest | Self::SecurityQuestion | Self::SecurityVerdictMissing => &[],
+            Self::SecurityRequest => &["pr", "head", "base", "document", "item"],
+            Self::SecurityQuestion => &["task", "pr", "head", "agent", "verdict", "findings"],
+            Self::SecurityVerdictMissing => &["problem"],
             Self::ReviewFixNoCommit => &["branch", "tip", "sent", "limit"],
             Self::ReviewFixNoCommitReason => &["tip"],
             Self::NoticeHandoverHeld => &["team", "items", "reason", "rounds", "task"],
