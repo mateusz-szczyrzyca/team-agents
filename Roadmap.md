@@ -21,7 +21,7 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 | B — control socket tokens | a run may ask the daemon only for its own task's gate; daemon records and question answers are out of a run's reach (#835, #838, #839) | done |
 | A, narrowed | private build caches, own git refs only, base always fetched from GitHub, CLI settings checked and restored, own temporary directory without the sockets of `/tmp` (last part PR #881) | done |
 | C — scoped GitHub tokens | agents get read-only GitHub access or none; only the daemon pushes, with its own token | live since 17.12 (`agent_access = "read"`) |
-| D — per-run resource limits | the daemon gives each run its own cgroup (no systemd) with limits of memory, CPU and processes; a run killed by a limit says so — `task-run-resource-limits.md`, 3 items in series | team 5dpk: 1.1 merged (PR #1003, `agent sandbox-exec --cgroup`); 1.2 (the `[limits] run_*` keys, made by the daemon) next |
+| D — per-run resource limits | the daemon gives each run its own cgroup (no systemd) with limits of memory, CPU and processes; a run killed by a limit says so — `task-run-resource-limits.md`, 3 items in series | team 5dpk: 1.1 merged (PR #1003, `agent sandbox-exec --cgroup`), 1.2 merged (PR #1005, the `[limits] run_*` keys, off by default); 1.3 (a run killed by its limit says so) next |
 
 # Planned
 
