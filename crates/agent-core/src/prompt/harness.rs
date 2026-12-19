@@ -245,6 +245,9 @@ pub enum HarnessPrompt {
     NoticePlanQuestion,
     /// The question to the human what becomes of a task after the last step of the ladder went bad too.
     NoticeLastStep,
+    /// The question to the human what becomes of a member's task after the last step when the team's lead cannot use its
+    /// work.
+    NoticeLastStepNoLead,
     /// What the hook of `git commit` tells an agent whose commit it refused: the findings, and how to make the commit
     /// the rule allows. Its only variable holds the lines of [`HarnessPrompt::CommitRefusedLines`],
     /// [`HarnessPrompt::CommitRefusedWhole`] and [`HarnessPrompt::CommitRefusedMixed`].
@@ -376,6 +379,7 @@ impl HarnessPrompt {
         Self::GateSandboxRefusals,
         Self::NoticePlanQuestion,
         Self::NoticeLastStep,
+        Self::NoticeLastStepNoLead,
         Self::CommitRefused,
         Self::CommitRefusedLines,
         Self::CommitRefusedWhole,
@@ -763,6 +767,7 @@ impl HarnessPrompt {
                 &["task", "agent", "count", "reason"],
             ),
             Self::NoticeLastStep => last_step_spec(),
+            Self::NoticeLastStepNoLead => last_step_no_lead_spec(),
             Self::CommitRefused => PromptSpec::new("harness/run/commit-refused.md", Audience::Model, &["findings"]),
             Self::CommitRefusedLines => PromptSpec::new(
                 "harness/run/commit-refused-lines.md",
@@ -817,6 +822,16 @@ const fn lead_briefing_spec(path: &'static str) -> PromptSpec {
 const fn last_step_spec() -> PromptSpec {
     PromptSpec::new(
         "harness/run/notice-last-step.md",
+        Audience::Human,
+        &["task", "agent", "held", "reason"],
+    )
+}
+
+/// The question to the human after the last step of the ladder when the team's lead cannot use a member's work: the task,
+/// the agent that holds it, those that held it before, and why its runs went bad.
+const fn last_step_no_lead_spec() -> PromptSpec {
+    PromptSpec::new(
+        "harness/run/notice-last-step-no-lead.md",
         Audience::Human,
         &["task", "agent", "held", "reason"],
     )
