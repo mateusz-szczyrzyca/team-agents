@@ -1,4 +1,4 @@
 The security check needs you
 Team {{team}}, pull request #{{pr}}: the security checker {{task}} did not clear the change.
 {{reason}}
-Read the findings in the task's questions file or its report, then merge or send the change back as the questions say.
+The merge is held. Read the findings in the checker's report in its task directory. Sending the change back to its team is not part of this version: the item stays held until it is.

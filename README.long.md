@@ -2540,7 +2540,8 @@ copies it into the checker's own task directory, where no other run can read it;
 out of every run's reach. A document that cannot be read is not guessed at: the human is told once, and the item waits.
 
 The checker's final message ends in a `SECURITY VERDICT:` line. `PASS` lets the merge go on. `BLOCK` holds the merge
-and tells the human; the report is kept in the checker's task directory. `ASK HUMAN`, or a report that cannot be read,
+and tells the human, and the report is kept in the checker's task directory. Sending a blocked change back to its team
+(a fix pass with the findings) is not part of this version: a blocked item stays held. `ASK HUMAN`, or a report that cannot be read,
 writes a question to the checker's questions file, and the merge waits for the answer. Answer `a` (or `allow`) to merge
 the pull request; any other answer refuses it, and the pull request stays unmerged.
 
