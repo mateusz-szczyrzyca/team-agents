@@ -13,8 +13,7 @@ use agent_core::ids::{AgentName, BranchName, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::prompt::{HarnessPrompt, Variables};
 use agent_core::protocol::{Client, Failure, FailureKind, Removal, RemoveRequest, Reply, Target};
-use agent_core::state::CommitId;
-use agent_core::state::{ItemPhase, Team, WakeDelivery};
+use agent_core::state::{CommitId, ItemPhase, StopCause, Team, WakeDelivery};
 use agent_runtime::disk::directory_size;
 use agent_runtime::git::{CommitIdentity, DeleteMode, Git, RemoveMode, Revision, StatusEntry, TreeState};
 use agent_runtime::github::{PullRequestUpdate, RepoSlug, StateChange};
@@ -392,11 +391,13 @@ impl Owner {
             return Ok(Err(not_found(&request.team)));
         };
         let tasks = tasks_of(team);
+        let pool_workers = self.active_pool_workers_of(&request.team, &tasks);
         while let Some(joined) = self.gate_answers.try_join_next_with_id() {
             self.gate_answer_done(joined)?;
         }
         let running: Vec<TaskId> = tasks
             .iter()
+            .chain(&pool_workers)
             .filter(|task| {
                 self.in_flight.contains(*task)
                     || self.parked.contains_key(*task)
@@ -409,11 +410,18 @@ impl Owner {
             })
             .cloned()
             .collect();
-        let stopped = match self.settle_removal(client, request, &tasks, running).await? {
+        let stopped = match self
+            .settle_removal(client, request, &tasks, &pool_workers, running)
+            .await?
+        {
             Ok(stopped) => stopped,
             Err(failure) => return Ok(Err(failure)),
         };
-        while tasks.iter().any(|task| self.pending_removals.contains(task)) {
+        while tasks
+            .iter()
+            .chain(&pool_workers)
+            .any(|task| self.pending_removals.contains(task))
+        {
             if let Some(joined) = self.disk_jobs.join_next_with_id().await {
                 self.disk_job_done(joined).await;
             }
@@ -485,12 +493,30 @@ impl Owner {
         self.pending_removals.start_all(job.id(), &tasks);
     }
 
+    /// Active pool worker tasks currently running or serving a request for `team`, excluding `roster_tasks`, in
+    /// deterministic order.
+    fn active_pool_workers_of(&self, team: &TeamId, roster_tasks: &[TaskId]) -> Vec<TaskId> {
+        let mut found = BTreeSet::new();
+        for (task, run_team) in &self.pool_dispatch.run_teams {
+            if run_team == team && !roster_tasks.contains(task) {
+                found.insert(task.clone());
+            }
+        }
+        for (task, served) in &self.serving {
+            if roster_tasks.contains(&served.requester_task) && !roster_tasks.contains(task) {
+                found.insert(task.clone());
+            }
+        }
+        found.into_iter().collect()
+    }
+
     /// Refuses active work unless forced, then ends and joins it before removal can touch its files.
     async fn settle_removal(
         &mut self,
         client: &Client,
         request: &RemoveRequest,
         tasks: &[TaskId],
+        pool_workers: &[TaskId],
         running: Vec<TaskId>,
     ) -> Result<Result<Vec<TaskId>, Failure>, OwnerError> {
         if !running.is_empty() {
@@ -506,7 +532,7 @@ impl Owner {
                     ),
                 }));
             }
-            for task in tasks {
+            for task in tasks.iter().chain(pool_workers) {
                 self.stop_gates(task);
             }
             if tasks
@@ -518,11 +544,25 @@ impl Owner {
             {
                 return Ok(Err(failure));
             }
+            let mut halted_workers = Vec::new();
+            for task in pool_workers {
+                if self.in_flight.contains(task) || self.parked.contains_key(task) {
+                    self.stop_causes.insert(task.clone(), StopCause::Human);
+                    self.request_stops.insert(task.clone());
+                    if let Some(cancel) = self.cancels.get(task) {
+                        cancel.cancel();
+                    }
+                    halted_workers.push(task.clone());
+                }
+            }
+            if !halted_workers.is_empty() {
+                self.settle_halted(&halted_workers).await?;
+            }
             while self
                 .shift_tracking
                 .gate_answer_tasks
                 .values()
-                .any(|task| tasks.contains(task))
+                .any(|task| tasks.contains(task) || pool_workers.contains(task))
             {
                 if let Some(joined) = self.gate_answers.join_next_with_id().await {
                     self.gate_answer_done(joined)?;
@@ -531,13 +571,17 @@ impl Owner {
             while self
                 .request_checking
                 .values()
-                .any(|checking| tasks.contains(checking.task()))
+                .any(|checking| tasks.contains(checking.task()) || pool_workers.contains(checking.task()))
             {
                 if let Some(joined) = self.request_checks.join_next_with_id().await {
                     self.request_check_done(joined).await?;
                 }
             }
-            if tasks.iter().any(|task| self.in_flight.contains(task)) {
+            if tasks
+                .iter()
+                .chain(pool_workers)
+                .any(|task| self.in_flight.contains(task))
+            {
                 return Ok(Err(Failure {
                     kind: FailureKind::Conflict,
                     message: format!(
