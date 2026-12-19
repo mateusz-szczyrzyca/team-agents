@@ -933,3 +933,41 @@ fn hand_back_replays_committed_pending_decisions_after_the_plan_changes() {
     );
     assert_eq!(returns, committed);
 }
+
+/// The request number `number` as the floor stores it.
+fn request_id(number: u64) -> RequestId {
+    RequestId(NonZeroU64::new(number).unwrap())
+}
+
+#[test]
+fn an_empty_floor_admits_every_request() {
+    assert!(RequestFloor::default().admits(request_id(1)));
+}
+
+#[test]
+fn a_floor_admits_only_later_requests() {
+    let floor = RequestFloor {
+        request: Some(request_id(4)),
+    };
+    assert!(!floor.admits(request_id(3)));
+    assert!(!floor.admits(request_id(4)));
+    assert!(floor.admits(request_id(5)));
+}
+
+#[test]
+fn a_floor_rises_to_the_highest_request_and_never_goes_down() {
+    let raised = RequestFloor::default().raised([request_id(2), request_id(7), request_id(5)]);
+    assert_eq!(raised.request, Some(request_id(7)));
+    assert_eq!(raised.raised([request_id(3)]).request, Some(request_id(7)));
+    assert_eq!(RequestFloor::default().raised([]).request, None);
+}
+
+#[test]
+fn a_floor_record_reads_back_as_written() {
+    let floor = RequestFloor {
+        request: Some(request_id(9)),
+    };
+    let text = serde_json::to_string(&floor).unwrap();
+    assert_eq!(text, r#"{"request":9}"#);
+    assert_eq!(serde_json::from_str::<RequestFloor>(&text).unwrap(), floor);
+}

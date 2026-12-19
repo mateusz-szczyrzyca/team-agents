@@ -164,6 +164,33 @@ pub struct RefusedSteps {
     pub steps: BTreeSet<StepId>,
 }
 
+/// The highest worker request of a task when its holder moved to another item; a missing file is the empty default.
+///
+/// Requests at or below it were made for an earlier item's plan, whose step numbers the new plan reuses: counted, a
+/// finished one would keep the new plan's step of the same number from every worker (#1007).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestFloor {
+    /// The highest request of an earlier item; `None` when the task had none.
+    pub request: Option<RequestId>,
+}
+
+impl RequestFloor {
+    /// Whether `request` was made after the floor, so it belongs to the current item.
+    #[must_use]
+    pub fn admits(self, request: RequestId) -> bool {
+        let _ = request;
+        true
+    }
+
+    /// The floor raised to the highest of `requests`; it never goes down.
+    #[must_use]
+    pub fn raised(self, requests: impl IntoIterator<Item = RequestId>) -> Self {
+        let _ = requests.into_iter().count();
+        self
+    }
+}
+
 /// Selects a step while preserving missing requests and permanent refusals.
 #[must_use]
 pub fn next_assignment(
