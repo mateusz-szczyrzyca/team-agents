@@ -186,7 +186,7 @@ replace_after_minutes = 15
 
 # [security]
 # Optional security check of approved pull requests, off by default. "always" checks every approved pull request before its merge.
-# "off" disables checks; "always" checks every approved pull request; "paths" is treated as "always" until path filtering is delivered.
+# "off" disables checks; "always" checks every approved pull request; "paths" checks only an approved pull request whose diff touches a path of "paths" below.
 # check = "off"
 # Glob patterns (as protected_paths) that request a check in "paths" mode.
 # paths = [
