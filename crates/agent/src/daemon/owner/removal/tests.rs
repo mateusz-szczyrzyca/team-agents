@@ -1827,3 +1827,112 @@ async fn an_unreadable_history_keeps_the_workers_directories_and_says_so() {
         removal.left_behind
     );
 }
+
+#[tokio::test]
+async fn a_removal_counts_a_roster_task_in_worker_history_only_once() {
+    use agent_core::kinds::Role;
+
+    let state = pair_state();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let _files = make_team_files(&daemon, dir.path(), &state, 1);
+    let team0 = team_id(0);
+    let roster_task = task(1);
+    record_history_runs(&daemon, dir.path(), &[(&team0, &roster_task, Role::Worker, 1)]);
+    let roster_records_dir = daemon.home.records_dir(&roster_task);
+    std::fs::create_dir_all(&roster_records_dir).unwrap();
+    std::fs::write(roster_records_dir.join("record.json"), "{\"roster\":true}\n").unwrap();
+
+    let sized = |path: &Path| agent_runtime::disk::directory_size(path).unwrap();
+    let expected_bytes = sized(&daemon.home.worktree_dir(&repo(), &task(1)))
+        + sized(&daemon.home.worktree_dir(&repo(), &task(2)))
+        + sized(&daemon.home.task_dir(&task(1)))
+        + sized(&daemon.home.task_dir(&task(2)))
+        + sized(&roster_records_dir);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team0,
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(!daemon.home.task_dir(&roster_task).exists());
+    assert!(!roster_records_dir.exists());
+    assert_eq!(removal.freed_bytes, expected_bytes);
+    assert!(
+        !removal
+            .left_behind
+            .iter()
+            .any(|line| line.contains("task directory of")),
+        "{:?}",
+        removal.left_behind
+    );
+}
+
+#[tokio::test]
+async fn a_removal_skips_missing_worker_directories_without_leaving_an_error() {
+    use agent_core::kinds::Role;
+
+    let state = pair_state();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let _files = make_team_files(&daemon, dir.path(), &state, 1);
+    let team0 = team_id(0);
+    let only_task_worker = task(20);
+    let only_records_worker = task(21);
+    record_history_runs(
+        &daemon,
+        dir.path(),
+        &[
+            (&team0, &only_task_worker, Role::Worker, 1),
+            (&team0, &only_records_worker, Role::Worker, 2),
+        ],
+    );
+    let only_task_dir = daemon.home.task_dir(&only_task_worker);
+    let only_records_dir = daemon.home.records_dir(&only_records_worker);
+    std::fs::create_dir_all(&only_task_dir).unwrap();
+    std::fs::write(only_task_dir.join("run.log"), "only task dir\n").unwrap();
+    std::fs::create_dir_all(&only_records_dir).unwrap();
+    std::fs::write(only_records_dir.join("record.json"), "{\"only_records\":true}\n").unwrap();
+
+    let sized = |path: &Path| agent_runtime::disk::directory_size(path).unwrap();
+    let expected_bytes = sized(&daemon.home.worktree_dir(&repo(), &task(1)))
+        + sized(&daemon.home.worktree_dir(&repo(), &task(2)))
+        + sized(&daemon.home.task_dir(&task(1)))
+        + sized(&daemon.home.task_dir(&task(2)))
+        + sized(&only_task_dir)
+        + sized(&only_records_dir);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team0,
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(!only_task_dir.exists());
+    assert!(!only_records_dir.exists());
+    assert_eq!(removal.freed_bytes, expected_bytes);
+    assert!(
+        !removal.left_behind.iter().any(|line| {
+            line.contains("task directory of")
+                || line.contains(only_task_worker.as_str())
+                || line.contains(only_records_worker.as_str())
+        }),
+        "{:?}",
+        removal.left_behind
+    );
+}
