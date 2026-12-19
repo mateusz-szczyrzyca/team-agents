@@ -567,3 +567,31 @@ fn check_of_or_none(owner: &Owner) -> Option<agent_core::state::SecurityCheckSta
         .security
         .clone()
 }
+
+#[tokio::test]
+async fn the_merge_waits_while_the_check_runs() {
+    let (owner, _sinks, tip) = running_check().await;
+
+    assert!(!owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &tip));
+}
+
+#[tokio::test]
+async fn a_pass_merges_the_pull_request() {
+    let (mut owner, _sinks, tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+    owner
+        .security_ended(&task(20), &located, Some(PASS_REPORT))
+        .await
+        .unwrap();
+
+    assert!(owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &tip));
+}
+
+#[tokio::test]
+async fn check_off_merges_as_before() {
+    let daemon = approved("off");
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let tip: agent_core::state::CommitId = "0123456789012345678901234567890123456789".parse().unwrap();
+
+    assert!(owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &tip));
+}
