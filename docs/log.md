@@ -380,7 +380,7 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | Event | Level | Meaning |
 |---|---|---|
 | `cli_output_unreadable` | `warn` | A line of a model CLI's output cannot be read as its event format. |
-| `run_ended_without_status` | `warn` | A model CLI run cannot start, ends without reporting a status or a reviewer's verdict, or fails. |
+| `run_ended_without_status` | `warn` | A model CLI run cannot start, ends without reporting a status or a reviewer's verdict, or fails. When the run hit a configured cgroup limit (`memory.events` `oom_kill` or `pids.events` `max`), carries `reason` (`the run went over its memory limit of <n> MiB` or `the run reached its limit of <n> processes`). |
 | `run_no_tool_retry` | `info` | The first failed run of a session called no tool and is retried once in a new session (`task`, `agent`, `cli`, `model`). |
 | `run_no_tool_failed` | `warn` | The retry also failed without a tool call; check this agent's CLI and model configuration before giving it more work (`task`, `agent`, `cli`, `model`). |
 | `run_hung` | `warn` | The hang watchdog stops a silent run, or process cleanup cannot kill or reap a process so that its end is known; also logged with `cause = "repeated_failure"`, `label` and `failures` when a run repeats one failing call `[watchdog] loop_failures` times. |
@@ -425,7 +425,7 @@ Every daemon log entry uses one of the fixed `LogEvent` names below. A test comp
 | `item_phase_changed` | `info` | An item's phase changes. |
 | `task_status_changed` | `info` | A task's status changes. A move to `stopped` or `waiting` carries the field `cause` (the names of `IdleCause`, e.g. `outside_round`, `sleeping`); other moves have none. |
 | `run_started` | `info` | A model CLI run starts. A run that the bus's wake-up starts also has `why` (`wake_up`), `message_id`, `from` and `wake_ups` (the number of this wake-up for that message). |
-| `run_ended` | `info` | A model CLI run ends, including a pool worker interrupted by the harness. A stopped run carries the field `cause` — `human`, `commit_cut`, `round_overdue`, `lead_shift`, `swap`, `outside_round`, `silent_opinion`, `investigation` or `worker_seconds`. |
+| `run_ended` | `info` | A model CLI run ends, including a pool worker interrupted by the harness. A stopped run carries the field `cause` — `human`, `commit_cut`, `round_overdue`, `lead_shift`, `swap`, `outside_round`, `silent_opinion`, `investigation` or `worker_seconds`. When the run hit its configured cgroup memory or process limit, carries `limit_hit` (`the run went over its memory limit of <n> MiB` or `the run reached its limit of <n> processes`). |
 | `daemon_started` | `info` | The daemon has opened its state and its history and serves its socket, with `home`. |
 | `daemon_outage_recorded` | `info` | At the start of the daemon: it was not running from `from` to `to` (`minutes`); the round clock leaves this time out. |
 | `records_moved` | `info` | At the start of the daemon, the records a task had in its task directory (`gate.json`, `checks.json`, the review reports, `context.json`, the worker ledgers) were moved into `records/<task>/`; fields: `task`, `files` (the names moved). Once per task. |
