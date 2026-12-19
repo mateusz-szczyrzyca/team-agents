@@ -179,15 +179,15 @@ impl RequestFloor {
     /// Whether `request` was made after the floor, so it belongs to the current item.
     #[must_use]
     pub fn admits(self, request: RequestId) -> bool {
-        let _ = request;
-        true
+        self.request.is_none_or(|floor| request > floor)
     }
 
     /// The floor raised to the highest of `requests`; it never goes down.
     #[must_use]
     pub fn raised(self, requests: impl IntoIterator<Item = RequestId>) -> Self {
-        let _ = requests.into_iter().count();
-        self
+        Self {
+            request: requests.into_iter().chain(self.request).max(),
+        }
     }
 }
 
