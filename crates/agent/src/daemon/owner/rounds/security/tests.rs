@@ -89,3 +89,6 @@ async fn an_approved_item_starts_a_security_check_when_check_is_always() {
     let checkout = daemon.home.worktree_dir(team.repo(), check.task.as_ref().unwrap());
     assert_eq!(rig::git(&checkout, &["rev-parse", "HEAD"]), check.tip.as_str());
 }
+
+#[path = "scenarios.rs"]
+mod scenarios;
