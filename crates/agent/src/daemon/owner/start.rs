@@ -445,7 +445,7 @@ pub(super) async fn plan(
             Some(RunState::Ended {
                 end: RunEnd::NoStatus { exit_code },
                 ..
-            }) if exit_code.is_some() || matches!(ctx.why, Some(Why::Review | Why::Security))
+            }) if exit_code.is_some() || matches!(ctx.why, Some(Why::Review | Why::Security | Why::SecurityReport(_)))
         ) {
         None
     } else {
@@ -1089,7 +1089,9 @@ pub(super) fn run_why(state: &State, task: &TaskId, why: Option<&Why>) -> RunWhy
         // The gate is one of the checks a round passes before its review: the history has one reason for both.
         Some(Why::Checks | Why::Gate(_)) => RunWhy::Checks,
         // The history has no reason of its own for a merge conflict: the lead is told of it in a continuation.
-        Some(Why::NoStatus | Why::MergeConflict | Why::Security | Why::CommitOrder { .. }) => RunWhy::Continuation,
+        Some(
+            Why::NoStatus | Why::MergeConflict | Why::Security | Why::SecurityReport(_) | Why::CommitOrder { .. },
+        ) => RunWhy::Continuation,
         None if matches!(
             member.runs().last().map(Run::state),
             Some(RunState::Ended {

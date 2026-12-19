@@ -21,6 +21,7 @@ use agent_runtime::process::error_chain;
 use super::super::super::{Located, Owner, OwnerError};
 use super::super::{Look, Pulls};
 use crate::daemon::merge::count;
+use crate::daemon::team::Why;
 use crate::daemon::owner::rounds::AutopilotNotice;
 use crate::daemon::owner::start::next_number;
 use crate::daemon::owner::{Asked, QuestionOrigin};
@@ -28,6 +29,9 @@ use crate::daemon::owner::{Asked, QuestionOrigin};
 /// The pass a security checker's report is kept under: one report per pull request in this part, so the pass is the
 /// first one.
 const SECURITY_PASS: u32 = 0;
+
+/// How many correction runs an unreadable report gets before the human is asked: one.
+const SECURITY_CORRECTIONS: u32 = 1;
 
 impl Owner {
     /// Takes the final message of the security checker `task` whose run ended with `STATUS: DONE`: the verdict is saved,
@@ -95,7 +99,15 @@ impl Owner {
                 self.ask_security_question(&pulls, located, asked, now).await
             }
             Err(problem) => {
-                let reason = format!("its report cannot be read: {}", error_chain(&problem));
+                let detail = error_chain(&problem);
+                let count = self.watch.bounces.entry(task.clone()).or_insert(0);
+                *count = count.saturating_add(1);
+                if *count <= SECURITY_CORRECTIONS {
+                    let mut look = Look::default();
+                    self.release(&task, Why::SecurityReport(detail), &mut look)?;
+                    return self.finish_look(&located.team, look).await;
+                }
+                let reason = format!("its report cannot be read: {detail}");
                 let asked = Asking {
                     id,
                     pr: &pr,

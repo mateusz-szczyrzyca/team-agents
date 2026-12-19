@@ -60,7 +60,7 @@ pub(super) fn rounds_for(state: &State, task: &TaskId, why: Option<&Why>) -> Res
             round: reviewed.as_ref(),
         },
         // A checker is asked about the item whose approved pull request its check is for: it runs in that round.
-        Some(Why::Security) => RunStart::Review {
+        Some(Why::Security | Why::SecurityReport(_)) => RunStart::Review {
             round: checked.as_ref(),
         },
         // A reviewer's task is made when its review is asked: its first run is that review, with no reason given.
