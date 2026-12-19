@@ -524,6 +524,8 @@ pub struct ItemProgress {
     base_gate_fix_passes: Vec<BaseGateFixPass>,
     /// The last gate result for this item, if the gate has run.
     pub gate: Option<GateResult>,
+    /// The security verdict for the reviewed tip, absent until a check is asked.
+    pub security: Option<crate::state::SecurityCheckState>,
     /// The numbered protocol, absent for rounds opened by an earlier daemon.
     findings: Option<Findings>,
     /// The lead passes spent on merging the base into the branch after GitHub refused the merge for a conflict; the
@@ -786,6 +788,7 @@ impl<'de> Deserialize<'de> for ItemProgress {
             fix_passes: wire.fix_passes,
             base_gate_fix_passes: wire.base_gate_fix_passes,
             gate: wire.gate,
+            security: None,
             findings: wire.findings,
             merge_passes: wire.merge_passes,
             conflict_verifications: wire.conflict_verifications,
@@ -1518,6 +1521,7 @@ impl ItemProgress {
             fix_passes: Vec::new(),
             base_gate_fix_passes: Vec::new(),
             gate: None,
+            security: None,
             findings: None,
             merge_passes: 0,
             conflict_verifications: 0,
@@ -3102,3 +3106,7 @@ mod tests {
         assert_eq!(item.publish_question_branch(), None);
     }
 }
+
+#[cfg(test)]
+#[path = "item/security/tests.rs"]
+mod security_tests;
