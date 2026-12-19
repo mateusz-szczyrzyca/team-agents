@@ -67,3 +67,7 @@ impl Owner {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "security/lifecycle.rs"]
+mod lifecycle_tests;
