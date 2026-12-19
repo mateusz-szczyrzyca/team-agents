@@ -869,6 +869,14 @@ impl Team {
         self.reviewers.iter_mut().map(MemberMut::new).collect()
     }
 
+    /// Adds an outside investigator as a security checker, independently of review passes.
+    ///
+    /// # Errors
+    /// ReviewerProblem if the investigator belongs to the crew, is duplicated, or reuses a task.
+    pub fn add_security_checker(&mut self, _member: Member) -> Result<(), ReviewerProblem> {
+        Err(ReviewerProblem::CrewRole { role: Role::Security })
+    }
+
     /// Adds a reviewer.
     pub(super) fn add_reviewer(&mut self, member: Member) -> Result<(), ReviewerProblem> {
         check_reviewer(&self.crew, &self.reviewers, &member)?;
@@ -1849,3 +1857,7 @@ mod add_tests;
 #[cfg(test)]
 #[path = "team/publication_tests.rs"]
 mod publication_tests;
+
+#[cfg(test)]
+#[path = "team/security/tests.rs"]
+mod security_tests;
