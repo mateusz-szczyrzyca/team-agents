@@ -1128,6 +1128,17 @@ async fn a_finished_request_of_an_earlier_item_does_not_hold_back_the_same_step_
         )
         .await
         .unwrap();
+    // The holder rated it while it worked on the earlier item: an unrated result would refuse every new request.
+    owner
+        .parts
+        .bus
+        .helper_rate(
+            first.id,
+            agent_runtime::agentbus::HelperVerdict::Used,
+            "Used as it came",
+        )
+        .await
+        .unwrap();
     // The holder moved to the next item: the harness forgot the step records and kept the floor (#1007).
     let directory = daemon.home.records_dir(&task(2));
     for name in [
