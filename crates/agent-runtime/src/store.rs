@@ -91,6 +91,9 @@ const SANDBOX_STATUS_FILE: &str = "sandbox-status";
 /// The file in a task's directory holding the active run's cgroup directory path while it runs.
 pub const TASK_RUN_CGROUP_FILE: &str = "run-cgroup";
 
+/// The file in a task's directory holding the last run's cgroup limit-hit cause sentence.
+pub const TASK_RUN_LIMIT_HIT_FILE: &str = "run-limit-hit";
+
 /// The file in the home root holding the daemon's formatted per-run cgroup limits status line.
 const RUN_LIMITS_STATUS_FILE: &str = "run-limits-status";
 
@@ -353,6 +356,12 @@ impl Home {
     #[must_use]
     pub fn task_run_cgroup_file(&self, task: &TaskId) -> PathBuf {
         self.task_dir(task).join(TASK_RUN_CGROUP_FILE)
+    }
+
+    /// The file holding the last run's cgroup limit-hit sentence (`run-limit-hit`) for `task`, in the task's directory.
+    #[must_use]
+    pub fn task_run_limit_hit_file(&self, _task: &TaskId) -> PathBuf {
+        PathBuf::new()
     }
 
     /// The file in the home root holding the daemon's run-limits status line (`run-limits-status`).

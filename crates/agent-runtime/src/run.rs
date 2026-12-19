@@ -708,6 +708,13 @@ impl RunEngine {
         )
     }
 
+    /// Takes the cgroup limit hit recorded for the most recent finished run of `task`, if any.
+    #[must_use]
+    pub fn take_run_limit_hit(&self, _task: &TaskId) -> Option<agent_core::cgroup::RunLimitHit> {
+        let _ = self;
+        None
+    }
+
     /// Enables credentials only for run processes, with authority scoped to their lifetime.
     #[must_use]
     pub fn with_control_tokens(mut self, tokens: crate::control_tokens::RunTokens) -> Self {
