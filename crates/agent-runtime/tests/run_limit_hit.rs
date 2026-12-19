@@ -22,7 +22,7 @@ mod run_limit_hit {
     use agent_runtime::git::CommitIdentity;
     use agent_runtime::harness_prompts::HarnessPrompts;
     use agent_runtime::process::Supervisor;
-    use agent_runtime::run::{EngineParts, RunEngine, RunJob, RunTimings, RunVerdict};
+    use agent_runtime::run::{EngineParts, RunEngine, RunError, RunJob, RunTimings, RunVerdict};
     use agent_runtime::store::{Home, StateStore};
     use tokio_util::sync::CancellationToken;
 
@@ -351,7 +351,11 @@ exec "$@"
         let job2 = make_job("task-20261218-100000-lh07", "run-20261218-100001-lh08", &worktree);
         let result2 = engine.run(job2, &CancellationToken::new()).await;
 
-        assert!(result2.is_err(), "removed runs dir must cause create_run_cgroup error");
+        let err = result2.expect_err("removed runs dir must fail cgroup creation");
+        assert!(
+            matches!(&err, RunError::CgroupCreate { task: failed_task, .. } if *failed_task == task),
+            "expected RunError::CgroupCreate for {task}; got {err:?}"
+        );
         assert_eq!(engine.take_run_limit_hit(&task), None);
         assert!(
             !marker_path.exists(),
