@@ -177,12 +177,7 @@ impl Owner {
     }
 
     /// Whether the diff of `tip` against the base branch `base` touches a path of `[security] paths`.
-    async fn touches_security_paths(
-        &self,
-        git: &Git,
-        base: &BranchName,
-        tip: &CommitId,
-    ) -> Result<bool, PublishError> {
+    async fn touches_security_paths(&self, git: &Git, base: &BranchName, tip: &CommitId) -> Result<bool, PublishError> {
         let merge_base = git
             .merge_base(&Revision::RemoteBranch(base.clone()), &Revision::Commit(tip.clone()))
             .await?;
