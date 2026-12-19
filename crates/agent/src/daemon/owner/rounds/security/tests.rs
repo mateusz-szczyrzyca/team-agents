@@ -1314,6 +1314,67 @@ async fn a_refusal_at_the_fix_pass_limit_renews_the_budget_and_starts_a_fix_pass
 }
 
 #[tokio::test]
+async fn a_new_check_resets_the_correction_budget_of_a_reused_checker() {
+    let daemon = approved("always");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(github_pulls(&owner).await);
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    let checker = check_of(&owner).task.clone().unwrap();
+    {
+        let (_, mut member) = owner.parts.state.find_task_mut(&checker).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member.transition(TaskStatus::Waiting).unwrap();
+    }
+    let located = owner.locate(&checker).unwrap();
+    owner
+        .security_ended(&checker, &located, Some("a report without a verdict"))
+        .await
+        .unwrap();
+    owner
+        .security_ended(&checker, &located, Some("another report without a verdict"))
+        .await
+        .unwrap();
+    let question = asked_question(&owner);
+    owner
+        .after_answer_with_cause(&checker, &located, question, &answered("a"))
+        .unwrap();
+    {
+        let (_, mut member) = owner.parts.state.find_task_mut(&checker).unwrap();
+        member.transition(TaskStatus::Queued).unwrap();
+        member.transition(TaskStatus::Running).unwrap();
+        member.transition(TaskStatus::Waiting).unwrap();
+    }
+    change_on_approved_branch(&daemon, "src/lib.rs");
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    assert_eq!(check_of(&owner).task.as_ref(), Some(&checker), "the checker is reused");
+    {
+        let (_, mut member) = owner.parts.state.find_task_mut(&checker).unwrap();
+        if member.status() == TaskStatus::Queued {
+            member.transition(TaskStatus::Running).unwrap();
+        }
+        member.transition(TaskStatus::Waiting).unwrap();
+    }
+    owner
+        .security_ended(&checker, &located, Some("a new report without a verdict"))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        check_of(&owner).state,
+        SecurityState::Running,
+        "a correction, not a question"
+    );
+    let status = owner.parts.state.find_task(&checker).unwrap().member.status();
+    assert_eq!(status, TaskStatus::Queued, "the checker is asked to correct its report");
+}
+
+#[tokio::test]
 async fn a_second_fix_pass_prompt_names_the_finding_and_keeps_its_report() {
     let (mut owner, _sinks, _tip) = running_check().await;
     start_ledger(&mut owner);
