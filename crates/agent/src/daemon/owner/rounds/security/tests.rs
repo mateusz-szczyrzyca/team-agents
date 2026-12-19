@@ -787,6 +787,10 @@ async fn any_other_answer_refuses_and_starts_a_fix_pass() {
 #[tokio::test]
 async fn an_unreadable_report_gets_one_correction_then_asks_the_human() {
     let (mut owner, _sinks, _tip) = running_check().await;
+    {
+        let (_, mut checker) = owner.parts.state.find_task_mut(&task(20)).unwrap();
+        checker.transition(TaskStatus::Waiting).unwrap();
+    }
     let located = owner.locate(&task(20)).unwrap();
 
     owner
