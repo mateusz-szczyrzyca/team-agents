@@ -82,8 +82,22 @@ impl Owner {
                         ..Look::default()
                     };
                     self.finish_look(&located.team, look).await?;
+                    return self.notify_security(&pulls, located, &pr, task, &reason, now);
                 }
-                self.notify_security(&pulls, located, &pr, task, &reason, now)
+                // No fix pass can start (the limit is reached, or no member can fix): the human decides, as for a
+                // reviewer's request for changes at the limit. Answer `a` merges; any other answer holds the item.
+                let asking = format!(
+                    "the checker blocks the change with {} finding(s), and no fix pass can start",
+                    findings.len()
+                );
+                let asked = Asking {
+                    id,
+                    pr: &pr,
+                    check: &check,
+                    verdict: "block",
+                    reason: &asking,
+                };
+                self.ask_security_question(&pulls, located, asked, now).await
             }
             Ok(SecurityReport {
                 verdict: SecurityVerdict::AskHuman,
@@ -389,7 +403,7 @@ impl Owner {
             return self.finish_look(&located.team, look).await;
         }
         if let Some(pulls) = self.pulls.clone() {
-            let reason = "the change is refused, and the fix passes are used up";
+            let reason = "the change is refused, and no fix pass can start";
             self.notify_security(&pulls, located, &pr, &task, reason, now)?;
         }
         Ok(())
