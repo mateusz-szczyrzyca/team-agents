@@ -34,7 +34,7 @@ mod stuck;
 mod verdicts;
 mod waiting;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -156,6 +156,9 @@ pub(super) struct PullWatch {
     holder_waits: HashSet<(TeamId, PrNumber)>,
     /// How many times each reviewer's report was sent back for lacking a verdict.
     bounces: HashMap<TaskId, u32>,
+    /// The security checkers that failed in the check of each approved item at its tip: a replacement is another agent.
+    /// In memory: after a restart the failed checkers are not remembered, and the next replacement may pick one again.
+    security_failed: HashMap<(TeamId, agent_core::ids::ItemId), BTreeSet<AgentName>>,
     /// Last observed run, output byte count and progress time for each pending opinion.
     opinion_activity: HashMap<TaskId, (agent_core::ids::RunId, u64, Timestamp)>,
     /// When each accepted delivery round last checked its owning PR, independently of review approval.

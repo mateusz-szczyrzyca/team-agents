@@ -3,7 +3,7 @@
 use agent_core::config::SecurityCheck;
 use agent_core::decide::security::{SecurityStep, next};
 use agent_core::decide::wait::Obligation;
-use agent_core::ids::{BranchName, ItemId, RoundId, TeamId};
+use agent_core::ids::{AgentName, BranchName, ItemId, RoundId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::state::{CommitId, ItemPhase, ItemProgress, PullRequest, SecurityCheckState, SecurityState, Timestamp};
@@ -62,8 +62,21 @@ impl Owner {
                 SecurityCheck::Paths | SecurityCheck::Always | SecurityCheck::Off => true,
             };
             for id in items {
+                if let Some(agent) = self.failed_checker(team, id) {
+                    // A checker whose run failed is replaced by another agent, and never by this one again.
+                    self.watch
+                        .security_failed
+                        .entry((team.clone(), id))
+                        .or_default()
+                        .insert(agent);
+                    self.launch_security_check(team, id, &pr, &tip, look).await?;
+                    continue;
+                }
                 match self.security_step(team, id, policy, touches, &tip)? {
-                    SecurityStep::Start => self.launch_security_check(team, id, &pr, &tip, look).await?,
+                    SecurityStep::Start => {
+                        self.watch.security_failed.remove(&(team.clone(), id));
+                        self.launch_security_check(team, id, &pr, &tip, look).await?;
+                    }
                     SecurityStep::Skip => self.skip_security_check(team, id, &pr, &tip, look)?,
                     SecurityStep::NotAsked
                     | SecurityStep::Wait
@@ -74,6 +87,20 @@ impl Owner {
             }
         }
         Ok(())
+    }
+
+    /// The agent of the security check of the approved item `id` when its checker's run has failed; the check then waits
+    /// for another checker.
+    fn failed_checker(&self, team: &TeamId, id: ItemId) -> Option<AgentName> {
+        let check = self.parts.state.team(team)?.item(id)?.security.as_ref()?;
+        if check.state != SecurityState::Running {
+            return None;
+        }
+        let found = self.parts.state.find_task(check.task.as_ref()?)?;
+        if found.member.status() != TaskStatus::Failed {
+            return None;
+        }
+        check.agent.clone()
     }
 
     /// Whether some item of `items` has no security check at `tip`; an unknown item counts as undecided.
@@ -155,7 +182,14 @@ impl Owner {
         let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
         let now = Timestamp::now(&self.parts.clock).map_err(OwnerError::from)?;
         let round = self.security_round_of(team, id)?;
-        let Some(checker) = security_checker(&self.parts.state, &self.parts.settings.config, team, id, now) else {
+        let failed = self
+            .watch
+            .security_failed
+            .get(&(team.clone(), id))
+            .cloned()
+            .unwrap_or_default();
+        let Some(checker) = security_checker(&self.parts.state, &self.parts.settings.config, team, id, now, &failed)
+        else {
             // No free checker: the round waits for one, and the next look asks again.
             self.watch.waits.insert(round, Obligation::FreeSecurityChecker);
             return Ok(());

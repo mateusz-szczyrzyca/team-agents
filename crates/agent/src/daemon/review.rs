@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use agent_core::config::Config;
 use agent_core::decide::investigator::{Activity, choose};
-use agent_core::ids::{InvestigatorName, ItemId, TaskId, TeamId};
+use agent_core::ids::{AgentName, InvestigatorName, ItemId, TaskId, TeamId};
 use agent_core::kinds::UnknownKeyword;
 use agent_core::state::{ItemPhase, ReviewOutcome, State, Team};
 use agent_core::status::{ReviewVerdict, TaskStatus};
@@ -134,6 +134,7 @@ pub(super) fn security_checker(
     team_id: &TeamId,
     item: ItemId,
     now: agent_core::state::Timestamp,
+    failed: &BTreeSet<AgentName>,
 ) -> Option<Reviewer> {
     let team = state.team(team_id)?;
     let ItemPhase::Approved { reviews, .. } = team.item(item)?.phase() else {
@@ -150,6 +151,7 @@ pub(super) fn security_checker(
                     .any(|agent| agent.as_str() == name.as_str()))
                 && !in_crew(team, name)
                 && !reviews.iter().any(|review| review.reviewer == *name)
+                && !failed.iter().any(|agent| agent.as_str() == name.as_str())
         })
         .find_map(|name| security_slot_in(team, &name).map(|slot| Reviewer { name, slot }))
 }
