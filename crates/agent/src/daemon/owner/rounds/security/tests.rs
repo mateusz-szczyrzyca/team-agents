@@ -8,6 +8,7 @@ use crate::daemon::owner::rounds::{Look, rig};
 use crate::fixtures::{at, task, team_id, team_state};
 use agent_core::decide::wait::{Obligation, Waiting};
 use agent_core::ids::RoundId;
+use agent_core::kinds::Role;
 use agent_core::state::{ItemPhase, PrNumber, PullRequest, SecurityState};
 use agent_core::status::TaskStatus;
 use agent_runtime::settings::Settings;
@@ -328,4 +329,103 @@ async fn a_round_waiting_for_a_free_security_checker_keeps_its_team_alive() {
     daemon.clock.advance(time::Duration::days(400));
     owner.check_idle_teams().await.unwrap();
     assert_eq!(owner.parts.state.teams().len(), 1);
+}
+
+/// The report of a checker that passes the change.
+const PASS_REPORT: &str = "SECURITY VERDICT: PASS\n";
+
+/// The report of a checker that blocks the change at one finding.
+const BLOCK_REPORT: &str = "SECURITY VERDICT: BLOCK\n\nFINDING S1 [T2] crates/agent/src/x.rs:12\nthe token is logged\n\nSTATUS: DONE\n";
+
+/// An approved item whose security checker, `task(20)`, runs at the reviewed tip.
+async fn running_check() -> (Owner, crate::daemon::owner::fixture::Sinks, agent_core::state::CommitId) {
+    let daemon = approved("always");
+    let (mut owner, sinks) = daemon.bare_owner().await;
+    let tip: agent_core::state::CommitId = "0123456789012345678901234567890123456789".parse().unwrap();
+    owner
+        .parts
+        .state
+        .add_reviewer(
+            &team_id(0),
+            crate::fixtures::member(20, crate::fixtures::investigator("inv-1")).with_role(Role::Security),
+        )
+        .unwrap();
+    {
+        let (_, mut checker) = owner.parts.state.find_task_mut(&task(20)).unwrap();
+        checker.transition(TaskStatus::Running).unwrap();
+    }
+    owner
+        .parts
+        .state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .item_mut("1.1".parse().unwrap())
+        .unwrap()
+        .set_security_check(agent_core::state::SecurityCheckState {
+            tip: tip.clone(),
+            task: Some(task(20)),
+            agent: Some("inv-1".parse().unwrap()),
+            state: SecurityState::Running,
+        });
+    (owner, sinks, tip)
+}
+
+/// The security check of the approved item `1.1`.
+fn check_of(owner: &Owner) -> agent_core::state::SecurityCheckState {
+    owner
+        .parts
+        .state
+        .team(&team_id(0))
+        .unwrap()
+        .item("1.1".parse().unwrap())
+        .unwrap()
+        .security
+        .clone()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_pass_records_the_check_as_passed() {
+    let (mut owner, _sinks, _tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+
+    owner
+        .security_ended(&task(20), &located, Some(PASS_REPORT))
+        .await
+        .unwrap();
+
+    assert_eq!(check_of(&owner).state, SecurityState::Passed);
+}
+
+#[tokio::test]
+async fn a_block_records_the_check_as_blocked() {
+    let (mut owner, _sinks, _tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+
+    owner
+        .security_ended(&task(20), &located, Some(BLOCK_REPORT))
+        .await
+        .unwrap();
+
+    assert_eq!(check_of(&owner).state, SecurityState::Blocked);
+}
+
+#[tokio::test]
+async fn an_ask_human_report_writes_the_question_and_asks_the_human() {
+    let (mut owner, _sinks, _tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+
+    owner
+        .security_ended(
+            &task(20),
+            &located,
+            Some("SECURITY VERDICT: ASK HUMAN\n\nFINDING S1 [T1] crates/agent/src/x.rs:3\nunclear\n"),
+        )
+        .await
+        .unwrap();
+
+    let SecurityState::AskingHuman { question } = check_of(&owner).state else {
+        panic!("the check asks the human: {:?}", check_of(&owner).state)
+    };
+    assert!(owner.parts.store.home().questions_file(&task(20), question).exists());
 }

@@ -283,6 +283,8 @@ impl Owner {
     }
 }
 
+mod verdict;
+
 #[cfg(test)]
 mod tests;
 
