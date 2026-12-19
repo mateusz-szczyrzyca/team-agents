@@ -419,6 +419,14 @@ pub enum LogEvent {
     /// step's name, such as `tick` or `request`), `command` (requests only: the protocol name, such as `status`),
     /// `seconds`.
     OwnerBusy,
+    /// Per-run cgroup resource limits were set up at daemon start. Fields: `base`, `limits`.
+    RunLimitsApplied,
+    /// Per-run cgroup resource limits could not be set up at daemon start; runs start without limits.
+    /// Fields: `limits`, `reason`.
+    RunLimitsNotApplied,
+    /// Creating, tearing down, or updating status/marker files for a run's cgroup failed; logged without changing
+    /// the run's result on teardown. Fields: `error`, and where applicable `task`, `run`, `path`.
+    RunCgroupFailed,
 }
 
 impl Keyword for LogEvent {
@@ -506,7 +514,9 @@ impl LogEvent {
             | Self::BaseRefMoved
             | Self::AcceptanceCopyUnread
             | Self::OwnerBusy
-            | Self::PlanCheckNotJudged => LogLevel::Warn,
+            | Self::PlanCheckNotJudged
+            | Self::RunLimitsNotApplied
+            | Self::RunCgroupFailed => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
             | Self::MembersTraded
@@ -576,7 +586,8 @@ impl LogEvent {
             | Self::InvestigationFailed
             | Self::TaskWaitForFreeAgent
             | Self::ShiftNoFreeAgent
-            | Self::SandboxApplied => LogLevel::Info,
+            | Self::SandboxApplied
+            | Self::RunLimitsApplied => LogLevel::Info,
             Self::DecisionTaken | Self::OutsideCallCompleted | Self::PeerGone => LogLevel::Debug,
         }
     }

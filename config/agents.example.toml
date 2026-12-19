@@ -160,6 +160,10 @@ runs_per_worker = 1
 # handed over through [replacement] (another agent, the lead, or it fails and you are told). 0, the default when the key
 # is absent, turns it off.
 round_minutes = 120
+# Limits of each agent's run, in a cgroup of its own made by the daemon; 0 = no limit; with all three 0 a run starts as before; in Podman the unit needs `Unmask=/sys/fs/cgroup` and `--cgroupns=private`, on the host `Delegate=yes`; without them runs start without limits and you are told.
+# run_memory_max_mib = 0 # memory.max in MiB, swap off when set
+# run_cpu_percent = 0 # cpu.max, 100 = one CPU
+# run_tasks_max = 0 # pids.max: processes and threads
 # Worked minutes per coordinator or solo holder before rotation; 0 (default) disables it, maximum 1440.
 # The daemon rotates on minute ticks once the round has a pull request; a gate may finish first (up to 15 minutes).
 lead_shift_minutes = 120

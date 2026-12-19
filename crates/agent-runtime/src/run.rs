@@ -277,6 +277,22 @@ pub enum RunError {
         /// The credential lifecycle failure.
         source: crate::control_tokens::TokenError,
     },
+    /// Creating or configuring the run's cgroup directory failed before spawn.
+    #[error("cannot create cgroup for {task}")]
+    CgroupCreate {
+        /// The task whose run cgroup could not be created.
+        task: TaskId,
+        /// The cgroup setup failure.
+        source: crate::cgroup::CreateRunError,
+    },
+    /// The blocking task that creates the run's cgroup failed to join.
+    #[error("cgroup creation task failed for {task}")]
+    CgroupCreateTask {
+        /// The task whose run cgroup creation task failed.
+        task: TaskId,
+        /// The tokio join failure.
+        source: tokio::task::JoinError,
+    },
     /// The adapter cannot build the run.
     #[error("cannot build the run of {task}")]
     Build {
@@ -618,6 +634,8 @@ pub struct RunEngine {
     prompts_dir: Option<PathBuf>,
     /// Shared daemon factory binding task worktree Git commands to recorded creation identities.
     task_git: Option<crate::git::task::TaskGit>,
+    /// Active cgroup v2 tree used to isolate each run when `[limits] run_*` limits are applied.
+    cgroup_tree: Option<Arc<crate::cgroup::CgroupTree>>,
 }
 
 impl RunEngine {
@@ -634,7 +652,15 @@ impl RunEngine {
             kernel_support: None,
             prompts_dir: None,
             task_git: None,
+            cgroup_tree: None,
         }
+    }
+
+    /// The same engine, isolating every run in a per-run cgroup under `tree`.
+    #[must_use]
+    pub fn with_cgroup_tree(mut self, tree: Arc<crate::cgroup::CgroupTree>) -> Self {
+        self.cgroup_tree = Some(tree);
+        self
     }
 
     /// The same engine, using `support` as the Landlock kernel probe result instead of probing the running host.
@@ -892,8 +918,18 @@ impl RunEngine {
         git: &crate::git::Git,
         account: Option<&agent_core::config::AccountName>,
         sandbox: Option<&SandboxRunContext>,
+        cgroup_dir: Option<&Path>,
     ) -> Result<(launch::Launch, StartHeads), RunError> {
-        let mut launch = launch::prepare_with_git(&self.parts, job, git, account, sandbox, self.kernel_support).await?;
+        let mut launch = launch::prepare_with_git_and_cgroup(
+            &self.parts,
+            job,
+            git,
+            account,
+            sandbox,
+            self.kernel_support,
+            cgroup_dir,
+        )
+        .await?;
         if let Some(prompts_dir) = self.prompts_dir.as_deref() {
             launch::set_prompts_dir(&mut launch, prompts_dir)?;
         }
@@ -912,6 +948,7 @@ impl RunEngine {
         git: &crate::git::Git,
         account: Option<&agent_core::config::AccountName>,
         sandbox: Option<&SandboxRunContext>,
+        cgroup_dir: Option<&Path>,
     ) -> Result<(launch::Launch, StartHeads, Option<crate::control_tokens::RunLease>), RunError> {
         // The lease spans preparation, execution and cleanup; every early return revokes authority.
         let credential = self
@@ -923,7 +960,7 @@ impl RunEngine {
                 task: job.task.clone(),
                 source,
             })?;
-        let (mut launch, start_heads) = self.prepare_launch(job, git, account, sandbox).await?;
+        let (mut launch, start_heads) = self.prepare_launch(job, git, account, sandbox, cgroup_dir).await?;
         if let Some(credential) = &credential {
             launch::set_run_credentials(&mut launch, job, self.parts.store.home().root(), credential.token())?;
             self.store_run_token(job, credential.token()).await?;
@@ -955,6 +992,72 @@ impl RunEngine {
         }
     }
 
+    /// Creates this run's cgroup directory when per-run limits are active.
+    async fn create_run_cgroup(&self, job: &RunJob) -> Result<Option<crate::cgroup::RunCgroup>, RunError> {
+        let Some(tree) = &self.cgroup_tree else {
+            return Ok(None);
+        };
+        let tree = Arc::clone(tree);
+        let task = job.task.clone();
+        let run = job.run.clone();
+        let created = tokio::task::spawn_blocking(move || tree.create_run(&task, &run)).await;
+        match created {
+            Ok(Ok(cgroup)) => Ok(Some(cgroup)),
+            Ok(Err(source)) => Err(RunError::CgroupCreate {
+                task: job.task.clone(),
+                source,
+            }),
+            Err(source) => Err(RunError::CgroupCreateTask {
+                task: job.task.clone(),
+                source,
+            }),
+        }
+    }
+
+    /// Removes the task's active `run-cgroup` marker file, logging any non-NotFound I/O error.
+    async fn remove_run_cgroup_marker(&self, job: &RunJob, message: &str) {
+        let marker = self.parts.store.home().task_run_cgroup_file(&job.task);
+        if let Err(error) = tokio::fs::remove_file(&marker).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(
+                event = agent_core::log::LogEvent::RunCgroupFailed.as_str(),
+                task = %job.task,
+                run = %job.run,
+                path = %marker.display(),
+                error = %error,
+                "{message}"
+            );
+        }
+    }
+
+    /// Removes the task's active cgroup marker and tears down `run_cgroup`; failures are logged without changing the run result.
+    async fn finish_run_cgroup(&self, job: &RunJob, run_cgroup: crate::cgroup::RunCgroup) {
+        self.remove_run_cgroup_marker(job, "failed to remove active run cgroup marker")
+            .await;
+        match tokio::task::spawn_blocking(move || run_cgroup.finish()).await {
+            Ok(Ok(_events)) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(
+                    event = agent_core::log::LogEvent::RunCgroupFailed.as_str(),
+                    task = %job.task,
+                    run = %job.run,
+                    error = %crate::process::error_chain(&error),
+                    "failed to finish run cgroup"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    event = agent_core::log::LogEvent::RunCgroupFailed.as_str(),
+                    task = %job.task,
+                    run = %job.run,
+                    error = %crate::process::error_chain(&error),
+                    "run cgroup finish task failed"
+                );
+            }
+        }
+    }
+
     /// Carries out the process lifecycle whose completion is logged by [`Self::run_held`].
     async fn run_held_lifecycle(
         &self,
@@ -965,33 +1068,61 @@ impl RunEngine {
         hold: &WatchdogHold,
     ) -> Result<RunVerdict, RunError> {
         let git = self.git_for(&job);
-        let (mut launch, start_heads, credential) = self.prepare_run_launch(&job, &git, account, sandbox).await?;
-        // Every return of the run, error or not, reaches the cleanup below: the run's files lose its token before its
-        // token file is removed.
-        let snapshot = match launch.settings_plan.take() {
-            Some(plan) => plan.snapshot().await.map(Some),
-            None => Ok(None),
-        };
-        let (result, settings_copy) = match snapshot {
-            Ok(copy) => (
-                self.run_launched(&job, &git, launch, start_heads, cancel, hold).await,
-                copy,
-            ),
-            Err(error) => (Err(error), None),
-        };
-        let settings_result = match settings_copy {
-            Some(copy) => copy.finish().await,
-            None => Ok(()),
-        };
-        if let Some(credential) = &credential {
-            self.end_run_token(&job, credential.token()).await;
-        }
-        if let Err(error) = settings_result {
-            if let Err(prior) = result {
-                // Repair failure takes precedence; preserve the earlier failure during cleanup in diagnostics.
-                tracing::warn!(task = %job.task, run = %job.run, error = %crate::process::error_chain(&prior), "run failed before CLI settings cleanup");
+        let run_cgroup = self.create_run_cgroup(&job).await?;
+        let cgroup_dir = run_cgroup.as_ref().map(crate::cgroup::RunCgroup::path);
+        let result = async {
+            if let Some(dir) = cgroup_dir {
+                let marker = self.parts.store.home().task_run_cgroup_file(&job.task);
+                if let Some(parent) = marker.parent() {
+                    tokio::fs::create_dir_all(parent)
+                        .await
+                        .map_err(|source| RunError::LayDown {
+                            path: parent.to_path_buf(),
+                            source,
+                        })?;
+                }
+                tokio::fs::write(&marker, format!("{}\n", dir.display()))
+                    .await
+                    .map_err(|source| RunError::LayDown { path: marker, source })?;
+            } else {
+                self.remove_run_cgroup_marker(&job, "failed to clear stale run cgroup marker before non-cgroup run")
+                    .await;
             }
-            return Err(error);
+            let (mut launch, start_heads, credential) = self
+                .prepare_run_launch(&job, &git, account, sandbox, cgroup_dir)
+                .await?;
+            // Every return of the run, error or not, reaches the cleanup below: the run's files lose its token before
+            // its token file is removed.
+            let snapshot = match launch.settings_plan.take() {
+                Some(plan) => plan.snapshot().await.map(Some),
+                None => Ok(None),
+            };
+            let (result, settings_copy) = match snapshot {
+                Ok(copy) => (
+                    self.run_launched(&job, &git, launch, start_heads, cancel, hold).await,
+                    copy,
+                ),
+                Err(error) => (Err(error), None),
+            };
+            let settings_result = match settings_copy {
+                Some(copy) => copy.finish().await,
+                None => Ok(()),
+            };
+            if let Some(credential) = &credential {
+                self.end_run_token(&job, credential.token()).await;
+            }
+            if let Err(error) = settings_result {
+                if let Err(prior) = result {
+                    // Repair failure takes precedence; preserve the earlier failure during cleanup in diagnostics.
+                    tracing::warn!(task = %job.task, run = %job.run, error = %crate::process::error_chain(&prior), "run failed before CLI settings cleanup");
+                }
+                return Err(error);
+            }
+            result
+        }
+        .await;
+        if let Some(cgroup) = run_cgroup {
+            self.finish_run_cgroup(&job, cgroup).await;
         }
         result
     }

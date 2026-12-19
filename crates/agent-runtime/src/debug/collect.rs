@@ -202,6 +202,8 @@ pub(super) struct Collection {
     pub(super) require_token: Option<bool>,
     /// GitHub access and any shared-token warning, without credential values.
     pub(super) github_access: Option<String>,
+    /// Per-run cgroup resource limits status line for `agent debug`.
+    pub(super) run_limits: Option<String>,
     /// Relative artifact paths and their unredacted bytes; never logged.
     artifacts: Vec<(PathBuf, Vec<u8>)>,
     /// Secret patterns applied before truncating or encoding structured observations.
@@ -330,6 +332,7 @@ impl Collection {
             outside_calls: None,
             require_token: None,
             github_access: None,
+            run_limits: None,
             zone: agent_core::local_time::Zone::Fixed(time::UtcOffset::UTC),
             artifacts: vec![],
             copied_bytes: 0,

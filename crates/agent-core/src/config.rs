@@ -678,6 +678,14 @@ pub struct Limits {
     /// Minutes of the current run for which a member's or worker's first run with no round may go on while its team has
     /// an open round; `0` gives no bound.
     pub idle_run_minutes: u32,
+    /// Per-run memory limit in MiB (`memory.max`, swap off when set); `0` means no limit.
+    #[serde(deserialize_with = "deserialize_run_memory_max_mib")]
+    pub run_memory_max_mib: u64,
+    /// Per-run CPU limit in percent of one CPU (`cpu.max`, `100` = one CPU); `0` means no limit.
+    #[serde(deserialize_with = "deserialize_run_cpu_percent")]
+    pub run_cpu_percent: u64,
+    /// Per-run process and thread limit (`pids.max`); `0` means no limit.
+    pub run_tasks_max: u64,
 }
 
 /// Validate the configured shift duration while retaining zero as disabled.
@@ -691,12 +699,44 @@ fn deserialize_lead_shift_minutes<'de, D: serde::Deserializer<'de>>(deserializer
     Ok(minutes)
 }
 
+/// Rejects `limits.run_memory_max_mib` values that overflow `memory.max` byte conversion.
+fn deserialize_run_memory_max_mib<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    let mib = u64::deserialize(deserializer)?;
+    let limits = crate::cgroup::RunLimits {
+        memory_max_mib: mib,
+        ..Default::default()
+    };
+    limits.limit_files().map_err(serde::de::Error::custom)?;
+    Ok(mib)
+}
+
+/// Rejects `limits.run_cpu_percent` values that overflow `cpu.max` microsecond conversion.
+fn deserialize_run_cpu_percent<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    let percent = u64::deserialize(deserializer)?;
+    let limits = crate::cgroup::RunLimits {
+        cpu_percent: percent,
+        ..Default::default()
+    };
+    limits.limit_files().map_err(serde::de::Error::custom)?;
+    Ok(percent)
+}
+
 impl Limits {
     /// The share answer period: the minutes a member has to answer a share, or `None` when `share_answer_minutes` is 0
     /// and shares have no deadline.
     #[must_use]
     pub fn share_answer_period(&self) -> Option<Minutes> {
         NonZeroU32::new(self.share_answer_minutes).map(Minutes::literal)
+    }
+
+    /// Per-run cgroup resource limits built from `run_*` keys.
+    #[must_use]
+    pub const fn run_limits(&self) -> crate::cgroup::RunLimits {
+        crate::cgroup::RunLimits {
+            memory_max_mib: self.run_memory_max_mib,
+            cpu_percent: self.run_cpu_percent,
+            tasks_max: self.run_tasks_max,
+        }
     }
 }
 
@@ -717,6 +757,9 @@ impl Default for Limits {
             round_minutes: DEFAULT_ROUND_MINUTES,
             lead_shift_minutes: 0,
             idle_run_minutes: DEFAULT_IDLE_RUN_MINUTES,
+            run_memory_max_mib: 0,
+            run_cpu_percent: 0,
+            run_tasks_max: 0,
         }
     }
 }

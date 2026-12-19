@@ -33,6 +33,9 @@ UserNS=keep-id
 # pipe pages where `pasta` holds about 8300: with two pasta helpers the user passes `fs.pipe-user-pages-soft` and every
 # new pipe of that user gets 8 KB, which hangs the process tests of a gate on the host (#741).
 Network=slirp4netns
+# The daemon makes a cgroup of its own for each run ([limits] run_*): a private cgroup namespace and a writable /sys/fs/cgroup.
+PodmanArgs=--cgroupns=private
+Unmask=/sys/fs/cgroup
 # Change AGENTS_HOME to your own home directory: here and in both Volume= lines below.
 Environment=AGENTS_HOME=%h/agents-rs
 Environment=HOME=%h

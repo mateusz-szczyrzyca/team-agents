@@ -12,7 +12,7 @@
 //! Cancelling the shutdown token stops them in order: the server stops accepting, the owner stops its runs and records
 //! them as interrupted, the notifier delivers what is queued, and the socket is removed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -456,6 +456,18 @@ async fn run_with_rng_and_log_layer(
     let (owner_token, run_tokens) = control_credentials(&log_layer)?;
     let access = access_gate(&settings, owner_token.clone(), run_tokens.clone());
     let task_git = agent_runtime::git::task::TaskGit::from_settings(store.home().clone(), &settings);
+    let notifier = Notifier::from_config(settings.config.notifications(), store.home(), &settings.secrets);
+    let cgroup_tree = setup_run_limits(
+        &RunLimitsContext {
+            home: store.home(),
+            clock: &setup.clock,
+            notifier: &notifier,
+            texts: &daemon_texts.texts,
+            dispatch: &dispatch,
+        },
+        settings.config.limits().run_limits(),
+    )
+    .await;
     let engine = build_run_engine(
         (&store, &daemon_texts, &settings, &setup),
         timings.run,
@@ -463,12 +475,13 @@ async fn run_with_rng_and_log_layer(
         opened.history.clone(),
         run_tokens.clone(),
         task_git.clone(),
+        cgroup_tree,
     );
-    let notifier = Notifier::from_config(settings.config.notifications(), store.home(), &settings.secrets);
     // The token is written before the socket is bound: a client that finds the socket must find the token too. A daemon
     // that fails to bind leaves the file behind; no daemon listens then, and the next start replaces it.
     write_owner_token(setup.home.root().to_path_buf(), owner_token.clone()).await?;
     recover_run_tokens(setup.home.root().to_path_buf()).await;
+    clear_stale_run_cgroup_markers(store.home(), &dispatch).await;
     let listener = server::bind(&setup.home).await?;
 
     let (inbox, requests) = mpsc::channel(INBOX);
@@ -569,8 +582,9 @@ fn build_run_engine(
     history: agent_runtime::history::History,
     run_tokens: RunTokens,
     task_git: agent_runtime::git::task::TaskGit,
+    cgroup_tree: Option<Arc<agent_runtime::cgroup::CgroupTree>>,
 ) -> RunEngine {
-    RunEngine::new(EngineParts {
+    let mut engine = RunEngine::new(EngineParts {
         store: Arc::clone(store),
         texts: Arc::clone(&daemon_texts.texts),
         config: Arc::new(settings.config.clone()),
@@ -584,7 +598,226 @@ fn build_run_engine(
     .with_history(history)
     .with_control_tokens(run_tokens)
     .with_prompts_dir(setup.prompts_dir.clone())
-    .with_task_git(task_git)
+    .with_task_git(task_git);
+    if let Some(tree) = cgroup_tree {
+        engine = engine.with_cgroup_tree(tree);
+    }
+    engine
+}
+
+/// Borrowed daemon services needed to set up per-run cgroup limits and report the outcome.
+struct RunLimitsContext<'a> {
+    /// Home directory holding `run-limits-status` and task markers.
+    home: &'a Home,
+    /// Clock used to timestamp notifications.
+    clock: &'a SharedClock,
+    /// Notifier used to emit the once-per-start not-applied notice.
+    notifier: &'a Notifier,
+    /// Prompt catalog used to render the not-applied notice.
+    texts: &'a agent_runtime::harness_prompts::HarnessPrompts,
+    /// Tracing dispatcher for daemon log events.
+    dispatch: &'a tracing::Dispatch,
+}
+
+/// Logs a cgroup status/marker filesystem error under `dispatch` as [`LogEvent::RunCgroupFailed`].
+fn log_cgroup_path_failed(dispatch: &tracing::Dispatch, path: &Path, err: &impl std::fmt::Display, msg: &str) {
+    tracing::dispatcher::with_default(dispatch, || {
+        tracing::warn!(
+            event = LogEvent::RunCgroupFailed.as_str(),
+            path = %path.display(),
+            error = %err,
+            "{msg}"
+        );
+    });
+}
+
+/// Logs a run-limits notification failure under `dispatch` as [`LogEvent::NotificationFailed`].
+fn log_notification_failed(dispatch: &tracing::Dispatch, error: &dyn std::error::Error, message: &str) {
+    tracing::dispatcher::with_default(dispatch, || {
+        tracing::error!(
+            event = LogEvent::NotificationFailed.as_str(),
+            error = %error_chain(error),
+            "{message}"
+        );
+    });
+}
+
+/// Sets up per-run cgroup limits at daemon startup when any `[limits] run_*` key is non-zero.
+async fn setup_run_limits(
+    ctx: &RunLimitsContext<'_>,
+    limits: agent_core::cgroup::RunLimits,
+) -> Option<Arc<agent_runtime::cgroup::CgroupTree>> {
+    if limits.is_empty() {
+        let path = ctx.home.run_limits_status_file();
+        if let Err(error) = tokio::fs::remove_file(&path).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            log_cgroup_path_failed(
+                ctx.dispatch,
+                &path,
+                &error,
+                "failed to clear stale run-limits-status file",
+            );
+        }
+        return None;
+    }
+    let base = match tokio::task::spawn_blocking(agent_runtime::cgroup::daemon_cgroup_base).await {
+        Ok(Ok(base)) => base,
+        Ok(Err(error)) => {
+            record_run_limits_not_applied(ctx, limits, &error_chain(&error)).await;
+            return None;
+        }
+        Err(error) => {
+            record_run_limits_not_applied(ctx, limits, &error_chain(&error)).await;
+            return None;
+        }
+    };
+    apply_run_limits_on_base(ctx, base, std::process::id(), limits).await
+}
+
+/// Sets up per-run cgroup limits under `base`, recording the outcome in `run-limits-status`, logs, and notifications.
+async fn apply_run_limits_on_base(
+    ctx: &RunLimitsContext<'_>,
+    base: PathBuf,
+    self_pid: u32,
+    limits: agent_core::cgroup::RunLimits,
+) -> Option<Arc<agent_runtime::cgroup::CgroupTree>> {
+    let outcome = tokio::task::spawn_blocking(move || agent_runtime::cgroup::setup_tree(&base, self_pid, limits)).await;
+    match outcome {
+        Ok(agent_runtime::cgroup::SetupOutcome::Applied(tree)) => {
+            let summary = limits.summary();
+            let line = format!("run limits: {summary} (applied: {})\n", tree.base().display());
+            write_run_limits_status(ctx.home, &line, ctx.dispatch).await;
+            tracing::dispatcher::with_default(ctx.dispatch, || {
+                tracing::info!(
+                    event = LogEvent::RunLimitsApplied.as_str(),
+                    base = %tree.base().display(),
+                    limits = %summary,
+                    "run limits applied"
+                );
+            });
+            Some(Arc::new(tree))
+        }
+        Ok(agent_runtime::cgroup::SetupOutcome::NotApplied(error)) => {
+            record_run_limits_not_applied(ctx, limits, &error_chain(&error)).await;
+            None
+        }
+        Err(error) => {
+            record_run_limits_not_applied(ctx, limits, &error_chain(&error)).await;
+            None
+        }
+    }
+}
+
+/// Removes stale `tasks/*/run-cgroup` markers left behind by a previous daemon crash.
+async fn clear_stale_run_cgroup_markers(home: &Home, dispatch: &tracing::Dispatch) {
+    let tasks_dir = home.tasks_dir();
+    let mut entries = match tokio::fs::read_dir(&tasks_dir).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            log_cgroup_path_failed(dispatch, &tasks_dir, &error, "failed to read tasks directory");
+            return;
+        }
+    };
+    loop {
+        match entries.next_entry().await {
+            Ok(Some(entry)) => {
+                let marker = entry.path().join(agent_runtime::store::TASK_RUN_CGROUP_FILE);
+                if let Err(error) = tokio::fs::remove_file(&marker).await
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    log_cgroup_path_failed(dispatch, &marker, &error, "failed to clear stale run-cgroup marker");
+                }
+            }
+            Ok(None) => break,
+            Err(error) => {
+                log_cgroup_path_failed(dispatch, &tasks_dir, &error, "failed to iterate tasks directory");
+                break;
+            }
+        }
+    }
+}
+
+/// Writes `line` to `home.run_limits_status_file()`, logging any I/O failure under `dispatch`.
+async fn write_run_limits_status(home: &Home, line: &str, dispatch: &tracing::Dispatch) {
+    let path = home.run_limits_status_file();
+    if let Err(error) = replace_text_file(&path, line, 0o600).await {
+        log_cgroup_path_failed(
+            dispatch,
+            &path,
+            &error_chain(&error),
+            "failed to write run-limits-status file",
+        );
+    }
+}
+
+/// Records `run limits: not applied (<reason>)` in status, logs once, and sends one notification per daemon start.
+async fn record_run_limits_not_applied(
+    ctx: &RunLimitsContext<'_>,
+    limits: agent_core::cgroup::RunLimits,
+    reason: &str,
+) {
+    let summary = limits.summary();
+    let status_line = format!("run limits: not applied ({reason})");
+    write_run_limits_status(ctx.home, &format!("{status_line}\n"), ctx.dispatch).await;
+    tracing::dispatcher::with_default(ctx.dispatch, || {
+        tracing::warn!(
+            event = LogEvent::RunLimitsNotApplied.as_str(),
+            limits = %summary,
+            reason = %reason,
+            "{status_line}"
+        );
+    });
+    let values = match agent_core::prompt::Variables::new()
+        .with("reason", reason.to_owned())
+        .and_then(|v| v.with("limits", summary.clone()))
+    {
+        Ok(values) => values,
+        Err(error) => {
+            log_notification_failed(ctx.dispatch, &error, "cannot build run limits notification values");
+            return;
+        }
+    };
+    let rendered = match ctx
+        .texts
+        .render(agent_core::prompt::HarnessPrompt::NoticeRunLimitsNotApplied, &values)
+    {
+        Ok(rendered) => rendered,
+        Err(error) => {
+            log_notification_failed(ctx.dispatch, &error, "cannot render run limits notification");
+            return;
+        }
+    };
+    let mut split = rendered.splitn(2, '\n');
+    let title = split.next().unwrap_or_default().trim();
+    let body = split.next().unwrap_or_default().trim();
+    let notification = match agent_runtime::notify::Notification::new(title, body) {
+        Ok(notification) => notification,
+        Err(error) => {
+            log_notification_failed(ctx.dispatch, &error, "cannot build run limits notification");
+            return;
+        }
+    };
+    let now = match agent_core::state::Timestamp::now(ctx.clock) {
+        Ok(now) => now,
+        Err(error) => {
+            log_notification_failed(ctx.dispatch, &error, "cannot time run limits notification");
+            return;
+        }
+    };
+    match ctx.notifier.notify(now, &notification).await {
+        Ok(file) => {
+            tracing::dispatcher::with_default(ctx.dispatch, || {
+                tracing::info!(
+                    event = LogEvent::NotificationSent.as_str(),
+                    file = %file.display(),
+                    "run limits notification written"
+                );
+            });
+        }
+        Err(error) => log_notification_failed(ctx.dispatch, &error, "cannot deliver run limits notification"),
+    }
 }
 
 /// Configures the installed process layer, or creates the isolated layer used by daemon tests.

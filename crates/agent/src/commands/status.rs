@@ -380,6 +380,8 @@ struct Shown {
     daemon: Option<Versions>,
     /// What the history is doing, when it is not whole.
     history: Option<HistoryHealth>,
+    /// Whether the targeted task (if `Target::Task`) is currently [`TaskStatus::Running`].
+    target_running: bool,
 }
 
 /// Whether a status request negotiates the full status protocol (daemon versions and idle causes).
@@ -478,11 +480,26 @@ pub(crate) async fn status_shown(
         };
         out.write_all(guard.as_bytes()).map_err(StatusError::Output)?;
         let home = activity.home.clone();
-        let sandbox_line = match tokio::task::spawn_blocking(move || sandbox::line(&home, &task)).await {
-            Ok(line) => line,
-            Err(error) => format!("sandbox: cannot be read ({})\n", error_chain(&error)),
+        let target_running = shown.target_running;
+        let (sandbox_line, cgroup_line) = match tokio::task::spawn_blocking(move || {
+            let sandbox_line = sandbox::line(&home, &task);
+            let cgroup_line = if target_running {
+                sandbox::cgroup_line(&home, &task)
+            } else {
+                String::new()
+            };
+            (sandbox_line, cgroup_line)
+        })
+        .await
+        {
+            Ok(lines) => lines,
+            Err(error) => (
+                format!("sandbox: cannot be read ({})\n", error_chain(&error)),
+                String::new(),
+            ),
         };
         out.write_all(sandbox_line.as_bytes()).map_err(StatusError::Output)?;
+        out.write_all(cgroup_line.as_bytes()).map_err(StatusError::Output)?;
     }
     Ok(())
 }
@@ -541,10 +558,21 @@ async fn listing_text(
     detail: Detail,
     query: VersionsQuery,
 ) -> Result<Shown, StatusError> {
+    let target_task = match &target {
+        Some(Target::Task(task)) => Some(task.clone()),
+        _ => None,
+    };
     let is_targeted = target.is_some();
     // A team or a task is shown with its tasks, as it always was.
     let detail = if is_targeted { Detail::Tasks } else { detail };
     let listing = teams(connection, target, query).await?;
+    let target_running = target_task.as_ref().is_some_and(|task_id| {
+        listing
+            .teams
+            .iter()
+            .flat_map(|team| &team.members)
+            .any(|member| member.task == *task_id && member.status == TaskStatus::Running)
+    });
     let told = rounds::told(connection, activity, &listing.teams).await?;
     let requests = requests_of(activity, &listing.teams, detail).await;
     let reads = activity.reads(&listing.teams).await?;
@@ -579,6 +607,7 @@ async fn listing_text(
         pool,
         daemon: listing.daemon,
         history: listing.history,
+        target_running,
     })
 }
 
@@ -664,6 +693,7 @@ async fn running_text(
         pool,
         daemon: listing.daemon,
         history: listing.history,
+        target_running: false,
     })
 }
 

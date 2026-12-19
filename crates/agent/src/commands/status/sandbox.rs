@@ -20,26 +20,38 @@ const MAX_SANDBOX_STATUS_READ_BYTES: u64 = 4097;
 /// status file (e.g. `sandbox = "off"`).
 #[must_use]
 pub(crate) fn line(home: &Home, task: &TaskId) -> String {
-    let path = home.sandbox_status_file(task);
-    let file = match fs::File::open(&path) {
+    read_bounded_line(&home.sandbox_status_file(task), "sandbox", None)
+}
+
+/// The `cgroup:` line for `task`, read from `tasks/<task>/run-cgroup`; empty when no cgroup-limited run is active.
+#[must_use]
+pub(crate) fn cgroup_line(home: &Home, task: &TaskId) -> String {
+    read_bounded_line(&home.task_run_cgroup_file(task), "cgroup", Some("cgroup: "))
+}
+
+/// Reads a single trimmed status line from `path` within [`MAX_SANDBOX_STATUS_BYTES`], prefixing `prefix` when given.
+fn read_bounded_line(path: &std::path::Path, label: &str, prefix: Option<&str>) -> String {
+    let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return String::new(),
-        Err(error) => return format!("sandbox: cannot be read ({})\n", error_chain(&error)),
+        Err(error) => return format!("{label}: cannot be read ({})\n", error_chain(&error)),
     };
     let mut bytes = Vec::new();
     if let Err(error) = file.take(MAX_SANDBOX_STATUS_READ_BYTES).read_to_end(&mut bytes) {
-        return format!("sandbox: cannot be read ({})\n", error_chain(&error));
+        return format!("{label}: cannot be read ({})\n", error_chain(&error));
     }
     if bytes.len() > MAX_SANDBOX_STATUS_BYTES {
-        return format!("sandbox: cannot be read (exceeds {MAX_SANDBOX_STATUS_BYTES} bytes)\n");
+        return format!("{label}: cannot be read (exceeds {MAX_SANDBOX_STATUS_BYTES} bytes)\n");
     }
     let text = match String::from_utf8(bytes) {
         Ok(text) => text,
-        Err(error) => return format!("sandbox: cannot be read ({})\n", error_chain(&error)),
+        Err(error) => return format!("{label}: cannot be read ({})\n", error_chain(&error)),
     };
     let trimmed = text.trim();
     if trimmed.is_empty() {
         String::new()
+    } else if let Some(prefix) = prefix {
+        format!("{prefix}{trimmed}\n")
     } else {
         format!("{trimmed}\n")
     }
