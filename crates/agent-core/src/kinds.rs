@@ -307,6 +307,7 @@ pub(crate) mod tests {
         (Role::Worker, "worker"),
         (Role::Reviewer, "reviewer"),
         (Role::Investigator, "investigator"),
+        (Role::Security, "security"),
     ];
 
     #[test]
