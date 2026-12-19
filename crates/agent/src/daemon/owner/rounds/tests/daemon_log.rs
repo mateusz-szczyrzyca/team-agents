@@ -1012,6 +1012,7 @@ fn emit_the_names_of_the_daemon_causes(daemon: &Daemon) {
         LogEvent::PlanCheckLockBusy,
         LogEvent::PlanCheckNotJudged,
         LogEvent::ReviewsRequested,
+        LogEvent::SecurityCheckStarted,
         LogEvent::ReviewReportLate,
         LogEvent::NotificationSent,
         LogEvent::QuestionsFileOpened,
@@ -1887,6 +1888,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     record_owner_busy(&mut observed).await;
     record_run_limits_events(&mut observed).await;
     super::worker_quality_tests::record_worker_quality_events(&mut observed).await;
+    super::security::record_security_check_events(&mut observed).await;
 
     let expected: BTreeSet<LogEvent> = LogEvent::ALL.iter().copied().collect();
     assert_eq!(
