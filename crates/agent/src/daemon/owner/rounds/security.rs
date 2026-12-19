@@ -38,7 +38,12 @@ impl Owner {
             let Some(tip) = git.reviewed_tip(&pr.branch).await? else {
                 continue;
             };
-            let touches = self.touches_for_policy(policy, &lead.repo, &git, &tip).await?;
+            // The diff is read only for a tip that some item has no check on: a decided item does not read it.
+            let touches = if self.some_check_undecided(team, &items, &tip) {
+                self.touches_for_policy(policy, &lead.repo, &git, &tip).await?
+            } else {
+                true
+            };
             for id in items {
                 match self.security_step(team, id, policy, touches, &tip)? {
                     SecurityStep::Start => self.launch_security_check(team, id, &pr, &tip, look).await?,
@@ -52,6 +57,20 @@ impl Owner {
             }
         }
         Ok(())
+    }
+
+    /// Whether some item of `items` has no security check at `tip`; an unknown team or item counts as undecided, so
+    /// that the next step reports the missing one.
+    fn some_check_undecided(&self, team: &TeamId, items: &[ItemId], tip: &CommitId) -> bool {
+        let Some(team) = self.parts.state.team(team) else {
+            return true;
+        };
+        items.iter().any(|id| {
+            let Some(item) = team.item(*id) else {
+                return true;
+            };
+            item.security.as_ref().is_none_or(|check| check.tip != *tip)
+        })
     }
 
     /// The next security step of the approved item `id`: nothing for an item that is not approved.
@@ -86,14 +105,7 @@ impl Owner {
     ) -> Result<bool, PublishError> {
         match policy {
             SecurityCheck::Paths => {
-                let base = self
-                    .parts
-                    .settings
-                    .config
-                    .repo(repo)
-                    .ok_or(PublishError::Lost)?
-                    .base_branch
-                    .clone();
+                let base = self.base_branch(repo)?;
                 self.touches_security_paths(git, &base, tip).await
             }
             SecurityCheck::Always | SecurityCheck::Off => Ok(true),
