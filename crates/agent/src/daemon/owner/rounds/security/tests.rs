@@ -178,7 +178,7 @@ async fn no_free_checker_says_waits_for_a_free_security_checker() {
         Some(Obligation::FreeSecurityChecker)
     );
     assert_eq!(
-        Waiting::For(Obligation::FreeSecurityChecker).text().trim(),
+        Waiting::For(Obligation::FreeSecurityChecker).text(),
         "a free security checker"
     );
 }
@@ -194,5 +194,5 @@ async fn a_running_check_says_waits_for_the_security_check() {
     let team = owner.parts.state.team(&team_id(0)).unwrap();
     let round = team.round_of("1.1".parse().unwrap()).unwrap();
     assert_eq!(owner.round_obligation(team, round), Some(Obligation::Security));
-    assert_eq!(Waiting::For(Obligation::Security).text().trim(), "the security check");
+    assert_eq!(Waiting::For(Obligation::Security).text(), "the security check");
 }
