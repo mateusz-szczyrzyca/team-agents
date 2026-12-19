@@ -20,7 +20,7 @@ pub struct SecurityFinding {
     pub threat: String,
     /// Where the finding is, as `file:line`.
     pub place: String,
-    /// The lines of the finding, up to the next finding or section heading.
+    /// The lines of the finding, up to the next finding, a section heading or the report's `STATUS:` line.
     pub text: String,
 }
 
@@ -68,12 +68,16 @@ const FINDING_KEY: &str = "FINDING";
 /// The headings that end the text of a finding.
 const SECTION_HEADS: [&str; 2] = ["NOTES", "GAPS TOUCHED"];
 
+/// The key that starts the report's closing line.
+const STATUS_KEY: &str = "STATUS:";
+
 /// Reads a security checker's report from its final message.
 ///
 /// The first non-empty line must be `SECURITY VERDICT: PASS`, `SECURITY VERDICT: ASK HUMAN` or
 /// `SECURITY VERDICT: BLOCK`, with surrounding `*` and whitespace allowed. A line `FINDING S<n> [T<n>] <place>`
-/// starts a finding; the finding's text is the lines up to the next finding, a `NOTES` or `GAPS TOUCHED` heading,
-/// or the end. A block or an ask needs at least one finding. The findings of a pass are the report's notes.
+/// starts a finding; the finding's text is the lines up to the next finding, a `NOTES` or `GAPS TOUCHED` heading, a
+/// `STATUS:` line, or the end. A block or an ask needs at least one finding. The findings of a pass are the report's
+/// notes.
 ///
 /// # Errors
 /// [`SecurityReportProblem::Missing`] when no line is a verdict line, [`SecurityReportProblem::Unknown`] when the
@@ -124,6 +128,11 @@ fn read_findings<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<SecurityFindin
             if let Some(finding) = current.take() {
                 findings.push(finish(finding));
             }
+        } else if is_status_line(line) {
+            if let Some(finding) = current.take() {
+                findings.push(finish(finding));
+            }
+            break;
         } else if let Some(finding) = current.as_mut() {
             finding.text.push_str(line.trim_end());
             finding.text.push('\n');
@@ -177,6 +186,11 @@ fn threat_of(word: &str) -> Option<String> {
 fn is_section_head(line: &str) -> bool {
     let head = line.trim_start_matches(|c: char| !c.is_alphanumeric());
     SECTION_HEADS.iter().any(|section| head.starts_with(section))
+}
+
+/// Whether `line` is the report's closing `STATUS:` line, which ends the message and so the last finding's text.
+fn is_status_line(line: &str) -> bool {
+    line.trim_start().starts_with(STATUS_KEY)
 }
 
 #[cfg(test)]
