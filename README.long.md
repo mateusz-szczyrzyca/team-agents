@@ -2541,11 +2541,14 @@ out of every run's reach. A missing document is not guessed at: the daemon asks 
 task, and the merge waits for the answer. A document that is too large or not UTF-8 does not start a check: the item waits.
 
 The checker's final message ends in a `SECURITY VERDICT:` line. `PASS` lets the merge go on. `BLOCK` holds the merge
-and tells the human, and the report is kept in the checker's task directory. Sending a blocked change back to its team
-(a fix pass with the findings) is not part of this version: a blocked item stays held. `ASK HUMAN`, or a report that cannot be read,
-writes a question to the checker's questions file, and the merge waits for the answer. Answer `a` (or `allow`) to merge
-the pull request; any other answer refuses it, and the pull request stays unmerged. Sending a refused pull request back to
-its team (a fix pass) is not part of this version either: it stays held until a later version delivers the fix pass.
+and the report is kept in the checker's task directory. The item goes back to its team as a fix pass: the lead must answer
+the checker's findings, and the human is told the pull request, the checker and the number of findings. The fix-pass limit
+of `[review] fix_passes` applies; at the limit the human is asked, as for a reviewer's request for changes. `ASK HUMAN`
+writes a question to the checker's questions file, and the merge waits for the answer. A report that cannot be read gets one
+correction run; if it is still unreadable, the same question is written. Answer `a` (or `allow`) to merge the pull request;
+any other answer refuses it, and the refused pull request goes back to its team as a fix pass with the checker's findings.
+A checker run that fails, is refused or waits too long is replaced by another agent; with no free agent the item waits, and
+`agent status` says so.
 
 A verdict belongs to the reviewed tip: when the approval is redone (a fix pass, a new review), the verdict goes with it,
 and the next approval asks for a new check. Commits that keep the approval, such as the harness's release commits, keep
