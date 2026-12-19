@@ -1258,6 +1258,61 @@ async fn a_checker_of_a_held_account_is_replaced_by_another_agent() {
     );
 }
 
+/// Makes the findings ledger of item `1.1` one of the rotating verification protocol.
+fn start_verifying_ledger(owner: &mut Owner) {
+    start_ledger(owner);
+    let mut team = owner.parts.state.team_mut(&team_id(0)).unwrap();
+    let mut item = team.item_mut("1.1".parse().unwrap()).unwrap();
+    *item.findings_mut().unwrap() = agent_core::state::Findings::verifying(agent_core::config::ReviewCount::TWO);
+}
+
+#[tokio::test]
+async fn a_refusal_at_the_fix_pass_limit_renews_the_budget_and_starts_a_fix_pass() {
+    let (mut owner, _sinks, _tip) = running_check_with("[review]\nfix_passes = 1").await;
+    start_verifying_ledger(&mut owner);
+    let located = owner.locate(&task(20)).unwrap();
+    owner
+        .security_ended(&task(20), &located, Some(BLOCK_REPORT))
+        .await
+        .unwrap();
+    assert!(matches!(item_1_1(&owner).phase(), ItemPhase::Fixing { .. }));
+    reapprove_after_fix(&mut owner);
+    {
+        let mut team = owner.parts.state.team_mut(&team_id(0)).unwrap();
+        let mut item = team.item_mut("1.1".parse().unwrap()).unwrap();
+        let mut check = item.security.clone().unwrap();
+        check.state = SecurityState::Running;
+        item.set_security_check(check);
+    }
+    owner
+        .security_ended(&task(20), &located, Some(BLOCK_REPORT))
+        .await
+        .unwrap();
+    let question = asked_question(&owner);
+
+    let request = AnswerRequest {
+        task: task(20),
+        number: question,
+        answers: answers(&[(1, "b")]),
+    };
+    let reply = owner.answer_request(&Client::Cli, request).await.unwrap();
+    let Ok(_) = reply else {
+        panic!("the human's answer is refused: {reply:?}");
+    };
+
+    let item = item_1_1(&owner);
+    assert!(matches!(item.phase(), ItemPhase::Fixing { .. }), "{:?}", item.phase());
+    assert_eq!(item.fix_passes().len(), 2, "the refusal starts a renewed fix pass");
+    assert_eq!(
+        item.findings()
+            .unwrap()
+            .verification()
+            .map(|context| context.extra_fix_passes),
+        Some(1),
+        "the refusal grants the configured fix passes again"
+    );
+}
+
 #[tokio::test]
 async fn a_second_fix_pass_prompt_names_the_finding_and_keeps_its_report() {
     let (mut owner, _sinks, _tip) = running_check().await;
