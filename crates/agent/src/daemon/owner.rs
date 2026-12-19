@@ -2433,6 +2433,7 @@ impl Owner {
         self.cancels.remove(&task);
         self.holds.remove(&task);
         if self.parts.state.find_task(&task).is_none() && !self.serving.contains_key(&task) {
+            self.discard_run_limit_hit(&task);
             self.pool_dispatch.run_teams.remove(&task);
             self.request_stops.remove(&task);
             return Ok(());
@@ -2440,6 +2441,7 @@ impl Owner {
         if self.parts.state.find_task(&task).is_none()
             && let Some(served) = self.serving.remove(&task)
         {
+            self.discard_run_limit_hit(&task);
             self.pool_dispatch.run_teams.remove(&task);
             self.request_stops.remove(&task);
             return self.settle_pool_worker_run(&task, &served, outcome);
@@ -2824,9 +2826,7 @@ impl Owner {
         let located = self.locate(task)?;
         self.keep_plan_out_of_delivery(task, &located).await;
         if let Err(refusal) = self.task_git.check(task) {
-            self.task_git.acknowledge(task);
-            self.release_watch(task);
-            return self.failed(task, refusal.failure_reason()).await;
+            return self.fail_task_git_refusal(task, refusal.failure_reason()).await;
         }
         self.attach_session(task, run.session.clone())?;
         self.remember_fix_message(task, &located, run.final_message.as_deref())?;
@@ -2978,16 +2978,14 @@ impl Owner {
             run.classified.end.clone()
         };
         let limit_hit = self.parts.engine.take_run_limit_hit(task);
-        if overruled.is_none() {
+        if overruled.is_some() {
+            self.clear_run_limit_hit_marker(task).await;
+        } else {
             let _entered = settle_span.enter();
             log_unusual_end(&end, limit_hit);
         }
         let stop_cause = self.stop_causes.get(task).copied();
-        let stop_kind = if matches!(settled, Settled::Hung) {
-            FinishStopKind::Hung
-        } else {
-            FinishStopKind::Other
-        };
+        let stop_kind = finish_stop_kind(&settled);
         let recorded_limit_hit = overruled.is_none().then_some(limit_hit).flatten();
         let input = EndRunRecordInput {
             task,
@@ -3052,6 +3050,37 @@ impl Owner {
             .await?;
         // After the report: the team has been told the task asks, as it is told for every end with questions.
         self.adopt_answers_saved_during_the_run(task).await
+    }
+
+    /// Cleans up and fails a finished run whose git boundary check refused it.
+    async fn fail_task_git_refusal(&mut self, task: &TaskId, reason: String) -> Result<(), OwnerError> {
+        self.discard_run_limit_hit(task);
+        self.task_git.acknowledge(task);
+        self.release_watch(task);
+        self.failed(task, reason).await
+    }
+
+    /// Drains any recorded cgroup limit hit for a run that will not reach [`Self::finish`].
+    fn discard_run_limit_hit(&self, task: &TaskId) {
+        if let Some(hit) = self.parts.engine.take_run_limit_hit(task) {
+            tracing::debug!(task = %task, limit_hit = %hit.message(), "discarded run limit hit on early exit");
+        }
+    }
+
+    /// Removes `tasks/<task>/run-limit-hit` when an overruled run must not report a cgroup limit hit in `agent status`.
+    async fn clear_run_limit_hit_marker(&self, task: &TaskId) {
+        let path = self.parts.store.home().task_run_limit_hit_file(task);
+        if let Err(error) = tokio::fs::remove_file(&path).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(
+                event = LogEvent::RunCgroupFailed.as_str(),
+                task = %task,
+                path = %path.display(),
+                error = %error,
+                "failed to remove run limit hit marker for overruled run"
+            );
+        }
     }
 
     /// Puts `message` on the bus for `recipient` under the harness's own name.
@@ -5659,9 +5688,32 @@ struct EndRunRecordInput<'a> {
     limit_hit: Option<agent_core::cgroup::RunLimitHit>,
 }
 
+/// Classifies whether a settled run ended from a watchdog hang for idle-cause reporting.
+const fn finish_stop_kind(settled: &Settled) -> FinishStopKind {
+    match settled {
+        Settled::Hung => FinishStopKind::Hung,
+        Settled::Status(_)
+        | Settled::Failed(_)
+        | Settled::Questions
+        | Settled::Paused(_)
+        | Settled::TurnLimit
+        | Settled::NoStatus { .. } => FinishStopKind::Other,
+    }
+}
+
+/// Appends `reason` to an agent-supplied failure message without losing the agent's own words.
+fn append_limit_reason(message: &str, reason: &str) -> String {
+    if message.trim().is_empty() {
+        reason.to_owned()
+    } else {
+        format!("{message}\n\n{reason}")
+    }
+}
+
 /// Applies a cgroup `limit_hit` to the `notice` settled for a finished run.
 ///
-/// Replaces a generic failure/no-status notice with [`Notice::RunLimitHit`], supplies one when a
+/// Replaces a generic no-status/run-failed notice with [`Notice::RunLimitHit`], appends the limit-hit sentence
+/// to [`Notice::Failed`] and [`Notice::FailedNoTool`] without dropping the agent's message, supplies a notice when a
 /// process-limit hit occurred on an otherwise silent run, and never overwrites a questions or pause notice.
 fn apply_limit_hit_notice(
     notice: Option<Notice>,
@@ -5676,9 +5728,13 @@ fn apply_limit_hit_notice(
             agent_core::cgroup::RunLimitHit::Processes { .. } => Some(Notice::RunLimitHit { reason }),
             agent_core::cgroup::RunLimitHit::Memory { .. } => None,
         },
-        Some(
-            Notice::NoStatus { .. } | Notice::Failed { .. } | Notice::FailedNoTool { .. } | Notice::RunFailed { .. },
-        ) => Some(Notice::RunLimitHit { reason }),
+        Some(Notice::Failed { message }) => Some(Notice::Failed {
+            message: append_limit_reason(&message, &reason),
+        }),
+        Some(Notice::FailedNoTool { message }) => Some(Notice::FailedNoTool {
+            message: append_limit_reason(&message, &reason),
+        }),
+        Some(Notice::NoStatus { .. } | Notice::RunFailed { .. }) => Some(Notice::RunLimitHit { reason }),
         Some(other) => Some(other),
     }
 }
