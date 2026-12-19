@@ -32,7 +32,7 @@ fn apply_limit_hit_notice_replaces_failure_notices_and_adds_process_limit_notice
         })
     );
 
-    // STATUS: FAILED with pids limit hit replaces Failed with RunLimitHit.
+    // STATUS: FAILED with pids limit hit keeps Notice::Failed and appends the limit-hit sentence.
     assert_eq!(
         apply_limit_hit_notice(
             Some(Notice::Failed {
@@ -40,8 +40,8 @@ fn apply_limit_hit_notice_replaces_failure_notices_and_adds_process_limit_notice
             }),
             process_hit,
         ),
-        Some(Notice::RunLimitHit {
-            reason: "the run reached its limit of 32 processes".to_owned(),
+        Some(Notice::Failed {
+            message: "fork failed\n\nthe run reached its limit of 32 processes".to_owned(),
         })
     );
 
