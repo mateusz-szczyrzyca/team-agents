@@ -229,7 +229,10 @@ pub(super) fn configure_only_agent(daemon: &Daemon, name: &str) {
     let config = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
         &path,
-        config.replace("check = \"always\"", &format!("check = \"always\"\nagents = [\"{name}\"]")),
+        config.replace(
+            "check = \"always\"",
+            &format!("check = \"always\"\nagents = [\"{name}\"]"),
+        ),
     )
     .unwrap();
 }
@@ -293,7 +296,10 @@ async fn a_security_checker_runs_in_the_round_of_its_check() {
         .clone();
     let rounds = rounds_for(&owner.parts.state, &checker, Some(&Why::Security)).unwrap();
     assert_eq!(rounds, vec![round]);
-    assert_eq!(owner.run_permit_of(&checker, &rounds).await.unwrap(), RunPermit::Allowed);
+    assert_eq!(
+        owner.run_permit_of(&checker, &rounds).await.unwrap(),
+        RunPermit::Allowed
+    );
 }
 
 #[tokio::test]
@@ -305,7 +311,12 @@ async fn a_document_of_exactly_the_limit_is_copied() {
         .ask_security_checks(&team_id(0), &mut Look::default())
         .await
         .unwrap();
-    let copy = std::fs::read(daemon.home.task_dir(&checker_of(&owner, "1.1")).join("security-threats.md"));
+    let copy = std::fs::read(
+        daemon
+            .home
+            .task_dir(&checker_of(&owner, "1.1"))
+            .join("security-threats.md"),
+    );
     assert!(matches!(&copy, Ok(bytes) if bytes.len() == DOCUMENT_BYTES), "{copy:?}");
 }
 
