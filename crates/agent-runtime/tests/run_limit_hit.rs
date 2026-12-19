@@ -279,7 +279,7 @@ exec "$@"
 
         // Second run: fake CLI checks that the stale marker was cleared before/while running, then waits until cancelled.
         let active_check = dir.path().join("marker-absent-while-active");
-        let _ = install_script_cli(
+        drop(install_script_cli(
             dir.path(),
             "run-cli.sh",
             &format!(
@@ -287,7 +287,7 @@ exec "$@"
                 marker_path.display(),
                 active_check.display()
             ),
-        );
+        ));
         let cancel = CancellationToken::new();
         let cancel_clone = cancel.clone();
         let active_check_wait = active_check.clone();
