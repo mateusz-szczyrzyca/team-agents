@@ -215,8 +215,9 @@ impl Owner {
     }
 
     /// The status `task` goes to after the human answered its questions `number` in `file`: when those are its question
-    /// after the last step, stopped for `b` or the recommendation — and a member's work is given to its lead — or queued
-    /// for `a`; queued for any other questions.
+    /// after the last step, stopped for `b` or the recommendation — and a member's work is given to its lead only when
+    /// the lead can use it (an integration team whose lead runs without a sandbox); otherwise the task stops and its item
+    /// waits for the human — or queued for `a`; queued for any other questions.
     ///
     /// # Errors
     /// [`OwnerError`] when the task is gone.
@@ -232,7 +233,9 @@ impl Owner {
             .map(|(status, _)| status)
     }
 
-    /// What follows the human's answer to a question, together with the idle cause when it stops the task.
+    /// What follows the human's answer to a question, together with the idle cause when it stops the task: a member's
+    /// work is owed to its lead only when the lead can use it (`Owner::lead_can_use_work`); otherwise the cause is
+    /// `Stopped(Human)` and nothing is owed.
     ///
     /// # Errors
     /// [`OwnerError`] when the task is gone.
@@ -326,34 +329,33 @@ impl Owner {
             return Ok((TaskStatus::Queued, None));
         }
         let reason = found.member.renewals().map(agent_core::state::Renewals::reason);
-        let lead_can_use_work = self.lead_can_use_work(found.team);
+        let owed = reason.filter(|_| located.role == Role::Member && self.lead_can_use_work(found.team));
         let at = self.after_last_run(task)?;
         let answer = last_step_answer(file.entries().first().and_then(Entry::verdict));
         log_decision("last_step_answer", &task.as_str(), &format!("{answer:?}"));
         match answer {
             LastStepAnswer::OnceMore => Ok((TaskStatus::Queued, None)),
             LastStepAnswer::Stop => {
-                let cause = self.last_step_stop_cause(task, located, reason, lead_can_use_work, at)?;
+                let cause = self.last_step_stop_cause(task, owed, at)?;
                 Ok((TaskStatus::Stopped, Some(cause)))
             }
         }
     }
 
-    /// The idle cause of a task stopped by the last-step answer: a member's work is owed to its lead in the state, which
-    /// is saved with the answer, when the lead can use it, so that a restart before the lead is told tells it all the
-    /// same; otherwise the task is stopped by the human.
+    /// The idle cause of a task stopped by the last-step answer: when `owed` is the trouble of a member whose lead can
+    /// use its work, the work is owed to its lead in the state, which is saved with the answer, so that a restart before
+    /// the lead is told tells it all the same; otherwise the task is stopped by the human.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the task is gone or the state cannot record the owed work; the stop answer then fails and
+    /// the task is not stopped with a wrong cause.
     fn last_step_stop_cause(
         &mut self,
         task: &TaskId,
-        located: &Located,
-        reason: Option<Trouble>,
-        lead_can_use_work: bool,
+        owed: Option<Trouble>,
         at: Timestamp,
     ) -> Result<agent_core::state::IdleCause, OwnerError> {
-        if located.role == Role::Member
-            && lead_can_use_work
-            && let Some(trouble) = reason
-        {
+        if let Some(trouble) = owed {
             self.parts.state.owe_lead(task, trouble, at)?;
             Ok(agent_core::state::IdleCause::WorkToLead)
         } else {
