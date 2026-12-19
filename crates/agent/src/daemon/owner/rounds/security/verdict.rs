@@ -37,6 +37,17 @@ pub(super) fn report_pass(progress: &ItemProgress) -> u32 {
 /// How many correction runs an unreadable report gets before the human is asked: one.
 const SECURITY_CORRECTIONS: u32 = 1;
 
+/// What came of sending an approved item back to fix its security checker's findings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SendBack {
+    /// The item went back to its team as a new fix pass.
+    Started,
+    /// The fix-pass limit is reached.
+    Limit,
+    /// No member of the team can fix the item.
+    NoMember,
+}
+
 impl Owner {
     /// Takes the final message of the security checker `task` whose run ended with `STATUS: DONE`: the verdict is saved,
     /// recorded on the item and acted on. A report that cannot be read is put to the human as a question.
@@ -94,18 +105,24 @@ impl Owner {
                 let reason = format!("{} finding(s); the change is not merged as it is", findings.len());
                 self.settle(located, id, &check, SecurityState::Blocked, "block", findings.len())
                     .await?;
-                let started = self.send_back_for_security(located, id, &check, &pr, &findings, now)?;
-                if started {
-                    let look = self.fixing_look(located, id)?;
-                    self.finish_look(&located.team, look).await?;
-                    return self.notify_security(&pulls, located, &pr, task, &reason, now);
-                }
-                // No fix pass can start (the limit is reached, or no member can fix): the human decides, as for a
-                // reviewer's request for changes at the limit. Answer `a` merges; any other answer holds the item.
-                let asking = format!(
-                    "the checker blocks the change with {} finding(s), and no fix pass can start",
-                    findings.len()
-                );
+                let asking = match self.send_back_for_security(located, id, &check, &pr, &findings, now)? {
+                    SendBack::Started => {
+                        let look = self.fixing_look(located, id)?;
+                        self.finish_look(&located.team, look).await?;
+                        return self.notify_security(&pulls, located, &pr, task, &reason, now);
+                    }
+                    // No fix pass can start (the limit is reached, or no member can fix): the human decides, as for a
+                    // reviewer's request for changes at the limit. Answer `a` merges; any other answer renews the
+                    // fix-pass allowance and starts the pass when one is configured.
+                    SendBack::Limit => format!(
+                        "the checker blocks the change with {} finding(s), and the fix-pass limit is reached",
+                        findings.len()
+                    ),
+                    SendBack::NoMember => format!(
+                        "the checker blocks the change with {} finding(s), and no member of the team can fix it",
+                        findings.len()
+                    ),
+                };
                 let asked = Asking {
                     id,
                     pr: &pr,
@@ -270,7 +287,7 @@ impl Owner {
 
     /// Sends the item `id` back to fix the `findings` its security checker of `check` reported: they are recorded as the
     /// item's review findings, and the item goes to its team to fix them. Nothing starts at the fix-pass limit, or when no
-    /// member can fix; the caller tells the human then. The item must be approved. Returns whether the fix pass started.
+    /// member can fix; the caller tells the human then. The item must be approved.
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be changed.
@@ -282,9 +299,9 @@ impl Owner {
         pr: &PullRequest,
         findings: &[SecurityFinding],
         now: Timestamp,
-    ) -> Result<bool, OwnerError> {
+    ) -> Result<SendBack, OwnerError> {
         let (Some(task), Some(agent)) = (check.task.clone(), check.agent.clone()) else {
-            return Ok(false);
+            return Ok(SendBack::NoMember);
         };
         let team = self
             .parts
@@ -304,11 +321,11 @@ impl Owner {
             .map_or(0, |context| context.extra_fix_passes);
         let limit = policy.fix_passes.saturating_add(extra);
         if count(progress.review_requested_fix_passes()) >= limit {
-            return Ok(false);
+            return Ok(SendBack::Limit);
         }
         let passes = count(progress.review_requested_fix_passes());
         let Some((assignee, branch)) = self.fix_assignment(&located.team, id, pr)? else {
-            return Ok(false);
+            return Ok(SendBack::NoMember);
         };
         let reviewer: InvestigatorName = agent.as_str().parse()?;
         let review = Review {
@@ -354,7 +371,7 @@ impl Owner {
         tracing::info!(event = LogEvent::ItemPhaseChanged.as_str(), team = %located.team, item = %id,
             phase = "fixing", pr = %pr.number, task = %task,
             "a security check's block sends the item back to fix its findings");
-        Ok(true)
+        Ok(SendBack::Started)
     }
 
     /// The look of a fix pass that has just started on item `id`: it carries the item's status change to the event
@@ -433,12 +450,51 @@ impl Owner {
             .load_review_report(&task, pr.number, pass)
             .await?;
         let findings = refused_findings(text.as_deref());
-        if self.send_back_for_security(located, id, &check, &pr, &findings, now)? {
+        let mut outcome = self.send_back_for_security(located, id, &check, &pr, &findings, now)?;
+        if outcome == SendBack::Limit {
+            // The human refused the checker's question at the fix-pass limit: that answer renews the allowance by the
+            // configured fix passes, as an answer to a reviewer's question at the limit does.
+            let policy = self
+                .parts
+                .state
+                .team(&located.team)
+                .map(|team| RoundPolicy::new(team.merge(), self.parts.settings.config.review()))
+                .ok_or_else(|| OwnerError::LostTeam {
+                    team: located.team.clone(),
+                })?;
+            if policy.fix_passes > 0 {
+                {
+                    let mut team_mut = self
+                        .parts
+                        .state
+                        .team_mut(&located.team)
+                        .ok_or_else(|| OwnerError::LostTeam {
+                            team: located.team.clone(),
+                        })?;
+                    let mut item = team_mut.item_mut(id).ok_or_else(|| OwnerError::LostItem {
+                        team: located.team.clone(),
+                        item: id,
+                    })?;
+                    if item.findings().is_none() {
+                        item.start_findings();
+                    }
+                    if let Some(context) = item.findings_mut().and_then(|ledger| ledger.verification_mut()) {
+                        context.extra_fix_passes = context.extra_fix_passes.saturating_add(policy.fix_passes);
+                    }
+                }
+                outcome = self.send_back_for_security(located, id, &check, &pr, &findings, now)?;
+            }
+        }
+        if outcome == SendBack::Started {
             let look = self.fixing_look(located, id)?;
             return self.finish_look(&located.team, look).await;
         }
         if let Some(pulls) = self.pulls.clone() {
-            let reason = "the change is refused, and no fix pass can start";
+            let reason = match outcome {
+                SendBack::Limit => "the change is refused, and the fix-pass limit is reached",
+                SendBack::NoMember => "the change is refused, and no member of the team can fix it",
+                SendBack::Started => "the change is refused",
+            };
             self.notify_security(&pulls, located, &pr, &task, reason, now)?;
         }
         Ok(())

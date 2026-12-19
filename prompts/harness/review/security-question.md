@@ -6,7 +6,7 @@
 {{findings}}
 
 a) allow — the pull request is merged as approved
-b) refuse — the pull request is not merged: it goes back to its team as a fix pass with the checker's findings; when no fix pass is left, it stays held
+b) refuse — the pull request is not merged: it goes back to its team as a fix pass with the checker's findings; at the fix-pass limit, a refusal renews the allowance when fix passes are configured and starts the pass
    any answer other than a) refuses it too
 
 **Recommended:** b) — the checker could not say the change is safe (the harness)

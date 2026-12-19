@@ -263,6 +263,8 @@ impl Owner {
                 .await?;
             let review = prepared.reviews().first().ok_or(PublishError::Lost)?;
             let task = &review.task;
+            // A new check gets its own correction run even when the checker's task is reused from an earlier check.
+            self.watch.bounces.remove(task);
             let directory = self.parts.store.home().task_dir(task);
             tokio::fs::create_dir_all(&directory)
                 .await
