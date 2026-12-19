@@ -1936,3 +1936,99 @@ async fn a_removal_skips_missing_worker_directories_without_leaving_an_error() {
         removal.left_behind
     );
 }
+
+#[tokio::test]
+async fn a_removal_refuses_an_in_flight_pool_worker_without_force() {
+    use agent_core::kinds::Role;
+
+    let state = pair_state();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let _files = make_team_files(&daemon, dir.path(), &state, 1);
+    let team0 = team_id(0);
+    let worker_task = task(20);
+    record_history_runs(&daemon, dir.path(), &[(&team0, &worker_task, Role::Worker, 1)]);
+    let worker_task_dir = daemon.home.task_dir(&worker_task);
+    let worker_records_dir = daemon.home.records_dir(&worker_task);
+    std::fs::create_dir_all(&worker_task_dir).unwrap();
+    std::fs::write(worker_task_dir.join("run.log"), "in-flight worker\n").unwrap();
+    std::fs::create_dir_all(&worker_records_dir).unwrap();
+    std::fs::write(worker_records_dir.join("record.json"), "{\"active\":true}\n").unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.in_flight.insert(worker_task.clone());
+    owner.pool_dispatch.run_teams.insert(worker_task.clone(), team0.clone());
+
+    let failure = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team0.clone(),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .expect_err("non-forced removal must refuse an in-flight pool worker");
+
+    assert_eq!(failure.kind, FailureKind::Conflict);
+    assert!(daemon.state().team(&team0).is_some(), "the team must remain in state");
+    assert!(
+        worker_task_dir.join("run.log").is_file(),
+        "the in-flight worker's task directory must be preserved"
+    );
+    assert!(
+        worker_records_dir.join("record.json").is_file(),
+        "the in-flight worker's records directory must be preserved"
+    );
+}
+
+#[tokio::test]
+async fn forced_removal_stops_and_joins_an_in_flight_pool_worker_before_deleting_its_files() {
+    use agent_core::kinds::Role;
+    use agent_runtime::run::RunVerdict;
+    use tokio_util::sync::CancellationToken;
+
+    let state = pair_state();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let _files = make_team_files(&daemon, dir.path(), &state, 1);
+    let team0 = team_id(0);
+    let worker_task = task(20);
+    record_history_runs(&daemon, dir.path(), &[(&team0, &worker_task, Role::Worker, 1)]);
+    let worker_task_dir = daemon.home.task_dir(&worker_task);
+    let worker_records_dir = daemon.home.records_dir(&worker_task);
+    std::fs::create_dir_all(&worker_task_dir).unwrap();
+    std::fs::write(worker_task_dir.join("run.log"), "in-flight worker\n").unwrap();
+    std::fs::create_dir_all(&worker_records_dir).unwrap();
+    std::fs::write(worker_records_dir.join("record.json"), "{\"active\":true}\n").unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let cancel = CancellationToken::new();
+    let wait_cancel = cancel.clone();
+    let handle = owner.runs.spawn(async move {
+        wait_cancel.cancelled().await;
+        Ok(RunVerdict::Interrupted { session: None })
+    });
+    owner.running.insert(handle.id(), worker_task.clone());
+    owner.in_flight.insert(worker_task.clone());
+    owner.cancels.insert(worker_task.clone(), cancel.clone());
+    owner.pool_dispatch.run_teams.insert(worker_task.clone(), team0.clone());
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team0.clone(),
+                force: true,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(cancel.is_cancelled(), "forced removal must cancel the pool worker");
+    assert_eq!(removal.stopped, vec![worker_task.clone()]);
+    assert!(!owner.in_flight.contains(&worker_task));
+    assert!(!worker_task_dir.exists());
+    assert!(!worker_records_dir.exists());
+    assert!(daemon.state().team(&team0).is_none());
+}
