@@ -148,3 +148,23 @@ fn a_failed_base_gate_fix_pass_drops_the_security_check() {
         .unwrap();
     assert_eq!(progress.security, None);
 }
+
+#[test]
+fn the_documented_security_wire_shape_matches_an_item() {
+    let example = r#"{"tip":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","task":null,"agent":null,"state":{"state":"asking_human","question":1}}"#;
+    assert!(include_str!("../../../../../../docs/state.md").contains(example));
+    let mut progress = ItemProgress::new(item("1.1"), ItemMark::Open);
+    progress.security = Some(SecurityCheckState {
+        tip: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".parse().unwrap(),
+        task: None,
+        agent: None,
+        state: SecurityState::AskingHuman {
+            question: NonZeroU32::MIN,
+        },
+    });
+    let wire = serde_json::to_value(progress).unwrap();
+    assert_eq!(
+        wire.get("security"),
+        Some(&serde_json::from_str::<serde_json::Value>(example).unwrap())
+    );
+}

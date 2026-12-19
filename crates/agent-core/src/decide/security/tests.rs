@@ -155,3 +155,72 @@ fn asking_human_waits() {
 
     assert_eq!(step, SecurityStep::Wait);
 }
+
+#[test]
+fn paths_mode_checks_a_touched_diff_like_always() {
+    let tip = commit_id();
+    assert_eq!(next(SecurityCheck::Paths, true, &tip, None), SecurityStep::Start);
+    for (state, expected) in [
+        (SecurityState::Running, SecurityStep::Wait),
+        (SecurityState::Passed, SecurityStep::Merge),
+        (SecurityState::Skipped, SecurityStep::Merge),
+        (SecurityState::Blocked, SecurityStep::FixPass),
+        (
+            SecurityState::AskingHuman {
+                question: NonZeroU32::MIN,
+            },
+            SecurityStep::Wait,
+        ),
+        (SecurityState::Allowed, SecurityStep::Merge),
+        (SecurityState::Refused, SecurityStep::FixPass),
+    ] {
+        let mut current = SecurityCheckState {
+            tip: tip.clone(),
+            task: None,
+            agent: None,
+            state,
+        };
+        assert_eq!(next(SecurityCheck::Paths, true, &tip, Some(&current)), expected);
+        current.tip = other_commit_id();
+        assert_eq!(
+            next(SecurityCheck::Paths, true, &tip, Some(&current)),
+            SecurityStep::Start
+        );
+    }
+}
+
+#[test]
+fn paths_mode_records_skip_for_an_untouched_diff_with_another_verdict() {
+    let tip = commit_id();
+    for state in [
+        SecurityState::Running,
+        SecurityState::Passed,
+        SecurityState::Blocked,
+        SecurityState::AskingHuman {
+            question: NonZeroU32::MIN,
+        },
+        SecurityState::Allowed,
+        SecurityState::Refused,
+    ] {
+        let current = SecurityCheckState {
+            tip: tip.clone(),
+            task: None,
+            agent: None,
+            state,
+        };
+        assert_eq!(
+            next(SecurityCheck::Paths, false, &tip, Some(&current)),
+            SecurityStep::Skip
+        );
+    }
+    let stale = SecurityCheckState {
+        tip: other_commit_id(),
+        task: None,
+        agent: None,
+        state: SecurityState::Skipped,
+    };
+    assert_eq!(
+        next(SecurityCheck::Paths, false, &tip, Some(&stale)),
+        SecurityStep::Skip
+    );
+}

@@ -63,6 +63,8 @@ fn a_security_checker_is_not_counted_as_a_reviewer() {
     use crate::status::ReviewVerdict;
 
     let mut team = team(1);
+    team.add_reviewer(member(21, inv("inv-codex"))).unwrap();
+    team.add_reviewer(member(22, inv("inv-gemini"))).unwrap();
     drive(&mut team, "1.2", PhaseKind::InReview);
     {
         let mut progress = team.item_mut(item("1.2")).unwrap();
@@ -81,6 +83,13 @@ fn a_security_checker_is_not_counted_as_a_reviewer() {
     }
     let before = team.item(item("1.2")).unwrap().clone();
     assert_eq!(team.add_security_checker(member(8, inv("inv-security"))), Ok(()));
+    assert_eq!(
+        team.reviewers()
+            .iter()
+            .map(|member| (member.task(), member.role()))
+            .collect::<Vec<_>>(),
+        vec![(&task(21), None), (&task(22), None), (&task(8), Some(Role::Security))]
+    );
     let after = team.item(item("1.2")).unwrap();
     assert_eq!(after, &before);
     let ItemPhase::InReview { reviews, .. } = after.phase() else {
