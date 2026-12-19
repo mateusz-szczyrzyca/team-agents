@@ -454,7 +454,8 @@ async fn github_pulls(owner: &Owner) -> crate::daemon::owner::rounds::Pulls {
 }
 
 /// The report of a checker that asks the human, with the one finding it names.
-const ASK_REPORT: &str = "SECURITY VERDICT: ASK HUMAN\n\nFINDING S1 [T1] crates/agent/src/x.rs:3\nunclear\n\nSTATUS: DONE\n";
+const ASK_REPORT: &str =
+    "SECURITY VERDICT: ASK HUMAN\n\nFINDING S1 [T1] crates/agent/src/x.rs:3\nunclear\n\nSTATUS: DONE\n";
 
 /// The question number the checker of the approved item asks the human with.
 fn asked_question(owner: &Owner) -> std::num::NonZeroU32 {
@@ -477,7 +478,10 @@ fn answered(answer: &str) -> agent_core::questions::QuestionsFile {
 async fn ask_human_writes_the_question_and_holds_the_merge() {
     let (mut owner, _sinks, tip) = running_check().await;
     let located = owner.locate(&task(20)).unwrap();
-    owner.security_ended(&task(20), &located, Some(ASK_REPORT)).await.unwrap();
+    owner
+        .security_ended(&task(20), &located, Some(ASK_REPORT))
+        .await
+        .unwrap();
 
     assert!(!owner.security_merge_ready(&team_id(0), &["1.1".parse().unwrap()], &tip));
     let question = asked_question(&owner);
@@ -488,7 +492,10 @@ async fn ask_human_writes_the_question_and_holds_the_merge() {
 async fn allow_merges() {
     let (mut owner, _sinks, tip) = running_check().await;
     let located = owner.locate(&task(20)).unwrap();
-    owner.security_ended(&task(20), &located, Some(ASK_REPORT)).await.unwrap();
+    owner
+        .security_ended(&task(20), &located, Some(ASK_REPORT))
+        .await
+        .unwrap();
     let question = asked_question(&owner);
 
     owner
@@ -503,7 +510,10 @@ async fn allow_merges() {
 async fn any_other_answer_refuses() {
     let (mut owner, _sinks, tip) = running_check().await;
     let located = owner.locate(&task(20)).unwrap();
-    owner.security_ended(&task(20), &located, Some(ASK_REPORT)).await.unwrap();
+    owner
+        .security_ended(&task(20), &located, Some(ASK_REPORT))
+        .await
+        .unwrap();
     let question = asked_question(&owner);
 
     owner
@@ -532,13 +542,28 @@ async fn a_missing_document_tells_the_human_once() {
         .await
         .unwrap();
 
-    let notice = notices.try_recv().expect("the human is told that the document is missing");
-    assert!(notice.notification.body().contains("is missing at"), "{:?}", notice.notification);
+    let notice = notices
+        .try_recv()
+        .expect("the human is told that the document is missing");
+    assert!(
+        notice.notification.body().contains("is missing at"),
+        "{:?}",
+        notice.notification
+    );
     assert!(notices.try_recv().is_err(), "the human is told once");
-    assert!(check_of_or_none(&owner).is_none(), "the item waits: no check is started");
+    assert!(
+        check_of_or_none(&owner).is_none(),
+        "the item waits: no check is started"
+    );
 }
 
 /// The security check of the approved item `1.1`, if it has one.
 fn check_of_or_none(owner: &Owner) -> Option<agent_core::state::SecurityCheckState> {
-    owner.parts.state.team(&team_id(0))?.item("1.1".parse().ok()?)?.security.clone()
+    owner
+        .parts
+        .state
+        .team(&team_id(0))?
+        .item("1.1".parse().ok()?)?
+        .security
+        .clone()
 }
