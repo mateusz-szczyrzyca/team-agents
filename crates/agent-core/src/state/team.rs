@@ -872,9 +872,9 @@ impl Team {
     /// Adds an outside investigator as a security checker, independently of review passes.
     ///
     /// # Errors
-    /// ReviewerProblem if the investigator belongs to the crew, is duplicated, or reuses a task.
-    pub fn add_security_checker(&mut self, _member: Member) -> Result<(), ReviewerProblem> {
-        Err(ReviewerProblem::CrewRole { role: Role::Security })
+    /// [`ReviewerProblem`] if the investigator belongs to the crew, is duplicated, or reuses a task.
+    pub fn add_security_checker(&mut self, member: Member) -> Result<(), ReviewerProblem> {
+        self.add_reviewer(member.with_role(Role::Security))
     }
 
     /// Adds a reviewer.
