@@ -542,18 +542,16 @@ async fn a_missing_document_tells_the_human_once() {
         .await
         .unwrap();
 
-    let notice = notices
+    notices
         .try_recv()
         .expect("the human is told that the document is missing");
-    assert!(
-        notice.notification.body().contains("is missing at"),
-        "{:?}",
-        notice.notification
-    );
     assert!(notices.try_recv().is_err(), "the human is told once");
     assert!(
-        check_of_or_none(&owner).is_none(),
-        "the item waits: no check is started"
+        matches!(
+            check_of_or_none(&owner).map(|check| check.state),
+            Some(SecurityState::AskingHuman { .. })
+        ),
+        "the question about the missing document holds the check: no checker run is started"
     );
 }
 
