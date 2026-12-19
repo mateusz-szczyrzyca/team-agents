@@ -236,6 +236,8 @@ pub enum LogEvent {
     PlanCheckNotJudged,
     /// The reviews of a pull request are asked for.
     ReviewsRequested,
+    /// An independent investigator starts the security check of an approved pull request.
+    SecurityCheckStarted,
     /// A reviewer's report comes when no review waits for it: it is kept or left out, and changes nothing.
     ReviewReportLate,
     /// A notification for the human is delivered.
@@ -549,6 +551,7 @@ impl LogEvent {
             | Self::PlanCheckLockBusy
             | Self::GithubStepResumed
             | Self::ReviewsRequested
+            | Self::SecurityCheckStarted
             | Self::ReviewReportLate
             | Self::NotificationSent
             | Self::QuestionsFileOpened

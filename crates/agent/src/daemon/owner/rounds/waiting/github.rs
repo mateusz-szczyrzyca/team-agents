@@ -49,6 +49,7 @@ pub(in crate::daemon::owner) fn outlook_of(error: &super::super::PublishError) -
         | PublishError::Commit(_)
         | PublishError::Path { .. }
         | PublishError::Description { .. }
+        | PublishError::SecurityDocument { .. }
         | PublishError::Origin(_)
         | PublishError::Store(_)
         | PublishError::Text(_)

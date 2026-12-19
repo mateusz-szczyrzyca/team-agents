@@ -20,6 +20,8 @@ pub(in crate::daemon) enum Why {
     Delegated(Box<DelegationRequest>),
     /// A reviewer is asked for the review of a pull request; the request is what its prompt says.
     Review,
+    /// An independent investigator checks the security of an approved pull request.
+    Security,
     /// The reviewers asked for changes: the lead is given the fix pass; the findings are what its prompt says.
     FixPass,
     /// GitHub refused to merge an approved pull request for a conflict: the lead is given the merge of the base or the
@@ -138,6 +140,7 @@ pub(in crate::daemon) fn shape_for_plan(
         None
         | Some(
             Why::Review
+            | Why::Security
             | Why::FixPass
             | Why::MergeConflict
             | Why::AskHuman

@@ -70,6 +70,7 @@ pub(super) fn rounds_for(state: &State, task: &TaskId, why: Option<&Why>) -> Res
         }
         Some(
             Why::FixPass
+            | Why::Security
             | Why::MergeConflict
             | Why::AskHuman
             | Why::Checks
@@ -89,6 +90,7 @@ pub(super) fn rounds_for(state: &State, task: &TaskId, why: Option<&Why>) -> Res
         }
         Some(
             Why::Woken
+            | Why::Security
             | Why::Assigned(_)
             | Why::FixPass
             | Why::MergeConflict

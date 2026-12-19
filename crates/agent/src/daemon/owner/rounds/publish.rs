@@ -2825,6 +2825,7 @@ impl Owner {
                     | PublishError::Commit(_)
                     | PublishError::Path { .. }
                     | PublishError::Description { .. }
+                    | PublishError::SecurityDocument { .. }
                     | PublishError::Origin(_)
                     | PublishError::Store(_)
                     | PublishError::Text(_)
