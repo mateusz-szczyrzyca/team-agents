@@ -95,3 +95,6 @@ mod scenarios;
 
 #[path = "events.rs"]
 pub(in crate::daemon::owner::rounds) mod events;
+
+#[path = "request.rs"]
+mod request;

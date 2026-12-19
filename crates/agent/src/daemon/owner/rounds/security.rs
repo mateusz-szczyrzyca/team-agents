@@ -15,6 +15,9 @@ use super::{Look, PublishError};
 use crate::daemon::review::security_checker;
 use crate::daemon::team::Why;
 
+/// File name of the threat document copied into a checker's task directory.
+pub(super) const SECURITY_DOCUMENT: &str = "security-threats.md";
+
 /// Maximum UTF-8 threat document size, limiting memory read from the configured file.
 const DOCUMENT_BYTES: usize = 1024 * 1024;
 
@@ -83,7 +86,7 @@ impl Owner {
                             path: directory.clone(),
                             source,
                         })?;
-                    replace_text_file(&directory.join("security-threats.md"), &document.text, 0o600).await?;
+                    replace_text_file(&directory.join(SECURITY_DOCUMENT), &document.text, 0o600).await?;
                     let mut state = self.parts.state.clone();
                     for member in prepared.members() {
                         state.add_reviewer(team, member.clone().with_role(Role::Security))?;
