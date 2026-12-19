@@ -1148,6 +1148,116 @@ async fn fix_pass_prompt(owner: &Owner) -> String {
     }
 }
 
+/// An owner with `daemon`'s home and a running security check `task(20)` of `inv-1`.
+async fn running_check_in(
+    daemon: &Daemon,
+) -> (Owner, crate::daemon::owner::fixture::Sinks, agent_core::state::CommitId) {
+    let (mut owner, sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(github_pulls(&owner).await);
+    let tip: agent_core::state::CommitId = "0123456789012345678901234567890123456789".parse().unwrap();
+    owner
+        .parts
+        .state
+        .add_reviewer(
+            &team_id(0),
+            crate::fixtures::member(20, crate::fixtures::investigator("inv-1")).with_role(Role::Security),
+        )
+        .unwrap();
+    {
+        let (_, mut checker) = owner.parts.state.find_task_mut(&task(20)).unwrap();
+        checker.transition(TaskStatus::Running).unwrap();
+    }
+    owner
+        .parts
+        .state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .item_mut("1.1".parse().unwrap())
+        .unwrap()
+        .set_security_check(agent_core::state::SecurityCheckState {
+            tip: tip.clone(),
+            task: Some(task(20)),
+            agent: Some("inv-1".parse().unwrap()),
+            state: SecurityState::Running,
+        });
+    (owner, sinks, tip)
+}
+
+#[tokio::test]
+async fn a_refused_checker_is_replaced_by_another_agent() {
+    let daemon = approved("always");
+    daemon.configure("[investigators.inv-2]\ncli = \"claude\"\n[replacement]\nlimit_retries = 0\n");
+    let (mut owner, _sinks, _tip) = running_check_in(&daemon).await;
+    {
+        let (_, mut checker) = owner.parts.state.find_task_mut(&task(20)).unwrap();
+        checker.begin_run(crate::fixtures::run(20), at(0), None).unwrap();
+        checker
+            .end_run(
+                at(1),
+                agent_core::state::RunEnd::QuotaExhausted { resets_at: None },
+            )
+            .unwrap();
+        checker.transition(TaskStatus::Paused).unwrap();
+    }
+    owner.parts.state.record_limit_refusals(task(20), 1);
+
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+
+    let second = check_of(&owner);
+    assert_eq!(second.state, SecurityState::Running);
+    assert_ne!(second.task, Some(task(20)), "the refused checker is replaced");
+    assert_eq!(
+        second.agent.as_ref().map(agent_core::ids::AgentName::as_str),
+        Some("inv-2"),
+        "the replacement is another agent"
+    );
+}
+
+#[tokio::test]
+async fn a_checker_of_a_held_account_is_replaced_by_another_agent() {
+    let daemon = approved("always");
+    daemon.configure("[investigators.inv-2]\ncli = \"claude\"\n");
+    let path = daemon.config_file();
+    let config = std::fs::read_to_string(&path).unwrap();
+    let config = config.replace(
+        "[investigators.inv-1]\ncli = \"claude\"\n",
+        "[investigators.inv-1]\ncli = \"claude\"\naccount = \"inv-account\"\n",
+    );
+    std::fs::write(
+        &path,
+        format!("{config}\n[accounts.inv-account]\nowner = \"inv\"\nhold_at = 0.5\n"),
+    )
+    .unwrap();
+    let (mut owner, _sinks, _tip) = running_check_in(&daemon).await;
+    {
+        let (_, mut checker) = owner.parts.state.find_task_mut(&task(20)).unwrap();
+        checker.transition(TaskStatus::Paused).unwrap();
+    }
+    let now = agent_core::state::Timestamp::now(&owner.parts.clock).unwrap();
+    let until = agent_core::state::Timestamp::from_utc(now.as_utc() + time::Duration::days(5)).unwrap();
+    owner
+        .parts
+        .state
+        .record_account_hold("inv-account".parse().unwrap(), Some(until));
+
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+
+    let second = check_of(&owner);
+    assert_eq!(second.state, SecurityState::Running);
+    assert_ne!(second.task, Some(task(20)), "the held checker is replaced");
+    assert_eq!(
+        second.agent.as_ref().map(agent_core::ids::AgentName::as_str),
+        Some("inv-2"),
+        "the replacement is another agent"
+    );
+}
+
 #[tokio::test]
 async fn a_second_fix_pass_prompt_names_the_finding_and_keeps_its_report() {
     let (mut owner, _sinks, _tip) = running_check().await;
