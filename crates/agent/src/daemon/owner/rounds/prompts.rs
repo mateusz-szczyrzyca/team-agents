@@ -14,7 +14,7 @@ use agent_core::plan::Plan;
 use agent_core::prompt::{AutopilotPrompt, HarnessPrompt, Variables, VariablesError};
 use agent_core::state::{
     CommitId, Findings, ItemPhase, ItemProgress, MergeConflict, PrNumber, PullRequest, QuestionState, Review,
-    ReviewOutcome, TaskRef, Timestamp,
+    ReviewOutcome, SecurityState, TaskRef, Timestamp,
 };
 use agent_runtime::autopilot_prompts::{AutopilotPrompts, RenderAutopilotTextError};
 use agent_runtime::git::{CommitIdentity, Git, GitError, Revision};
@@ -1274,7 +1274,7 @@ fn security_request(
     let task = found.member.task();
     let Some((item, check)) = team.items().iter().find_map(|progress| {
         let check = progress.security.as_ref()?;
-        (check.task.as_ref() == Some(task)).then_some((progress, check))
+        (check.task.as_ref() == Some(task) && check.state == SecurityState::Running).then_some((progress, check))
     }) else {
         return Ok(None);
     };
