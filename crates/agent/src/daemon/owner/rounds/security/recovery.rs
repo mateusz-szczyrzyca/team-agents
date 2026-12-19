@@ -9,7 +9,7 @@ use agent_core::state::{SecurityCheckState, SecurityState};
 use agent_core::status::TaskStatus;
 
 #[tokio::test]
-async fn a_queued_checker_of_a_running_check_recovers_its_wake_up() {
+async fn a_running_check_is_released_again_after_a_restart() {
     let mut state = team_state();
     state
         .add_reviewer(&team_id(0), member(20, investigator("inv-1")).with_role(Role::Security))
