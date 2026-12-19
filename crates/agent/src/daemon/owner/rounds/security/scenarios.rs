@@ -95,3 +95,46 @@ async fn the_checker_is_not_a_crew_member_nor_a_reviewer_of_the_last_pass() {
         assert_eq!(owner.parts.state, before, "{name}");
     }
 }
+
+#[tokio::test]
+async fn a_settled_check_of_the_reviewed_tip_is_not_started_again() {
+    let daemon = approved("always");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    let checker = owner
+        .parts
+        .state
+        .team(&team_id(0))
+        .unwrap()
+        .item("1.1".parse().unwrap())
+        .unwrap()
+        .security
+        .as_ref()
+        .unwrap()
+        .task
+        .clone()
+        .unwrap();
+    {
+        let (_, mut member) = owner.parts.state.find_task_mut(&checker).unwrap();
+        member.transition(agent_core::status::TaskStatus::Running).unwrap();
+        member.transition(agent_core::status::TaskStatus::Waiting).unwrap();
+    }
+    {
+        let mut team = owner.parts.state.team_mut(&team_id(0)).unwrap();
+        let mut item = team.item_mut("1.1".parse().unwrap()).unwrap();
+        let mut check = item.security.clone().unwrap();
+        check.state = SecurityState::Passed;
+        item.set_security_check(check);
+    }
+    let before = owner.parts.state.clone();
+    let reasons = owner.reasons.clone();
+    let mut look = Look::default();
+    let result = owner.ask_security_checks(&team_id(0), &mut look).await;
+    assert!(matches!(&result, Ok(())), "{result:?}");
+    assert_eq!(owner.parts.state, before);
+    assert_eq!(owner.reasons, reasons);
+    assert!(!look.changed);
+}
