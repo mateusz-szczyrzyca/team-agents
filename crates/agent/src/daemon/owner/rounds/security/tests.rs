@@ -783,3 +783,29 @@ async fn any_other_answer_refuses_and_starts_a_fix_pass() {
     };
     assert_eq!(recorded.finding.place, "crates/agent/src/x.rs:3");
 }
+
+#[tokio::test]
+async fn an_unreadable_report_gets_one_correction_then_asks_the_human() {
+    let (mut owner, _sinks, _tip) = running_check().await;
+    let located = owner.locate(&task(20)).unwrap();
+
+    owner
+        .security_ended(&task(20), &located, Some("a report without a verdict"))
+        .await
+        .unwrap();
+
+    assert_eq!(check_of(&owner).state, SecurityState::Running);
+    let status = owner.parts.state.find_task(&task(20)).unwrap().member.status();
+    assert_eq!(status, TaskStatus::Queued, "the checker is asked to correct its report");
+
+    owner
+        .security_ended(&task(20), &located, Some("a second report without a verdict"))
+        .await
+        .unwrap();
+
+    assert!(
+        matches!(check_of(&owner).state, SecurityState::AskingHuman { .. }),
+        "{:?}",
+        check_of(&owner).state
+    );
+}
