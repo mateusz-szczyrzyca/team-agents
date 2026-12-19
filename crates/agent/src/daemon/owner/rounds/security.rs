@@ -1,12 +1,13 @@
 //! Starting independent security checks of approved items.
 
+use agent_core::config::RepoName;
 use agent_core::config::SecurityCheck;
 use agent_core::decide::security::{SecurityStep, next};
 use agent_core::decide::wait::Obligation;
 use agent_core::ids::{BranchName, ItemId, RoundId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
-use agent_core::state::{CommitId, ItemPhase, SecurityCheckState, SecurityState, Timestamp};
+use agent_core::state::{CommitId, ItemPhase, ItemProgress, PullRequest, SecurityCheckState, SecurityState, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::git::{Git, Revision};
 use agent_runtime::text_file::{ReplaceError, read_text_file, replace_text_file};
@@ -24,7 +25,8 @@ pub(super) const SECURITY_DOCUMENT: &str = "security-threats.md";
 const DOCUMENT_BYTES: usize = 1024 * 1024;
 
 impl Owner {
-    /// Starts security checks of approved items whose reviewed tip has no verdict.
+    /// Starts the security checks of approved items whose reviewed tip has no verdict, and records the checks the
+    /// paths policy skips.
     pub(super) async fn ask_security_checks(&mut self, team: &TeamId, look: &mut Look) -> Result<(), PublishError> {
         let policy = self.parts.settings.config.security().check();
         if policy == SecurityCheck::Off {
@@ -36,134 +38,190 @@ impl Owner {
             let Some(tip) = git.reviewed_tip(&pr.branch).await? else {
                 continue;
             };
-            // Only the paths mode reads the diff: the other modes check every approved tip.
-            let touches = match policy {
-                SecurityCheck::Paths => {
-                    let base = self
-                        .parts
-                        .settings
-                        .config
-                        .repo(&lead.repo)
-                        .ok_or(PublishError::Lost)?
-                        .base_branch
-                        .clone();
-                    self.touches_security_paths(&git, &base, &tip).await?
-                }
-                SecurityCheck::Always | SecurityCheck::Off => true,
-            };
+            let touches = self.touches_for_policy(policy, &lead.repo, &git, &tip).await?;
             for id in items {
-                let item = self
-                    .parts
-                    .state
-                    .team(team)
-                    .and_then(|team| team.item(id))
-                    .ok_or(PublishError::Lost)?;
-                if !matches!(item.phase(), ItemPhase::Approved { .. }) {
-                    continue;
-                }
-                match next(policy, touches, &tip, item.security.as_ref()) {
-                    SecurityStep::Start => {}
-                    SecurityStep::Skip => {
-                        let now = Timestamp::now(&self.parts.clock).map_err(OwnerError::from)?;
-                        self.parts
-                            .state
-                            .team_mut(team)
-                            .ok_or(PublishError::Lost)?
-                            .item_mut(id)
-                            .ok_or(PublishError::Lost)?
-                            .set_security_check(SecurityCheckState {
-                                tip: tip.clone(),
-                                task: None,
-                                agent: None,
-                                state: SecurityState::Skipped,
-                            });
-                        self.parts.state.record_activities(now);
-                        look.changed = true;
-                        let round = self.security_round_of(team, id)?;
-                        tracing::info!(event = LogEvent::SecurityCheckSkipped.as_str(), team = %team, round = %round,
-                            pr = %pr.number, tip = %tip,
-                            "a security check is skipped: its diff touches no path of the security paths");
-                        continue;
-                    }
+                match self.security_step(team, id, policy, touches, &tip)? {
+                    SecurityStep::Start => self.launch_security_check(team, id, &pr, &tip, look).await?,
+                    SecurityStep::Skip => self.skip_security_check(team, id, &pr, &tip, look)?,
                     SecurityStep::NotAsked
                     | SecurityStep::Wait
                     | SecurityStep::Merge
                     | SecurityStep::FixPass
-                    | SecurityStep::AskHuman => continue,
-                }
-                let now = Timestamp::now(&self.parts.clock).map_err(OwnerError::from)?;
-                let round = self.security_round_of(team, id)?;
-                let Some(checker) = security_checker(&self.parts.state, &self.parts.settings.config, team, id, now)
-                else {
-                    // No free checker: the round waits for one, and the next look asks again.
-                    self.watch.waits.insert(round, Obligation::FreeSecurityChecker);
-                    continue;
-                };
-                let source = self
-                    .parts
-                    .store
-                    .home()
-                    .root()
-                    .join(self.parts.settings.config.security().document());
-                let Some(document) = read_text_file(&source, DOCUMENT_BYTES).await.map_err(|source_error| {
-                    PublishError::SecurityDocument {
-                        path: source,
-                        source: source_error,
-                    }
-                })?
-                else {
-                    continue;
-                };
-                let mut prepared = Prepared::default();
-                let result = async {
-                    self.prepare_reviewer(&git, &lead, checker, &tip, now, &mut prepared)
-                        .await?;
-                    let review = prepared.reviews().first().ok_or(PublishError::Lost)?;
-                    let task = &review.task;
-                    let directory = self.parts.store.home().task_dir(task);
-                    tokio::fs::create_dir_all(&directory)
-                        .await
-                        .map_err(|source| ReplaceError::Write {
-                            path: directory.clone(),
-                            source,
-                        })?;
-                    replace_text_file(&directory.join(SECURITY_DOCUMENT), &document.text, 0o600).await?;
-                    let mut state = self.parts.state.clone();
-                    for member in prepared.members() {
-                        state.add_reviewer(team, member.clone().with_role(Role::Security))?;
-                    }
-                    state
-                        .team_mut(team)
-                        .ok_or(PublishError::Lost)?
-                        .item_mut(id)
-                        .ok_or(PublishError::Lost)?
-                        .set_security_check(SecurityCheckState {
-                            tip: tip.clone(),
-                            task: Some(task.clone()),
-                            agent: Some(review.reviewer.as_str().parse()?),
-                            state: SecurityState::Running,
-                        });
-                    state.record_activities(now);
-                    let previous = std::mem::replace(&mut self.parts.state, state);
-                    if let Err(error) = self.release(task, Why::Security, look) {
-                        self.parts.state = previous;
-                        return Err(error.into());
-                    }
-                    self.watch.waits.remove(&round);
-                    look.changed = true;
-                    tracing::info!(event = LogEvent::SecurityCheckStarted.as_str(), team = %team, round = %round,
-                        task = %task, agent = %review.reviewer, pr = %pr.number, tip = %tip,
-                        "an investigator starts the security check of an approved pull request");
-                    Ok::<(), PublishError>(())
-                }
-                .await;
-                if let Err(error) = result {
-                    self.undo(&git, prepared.made()).await;
-                    return Err(error);
+                    | SecurityStep::AskHuman => {}
                 }
             }
         }
         Ok(())
+    }
+
+    /// The next security step of the approved item `id`: nothing for an item that is not approved.
+    fn security_step(
+        &self,
+        team: &TeamId,
+        id: ItemId,
+        policy: SecurityCheck,
+        touches: bool,
+        tip: &CommitId,
+    ) -> Result<SecurityStep, PublishError> {
+        let item = self
+            .parts
+            .state
+            .team(team)
+            .and_then(|team| team.item(id))
+            .ok_or(PublishError::Lost)?;
+        if !matches!(item.phase(), ItemPhase::Approved { .. }) {
+            return Ok(SecurityStep::NotAsked);
+        }
+        Ok(next(policy, touches, tip, item.security.as_ref()))
+    }
+
+    /// Whether the check of `policy` applies to the tip: only the paths mode reads the diff against the base branch
+    /// of `repo`, and the other modes check every approved tip.
+    async fn touches_for_policy(
+        &self,
+        policy: SecurityCheck,
+        repo: &RepoName,
+        git: &Git,
+        tip: &CommitId,
+    ) -> Result<bool, PublishError> {
+        match policy {
+            SecurityCheck::Paths => {
+                let base = self
+                    .parts
+                    .settings
+                    .config
+                    .repo(repo)
+                    .ok_or(PublishError::Lost)?
+                    .base_branch
+                    .clone();
+                self.touches_security_paths(git, &base, tip).await
+            }
+            SecurityCheck::Always | SecurityCheck::Off => Ok(true),
+        }
+    }
+
+    /// Records the security check of the approved item `id` as skipped at `tip`, and logs it.
+    fn skip_security_check(
+        &mut self,
+        team: &TeamId,
+        id: ItemId,
+        pr: &PullRequest,
+        tip: &CommitId,
+        look: &mut Look,
+    ) -> Result<(), PublishError> {
+        let now = Timestamp::now(&self.parts.clock).map_err(OwnerError::from)?;
+        let round = self.security_round_of(team, id)?;
+        self.parts
+            .state
+            .team_mut(team)
+            .ok_or(PublishError::Lost)?
+            .item_mut(id)
+            .ok_or(PublishError::Lost)?
+            .set_security_check(SecurityCheckState {
+                tip: tip.clone(),
+                task: None,
+                agent: None,
+                state: SecurityState::Skipped,
+            });
+        self.parts.state.record_activities(now);
+        look.changed = true;
+        tracing::info!(event = LogEvent::SecurityCheckSkipped.as_str(), team = %team, round = %round,
+            pr = %pr.number, tip = %tip,
+            "a security check is skipped: its diff touches no path of the security paths");
+        Ok(())
+    }
+
+    /// Starts the security check of the approved item `id` at `tip`: a free checker gets a worktree at the tip and the
+    /// document, and the round waits for it. Nothing starts when no checker or no readable document is there.
+    async fn launch_security_check(
+        &mut self,
+        team: &TeamId,
+        id: ItemId,
+        pr: &PullRequest,
+        tip: &CommitId,
+        look: &mut Look,
+    ) -> Result<(), PublishError> {
+        let lead = self.lead_of(team)?;
+        let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
+        let now = Timestamp::now(&self.parts.clock).map_err(OwnerError::from)?;
+        let round = self.security_round_of(team, id)?;
+        let Some(checker) = security_checker(&self.parts.state, &self.parts.settings.config, team, id, now) else {
+            // No free checker: the round waits for one, and the next look asks again.
+            self.watch.waits.insert(round, Obligation::FreeSecurityChecker);
+            return Ok(());
+        };
+        let source = self
+            .parts
+            .store
+            .home()
+            .root()
+            .join(self.parts.settings.config.security().document());
+        let Some(document) =
+            read_text_file(&source, DOCUMENT_BYTES)
+                .await
+                .map_err(|source_error| PublishError::SecurityDocument {
+                    path: source,
+                    source: source_error,
+                })?
+        else {
+            return Ok(());
+        };
+        let mut prepared = Prepared::default();
+        let result = async {
+            self.prepare_reviewer(&git, &lead, checker, tip, now, &mut prepared)
+                .await?;
+            let review = prepared.reviews().first().ok_or(PublishError::Lost)?;
+            let task = &review.task;
+            let directory = self.parts.store.home().task_dir(task);
+            tokio::fs::create_dir_all(&directory)
+                .await
+                .map_err(|source| ReplaceError::Write {
+                    path: directory.clone(),
+                    source,
+                })?;
+            replace_text_file(&directory.join(SECURITY_DOCUMENT), &document.text, 0o600).await?;
+            let mut state = self.parts.state.clone();
+            for member in prepared.members() {
+                state.add_reviewer(team, member.clone().with_role(Role::Security))?;
+            }
+            state
+                .team_mut(team)
+                .ok_or(PublishError::Lost)?
+                .item_mut(id)
+                .ok_or(PublishError::Lost)?
+                .set_security_check(SecurityCheckState {
+                    tip: tip.clone(),
+                    task: Some(task.clone()),
+                    agent: Some(review.reviewer.as_str().parse()?),
+                    state: SecurityState::Running,
+                });
+            state.record_activities(now);
+            let previous = std::mem::replace(&mut self.parts.state, state);
+            if let Err(error) = self.release(task, Why::Security, look) {
+                self.parts.state = previous;
+                return Err(error.into());
+            }
+            self.watch.waits.remove(&round);
+            look.changed = true;
+            tracing::info!(event = LogEvent::SecurityCheckStarted.as_str(), team = %team, round = %round,
+                task = %task, agent = %review.reviewer, pr = %pr.number, tip = %tip,
+                "an investigator starts the security check of an approved pull request");
+            Ok::<(), PublishError>(())
+        }
+        .await;
+        if let Err(error) = result {
+            self.undo(&git, prepared.made()).await;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Whether the approved item `progress` has a security check whose checker runs.
+    pub(in crate::daemon::owner) fn security_check_running(progress: &ItemProgress) -> bool {
+        progress
+            .security
+            .as_ref()
+            .is_some_and(|check| check.state == SecurityState::Running)
     }
 
     /// The round of the approved item `id` of `team`, which waits for its security check.
