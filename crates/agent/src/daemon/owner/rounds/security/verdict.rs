@@ -6,11 +6,11 @@ use std::num::NonZeroU32;
 use agent_core::decide::round::RoundPolicy;
 use agent_core::decide::security::answer_allows;
 use agent_core::ids::InvestigatorName;
-use agent_core::review_findings::{Finding, Report, Severity};
 use agent_core::ids::{ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::questions::QuestionsFile;
+use agent_core::review_findings::{Finding, Report, Severity};
 use agent_core::security_verdict::{self, SecurityFinding, SecurityReport, SecurityReportProblem, SecurityVerdict};
 use agent_core::state::{
     IdleCause, ItemPhase, PullRequest, Review, ReviewOutcome, SecurityCheckState, SecurityState, StopCause, Timestamp,
@@ -21,10 +21,10 @@ use agent_runtime::process::error_chain;
 use super::super::super::{Located, Owner, OwnerError};
 use super::super::{Look, Pulls};
 use crate::daemon::merge::count;
-use crate::daemon::team::Why;
 use crate::daemon::owner::rounds::AutopilotNotice;
 use crate::daemon::owner::start::next_number;
 use crate::daemon::owner::{Asked, QuestionOrigin};
+use crate::daemon::team::Why;
 
 /// The pass a security checker's report is kept under: one report per pull request in this part, so the pass is the
 /// first one.
@@ -367,7 +367,11 @@ impl Owner {
         else {
             return Ok(());
         };
-        let text = self.parts.store.load_review_report(&task, pr.number, SECURITY_PASS).await?;
+        let text = self
+            .parts
+            .store
+            .load_review_report(&task, pr.number, SECURITY_PASS)
+            .await?;
         let findings = match text.as_deref().map(security_verdict::parse) {
             Some(Ok(report)) if !report.findings.is_empty() => report.findings,
             Some(Ok(_) | Err(_)) | None => vec![SecurityFinding {
