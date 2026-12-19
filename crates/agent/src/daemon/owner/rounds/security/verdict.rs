@@ -197,14 +197,12 @@ impl Owner {
         // other status is left as it is, and the question still waits in the file.
         match self.member_mut(&task)?.1.status() {
             TaskStatus::Running | TaskStatus::Waiting => self.move_to(&task, &located.team, status, &mut events)?,
-            // A checker whose run never started (its document cannot be read) stops with the question on it.
-            TaskStatus::Queued => self.move_idle(
-                &task,
-                &located.team,
-                TaskStatus::Stopped,
-                IdleCause::Stopped(StopCause::Human),
-                &mut events,
-            )?,
+            // A checker whose run never started (its document cannot be read) takes the question's status through the
+            // legal transitions, without a run: Queued -> Running -> status. Its question then waits for the human.
+            TaskStatus::Queued => {
+                self.move_to(&task, &located.team, TaskStatus::Running, &mut events)?;
+                self.move_to(&task, &located.team, status, &mut events)?;
+            }
             TaskStatus::Stopped
             | TaskStatus::Questions
             | TaskStatus::Paused
