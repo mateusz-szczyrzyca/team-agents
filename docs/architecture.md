@@ -393,13 +393,15 @@ item (the hand-over); this part counts and shows.
 
 **After the last step** (`daemon/owner/last_step.rs`): when a run would fail a task that was handed over before, or a
 coordinator holding the item of a stopped member, the daemon writes the task's next questions file from
-`harness/run/notice-last-step.md` instead, records its number with `State::ask_after_last_step` (in the member's
+`harness/run/notice-last-step.md` (or `harness/run/notice-last-step-no-lead.md` for a member whose lead cannot use its
+work) instead, records its number with `State::ask_after_last_step` (in the member's
 `renewals`, with the boundary of a new session) and settles the run as one that asked questions; a file the state does
 not record is removed again and the task fails as before. Whether to ask is decided by `decide::last_step::after_last_step`
 (mode, role, asked before, held before, a stopped member's work), the answer by `decide::last_step::last_step_answer`:
 `a` queues the task, which starts briefed in that new session; any other answer — `b`, `ok`, free text — stops it, and
-a member's work is owed to its lead as above. A task is asked so only once, and never in mode `off`. The open question
-is in the state, so a restart while it waits keeps it, and its answer still does what it says.
+a member's work is owed to its lead only when the lead can use it (an integration team whose lead runs without a
+sandbox); otherwise nothing is owed and the item waits for the human. A task is asked so only once, and never in mode
+`off`. The open question is in the state, so a restart while it waits keeps it, and its answer still does what it says.
 
 **The watchdog** is the engine's: a run whose output files show no change for `[watchdog] hang_minutes` is stopped (its
 whole process group, `SIGTERM` then `SIGKILL`) and classified as a hang unless the provider refused it. **A pause** is

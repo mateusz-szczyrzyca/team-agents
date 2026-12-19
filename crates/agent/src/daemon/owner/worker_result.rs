@@ -65,6 +65,11 @@ impl Checking {
     pub(super) fn task(&self) -> &TaskId {
         &self.pending.worker_task
     }
+
+    /// The team the checked request belongs to.
+    pub(super) fn team(&self) -> &TeamId {
+        &self.pending.team
+    }
 }
 
 /// What reading a request and the worker's worktree came to.

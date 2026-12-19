@@ -9,6 +9,21 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.393.0 · agent-core 0.328.0 — 19.12.2026 — PR #1019
+
+### Bug fixes
+- [agent] [agent-core] Stopping a member after its last step in a one-PR-per-item team, or with a sandboxed lead, no longer hands its work to a lead that cannot use it; the task is stopped and the item waits for the human.
+
+## agent 0.392.0 — 19.12.2026 — PR #1017
+
+### Bug fixes
+- [agent] Removing a team, by `agent remove` or as idle, also deletes the task directories of the pool workers that worked for it; before, they stayed in `tasks/` for good.
+
+## agent-core 0.327.0 — 19.12.2026 — PR #1020
+
+### Enhancements
+- [agent-core] The harness reads a security checker's answer in a fixed form — `SECURITY VERDICT: PASS`, `ASK HUMAN` or `BLOCK`, each finding as `FINDING S<n> [T<n>] <file>:<line>` — and has the texts of the security check's request, correction and question; no run is asked for a security check by this version.
+
 ## agent-core 0.326.0 — 19.12.2026 — PR #1021
 
 ### Configuration
