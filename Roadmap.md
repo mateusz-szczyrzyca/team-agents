@@ -77,8 +77,8 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 | Runs and takeovers | #473, #293, #201, #226, #216 |
 | Rounds | #462, #418, #407, #466, #202, #204, #454 |
 | Questions | #211 (two parts), #298, #199 |
-| Workers | #1007 (an item's worker steps held back by an earlier item's requests; fix in PR #1010), #1012 (a team's removal leaves its workers' task directories) |
-| To close after a live check | #509 (PR #693, #701), #847 (a live step check that reuses the warm build) |
+| Workers | #1012 (a team's removal leaves its workers' task directories) |
+| To close after a live check | #509 (PR #693, #701), #847 (a live step check that reuses the warm build), #1007 (PR #1010: an item change gives its worker steps) |
 
 # Future
 
