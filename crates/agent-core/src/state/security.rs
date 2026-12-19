@@ -1,6 +1,6 @@
 //! Security check state: whether a pull request passed review and what came next.
 //!
-//! Stored in the state as the `security` field of a team.
+//! Stored in the optional `security` field of an item.
 
 use serde::{Deserialize, Serialize};
 
@@ -13,12 +13,11 @@ use crate::state::values::CommitId;
 pub struct SecurityCheckState {
     /// The commit ID the check was asked for.
     pub tip: CommitId,
-    /// The task the pull request belongs to; `None` means the task was deleted.
+    /// The checker's task, absent before a checker is assigned.
     pub task: Option<TaskId>,
-    /// The investigator assigned to the check; `None` means any free investigator.
+    /// The assigned investigator, absent before a checker is assigned.
     pub agent: Option<AgentName>,
     /// What the check found or is doing.
-    #[serde(flatten)]
     pub state: SecurityState,
 }
 

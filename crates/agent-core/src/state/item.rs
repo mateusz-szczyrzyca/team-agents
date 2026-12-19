@@ -567,6 +567,9 @@ struct ItemProgressWireRef<'a> {
     /// The last gate result for this item, if the gate has run.
     #[serde(skip_serializing_if = "Option::is_none")]
     gate: Option<&'a GateResult>,
+    /// The verdict for the reviewed tip, omitted until a check is asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    security: Option<&'a crate::state::SecurityCheckState>,
     /// The numbered protocol, absent for rounds opened by an earlier daemon.
     #[serde(skip_serializing_if = "Option::is_none")]
     findings: Option<&'a Findings>,
@@ -619,6 +622,7 @@ impl Serialize for ItemProgress {
             fix_passes: &self.fix_passes,
             base_gate_fix_passes: &self.base_gate_fix_passes,
             gate: self.gate.as_ref(),
+            security: self.security.as_ref(),
             findings: self.findings.as_ref(),
             merge_passes: self.merge_passes,
             conflict_verifications: self.conflict_verifications,
@@ -706,6 +710,9 @@ struct ItemProgressWire {
     /// See [`ItemProgress`]; absent until the gate has run.
     #[serde(default)]
     gate: Option<GateResult>,
+    /// The security check, absent in older state.
+    #[serde(default)]
+    security: Option<crate::state::SecurityCheckState>,
     /// See [`ItemProgress`]; old rounds keep the verdict-only protocol.
     #[serde(default)]
     findings: Option<Findings>,
@@ -788,7 +795,7 @@ impl<'de> Deserialize<'de> for ItemProgress {
             fix_passes: wire.fix_passes,
             base_gate_fix_passes: wire.base_gate_fix_passes,
             gate: wire.gate,
-            security: None,
+            security: wire.security,
             findings: wire.findings,
             merge_passes: wire.merge_passes,
             conflict_verifications: wire.conflict_verifications,
@@ -1742,6 +1749,7 @@ impl ItemProgress {
             }
             .into());
         };
+        self.security = None;
         self.conflict_verifications = self.conflict_verifications.saturating_add(1);
         self.phase = ItemPhase::InReview {
             pr: pr.clone(),
@@ -1794,6 +1802,7 @@ impl ItemProgress {
         }
         let left = std::mem::replace(&mut self.phase, next);
         if let (ItemPhase::InReview { reviews, .. }, PhaseKind::Fixing) = (left, to) {
+            self.security = None;
             self.fix_passes.push(FixPass { requested_by: reviews });
         }
         Ok(())
