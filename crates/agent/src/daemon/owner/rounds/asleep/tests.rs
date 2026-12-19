@@ -335,3 +335,155 @@ async fn the_quiet_time_counts_from_the_end_of_the_last_reviewer_run() {
         AsleepStep::WakeLead
     );
 }
+
+#[tokio::test]
+async fn a_team_is_not_asleep_while_the_harness_runs_its_gate() {
+    use crate::daemon::owner::rounds::publish::OwnGate;
+
+    let t0 = at(0);
+    let state = sleeping_crew(t0);
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let (_, answer) = tokio::sync::oneshot::channel();
+    owner.watch.own_gates.insert(
+        task(1),
+        OwnGate::Running {
+            tip: "0123456789abcdef0123456789abcdef01234567".parse().unwrap(),
+            retry: false,
+            answer,
+        },
+    );
+
+    let found = owner.look_at_sleep(&team_id(0)).unwrap();
+
+    assert_eq!(found.quiet_since, None);
+    assert!(found.statuses.contains(&TaskStatus::Running));
+}
+
+#[tokio::test]
+async fn a_team_whose_own_gate_ran_can_be_asleep() {
+    use crate::daemon::owner::rounds::publish::OwnGate;
+
+    let t0 = at(0);
+    let state = sleeping_crew(t0);
+    let daemon = Daemon::new(&state, None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.watch.own_gates.insert(
+        task(1),
+        OwnGate::Ran {
+            tip: "0123456789abcdef0123456789abcdef01234567".parse().unwrap(),
+            retry: false,
+        },
+    );
+
+    let found = owner.look_at_sleep(&team_id(0)).unwrap();
+
+    assert_eq!(found.quiet_since, Some(t0));
+}
+
+async fn owner_with_pulls(
+    state: &agent_core::state::State,
+) -> (
+    crate::daemon::owner::fixture::Daemon,
+    Owner,
+    crate::daemon::owner::fixture::Sinks,
+    Pulls,
+) {
+    use crate::daemon::owner::fixture::Daemon;
+
+    let daemon = Daemon::new(state, None);
+    let secrets = daemon.home.root().join("secrets.toml");
+    std::fs::write(&secrets, "github_token = \"ghp_test_token_0123\"\n").unwrap();
+    std::fs::set_permissions(&secrets, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let (owner, sinks) = daemon.bare_owner().await;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = owner.parts.settings.config.language();
+    let pulls = Pulls::new(
+        std::sync::Arc::new(
+            agent_runtime::autopilot_prompts::AutopilotPrompts::load(&root, language)
+                .await
+                .unwrap(),
+        ),
+        std::sync::Arc::new(
+            agent_runtime::checks_prompts::ChecksPrompts::load(&root, language)
+                .await
+                .unwrap(),
+        ),
+        &owner.parts.settings,
+    )
+    .unwrap()
+    .unwrap();
+    (daemon, owner.with_pulls(pulls.clone()), sinks, pulls)
+}
+
+#[tokio::test]
+async fn a_queued_own_gate_wakes_no_lead() {
+    use crate::daemon::owner::fixture::LogEvents;
+    use crate::daemon::owner::rounds::publish::OwnGate;
+    use crate::daemon::owner::teams::Look;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    for woken in [0, ASLEEP_WAKES] {
+        let t0 = at(0);
+        let mut state = sleeping_crew(t0);
+        {
+            use agent_core::status::RunOutcome;
+
+            let mut team = state.team_mut(&team_id(0)).unwrap();
+            let (_, mut reviewer) = team.find_mut(&task(4)).unwrap();
+            reviewer.begin_run(crate::fixtures::run(4), t0, None).unwrap();
+            reviewer.transition(TaskStatus::Running).unwrap();
+            reviewer
+                .end_run(
+                    t0,
+                    RunEnd::Reported {
+                        outcome: RunOutcome::Sleeping,
+                    },
+                )
+                .unwrap();
+            reviewer.transition(TaskStatus::Waiting).unwrap();
+        }
+        let (daemon, mut owner, _sinks, pulls) = owner_with_pulls(&state).await;
+        let (_, answer) = tokio::sync::oneshot::channel();
+        owner.watch.own_gates.insert(
+            task(1),
+            OwnGate::Running {
+                tip: "0123456789abcdef0123456789abcdef01234567".parse().unwrap(),
+                retry: false,
+                answer,
+            },
+        );
+        for _ in 0..woken {
+            owner.parts.state.escalations_mut().count_asleep_wake(team_id(0));
+        }
+        let (notices, mut deliveries) = tokio::sync::mpsc::channel(8);
+        owner.parts.notices = notices;
+        daemon.clock.advance(time::Duration::minutes(10));
+        let logs = LogEvents::default();
+        {
+            let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+            owner
+                .wake_sleeping_team(&pulls, &team_id(0), &mut Look::default())
+                .await
+                .unwrap();
+        }
+
+        let asleep_logs: Vec<_> = logs
+            .named("checks_decided")
+            .into_iter()
+            .filter(|row| row.get("outcome").map(String::as_str) == Some("team_asleep"))
+            .collect();
+        assert!(asleep_logs.is_empty(), "woken {woken}: {asleep_logs:?}");
+        assert!(
+            matches!(
+                deliveries.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ),
+            "woken {woken}: a notice was queued"
+        );
+        let notices = std::fs::read_dir(daemon.home.notifications_dir())
+            .map(|entries| entries.collect::<Result<Vec<_>, _>>().unwrap())
+            .unwrap_or_default();
+        assert!(notices.is_empty(), "woken {woken}: notice files were written");
+    }
+}

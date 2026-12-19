@@ -17,6 +17,7 @@ use agent_runtime::notify::{MAX_BODY_BYTES, MAX_TITLE_BYTES};
 use super::super::teams::Look;
 use super::super::{Owner, OwnerError};
 use super::delivered;
+use super::publish::OwnGate;
 use super::{Announcement, AutopilotNotice, Lead, PublishError, Pulls};
 use crate::daemon::team::Why;
 
@@ -236,8 +237,12 @@ impl Owner {
                 }
             })
             .collect();
+        let own_gate_running = roster
+            .iter()
+            .any(|(_, member)| matches!(self.watch.own_gates.get(member.task()), Some(OwnGate::Running { .. })));
         let worker_running = self.watch.requests.keeps_awake(team_id);
-        let quiet_since = if worker_running {
+        let awake = worker_running || own_gate_running;
+        let quiet_since = if awake {
             None
         } else {
             ended.and_then(|times| times.into_iter().max()).map(|quiet| {
@@ -253,7 +258,7 @@ impl Owner {
                 .iter()
                 .map(|(_, member)| member.status())
                 .chain(team.reviewers().iter().map(Member::status))
-                .chain(worker_running.then_some(TaskStatus::Running))
+                .chain(awake.then_some(TaskStatus::Running))
                 .collect(),
             tasks: roster
                 .iter()
