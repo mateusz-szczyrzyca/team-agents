@@ -1107,3 +1107,67 @@ async fn unmarked_step_stays_without_worker_paths() {
     assert_eq!(owner.parts.bus.helper_dump(&task(2)).await.unwrap().len(), 0);
     assert!(!daemon.home.records_dir(&task(2)).join("worker-steps.json").exists());
 }
+
+#[tokio::test]
+async fn a_finished_request_of_an_earlier_item_does_not_hold_back_the_same_step_number() {
+    let (daemon, dispatcher) = setup(true, 2);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+    let first = owner.parts.bus.helper_dump(&task(2)).await.unwrap().remove(0);
+    owner
+        .parts
+        .bus
+        .helper_set(
+            first.id,
+            &DelegationUpdate {
+                status: Some(DelegationStatus::Done),
+                task: None,
+                summary: Some("The earlier item's step is done".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+    // The holder rated it while it worked on the earlier item: an unrated result would refuse every new request.
+    owner
+        .parts
+        .bus
+        .helper_rate(
+            first.id,
+            agent_runtime::agentbus::HelperVerdict::Used,
+            "Used as it came",
+        )
+        .await
+        .unwrap();
+    // The holder moved to the next item: the harness forgot the step records and kept the floor (#1007).
+    let directory = daemon.home.records_dir(&task(2));
+    for name in [
+        "worker-step-claims.json",
+        "worker-steps.json",
+        "worker-step-notices.json",
+        "worker-step-returns.json",
+    ] {
+        match std::fs::remove_file(directory.join(name)) {
+            Ok(()) => {}
+            // Not every record exists after one assignment; the next item starts without all of them.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("cannot remove {name}: {error}"),
+        }
+    }
+    std::fs::write(
+        directory.join("worker-step-floor.json"),
+        format!(r#"{{"request":{}}}"#, first.id.number()),
+    )
+    .unwrap();
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    assert_eq!(
+        requests.iter().map(|r| r.step).collect::<Vec<_>>(),
+        vec![Some("1.1".parse().unwrap()), Some("1.1".parse().unwrap())]
+    );
+    assert!(
+        matches!(record(&daemon).steps.get(&"1.1".parse().unwrap()), Some(WorkerStep::Out { request, .. }) if request.0 == requests[1].id.number())
+    );
+}

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use agent_core::config::{Program, RepoName};
 use agent_core::decide::worker_steps::{
-    self, RefusedSteps, ReturnDelivery, WorkerStep, WorkerStepNotices, WorkerStepReturns, WorkerSteps,
+    self, RefusedSteps, RequestFloor, ReturnDelivery, WorkerStep, WorkerStepNotices, WorkerStepReturns, WorkerSteps,
 };
 use agent_core::ids::{AgentName, RoundId, TaskId, TeamId};
 use agent_core::kinds::Role;
@@ -21,6 +21,9 @@ use agent_runtime::process::error_chain;
 use agent_runtime::text_file::{read_text_file, replace_text_file};
 
 use super::{Owner, OwnerError, item_line_of_task};
+
+/// The task's record of the highest request of an earlier item ([`RequestFloor`]).
+const REQUEST_FLOOR: &str = "worker-step-floor.json";
 
 /// Why assignment facts cannot be read or retained.
 #[derive(Debug, thiserror::Error)]
@@ -140,6 +143,8 @@ impl Owner {
             }
             None => remove_record(refusals).await?,
         }
+        // The earlier item's requests stay on the bus under step numbers the new plan reuses (#1007).
+        self.raise_request_floor(task, &directory).await?;
         // The claims go first: a claim left without its record would adopt the old plan's request again.
         for name in [
             "worker-step-claims.json",
@@ -148,6 +153,34 @@ impl Owner {
             "worker-step-returns.json",
         ] {
             remove_record(directory.join(name)).await?;
+        }
+        Ok(())
+    }
+
+    /// Raises the task's request floor to its highest bus request, so that the next item's dispatch ignores them.
+    ///
+    /// Without the bus the floor stays where it was and the run still starts: the earlier item's finished requests may
+    /// then hold back their step numbers, as before #1007, until the holder makes the step itself.
+    ///
+    /// # Errors
+    /// Returns [`WorkerStepsError`] if the floor record cannot be read or written.
+    async fn raise_request_floor(&self, task: &TaskId, directory: &Path) -> Result<(), WorkerStepsError> {
+        let requests = match self.parts.bus.helper_dump(task).await {
+            Ok(requests) => requests,
+            Err(error) => {
+                tracing::warn!(event = LogEvent::BusDown.as_str(), task = %task, error = %error_chain(&error), "cannot read the task's requests: the earlier item's requests may hold back its worker steps");
+                return Ok(());
+            }
+        };
+        let path = directory.join(REQUEST_FLOOR);
+        let floor: RequestFloor = load(&path, |text| serde_json::from_str(text)).await?;
+        let raised = floor.raised(
+            requests
+                .iter()
+                .map(|request| worker_steps::RequestId(request.id.number())),
+        );
+        if raised != floor {
+            save(&path, serde_json::to_value(raised)).await?;
         }
         Ok(())
     }
@@ -260,8 +293,7 @@ impl Owner {
         let mut record: WorkerSteps = load(&record_path, |text| serde_json::from_str(text)).await?;
         let claims_path = directory.join("worker-step-claims.json");
         let mut claims: BTreeSet<worker_steps::StepId> = load(&claims_path, |text| serde_json::from_str(text)).await?;
-        let requests = self.parts.bus.helper_dump(&holder.task).await?;
-        let facts: Vec<_> = requests.iter().map(request_fact).collect();
+        let facts = self.current_item_requests(&holder.task, &directory).await?;
         let now = Timestamp::now(&self.parts.clock)?;
         if worker_steps::recover_claimed_assignments(&mut record, &claims, &facts, now) {
             self.save_worker_ledger(&holder.task, &record).await?;
@@ -345,6 +377,22 @@ impl Owner {
         }
         Ok(())
     }
+    /// The task's bus requests made for its current item: those at or below the request floor were made for an
+    /// earlier item's plan, whose step numbers this plan reuses (#1007).
+    async fn current_item_requests(
+        &self,
+        task: &TaskId,
+        directory: &Path,
+    ) -> Result<Vec<worker_steps::TaskRequest>, OwnerError> {
+        let floor: RequestFloor = load(&directory.join(REQUEST_FLOOR), |text| serde_json::from_str(text)).await?;
+        let requests = self.parts.bus.helper_dump(task).await?;
+        Ok(requests
+            .iter()
+            .map(request_fact)
+            .filter(|request| floor.admits(request.id))
+            .collect())
+    }
+
     /// Persists hand-backs before notifying the holder and before another assignment is considered.
     async fn return_worker_steps(
         &mut self,

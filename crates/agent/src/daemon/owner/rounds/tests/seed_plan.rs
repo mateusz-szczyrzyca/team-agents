@@ -573,3 +573,46 @@ async fn another_run_of_the_same_item_keeps_its_worker_step_records() {
     assert_eq!(worker_records_left(&rig, task), WORKER_RECORDS.to_vec());
     assert!(!rig.home.records_dir(task).join("worker-step-refusals.json").exists());
 }
+
+#[tokio::test]
+async fn next_item_keeps_the_highest_request_of_the_previous_item_as_its_floor() {
+    use agent_core::config::Program;
+    use agent_runtime::agentbus::{AgentBus, Delegation};
+
+    let mut rig = rig().await;
+    let list = format!("{LIST}[ ] 1.2 Second item\n    No worker block.\n");
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], &list, MergeMode::NoMerge, None).await;
+    let task = &tasks[0];
+    rig.status_is(task, TaskStatus::Failed).await;
+    rig.stop().await.unwrap();
+    let bus = AgentBus::new(
+        crate::daemon::owner::fixture::agentbus_binary()
+            .to_str()
+            .unwrap()
+            .parse::<Program>()
+            .unwrap(),
+        rig.home.root().to_str().unwrap().parse().unwrap(),
+    );
+    let worktree = rig.worktree(task);
+    let request = bus
+        .delegate(&Delegation {
+            team,
+            requester: "claude-1".parse().unwrap(),
+            task: task.clone(),
+            repo: "example".parse().unwrap(),
+            branch: "main".parse().unwrap(),
+            worktree: worktree.to_str().unwrap().parse().unwrap(),
+            dispatcher: "/bin/true".parse().unwrap(),
+            request: "Look up the earlier item's facts".to_owned(),
+            context: String::new(),
+            step: None,
+        })
+        .await
+        .unwrap();
+    select_seed_item(&rig, task, "1.2").await.unwrap();
+    observe_seed_resume(&mut rig, task, 2).await.unwrap();
+    let text = std::fs::read_to_string(rig.home.records_dir(task).join("worker-step-floor.json")).unwrap();
+    let floor: agent_core::decide::worker_steps::RequestFloor = serde_json::from_str(&text).unwrap();
+    assert_eq!(floor.request.map(|id| id.0), Some(request.number()));
+}
