@@ -245,4 +245,117 @@ exec "$@"
             "normal run must clear stale run-limit-hit marker"
         );
     }
+
+    #[tokio::test]
+    async fn run_engine_clears_stale_limit_hit_marker_before_run_and_on_interrupted_run() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_dir = dir.path().join("home");
+        let worktree = dir.path().join("wt");
+        let cg_base = dir.path().join("cg");
+        let bin_dir = dir.path().join("bin");
+        fs::create_dir_all(&worktree).expect("mkdir worktree");
+        install_fake_agent_wrapper(&bin_dir, 0, 1);
+
+        let limits = RunLimits {
+            memory_max_mib: 0,
+            cpu_percent: 0,
+            tasks_max: 32,
+        };
+        let tree = make_fake_cgroup_tree(&cg_base, limits);
+
+        // First run records a process limit hit on disk and in memory.
+        let cli = install_script_cli(
+            dir.path(),
+            "run-cli.sh",
+            r#"printf '{"type":"result","subtype":"success","result":"STATUS: DONE"}\n'"#,
+        );
+        let (home, engine) = build_engine(&home_dir, &bin_dir, cli.to_str().expect("utf8"), limits, tree).await;
+        let job1 = make_job("task-20261218-100000-lh05", "run-20261218-100000-lh05", &worktree);
+        let task = job1.task.clone();
+        let verdict1 = engine.run(job1, &CancellationToken::new()).await.expect("run 1");
+        assert!(matches!(verdict1, RunVerdict::Finished(_)));
+        let marker_path = home.task_run_limit_hit_file(&task);
+        assert!(marker_path.exists(), "first run must write run-limit-hit marker");
+
+        // Second run: fake CLI checks that the stale marker was cleared before/while running, then waits until cancelled.
+        let active_check = dir.path().join("marker-absent-while-active");
+        let _ = install_script_cli(
+            dir.path(),
+            "run-cli.sh",
+            &format!(
+                "if [ ! -e '{}' ]; then : > '{}'; fi\nexec sleep 30",
+                marker_path.display(),
+                active_check.display()
+            ),
+        );
+        let cancel = CancellationToken::new();
+        let cancel_clone = cancel.clone();
+        let active_check_wait = active_check.clone();
+        let canceller = tokio::spawn(async move {
+            for _ in 0..200 {
+                if active_check_wait.exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            cancel_clone.cancel();
+        });
+        let job2 = make_job("task-20261218-100000-lh05", "run-20261218-100001-lh06", &worktree);
+        let verdict2 = engine.run(job2, &cancel).await.expect("interrupted run");
+        canceller.await.expect("join canceller");
+
+        assert!(matches!(verdict2, RunVerdict::Interrupted { .. }));
+        assert!(
+            active_check.exists(),
+            "stale run-limit-hit marker must be cleared before the next run executes"
+        );
+        assert_eq!(engine.take_run_limit_hit(&task), None);
+        assert!(
+            !marker_path.exists(),
+            "interrupted run must not leave stale run-limit-hit marker"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_engine_clears_stale_limit_hit_marker_when_create_run_cgroup_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home_dir = dir.path().join("home");
+        let worktree = dir.path().join("wt");
+        let cg_base = dir.path().join("cg");
+        let bin_dir = dir.path().join("bin");
+        fs::create_dir_all(&worktree).expect("mkdir worktree");
+        install_fake_agent_wrapper(&bin_dir, 0, 1);
+        let cli = install_script_cli(
+            dir.path(),
+            "done-cli.sh",
+            r#"printf '{"type":"result","subtype":"success","result":"STATUS: DONE"}\n'"#,
+        );
+
+        let limits = RunLimits {
+            memory_max_mib: 0,
+            cpu_percent: 0,
+            tasks_max: 32,
+        };
+        let tree = make_fake_cgroup_tree(&cg_base, limits);
+        let (home, engine) = build_engine(&home_dir, &bin_dir, cli.to_str().expect("utf8"), limits, tree).await;
+
+        let job1 = make_job("task-20261218-100000-lh07", "run-20261218-100000-lh07", &worktree);
+        let task = job1.task.clone();
+        let verdict1 = engine.run(job1, &CancellationToken::new()).await.expect("run 1");
+        assert!(matches!(verdict1, RunVerdict::Finished(_)));
+        let marker_path = home.task_run_limit_hit_file(&task);
+        assert!(marker_path.exists(), "first run must write run-limit-hit marker");
+
+        // Break the fake cgroup `runs/` directory so `create_run_cgroup` fails with an error.
+        fs::remove_dir_all(cg_base.join("runs")).expect("remove runs dir");
+        let job2 = make_job("task-20261218-100000-lh07", "run-20261218-100001-lh08", &worktree);
+        let result2 = engine.run(job2, &CancellationToken::new()).await;
+
+        assert!(result2.is_err(), "removed runs dir must cause create_run_cgroup error");
+        assert_eq!(engine.take_run_limit_hit(&task), None);
+        assert!(
+            !marker_path.exists(),
+            "errored run must clear stale run-limit-hit marker"
+        );
+    }
 }
