@@ -2469,7 +2469,7 @@ was asked. A check belongs to the tip it ran on: reopening the review or startin
 a different reviewed tip requires a new check. The checker has a role of its own, `security`: its task is not one
 of the round's reviews and its verdict is not one of the approvals. An older `state.json` has no recorded check and loads as "no check"; with the
 default `check = "off"` nothing is asked and approved items are merged exactly as before.
-This state and decision support is preparatory; the daemon does not launch a security checker yet.
+This state and decision support is preparatory; the daemon does not launch a security checker yet. check=always launches a checker outside the crew and last review pass, copies the threat document into its task, and holds merging; off unchanged; paths temporarily behaves as always until path filtering follows.
 
 Every review, verification, second opinion and replacement uses the same deterministic order. Investigators with
 no activity in this team come first; then the one whose latest assignment in this team is oldest. Ties use the

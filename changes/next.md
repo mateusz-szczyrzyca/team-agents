@@ -1,3 +1,3 @@
 ### New features
 
-- [agent] `agent status` shows a round's security check: running, passed, blocked, waiting for you, or waiting for a free checker.
+- [agent] Approved pull requests can run an independent security check before merging; unfinished checks resume after a daemon restart.
