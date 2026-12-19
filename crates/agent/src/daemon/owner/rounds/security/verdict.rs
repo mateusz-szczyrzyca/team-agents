@@ -3,18 +3,24 @@
 
 use std::num::NonZeroU32;
 
+use agent_core::decide::round::RoundPolicy;
 use agent_core::decide::security::answer_allows;
+use agent_core::ids::InvestigatorName;
+use agent_core::review_findings::{Finding, Report, Severity};
 use agent_core::ids::{ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::questions::QuestionsFile;
-use agent_core::security_verdict::{self, SecurityReport, SecurityReportProblem, SecurityVerdict};
-use agent_core::state::{IdleCause, ItemPhase, PullRequest, SecurityCheckState, SecurityState, StopCause, Timestamp};
-use agent_core::status::TaskStatus;
+use agent_core::security_verdict::{self, SecurityFinding, SecurityReport, SecurityReportProblem, SecurityVerdict};
+use agent_core::state::{
+    IdleCause, ItemPhase, PullRequest, Review, ReviewOutcome, SecurityCheckState, SecurityState, StopCause, Timestamp,
+};
+use agent_core::status::{ReviewVerdict, TaskStatus};
 use agent_runtime::process::error_chain;
 
 use super::super::super::{Located, Owner, OwnerError};
 use super::super::{Look, Pulls};
+use crate::daemon::merge::count;
 use crate::daemon::owner::rounds::AutopilotNotice;
 use crate::daemon::owner::start::next_number;
 use crate::daemon::owner::{Asked, QuestionOrigin};
@@ -64,6 +70,8 @@ impl Owner {
             }) => {
                 let reason = format!("{} finding(s); the change is not merged as it is", findings.len());
                 self.settle(located, id, &check, SecurityState::Blocked, "block", findings.len())
+                    .await?;
+                self.start_security_fix_pass(located, id, &check, &pr, &findings, now)
                     .await?;
                 self.notify_security(&pulls, located, &pr, task, &reason, now)
             }
@@ -212,6 +220,101 @@ impl Owner {
         self.commit(&task, located, now, events, notice).await
     }
 
+    /// Starts the fix pass that a block of the security check of item `id` asks for: the findings are recorded as the
+    /// item's review findings, and the item goes back to its team to fix them. Nothing starts at the fix-pass limit, or
+    /// when no member can fix; the human is told about the block either way. Returns whether the fix pass started.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state cannot be changed.
+    async fn start_security_fix_pass(
+        &mut self,
+        located: &Located,
+        id: ItemId,
+        check: &SecurityCheckState,
+        pr: &PullRequest,
+        findings: &[SecurityFinding],
+        now: Timestamp,
+    ) -> Result<bool, OwnerError> {
+        let (Some(task), Some(agent)) = (check.task.clone(), check.agent.clone()) else {
+            return Ok(false);
+        };
+        let team = self
+            .parts
+            .state
+            .team(&located.team)
+            .ok_or_else(|| OwnerError::LostTeam {
+                team: located.team.clone(),
+            })?;
+        let progress = team.item(id).ok_or_else(|| OwnerError::LostItem {
+            team: located.team.clone(),
+            item: id,
+        })?;
+        let policy = RoundPolicy::new(team.merge(), self.parts.settings.config.review());
+        let extra = progress
+            .findings()
+            .and_then(|ledger| ledger.verification())
+            .map_or(0, |context| context.extra_fix_passes);
+        let limit = policy.fix_passes.saturating_add(extra);
+        if count(progress.review_requested_fix_passes()) >= limit {
+            return Ok(false);
+        }
+        let passes = count(progress.review_requested_fix_passes());
+        let Some((assignee, branch)) = self.fix_assignment(&located.team, id, pr)? else {
+            return Ok(false);
+        };
+        let reviewer: InvestigatorName = agent.as_str().parse()?;
+        let review = Review {
+            reviewer,
+            task: task.clone(),
+            requested_at: now,
+            outcome: ReviewOutcome::Submitted {
+                verdict: ReviewVerdict::RequestChanges,
+                at: now,
+            },
+        };
+        let report = Report {
+            findings: findings.iter().map(security_finding).collect(),
+            answers: Vec::new(),
+        };
+        let pass = NonZeroU32::MIN.saturating_add(passes);
+        {
+            let mut team = self
+                .parts
+                .state
+                .team_mut(&located.team)
+                .ok_or_else(|| OwnerError::LostTeam {
+                    team: located.team.clone(),
+                })?;
+            let mut item = team.item_mut(id).ok_or_else(|| OwnerError::LostItem {
+                team: located.team.clone(),
+                item: id,
+            })?;
+            item.send_back_for_security(review.clone(), assignee, branch)
+                .map_err(|source| OwnerError::Item {
+                    team: located.team.clone(),
+                    item: id,
+                    source,
+                })?;
+            if item.findings().is_none() {
+                item.start_findings();
+            }
+            if let Some(ledger) = item.findings_mut() {
+                ledger.record(task.clone(), report);
+                ledger.finish(std::slice::from_ref(&review), pass)?;
+            }
+        }
+        let mut look = Look {
+            changed: true,
+            ..Look::default()
+        };
+        tracing::info!(event = LogEvent::ItemPhaseChanged.as_str(), team = %located.team, item = %id,
+            phase = "fixing", pr = %pr.number, task = %task,
+            "a security check's block sends the item back to fix its findings");
+        look.changed = true;
+        self.finish_look(&located.team, look).await?;
+        Ok(true)
+    }
+
     /// Tells the human about a block of the security check of `pr`, through the notice of the team's lead.
     fn notify_security(
         &mut self,
@@ -325,5 +428,16 @@ impl Owner {
             task = %task, agent = %agent, pr = %pr.number, tip = %check.tip, verdict, findings,
             "the security checker's answer is read and acted on");
         Ok(())
+    }
+}
+
+/// The review finding a security finding stands for: a blocking finding of the threat's rule, at its place.
+fn security_finding(finding: &SecurityFinding) -> Finding {
+    Finding {
+        severity: Severity::Blocker,
+        rule: finding.threat.clone(),
+        place: finding.place.clone(),
+        text: finding.text.clone(),
+        check: format!("the threat {} is no longer present at {}", finding.threat, finding.place),
     }
 }
