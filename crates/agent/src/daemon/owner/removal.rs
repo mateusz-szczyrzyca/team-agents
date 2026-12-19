@@ -493,8 +493,8 @@ impl Owner {
         self.pending_removals.start_all(job.id(), &tasks);
     }
 
-    /// Active pool worker tasks currently running or serving a request for `team`, excluding `roster_tasks`, in
-    /// deterministic order.
+    /// Active pool worker tasks currently running, serving a request, or running a result check for `team`, excluding
+    /// `roster_tasks`, in deterministic order.
     fn active_pool_workers_of(&self, team: &TeamId, roster_tasks: &[TaskId]) -> Vec<TaskId> {
         let mut found = BTreeSet::new();
         for (task, run_team) in &self.pool_dispatch.run_teams {
@@ -505,6 +505,11 @@ impl Owner {
         for (task, served) in &self.serving {
             if roster_tasks.contains(&served.requester_task) && !roster_tasks.contains(task) {
                 found.insert(task.clone());
+            }
+        }
+        for checking in self.request_checking.values() {
+            if checking.team() == team && !roster_tasks.contains(checking.task()) {
+                found.insert(checking.task().clone());
             }
         }
         found.into_iter().collect()
