@@ -57,25 +57,14 @@ impl Owner {
             Ok(SecurityReport {
                 verdict: SecurityVerdict::Pass,
                 ..
-            }) => {
-                self.settle(located, id, &pr, &check, SecurityState::Passed, "pass", 0)
-                    .await
-            }
+            }) => self.settle(located, id, &check, SecurityState::Passed, "pass", 0).await,
             Ok(SecurityReport {
                 verdict: SecurityVerdict::Block,
                 findings,
             }) => {
                 let reason = format!("{} finding(s); the change is not merged as it is", findings.len());
-                self.settle(
-                    located,
-                    id,
-                    &pr,
-                    &check,
-                    SecurityState::Blocked,
-                    "block",
-                    findings.len(),
-                )
-                .await?;
+                self.settle(located, id, &check, SecurityState::Blocked, "block", findings.len())
+                    .await?;
                 self.notify_security(&pulls, located, &pr, task, &reason, now)
             }
             Ok(SecurityReport {
@@ -124,14 +113,13 @@ impl Owner {
         &mut self,
         located: &Located,
         id: ItemId,
-        pr: &PullRequest,
         check: &SecurityCheckState,
         state: SecurityState,
         verdict: &str,
         findings: usize,
     ) -> Result<(), OwnerError> {
         self.set_check(&located.team, id, check, state)?;
-        self.log_ended(located, id, pr, check, verdict, findings)?;
+        self.log_ended(located, id, check, verdict, findings)?;
         let look = Look {
             changed: true,
             ..Look::default()
@@ -178,7 +166,7 @@ impl Owner {
         let Some(task) = check.task.clone() else {
             return Ok(());
         };
-        self.log_ended(located, id, pr, check, verdict, 0)?;
+        self.log_ended(located, id, check, verdict, 0)?;
         let number = next_number(&self.member_mut(&task)?.1)
             .ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
         let agent = check.agent.as_ref().map_or_else(String::new, ToString::to_string);
@@ -309,21 +297,20 @@ impl Owner {
         &self,
         located: &Located,
         id: ItemId,
-        pr: &PullRequest,
         check: &SecurityCheckState,
         verdict: &str,
         findings: usize,
     ) -> Result<(), OwnerError> {
-        let round = self
-            .parts
-            .state
-            .team(&located.team)
-            .and_then(|team| team.round_of(id))
-            .map(|round| round.id().clone())
-            .ok_or_else(|| OwnerError::LostItem {
-                team: located.team.clone(),
-                item: id,
-            })?;
+        let lost = || OwnerError::LostItem {
+            team: located.team.clone(),
+            item: id,
+        };
+        let team = self.parts.state.team(&located.team).ok_or_else(lost)?;
+        let item = team.item(id).ok_or_else(lost)?;
+        let ItemPhase::Approved { pr, .. } = item.phase() else {
+            return Err(lost());
+        };
+        let round = team.round_of(id).ok_or_else(lost)?.id().clone();
         let task = check.task.as_ref().map_or_else(String::new, ToString::to_string);
         let agent = check.agent.as_ref().map_or_else(String::new, ToString::to_string);
         tracing::info!(event = LogEvent::SecurityCheckEnded.as_str(), team = %located.team, round = %round,
