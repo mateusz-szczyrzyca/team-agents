@@ -2,6 +2,7 @@
 
 #[cfg(test)]
 mod size_exclude {
+    use std::os::unix::ffi::OsStringExt;
     use std::path::Path;
     use std::process::Command;
 
@@ -249,6 +250,20 @@ mod size_exclude {
             .await
             .unwrap();
         assert_eq!(count, 58);
+    }
+
+    #[tokio::test]
+    async fn a_non_utf8_file_name_is_skipped() {
+        let (temp, handle, base) = fixture();
+        std::fs::create_dir_all(temp.path().join("tests")).unwrap();
+        let path = temp
+            .path()
+            .join(std::ffi::OsString::from_vec(b"tests/\xe9.txt".to_vec()));
+        std::fs::write(path, b"caf\xe9\n").unwrap();
+        write(temp.path(), "src/lib.rs", 20);
+        let head = commit(temp.path());
+        let count = handle.pull_request_size(&Revision::Commit(base), &head).await.unwrap();
+        assert_eq!(count, 20);
     }
 
     #[tokio::test]
