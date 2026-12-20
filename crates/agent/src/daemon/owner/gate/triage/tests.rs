@@ -414,3 +414,39 @@ async fn a_member_stopped_while_the_bus_answers_is_not_woken_by_the_triage() {
 
     assert!(owner.outbox.is_empty(), "{:?}", owner.outbox);
 }
+
+// Rule: `[workers] gate_triage = true` in the rules file of the gate's repository hands a failed gate to a worker,
+// although the global configuration has the triage off.
+#[tokio::test]
+async fn the_gate_triage_of_the_rules_file_hands_a_failed_gate_to_a_worker() {
+    let mut state = pair_state();
+    record_sleeping_member(&mut state);
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    write_config(&daemon, false, agentbus_binary().to_str().unwrap());
+    daemon.rules("[workers]\ngate_triage = true\n");
+    member_worktree(&daemon);
+
+    let mut owner = member_gate_to(&daemon, failed()).await;
+
+    let text = only_chat(&mut owner);
+    assert!(text.contains("a worker reads its log"), "{text}");
+}
+
+// Rule: `[workers] gate_triage = true` in the rules file of another repository does not hand the failed gate of
+// `example` to a worker: it keeps the global triage off.
+#[tokio::test]
+async fn the_gate_triage_of_another_repositorys_rules_file_keeps_the_global_triage() {
+    let mut state = pair_state();
+    record_sleeping_member(&mut state);
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    write_config(&daemon, false, agentbus_binary().to_str().unwrap());
+    daemon.append_config("\n[repos.other]\nbase_branch = \"main\"\ngate = [\"true\"]\n");
+    std::fs::create_dir_all(daemon.home.rules_dir()).unwrap();
+    std::fs::write(daemon.home.rules_dir().join("other.toml"), "[workers]\ngate_triage = true\n").unwrap();
+
+    let mut owner = member_gate_to(&daemon, failed()).await;
+
+    let text = only_chat(&mut owner);
+    assert!(text.contains("ended after your run did"), "{text}");
+    assert!(owner.gate_triages.is_empty());
+}
