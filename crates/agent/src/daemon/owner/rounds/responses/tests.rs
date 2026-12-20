@@ -401,6 +401,15 @@ fn a_reversed_or_huge_range_names_only_its_ends() {
     assert_eq!(fifty, finding_numbers(2..=51));
 }
 
+#[test]
+fn a_range_of_fifty_one_numbers_names_only_its_ends() {
+    let ledger = ledger_with_findings(60);
+
+    let named = findings_named_in("findings 2-52", &ledger);
+
+    assert_eq!(named, finding_numbers([2, 52]));
+}
+
 /// Reads the human's copy of question 8 of task `k3x9` under `home` against a ledger whose finding 21 is a blocker.
 fn acceptances_of_copy(home: &agent_runtime::store::Home) -> agent_core::review_response::opinion::HumanAcceptances {
     let task: agent_core::ids::TaskId = "task-20261111-153002-k3x9".parse().unwrap();
