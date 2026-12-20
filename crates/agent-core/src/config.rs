@@ -491,6 +491,9 @@ pub struct RepoConfig {
     /// How the items of a team of this repository are published: the key `publication` of `[repos.NAME]`, `"integration"`
     /// by default. A team keeps the mode it was created with.
     pub publication: PublicationMode,
+    /// The paths left out of the pull request size in addition to `[repos.NAME.checks] test_paths`: the key
+    /// `size_exclude` of `[repos.NAME]`, defaulting to the PR-1 patterns.
+    pub size_exclude: PathPatterns,
     /// The paths a worker may take from an unmarked plan step: the key `worker_paths` of `[repos.NAME.checks]`; empty
     /// (the default) leaves unmarked steps with their holder.
     pub worker_paths: PathPatterns,
@@ -531,6 +534,9 @@ struct RawRepoConfig {
     /// See [`RepoConfig::publication`].
     #[serde(default)]
     publication: PublicationMode,
+    /// See [`RepoConfig::size_exclude`].
+    #[serde(default)]
+    size_exclude: PathPatterns,
 }
 
 /// `[repos.NAME.checks]` as the file has it: the three lists of [`Checks`] and the switch of the early refusal.
@@ -613,6 +619,7 @@ impl TryFrom<RawRepoConfig> for RepoConfig {
             versioned_dirs,
             worker_checklist,
             publication: raw.publication,
+            size_exclude: PathPatterns::default(),
             worker_paths,
         })
     }
