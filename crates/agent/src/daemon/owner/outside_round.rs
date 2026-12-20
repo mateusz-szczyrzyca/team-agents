@@ -161,7 +161,12 @@ impl Owner {
             .find_task(task)
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
         let now = Timestamp::now(&self.parts.clock)?;
-        let idle_minutes = self.parts.settings.config.limits().idle_run_minutes;
+        let idle_minutes = self
+            .parts
+            .settings
+            .config_for(found.team.repo())
+            .limits()
+            .idle_run_minutes;
         Ok(permit_of(found.team, task, rounds, now, idle_minutes))
     }
 
@@ -194,7 +199,12 @@ impl Owner {
             .and_then(|(_, member)| member.runs().last().map(|run| run.rounds().to_vec()))
             .unwrap_or_default();
         let now = Timestamp::now(&self.parts.clock)?;
-        let idle_minutes = self.parts.settings.config.limits().idle_run_minutes;
+        let idle_minutes = self
+            .parts
+            .settings
+            .config_for(found.team.repo())
+            .limits()
+            .idle_run_minutes;
         Ok(permit_of(found.team, &asker, &asker_rounds, now, idle_minutes))
     }
 

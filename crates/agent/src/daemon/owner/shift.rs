@@ -44,10 +44,6 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when saving state fails or tasks are lost.
     pub(super) async fn check_lead_shifts(&mut self) -> Result<(), OwnerError> {
-        let shift_minutes = self.parts.settings.config.limits().lead_shift_minutes;
-        if shift_minutes == 0 {
-            return Ok(());
-        }
         let now = Timestamp::now(&self.parts.clock)?;
         let replacement_agents = self.parts.settings.config.replacement().agents().to_vec();
         // An agent of a paused or held account takes nothing new, so a shift never hands a task to it (#490).
@@ -78,6 +74,10 @@ impl Owner {
             let Some(team) = self.parts.state.team(&team_id) else {
                 continue;
             };
+            let shift_minutes = self.parts.settings.config_for(team.repo()).limits().lead_shift_minutes;
+            if shift_minutes == 0 {
+                continue;
+            }
             let limits = ShiftLimits {
                 lead_shift_minutes: shift_minutes,
                 now,

@@ -16,10 +16,6 @@ use journal::Outcome;
 impl Owner {
     /// Observes activity and attempts removal of teams beyond their idle limit.
     pub(super) async fn check_idle_teams(&mut self) -> Result<(), OwnerError> {
-        let limit = self.parts.settings.config.limits().idle_team_minutes.as_duration();
-        if limit.is_zero() {
-            return Ok(());
-        }
         let now = Timestamp::now(&self.parts.clock)?;
         let started_at = Timestamp::from_utc(self.started_at)?;
         self.idle_attempts.retain(|id, _| self.parts.state.team(id).is_some());
@@ -33,6 +29,16 @@ impl Owner {
             let Some(team) = self.parts.state.team(&id) else {
                 continue;
             };
+            let limit = self
+                .parts
+                .settings
+                .config_for(team.repo())
+                .limits()
+                .idle_team_minutes
+                .as_duration();
+            if limit.is_zero() {
+                continue;
+            }
             let observation = self.observe_idle(team, now).await;
             let (watch, hold) = match observation {
                 Ok((Some(watch), hold)) => (watch, hold),
@@ -79,6 +85,16 @@ impl Owner {
             if attempted >= IDLE_REMOVALS_PER_SCAN {
                 break;
             }
+            let Some(team) = self.parts.state.team(&id) else {
+                continue;
+            };
+            let limit = self
+                .parts
+                .settings
+                .config_for(team.repo())
+                .limits()
+                .idle_team_minutes
+                .as_duration();
             if self
                 .idle_attempts
                 .get(&id)

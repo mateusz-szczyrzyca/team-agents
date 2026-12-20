@@ -4117,7 +4117,7 @@ impl Owner {
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
         let count = consecutive_turn_limits(found.member.session_runs());
         let session = found.member.runs().last().and_then(|run| run.session());
-        let limits = self.parts.settings.config.limits();
+        let limits = self.parts.settings.config_for(found.team.repo()).limits();
         let limit = limits.turn_limit_resumes;
         let next = match after_turn_limit(count, session, limits) {
             AfterTurnLimit::Resume => (TaskStatus::Queued, None),
@@ -4245,12 +4245,13 @@ impl Owner {
     /// that a restart before the next run begins keeps them.
     fn climb(&mut self, task: &TaskId, role: Role, trouble: Trouble, count: u32) -> Result<Step, OwnerError> {
         let config = &self.parts.settings.config;
-        let member = self
+        let found = self
             .parts
             .state
             .find_task(task)
-            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?
-            .member;
+            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+        let member = found.member;
+        let limits = self.parts.settings.config_for(found.team.repo()).limits();
         let renewals = Renewals {
             used: member.renewals().map_or(0, agent_core::state::Renewals::used),
             allowed: config.replacement().new_sessions().get(),
@@ -4262,7 +4263,7 @@ impl Owner {
             member.last_session(),
             renewals,
             config.watchdog(),
-            config.limits(),
+            limits,
         );
         let renewed = match step {
             LadderStep::SameSession => Some(Step::SameSession),
