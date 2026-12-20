@@ -571,11 +571,8 @@ gate = ["true"]
 [repos.a.prompts]
 developer_rules = "one.md"
 "#;
-    let error = Config::for_repos(
-        base,
-        &rules(&[("a", "[repo.prompts]\ndeveloper_rules = \"two.md\"\n")]),
-    )
-    .unwrap_err();
+    let error =
+        Config::for_repos(base, &rules(&[("a", "[repo.prompts]\ndeveloper_rules = \"two.md\"\n")])).unwrap_err();
 
     assert!(
         matches!(&error, ConfigError::RulesTwice { repo, key } if *repo == repo_name("a") && key == "prompts.developer_rules"),

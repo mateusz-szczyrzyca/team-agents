@@ -74,12 +74,7 @@ gate = ["true"]
         name.parse().unwrap()
     }
 
-    fn input<'a>(
-        repo: &'a RepoName,
-        task: &'a TaskId,
-        role: Role,
-        tier: Tier,
-    ) -> PromptInput<'a> {
+    fn input<'a>(repo: &'a RepoName, task: &'a TaskId, role: Role, tier: Tier) -> PromptInput<'a> {
         PromptInput {
             kind: PromptKind::First,
             agent: "claude-1",
@@ -117,14 +112,7 @@ gate = ["true"]
     }
 
     fn compose_for(harness: &HarnessPrompts, rules: &PromptLoader, input: &PromptInput<'_>) -> String {
-        compose(
-            &PromptTexts {
-                harness,
-                rules,
-            },
-            input,
-        )
-        .unwrap()
+        compose(&PromptTexts { harness, rules }, input).unwrap()
     }
 
     const DEVELOPER: &str = "CUSTOM DEVELOPER {{not_a_variable}}\n";
@@ -158,8 +146,14 @@ gate = ["true"]
             let prompt = compose_for(&harness, &rules, &input(&a, &task, role, tier));
             assert!(prompt.contains(DEVELOPER), "{role:?} {tier:?}: {prompt}");
             assert!(!prompt.contains("[agent/rust-developer.md]"), "{role:?} {tier:?}");
-            assert!(!prompt.contains("[worker-agent/rust-developer.md]"), "{role:?} {tier:?}");
-            assert!(!prompt.contains("[investigator/rust-developer.md]"), "{role:?} {tier:?}");
+            assert!(
+                !prompt.contains("[worker-agent/rust-developer.md]"),
+                "{role:?} {tier:?}"
+            );
+            assert!(
+                !prompt.contains("[investigator/rust-developer.md]"),
+                "{role:?} {tier:?}"
+            );
         }
 
         let reviewer = compose_for(&harness, &rules, &input(&a, &task, Role::Reviewer, Tier::Investigator));

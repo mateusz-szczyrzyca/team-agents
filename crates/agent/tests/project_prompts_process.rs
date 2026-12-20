@@ -95,7 +95,10 @@ min_free_gb = 0
         let socket = root.join("agent.sock");
         let deadline = Instant::now() + PATIENCE;
         while !socket.exists() {
-            assert!(Instant::now() < deadline, "timed out waiting for the socket of the daemon");
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the socket of the daemon"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         daemon
@@ -135,10 +138,7 @@ min_free_gb = 0
 
     #[test]
     fn the_daemon_refuses_a_missing_or_non_utf8_named_rule_file() {
-        for (label, bytes) in [
-            ("missing", None),
-            ("non-utf8", Some(vec![0xff, 0xfe])),
-        ] {
+        for (label, bytes) in [("missing", None), ("non-utf8", Some(vec![0xff, 0xfe]))] {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
             write(&root.join("agents.toml"), CONFIG);
@@ -174,13 +174,19 @@ min_free_gb = 0
                     child.wait().unwrap();
                     panic!("{label}: the daemon started despite a broken named rule file");
                 }
-                assert!(Instant::now() < deadline, "{label}: timed out waiting for the daemon to fail");
+                assert!(
+                    Instant::now() < deadline,
+                    "{label}: timed out waiting for the daemon to fail"
+                );
                 std::thread::sleep(Duration::from_millis(20));
             };
             assert!(!status.success(), "{label}: daemon must refuse the start");
             let text = std::fs::read_to_string(&stderr).unwrap_or_default();
             assert!(text.contains("dev.md"), "{label}: stderr: {text}");
-            assert!(text.contains("developer_rules") || text.contains("file"), "{label}: stderr: {text}");
+            assert!(
+                text.contains("developer_rules") || text.contains("file"),
+                "{label}: stderr: {text}"
+            );
         }
     }
 }
