@@ -190,10 +190,7 @@ mod size_exclude {
         std::fs::write(temp.path().join("Cargo.lock"), lock).unwrap();
         write(temp.path(), "src/lib.rs", 20);
         let head = commit(temp.path());
-        let count = handle
-            .pull_request_size(&Revision::Commit(base), &head)
-            .await
-            .unwrap();
+        let count = handle.pull_request_size(&Revision::Commit(base), &head).await.unwrap();
         assert_eq!(count, 20);
     }
 
@@ -204,10 +201,7 @@ mod size_exclude {
         std::fs::write(temp.path().join("tests/latin1.txt"), b"caf\xe9\n").unwrap();
         write(temp.path(), "src/lib.rs", 20);
         let head = commit(temp.path());
-        let count = handle
-            .pull_request_size(&Revision::Commit(base), &head)
-            .await
-            .unwrap();
+        let count = handle.pull_request_size(&Revision::Commit(base), &head).await.unwrap();
         assert_eq!(count, 20);
     }
 }
