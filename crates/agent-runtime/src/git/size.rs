@@ -34,7 +34,8 @@ impl Git {
     /// Counts a pull request while excluding the configured test paths and size-exclude paths.
     /// Uses the destination path for a changed file and the original path for a deleted file.
     /// Changed paths and renames are discovered first, filtered with `PathPattern` semantics, and only the
-    /// remaining paths are diffed, so excluded files never reach the patch output.
+    /// remaining paths are diffed, so excluded files never reach the patch output. Every rename is diffed,
+    /// including `R100`, because git's similarity score ignores line order.
     ///
     /// # Errors
     /// Returns the errors of the bounded git commands, including [`GitError::NotARepoPath`]
@@ -68,10 +69,11 @@ impl Git {
                         paths.insert(path);
                     }
                 }
-                ChangedPath::Rename { from, to, unchanged } => {
-                    if unchanged || is_excluded(&to, tests, size_exclude) {
+                ChangedPath::Rename { from, to } => {
+                    if is_excluded(&to, tests, size_exclude) {
                         continue;
                     }
+                    // Git reports R100 for reordered lines, so the patch decides whether lines changed.
                     paths.insert(from);
                     paths.insert(to);
                 }
@@ -172,14 +174,12 @@ fn count_patch_lines(
 enum ChangedPath {
     /// An added, modified, type-changed, deleted or otherwise single-path change.
     Single(RepoPath),
-    /// A rename from `from` to `to`, with whether its content is unchanged (`R100`).
+    /// A rename from `from` to `to`.
     Rename {
         /// The path before the rename.
         from: RepoPath,
         /// The path after the rename.
         to: RepoPath,
-        /// Whether git reported similarity 100, so there are no changed lines to count.
-        unchanged: bool,
     },
     /// A copy from `from` to `to`.
     Copy {
@@ -215,7 +215,6 @@ fn parse_changed_paths(operation: GitOperation, bytes: &[u8]) -> Result<Vec<Chan
                 ChangedPath::Rename {
                     from: changed_path(operation, from)?,
                     to: changed_path(operation, to)?,
-                    unchanged: score == b"100",
                 }
             }
             Some((b'C', score)) if score.iter().all(u8::is_ascii_digit) => {
