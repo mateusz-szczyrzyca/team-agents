@@ -1,0 +1,9 @@
+# rules/<repo>.toml — project keys for one repository: copy to $AGENTS_HOME/rules/<repo>.toml,
+# where <repo> is a [repos.<repo>] table of agents.toml. Only project keys are allowed; see docs/rules-keys.md.
+
+# [repo]
+# base_branch = "main"
+# gate = ["make", "gate"]
+
+# [limits]
+# round_minutes = 30

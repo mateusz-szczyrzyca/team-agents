@@ -35,6 +35,19 @@ The old `agents.conf` (a Bash file) is not read, converted or kept compatible. T
 - **Errors.** `Config::from_toml_str` returns a `ConfigError`: `TooLarge`, `Parse` (TOML or format errors, with line
   and column), and the four list errors below. `Secrets::parse` returns a `SecretsError`: `Mode`, `TooLarge`, `Parse`.
 
+## Project rules
+
+A repository may have a rules file, `AGENTS_HOME/rules/<repo>.toml`, where `<repo>` is a `[repos.<repo>]` table of
+`agents.toml`. It is optional and a home without `rules/` behaves exactly as before. It holds only project keys with
+the same names as `agents.toml`: `[repo]` (and `[repo.checks]`, `[repo.release]`) for `[repos.<repo>]`, and the
+project keys of the sections in [`rules-keys.md`](rules-keys.md); machine-wide keys are refused.
+
+`Config::for_repos` parses both files strictly: an unknown section or key, a machine-wide key, a `[repo]` key also set
+in `[repos.<repo>]` of `agents.toml`, or a refused value fails naming `rules/<repo>.toml` and the key. It lays the
+rules over `agents.toml` key by key (tables merge, arrays and scalars replace) and returns the global `Config` with
+every `[repo]` laid over its `[repos.<repo>]`, plus one effective `Config` per repository with rules. Runtime loading
+of `rules/` is not wired yet; `agents.toml` alone is unchanged.
+
 ## `agents.toml`
 
 Top-level key and tables:
