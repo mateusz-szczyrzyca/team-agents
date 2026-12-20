@@ -509,14 +509,15 @@ allowed_logins = ["you@example.com"]
 # shell line) that must pass before a pull request is opened, run in the worktree, for at most `gate_timeout_minutes`.
 
 # Project keys may also be set in AGENTS_HOME/rules/<repo>.toml, read by the daemon at its start; see
-# docs/configuration.md ("Project rules"). Today the [repo] keys take effect through the global configuration,
-# [repo] build_dirs takes effect in worktree cleanup for that repository, [plan] check_refuse takes effect in
-# _delegation-check, the [review], [merge], [publish], [findings] and project
-# keys of [security] (check, paths, document) take effect in daemon decisions for that repository's teams, and the
-# [limits] project keys, [restart] session and [session] max_context take effect for that repository's teams and runs;
-# security checker selection from [security] agents stays machine-wide, and a repository without a rules file keeps
-# the global defaults in agents.toml. The other project keys are accepted and validated but not used by daemon
-# decisions yet.
+# docs/configuration.md ("Project rules") and config/rules.example.toml. The [repo] keys take effect through the
+# global configuration, [repo] build_dirs in the worktree cleanup of that repository, and [plan] check_refuse in
+# _delegation-check for a plan in that repository's worktree. The [review], [merge], [publish], [findings] and the
+# project keys of [security] (check, paths, document) take effect in daemon decisions for that repository's teams.
+# The [limits] project keys, [restart] session and [session] max_context take effect for that repository's teams,
+# tasks and runs. The project keys of [plan], [split], [workers] (except judge_last and poor_percent), [replacement]
+# (except agents, limit_retries and limit_wait_minutes), [commit_reminder], [serena] and [investigations] are read for
+# the repository a decision is made for. Security checker selection from [security] agents stays machine-wide, and a
+# repository without a rules file keeps the global defaults in agents.toml.
 [repos.team-agents]
 base_branch = "main"
 gate = ["make", "gate"]
