@@ -124,7 +124,7 @@ impl Owner {
                     id,
                     pr: &pr,
                     check: &check,
-                    verdict: "block",
+                    answer: "BLOCK",
                     reason: &asking,
                 };
                 self.ask_security_question(&pulls, located, asked, now).await
@@ -133,11 +133,12 @@ impl Owner {
                 verdict: SecurityVerdict::AskHuman,
                 ..
             }) => {
+                self.log_ended(located, id, &check, "ask_human", 0)?;
                 let asked = Asking {
                     id,
                     pr: &pr,
                     check: &check,
-                    verdict: "ask_human",
+                    answer: "ASK HUMAN",
                     reason: "the checker asks the human",
                 };
                 self.ask_security_question(&pulls, located, asked, now).await
@@ -152,11 +153,12 @@ impl Owner {
                     return self.finish_look(&located.team, look).await;
                 }
                 let reason = format!("its report cannot be read: {detail}");
+                self.log_ended(located, id, &check, "unreadable", 0)?;
                 let asked = Asking {
                     id,
                     pr: &pr,
                     check: &check,
-                    verdict: "unreadable",
+                    answer: "ASK HUMAN",
                     reason: &reason,
                 };
                 self.ask_security_question(&pulls, located, asked, now).await
@@ -230,13 +232,12 @@ impl Owner {
             id,
             pr,
             check,
-            verdict,
+            answer,
             reason,
         } = asked;
         let Some(task) = check.task.clone() else {
             return Ok(());
         };
-        self.log_ended(located, id, check, verdict, 0)?;
         let number = next_number(&self.member_mut(&task)?.1)
             .ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
         let agent = check.agent.as_ref().map_or_else(String::new, ToString::to_string);
@@ -245,7 +246,7 @@ impl Owner {
             .with("pr", pr.number.to_string())?
             .with("head", check.tip.to_string())?
             .with("agent", agent)?
-            .with("verdict", "ASK HUMAN")?
+            .with("verdict", answer)?
             .with("findings", reason)?;
         let text = pulls.texts().render(AutopilotPrompt::SecurityQuestion, &values)?;
         self.write_question_rendered(&task, &text, number, now).await?;
@@ -564,8 +565,8 @@ impl Owner {
     }
 }
 
-/// A security check that asks the human: the item, its pull request and check, the verdict word for the log and the
-/// reason the question gives.
+/// A security check that asks the human: the item, its pull request and check, the answer shown in the question and
+/// the reason the question gives.
 pub(super) struct Asking<'a> {
     /// The item whose check asks.
     pub(super) id: ItemId,
@@ -573,8 +574,8 @@ pub(super) struct Asking<'a> {
     pub(super) pr: &'a PullRequest,
     /// The check as the item keeps it while the checker runs.
     pub(super) check: &'a SecurityCheckState,
-    /// The verdict word for the log: `ask_human`, `unreadable` or `document_missing`.
-    pub(super) verdict: &'static str,
+    /// The checker's answer shown in the question text: `BLOCK` or `ASK HUMAN`.
+    pub(super) answer: &'static str,
     /// What the question tells the human.
     pub(super) reason: &'a str,
 }
@@ -582,7 +583,7 @@ pub(super) struct Asking<'a> {
 impl Owner {
     /// Logs the outcome `verdict` with its `findings` of the security check of item `id`: the event has one fixed level,
     /// so the verdict word tells the outcome apart.
-    fn log_ended(
+    pub(super) fn log_ended(
         &self,
         located: &Located,
         id: ItemId,

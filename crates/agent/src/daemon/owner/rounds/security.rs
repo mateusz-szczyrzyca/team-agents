@@ -396,9 +396,11 @@ impl Owner {
                         id: unreadable.id,
                         pr: unreadable.pr,
                         check: &check,
-                        verdict: "document_missing",
+                        answer: "ASK HUMAN",
                         reason: &reason,
                     };
+                    self.log_ended(&located, unreadable.id, &check, "document_missing", 0)
+                        .map_err(PublishError::from)?;
                     self.ask_security_question(&pulls, &located, asking, now)
                         .await
                         .map_err(PublishError::from)
