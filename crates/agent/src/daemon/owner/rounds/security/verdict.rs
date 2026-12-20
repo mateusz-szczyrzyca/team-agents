@@ -131,9 +131,9 @@ impl Owner {
             }
             Ok(SecurityReport {
                 verdict: SecurityVerdict::AskHuman,
-                ..
+                findings,
             }) => {
-                self.log_ended(located, id, &check, "ask_human", 0)?;
+                self.log_ended(located, id, &check, "ask_human", findings.len())?;
                 let asked = Asking {
                     id,
                     pr: &pr,
