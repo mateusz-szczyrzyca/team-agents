@@ -57,6 +57,8 @@ mod launch_tests;
 mod merged_snapshots;
 mod outside_round;
 mod owned_request;
+#[cfg(test)]
+mod plan_rules_tests;
 mod plan;
 mod plan_told;
 mod pool_wait;
