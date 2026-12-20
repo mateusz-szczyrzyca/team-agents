@@ -13,6 +13,7 @@ use std::time::SystemTime;
 
 use crate::daemon::pr::description::RequestWithSummary;
 use agent_core::config::PublicationMode;
+use agent_core::config::default_size_exclude;
 use agent_core::ids::{AgentName, BranchName, ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
@@ -1999,18 +2000,40 @@ impl Owner {
         head: &CommitId,
         tests: &PathPatterns,
     ) -> Result<usize, PublishError> {
+        let size_exclude = default_size_exclude();
+        self.size_of_with_exclusions(repo, git, base, head, tests, &size_exclude)
+            .await
+    }
+
+    /// The size of the pull request from `base` to `head` outside tests and the configured size-exclude paths, counted
+    /// once for each base tip, head and pattern lists while the daemon runs. The base is resolved to its tip first, so
+    /// a base that moved is counted anew; a failed count is not remembered.
+    async fn size_of_with_exclusions(
+        &self,
+        repo: &RepoName,
+        git: &Git,
+        base: &Revision,
+        head: &CommitId,
+        tests: &PathPatterns,
+        size_exclude: &PathPatterns,
+    ) -> Result<usize, PublishError> {
         let tip = git.rev_parse(base).await?;
         let patterns = tests
             .as_slice()
             .iter()
             .map(|pattern| pattern.as_str().to_owned())
             .collect();
-        let key = (repo.clone(), tip.clone(), head.clone(), patterns);
+        let excluded = size_exclude
+            .as_slice()
+            .iter()
+            .map(|pattern| pattern.as_str().to_owned())
+            .collect();
+        let key = (repo.clone(), tip.clone(), head.clone(), patterns, excluded);
         if let Some(size) = self.git_memo.sizes.get(&key) {
             return Ok(size);
         }
         let size = git
-            .pull_request_size_excluding(&Revision::Commit(tip), head, tests)
+            .pull_request_size_with_exclusions(&Revision::Commit(tip), head, tests, size_exclude)
             .await?;
         self.git_memo.sizes.insert(key, size);
         Ok(size)
@@ -2049,14 +2072,15 @@ impl Owner {
             Revision::Commit(self.base_tip(repo, &git, &base).await?)
         };
         let empty = PathPatterns::default();
-        let tests = self
-            .parts
-            .settings
-            .config
-            .repo(repo)
+        let repo_config = self.parts.settings.config.repo(repo);
+        let tests = repo_config
             .and_then(|repo| repo.checks.as_ref())
             .map_or(&empty, |checks| &checks.test_paths);
-        let size = self.size_of(repo, &git, &base, &record.result.head, tests).await?;
+        let default_exclude = default_size_exclude();
+        let size_exclude = repo_config.map_or(&default_exclude, |repo| &repo.size_exclude);
+        let size = self
+            .size_of_with_exclusions(repo, &git, &base, &record.result.head, tests, size_exclude)
+            .await?;
         let previous = self.parts.store.previous_gate_record(&publisher.task).await?;
         let measured = crate::daemon::pr::description::measured_sections_in(
             &pulls.texts,

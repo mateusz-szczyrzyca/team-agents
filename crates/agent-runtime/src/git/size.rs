@@ -1,6 +1,7 @@
 //! Pull request size under the developer rules, independent of the checkout.
 use super::{Git, GitError, GitOperation, Reach, Revision, arg, text};
-use agent_core::repo_path::{PathPatterns, RepoPath};
+use agent_core::config::default_size_exclude;
+use agent_core::repo_path::{PathPattern, PathPatterns, RepoPath};
 use agent_core::state::CommitId;
 impl Git {
     /// Counts added and deleted lines outside tests using the PR-1 diff and exclusions.
@@ -16,42 +17,50 @@ impl Git {
     /// Uses the destination path for a changed file and the original path for a deleted file.
     ///
     /// # Errors
-    /// Returns the errors of the bounded git diff command, including [`GitError::NotARepoPath`]
-    /// when a patch header does not name a valid repository path.
+    /// Returns the errors of [`Self::pull_request_size_with_exclusions`].
     pub async fn pull_request_size_excluding(
         &self,
         base: &Revision,
         head: &CommitId,
         tests: &PathPatterns,
     ) -> Result<usize, GitError> {
+        let size_exclude = default_size_exclude();
+        self.pull_request_size_with_exclusions(base, head, tests, &size_exclude)
+            .await
+    }
+
+    /// Counts a pull request while excluding the configured test paths and size-exclude paths.
+    /// Uses the destination path for a changed file and the original path for a deleted file.
+    ///
+    /// # Errors
+    /// Returns the errors of the bounded git diff command, including [`GitError::NotARepoPath`]
+    /// when a patch header does not name a valid repository path.
+    pub async fn pull_request_size_with_exclusions(
+        &self,
+        base: &Revision,
+        head: &CommitId,
+        tests: &PathPatterns,
+        size_exclude: &PathPatterns,
+    ) -> Result<usize, GitError> {
         let range = format!("{base}...{head}");
         let operation = GitOperation::Diff;
-        let captured = self
-            .run_ok(
-                operation,
-                Reach::Local,
-                &[
-                    arg("-c"),
-                    arg("core.quotePath=false"),
-                    arg("diff"),
-                    arg("-U100000"),
-                    arg("--no-ext-diff"),
-                    arg("--no-textconv"),
-                    arg("-M"),
-                    arg(&range),
-                    arg("--"),
-                    arg("."),
-                    arg(":!*Cargo.lock"),
-                    arg(":!*.snap"),
-                    arg(":!tests/*"),
-                    arg(":!tests.rs"),
-                    arg(":!*/tests/*"),
-                    arg(":!*/tests.rs"),
-                    arg(":!benches/*"),
-                    arg(":!*/benches/*"),
-                ],
-            )
-            .await?;
+        let exclusions = size_exclude.as_slice().iter().map(exclude_pathspec).collect::<Vec<_>>();
+        let mut args = vec![
+            arg("-c"),
+            arg("core.quotePath=false"),
+            arg("diff"),
+            arg("-U100000"),
+            arg("--no-ext-diff"),
+            arg("--no-textconv"),
+            arg("-M"),
+            arg(&range),
+            arg("--"),
+            arg("."),
+        ];
+        for exclusion in &exclusions {
+            args.push(arg(exclusion));
+        }
+        let captured = self.run_ok(operation, Reach::Local, &args).await?;
         let patch = text(operation, &captured.stdout)?;
         let mut header = true;
         let mut test = false;
@@ -71,7 +80,7 @@ impl Git {
                 if let Some(file) = line.strip_prefix("--- a/").or_else(|| line.strip_prefix("+++ b/")) {
                     let file = RepoPath::try_from(file.strip_suffix('\t').unwrap_or(file).to_owned())
                         .map_err(|source| GitError::NotARepoPath { operation, source })?;
-                    excluded = tests.matches(&file);
+                    excluded = tests.matches(&file) || size_exclude.matches(&file);
                 }
                 if line.starts_with("@@") {
                     header = false;
@@ -102,19 +111,17 @@ impl Git {
         }
         Ok(count)
     }
+}
 
-    /// Counts a pull request while excluding the configured test paths and size-exclude paths.
-    ///
-    /// # Errors
-    /// Returns the errors of the bounded git diff command, including [`GitError::NotARepoPath`]
-    /// when a patch header does not name a valid repository path.
-    pub async fn pull_request_size_with_exclusions(
-        &self,
-        _base: &Revision,
-        _head: &CommitId,
-        _tests: &PathPatterns,
-        _size_exclude: &PathPatterns,
-    ) -> Result<usize, GitError> {
-        Ok(0)
-    }
+/// Translates a path pattern into a git glob pathspec that excludes the paths the pattern matches.
+fn exclude_pathspec(pattern: &PathPattern) -> String {
+    let text = pattern.as_str();
+    let glob = if text.ends_with('/') {
+        format!("{text}**")
+    } else if text.contains('/') {
+        text.to_owned()
+    } else {
+        format!("**/{text}")
+    };
+    format!(":(glob,exclude){glob}")
 }

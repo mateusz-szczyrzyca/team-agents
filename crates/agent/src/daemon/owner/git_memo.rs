@@ -97,9 +97,10 @@ pub(crate) struct GitMemo {
     pub(crate) merge_bases: Memo<(RepoName, CommitId, CommitId), CommitId>,
     /// What git says of a round, by repository, merge base and head.
     pub(crate) round_facts: Memo<(RepoName, CommitId, CommitId), RoundGitFacts>,
-    /// The size of a pull request in lines outside tests, by repository, base tip, head and the configured test path
-    /// patterns in their order: the patterns change what is counted, so they are part of the key.
-    pub(crate) sizes: Memo<(RepoName, CommitId, CommitId, Vec<String>), usize>,
+    /// The size of a pull request in lines outside tests, by repository, base tip, head, the configured test path
+    /// patterns and the configured size-exclude patterns, each in their order: the patterns change what is counted,
+    /// so they are part of the key.
+    pub(crate) sizes: Memo<(RepoName, CommitId, CommitId, Vec<String>, Vec<String>), usize>,
     /// The URL of the `origin` remote, by repository: the daemon treats it as fixed while it runs, as it does the
     /// client of GitHub it builds from it.
     pub(crate) origins: Memo<RepoName, String>,
