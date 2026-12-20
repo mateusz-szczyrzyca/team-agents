@@ -163,7 +163,15 @@ impl Owner {
     ) -> Result<Option<Settled>, OwnerError> {
         let refused = self.parts.state.escalations_mut().count_split_refusal(task.clone());
         self.save().await?;
-        let limit = self.parts.settings.config.split().corrections;
+        // The correction limit belongs to the repository the team's proposal is built in.
+        let limit = self
+            .parts
+            .state
+            .team(&located.team)
+            .map(|team| self.parts.settings.config_for(team.repo()).split().corrections)
+            .ok_or_else(|| OwnerError::LostTeam {
+                team: located.team.clone(),
+            })?;
         let (id, values, item) = match refusal {
             Refusal::AlreadySplit { item } => (
                 TeamPrompt::SplitRefusedAlready,
@@ -270,12 +278,16 @@ impl Owner {
     ) -> Result<ProposalEnd, OwnerError> {
         let parsed = read_proposal(keeping.text());
         let read = proposal_read(&parsed, item, task);
-        let decision = decide_proposal(
-            read,
-            self.parts.settings.config.split(),
-            self.parts.settings.config.split_unit(),
-            keeping.corrections(),
-        );
+        // The limit and the unit belong to the repository the team's proposal is built in.
+        let config = self
+            .parts
+            .state
+            .team(&located.team)
+            .map(|team| self.parts.settings.config_for(team.repo()))
+            .ok_or_else(|| OwnerError::LostTeam {
+                team: located.team.clone(),
+            })?;
+        let decision = decide_proposal(read, config.split(), config.split_unit(), keeping.corrections());
         match decision {
             ProposalDecision::Approve(plan) => {
                 let activation = {
