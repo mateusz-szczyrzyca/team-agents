@@ -50,7 +50,8 @@ files at its start with `agents.toml`; a change takes effect when the daemon is 
 `rules/` when they are absent, as from an older daemon). A non-`.toml` entry in `rules/` is ignored and logged; a
 rules file that is not UTF-8 or over the size limit is refused like `agents.toml`. The daemon's global configuration
 has each `[repo]` laid over `[repos.<repo>]`, and the effective configuration of a repository also has its project
-sections; `Settings::config_for` returns the effective configuration of one repository.
+sections; `Settings::config_for` returns the effective configuration of one repository. `agent debug` copies
+`agents.toml` and every `rules/*.toml` file raw into its bundle.
 
 ## `agents.toml`
 

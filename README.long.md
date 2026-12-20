@@ -1808,7 +1808,8 @@ steps, raw output and standard error, questions and answers, gates, checks, work
 It also identifies the daemon by ownership of the home lock and collects its process facts and version.
 The daemon log defaults to `<home>/daemon.log`; `--daemon-log FILE` selects another file. Its bounded tail
 keeps team/task lines and warnings or errors about any team. An unreadable explicit log is reported in its section.
-It works offline, reports unreadable parts, and changes no task or git ref. Before writing any artifact it replaces
+It works offline, reports unreadable parts, and changes no task or git ref. The bundle copies `agents.toml` and every
+`rules/*.toml` file raw. Before writing any artifact it replaces
 exact values from `secrets.toml` and environment variables ending in `TOKEN`, `SECRET`, `PASSWORD` or `KEY` with
 `<cut>`, including JSON-escaped values in daemon logs. An unreadable secrets file stops collection before any
 bundle is written.
