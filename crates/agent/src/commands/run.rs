@@ -8,7 +8,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use agent_core::config::{AbsolutePath, Config, ConfigError, InvalidValue, MAX_CONFIG_BYTES, RepoName};
+use agent_core::config::{AbsolutePath, Config, InvalidValue, RepoName};
 use agent_core::ids::{AgentName, InvalidName};
 use agent_core::prompt::{AutopilotPrompt, PromptError, Variables, VariablesError};
 use agent_core::protocol::{
@@ -78,22 +78,6 @@ pub(crate) enum RunError {
         /// Why the configuration was not loaded; boxed because the settings error is large.
         #[source]
         source: Box<SettingsError>,
-    },
-    /// The local roster cannot be read for the advisory.
-    #[error("cannot read reviewer configuration {path:?}")]
-    ReadConfig {
-        /// Local configuration path.
-        path: PathBuf,
-        /// Read failure.
-        source: TextFileError,
-    },
-    /// The local roster is invalid.
-    #[error("invalid reviewer configuration {path:?}")]
-    Config {
-        /// Local configuration path.
-        path: PathBuf,
-        /// Configuration failure.
-        source: ConfigError,
     },
     /// The local configuration with the repository's rules cannot be used for the advisory.
     #[error("cannot read reviewer configuration with its repository rules")]
@@ -529,27 +513,6 @@ pub(crate) async fn start(
     out.flush().map_err(RunError::Output)
 }
 
-/// Reads the local configuration of `home`, when `agents.toml` exists there.
-///
-/// # Errors
-/// [`RunError`] when the file cannot be read or is invalid.
-async fn local_config(home: &Home) -> Result<Option<Config>, RunError> {
-    let path = home.config_file();
-    let file = read_text_file(&path, MAX_CONFIG_BYTES)
-        .await
-        .map_err(|source| RunError::ReadConfig {
-            path: path.clone(),
-            source,
-        })?;
-    // A client-only home may use a daemon with its own configuration: only that daemon validates the roster.
-    let Some(file) = file else {
-        return Ok(None);
-    };
-    Config::from_toml_str(&file.text)
-        .map(Some)
-        .map_err(|source| RunError::Config { path, source })
-}
-
 /// The `[limits]` and `[replacement]` of `repo`: its rules file laid over `agents.toml`; the defaults when there is
 /// no `agents.toml` (a client-only home may use a daemon with its own configuration).
 ///
@@ -583,8 +546,12 @@ async fn local_config_of_repo(
 /// # Errors
 /// [`RunError`] when the local configuration or warning cannot be read or rendered.
 #[cfg(test)]
+#[expect(
+    clippy::unused_async,
+    reason = "the tests of the advisory await it; it reads the home synchronously"
+)]
 async fn rotation_warning(home: &Home, agents: &AgentList) -> Result<Option<String>, RunError> {
-    let Some(config) = local_config(home).await? else {
+    let Some(config) = Settings::load_home_config_sync(home).map_err(RunError::Rules)? else {
         return Ok(None);
     };
     rotation_warning_text(&config, agents)
