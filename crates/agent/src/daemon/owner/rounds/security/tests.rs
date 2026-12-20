@@ -109,6 +109,22 @@ pub(in crate::daemon::owner::rounds) mod events;
 #[path = "request.rs"]
 mod request;
 
+/// Switches the configured investigator `name` from `claude` to `opencode`, a provider of its own, with the stand-in
+/// binary the fixture uses for `opencode` runs.
+fn on_opencode(daemon: &Daemon, name: &str) {
+    let path = daemon.config_file();
+    let config = std::fs::read_to_string(&path).unwrap();
+    let claude = format!("[investigators.{name}]\ncli = \"claude\"\n");
+    assert!(config.contains(&claude), "{config}");
+    let config = config.replace(&claude, &format!("[investigators.{name}]\ncli = \"opencode\"\n"));
+    let stand_in = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/team-cli.sh");
+    let config = config.replace(
+        "[binaries]\n",
+        &format!("[binaries]\nopencode = \"{}\"\n", stand_in.display()),
+    );
+    std::fs::write(&path, config).unwrap();
+}
+
 /// Replaces the `[security]` block that [`approved`] appended, and drops its only investigator, so that no
 /// investigator is free for a check.
 fn without_investigators(daemon: &Daemon, security: &str) {
@@ -1184,6 +1200,7 @@ async fn fix_pass_prompt(owner: &Owner) -> String {
 async fn a_refused_checker_is_replaced_by_another_agent() {
     let daemon = approved("always");
     daemon.configure("[investigators.inv-2]\ncli = \"claude\"\n[replacement]\nlimit_retries = 0\n");
+    on_opencode(&daemon, "inv-2");
     let (mut owner, _sinks) = daemon.bare_owner().await;
     owner.pulls = Some(github_pulls(&owner).await);
     owner
@@ -1223,6 +1240,7 @@ async fn a_refused_checker_is_replaced_by_another_agent() {
 async fn a_checker_of_a_held_account_is_replaced_by_another_agent() {
     let daemon = approved("always");
     daemon.configure("[investigators.inv-2]\ncli = \"claude\"\n");
+    on_opencode(&daemon, "inv-2");
     let path = daemon.config_file();
     let config = std::fs::read_to_string(&path).unwrap();
     let config = config.replace(
