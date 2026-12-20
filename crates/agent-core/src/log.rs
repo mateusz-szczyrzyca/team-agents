@@ -434,6 +434,8 @@ pub enum LogEvent {
     /// Creating, tearing down, or updating status/marker files for a run's cgroup failed; logged without changing
     /// the run's result on teardown. Fields: `error`, and where applicable `task`, `run`, `path`.
     RunCgroupFailed,
+    /// A rules directory entry that is not a `.toml` file was ignored. Fields: `path`.
+    RulesEntryIgnored,
 }
 
 impl Keyword for LogEvent {
@@ -523,7 +525,8 @@ impl LogEvent {
             | Self::OwnerBusy
             | Self::PlanCheckNotJudged
             | Self::RunLimitsNotApplied
-            | Self::RunCgroupFailed => LogLevel::Warn,
+            | Self::RunCgroupFailed
+            | Self::RulesEntryIgnored => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
             | Self::MembersTraded

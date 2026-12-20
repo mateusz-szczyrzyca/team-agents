@@ -746,8 +746,18 @@ async fn observe_config(collection: &mut collect::Collection, home: &Home, secre
 
     match config::collect_rules(home).await {
         Ok(rules) => {
-            for (relative, text) in rules {
+            for (relative, text) in rules.readable {
                 collection.add(relative, text.into_bytes());
+            }
+            for failure in rules.unreadable {
+                collection
+                    .assessment
+                    .unreadable
+                    .push(agent_core::diagnostic_assessment::ReadFailure {
+                        section: SummarySection::DaemonAndVersions,
+                        part: format!("rules configuration {}", failure.relative.display()),
+                        reason: crate::process::error_chain(&failure.source),
+                    });
             }
         }
         Err(error) => {

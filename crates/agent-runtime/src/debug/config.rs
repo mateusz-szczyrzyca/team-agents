@@ -3,7 +3,6 @@
 #[cfg(test)]
 mod tests;
 
-use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use agent_core::config::{MAX_CONFIG_BYTES, Secrets};
@@ -86,58 +85,61 @@ pub(super) async fn collect_config(home: &Home) -> Result<String, ConfigError> {
     }
 }
 
+/// The rules files collected for a debug bundle: the readable raw texts and each file that could not be read.
+#[derive(Debug, Default)]
+pub(super) struct RulesCollection {
+    /// Readable rules texts keyed by their path in the bundle.
+    pub(super) readable: Vec<(PathBuf, String)>,
+    /// Rules files that could not be read, keyed by their path in the bundle.
+    pub(super) unreadable: Vec<RulesFailure>,
+}
+
+/// One rules file that could not be read for a debug bundle.
+#[derive(Debug)]
+pub(super) struct RulesFailure {
+    /// The file's path in the bundle.
+    pub(super) relative: PathBuf,
+    /// What failed while reading it.
+    pub(super) source: ConfigError,
+}
+
 /// Reads every `.toml` file of `rules/` raw, sorted by name and keyed by its relative path in the bundle; a missing
-/// `rules/` directory has no rules files. A non-`.toml` entry is ignored and logged.
+/// `rules/` directory has no rules files. A non-`.toml` entry is ignored and logged. A `.toml` file that cannot be
+/// read is recorded beside the readable files instead of discarding them.
 ///
 /// # Errors
-/// Returns [`ConfigError`] when the directory or a `.toml` file cannot be read, is too long or is not UTF-8.
-pub(super) async fn collect_rules(home: &Home) -> Result<Vec<(PathBuf, String)>, ConfigError> {
+/// Returns [`ConfigError`] when the directory itself cannot be listed.
+pub(super) async fn collect_rules(home: &Home) -> Result<RulesCollection, ConfigError> {
     let directory = home.rules_dir();
-    let mut entries = match tokio::fs::read_dir(&directory).await {
-        Ok(entries) => entries,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => {
-            return Err(ConfigError::Read {
-                path: directory,
-                source: TextFileError::Read(source),
-            });
-        }
+    let Some(paths) = crate::settings::list_rules_files(&directory)
+        .await
+        .map_err(|source| ConfigError::Read {
+            path: directory.clone(),
+            source: TextFileError::Read(source),
+        })?
+    else {
+        return Ok(RulesCollection::default());
     };
-    let mut files = Vec::new();
-    loop {
-        let entry = match entries.next_entry().await {
-            Ok(Some(entry)) => entry,
-            Ok(None) => break,
-            Err(source) => {
-                return Err(ConfigError::Read {
-                    path: directory,
-                    source: TextFileError::Read(source),
-                });
-            }
-        };
-        let path = entry.path();
-        if path.extension() != Some(OsStr::new("toml")) {
-            tracing::warn!(path = %path.display(), "ignoring a rules entry that is not a .toml file");
-            continue;
-        }
-        files.push((entry.file_name(), path));
-    }
-    files.sort_by(|left, right| left.0.cmp(&right.0));
-    let mut rules = Vec::with_capacity(files.len());
-    for (name, path) in files {
-        let Some(file) = read_text_file(&path, MAX_CONFIG_BYTES)
-            .await
-            .map_err(|source| ConfigError::Read {
-                path: path.clone(),
-                source,
-            })?
-        else {
+    let mut collected = RulesCollection::default();
+    for path in paths {
+        let relative = PathBuf::from("rules").join(path.strip_prefix(&directory).map_err(|source| ConfigError::Read {
+            path: path.clone(),
+            source: TextFileError::Read(std::io::Error::other(source)),
+        })?);
+        match read_text_file(&path, MAX_CONFIG_BYTES).await {
+            Ok(Some(file)) => collected.readable.push((relative, file.text)),
             // The file vanished between listing the directory and reading it: there is no rule to copy.
-            continue;
-        };
-        rules.push((PathBuf::from("rules").join(name), file.text));
+            Ok(None) => {}
+            Err(source) => collected.unreadable.push(RulesFailure {
+                relative,
+                source: ConfigError::Read {
+                    path: path.clone(),
+                    source,
+                },
+            }),
+        }
     }
-    Ok(rules)
+    Ok(collected)
 }
 
 /// Resolves the notifier's configured directory, defaulting only when no setting exists.

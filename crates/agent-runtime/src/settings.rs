@@ -267,36 +267,13 @@ async fn read_run_rules(home: &Home) -> Result<(BTreeMap<RepoName, String>, Path
 /// Reads every `.toml` file of `directory` as the rules file of the repository named by its stem; `None` when the
 /// directory does not exist. A non-`.toml` entry is ignored and logged.
 async fn read_rules_dir(directory: &Path) -> Result<Option<BTreeMap<RepoName, String>>, SettingsError> {
-    let mut entries = match tokio::fs::read_dir(directory).await {
-        Ok(entries) => entries,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => {
-            return Err(SettingsError::Read {
-                path: directory.to_path_buf(),
-                source,
-            });
-        }
+    let Some(paths) = list_rules_files(directory).await.map_err(|source| SettingsError::Read {
+        path: directory.to_path_buf(),
+        source,
+    })?
+    else {
+        return Ok(None);
     };
-    let mut paths = Vec::new();
-    loop {
-        let entry = match entries.next_entry().await {
-            Ok(Some(entry)) => entry,
-            Ok(None) => break,
-            Err(source) => {
-                return Err(SettingsError::Read {
-                    path: directory.to_path_buf(),
-                    source,
-                });
-            }
-        };
-        let path = entry.path();
-        if path.extension() != Some(OsStr::new("toml")) {
-            tracing::warn!(path = %path.display(), "ignoring a rules entry that is not a .toml file");
-            continue;
-        }
-        paths.push(path);
-    }
-    paths.sort();
     let mut rules = BTreeMap::new();
     for path in paths {
         let Some(stem) = path.file_stem().and_then(OsStr::to_str) else {
@@ -312,6 +289,42 @@ async fn read_rules_dir(directory: &Path) -> Result<Option<BTreeMap<RepoName, St
         rules.insert(repo, file.text);
     }
     Ok(Some(rules))
+}
+
+/// Lists the `.toml` files of `directory`, sorted by path; `None` when the directory does not exist. A non-`.toml`
+/// entry is ignored and logged with [`agent_core::log::LogEvent::RulesEntryIgnored`].
+///
+/// # Errors
+/// The I/O failure of reading the directory or its entries.
+pub(crate) async fn list_rules_files(directory: &Path) -> std::io::Result<Option<Vec<PathBuf>>> {
+    let directory = directory.to_path_buf();
+    tokio::task::spawn_blocking(move || list_rules_files_sync(&directory))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+/// Lists the `.toml` files of `directory` synchronously, sorted by path; `None` when the directory does not exist.
+fn list_rules_files_sync(directory: &Path) -> std::io::Result<Option<Vec<PathBuf>>> {
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(source),
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension() != Some(OsStr::new("toml")) {
+            tracing::warn!(
+                event = agent_core::log::LogEvent::RulesEntryIgnored.as_str(),
+                path = %path.display(),
+                "ignoring a rules entry that is not a .toml file"
+            );
+            continue;
+        }
+        paths.push(path);
+    }
+    paths.sort();
+    Ok(Some(paths))
 }
 
 /// Verifies that every configured `[sandbox] extra_writable` and `[sandbox] extra_readable` path exists on disk.
