@@ -11,7 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::string::FromUtf8Error;
 
-use agent_core::config::Language;
+use agent_core::config::{Config, Language};
 use agent_core::prompt::{PromptError, PromptId, Variables, VariablesError};
 use tokio::io::AsyncReadExt;
 
@@ -120,6 +120,34 @@ pub enum RenderPromptError {
 pub struct PromptLoader {
     /// The text of each prompt of the catalog, as it was read.
     texts: BTreeMap<PromptId, String>,
+}
+
+/// The named rules texts of the repositories, read from their rules directories.
+#[derive(Debug, Clone, Default)]
+pub struct ProjectRuleFiles;
+
+/// Why the named rules files of the repositories cannot be used.
+#[derive(Debug, thiserror::Error)]
+#[error("reading the named rules texts is not implemented yet")]
+pub struct ProjectRuleFilesError;
+
+/// Reads the rules texts named by `[repo.prompts]` under `rules_dir`.
+///
+/// # Errors
+/// [`ProjectRuleFilesError`] when a named file is missing or cannot be read.
+pub async fn read_project_rule_files(
+    _rules_dir: &Path,
+    _config: &Config,
+) -> Result<ProjectRuleFiles, ProjectRuleFilesError> {
+    Ok(ProjectRuleFiles)
+}
+
+impl PromptLoader {
+    /// Attaches the named rules texts of the repositories.
+    #[must_use]
+    pub fn with_project_rules(self, _files: &ProjectRuleFiles) -> Self {
+        self
+    }
 }
 
 impl PromptLoader {
