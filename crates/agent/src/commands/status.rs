@@ -1871,3 +1871,7 @@ mod reading_status_tests;
 #[cfg(test)]
 #[path = "status/tests/shift.rs"]
 mod shift_status_tests;
+
+#[cfg(test)]
+#[path = "status/tests/rules_shifts.rs"]
+mod rules_shifts_tests;
