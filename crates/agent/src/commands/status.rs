@@ -1458,33 +1458,41 @@ pub(crate) fn shifts(
     now: Timestamp,
     teams: &[TeamSummary],
 ) -> BTreeMap<TaskId, String> {
-    let limit_minutes = u64::from(config.limits().lead_shift_minutes);
-    if limit_minutes == 0 {
-        return BTreeMap::new();
-    }
-    teams
-        .iter()
-        .flat_map(|team| &team.members)
-        .filter(|member| {
-            matches!(
+    let mut shifts = BTreeMap::new();
+    for team in teams {
+        let limit_minutes = u64::from(
+            config
+                .repository_config(&team.repo)
+                .unwrap_or(config)
+                .limits()
+                .lead_shift_minutes,
+        );
+        if limit_minutes == 0 {
+            continue;
+        }
+        for member in &team.members {
+            if !matches!(
                 member.role,
                 agent_core::kinds::Role::Solo | agent_core::kinds::Role::Coordinator
-            )
-        })
-        .filter_map(|member| {
-            let found = state.find_task(&member.task)?;
+            ) {
+                continue;
+            }
+            let Some(found) = state.find_task(&member.task) else {
+                continue;
+            };
             let worked_secs = agent_core::decide::shift::worked_secs(found.member, now);
             let worked_minutes = worked_secs / 60;
-            Some((
+            shifts.insert(
                 member.task.clone(),
                 format!(
                     "shift: {} of {} worked",
                     agent_core::decide::shift::format_span(worked_minutes),
                     agent_core::decide::shift::format_span(limit_minutes)
                 ),
-            ))
-        })
-        .collect()
+            );
+        }
+    }
+    shifts
 }
 
 /// The lines of the accounts that are paused at `now`, the line of the agents their provider refused and the lines of
@@ -1871,3 +1879,7 @@ mod reading_status_tests;
 #[cfg(test)]
 #[path = "status/tests/shift.rs"]
 mod shift_status_tests;
+
+#[cfg(test)]
+#[path = "status/tests/rules_shifts.rs"]
+mod rules_shifts_tests;

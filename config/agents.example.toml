@@ -134,6 +134,9 @@ nothing_wake_minutes = 5
 answer_minutes = 30
 
 [limits]
+# round_minutes, lead_shift_minutes, idle_team_minutes, idle_team_restarts, idle_run_minutes, max_turns,
+# turn_limit_resumes, wake_ups_per_message and share_answer_minutes may also be set per repository in
+# AGENTS_HOME/rules/<repo>.toml; the other limits stay machine-wide.
 # Remove teams after this many minutes without a run or new commit; 0 disables removal.
 # Count from the later of last activity and current daemon startup; downtime never counts.
 # Queued work, free-investigator waits, human pause/stop, provider resets and external merges protect teams.
@@ -434,6 +437,7 @@ keep = 3
 # A reviewer, a worker, a task whose round is closed and a task that is not queued always resume as before.
 #   session   "new" or "same" (default: "new")
 
+# session may also be set per repository in AGENTS_HOME/rules/<repo>.toml.
 [restart]
 session = "new"
 
@@ -443,6 +447,7 @@ session = "new"
 # any model's documentation.
 #   max_context   the bound in tokens of a session's context for an agent without its own max_context; a session above it is not resumed, 0 switches it off (default: 150000)
 
+# max_context may also be set per repository in AGENTS_HOME/rules/<repo>.toml.
 [session]
 max_context = 150000
 
@@ -504,8 +509,10 @@ allowed_logins = ["you@example.com"]
 # shell line) that must pass before a pull request is opened, run in the worktree, for at most `gate_timeout_minutes`.
 
 # Project keys may also be set in AGENTS_HOME/rules/<repo>.toml, read by the daemon at its start; see
-# docs/configuration.md ("Project rules"). Today the [repo] keys take effect through the global configuration, and
-# [plan] check_refuse takes effect in _delegation-check; the other project keys are accepted but not used yet.
+# docs/configuration.md ("Project rules"). Today the [repo] keys take effect through the global configuration,
+# [plan] check_refuse takes effect in _delegation-check, and the [limits] project keys, [restart] session and
+# [session] max_context take effect for that repository's teams and runs; the other project keys are accepted but not
+# used yet.
 [repos.team-agents]
 base_branch = "main"
 gate = ["make", "gate"]

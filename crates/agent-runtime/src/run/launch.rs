@@ -482,8 +482,16 @@ async fn prepare_unsandboxed_with_git(
         output: job.output,
     };
     let adapter = adapter_for(job.cli);
+    let max_turns = parts
+        .store
+        .home()
+        .worktree_of(job.working_dir.as_path())
+        .and_then(|(repo, _task)| parts.config.repository_config(&repo))
+        .unwrap_or(&parts.config)
+        .limits()
+        .max_turns;
     let spec = adapter
-        .build_run_with_max_turns(&request, parts.config.limits().max_turns)
+        .build_run_with_max_turns(&request, max_turns)
         .map_err(|source| RunError::Build {
             task: job.task.clone(),
             source,
