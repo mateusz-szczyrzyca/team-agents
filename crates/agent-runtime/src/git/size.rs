@@ -1,7 +1,7 @@
 //! Pull request size under the developer rules, independent of the checkout.
 use std::collections::BTreeSet;
 
-use super::{Git, GitError, GitOperation, Reach, Revision, arg, diagnostic, text};
+use super::{Git, GitError, GitOperation, Reach, Revision, arg, diagnostic, text, whole};
 use agent_core::config::default_size_exclude;
 use agent_core::repo_path::{PathPatterns, RepoPath};
 use agent_core::state::CommitId;
@@ -62,7 +62,7 @@ impl Git {
         ];
         let named = self.run_ok(operation, Reach::Local, &names_args).await?;
         let mut paths = BTreeSet::new();
-        for entry in parse_changed_paths(operation, &named.stdout.bytes)? {
+        for entry in parse_changed_paths(operation, whole(operation, &named.stdout, self.limits)?)? {
             match entry {
                 ChangedPath::Single(path) => {
                     if !is_excluded(&path, tests, size_exclude) {
