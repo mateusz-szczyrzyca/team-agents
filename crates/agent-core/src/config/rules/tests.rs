@@ -308,3 +308,201 @@ fn a_non_parse_rules_error_keeps_the_typed_validation_error_as_source() {
     assert!(matches!(source, Some(ConfigError::WorkersTriesZero)), "{error:?}");
     assert!(error.to_string().contains("rules/a.toml"), "{error}");
 }
+
+#[test]
+fn an_empty_key_in_a_project_section_is_refused_as_an_unknown_key() {
+    let error = Config::for_repos(BASE, &rules(&[("a", "[review]\n\"\" = 1\n")])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("unknown key")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn splitting_the_release_table_across_both_files_merges_key_by_key() {
+    let base = r#"
+[repos.a]
+base_branch = "main"
+gate = ["true"]
+
+[repos.a.release]
+whatsnew = "WhatsNew.md"
+"#;
+    let configs = Config::for_repos(
+        base,
+        &rules(&[(
+            "a",
+            "[repo.release]\nfragment = \"changes/next.md\"\ntags = [\"agent\"]\n",
+        )]),
+    )
+    .unwrap();
+    let repo = configs.get(&repo_name("a")).repo(&repo_name("a")).unwrap();
+    let release = repo.release.as_ref().expect("release table");
+
+    assert_eq!(release.whatsnew.to_string(), "WhatsNew.md");
+    assert_eq!(release.fragment.to_string(), "changes/next.md");
+    assert_eq!(release.tags, vec!["agent".to_owned()]);
+}
+
+#[test]
+fn a_repo_release_fills_a_missing_release_table() {
+    let configs = Config::for_repos(
+        BASE,
+        &rules(&[(
+            "a",
+            "[repo.release]\nwhatsnew = \"WhatsNew.md\"\nfragment = \"changes/next.md\"\ntags = [\"agent\"]\n",
+        )]),
+    )
+    .unwrap();
+    let repo = configs.get(&repo_name("a")).repo(&repo_name("a")).unwrap();
+    let release = repo.release.as_ref().expect("release table");
+
+    assert_eq!(release.whatsnew.to_string(), "WhatsNew.md");
+    assert_eq!(release.fragment.to_string(), "changes/next.md");
+    assert_eq!(release.tags, vec!["agent".to_owned()]);
+}
+
+#[test]
+fn a_missing_gate_or_base_branch_with_a_rules_file_is_still_refused() {
+    for (base, missing) in [
+        ("[repos.a]\nbase_branch = \"main\"\n", "gate"),
+        ("[repos.a]\ngate = [\"true\"]\n", "base_branch"),
+    ] {
+        let error = Config::for_repos(base, &rules(&[("a", "[limits]\nround_minutes = 30\n")])).unwrap_err();
+
+        let ConfigError::Parse(source) = &error else {
+            panic!("expected a parse refusal, got {error:?}");
+        };
+        assert!(source.message().contains(missing), "{}", source.message());
+        assert!(source.message().contains("[repos.a]"), "{}", source.message());
+    }
+}
+
+#[test]
+fn a_missing_repo_key_error_names_the_repository() {
+    let base = r#"
+[repos.a]
+base_branch = "main"
+gate = ["true"]
+
+[repos.b]
+base_branch = "main"
+"#;
+    let error = Config::from_toml_str(base).unwrap_err();
+
+    let ConfigError::Parse(source) = &error else {
+        panic!("expected a parse refusal, got {error:?}");
+    };
+    assert!(source.message().contains("[repos.b]"), "{}", source.message());
+    assert!(!source.message().contains("[repos.a]"), "{}", source.message());
+}
+
+#[test]
+fn duplicate_nested_repo_keys_in_both_files_are_refused() {
+    let base = r#"
+[repos.a]
+base_branch = "main"
+gate = ["true"]
+
+[repos.a.checks]
+commit_guard = false
+
+[repos.a.release]
+whatsnew = "WhatsNew.md"
+fragment = "changes/next.md"
+tags = ["agent"]
+"#;
+    for (text, expected) in [
+        ("[repo.checks]\ncommit_guard = true\n", "checks.commit_guard"),
+        ("[repo.release]\nwhatsnew = \"Other.md\"\n", "release.whatsnew"),
+    ] {
+        let error = Config::for_repos(base, &rules(&[("a", text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesTwice { repo, key } if *repo == repo_name("a") && key == expected),
+            "{text}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn unknown_keys_in_repo_checks_and_release_are_refused() {
+    for text in [
+        "[repo.checks]\nunknown = true\n",
+        "[repo.release]\nunknown = \"value\"\n",
+    ] {
+        let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("unknown key")),
+            "{text}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn non_table_repo_checks_and_release_are_refused() {
+    for (text, section) in [
+        ("[repo]\nchecks = 1\n", "[repo.checks]"),
+        ("[repo]\nrelease = \"value\"\n", "[repo.release]"),
+    ] {
+        let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains(section)),
+            "{text}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_non_table_project_section_is_refused() {
+    let error = Config::for_repos(BASE, &rules(&[("a", "limits = 5\n")])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("limits")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn an_invalid_repo_release_value_is_refused_naming_the_rules_file() {
+    let error = Config::for_repos(
+        BASE,
+        &rules(&[(
+            "a",
+            "[repo.release]\nwhatsnew = \"../WhatsNew.md\"\nfragment = \"changes/next.md\"\ntags = []\n",
+        )]),
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesParse { repo, .. } if *repo == repo_name("a")),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("rules/a.toml"), "{error}");
+}
+
+#[test]
+fn an_oversized_rules_file_is_refused_with_the_too_large_cause() {
+    let oversized = "#".repeat(MAX_CONFIG_BYTES + 1);
+    let error = Config::for_repos(BASE, &rules(&[("a", &oversized)])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesInvalid { repo, source } if *repo == repo_name("a") && matches!(source.as_ref(), ConfigError::TooLarge { len, max } if *len == MAX_CONFIG_BYTES + 1 && *max == MAX_CONFIG_BYTES)),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("rules/a.toml"), "{error}");
+}
+
+#[test]
+fn an_oversized_agents_toml_with_rules_is_refused_as_too_large() {
+    let oversized = format!("{BASE}\n{}", "#".repeat(MAX_CONFIG_BYTES));
+    let error = Config::for_repos(&oversized, &rules(&[("a", "[limits]\nround_minutes = 30\n")])).unwrap_err();
+
+    assert!(
+        matches!(error, ConfigError::TooLarge { len, max } if len == oversized.len() && max == MAX_CONFIG_BYTES),
+        "{error:?}"
+    );
+}
