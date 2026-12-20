@@ -1471,3 +1471,51 @@ async fn a_stopped_request_names_the_seconds_of_its_repositorys_rules() {
         "the summary does not name the limit of the rules: {settle}"
     );
 }
+
+#[tokio::test]
+async fn the_journal_of_a_stopped_request_records_past_seconds_of_its_repositorys_rules() {
+    // Rule: `[workers] seconds = 1` in the rules of `team-agents`; the global limit of 60 would not count the run as
+    // past its seconds, so the rejection the journal keeps must name PastSeconds only because of the rules.
+    let (daemon, _scripts, request) = fixture_with(
+        2,
+        60,
+        2,
+        &["glm-1", "glm-2"],
+        true,
+        &["src/lib.rs"],
+        Some("exists src/lib.rs"),
+    );
+    daemon.rules("[workers]\nseconds = 1\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let worker_task = dispatch(&mut owner, &daemon, &request).await;
+    let worktree = agent_runtime::request_workspace::worktree_of(&daemon.home, &repo(), &worker_task).unwrap();
+    std::fs::create_dir_all(worktree.as_path().join("src")).unwrap();
+    std::fs::write(worktree.as_path().join("src/lib.rs"), "uncommitted\n").unwrap();
+
+    stop_dispatched(&daemon, &mut owner, &worker_task).await;
+    owner.team_life().await.unwrap();
+
+    let dir = daemon.home.records_dir(&request.from_task);
+    let journal = agent_runtime::worker_request::recovery::load(&dir, request.id)
+        .await
+        .unwrap()
+        .expect("the journal of the stopped request is kept");
+    let rejections: Vec<Vec<agent_core::decide::worker_result::Wrong>> = journal
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            agent_runtime::worker_request::recovery::Transition::Rejected { wrong, .. } => Some(wrong.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !rejections.is_empty(),
+        "the journal of the stopped request keeps no rejection"
+    );
+    for wrong in &rejections {
+        assert!(
+            wrong.contains(&agent_core::decide::worker_result::Wrong::PastSeconds),
+            "the rejection does not name the seconds of the rules: {wrong:?}"
+        );
+    }
+}
