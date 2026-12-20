@@ -367,14 +367,14 @@ impl Owner {
                 .ok_or(PublishError::Lost)?
                 .set_security_check(check.clone());
             state.record_activities(now);
-            let previous = std::mem::replace(&mut self.parts.state, state);
             let reason = format!(
                 "the security document cannot be read at {}: {}",
                 unreadable.path.display(),
                 unreadable.reason
             );
             // The diagnostic is kept as the checker's report: a refusal of the question turns it into the fix
-            // pass's finding, and no checker has run to write a report of its own.
+            // pass's finding, and no checker has run to write a report of its own. It is written before the state
+            // is replaced, so a failed write leaves the state and the worktree as they were.
             let pass = self
                 .parts
                 .state
@@ -389,6 +389,7 @@ impl Owner {
                 .store
                 .save_review_report(&task, unreadable.pr.number, pass, &reason)
                 .await?;
+            let previous = std::mem::replace(&mut self.parts.state, state);
             let asked = self.locate(&task).map_err(PublishError::from);
             let outcome = match asked {
                 Ok(located) => {
