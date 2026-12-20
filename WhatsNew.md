@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.400.0 · agent-runtime 0.276.0 · agent-web 0.153.0 — 20.12.2026 — PR #1044
+
+### New features
+- [agent] [agent-runtime] [agent-web] Repository rules files in `AGENTS_HOME/rules/<repo>.toml` now drive the `[limits]` project keys, `[restart] session` and `[session] max_context` for that repository's teams, tasks and runs: round limits, lead shifts, idle teams and runs, wake-ups, share answer periods, turn-limit resumes, restarts, session bounds, `max_turns` and the dashboard and `agent status` lead-shift display; machine-wide limits stay global.
+
 ## agent 0.399.0 · agent-core 0.335.0 · agent-runtime 0.275.0 · agent-web 0.152.0 — 20.12.2026 — PR #1041
 
 ### New features
