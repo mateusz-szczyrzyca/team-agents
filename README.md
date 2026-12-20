@@ -25,6 +25,7 @@ This orchestrator use many techniques to manage agents:
 - agents "most inteligent" used for tasks reviews, divide complex tasks, research, etc.
 - agents receive part of tasks or are load balanced
 - agents are replaced in flight if they work too long or don't make progress on a task
+- each project can have its own rules file, `AGENTS_HOME/rules/<repo>.toml`: its gate command, round limit, review passes, checks and the rules texts its agents read, while machine settings stay in `agents.toml`
 
 The orchestrator keeps eye on progress, load balancing, time spent and other stuff. Replaces models in flight if necessary and keeps their work at bay to some degree if possible. Autonomous work is a priority. Does it by it's own rules or rules provided by user.
 
