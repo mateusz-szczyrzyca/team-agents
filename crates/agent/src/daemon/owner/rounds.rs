@@ -1306,6 +1306,10 @@ mod proposal_execution_tests;
 mod split_refusal_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/split_refusal_rules.rs"]
+mod split_refusal_rules_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/split_without_round.rs"]
 mod split_without_round_tests;
 
