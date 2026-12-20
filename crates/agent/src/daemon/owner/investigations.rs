@@ -643,9 +643,16 @@ impl Owner {
                 .parts
                 .state
                 .team(&located.team)
-                .and_then(|team| team.investigations().iter().find(|record| record.id == req.id));
-            if let Some(record) = record {
-                let minutes = self.parts.settings.config.investigations().answer_minutes();
+                .and_then(|team| {
+                    team.investigations()
+                        .iter()
+                        .find(|record| record.id == req.id)
+                        .map(|record| (team.repo().clone(), record))
+                });
+            if let Some((repo, record)) = record {
+                // The deadline belongs to the repository of the team that asked for the answer.
+                let minutes =
+                    self.parts.settings.config_for(&repo).investigations().answer_minutes();
                 if now.as_utc() - record.started.as_utc() >= time::Duration::minutes(i64::from(minutes)) {
                     self.fail_investigation(&req, &format!("no answer in {minutes} minutes"), Some(&located))
                         .await?;
