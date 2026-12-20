@@ -181,4 +181,33 @@ mod size_exclude {
             .unwrap();
         assert_eq!(count, 3);
     }
+
+    #[tokio::test]
+    async fn a_large_excluded_file_does_not_truncate_the_count() {
+        let (temp, handle, base) = fixture();
+        let mut lock = "x".repeat(1_100_000);
+        lock.push('\n');
+        std::fs::write(temp.path().join("Cargo.lock"), lock).unwrap();
+        write(temp.path(), "src/lib.rs", 20);
+        let head = commit(temp.path());
+        let count = handle
+            .pull_request_size(&Revision::Commit(base), &head)
+            .await
+            .unwrap();
+        assert_eq!(count, 20);
+    }
+
+    #[tokio::test]
+    async fn a_non_utf8_excluded_file_is_not_read() {
+        let (temp, handle, base) = fixture();
+        std::fs::create_dir_all(temp.path().join("tests")).unwrap();
+        std::fs::write(temp.path().join("tests/latin1.txt"), b"caf\xe9\n").unwrap();
+        write(temp.path(), "src/lib.rs", 20);
+        let head = commit(temp.path());
+        let count = handle
+            .pull_request_size(&Revision::Commit(base), &head)
+            .await
+            .unwrap();
+        assert_eq!(count, 20);
+    }
 }
