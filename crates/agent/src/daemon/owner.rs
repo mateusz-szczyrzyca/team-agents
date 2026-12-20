@@ -5786,3 +5786,5 @@ fn question_watcher() -> (Option<Watcher>, Option<Saves>) {
 
 #[cfg(test)]
 mod records_tests;
+#[cfg(test)]
+mod rules_tests;
