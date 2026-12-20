@@ -70,7 +70,6 @@ pub(crate) enum WordsError {
 /// Why `agent run` failed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RunError {
-    /// The local roster cannot be read for the advisory.
     /// The configuration of the home or a rules file of `repo` cannot be read or is refused.
     #[error("cannot load the configuration for the repository {repo}")]
     Settings {
@@ -80,6 +79,7 @@ pub(crate) enum RunError {
         #[source]
         source: Box<SettingsError>,
     },
+    /// The local roster cannot be read for the advisory.
     #[error("cannot read reviewer configuration {path:?}")]
     ReadConfig {
         /// Local configuration path.
