@@ -40,6 +40,7 @@ mod split;
 pub use split::Split;
 mod control;
 mod review_count;
+mod rules;
 mod sandbox;
 mod secrets;
 #[cfg(test)]
@@ -54,6 +55,7 @@ mod worker_step_config_tests;
 pub use control::Control;
 pub use replacement::Replacement;
 pub use review_count::{ReviewCount, ReviewCountError};
+pub use rules::RepoConfigs;
 pub use sandbox::{InvalidSandboxMode, Sandbox, SandboxMode, SandboxPath, SandboxPathError, SandboxPathKey};
 pub use verify::{Census, Verify};
 
@@ -313,6 +315,37 @@ pub enum ConfigError {
     ReplacementAgentTwice {
         /// The name that is listed twice.
         name: AgentName,
+    },
+    /// A rules file sets a section or key that stays machine-wide.
+    #[error("rules/{repo}.toml sets {key}, which is machine-wide")]
+    RulesMachineWide {
+        /// The repository whose rules file sets it.
+        repo: RepoName,
+        /// The section and key, such as `[limits] runs_per_agent`.
+        key: String,
+    },
+    /// A `[repo]` key is set in both `agents.toml` and the repository's rules file.
+    #[error("rules/{repo}.toml sets {key} in [repo], which [repos.{repo}] of agents.toml also sets")]
+    RulesTwice {
+        /// The repository whose rules file sets it again.
+        repo: RepoName,
+        /// The key of `[repo]` that is set in both places.
+        key: String,
+    },
+    /// A rules file exists for a repository that `agents.toml` does not configure.
+    #[error("rules/{repo}.toml names a repository with no [repos.{repo}] table in agents.toml")]
+    RulesUnknownRepo {
+        /// The repository named by the rules file.
+        repo: RepoName,
+    },
+    /// A rules file is not valid TOML or not a valid subset of `agents.toml`.
+    #[error("invalid rules file rules/{repo}.toml")]
+    RulesParse {
+        /// The repository whose rules file is invalid.
+        repo: RepoName,
+        /// What the parser or the subset check refused.
+        #[source]
+        source: toml::de::Error,
     },
 }
 
@@ -1404,7 +1437,7 @@ pub struct Web {
 /// ```compile_fail
 /// let config = agent_core::config::Config { language: Default::default() };
 /// ```
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
     /// The language of the texts only the human reads.
     language: Language,
@@ -1951,6 +1984,16 @@ impl Config {
         toml::from_str::<RawConfig>(text)
             .map_err(ConfigError::Parse)?
             .validate()
+    }
+
+    /// Parses `agents.toml` and lays the rules file of each repository over it.
+    ///
+    /// # Errors
+    /// Any error of [`Config::from_toml_str`] for `text`; [`ConfigError::RulesUnknownRepo`] for a rules entry whose
+    /// repository is not in `[repos]`; [`ConfigError::RulesMachineWide`], [`ConfigError::RulesTwice`] and
+    /// [`ConfigError::RulesParse`] for a rules file that is invalid or sets a key it may not set.
+    pub fn for_repos(text: &str, rules: &BTreeMap<RepoName, String>) -> Result<RepoConfigs, ConfigError> {
+        rules::for_repos(text, rules)
     }
 
     /// The language of the texts only the human reads.

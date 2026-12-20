@@ -1,0 +1,233 @@
+use std::collections::BTreeMap;
+
+use super::*;
+use crate::config::CommandLine;
+
+const BASE: &str = r#"
+[repos.a]
+base_branch = "main"
+gate = ["true"]
+
+[repos.b]
+base_branch = "main"
+gate = ["true"]
+
+[limits]
+round_minutes = 120
+"#;
+
+fn repo_name(name: &str) -> RepoName {
+    name.parse().expect("valid repository name")
+}
+
+fn rules(entries: &[(&str, &str)]) -> BTreeMap<RepoName, String> {
+    entries
+        .iter()
+        .map(|(name, text)| (repo_name(name), (*text).to_owned()))
+        .collect()
+}
+
+#[test]
+fn no_rules_returns_the_agents_configuration_for_every_repository() {
+    let base = Config::from_toml_str(BASE).unwrap();
+    let configs = Config::for_repos(BASE, &BTreeMap::new()).unwrap();
+
+    assert_eq!(configs.global(), &base);
+    assert_eq!(configs.get(&repo_name("a")), &base);
+    assert_eq!(configs.get(&repo_name("b")), &base);
+}
+
+#[test]
+fn a_repository_sees_its_own_project_values_and_another_keeps_the_agents_value() {
+    let configs = Config::for_repos(BASE, &rules(&[("a", "[limits]\nround_minutes = 30\n")])).unwrap();
+    let expected_a = Config::from_toml_str(&BASE.replace("round_minutes = 120", "round_minutes = 30")).unwrap();
+    let base = Config::from_toml_str(BASE).unwrap();
+
+    assert_eq!(configs.get(&repo_name("a")), &expected_a);
+    assert_eq!(configs.get(&repo_name("b")), &base);
+    assert_eq!(configs.global(), &base);
+}
+
+#[test]
+fn a_repo_gate_fills_a_missing_gate_for_that_repository() {
+    let base = r#"
+[repos.a]
+base_branch = "main"
+
+[repos.b]
+base_branch = "main"
+gate = ["true"]
+"#;
+    let configs = Config::for_repos(base, &rules(&[("a", "[repo]\ngate = [\"npm\", \"run\", \"gate\"]\n")])).unwrap();
+    let gate = CommandLine::try_from(vec!["npm".to_owned(), "run".to_owned(), "gate".to_owned()]).unwrap();
+
+    assert_eq!(configs.get(&repo_name("a")).repo(&repo_name("a")).unwrap().gate, gate);
+    assert_eq!(configs.global().repo(&repo_name("a")).unwrap().gate, gate);
+}
+
+#[test]
+fn a_repo_key_set_in_both_files_is_refused_naming_the_file_repo_and_key() {
+    let error = Config::for_repos(BASE, &rules(&[("a", "[repo]\ngate = [\"npm\", \"run\", \"gate\"]\n")])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesTwice { repo, key } if *repo == repo_name("a") && key == "gate"),
+        "{error:?}"
+    );
+    let message = error.to_string();
+    assert!(message.contains("rules/a.toml"), "{message}");
+    assert!(message.contains("[repo]"), "{message}");
+    assert!(message.contains("gate"), "{message}");
+}
+
+#[test]
+fn machine_wide_sections_and_keys_are_refused_naming_the_key() {
+    for (text, key) in [
+        ("[accounts.x]\nowner = \"owner\"\n", "accounts"),
+        ("[limits]\nruns_per_agent = 2\n", "runs_per_agent"),
+        ("[disk]\nmin_free_gb = 10\n", "min_free_gb"),
+        ("[workers]\njudge_last = 3\n", "judge_last"),
+        ("[security]\nagents = []\n", "agents"),
+    ] {
+        let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesMachineWide { repo, key: refused } if *repo == repo_name("a") && refused.contains(key)),
+            "{text}: {error:?}"
+        );
+        let message = error.to_string();
+        assert!(message.contains("rules/a.toml"), "{message}");
+        assert!(message.contains(key), "{message}");
+    }
+}
+
+#[test]
+fn an_unknown_key_in_a_rules_file_is_refused_naming_it() {
+    let error = Config::for_repos(BASE, &rules(&[("a", "[review]\nfix_pases = 1\n")])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("fix_pases")),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("rules/a.toml"), "{error}");
+}
+
+#[test]
+fn an_unknown_section_in_a_rules_file_is_refused_naming_it() {
+    let error = Config::for_repos(BASE, &rules(&[("a", "[reviewz]\nfix_passes = 1\n")])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("reviewz")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn invalid_toml_in_a_rules_file_is_refused_naming_the_file() {
+    let error = Config::for_repos(BASE, &rules(&[("a", "[review\nfix_passes = 1\n")])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesParse { repo, .. } if *repo == repo_name("a")),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("rules/a.toml"), "{error}");
+}
+
+#[test]
+fn rules_for_an_unconfigured_repository_are_refused_naming_the_file() {
+    let error = Config::for_repos(BASE, &rules(&[("zzz", "[limits]\nround_minutes = 30\n")])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesUnknownRepo { repo } if *repo == repo_name("zzz")),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("rules/zzz.toml"), "{error}");
+}
+
+#[test]
+fn a_value_out_of_bounds_is_refused_as_in_agents_toml() {
+    let invalid = format!("{BASE}\nmax_turns = 0\n");
+    let base_error = Config::from_toml_str(&invalid).unwrap_err();
+    assert!(matches!(base_error, ConfigError::Parse(_)), "{base_error:?}");
+
+    let rules_error = Config::for_repos(BASE, &rules(&[("a", "[limits]\nmax_turns = 0\n")])).unwrap_err();
+
+    assert!(
+        matches!(&rules_error, ConfigError::RulesParse { repo, .. } if *repo == repo_name("a")),
+        "{rules_error:?}"
+    );
+    assert!(rules_error.to_string().contains("rules/a.toml"), "{rules_error}");
+}
+
+#[test]
+fn a_section_partly_set_in_both_files_keeps_both_values() {
+    let base = r#"
+[repos.a]
+base_branch = "main"
+gate = ["true"]
+
+[review]
+fix_passes = 3
+"#;
+    let configs = Config::for_repos(base, &rules(&[("a", "[review]\ncheck_passes = 7\n")])).unwrap();
+
+    assert_eq!(configs.get(&repo_name("a")).review().fix_passes, 3);
+    assert_eq!(configs.get(&repo_name("a")).review().check_passes, 7);
+}
+
+#[test]
+fn a_missing_gate_with_no_rules_is_refused_like_before() {
+    let base = r#"
+[repos.a]
+base_branch = "main"
+"#;
+    let error = Config::for_repos(base, &BTreeMap::new()).unwrap_err();
+
+    assert!(matches!(error, ConfigError::Parse(_)), "{error:?}");
+}
+
+#[test]
+fn a_missing_base_branch_with_no_rules_is_refused_like_before() {
+    let base = r#"
+[repos.a]
+gate = ["true"]
+"#;
+    let error = Config::for_repos(base, &BTreeMap::new()).unwrap_err();
+
+    assert!(matches!(error, ConfigError::Parse(_)), "{error:?}");
+}
+
+#[test]
+fn a_rules_file_can_fill_a_missing_base_branch() {
+    let base = r#"
+[repos.a]
+gate = ["true"]
+"#;
+    let configs = Config::for_repos(base, &rules(&[("a", "[repo]\nbase_branch = \"main\"\n")])).unwrap();
+
+    assert_eq!(
+        configs
+            .get(&repo_name("a"))
+            .repo(&repo_name("a"))
+            .unwrap()
+            .base_branch
+            .to_string(),
+        "main"
+    );
+}
+
+#[test]
+fn repo_checks_tables_merge_key_by_key() {
+    let base = r#"
+[repos.a]
+base_branch = "main"
+gate = ["true"]
+
+[repos.a.checks]
+test_paths = ["tests/**"]
+"#;
+    let configs = Config::for_repos(base, &rules(&[("a", "[repo.checks]\ncommit_guard = false\n")])).unwrap();
+    let repo = configs.get(&repo_name("a")).repo(&repo_name("a")).unwrap();
+
+    assert_eq!(repo.commit_guard, crate::config::CommitGuard::Disabled);
+    assert_eq!(repo.checks.as_ref().unwrap().test_paths.as_slice().len(), 1);
+}
