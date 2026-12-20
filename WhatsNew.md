@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.405.0 — 20.12.2026 — PR #1054
+
+### Bug fixes
+- [agent] An answer that accepts "findings 2 and 3" (or "findings 2, 3", "findings 2-3") now accepts each of them; before, only "finding N" or "#N" named a finding and the lead's ACCEPTED answer was refused.
+
 ## agent 0.404.0 · agent-core 0.338.0 · agent-runtime 0.279.0 — 20.12.2026 — PR #1046
 
 ### New features
