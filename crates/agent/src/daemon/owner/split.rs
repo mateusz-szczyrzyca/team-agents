@@ -8,14 +8,15 @@ use agent_core::decide::split::submission::{
     Ending, Refusal, Sent, Submission, Telling, Wake, judge_submission, telling, wake_after,
 };
 use agent_core::history::{HistoryEvent, SplitDecision};
-use agent_core::ids::{ItemId, TaskId, TeamId};
+use agent_core::ids::{AgentName, ItemId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
 use agent_core::questions::{MAX_QUESTIONS_BYTES, quote};
+use agent_core::state::split::SplitPlan;
 use agent_core::state::split::keeping::{ProposalKeeping, ProposalStage};
 use agent_core::state::split::proposal::{ReadProposalError, ScopeChange, read_proposal};
-use agent_core::state::{RecordSplitError, Timestamp};
+use agent_core::state::{ActivateSplitError, RecordSplitError, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::Outgoing;
 use agent_runtime::team_prompts::{RenderTeamTextError, TeamPrompts};
@@ -23,6 +24,7 @@ use agent_runtime::text_file::{ReplaceError, read_text_file, replace_text_file};
 
 use super::{Asked, Located, Owner, OwnerError};
 use crate::daemon::settle::Settled;
+use crate::daemon::team::{BusJob, BusNotice};
 
 /// A proposal decision could not be persisted or communicated.
 #[derive(Debug, thiserror::Error)]
@@ -272,6 +274,112 @@ impl Owner {
         })
     }
 
+    /// Activates an approved split and tells its coordinator and, when it asked for the split, its member.
+    async fn approve_split(
+        &mut self,
+        task: &TaskId,
+        located: &Located,
+        item: ItemId,
+        keeping: &ProposalKeeping,
+        plan: SplitPlan,
+    ) -> Result<ProposalEnd, OwnerError> {
+        let mut entries = plan.entries();
+        let Some((first, _)) = entries.next() else {
+            // A validated plan always has a first part; without one activation would fail before mutation.
+            return Err(OwnerError::Split(ActivateSplitError::FirstBlocked));
+        };
+        let first = first.to_string();
+        let parts = std::iter::once(first.clone())
+            .chain(entries.map(|(id, _)| id.to_string()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let lead = self.lead_of(&located.team)?;
+        let activation = {
+            let mut team = self
+                .parts
+                .state
+                .team_mut(&located.team)
+                .ok_or_else(|| OwnerError::LostTeam {
+                    team: located.team.clone(),
+                })?;
+            let activation =
+                team.activate_split_assignee(plan.with_approval(agent_core::state::split::SplitApproval::Harness));
+            if activation.is_err() {
+                // One team's proposal never stops the daemon (#622): a saved one would be decided again at every
+                // start. It is dropped; the coordinator runs again, and a new `SPLIT:` of the item is judged afresh.
+                team.drop_split_proposal(item);
+            }
+            activation
+        };
+        let assignee = match activation {
+            Ok(assignee) => assignee,
+            Err(error) => {
+                tracing::warn!(event = LogEvent::RequestRefused.as_str(), team = %located.team, %task, %item,
+                    error = %error, "an approved split cannot be activated: its proposal is dropped");
+                self.record_split_decision(
+                    task,
+                    located,
+                    item,
+                    keeping,
+                    SplitDecision::Corrected,
+                    error.to_string(),
+                );
+                return Ok(ProposalEnd::Queued);
+            }
+        };
+        self.record_split_decision(task, located, item, keeping, SplitDecision::Approved, String::new());
+        let notice = BusNotice::SplitApproved {
+            item,
+            parts,
+            first,
+            member: assignee.clone(),
+        };
+        if lead.agent == assignee {
+            self.tell_bus(&located.team, BusJob::Tell { to: lead.agent, notice });
+            return Ok(ProposalEnd::Queued);
+        }
+        let asked = self.member_asked_for_split(&located.team, &assignee, item).await;
+        self.tell_bus(
+            &located.team,
+            BusJob::Tell {
+                to: lead.agent,
+                notice: notice.clone(),
+            },
+        );
+        if asked {
+            self.tell_bus(&located.team, BusJob::Tell { to: assignee, notice });
+        }
+        Ok(ProposalEnd::Queued)
+    }
+
+    /// Whether `member` asked for the split of `item`: its task directory holds the proposal file it wrote before
+    /// ending with `SPLIT: <item>`.
+    async fn member_asked_for_split(&self, team: &TeamId, member: &AgentName, item: ItemId) -> bool {
+        let Some(member_task) = self.task_of(team, member) else {
+            return false;
+        };
+        let path = self
+            .parts
+            .store
+            .home()
+            .task_dir(&member_task)
+            .join(format!("split-proposal-{item}.json"));
+        match tokio::fs::try_exists(&path).await {
+            Ok(exists) => exists,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::RequestRefused.as_str(),
+                    %team,
+                    %item,
+                    path = %path.display(),
+                    error = %error,
+                    "cannot check whether the member asked for the split; the member is not told"
+                );
+                false
+            }
+        }
+    }
+
     /// Applies one saved pending proposal; all outcomes are committed with the task status.
     async fn decide_split(
         &mut self,
@@ -285,41 +393,7 @@ impl Owner {
         let config = self.effective_config(&located.team)?;
         let decision = decide_proposal(read, config.split(), config.split_unit(), keeping.corrections());
         match decision {
-            ProposalDecision::Approve(plan) => {
-                let activation = {
-                    let mut team = self
-                        .parts
-                        .state
-                        .team_mut(&located.team)
-                        .ok_or_else(|| OwnerError::LostTeam {
-                            team: located.team.clone(),
-                        })?;
-                    let activation =
-                        team.activate_split(plan.with_approval(agent_core::state::split::SplitApproval::Harness));
-                    if activation.is_err() {
-                        // One team's proposal never stops the daemon (#622): a saved one would be decided again at
-                        // every start. It is dropped; the coordinator runs again, and a new `SPLIT:` of the item is
-                        // judged afresh.
-                        team.drop_split_proposal(item);
-                    }
-                    activation
-                };
-                if let Err(error) = activation {
-                    tracing::warn!(event = LogEvent::RequestRefused.as_str(), team = %located.team, %task, %item,
-                        error = %error, "an approved split cannot be activated: its proposal is dropped");
-                    self.record_split_decision(
-                        task,
-                        located,
-                        item,
-                        &keeping,
-                        SplitDecision::Corrected,
-                        error.to_string(),
-                    );
-                    return Ok(ProposalEnd::Queued);
-                }
-                self.record_split_decision(task, located, item, &keeping, SplitDecision::Approved, String::new());
-                Ok(ProposalEnd::Queued)
-            }
+            ProposalDecision::Approve(plan) => self.approve_split(task, located, item, &keeping, plan).await,
             ProposalDecision::SendBack(fault) => {
                 let reason = fault_text(&self.parts.team_texts, &fault)?;
                 keeping.send_back(fault);

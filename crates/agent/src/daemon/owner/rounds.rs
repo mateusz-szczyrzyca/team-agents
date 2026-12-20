@@ -1333,6 +1333,10 @@ mod plan_prompt_rules_tests;
 mod worker_checklist_rules_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/split_approval.rs"]
+mod split_approval_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/split_without_round.rs"]
 mod split_without_round_tests;
 
