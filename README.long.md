@@ -1792,8 +1792,10 @@ A coordinator can submit a [split proposal](docs/task-list.md#coordinator-propos
 `split-proposal-<item>.json` in its task directory and reporting `SPLIT: <item>` before `STATUS: SLEEPING`.
 The daemon approves a complete valid plan without human intervention when it keeps the scope, sends faults back
 up to [`[split] corrections`](docs/configuration.md#split), and asks the human once for scope changes or exhausted
-corrections. Estimates are compared against `part_limit` in the configured `unit` (default `lines`). Members'
-requests go to their coordinator. Pending input, corrections and existing questions survive restarts.
+corrections. Estimates are compared against `part_limit` in the configured `unit` (default `lines`).
+When the daemon activates an approved split, it sends the coordinator, and the member of the item when it asked for
+the split by writing the proposal file, a bus notice naming every part and the first part, which is the work of
+the open round. Members' requests go to their coordinator. Pending input, corrections and existing questions survive restarts.
 Decisions appear in history as `split_decision` and, at debug log level, as `decision_taken` with decision
 `split_proposal`. A `SPLIT:` line the harness cannot take — the item is split already, the team has no item of that name, or the item
 has no open working round yet (it is pending, or between rounds: a split takes over the round that works on the item) or its pull request is open (in review, in a fix pass or approved: the coordinator is told to fix the findings in the pull request and to ask the human about a finding that does not fit) —

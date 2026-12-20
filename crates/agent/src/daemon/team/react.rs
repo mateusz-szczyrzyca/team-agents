@@ -21,6 +21,18 @@ pub(in crate::daemon) enum BusNotice {
         /// Task directory containing the member's proposal.
         task: TaskId,
     },
+    /// The harness approved a split by itself: its coordinator and member are told which parts it has and which is the
+    /// work of the open round.
+    SplitApproved {
+        /// The split item.
+        item: ItemId,
+        /// The IDs of all its parts, joined with `, `, in order.
+        parts: String,
+        /// The ID of the first part, the work of the open round.
+        first: String,
+        /// The member of the item whose open round works on the first part.
+        member: AgentName,
+    },
     /// A member reported `DONE`: its branch is ready to be integrated.
     MemberFinished {
         /// The member.

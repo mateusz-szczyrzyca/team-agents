@@ -1,7 +1,7 @@
 //! Activation of approved plans and durable progress through their rounds.
 
 use super::{CheckedMut, RecordSplitError, SplitPlan, Team};
-use crate::ids::ItemId;
+use crate::ids::{AgentName, ItemId};
 use crate::state::{
     ItemPhase,
     split::{PartDefinition, PartId},
@@ -68,6 +68,12 @@ impl Team {
     /// # Errors
     /// Returns [`ActivateSplitError`] without mutation if the plan or current round cannot be used.
     pub fn activate_split(&mut self, plan: SplitPlan) -> Result<(), ActivateSplitError> {
+        self.activate_split_assignee(plan).map(|_| ())
+    }
+
+    /// Records a whole plan, binds the working round to its first part and returns the assignee of the item's open
+    /// working round.
+    fn activate_split_assignee(&mut self, plan: SplitPlan) -> Result<AgentName, ActivateSplitError> {
         let item = plan.parent();
         super::check_parent(self, item)?;
         if self.splits().iter().any(|old| old.parent() == item) {
@@ -108,10 +114,10 @@ impl Team {
             .find(|candidate| candidate.id() == &round)
             .ok_or(ActivateSplitError::NotWorking { item })?;
         target.bind_part(first.key());
-        self.part_assignments.insert(round, assignee);
+        self.part_assignments.insert(round, assignee.clone());
         self.split_proposals.retain(|parent, _| *parent != item);
         self.splits.push(plan);
-        Ok(())
+        Ok(assignee)
     }
 }
 
@@ -122,6 +128,14 @@ impl CheckedMut<'_, Team> {
     /// Returns [`ActivateSplitError`] if activation cannot be performed atomically.
     pub fn activate_split(&mut self, plan: SplitPlan) -> Result<(), ActivateSplitError> {
         self.value.activate_split(plan)
+    }
+
+    /// Activates `plan` and returns the assignee of the item's open working round.
+    ///
+    /// # Errors
+    /// Returns [`ActivateSplitError`] if activation cannot be performed atomically.
+    pub fn activate_split_assignee(&mut self, plan: SplitPlan) -> Result<AgentName, ActivateSplitError> {
+        self.value.activate_split_assignee(plan)
     }
 }
 

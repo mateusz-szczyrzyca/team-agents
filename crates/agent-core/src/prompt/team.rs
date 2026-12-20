@@ -24,6 +24,8 @@ pub enum TeamPrompt {
     Context,
     /// A member asks its coordinator to submit a split proposal.
     SplitRequested,
+    /// What the coordinator and the member of an item are told when the harness approves its split by itself.
+    SplitApproved,
     /// The split proposal notice-question text.
     NoticeSplitQuestion,
     /// Human instructions for staffing waits that must not use lower-tier agents.
@@ -212,6 +214,7 @@ impl TeamPrompt {
         Self::ContextPerItem,
         Self::Context,
         Self::SplitRequested,
+        Self::SplitApproved,
         Self::NoticeSplitQuestion,
         Self::NoticeTierQuestion,
         Self::TierWaiting,
@@ -313,6 +316,7 @@ impl TeamPrompt {
                 &["member", "item", "minutes", "tasks"],
             ),
             Self::SplitRequested => split_requested_spec(),
+            Self::SplitApproved => split_approved_spec(),
             Self::NoticeSplitQuestion => split_question_spec(),
             Self::NoticeTierQuestion => tier_question_spec(),
             Self::TierWaiting => PromptSpec::new("harness/team/tier-waiting.md", Audience::Model, &["item", "tier"]),
@@ -657,6 +661,15 @@ const fn split_requested_spec() -> PromptSpec {
         "harness/team/split-requested.md",
         Audience::Model,
         &["member", "item", "task"],
+    )
+}
+
+/// Catalog variables for the notice that the harness approved a split by itself.
+const fn split_approved_spec() -> PromptSpec {
+    PromptSpec::new(
+        "harness/team/split-approved.md",
+        Audience::Model,
+        &["item", "parts", "first", "member"],
     )
 }
 
