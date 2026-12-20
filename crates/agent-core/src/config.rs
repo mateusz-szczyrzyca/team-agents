@@ -498,6 +498,9 @@ pub struct RepoConfig {
     pub worker_paths: PathPatterns,
     /// The role rules texts named by `[repo.prompts]` (or `[repos.NAME.prompts]`); absent keys keep the built-in texts.
     pub prompts: RepoPrompts,
+    /// The directories of a worktree that the low-disk cleanup removes: the key `build_dirs` of `[repos.NAME]`, each a
+    /// relative path with no `..` segment; `["target"]` by default.
+    pub build_dirs: Vec<RepoPath>,
 }
 
 /// Opt-in ownership of release files for per-item pull requests.
@@ -538,6 +541,9 @@ struct RawRepoConfig {
     /// See [`RepoConfig::prompts`].
     #[serde(default)]
     prompts: RepoPrompts,
+    /// See [`RepoConfig::build_dirs`].
+    #[serde(default = "default_build_dirs")]
+    build_dirs: Vec<RepoPath>,
 }
 
 /// `[repos.NAME.checks]` as the file has it: the three lists of [`Checks`] and the switch of the early refusal.
@@ -622,6 +628,7 @@ impl TryFrom<RawRepoConfig> for RepoConfig {
             publication: raw.publication,
             worker_paths,
             prompts: raw.prompts,
+            build_dirs: raw.build_dirs,
         })
     }
 }
@@ -684,6 +691,23 @@ pub struct Checks {
 /// The default of [`RepoConfig::gate_timeout_minutes`].
 fn default_gate_timeout() -> Minutes {
     Minutes::literal(DEFAULT_GATE_TIMEOUT_MINUTES)
+}
+
+/// The default build directories removed from a worktree when disk space runs short: `["target"]`.
+///
+/// # Panics
+/// Panics only if the fixed literal ceases to be a valid repository path, which the defaults tests check.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed default literal is a valid repository path, covered by the defaults tests"
+)]
+#[must_use]
+pub fn default_build_dirs() -> Vec<RepoPath> {
+    vec![
+        "target"
+            .parse::<RepoPath>()
+            .expect("the default build directory is a relative path without dot segments"),
+    ]
 }
 
 /// `[binaries]`: the programs the harness runs and the `PATH` of the agents.

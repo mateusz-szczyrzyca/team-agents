@@ -704,3 +704,40 @@ async fn a_task_with_a_finished_removal_reaches_the_start_check_of_the_same_pass
     );
     assert_eq!(owner.runs.len(), 0, "no run starts below the minimum");
 }
+
+#[tokio::test]
+async fn repository_rules_build_dirs_choose_the_directories_removed_from_a_worktree() {
+    let daemon = Daemon::new(&solo_state(), None);
+    let rules_dir = daemon.home.rules_dir();
+    std::fs::create_dir_all(&rules_dir).unwrap();
+    std::fs::write(
+        rules_dir.join("team-agents.toml"),
+        "[repo]\nbuild_dirs = [\"dist\", \"node_modules\"]\n",
+    )
+    .unwrap();
+    let worktree_dir = daemon.home.worktree_dir(&repo(), &task(1));
+    for name in ["target", "dist", "node_modules"] {
+        let dir = worktree_dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("output.bin"), b"build output").unwrap();
+    }
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.remove_target(&task(1), &worktree_dir);
+    let joined = owner
+        .disk_jobs
+        .join_next_with_id()
+        .await
+        .expect("the removal was started");
+    owner.disk_job_done(joined).await;
+
+    assert!(
+        worktree_dir.join("target").join("output.bin").is_file(),
+        "the unconfigured default target stays"
+    );
+    assert!(!worktree_dir.join("dist").exists(), "the configured dist is removed");
+    assert!(
+        !worktree_dir.join("node_modules").exists(),
+        "the configured node_modules is removed"
+    );
+}

@@ -4,13 +4,14 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
+use agent_core::config::default_build_dirs;
 use agent_core::ids::TaskId;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{HarnessPrompt, Variables};
 use agent_core::protocol::Removal;
 use agent_runtime::disk::{
     BuildDirError, DirectorySizeError, FreeSpace, GIBIBYTE, WorktreeUsage, gibibytes_text, largest_worktrees,
-    remove_build_directory,
+    remove_build_directories,
 };
 use agent_runtime::notify::{Notification, NotifyError};
 use agent_runtime::process::error_chain;
@@ -151,14 +152,27 @@ impl Owner {
         Some(free_bytes)
     }
 
-    /// Removes the build directory of `worktree_dir`; the outcome is logged by the loop when the removal ends.
+    /// Removes the configured build directories of `worktree_dir` for `task`'s repository; the outcome is logged by
+    /// the loop when the removal ends.
     pub(super) fn remove_target(&mut self, task: &TaskId, worktree_dir: &Path) {
+        let build_dirs = self
+            .parts
+            .state
+            .find_task(task)
+            .and_then(|found| {
+                self.parts
+                    .settings
+                    .config_for(found.team.repo())
+                    .repo(found.team.repo())
+                    .map(|repo| repo.build_dirs.clone())
+            })
+            .unwrap_or_else(default_build_dirs);
         let home = self.parts.store.home().clone();
         let dir: PathBuf = worktree_dir.to_path_buf();
         let owner_of = task.clone();
         let job = self.disk_jobs.spawn_blocking(move || DiskJob::Target {
             task: owner_of,
-            outcome: BuildDirOutcome::from(remove_build_directory(&home, &dir)),
+            outcome: BuildDirOutcome::from(remove_build_directories(&home, &dir, &build_dirs)),
         });
         self.pending_removals.start(job.id(), task);
     }

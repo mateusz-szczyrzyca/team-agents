@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.403.0 · agent-core 0.337.0 · agent-runtime 0.278.0 — 20.12.2026 — PR #1049
+
+### New features
+- [agent] [agent-core] [agent-runtime] A repository can choose the directories of a worktree that the cleanup removes in `[repo] build_dirs` of `rules/<repo>.toml` (or `[repos.<repo>]` in `agents.toml`): each a relative path with no `..`; the default keeps `["target"]`, and `[]` removes nothing.
+
+### Configuration
+- [agent-core] new: `[repo] build_dirs` (also `[repos.<repo>]` in `agents.toml`; default `["target"]`) — relative directories of a worktree that the round-close and low-disk cleanup removes; each a relative path with no `.` or `..` segment; `[]` removes nothing.
+
 ## agent 0.402.0 · agent-core 0.336.0 · agent-runtime 0.277.0 — 20.12.2026 — PR #1048
 
 ### New features
