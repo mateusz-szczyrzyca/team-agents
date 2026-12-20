@@ -48,8 +48,15 @@ async fn the_replacement_mode_of_a_task_is_the_one_of_its_repository() {
     let (owner, _sinks) = daemon.bare_owner().await;
     let global = owner.parts.settings.config.replacement().mode();
 
-    assert_ne!(global, ReplacementMode::Off, "the global configuration keeps the ladder");
-    assert_eq!(owner.replacement_of_task(&task(1)).unwrap().mode(), ReplacementMode::Off);
+    assert_ne!(
+        global,
+        ReplacementMode::Off,
+        "the global configuration keeps the ladder"
+    );
+    assert_eq!(
+        owner.replacement_of_task(&task(1)).unwrap().mode(),
+        ReplacementMode::Off
+    );
     assert_eq!(owner.replacement_of_task(&task(5)).unwrap().mode(), global);
 }
 
@@ -68,8 +75,18 @@ async fn the_worker_settings_of_a_team_are_the_ones_of_its_repository() {
     );
     let theirs = owner.worker_settings_of(&team_id(1));
     assert_eq!(
-        (theirs.tries(), theirs.seconds(), theirs.steps_per_task(), theirs.gate_triage()),
-        (global.tries(), global.seconds(), global.steps_per_task(), global.gate_triage())
+        (
+            theirs.tries(),
+            theirs.seconds(),
+            theirs.steps_per_task(),
+            theirs.gate_triage()
+        ),
+        (
+            global.tries(),
+            global.seconds(),
+            global.steps_per_task(),
+            global.gate_triage()
+        )
     );
 }
 
