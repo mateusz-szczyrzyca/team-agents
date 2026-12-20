@@ -7,7 +7,9 @@ mod rules_settings {
     use std::path::{Path, PathBuf};
     use std::str::FromStr;
 
-    use agent_core::config::{AbsolutePath, CommandLine, Config, ConfigError, MAX_CONFIG_BYTES, RepoName};
+    use agent_core::config::{
+        AbsolutePath, CommandLine, Config, ConfigError, MAX_CONFIG_BYTES, RepoName, ValueRule,
+    };
     use agent_runtime::settings::{Settings, SettingsError};
     use agent_runtime::store::Home;
 
@@ -151,7 +153,14 @@ round_minutes = 120
         let error = Settings::load(&home).await.unwrap_err();
 
         assert!(
-            matches!(&error, SettingsError::InvalidRulesFile { path: error_path } if *error_path == path),
+            matches!(
+                &error,
+                SettingsError::InvalidRulesFile { path: error_path, source }
+                    if *error_path == path
+                        && source.what == "repository name"
+                        && source.value == "bad name"
+                        && source.rule == ValueRule::ForbiddenChar(' ')
+            ),
             "{error:?}"
         );
     }
