@@ -300,6 +300,85 @@ fn a_questions_copy_names_the_findings_of_the_ledger_it_mentions() {
     );
 }
 
+/// The numbered set built from `numbers`, for comparing the result of [`findings_named_in`].
+fn finding_numbers(numbers: impl IntoIterator<Item = u32>) -> std::collections::BTreeSet<std::num::NonZeroU32> {
+    numbers
+        .into_iter()
+        .map(|number| std::num::NonZeroU32::new(number).unwrap())
+        .collect()
+}
+
+/// A ledger whose findings are numbered from 1 to `last`, all open minor findings.
+fn ledger_with_findings(last: u32) -> agent_core::state::Findings {
+    let entries = (1..=last)
+        .map(|number| agent_core::state::RecordedFinding {
+            number: std::num::NonZeroU32::new(number).unwrap(),
+            finding: agent_core::review_findings::Finding {
+                severity: agent_core::review_findings::Severity::Minor,
+                rule: "ERR-3".into(),
+                place: "src/lib.rs:1".into(),
+                text: "text".into(),
+                check: "read src/lib.rs:1".into(),
+            },
+            reporter: "inv-codex".parse().unwrap(),
+            pass: std::num::NonZeroU32::MIN,
+            status: agent_core::state::FindingStatus::Open,
+        })
+        .collect();
+    agent_core::state::Findings::new(entries).unwrap()
+}
+
+#[test]
+fn plural_findings_with_and_name_each_number() {
+    let ledger = ledger_ending_with_a_blocker();
+
+    let named = findings_named_in("Findings 2 and 3 (part 3.2b)", &ledger);
+
+    assert_eq!(named, finding_numbers([2, 3]));
+}
+
+#[test]
+fn a_comma_list_and_an_or_name_each_number() {
+    let ledger = ledger_ending_with_a_blocker();
+
+    let named = findings_named_in("findings 1, 2 or 4", &ledger);
+
+    assert_eq!(named, finding_numbers([1, 2, 4]));
+}
+
+#[test]
+fn a_range_of_findings_names_every_number_in_it() {
+    let ledger = ledger_ending_with_a_blocker();
+
+    let hyphen = findings_named_in("findings 2-4", &ledger);
+    let en_dash = findings_named_in("findings 2–4", &ledger);
+
+    assert_eq!(hyphen, finding_numbers([2, 3, 4]));
+    assert_eq!(en_dash, finding_numbers([2, 3, 4]));
+}
+
+#[test]
+fn a_list_ends_at_the_first_other_word() {
+    let ledger = ledger_ending_with_a_blocker();
+
+    let named = findings_named_in("findings 2 and 3 of 2024, see 5", &ledger);
+
+    assert_eq!(named, finding_numbers([2, 3]));
+}
+
+#[test]
+fn a_reversed_or_huge_range_names_only_its_ends() {
+    let reversed = findings_named_in("findings 4-2", &ledger_ending_with_a_blocker());
+    assert_eq!(reversed, finding_numbers([2, 4]));
+
+    let ledger = ledger_with_findings(60);
+    let huge = findings_named_in("findings 2-60", &ledger);
+    assert_eq!(huge, finding_numbers([2, 60]));
+
+    let fifty = findings_named_in("findings 2-51", &ledger);
+    assert_eq!(fifty, finding_numbers(2..=51));
+}
+
 /// Reads the human's copy of question 8 of task `k3x9` under `home` against a ledger whose finding 21 is a blocker.
 fn acceptances_of_copy(home: &agent_runtime::store::Home) -> agent_core::review_response::opinion::HumanAcceptances {
     let task: agent_core::ids::TaskId = "task-20261111-153002-k3x9".parse().unwrap();
