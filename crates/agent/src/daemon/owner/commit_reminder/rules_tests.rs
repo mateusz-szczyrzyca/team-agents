@@ -59,8 +59,14 @@ async fn the_reminder_of_another_repository_keeps_the_global_bounds() {
         daemon.attach_origin(worktree);
     }
     daemon.start().await;
-    until("the stand-in of team-agents to leave its work", || mine.join("dirty.txt").exists()).await;
-    until("the stand-in of other to leave its work", || theirs.join("dirty.txt").exists()).await;
+    until("the stand-in of team-agents to leave its work", || {
+        mine.join("dirty.txt").exists()
+    })
+    .await;
+    until("the stand-in of other to leave its work", || {
+        theirs.join("dirty.txt").exists()
+    })
+    .await;
 
     daemon.clock.advance(time::Duration::minutes(2));
     until("the reminder of team-agents on the bus", || !chats(&daemon).is_empty()).await;
@@ -72,6 +78,14 @@ async fn the_reminder_of_another_repository_keeps_the_global_bounds() {
     daemon.stop().await.unwrap();
 
     let reminded = logged(&daemon, LogEvent::CommitReminded);
-    assert_eq!(reminded.iter().filter(|entry| entry.task() == Some(&task(1))).count(), 1, "team-agents: one reminder");
-    assert_eq!(reminded.iter().filter(|entry| entry.task() == Some(&task(5))).count(), 0, "other: the global bounds");
+    assert_eq!(
+        reminded.iter().filter(|entry| entry.task() == Some(&task(1))).count(),
+        1,
+        "team-agents: one reminder"
+    );
+    assert_eq!(
+        reminded.iter().filter(|entry| entry.task() == Some(&task(5))).count(),
+        0,
+        "other: the global bounds"
+    );
 }

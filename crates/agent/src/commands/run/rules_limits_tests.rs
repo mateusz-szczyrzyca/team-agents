@@ -94,8 +94,14 @@ async fn a_rules_file_that_does_not_load_stops_the_run_before_the_request() {
     };
     let mut out = Vec::new();
 
-    let error = start(&mut connection, &home, request, &mut out).await.expect_err("the rules file is refused");
+    let error = start(&mut connection, &home, request, &mut out)
+        .await
+        .expect_err("the rules file is refused");
 
     assert!(matches!(error, RunError::Settings { .. }), "{error:?}");
-    assert!(daemon.requests().is_empty(), "no run request before the advisory: {:?}", daemon.requests());
+    assert!(
+        daemon.requests().is_empty(),
+        "no run request before the advisory: {:?}",
+        daemon.requests()
+    );
 }

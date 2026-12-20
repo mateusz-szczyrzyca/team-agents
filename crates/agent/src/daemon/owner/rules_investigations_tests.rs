@@ -145,11 +145,19 @@ async fn the_answer_deadlines_of_two_repositories_are_their_own() {
     daemon.clock.advance(time::Duration::minutes(15));
     owner.reconcile_investigations().await.unwrap();
     let calls = deadline.calls();
-    assert_eq!(calls.matches("--summary\nno answer in 15 minutes\n").count(), 1, "{calls}");
+    assert_eq!(
+        calls.matches("--summary\nno answer in 15 minutes\n").count(),
+        1,
+        "{calls}"
+    );
     assert!(!calls.contains("no answer in 30 minutes"), "{calls}");
 
     daemon.clock.advance(time::Duration::minutes(15));
     owner.reconcile_investigations().await.unwrap();
     let calls = deadline.calls();
-    assert_eq!(calls.matches("--summary\nno answer in 30 minutes\n").count(), 1, "{calls}");
+    assert_eq!(
+        calls.matches("--summary\nno answer in 30 minutes\n").count(),
+        1,
+        "{calls}"
+    );
 }
