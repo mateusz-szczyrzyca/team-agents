@@ -922,7 +922,11 @@ async fn the_busy_wait_of_the_repository_rules_decides_the_hand_over_advisory() 
     )
     .unwrap();
     std::fs::create_dir_all(local_home.rules_dir()).unwrap();
-    std::fs::write(local_home.rules_dir().join("team-agents.toml"), "[replacement]\nbusy_after = 0\n").unwrap();
+    std::fs::write(
+        local_home.rules_dir().join("team-agents.toml"),
+        "[replacement]\nbusy_after = 0\n",
+    )
+    .unwrap();
     let (_work, repo) = checkout(Some("https://example.com/org/team-agents.git"));
     let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), |request| {
         let reply = match &request.command {
