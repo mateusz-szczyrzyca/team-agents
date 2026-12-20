@@ -304,7 +304,7 @@ fn a_non_parse_rules_error_keeps_the_typed_validation_error_as_source() {
 
     let source = std::error::Error::source(&error)
         .and_then(|source| source.downcast_ref::<Box<ConfigError>>())
-        .map(|source| source.as_ref());
+        .map(Box::as_ref);
     assert!(matches!(source, Some(ConfigError::WorkersTriesZero)), "{error:?}");
     assert!(error.to_string().contains("rules/a.toml"), "{error}");
 }
