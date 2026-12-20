@@ -144,4 +144,41 @@ mod size_exclude {
             .unwrap();
         assert_eq!(count, 4);
     }
+
+    #[tokio::test]
+    async fn an_unchanged_rename_into_an_excluded_directory_counts_nothing() {
+        let (temp, handle, _) = fixture();
+        write(temp.path(), "code.rs", 30);
+        let base = commit(temp.path());
+        std::fs::create_dir_all(temp.path().join("docs")).unwrap();
+        std::fs::rename(temp.path().join("code.rs"), temp.path().join("docs/code.rs")).unwrap();
+        let head = commit(temp.path());
+        let count = handle
+            .pull_request_size_with_exclusions(
+                &Revision::Commit(base),
+                &head,
+                &PathPatterns::default(),
+                &patterns(&["docs/"]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
+    async fn size_exclude_matches_unicode_characters_not_bytes() {
+        let (temp, handle, base) = fixture();
+        write(temp.path(), "é.rs", 3);
+        let head = commit(temp.path());
+        let count = handle
+            .pull_request_size_with_exclusions(
+                &Revision::Commit(base),
+                &head,
+                &PathPatterns::default(),
+                &patterns(&["??.rs"]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(count, 3);
+    }
 }
