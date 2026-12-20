@@ -7,7 +7,7 @@ use agent_core::decide::split::submission::{
     Ending, Refusal, Sent, Submission, Telling, Wake, judge_submission, telling, wake_after,
 };
 use agent_core::history::{HistoryEvent, SplitDecision};
-use agent_core::ids::{ItemId, TaskId, TeamId};
+use agent_core::ids::{AgentName, ItemId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::prompt::{TeamPrompt, Variables, VariablesError};
@@ -339,32 +339,7 @@ impl Owner {
             self.tell_bus(&located.team, BusJob::Tell { to: lead.agent, notice });
             return Ok(ProposalEnd::Queued);
         }
-        let asked = match self.task_of(&located.team, &assignee) {
-            Some(member_task) => {
-                let path = self
-                    .parts
-                    .store
-                    .home()
-                    .task_dir(&member_task)
-                    .join(format!("split-proposal-{item}.json"));
-                match tokio::fs::try_exists(&path).await {
-                    Ok(exists) => exists,
-                    Err(error) => {
-                        tracing::warn!(
-                            event = LogEvent::RequestRefused.as_str(),
-                            team = %located.team,
-                            %task,
-                            %item,
-                            path = %path.display(),
-                            error = %error,
-                            "cannot check whether the member asked for the split; the member is not told"
-                        );
-                        false
-                    }
-                }
-            }
-            None => false,
-        };
+        let asked = self.member_asked_for_split(&located.team, &assignee, item).await;
         self.tell_bus(
             &located.team,
             BusJob::Tell {
@@ -376,6 +351,34 @@ impl Owner {
             self.tell_bus(&located.team, BusJob::Tell { to: assignee, notice });
         }
         Ok(ProposalEnd::Queued)
+    }
+
+    /// Whether `member` asked for the split of `item`: its task directory holds the proposal file it wrote before
+    /// ending with `SPLIT: <item>`.
+    async fn member_asked_for_split(&self, team: &TeamId, member: &AgentName, item: ItemId) -> bool {
+        let Some(member_task) = self.task_of(team, member) else {
+            return false;
+        };
+        let path = self
+            .parts
+            .store
+            .home()
+            .task_dir(&member_task)
+            .join(format!("split-proposal-{item}.json"));
+        match tokio::fs::try_exists(&path).await {
+            Ok(exists) => exists,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::RequestRefused.as_str(),
+                    %team,
+                    %item,
+                    path = %path.display(),
+                    error = %error,
+                    "cannot check whether the member asked for the split; the member is not told"
+                );
+                false
+            }
+        }
     }
 
     /// Applies one saved pending proposal; all outcomes are committed with the task status.
