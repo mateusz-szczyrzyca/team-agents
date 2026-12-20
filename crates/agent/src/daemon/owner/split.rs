@@ -262,8 +262,8 @@ impl Owner {
         })
     }
 
-    /// Activates an approved split and tells its coordinator and member when it succeeds.
-    fn approve_split(
+    /// Activates an approved split and tells its coordinator and, when it asked for the split, its member.
+    async fn approve_split(
         &mut self,
         task: &TaskId,
         located: &Located,
@@ -337,14 +337,42 @@ impl Owner {
         let lead = self.lead_of(&located.team)?;
         if lead.agent == assignee {
             self.tell_bus(&located.team, BusJob::Tell { to: lead.agent, notice });
-        } else {
-            self.tell_bus(
-                &located.team,
-                BusJob::Tell {
-                    to: lead.agent,
-                    notice: notice.clone(),
-                },
-            );
+            return Ok(ProposalEnd::Queued);
+        }
+        let asked = match self.task_of(&located.team, &assignee) {
+            Some(member_task) => {
+                let path = self
+                    .parts
+                    .store
+                    .home()
+                    .task_dir(&member_task)
+                    .join(format!("split-proposal-{item}.json"));
+                match tokio::fs::try_exists(&path).await {
+                    Ok(exists) => exists,
+                    Err(error) => {
+                        tracing::warn!(
+                            event = LogEvent::RequestRefused.as_str(),
+                            team = %located.team,
+                            %task,
+                            %item,
+                            path = %path.display(),
+                            error = %error,
+                            "cannot check whether the member asked for the split; the member is not told"
+                        );
+                        false
+                    }
+                }
+            }
+            None => false,
+        };
+        self.tell_bus(
+            &located.team,
+            BusJob::Tell {
+                to: lead.agent,
+                notice: notice.clone(),
+            },
+        );
+        if asked {
             self.tell_bus(&located.team, BusJob::Tell { to: assignee, notice });
         }
         Ok(ProposalEnd::Queued)
@@ -367,7 +395,7 @@ impl Owner {
             keeping.corrections(),
         );
         match decision {
-            ProposalDecision::Approve(plan) => self.approve_split(task, located, item, &keeping, plan),
+            ProposalDecision::Approve(plan) => self.approve_split(task, located, item, &keeping, plan).await,
             ProposalDecision::SendBack(fault) => {
                 let reason = fault_text(&self.parts.team_texts, &fault)?;
                 keeping.send_back(fault);
