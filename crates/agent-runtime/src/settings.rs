@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_core::config::{
-    AbsolutePath, AccountSecretsError, Config, ConfigError, MAX_CONFIG_BYTES, MAX_SECRETS_BYTES, RepoConfigs, RepoName,
-    SandboxPathError, Secrets, SecretsError,
+    AbsolutePath, AccountSecretsError, Config, ConfigError, InvalidValue, MAX_CONFIG_BYTES, MAX_SECRETS_BYTES,
+    RepoConfigs, RepoName, SandboxPathError, Secrets, SecretsError,
 };
 
 use crate::store::Home;
@@ -84,6 +84,15 @@ pub enum SettingsError {
     /// A rules file name is not a repository name.
     #[error("{path:?} is not named after a repository: expected <repo>.toml")]
     InvalidRulesFile {
+        /// The file.
+        path: PathBuf,
+        /// Why the name is not a repository name.
+        #[source]
+        source: InvalidValue,
+    },
+    /// A rules file name is not UTF-8 text.
+    #[error("{path:?} is not named with UTF-8 text: expected <repo>.toml")]
+    InvalidRulesFileName {
         /// The file.
         path: PathBuf,
     },
@@ -277,11 +286,14 @@ async fn read_rules_dir(directory: &Path) -> Result<Option<BTreeMap<RepoName, St
     let mut rules = BTreeMap::new();
     for path in paths {
         let Some(stem) = path.file_stem().and_then(OsStr::to_str) else {
-            return Err(SettingsError::InvalidRulesFile { path });
+            return Err(SettingsError::InvalidRulesFileName { path });
         };
-        let Ok(repo) = stem.parse::<RepoName>() else {
-            return Err(SettingsError::InvalidRulesFile { path });
-        };
+        let repo = stem
+            .parse::<RepoName>()
+            .map_err(|source| SettingsError::InvalidRulesFile {
+                path: path.clone(),
+                source,
+            })?;
         let Some(file) = read_text(&path, MAX_CONFIG_BYTES).await? else {
             // The file vanished between listing the directory and reading it: there is no rule to load.
             continue;
