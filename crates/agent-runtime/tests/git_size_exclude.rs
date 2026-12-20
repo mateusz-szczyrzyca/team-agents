@@ -267,6 +267,43 @@ mod size_exclude {
     }
 
     #[tokio::test]
+    async fn a_rename_from_a_non_utf8_name_to_an_included_path_is_counted() {
+        let (temp, handle, _) = fixture();
+        std::fs::create_dir_all(temp.path().join("src")).unwrap();
+        let source = temp.path().join(std::ffi::OsString::from_vec(b"src/\xe9.rs".to_vec()));
+        std::fs::write(&source, "line\n".repeat(30)).unwrap();
+        let base = commit(temp.path());
+        std::fs::rename(&source, temp.path().join("src/lib.rs")).unwrap();
+        let mut content = "line\n".repeat(30);
+        content.push_str("added\n");
+        std::fs::write(temp.path().join("src/lib.rs"), content).unwrap();
+        let head = commit(temp.path());
+        let count = handle.pull_request_size(&Revision::Commit(base), &head).await.unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn an_unparseable_production_path_is_an_error() {
+        let (temp, handle, base) = fixture();
+        std::fs::create_dir_all(temp.path().join("src")).unwrap();
+        let path = temp.path().join(std::ffi::OsString::from_vec(b"src/\xe9.rs".to_vec()));
+        std::fs::write(path, "line\n".repeat(3)).unwrap();
+        write(temp.path(), "src/lib.rs", 20);
+        let head = commit(temp.path());
+        let result = handle.pull_request_size(&Revision::Commit(base), &head).await;
+        assert!(
+            matches!(
+                result,
+                Err(GitError::NotUtf8 {
+                    operation: GitOperation::Diff,
+                    ..
+                })
+            ),
+            "got {result:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_truncated_changed_path_list_is_an_error_not_zero() {
         let (temp, handle, base) = fixture();
         for index in 0..100 {
