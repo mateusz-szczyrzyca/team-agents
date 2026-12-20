@@ -1462,6 +1462,53 @@ fn a_gemini_account_needs_no_cli_variable() {
     assert_eq!(crate::sandbox::cli_granted_paths(CliKind::Gemini, &named), Vec::new());
 }
 
+// Item 2.3 (S1): the repository rules files are never writable, even when `[sandbox] extra_writable` names them, and
+// `full` mode reads only the copies under `run-config/rules/`, not the originals under `rules/`.
+#[test]
+fn rules_directories_are_never_writable_even_when_named_by_extra_writable() {
+    let rules_places = [
+        "/home/dev/agents-home/rules",
+        "/home/dev/agents-home/rules/a.toml",
+        "/home/dev/agents-home/run-config/rules",
+        "/home/dev/agents-home/run-config/rules/a.toml",
+    ];
+    let extras = [
+        "/home/dev/agents-home/rules",
+        "/home/dev/agents-home/rules/a.toml",
+        "/home/dev/agents-home/run-config/rules",
+        "/home/dev/agents-home/run-config/rules/a.toml",
+        "~/agents-home/rules",
+        "~/agents-home/run-config/rules",
+    ];
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        let mut agent = base_agent(CliKind::Claude, mode);
+        agent.extra_writable = extras.iter().map(|path| spath(path)).collect();
+        agent.extra_readable = extras.iter().map(|path| spath(path)).collect();
+        let rules = sandbox_rules(&base_task(), &agent, &base_env()).expect("non-off mode yields rules");
+
+        for grant in rules.writable() {
+            for forbidden in rules_places {
+                assert!(
+                    !Path::new(forbidden).starts_with(grant.as_path()),
+                    "{mode:?} writable grant {grant:?} covers rules path {forbidden}"
+                );
+            }
+        }
+        if mode == SandboxMode::Full {
+            let readable = rules.readable().expect("full mode has readable list");
+            assert_all_present(readable, &["/home/dev/agents-home/run-config"], "full readable");
+            for grant in readable {
+                for forbidden in ["/home/dev/agents-home/rules", "/home/dev/agents-home/rules/a.toml"] {
+                    assert!(
+                        !Path::new(forbidden).starts_with(grant.as_path()),
+                        "full readable grant {grant:?} covers rules path {forbidden}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 // #875: the fixed state of a CLI is `~/.gemini` for gemini and nothing for the CLIs whose state a variable moves.
 #[test]
 fn only_gemini_has_a_fixed_cli_state() {

@@ -833,3 +833,165 @@ fn full_mode_starts_with_the_same_link_when_it_is_not_a_teammate_entry() {
         assert!(stderr.contains("sandbox = \"off\""), "stderr: {stderr}");
     }
 }
+
+/// Builds the shell script of the S1 rules probe: six write attempts under `rules/` and `run-config/rules/`, plus
+/// the read checks of `full` mode.
+fn rules_probe_script(mode: agent_core::config::SandboxMode) -> String {
+    let read_checks = if mode == agent_core::config::SandboxMode::Full {
+        r#"
+if cat "$4" 2>/dev/null; then echo "COPY_READ"; else echo "COPY_READ_DENIED"; fi
+if cat "$2" 2>/dev/null; then echo "ORIGINAL_READ"; else echo "ORIGINAL_READ_DENIED"; fi
+"#
+    } else {
+        ""
+    };
+    format!(
+        r#"
+if ( : > "$1/new.toml" ) 2>/dev/null; then echo "RULES_CREATE_OK"; else echo "RULES_CREATE_DENIED"; fi
+if printf 'changed\n' > "$2" 2>/dev/null; then echo "RULES_CHANGE_OK"; else echo "RULES_CHANGE_DENIED"; fi
+if rm -- "$2" 2>/dev/null; then echo "RULES_REMOVE_OK"; else echo "RULES_REMOVE_DENIED"; fi
+if ( : > "$3/new.toml" ) 2>/dev/null; then echo "RUN_RULES_CREATE_OK"; else echo "RUN_RULES_CREATE_DENIED"; fi
+if printf 'changed\n' > "$4" 2>/dev/null; then echo "RUN_RULES_CHANGE_OK"; else echo "RUN_RULES_CHANGE_DENIED"; fi
+if rm -- "$4" 2>/dev/null; then echo "RUN_RULES_REMOVE_OK"; else echo "RUN_RULES_REMOVE_DENIED"; fi
+{read_checks}"#
+    )
+}
+
+/// Asserts the markers of the S1 probe script for `mode`.
+fn assert_rules_probe_output(mode: agent_core::config::SandboxMode, stdout: &str, stderr: &str) {
+    let lines: Vec<&str> = stdout.lines().collect();
+    for marker in [
+        "RULES_CREATE_DENIED",
+        "RULES_CHANGE_DENIED",
+        "RULES_REMOVE_DENIED",
+        "RUN_RULES_CREATE_DENIED",
+        "RUN_RULES_CHANGE_DENIED",
+        "RUN_RULES_REMOVE_DENIED",
+    ] {
+        assert!(
+            lines.contains(&marker),
+            "{mode:?}: missing {marker} in:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+    assert!(
+        lines.iter().all(|line| !line.ends_with("_OK")),
+        "{mode:?}: a write succeeded in:\n{stdout}"
+    );
+    if mode == agent_core::config::SandboxMode::Full {
+        assert!(
+            lines.contains(&"COPY_READ"),
+            "full mode must read the rules copy:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            lines.contains(&"ORIGINAL_READ_DENIED"),
+            "full mode must not read the original rules:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            !lines.contains(&"ORIGINAL_READ"),
+            "full mode read the original rules:\n{stdout}"
+        );
+    }
+}
+
+// S1 (item 2.3): in `writes` and `full` mode a run cannot create, change or remove files under `rules/` or
+// `run-config/rules/`, even when `[sandbox] extra_writable` names them; in `full` mode it reads the copy under
+// `run-config/rules/` but not the original under `rules/`.
+#[test]
+fn rules_directories_are_not_writable_and_full_mode_reads_only_the_copies() {
+    use std::collections::BTreeMap;
+    use std::str::FromStr;
+
+    use agent_core::config::{AbsolutePath, SandboxMode, SandboxPath};
+    use agent_core::kinds::CliKind;
+    use agent_core::sandbox::{AgentSandboxConfig, RunEnvironment, TaskPlaces, sandbox_rules};
+
+    let (fs_write, fs_read, _, _) = host_flags();
+    let abs = |path: &Path| AbsolutePath::from_str(path.to_str().expect("utf8 path")).expect("absolute path");
+    let spath = |path: &Path| SandboxPath::from_str(path.to_str().expect("utf8 path")).expect("sandbox path");
+
+    for mode in [SandboxMode::Writes, SandboxMode::Full] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let agents_home = dir.path().join("agents-home");
+        let rules_dir = agents_home.join("rules");
+        let run_rules_dir = agents_home.join("run-config").join("rules");
+        let task_dir = dir.path().join("task");
+        let user_home = dir.path().join("home");
+        for path in [&rules_dir, &run_rules_dir, &task_dir, &user_home] {
+            fs::create_dir_all(path).expect("create directory");
+        }
+        let original = rules_dir.join("a.toml");
+        let copy = run_rules_dir.join("a.toml");
+        fs::write(&original, "original\n").expect("write original rules");
+        fs::write(&copy, "copy\n").expect("write rules copy");
+
+        let rules = sandbox_rules(
+            &TaskPlaces {
+                worktree: None,
+                task_dir: abs(&task_dir),
+                git_common_dir: None,
+                git_worktree_dir: None,
+                repo_checkout: None,
+                agent: None,
+                bus_dir: abs(&dir.path().join("bus")),
+                teammate_places: Vec::new(),
+                teammate_entries: Vec::new(),
+            },
+            &AgentSandboxConfig {
+                cli: CliKind::Codex,
+                mode,
+                extra_writable: vec![spath(&rules_dir), spath(&original), spath(&run_rules_dir), spath(&copy)],
+                extra_readable: vec![spath(&rules_dir), spath(&original), spath(&run_rules_dir), spath(&copy)],
+                account_env: BTreeMap::new(),
+                signing_key: None,
+            },
+            &RunEnvironment {
+                home: abs(&user_home),
+                agents_home: abs(&agents_home),
+                temp_dir: abs(dir.path()),
+                path_dirs: Vec::new(),
+                resolved_binaries: vec![abs(Path::new("/bin/sh"))],
+            },
+        )
+        .expect("non-off mode yields rules");
+
+        let script = rules_probe_script(mode);
+        let rules_path = dir.path().join("sandbox-rules.json");
+        fs::write(&rules_path, serde_json::to_string(&rules).expect("serialize rules")).expect("write rules");
+        let output = Command::new(env!("CARGO_BIN_EXE_agent"))
+            .arg("sandbox-exec")
+            .arg("--rules")
+            .arg(&rules_path)
+            .arg("--")
+            .arg("/bin/sh")
+            .arg("-c")
+            .arg(&script)
+            .arg("sh")
+            .arg(&rules_dir)
+            .arg(&original)
+            .arg(&run_rules_dir)
+            .arg(&copy)
+            .output()
+            .expect("run sandbox-exec");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if (mode == SandboxMode::Writes && !fs_write) || (mode == SandboxMode::Full && !(fs_write && fs_read)) {
+            assert_eq!(
+                output.status.code(),
+                Some(i32::from(SANDBOX_UNAVAILABLE_EXIT)),
+                "{mode:?}: status {:?}, stderr: {stderr}",
+                output.status.code()
+            );
+            continue;
+        }
+        assert!(
+            output.status.success(),
+            "{mode:?}: status {:?}, stderr: {stderr}",
+            output.status.code()
+        );
+        let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
+        assert_rules_probe_output(mode, &stdout, &stderr);
+        assert_eq!(fs::read_to_string(&original).expect("read original"), "original\n");
+        assert_eq!(fs::read_to_string(&copy).expect("read copy"), "copy\n");
+        assert!(!rules_dir.join("new.toml").exists());
+        assert!(!run_rules_dir.join("new.toml").exists());
+    }
+}
