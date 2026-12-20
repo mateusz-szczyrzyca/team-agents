@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use agent_core::config::Config;
 use agent_core::decide::split::approval::{AskReason, ProposalDecision, ProposalFault, ProposalRead, decide_proposal};
 use agent_core::decide::split::submission::{
     Ending, Refusal, Sent, Submission, Telling, Wake, judge_submission, telling, wake_after,
@@ -16,7 +17,6 @@ use agent_core::state::split::keeping::{ProposalKeeping, ProposalStage};
 use agent_core::state::split::proposal::{ReadProposalError, ScopeChange, read_proposal};
 use agent_core::state::{RecordSplitError, Timestamp};
 use agent_core::status::TaskStatus;
-use agent_core::config::Config;
 use agent_runtime::agentbus::Outgoing;
 use agent_runtime::team_prompts::{RenderTeamTextError, TeamPrompts};
 use agent_runtime::text_file::{ReplaceError, read_text_file, replace_text_file};

@@ -120,7 +120,12 @@ impl Owner {
             }
         };
         // The share belongs to the repository the task's team works on.
-        let percent = self.parts.settings.config_for(&target.repo).commit_reminder().context_percent;
+        let percent = self
+            .parts
+            .settings
+            .config_for(&target.repo)
+            .commit_reminder()
+            .context_percent;
         if let Err(error) = self.remind_one_of_context(&target, percent).await {
             tracing::warn!(
                 event = error.event().as_str(),
