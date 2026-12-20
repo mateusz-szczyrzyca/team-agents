@@ -162,6 +162,56 @@ async fn an_approved_split_is_told_to_the_coordinator_and_the_member() {
     }
 }
 
+// Rule (#784): a lead that is also the assignee of the item is told once, not twice.
+#[tokio::test]
+async fn a_lead_that_is_also_the_assignee_is_told_once() {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "proposal:good,sleep"),
+            normal("claude-1", "sleep"),
+            investigator("inv-r1", "done:VERDICT: APPROVE"),
+            investigator("inv-r2", "done:VERDICT: APPROVE"),
+        ],
+        5,
+        true,
+    )
+    .await;
+    let dir = rig.home.root().join("fake-proposals");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("good.json"), proposal(2).to_string()).unwrap();
+    rig.start().await;
+    let (id, _) = rig
+        .run(
+            &["inv-lead", "claude-1"],
+            &format!("{ONE}\nTier: investigator\n"),
+            MergeMode::Autopilot,
+            None,
+        )
+        .await;
+    let state = rig
+        .state_where("the coordinator's item split", |state| {
+            state.team(&id).is_some_and(|team| team.splits().len() == 1)
+        })
+        .await;
+    rig.stop().await.unwrap();
+
+    let team = state.team(&id).unwrap();
+    assert!(matches!(
+        team.item("1.1".parse().unwrap()).unwrap().phase(),
+        ItemPhase::InProgress { assignee, .. } if assignee.as_str() == "inv-lead"
+    ));
+    let messages = bus_messages(&rig);
+    let told = approvals(&messages, "1.1");
+    assert_eq!(told.len(), 1, "{messages:?}");
+    assert_eq!(told[0]["to"].as_str(), Some("inv-lead"));
+    let text = told[0]["text"].as_str().unwrap();
+    assert!(text.contains("into 1.1a, 1.1b."), "{text}");
+    assert!(
+        text.contains("Part 1.1a is now the work of the open round of inv-lead"),
+        "{text}"
+    );
+}
+
 // Rule (#784, narrowed by human verdict D473): a member that did not write a proposal file is not told and not woken.
 #[tokio::test]
 async fn a_member_that_did_not_ask_for_the_split_is_not_told() {
