@@ -1,6 +1,6 @@
 //! Recovery on start: what a restart left half done in the state.
 
-use agent_core::config::{Limits, RestartSession};
+use agent_core::config::{Config, Limits, RepoName, RestartSession};
 use agent_core::decide::ladder::Trouble;
 use agent_core::decide::outcome::{
     AfterNoStatus, ClassifyError, NO_STATUS_RETRIES, after_no_status, consecutive_no_status,
@@ -74,27 +74,54 @@ pub(crate) enum RecoveryError {
     },
 }
 
-/// Ends the runs a restart left going, queues or fails their tasks within the retry budget and finds the pauses to wake. A
-/// run that was going when the daemon went down begins a new session of its task when `restart` and [`after_cut`] say
-/// so, before the retries of the session are counted: a cut the daemon caused is no retry. Only a run that recovery itself
-/// ends is a cut by the daemon: an earlier end with no exit code may be a signal's.
+/// Ends the runs a restart left going, queues or fails their tasks within the retry budget and finds the pauses to wake,
+/// with each task's `[restart] session` from the rules of its repository.
 ///
 /// # Errors
 /// [`RecoveryError`] when the state refuses a change or a pause cannot be timed.
+pub(super) fn recover_with_config(
+    state: &mut State,
+    now: Timestamp,
+    config: &Config,
+) -> Result<Recovery, RecoveryError> {
+    recover_with_restart(state, now, config.limits(), |repo| {
+        config.repository_config(repo).unwrap_or(config).restart().session
+    })
+}
+
+/// The recovery of the tests with one `[restart] session` setting for every task.
+#[cfg(test)]
 pub(super) fn recover_with(
     state: &mut State,
     now: Timestamp,
     limits: &Limits,
     restart: RestartSession,
 ) -> Result<Recovery, RecoveryError> {
+    recover_with_restart(state, now, limits, |_| restart)
+}
+
+/// Ends the runs a restart left going, queues or fails their tasks within the retry budget and finds the pauses to wake. A
+/// run that was going when the daemon went down begins a new session of its task when `restart_of` and [`after_cut`] say
+/// so, before the retries of the session are counted: a cut the daemon caused is no retry. Only a run that recovery itself
+/// ends is a cut by the daemon: an earlier end with no exit code may be a signal's.
+///
+/// # Errors
+/// [`RecoveryError`] when the state refuses a change or a pause cannot be timed.
+fn recover_with_restart(
+    state: &mut State,
+    now: Timestamp,
+    limits: &Limits,
+    restart_of: impl Fn(&RepoName) -> RestartSession,
+) -> Result<Recovery, RecoveryError> {
     let waiting = state.queued_order();
     let mut recovery = Recovery::default();
     let mut kept_out: Vec<Refusal> = Vec::new();
     for task in all_tasks(state) {
-        let role = state
+        let found = state
             .find_task(&task)
-            .ok_or_else(|| RecoveryError::Missing { task: task.clone() })?
-            .role;
+            .ok_or_else(|| RecoveryError::Missing { task: task.clone() })?;
+        let role = found.role;
+        let repo = found.team.repo().clone();
         let open_round = open_round_of(state, &task);
         let (_, mut member) = state
             .find_task_mut(&task)
@@ -125,7 +152,7 @@ pub(super) fn recover_with(
             cut_at = Some(ended_at);
         }
         if let Some(at) = cut_at
-            && cuts_begin_a_session(state, &task, role, restart, open_round.as_ref())
+            && cuts_begin_a_session(state, &task, role, restart_of(&repo), open_round.as_ref())
         {
             state
                 .begin_holder_session(&task, Trouble::DaemonDown, at)

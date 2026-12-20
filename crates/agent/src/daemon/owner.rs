@@ -169,7 +169,7 @@ use super::notice::{AccountPausedNotice, Notice, NoticeContext, TaskWords, item_
 use super::notifier::Delivery;
 use super::questions;
 use super::questions::watch::{Report, Saves, Watcher};
-use super::recovery::{AfterCut, RecoveryError, after_cut, interrupted_status, open_round_of, recover_with};
+use super::recovery::{AfterCut, RecoveryError, after_cut, interrupted_status, open_round_of, recover_with_config};
 use super::settle::{Settled, limit_of, settle};
 use super::team::{AssignmentError, DoneNoticeError, NoticeRenderError, Why};
 use agent_runtime::process::error_chain;
@@ -1489,12 +1489,7 @@ impl Owner {
         // A command check a dead daemon left running is ended before any run is looked at: nothing runs without its daemon.
         self.recover_leftover_checks().await?;
         let now = Timestamp::now(&self.parts.clock)?;
-        let recovery = recover_with(
-            &mut self.parts.state,
-            now,
-            self.parts.settings.config.limits(),
-            self.parts.settings.config.restart().session,
-        )?;
+        let recovery = recover_with_config(&mut self.parts.state, now, &self.parts.settings.config)?;
         for task in &recovery.renewed {
             log_decision("restart", &task.as_str(), &"NewSession");
         }
@@ -4211,7 +4206,10 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when the task is gone or the state refuses the new session.
     fn begin_session_after_stop(&mut self, task: &TaskId, located: &Located) -> Result<(), OwnerError> {
-        let setting = self.parts.settings.config.restart().session;
+        let setting = self.parts.state.find_task(task).map_or_else(
+            || self.parts.settings.config.restart().session,
+            |found| self.parts.settings.config_for(found.team.repo()).restart().session,
+        );
         let round = open_round_of(&self.parts.state, task);
         let begins = self
             .parts
