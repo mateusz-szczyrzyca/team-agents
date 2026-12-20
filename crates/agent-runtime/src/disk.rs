@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use agent_core::repo_path::RepoPath;
+
 use crate::store::Home;
 
 #[cfg(test)]
@@ -61,30 +63,30 @@ pub enum BuildDirError {
         /// The OS error.
         source: std::io::Error,
     },
-    /// The target directory is a symbolic link.
-    #[error("target path {path:?} is a symbolic link")]
+    /// The build directory, or one of its parents, is a symbolic link.
+    #[error("build directory path {path:?} is a symbolic link")]
     Symlink {
         /// The path inspected.
         path: PathBuf,
     },
-    /// The target path is not a directory.
-    #[error("target path {path:?} is not a directory")]
+    /// The build directory path is not a directory.
+    #[error("build directory path {path:?} is not a directory")]
     NotDirectory {
         /// The path inspected.
         path: PathBuf,
     },
     /// Measuring directory size failed before removal.
-    #[error("cannot measure target directory {path:?}")]
+    #[error("cannot measure build directory {path:?}")]
     Measure {
-        /// Target path.
+        /// Build directory path.
         path: PathBuf,
         /// Cause.
         source: DirectorySizeError,
     },
     /// Removing the directory failed.
-    #[error("cannot remove target directory {path:?}")]
+    #[error("cannot remove build directory {path:?}")]
     Remove {
-        /// Target path.
+        /// Build directory path.
         path: PathBuf,
         /// Cause.
         source: std::io::Error,
@@ -270,14 +272,17 @@ pub fn largest_worktrees(home: &Home, count: usize) -> Result<Vec<WorktreeUsage>
 
 /// Removes each configured build directory inside `worktree` if present and returns the bytes released.
 ///
+/// Safety guarantees:
+/// - Verifies `worktree` is strictly inside `home.worktrees_dir()`, after resolving symbolic links, so a worktree or a
+///   parent directory that links elsewhere is refused.
+/// - Refuses a configured directory, or any parent of one, that is a symbolic link.
+/// - Removes only directories, never files.
+///
 /// # Errors
-/// [`BuildDirError`] if a path is invalid, a symlink, or deletion fails.
-pub fn remove_build_directories(
-    _home: &Home,
-    _worktree: &Path,
-    _build_dirs: &[agent_core::repo_path::RepoPath],
-) -> Result<u64, BuildDirError> {
-    Ok(0)
+/// [`BuildDirError`] if the worktree is outside the home, a configured path is a symlink or not a directory, or deletion
+/// fails. Every configured directory that can be removed is removed before the first failure is returned.
+pub fn remove_build_directories(home: &Home, worktree: &Path, build_dirs: &[RepoPath]) -> Result<u64, BuildDirError> {
+    remove_build_directory_paths(home, worktree, build_dirs.iter().map(RepoPath::as_str))
 }
 
 /// Removes the `target/` directory inside `worktree` if present and returns the bytes released.
@@ -290,6 +295,15 @@ pub fn remove_build_directories(
 /// # Errors
 /// [`BuildDirError`] if the path is invalid, a symlink, or deletion fails.
 pub fn remove_build_directory(home: &Home, worktree: &Path) -> Result<u64, BuildDirError> {
+    remove_build_directory_paths(home, worktree, std::iter::once("target"))
+}
+
+/// Checks that `worktree` is inside the harness worktrees and removes each relative directory in `build_dirs`.
+fn remove_build_directory_paths<'a>(
+    home: &Home,
+    worktree: &Path,
+    build_dirs: impl IntoIterator<Item = &'a str>,
+) -> Result<u64, BuildDirError> {
     let worktrees_root = home.worktrees_dir();
     if !worktree.starts_with(&worktrees_root) || worktree == worktrees_root {
         return Err(BuildDirError::OutsideHome {
@@ -321,25 +335,42 @@ pub fn remove_build_directory(home: &Home, worktree: &Path) -> Result<u64, Build
             path: worktree.to_path_buf(),
         });
     }
-    let target = worktree.join("target");
-    let meta = match std::fs::symlink_metadata(&target) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(source) => return Err(BuildDirError::Remove { path: target, source }),
-    };
-    if meta.file_type().is_symlink() {
-        return Err(BuildDirError::Symlink { path: target });
+    let mut released = 0_u64;
+    let mut first_error = None;
+    for relative in build_dirs {
+        match remove_one_build_directory(&canonical_worktree, relative) {
+            Ok(bytes) => released = released.saturating_add(bytes),
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
     }
-    if !meta.is_dir() {
-        return Err(BuildDirError::NotDirectory { path: target });
+    first_error.map_or(Ok(released), Err)
+}
+
+/// Removes the relative directory `relative` inside `canonical_worktree`, refusing symbolic links in its path.
+fn remove_one_build_directory(canonical_worktree: &Path, relative: &str) -> Result<u64, BuildDirError> {
+    let mut path = canonical_worktree.to_path_buf();
+    for segment in relative.split('/') {
+        path.push(segment);
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(source) => return Err(BuildDirError::Remove { path, source }),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(BuildDirError::Symlink { path });
+        }
+        if !meta.is_dir() {
+            return Err(BuildDirError::NotDirectory { path });
+        }
     }
-    let bytes = directory_size(&target).map_err(|source| BuildDirError::Measure {
-        path: target.clone(),
+    let bytes = directory_size(&path).map_err(|source| BuildDirError::Measure {
+        path: path.clone(),
         source,
     })?;
-    std::fs::remove_dir_all(&target).map_err(|source| BuildDirError::Remove {
-        path: target.clone(),
-        source,
-    })?;
+    std::fs::remove_dir_all(&path).map_err(|source| BuildDirError::Remove { path, source })?;
     Ok(bytes)
 }

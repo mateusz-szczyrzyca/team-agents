@@ -703,9 +703,11 @@ fn default_gate_timeout() -> Minutes {
 )]
 #[must_use]
 pub fn default_build_dirs() -> Vec<RepoPath> {
-    vec!["target"
-        .parse::<RepoPath>()
-        .expect("the default build directory is a relative path without dot segments")]
+    vec![
+        "target"
+            .parse::<RepoPath>()
+            .expect("the default build directory is a relative path without dot segments"),
+    ]
 }
 
 /// `[binaries]`: the programs the harness runs and the `PATH` of the agents.
