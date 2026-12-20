@@ -107,55 +107,65 @@ impl Git {
         }
         let captured = self.run_ok(operation, Reach::Local, &args).await?;
         let patch = text(operation, &captured.stdout)?;
-        let mut header = true;
-        let mut test = false;
-        let mut armed = false;
-        let mut excluded = false;
-        let mut count = 0usize;
-        for line in patch.lines() {
-            if line.starts_with("diff --git ") {
-                header = true;
-                excluded = false;
-                test = false;
-                armed = false;
-                continue;
-            }
-            if header {
-                // The old path remains selected for deletion, whose new path is /dev/null.
-                if let Some(file) = line.strip_prefix("--- a/").or_else(|| line.strip_prefix("+++ b/")) {
-                    let file = RepoPath::try_from(file.strip_suffix('\t').unwrap_or(file).to_owned())
-                        .map_err(|source| GitError::NotARepoPath { operation, source })?;
-                    excluded = is_excluded(&file, tests, size_exclude);
-                }
-                if line.starts_with("@@") {
-                    header = false;
-                }
-                continue;
-            }
-            if excluded {
-                continue;
-            }
-            let source = line.get(1..).unwrap_or_default();
-            if !test && source.starts_with("#[cfg(test)]") {
-                armed = true;
-                continue;
-            }
-            if !test && armed && !source.is_empty() && !source.starts_with([' ', '#', ')']) {
-                let declaration = source
-                    .strip_prefix("pub ")
-                    .or_else(|| source.strip_prefix("pub(crate) "))
-                    .unwrap_or(source);
-                if declaration.starts_with("mod ") && declaration.contains('{') {
-                    test = true;
-                }
-                armed = false;
-            }
-            if !test && !armed && line.starts_with(['+', '-']) {
-                count = count.saturating_add(1);
-            }
-        }
-        Ok(count)
+        count_patch_lines(operation, &patch, tests, size_exclude)
     }
+}
+
+/// Counts added and deleted lines in `patch`, skipping excluded files and inline test modules.
+fn count_patch_lines(
+    operation: GitOperation,
+    patch: &str,
+    tests: &PathPatterns,
+    size_exclude: &PathPatterns,
+) -> Result<usize, GitError> {
+    let mut header = true;
+    let mut test = false;
+    let mut armed = false;
+    let mut excluded = false;
+    let mut count = 0usize;
+    for line in patch.lines() {
+        if line.starts_with("diff --git ") {
+            header = true;
+            excluded = false;
+            test = false;
+            armed = false;
+            continue;
+        }
+        if header {
+            // The old path remains selected for deletion, whose new path is /dev/null.
+            if let Some(file) = line.strip_prefix("--- a/").or_else(|| line.strip_prefix("+++ b/")) {
+                let file = RepoPath::try_from(file.strip_suffix('\t').unwrap_or(file).to_owned())
+                    .map_err(|source| GitError::NotARepoPath { operation, source })?;
+                excluded = is_excluded(&file, tests, size_exclude);
+            }
+            if line.starts_with("@@") {
+                header = false;
+            }
+            continue;
+        }
+        if excluded {
+            continue;
+        }
+        let source = line.get(1..).unwrap_or_default();
+        if !test && source.starts_with("#[cfg(test)]") {
+            armed = true;
+            continue;
+        }
+        if !test && armed && !source.is_empty() && !source.starts_with([' ', '#', ')']) {
+            let declaration = source
+                .strip_prefix("pub ")
+                .or_else(|| source.strip_prefix("pub(crate) "))
+                .unwrap_or(source);
+            if declaration.starts_with("mod ") && declaration.contains('{') {
+                test = true;
+            }
+            armed = false;
+        }
+        if !test && !armed && line.starts_with(['+', '-']) {
+            count = count.saturating_add(1);
+        }
+    }
+    Ok(count)
 }
 
 /// One entry of `git diff --name-status -M -z`.
@@ -196,12 +206,12 @@ fn parse_changed_paths(operation: GitOperation, bytes: &[u8]) -> Result<Vec<Chan
         };
         let entry = match status.split_first() {
             Some((b'A' | b'M' | b'T' | b'D' | b'U' | b'X' | b'B', [])) => {
-                let path = tokens.next().ok_or_else(|| unexpected())?;
+                let path = tokens.next().ok_or_else(unexpected)?;
                 ChangedPath::Single(changed_path(operation, path)?)
             }
             Some((b'R', score)) if score.iter().all(u8::is_ascii_digit) => {
-                let from = tokens.next().ok_or_else(|| unexpected())?;
-                let to = tokens.next().ok_or_else(|| unexpected())?;
+                let from = tokens.next().ok_or_else(unexpected)?;
+                let to = tokens.next().ok_or_else(unexpected)?;
                 ChangedPath::Rename {
                     from: changed_path(operation, from)?,
                     to: changed_path(operation, to)?,
@@ -209,8 +219,8 @@ fn parse_changed_paths(operation: GitOperation, bytes: &[u8]) -> Result<Vec<Chan
                 }
             }
             Some((b'C', score)) if score.iter().all(u8::is_ascii_digit) => {
-                let from = tokens.next().ok_or_else(|| unexpected())?;
-                let to = tokens.next().ok_or_else(|| unexpected())?;
+                let from = tokens.next().ok_or_else(unexpected)?;
+                let to = tokens.next().ok_or_else(unexpected)?;
                 ChangedPath::Copy {
                     from: changed_path(operation, from)?,
                     to: changed_path(operation, to)?,
