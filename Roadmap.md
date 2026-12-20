@@ -23,20 +23,7 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 | C — scoped GitHub tokens | agents get read-only GitHub access or none; only the daemon pushes, with its own token | live since 17.12 (`agent_access = "read"`) |
 | D — per-run resource limits | the daemon gives each run its own cgroup (no systemd) with limits of memory, CPU and processes; a run killed by a limit says so | live since 19.12 (PRs #1003, #1005, #1008; `[limits] run_*`) |
 
-- The 8-hour watch after D runs with the security-check team; it restarted at 17:35 on 19.12 after a stall (#784), so
-  the next step comes no earlier than 01:35 on 20.12.
-
-## Security check before the merge
-
-- an optional review step (`[security] check`, off by default, since it costs tokens): when a pull request has all
-  its reviewer approvals, one more investigator from outside the team checks it for security before the merge;
-- it reads a threat document kept outside every other run's reach and answers PASS (merge), BLOCK (a fix pass with
-  the findings) or ASK HUMAN (a question; the merge waits);
-- the verdict is bound to the reviewed commit and is redone whenever the approval is;
-- five items in three parts: settings and state, the verdict parser and texts, the daemon's run and merge hold.
-- parts 1 and 2, item 3.1 and part 3.2a merged (PRs #1020, #1021, #1025, #1028, #1030, #1032): `"paths"` mode works, a
-  PASS merges, ASK HUMAN and a missing document ask you; part 3.2b (a BLOCK sends the PR back with its findings, a
-  correction run, a replacement checker) is in progress — keep `check = "off"` until it merges.
+- `[control] require_token = true` is live since 01:55 on 20.12, after 8 hours without a stall.
 
 # Planned
 
@@ -53,7 +40,7 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 
 | Step | Task file | Size | What it does |
 |---|---|---|---|
-| then | — | configuration | `[verify] require_token` and `[verify] census = "nextest"` turned on |
+| next | — | configuration | `[verify] census = "nextest"` turned on, after 8 hours without a stall with `require_token` on |
 
 ## Project rules in their own file
 
