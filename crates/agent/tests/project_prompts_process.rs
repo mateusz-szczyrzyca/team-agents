@@ -137,6 +137,39 @@ min_free_gb = 0
     }
 
     #[test]
+    fn a_repository_named_like_a_rules_file_restarts_with_named_rule_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(
+            &root.join("agents.toml"),
+            &format!("{CONFIG}\n[repos.\"example.toml\"]\nbase_branch = \"main\"\ngate = [\"true\"]\n"),
+        );
+        write(
+            &root.join("rules/example.toml.toml"),
+            "[repo.prompts]\ndeveloper_rules = \"dev.md\"\n",
+        );
+        write(&root.join("rules/example.toml/dev.md"), "Example rules\n");
+        let rules_copy = root.join("run-config/rules/example.toml.toml");
+        let named_copy = root.join("run-config/rules/example.toml/dev.md");
+
+        let daemon = start_daemon(root);
+        assert_eq!(
+            std::fs::read_to_string(&rules_copy).unwrap(),
+            "[repo.prompts]\ndeveloper_rules = \"dev.md\"\n"
+        );
+        assert_eq!(std::fs::read_to_string(&named_copy).unwrap(), "Example rules\n");
+        assert!(daemon.stop().success());
+
+        let daemon = start_daemon(root);
+        assert_eq!(
+            std::fs::read_to_string(&rules_copy).unwrap(),
+            "[repo.prompts]\ndeveloper_rules = \"dev.md\"\n"
+        );
+        assert_eq!(std::fs::read_to_string(&named_copy).unwrap(), "Example rules\n");
+        assert!(daemon.stop().success());
+    }
+
+    #[test]
     fn the_daemon_refuses_a_missing_or_non_utf8_named_rule_file() {
         for (label, bytes) in [("missing", None), ("non-utf8", Some(vec![0xff, 0xfe]))] {
             let dir = tempfile::tempdir().unwrap();
