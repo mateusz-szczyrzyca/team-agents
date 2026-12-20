@@ -162,6 +162,31 @@ async fn an_approved_split_is_told_to_the_coordinator_and_the_member() {
     }
 }
 
+// Rule (#784, narrowed by human verdict D473): a member that did not write a proposal file is not told and not woken.
+#[tokio::test]
+async fn a_member_that_did_not_ask_for_the_split_is_not_told() {
+    let mut rig = team_with("proposal:good,sleep").await;
+    let dir = rig.home.root().join("fake-proposals");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("good.json"), proposal(2).to_string()).unwrap();
+    rig.start().await;
+    let (id, tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, None)
+        .await;
+
+    rig.prompt(&tasks[0], 2).await;
+    rig.status_is(&tasks[0], TaskStatus::Waiting).await;
+    rig.stop().await.unwrap();
+
+    let state = rig.state();
+    assert_eq!(state.team(&id).unwrap().splits().len(), 1);
+    let messages = bus_messages(&rig);
+    let told = approvals(&messages, "1.1");
+    assert_eq!(told.len(), 1, "{messages:?}");
+    assert_eq!(told[0]["to"].as_str(), Some("inv-lead"));
+    assert_eq!(state.find_task(&tasks[1]).unwrap().member.runs().len(), 1);
+}
+
 // Rule (#784): the notice names every part in order, part a first.
 #[tokio::test]
 async fn an_approved_three_part_split_names_all_parts() {
