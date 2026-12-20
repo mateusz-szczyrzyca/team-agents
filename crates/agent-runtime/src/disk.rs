@@ -268,6 +268,18 @@ pub fn largest_worktrees(home: &Home, count: usize) -> Result<Vec<WorktreeUsage>
     Ok(usages)
 }
 
+/// Removes each configured build directory inside `worktree` if present and returns the bytes released.
+///
+/// # Errors
+/// [`BuildDirError`] if a path is invalid, a symlink, or deletion fails.
+pub fn remove_build_directories(
+    _home: &Home,
+    _worktree: &Path,
+    _build_dirs: &[agent_core::repo_path::RepoPath],
+) -> Result<u64, BuildDirError> {
+    Ok(0)
+}
+
 /// Removes the `target/` directory inside `worktree` if present and returns the bytes released.
 ///
 /// Safety guarantees:

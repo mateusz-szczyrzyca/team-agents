@@ -579,3 +579,77 @@ developer_rules = "one.md"
         "{error:?}"
     );
 }
+
+#[test]
+fn repo_build_dirs_defaults_to_target_and_an_empty_list_is_allowed() {
+    use crate::repo_path::RepoPath;
+
+    let base = "[repos.a]\nbase_branch = \"main\"\ngate = [\"true\"]\n";
+    let target = "target".parse::<RepoPath>().unwrap();
+    let config = Config::from_toml_str(base).unwrap();
+    assert_eq!(config.repo(&repo_name("a")).unwrap().build_dirs, vec![target]);
+
+    let empty = Config::from_toml_str(&format!("{base}build_dirs = []\n")).unwrap();
+    assert!(empty.repo(&repo_name("a")).unwrap().build_dirs.is_empty());
+}
+
+#[test]
+fn repo_build_dirs_are_set_for_their_repository_only() {
+    use crate::repo_path::RepoPath;
+
+    let configs = Config::for_repos(
+        BASE,
+        &rules(&[("a", "[repo]\nbuild_dirs = [\"dist\", \"node_modules\"]\n")]),
+    )
+    .unwrap();
+    let a = configs.get(&repo_name("a")).repo(&repo_name("a")).unwrap();
+    let b = configs.get(&repo_name("b")).repo(&repo_name("b")).unwrap();
+
+    assert_eq!(
+        a.build_dirs,
+        vec![
+            "dist".parse::<RepoPath>().unwrap(),
+            "node_modules".parse::<RepoPath>().unwrap()
+        ]
+    );
+    assert_eq!(b.build_dirs, vec!["target".parse::<RepoPath>().unwrap()]);
+    assert_eq!(configs.global().repo(&repo_name("a")).unwrap().build_dirs, a.build_dirs);
+}
+
+#[test]
+fn invalid_repo_build_dirs_are_refused_naming_the_rules_file() {
+    for dir in ["../outside", "/absolute", "a/../b", ".", "", "target/"] {
+        let text = format!("[repo]\nbuild_dirs = [\"{dir}\"]\n");
+        let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("invalid repository path")),
+            "{dir:?}: {error:?}"
+        );
+        assert!(error.to_string().contains("rules/a.toml"), "{dir:?}: {error}");
+    }
+
+    let non_array = Config::for_repos(BASE, &rules(&[("a", "[repo]\nbuild_dirs = \"target\"\n")])).unwrap_err();
+    assert!(
+        matches!(&non_array, ConfigError::RulesParse { repo, .. } if *repo == repo_name("a")),
+        "{non_array:?}"
+    );
+    assert!(non_array.to_string().contains("rules/a.toml"), "{non_array}");
+}
+
+#[test]
+fn repo_build_dirs_set_in_both_files_are_refused() {
+    let base = r#"
+[repos.a]
+base_branch = "main"
+gate = ["true"]
+build_dirs = ["target"]
+"#;
+    let error = Config::for_repos(base, &rules(&[("a", "[repo]\nbuild_dirs = [\"dist\"]\n")])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesTwice { repo, key } if *repo == repo_name("a") && key == "build_dirs"),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("rules/a.toml"), "{error}");
+}

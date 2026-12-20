@@ -1,8 +1,13 @@
 use std::path::Path;
 
 use agent_core::config::AbsolutePath;
+use agent_core::repo_path::RepoPath;
 
 use super::*;
+
+fn configured_dirs(paths: &[&str]) -> Vec<RepoPath> {
+    paths.iter().map(|path| path.parse().unwrap()).collect()
+}
 
 #[test]
 fn fake_free_space_returns_configured_bytes() {
@@ -109,6 +114,83 @@ fn remove_build_directory_of_a_missing_worktree_releases_nothing() {
     let released = remove_build_directory(&home, &home.worktrees_dir().join("test-repo").join("gone")).unwrap();
 
     assert_eq!(released, 0);
+}
+
+#[test]
+fn remove_build_directories_removes_configured_directories_and_keeps_others() {
+    let temp = tempfile::tempdir().unwrap();
+    let abs = AbsolutePath::try_from(temp.path().to_str().unwrap().to_owned()).unwrap();
+    let home = Home::new(&abs);
+    let task_dir = home.worktrees_dir().join("test-repo").join("task-1");
+    for (name, size) in [("target", 100), ("dist", 200), ("node_modules", 300), ("keep", 400)] {
+        let dir = task_dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("output.bin"), vec![0u8; size]).unwrap();
+    }
+
+    let released =
+        remove_build_directories(&home, &task_dir, &configured_dirs(&["dist", "missing", "node_modules"])).unwrap();
+
+    assert_eq!(released, 500);
+    assert!(!task_dir.join("dist").exists());
+    assert!(!task_dir.join("node_modules").exists());
+    assert!(task_dir.join("target").join("output.bin").is_file());
+    assert!(task_dir.join("keep").join("output.bin").is_file());
+}
+
+#[test]
+fn remove_build_directories_removes_a_nested_configured_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let abs = AbsolutePath::try_from(temp.path().to_str().unwrap().to_owned()).unwrap();
+    let home = Home::new(&abs);
+    let task_dir = home.worktrees_dir().join("test-repo").join("task-1");
+    let nested = task_dir.join("packages").join("app").join("dist");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("bundle.js"), vec![0u8; 128]).unwrap();
+
+    let released = remove_build_directories(&home, &task_dir, &configured_dirs(&["packages/app/dist"])).unwrap();
+
+    assert_eq!(released, 128);
+    assert!(!nested.exists());
+    assert!(task_dir.join("packages").join("app").is_dir());
+}
+
+#[test]
+#[cfg(unix)]
+fn remove_build_directories_refuses_a_configured_path_through_a_symlink() {
+    let temp = tempfile::tempdir().unwrap();
+    let abs = AbsolutePath::try_from(temp.path().to_str().unwrap().to_owned()).unwrap();
+    let home = Home::new(&abs);
+    let task_dir = home.worktrees_dir().join("test-repo").join("task-1");
+    std::fs::create_dir_all(&task_dir).unwrap();
+    let external = temp.path().join("external");
+    std::fs::create_dir_all(external.join("build")).unwrap();
+    std::fs::write(external.join("build").join("output.bin"), b"build output").unwrap();
+    std::os::unix::fs::symlink(&external, task_dir.join("out")).unwrap();
+
+    let err = remove_build_directories(&home, &task_dir, &configured_dirs(&["out/build"])).unwrap_err();
+
+    assert!(matches!(err, BuildDirError::Symlink { .. }), "{err:?}");
+    assert!(external.join("build").join("output.bin").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn remove_build_directories_refuses_a_symlink_configured_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let abs = AbsolutePath::try_from(temp.path().to_str().unwrap().to_owned()).unwrap();
+    let home = Home::new(&abs);
+    let task_dir = home.worktrees_dir().join("test-repo").join("task-1");
+    std::fs::create_dir_all(&task_dir).unwrap();
+    let external = temp.path().join("external");
+    std::fs::create_dir_all(&external).unwrap();
+    std::fs::write(external.join("output.bin"), b"build output").unwrap();
+    std::os::unix::fs::symlink(&external, task_dir.join("dist")).unwrap();
+
+    let err = remove_build_directories(&home, &task_dir, &configured_dirs(&["dist"])).unwrap_err();
+
+    assert!(matches!(err, BuildDirError::Symlink { .. }), "{err:?}");
+    assert!(external.join("output.bin").exists());
 }
 
 #[test]

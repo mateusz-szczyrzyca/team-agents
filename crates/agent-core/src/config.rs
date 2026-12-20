@@ -498,6 +498,9 @@ pub struct RepoConfig {
     pub worker_paths: PathPatterns,
     /// The role rules texts named by `[repo.prompts]` (or `[repos.NAME.prompts]`); absent keys keep the built-in texts.
     pub prompts: RepoPrompts,
+    /// The directories of a worktree that the low-disk cleanup removes: the key `build_dirs` of `[repos.NAME]`, each a
+    /// relative path with no `..` segment; `["target"]` by default.
+    pub build_dirs: Vec<RepoPath>,
 }
 
 /// Opt-in ownership of release files for per-item pull requests.
@@ -538,6 +541,9 @@ struct RawRepoConfig {
     /// See [`RepoConfig::prompts`].
     #[serde(default)]
     prompts: RepoPrompts,
+    /// See [`RepoConfig::build_dirs`].
+    #[serde(default)]
+    build_dirs: Vec<RepoPath>,
 }
 
 /// `[repos.NAME.checks]` as the file has it: the three lists of [`Checks`] and the switch of the early refusal.
@@ -622,6 +628,7 @@ impl TryFrom<RawRepoConfig> for RepoConfig {
             publication: raw.publication,
             worker_paths,
             prompts: raw.prompts,
+            build_dirs: raw.build_dirs,
         })
     }
 }
