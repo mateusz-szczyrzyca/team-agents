@@ -1330,3 +1330,22 @@ async fn the_zero_steps_per_task_of_the_rules_file_keeps_a_pending_hand_back_not
         "the hand-back notice was sent to the holder"
     );
 }
+
+// Rule: `[workers] steps_per_task = 2` in the rules file of the repository lets the look at the steps give its worker
+// step, although the global configuration allows none: the look reads the repository's bound before it gives anything.
+#[tokio::test]
+async fn the_steps_per_task_of_the_rules_file_let_the_look_give_the_worker_step() {
+    let (daemon, _dispatcher) = setup(true, 0);
+    daemon.rules("[workers]\nsteps_per_task = 2\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.look_at_worker_steps(&team_id(0)).await.unwrap();
+
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    assert_eq!(
+        requests.len(),
+        1,
+        "the look gives one worker step when the rules file of the repository allows one"
+    );
+}
