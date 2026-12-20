@@ -231,3 +231,65 @@ test_paths = ["tests/**"]
     assert_eq!(repo.commit_guard, crate::config::CommitGuard::Disabled);
     assert_eq!(repo.checks.as_ref().unwrap().test_paths.as_slice().len(), 1);
 }
+
+#[test]
+fn two_repositories_each_supply_their_missing_gate_in_their_rules_file() {
+    let base = r#"
+[repos.a]
+base_branch = "main"
+
+[repos.b]
+base_branch = "main"
+"#;
+    let configs = Config::for_repos(
+        base,
+        &rules(&[
+            ("a", "[repo]\ngate = [\"make\", \"gate-a\"]\n"),
+            ("b", "[repo]\ngate = [\"make\", \"gate-b\"]\n"),
+        ]),
+    )
+    .unwrap();
+    let gate_a = CommandLine::try_from(vec!["make".to_owned(), "gate-a".to_owned()]).unwrap();
+    let gate_b = CommandLine::try_from(vec!["make".to_owned(), "gate-b".to_owned()]).unwrap();
+
+    for config in [configs.global(), configs.get(&repo_name("a")), configs.get(&repo_name("b"))] {
+        assert_eq!(config.repo(&repo_name("a")).unwrap().gate, gate_a);
+        assert_eq!(config.repo(&repo_name("b")).unwrap().gate, gate_b);
+    }
+}
+
+#[test]
+fn a_non_parse_validation_error_from_rules_names_the_file_and_key() {
+    let error = Config::for_repos(BASE, &rules(&[("a", "[workers]\ntries = 0\n")])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("tries")),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("rules/a.toml"), "{error}");
+}
+
+#[test]
+fn invalid_rules_value_is_attributed_to_the_repository_whose_rules_set_it() {
+    let base = r#"
+[repos.a]
+base_branch = "main"
+
+[repos.b]
+base_branch = "main"
+"#;
+    let error = Config::for_repos(
+        base,
+        &rules(&[
+            ("a", "[repo]\ngate = [\"make\", \"gate-a\"]\n"),
+            ("b", "[repo]\ngate = []\n"),
+        ]),
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesParse { repo, .. } if *repo == repo_name("b")),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("rules/b.toml"), "{error}");
+}
