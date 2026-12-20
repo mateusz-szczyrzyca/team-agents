@@ -25,6 +25,18 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 
 - `[control] require_token = true` is live since 01:55 on 20.12, after 8 hours without a stall.
 
+## Project rules in their own file
+
+- team ok6t, started 02:00 on 20.12 from `task-rules-per-project.md` (9 features, 11 items, ≤500 lines each);
+- `AGENTS_HOME/rules/<repo>.toml` holds the values by which the harness judges and leads the rounds of that repository:
+  round limit, lead change, fix passes, split, what the PR size leaves out, build directories, the rules text of every
+  role;
+- the code stays, only the values move; without the file everything works as today;
+- machine settings (accounts, programs, disk, sandbox) stay in `agents.toml`;
+- agents may read the file and may not change it;
+- item 1.1 (the catalogue `docs/guardrails.md` and `docs/rules-keys.md` refreshed) merged in PR #1038; item 2.1 in
+  progress.
+
 # Planned
 
 - **Order:** the entries below start from top to bottom.
@@ -41,17 +53,6 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 | Step | Task file | Size | What it does |
 |---|---|---|---|
 | next | — | configuration | `[verify] census = "nextest"` turned on, after 8 hours without a stall with `require_token` on |
-
-## Project rules in their own file
-
-- task file: `task-rules-per-project.md` (5 parts, 10 items, ≤500 lines each), right after the isolation steps;
-- `AGENTS_HOME/rules/<repo>.toml` holds the values by which the harness judges and leads the rounds of that repository:
-  round limit, lead change, fix passes, split, what the PR size leaves out, build directories, the rules text of every
-  role;
-- the code stays, only the values move; without the file everything works as today;
-- machine settings (accounts, programs, disk, sandbox) stay in `agents.toml`;
-- agents may read the file and may not change it;
-- the first item refreshes the catalogue `docs/guardrails.md` (written at agent 0.196.0).
 
 ## Lifecycle stages of a task (after project rules)
 
