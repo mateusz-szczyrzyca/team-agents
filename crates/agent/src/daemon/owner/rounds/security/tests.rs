@@ -1427,6 +1427,65 @@ async fn a_replaced_checker_task_is_stopped_and_released() {
     );
 }
 
+#[tokio::test]
+async fn a_replaced_checker_task_is_stopped_and_released_when_the_document_is_missing() {
+    let daemon = approved("always");
+    daemon.configure("[investigators.inv-2]\ncli = \"claude\"\n[replacement]\nlimit_retries = 0\n");
+    on_opencode(&daemon, "inv-2");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(github_pulls(&owner).await);
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+    let first = check_of(&owner);
+    let first_task = first.task.clone().unwrap();
+    {
+        let (_, mut checker) = owner.parts.state.find_task_mut(&first_task).unwrap();
+        checker.transition(TaskStatus::Running).unwrap();
+        checker.begin_run(crate::fixtures::run(20), at(0), None).unwrap();
+        checker
+            .end_run(at(1), agent_core::state::RunEnd::QuotaExhausted { resets_at: None })
+            .unwrap();
+        checker.transition(TaskStatus::Paused).unwrap();
+    }
+    owner.parts.state.record_limit_refusals(first_task.clone(), 1);
+    owner.parts.state.hold_task_for_account(first_task.clone());
+    std::fs::remove_file(daemon.home.root().join("threats.md")).unwrap();
+
+    owner
+        .ask_security_checks(&team_id(0), &mut Look::default())
+        .await
+        .unwrap();
+
+    let second = check_of(&owner);
+    assert_eq!(second.tip, first.tip, "the same reviewed tip is checked");
+    assert_ne!(
+        second.task,
+        Some(first_task.clone()),
+        "the refused checker is replaced"
+    );
+    assert!(
+        matches!(second.state, SecurityState::AskingHuman { .. }),
+        "the missing document asks the human: {:?}",
+        second.state
+    );
+    let old = owner.parts.state.find_task(&first_task).unwrap();
+    assert_eq!(
+        old.member.status(),
+        TaskStatus::Stopped,
+        "the replaced checker is stopped"
+    );
+    assert!(
+        !owner
+            .parts
+            .state
+            .tasks_held_by_account()
+            .any(|held| held == &first_task),
+        "the replaced checker is released from its account"
+    );
+}
+
 /// Makes the findings ledger of item `1.1` one of the rotating verification protocol.
 fn start_verifying_ledger(owner: &mut Owner) {
     start_ledger(owner);
