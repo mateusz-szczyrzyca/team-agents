@@ -1,8 +1,7 @@
-//! The rules of a project in `AGENTS_HOME/rules/<repo>.toml`, laid over `agents.toml`.
+//! The rules of a project in `AGENTS_HOME/rules/<repo>.toml`, laid over `agents.toml` key by key.
 //!
-//! A rules file holds the project keys of the table in the brief and a `[repo]` table with the keys of
-//! `[repos.<repo>]`. The effective configuration of a repository is `agents.toml` with that file laid over it key by
-//! key; the global configuration gets every rules file's `[repo]` over its `[repos.<repo>]` entry.
+//! The effective configuration of a repository is `agents.toml` with its rules laid over it; the global
+//! configuration gets every rules file's `[repo]` over its `[repos.<repo>]` entry.
 
 use std::collections::BTreeMap;
 
@@ -11,73 +10,51 @@ use toml::{Table, Value};
 
 use super::{Config, ConfigError, MAX_CONFIG_BYTES, RawConfig, RepoName};
 
-/// How one top-level section of `agents.toml` is split between a rules file and `agents.toml`.
-#[derive(Debug, Clone, Copy)]
-struct SectionRule {
-    /// The top-level section name.
-    name: &'static str,
-    /// Comma-separated keys that may appear in a rules file.
-    project: &'static str,
-    /// Comma-separated keys of the section that stay machine-wide.
-    machine_wide: &'static str,
-}
-
-/// The single table of sections and keys a rules file may set; everything else stays machine-wide or is unknown.
-const SECTION_RULES: &[SectionRule] = &[
-    project(
+/// The single table of sections and keys a rules file may set, as `(section, project keys, machine-wide keys)`;
+/// everything else stays machine-wide or is unknown.
+const SECTION_RULES: &[(&str, &str, &str)] = &[
+    (
         "repo",
         "release,base_branch,gate,gate_timeout_minutes,checks,publication",
         "",
     ),
-    project(
+    (
         "limits",
         "round_minutes,lead_shift_minutes,idle_team_minutes,idle_team_restarts,idle_run_minutes,max_turns,turn_limit_resumes,wake_ups_per_message,share_answer_minutes",
         "quota_pause_minutes,rate_limit_pause_minutes,tail_lines,runs_per_agent,runs_per_worker,run_memory_max_mib,run_cpu_percent,run_tasks_max",
     ),
-    project(
+    (
         "workers",
         "tries,seconds,wait_seconds,steps_per_task,step_wait_minutes,gate_triage,checklist_minutes",
         "judge_last,poor_percent",
     ),
-    project(
+    (
         "replacement",
         "new_sessions,mode,replacements,rejections,busy_after",
         "agents,limit_retries,limit_wait_minutes",
     ),
-    project("security", "check,paths,document", "agents"),
-    project(
+    ("security", "check,paths,document", "agents"),
+    (
         "review",
         "allow_second_opinion_on_blocker,min_first_full_reviews,fix_passes,check_passes,replace_after_minutes",
         "",
     ),
-    project("merge", "conflict_passes,investigator_pass", ""),
-    project("publish", "tries", ""),
-    project("plan", "roles,bounces,check_seconds,check_refuse", ""),
-    project("split", "part_limit,corrections,unit", ""),
-    project("findings", "keep_days,max_shown,max_chars", ""),
-    project("commit_reminder", "lines,minutes,cut_after,context_percent", ""),
-    project("serena", "remind_after", ""),
-    project("session", "max_context", ""),
-    project("restart", "session", ""),
-    project("investigations", "answer_minutes", ""),
+    ("merge", "conflict_passes,investigator_pass", ""),
+    ("publish", "tries", ""),
+    ("plan", "roles,bounces,check_seconds,check_refuse", ""),
+    ("split", "part_limit,corrections,unit", ""),
+    ("findings", "keep_days,max_shown,max_chars", ""),
+    ("commit_reminder", "lines,minutes,cut_after,context_percent", ""),
+    ("serena", "remind_after", ""),
+    ("session", "max_context", ""),
+    ("restart", "session", ""),
+    ("investigations", "answer_minutes", ""),
 ];
-
 /// Top-level sections of `agents.toml` that stay machine-wide as a whole.
 const MACHINE_WIDE: &str = "language,agents,investigators,accounts,tiers,binaries,build,watchdog,disk,snapshot,git,github,notifications,questions,history,log,web,sandbox,verify,control,repos";
-
-/// A project section rule: its allowed keys and the keys that stay machine-wide.
-const fn project(name: &'static str, project: &'static str, machine_wide: &'static str) -> SectionRule {
-    SectionRule {
-        name,
-        project,
-        machine_wide,
-    }
-}
-
 /// Keys of `[repo.checks]` a rules file may set: every key of `[repos.<repo>.checks]`.
 const REPO_CHECKS_KEYS: &str =
     "test_paths,code_paths,protected_paths,commit_guard,versioned_dirs,worker_paths,worker_checklist";
-
 /// Keys of `[repo.release]` a rules file may set: every key of `[repos.<repo>.release]`.
 const REPO_RELEASE_KEYS: &str = "whatsnew,fragment,tags";
 
@@ -179,12 +156,10 @@ fn validate_base(base_table: &Table, parsed: &[(RepoName, ValidatedRules)]) -> R
     }
     Ok(())
 }
-
 /// Parses and validates `table` with the existing configuration parser.
 fn parse_table(table: Table) -> Result<Config, ConfigError> {
     table.try_into::<RawConfig>().map_err(ConfigError::Parse)?.validate()
 }
-
 /// Parses `table` for `repo`, attributing every configuration refusal to that rules file.
 fn parse_rules_table(repo: &RepoName, table: Table) -> Result<Config, ConfigError> {
     parse_table(table).map_err(|error| match error {
@@ -195,7 +170,6 @@ fn parse_rules_table(repo: &RepoName, table: Table) -> Result<Config, ConfigErro
         },
     })
 }
-
 /// Parses and validates one rules file of `repo`.
 fn validate_rules(repo: &RepoName, text: &str) -> Result<ValidatedRules, ConfigError> {
     if text.len() > MAX_CONFIG_BYTES {
@@ -219,11 +193,10 @@ fn validate_rules(repo: &RepoName, text: &str) -> Result<ValidatedRules, ConfigE
         repo: repo_section,
     })
 }
-
 /// Checks every top-level section and key of a rules file against [`SECTION_RULES`] and [`MACHINE_WIDE`].
 fn validate_sections(repo: &RepoName, table: &Table) -> Result<(), ConfigError> {
     for (name, value) in table {
-        let Some(rule) = SECTION_RULES.iter().find(|rule| rule.name == name) else {
+        let Some((_, project, machine_wide)) = SECTION_RULES.iter().find(|r| r.0 == name) else {
             if listed(MACHINE_WIDE, name) {
                 return Err(ConfigError::RulesMachineWide {
                     repo: repo.clone(),
@@ -236,13 +209,13 @@ fn validate_sections(repo: &RepoName, table: &Table) -> Result<(), ConfigError> 
             return Err(rules_parse(repo, format!("`{name}` must be a table")));
         };
         for (key, value) in section {
-            if listed(rule.machine_wide, key) {
+            if listed(machine_wide, key) {
                 return Err(ConfigError::RulesMachineWide {
                     repo: repo.clone(),
                     key: format!("[{name}] {key}"),
                 });
             }
-            if !listed(rule.project, key) {
+            if !listed(project, key) {
                 return Err(rules_parse(repo, format!("unknown key `[{name}] {key}`")));
             }
             if name == "repo" {
@@ -269,12 +242,10 @@ fn validate_known_keys(repo: &RepoName, section: &str, value: &Value, allowed: &
     }
     Ok(())
 }
-
 /// Whether a comma-separated key list contains `key`.
 fn listed(keys: &str, key: &str) -> bool {
     !keys.is_empty() && keys.split(',').any(|entry| entry == key)
 }
-
 /// The key to name when a machine-wide section or key is refused.
 fn machine_wide_key(section: &str, value: &Value) -> String {
     match value.as_table().and_then(|table| table.iter().next()) {
@@ -282,12 +253,10 @@ fn machine_wide_key(section: &str, value: &Value) -> String {
         None => format!("[{section}]"),
     }
 }
-
 /// Builds a rules parse error whose source names `message`.
 fn rules_parse(repo: &RepoName, message: String) -> ConfigError {
     rules_error(repo, toml::de::Error::custom(message))
 }
-
 /// Builds a rules parse error for `repo` from a TOML error.
 fn rules_error(repo: &RepoName, source: toml::de::Error) -> ConfigError {
     ConfigError::RulesParse {
@@ -295,12 +264,10 @@ fn rules_error(repo: &RepoName, source: toml::de::Error) -> ConfigError {
         source: Box::new(source),
     }
 }
-
 /// The `[repos.<repo>]` table of `base`, if it exists.
 fn base_repo_table<'a>(base: &'a Table, repo: &RepoName) -> Option<&'a Table> {
     base.get("repos")?.as_table()?.get(repo.as_str())?.as_table()
 }
-
 /// Refuses a `[repo]` key that `[repos.<repo>]` of `agents.toml` also sets, recursing into tables.
 fn check_twice(repo: &RepoName, base: &Table, rules: &Table, prefix: &str) -> Result<(), ConfigError> {
     for (key, value) in rules {
@@ -312,16 +279,13 @@ fn check_twice(repo: &RepoName, base: &Table, rules: &Table, prefix: &str) -> Re
         } else {
             format!("{prefix}.{key}")
         };
-        match (base_value, value) {
-            (Value::Table(base_table), Value::Table(rules_table)) => {
-                check_twice(repo, base_table, rules_table, &path)?;
-            }
-            _ => {
-                return Err(ConfigError::RulesTwice {
-                    repo: repo.clone(),
-                    key: path,
-                });
-            }
+        if let (Value::Table(base_table), Value::Table(rules_table)) = (base_value, value) {
+            check_twice(repo, base_table, rules_table, &path)?;
+        } else {
+            return Err(ConfigError::RulesTwice {
+                repo: repo.clone(),
+                key: path,
+            });
         }
     }
     Ok(())
@@ -330,31 +294,26 @@ fn check_twice(repo: &RepoName, base: &Table, rules: &Table, prefix: &str) -> Re
 /// Lays `rules` over `base` key by key: tables merge, every other value replaces the base one whole.
 fn overlay(base: &mut Table, rules: &Table) {
     for (key, value) in rules {
-        let merged = match (base.remove(key), value) {
-            (Some(Value::Table(mut base_table)), Value::Table(rules_table)) => {
-                overlay(&mut base_table, rules_table);
-                Value::Table(base_table)
-            }
-            (_, value) => value.clone(),
-        };
-        base.insert(key.clone(), merged);
+        if let (Some(Value::Table(mut base_table)), Value::Table(rules_table)) = (base.remove(key), value) {
+            overlay(&mut base_table, rules_table);
+            base.insert(key.clone(), Value::Table(base_table));
+        } else {
+            base.insert(key.clone(), value.clone());
+        }
     }
 }
-
 /// Fills the `[repo]` keys that `section` supplies with valid placeholders, for validating the rest of `agents.toml`.
 fn fill_required_repo_keys(table: &mut Table, repo: &RepoName, section: &Table) {
     let Some(repo_table) = repo_table_mut(table, repo) else {
         return;
     };
-    if section.contains_key("gate") {
-        repo_table
-            .entry("gate")
-            .or_insert_with(|| Value::Array(vec![Value::String("true".to_owned())]));
-    }
-    if section.contains_key("base_branch") {
-        repo_table
-            .entry("base_branch")
-            .or_insert_with(|| Value::String("main".to_owned()));
+    for (key, placeholder) in [
+        ("gate", Value::Array(vec![Value::String("true".to_owned())])),
+        ("base_branch", Value::String("main".to_owned())),
+    ] {
+        if section.contains_key(key) {
+            repo_table.entry(key.to_owned()).or_insert(placeholder);
+        }
     }
     let Some(Value::Table(release_section)) = section.get("release") else {
         return;
@@ -365,18 +324,16 @@ fn fill_required_repo_keys(table: &mut Table, repo: &RepoName, section: &Table) 
     let Some(Value::Table(release)) = repo_table.get_mut("release") else {
         return;
     };
-    for key in ["whatsnew", "fragment", "tags"] {
+    for (key, placeholder) in [
+        ("whatsnew", Value::String("placeholder".to_owned())),
+        ("fragment", Value::String("placeholder".to_owned())),
+        ("tags", Value::Array(vec![Value::String("placeholder".to_owned())])),
+    ] {
         if release_section.contains_key(key) {
-            let placeholder = if key == "tags" {
-                Value::Array(vec![Value::String("placeholder".to_owned())])
-            } else {
-                Value::String("placeholder".to_owned())
-            };
             release.entry(key.to_owned()).or_insert(placeholder);
         }
     }
 }
-
 /// Lays `section` over `[repos.<repo>]` of `table`.
 fn overlay_repo_section(table: &mut Table, repo: &RepoName, section: &Table) -> Result<(), ConfigError> {
     let Some(repo_table) = repo_table_mut(table, repo) else {
@@ -385,7 +342,6 @@ fn overlay_repo_section(table: &mut Table, repo: &RepoName, section: &Table) -> 
     overlay(repo_table, section);
     Ok(())
 }
-
 /// The mutable `[repos.<repo>]` table of `table`, if it exists.
 fn repo_table_mut<'a>(table: &'a mut Table, repo: &RepoName) -> Option<&'a mut Table> {
     table
