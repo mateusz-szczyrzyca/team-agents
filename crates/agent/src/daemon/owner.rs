@@ -46,6 +46,8 @@ mod investigation_delivery;
 #[cfg(test)]
 mod investigation_delivery_tests;
 #[cfg(test)]
+mod rules_investigations_tests;
+#[cfg(test)]
 mod investigation_failure_tests;
 mod investigations;
 mod item_branch;
