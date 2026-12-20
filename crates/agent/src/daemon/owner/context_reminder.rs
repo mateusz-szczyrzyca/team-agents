@@ -126,6 +126,10 @@ impl Owner {
             .config_for(&target.repo)
             .commit_reminder()
             .context_percent;
+        // A repository whose rules set the reminder off must not read its context file at all.
+        if percent == 0 {
+            return;
+        }
         if let Err(error) = self.remind_one_of_context(&target, percent).await {
             tracing::warn!(
                 event = error.event().as_str(),
