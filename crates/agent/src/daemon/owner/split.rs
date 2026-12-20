@@ -16,6 +16,7 @@ use agent_core::state::split::keeping::{ProposalKeeping, ProposalStage};
 use agent_core::state::split::proposal::{ReadProposalError, ScopeChange, read_proposal};
 use agent_core::state::{RecordSplitError, Timestamp};
 use agent_core::status::TaskStatus;
+use agent_core::config::Config;
 use agent_runtime::agentbus::Outgoing;
 use agent_runtime::team_prompts::{RenderTeamTextError, TeamPrompts};
 use agent_runtime::text_file::{ReplaceError, read_text_file, replace_text_file};
@@ -68,6 +69,18 @@ impl From<ProposalEnd> for Settled {
 }
 
 impl Owner {
+    /// The effective configuration of the repository `team` works on: its rules file laid over the global
+    /// configuration.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTeam`] when the state does not hold `team`.
+    fn effective_config(&self, team: &TeamId) -> Result<&Config, OwnerError> {
+        self.parts
+            .state
+            .team(team)
+            .map(|team| self.parts.settings.config_for(team.repo()))
+            .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })
+    }
     /// Recognizes explicit submissions and durably saves input before deciding.
     pub(super) async fn split_at_end(
         &mut self,
@@ -163,15 +176,7 @@ impl Owner {
     ) -> Result<Option<Settled>, OwnerError> {
         let refused = self.parts.state.escalations_mut().count_split_refusal(task.clone());
         self.save().await?;
-        // The correction limit belongs to the repository the team's proposal is built in.
-        let limit = self
-            .parts
-            .state
-            .team(&located.team)
-            .map(|team| self.parts.settings.config_for(team.repo()).split().corrections)
-            .ok_or_else(|| OwnerError::LostTeam {
-                team: located.team.clone(),
-            })?;
+        let limit = self.effective_config(&located.team)?.split().corrections;
         let (id, values, item) = match refusal {
             Refusal::AlreadySplit { item } => (
                 TeamPrompt::SplitRefusedAlready,
@@ -278,15 +283,7 @@ impl Owner {
     ) -> Result<ProposalEnd, OwnerError> {
         let parsed = read_proposal(keeping.text());
         let read = proposal_read(&parsed, item, task);
-        // The limit and the unit belong to the repository the team's proposal is built in.
-        let config = self
-            .parts
-            .state
-            .team(&located.team)
-            .map(|team| self.parts.settings.config_for(team.repo()))
-            .ok_or_else(|| OwnerError::LostTeam {
-                team: located.team.clone(),
-            })?;
+        let config = self.effective_config(&located.team)?;
         let decision = decide_proposal(read, config.split(), config.split_unit(), keeping.corrections());
         match decision {
             ProposalDecision::Approve(plan) => {
