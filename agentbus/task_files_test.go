@@ -108,14 +108,14 @@ func applyLandlockReadOnly(dir string) error {
 		return errno
 	}
 	rulesetFd := int(ruleset)
-	parent, err := os.Open(dir)
+	parent, err := os.Open(dir) // #nosec G304 -- dir is a test-owned temporary directory.
 	if err != nil {
 		return errors.Join(err, syscall.Close(rulesetFd))
 	}
 	// The kernel's landlock_path_beneath_attr is packed: a u64 allowed_access followed by an s32 parent_fd, 12 bytes.
 	var rule [12]byte
 	binary.LittleEndian.PutUint64(rule[:8], access)
-	binary.LittleEndian.PutUint32(rule[8:], uint32(parent.Fd()))
+	binary.LittleEndian.PutUint32(rule[8:], uint32(parent.Fd())) // #nosec G115 -- a descriptor fits in the kernel's s32 parent_fd field.
 	_, _, errno = syscall.Syscall6(
 		testSysLandlockAddRule,
 		uintptr(rulesetFd),
