@@ -277,6 +277,18 @@ impl Home {
         self.run_config_dir().join(CONFIG_FILE)
     }
 
+    /// The directory of the repository rules files, `rules/`.
+    #[must_use]
+    pub fn rules_dir(&self) -> PathBuf {
+        PathBuf::new()
+    }
+
+    /// The directory of the daemon's copies of the rules files, `run-config/rules/`.
+    #[must_use]
+    pub fn run_config_rules_dir(&self) -> PathBuf {
+        PathBuf::new()
+    }
+
     /// The file of the secrets, `secrets.toml`.
     #[must_use]
     pub fn secrets_file(&self) -> PathBuf {

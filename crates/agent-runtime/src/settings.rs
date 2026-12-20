@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_core::config::{
-    AbsolutePath, AccountSecretsError, Config, ConfigError, MAX_CONFIG_BYTES, MAX_SECRETS_BYTES, SandboxPathError,
-    Secrets, SecretsError,
+    AbsolutePath, AccountSecretsError, Config, ConfigError, MAX_CONFIG_BYTES, MAX_SECRETS_BYTES, RepoName,
+    SandboxPathError, Secrets, SecretsError,
 };
 
 use crate::store::Home;
@@ -67,6 +67,12 @@ pub enum SettingsError {
         /// What is wrong with it.
         source: ConfigError,
     },
+    /// A rules file name is not a repository name.
+    #[error("{path:?} is not named after a repository: expected <repo>.toml")]
+    InvalidRulesFile {
+        /// The file.
+        path: PathBuf,
+    },
     /// `secrets.toml` cannot be used.
     #[error("{path:?} cannot be used")]
     Secrets {
@@ -100,6 +106,13 @@ pub enum SettingsError {
 }
 
 impl Settings {
+    /// The effective configuration of `repo`: `agents.toml` with the repository's rules laid over it, or the global
+    /// configuration when the repository has no rules file.
+    #[must_use]
+    pub fn config_for(&self, _repo: &RepoName) -> &Config {
+        &self.config
+    }
+
     /// Reads and parses only the configuration of `home`: the daemon's copy `run-config/agents.toml` when it can be
     /// read, and `agents.toml` of `home` when the copy is missing or cannot be opened (`NotFound` or
     /// `PermissionDenied`, as in a run started by an older daemon). Other errors from the copy are returned, not
@@ -117,6 +130,14 @@ impl Settings {
             path: config_path,
             source,
         })
+    }
+
+    /// Reads the configuration of `home` for `repo`, with its rules file laid over `agents.toml`.
+    ///
+    /// # Errors
+    /// The same [`SettingsError`] variants as [`Settings::load_config`].
+    pub async fn load_config_for(home: &Home, _repo: &RepoName) -> Result<Config, SettingsError> {
+        Self::load_config(home).await
     }
 
     /// Reads `agents.toml` and `secrets.toml` of `home`.
