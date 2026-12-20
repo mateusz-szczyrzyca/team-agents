@@ -484,15 +484,6 @@ pub(crate) async fn start(
     out: &mut impl Write,
 ) -> Result<(), RunError> {
     let warning = rotation_warning(home, &request.agents).await?;
-    let (limits, replacement) = local_config(home).await?.map_or_else(
-        || {
-            (
-                agent_core::config::Limits::default(),
-                agent_core::config::Replacement::default(),
-            )
-        },
-        |cfg| (cfg.limits().clone(), cfg.replacement().clone()),
-    );
     // The daemon fetches the base from `origin` before it starts anything, which may take longer than an ordinary
     // request: it bounds that wait itself, and a client that gave up first would hide a team that starts anyway.
     let reply = connection
@@ -514,6 +505,9 @@ pub(crate) async fn start(
     };
     out.write_all(render_started_as_formed(home, &team).as_bytes())
         .map_err(RunError::Output)?;
+    // The advisory belongs to the repository the team works for: only the daemon's reply names it, so it is read
+    // here and not before the request.
+    let (limits, replacement) = local_config_of_repo(home, team.repo()).await?;
     out.write_all(render_shared(&shared, &team, &limits, &replacement).as_bytes())
         .map_err(RunError::Output)?;
     if let Some(warning) = warning {
@@ -540,7 +534,56 @@ async fn local_config(home: &Home) -> Result<Option<Config>, RunError> {
     };
     Config::from_toml_str(&file.text)
         .map(Some)
-        .map_err(|source| RunError::Config { path, source })
+        .map_err(|source| RunError::Config {
+            path: path.to_owned(),
+            source,
+        })
+}
+
+/// The `[limits]` and `[replacement]` of `repo`: its rules file laid over `agents.toml`; the defaults when there is
+/// no `agents.toml` (a client-only home may use a daemon with its own configuration).
+///
+/// # Errors
+/// [`RunError::ReadConfig`] or [`RunError::Config`] when `agents.toml` or the repository's rules file cannot be read
+/// or a configuration refused.
+async fn local_config_of_repo(
+    home: &Home,
+    repo: &RepoName,
+) -> Result<(agent_core::config::Limits, agent_core::config::Replacement), RunError> {
+    let path = home.config_file();
+    let file = read_text_file(&path, MAX_CONFIG_BYTES)
+        .await
+        .map_err(|source| RunError::ReadConfig {
+            path: path.clone(),
+            source,
+        })?;
+    // A client-only home may use a daemon with its own configuration: only that daemon validates the roster.
+    let Some(config_text) = file.map(|file| file.text) else {
+        return Ok((
+            agent_core::config::Limits::default(),
+            agent_core::config::Replacement::default(),
+        ));
+    };
+    let config = Config::from_toml_str(&config_text).map_err(|source| RunError::Config { path, source })?;
+    let rules_path = home.rules_dir().join(format!("{repo}.toml"));
+    let Some(rules_file) =
+        read_text_file(&rules_path, MAX_CONFIG_BYTES)
+            .await
+            .map_err(|source| RunError::ReadConfig {
+                path: rules_path.clone(),
+                source,
+            })?
+    else {
+        // No rules file: the global configuration decides, as it does today.
+        return Ok((config.limits().clone(), config.replacement()));
+    };
+    let rules = std::iter::once((repo.clone(), rules_file.text)).collect();
+    Config::for_repos(&config_text, &rules)
+        .map(|configs| (configs.get(repo).limits().clone(), configs.get(repo).replacement()))
+        .map_err(|source| RunError::Config {
+            path: rules_path,
+            source,
+        })
 }
 
 /// Optional advisory for homes whose local configuration cannot provide disjoint review pairs.
