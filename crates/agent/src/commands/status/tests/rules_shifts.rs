@@ -127,8 +127,6 @@ async fn status_omits_a_lead_whose_repository_disables_shifts() {
 
     let shifts_map = shifts(&settings.config, &state, now, &teams);
 
-    let expected: BTreeMap<TaskId, String> = [(task_b, "shift: 2h10m of 4h worked".to_owned())]
-        .into_iter()
-        .collect();
+    let expected: BTreeMap<TaskId, String> = [(task_b, "shift: 2h10m of 4h worked".to_owned())].into_iter().collect();
     assert_eq!(shifts_map, expected);
 }

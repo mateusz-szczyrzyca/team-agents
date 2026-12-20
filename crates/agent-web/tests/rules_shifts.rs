@@ -150,11 +150,7 @@ async fn model_page_shows_each_works_repository_shift_limit() -> Result<(), Box<
 }
 
 /// A home with `config`, the given team fixtures, and `rules/a.toml` set to `rules`.
-fn home_with_rules(
-    config: &str,
-    teams: &[String],
-    rules: &str,
-) -> Result<tempfile::TempDir, Box<dyn Error>> {
+fn home_with_rules(config: &str, teams: &[String], rules: &str) -> Result<tempfile::TempDir, Box<dyn Error>> {
     let text = format!(r#"{{"schema_version":12,"teams":[{}]}}"#, teams.join(","));
     let state = State::from_json(&text)?;
     let directory = tempfile::tempdir()?;
@@ -226,8 +222,8 @@ async fn a_repository_with_zero_limit_is_omitted_from_current_shifts_and_its_wor
 }
 
 #[tokio::test]
-async fn a_working_lead_in_a_repository_with_shifts_off_does_not_say_no_lead_is_working()
--> Result<(), Box<dyn Error>> {
+async fn a_working_lead_in_a_repository_with_shifts_off_does_not_say_no_lead_is_working() -> Result<(), Box<dyn Error>>
+{
     let config = CONFIG.replace("lead_shift_minutes = 240", "lead_shift_minutes = 60");
     let teams = vec![solo_lead(
         "team-20261202-100000-t1m1",
