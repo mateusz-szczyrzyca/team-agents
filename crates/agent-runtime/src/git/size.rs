@@ -1,7 +1,7 @@
 //! Pull request size under the developer rules, independent of the checkout.
 use super::{Git, GitError, GitOperation, Reach, Revision, arg, text};
 use agent_core::config::default_size_exclude;
-use agent_core::repo_path::{PathPattern, PathPatterns, RepoPath};
+use agent_core::repo_path::{PathPatterns, RepoPath};
 use agent_core::state::CommitId;
 impl Git {
     /// Counts added and deleted lines outside tests using the PR-1 diff and exclusions.
@@ -31,6 +31,8 @@ impl Git {
 
     /// Counts a pull request while excluding the configured test paths and size-exclude paths.
     /// Uses the destination path for a changed file and the original path for a deleted file.
+    /// Rename detection sees every path; the exclusions are applied to the resulting patch with
+    /// `PathPattern` semantics rather than as git pathspecs, which match bytes and hide renames.
     ///
     /// # Errors
     /// Returns the errors of the bounded git diff command, including [`GitError::NotARepoPath`]
@@ -44,8 +46,7 @@ impl Git {
     ) -> Result<usize, GitError> {
         let range = format!("{base}...{head}");
         let operation = GitOperation::Diff;
-        let exclusions = size_exclude.as_slice().iter().map(exclude_pathspec).collect::<Vec<_>>();
-        let mut args = vec![
+        let args = [
             arg("-c"),
             arg("core.quotePath=false"),
             arg("diff"),
@@ -57,9 +58,6 @@ impl Git {
             arg("--"),
             arg("."),
         ];
-        for exclusion in &exclusions {
-            args.push(arg(exclusion));
-        }
         let captured = self.run_ok(operation, Reach::Local, &args).await?;
         let patch = text(operation, &captured.stdout)?;
         let mut header = true;
@@ -111,17 +109,4 @@ impl Git {
         }
         Ok(count)
     }
-}
-
-/// Translates a path pattern into a git glob pathspec that excludes the paths the pattern matches.
-fn exclude_pathspec(pattern: &PathPattern) -> String {
-    let text = pattern.as_str();
-    let glob = if text.ends_with('/') {
-        format!("{text}**")
-    } else if text.contains('/') {
-        text.to_owned()
-    } else {
-        format!("**/{text}")
-    };
-    format!(":(glob,exclude){glob}")
 }
