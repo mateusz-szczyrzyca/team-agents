@@ -46,8 +46,6 @@ mod investigation_delivery;
 #[cfg(test)]
 mod investigation_delivery_tests;
 #[cfg(test)]
-mod rules_investigations_tests;
-#[cfg(test)]
 mod investigation_failure_tests;
 mod investigations;
 mod item_branch;
@@ -75,6 +73,8 @@ mod returned;
 mod round_limit;
 mod round_state;
 mod rounds;
+#[cfg(test)]
+mod rules_investigations_tests;
 mod seed_plan;
 mod session_account;
 mod shares;
@@ -110,7 +110,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_core::cli::SessionId as CliSessionId;
-use agent_core::config::{AbsolutePath, AccountName, InvalidValue};
+use agent_core::config::{AbsolutePath, AccountName, Config, InvalidValue, Replacement, WorkerSettings};
 use agent_core::decide::account_slot::{AccountFull, AccountSlot, slot_of};
 use agent_core::decide::ladder::{LadderStep, Renewals, Trouble, next_step};
 use agent_core::decide::limit::{Decision, Limit, Refusal, decide, next_refusals};
@@ -1044,6 +1044,20 @@ fn default_test_lock_file() -> PathBuf {
 }
 
 impl Owner {
+    /// The `[workers]` of the repository `team` works on: its rules file laid over the global configuration; the
+    /// global configuration when the state no longer holds `team`, whose work is then over anyway.
+    fn worker_settings_of(&self, team: &TeamId) -> WorkerSettings {
+        self.repo_config_of(team).workers().clone()
+    }
+
+    /// The configuration of the repository `team` works on: its rules file laid over the global configuration; the
+    /// global configuration when the state no longer holds `team`, whose work is then over anyway.
+    fn repo_config_of(&self, team: &TeamId) -> &Config {
+        self.parts.state.team(team).map_or(&self.parts.settings.config, |team| {
+            self.parts.settings.config_for(team.repo())
+        })
+    }
+
     /// The refusal for a task that is not in the state: a pool worker's task, which only `self.serving` knows, is
     /// named as one, so that the human is sent to `agent status --running` instead of being told it does not exist.
     pub(super) fn no_such_task(&self, task: &TaskId) -> Failure {

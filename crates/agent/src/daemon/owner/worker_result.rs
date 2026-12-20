@@ -222,13 +222,15 @@ impl Owner {
             outside: Vec::new(),
             found: None,
         };
-        let limit = self.parts.settings.config.workers().seconds();
+        // The bound belongs to the repository the request works for: its rules file holds its own limits.
+        let workers = self.worker_settings_of(&pending.team);
+        let limit = workers.seconds();
         let mut facts = facts_of(&checked, pending.run_seconds, limit);
         facts.ending = WorkerEnding::NoStatus;
         facts.past_seconds = stop_cause == StopCause::WorkerSeconds;
         let tried = self.try_of(&pending);
         facts.try_number = tried.number;
-        facts.tries = self.parts.settings.config.workers().tries();
+        facts.tries = workers.tries();
         facts.elsewhere = self.elsewhere_of(&pending).await;
         let human_reason = (stop_cause == StopCause::Human).then(|| "the human stopped the worker's run".to_owned());
         let reasons = |wrong: &[Wrong]| match &human_reason {
@@ -782,7 +784,8 @@ impl Owner {
                             .owned_journal(&pending.requester_task, pending.request)
                             .await?
                             .and_then(|journal| journal.ending());
-                        let limit = self.parts.settings.config.workers().seconds();
+                        // The bound belongs to the repository the request works for: its rules file holds it.
+                        let limit = self.worker_settings_of(&pending.team).seconds();
                         let stopped_past =
                             ending.is_some_and(|ending| stopped_past_seconds(ending, pending.run_seconds, limit));
                         let declared_failure =
@@ -1033,6 +1036,7 @@ impl Owner {
             outside: Vec::new(),
             found: None,
         };
+        // The check rules belong to the repository the request works for: its rules file holds its own ones.
         let config = self.parts.settings.config.plan();
         let reads_commit = work.check.as_deref().is_some_and(|text| match Check::from_str(text) {
             Ok(check) => request_check_needs_checkout(&check, config.check_seconds(), config.check_refuse()),
@@ -1189,14 +1193,12 @@ impl Owner {
                 head,
             })
         })();
-        let mut job = RequestCheck::new(
-            worktree,
-            task_dir.to_owned(),
-            step,
-            text,
-            config.plan().check_seconds(),
-            config.plan().check_refuse().to_vec(),
-        );
+        // The bounds of the check belong to the repository the request works for: its rules file holds its own ones.
+        let (check_seconds, check_refuse) = {
+            let planconfig = &self.parts.settings.config.plan();
+            (planconfig.check_seconds(), planconfig.check_refuse().to_vec())
+        };
+        let mut job = RequestCheck::new(worktree, task_dir.to_owned(), step, text, check_seconds, check_refuse);
         job.verification = verification;
         job.task_git = Some(self.task_git.clone());
         let settings = std::sync::Arc::clone(&self.parts.settings);
@@ -1300,14 +1302,16 @@ impl Owner {
         {
             return Settlement::Report;
         }
-        let limit = self.parts.settings.config.workers().seconds();
+        // The bound belongs to the repository the request works for: its rules file holds its own limits.
+        let workers = self.worker_settings_of(&pending.team);
+        let limit = workers.seconds();
         let mut facts = facts_of(checked, pending.run_seconds, limit);
         let stopped_past = stopped_past_seconds(ending, pending.run_seconds, limit);
         facts.past_seconds |= stopped_past;
         let tried = self.try_of(pending);
         facts.ending = ending;
         facts.try_number = tried.number;
-        facts.tries = self.parts.settings.config.workers().tries();
+        facts.tries = workers.tries();
         facts.elsewhere = if ending == WorkerEnding::NoStatus && !stopped_past {
             Elsewhere::None
         } else {

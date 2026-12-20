@@ -10,7 +10,8 @@ use super::Owner;
 impl Owner {
     /// Stops the worker runs of `team` that have lasted at least `[workers] seconds`; a limit of `0` stops nothing.
     pub(super) fn cut_overdue_workers(&mut self, team: &TeamId) {
-        let limit = self.parts.settings.config.workers().seconds();
+        // The bound belongs to the repository the team works on: its rules file holds its own limit.
+        let limit = self.worker_settings_of(team).seconds();
         if limit == 0 {
             return;
         }
