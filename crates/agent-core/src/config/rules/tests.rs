@@ -252,7 +252,11 @@ base_branch = "main"
     let gate_a = CommandLine::try_from(vec!["make".to_owned(), "gate-a".to_owned()]).unwrap();
     let gate_b = CommandLine::try_from(vec!["make".to_owned(), "gate-b".to_owned()]).unwrap();
 
-    for config in [configs.global(), configs.get(&repo_name("a")), configs.get(&repo_name("b"))] {
+    for config in [
+        configs.global(),
+        configs.get(&repo_name("a")),
+        configs.get(&repo_name("b")),
+    ] {
         assert_eq!(config.repo(&repo_name("a")).unwrap().gate, gate_a);
         assert_eq!(config.repo(&repo_name("b")).unwrap().gate, gate_b);
     }
