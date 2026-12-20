@@ -1054,7 +1054,7 @@ impl Owner {
 
     /// Configured replacement participants with their actual tiers, excluding the current team.
     fn split_replacements(&self, team: &agent_core::state::Team) -> Vec<agent_core::state::Participant> {
-        let replacement = self.parts.settings.config.replacement();
+        let replacement = self.parts.settings.config_for(team.repo()).replacement();
         let crew = team.crew().roster();
         let outside: Vec<_> = replacement
             .agents()
@@ -1073,7 +1073,7 @@ impl Owner {
 
     /// Records absent capability once, retaining the wait through daemon recovery.
     fn refresh_tier_waits(&mut self, team_id: &TeamId, look: &mut Look) -> Result<(), OwnerError> {
-        let replacement = self.parts.settings.config.replacement();
+        let replacement = self.replacement_settings_of(team_id);
         let found = self
             .parts
             .state
@@ -1123,7 +1123,8 @@ impl Owner {
             team_for_dispatch = Self::queue_stopped_members(team, &resumed)?;
             &team_for_dispatch
         };
-        let replacement = self.parts.settings.config.replacement();
+        // The assignment belongs to the repository the team works on: its rules file holds its own mode.
+        let replacement = self.parts.settings.config_for(dispatch_team.repo()).replacement();
         let outside = self.split_replacements(dispatch_team);
         let busy = self.agents_in_runs();
         // An agent its provider refused takes no item until its return: busy for the assignment, as a running one is.

@@ -1,13 +1,18 @@
 //! Automatic assignment against a real bus, real repositories and an injected harness CLI.
 
 use std::os::unix::fs::PermissionsExt as _;
+use std::str::FromStr as _;
+use std::sync::Arc;
+use std::time::Duration;
 
-use agent_core::config::Program;
+use agent_core::config::{AbsolutePath, Program};
 use agent_core::decide::worker_steps::{WorkerStep, WorkerSteps};
 use agent_runtime::agentbus::{BusTier, DelegationStatus, DelegationUpdate, MemberState, NewMember, NewTeam};
+use agent_runtime::process::Supervisor;
+use agent_runtime::run::{EngineParts, RunEngine, RunTimings};
 
-use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::{Daemon, agentbus_binary, pair_state};
+use crate::daemon::owner::{MAX_RUNS, Owner};
 use crate::fixtures::{repo, task, team_id};
 
 /// A permitted worker step with a machine-verifiable result.
@@ -1169,5 +1174,206 @@ async fn a_finished_request_of_an_earlier_item_does_not_hold_back_the_same_step_
     );
     assert!(
         matches!(record(&daemon).steps.get(&"1.1".parse().unwrap()), Some(WorkerStep::Out { request, .. }) if request.0 == requests[1].id.number())
+    );
+}
+
+// Rule: `[workers] steps_per_task = 2` in the rules file of the repository gives its plan's worker step to a worker,
+// although the global configuration allows no worker step.
+#[tokio::test]
+async fn the_steps_per_task_of_the_rules_file_give_the_worker_step() {
+    let (daemon, dispatcher) = setup(true, 0);
+    daemon.rules("[workers]\nsteps_per_task = 2\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    assert_eq!(
+        requests.len(),
+        1,
+        "the rules file of the repository allows one worker step"
+    );
+}
+
+// Rule: `[workers] steps_per_task = 0` in the rules file of another repository does not stop the worker step of this
+// repository, which keeps the global limit of two.
+#[tokio::test]
+async fn the_steps_per_task_of_another_repositorys_rules_file_keep_the_global_limit() {
+    let (daemon, dispatcher) = setup(true, 2);
+    daemon.append_config("\n[repos.other]\nbase_branch = \"main\"\ngate = [\"true\"]\n");
+    std::fs::create_dir_all(daemon.home.rules_dir()).unwrap();
+    std::fs::write(
+        daemon.home.rules_dir().join("other.toml"),
+        "[workers]\nsteps_per_task = 0\n",
+    )
+    .unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    assert_eq!(requests.len(), 1, "the global limit of two gives the step");
+}
+
+// Rule: `[workers] steps_per_task = 0` in the rules file of the repository gives no worker step to its plan, although
+// the global configuration allows two: the delegation of the team's steps is off for that repository.
+#[tokio::test]
+async fn the_zero_steps_per_task_of_the_rules_file_gives_no_worker_step() {
+    let (daemon, dispatcher) = setup(true, 2);
+    daemon.rules("[workers]\nsteps_per_task = 0\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    assert_eq!(
+        requests.len(),
+        0,
+        "the rules file of the repository allows no worker step"
+    );
+}
+
+// Rule: the look at the worker steps of a team reads the same `steps_per_task = 0` of its repository's rules file, so it
+// gives no worker step either.
+#[tokio::test]
+async fn the_zero_steps_per_task_of_the_rules_file_is_seen_by_the_look_at_the_steps() {
+    let (daemon, _dispatcher) = setup(true, 2);
+    daemon.rules("[workers]\nsteps_per_task = 0\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.look_at_worker_steps(&team_id(0)).await.unwrap();
+
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    assert_eq!(
+        requests.len(),
+        0,
+        "the look gives no worker step when the rules file allows none"
+    );
+}
+
+/// Writes the worker-step record of task 2 as the harness would have left it before the rules file gave `steps_per_task = 0`.
+fn seed_record(
+    daemon: &Daemon,
+    steps: std::collections::BTreeMap<agent_core::decide::worker_steps::StepId, WorkerStep>,
+) {
+    let bytes = serde_json::to_vec(&WorkerSteps { steps }).unwrap();
+    std::fs::write(daemon.home.records_dir(&task(2)).join("worker-steps.json"), bytes).unwrap();
+}
+
+// Rule: `[workers] steps_per_task = 0` in the rules of `team-agents` stops the team's worker steps even for an accepted
+// assignment whose holder notice is still pending: nothing is delivered. The global limit of 2 would deliver it.
+#[tokio::test]
+async fn the_zero_steps_per_task_of_the_rules_file_keeps_a_pending_assignment_notice_undelivered() {
+    let (daemon, dispatcher) = setup(true, 2);
+    daemon.rules("[workers]\nsteps_per_task = 0\n");
+    let request = agent_core::decide::worker_steps::RequestId(std::num::NonZeroU64::new(7).unwrap());
+    let steps = std::collections::BTreeMap::from([(
+        "1.1".parse().unwrap(),
+        WorkerStep::Out {
+            request,
+            given: crate::fixtures::at(0),
+        },
+    )]);
+    seed_record(&daemon, steps.clone());
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    assert_eq!(record(&daemon), WorkerSteps { steps }, "the record changed");
+    assert!(
+        !daemon
+            .home
+            .records_dir(&task(2))
+            .join("worker-step-notices.json")
+            .exists(),
+        "the holder notice of the assignment was delivered"
+    );
+}
+
+// Rule: the look at the worker steps reads the same `steps_per_task = 0` of the rules file, so a hand-back whose notice is
+// still pending is not sent to the holder. The global limit of 2 would send it.
+#[tokio::test]
+async fn the_zero_steps_per_task_of_the_rules_file_keeps_a_pending_hand_back_notice_unsent() {
+    let (daemon, _dispatcher) = setup(true, 2);
+    daemon.rules("[workers]\nsteps_per_task = 0\n");
+    let steps = std::collections::BTreeMap::from([(
+        "1.1".parse().unwrap(),
+        WorkerStep::HandedBack {
+            at: crate::fixtures::at(0),
+            why: agent_core::decide::worker_steps::HandBack::NoWorker,
+        },
+    )]);
+    seed_record(&daemon, steps.clone());
+    let returns = agent_core::decide::worker_steps::WorkerStepReturns {
+        notices: std::collections::BTreeMap::from([(
+            "1.1".parse().unwrap(),
+            agent_core::decide::worker_steps::ReturnNotice {
+                at: crate::fixtures::at(0),
+                why: agent_core::decide::worker_steps::HandBack::NoWorker,
+                reason: "no worker took the step".to_owned(),
+                delivery: agent_core::decide::worker_steps::ReturnDelivery::Pending,
+            },
+        )]),
+    };
+    let returns_path = daemon.home.records_dir(&task(2)).join("worker-step-returns.json");
+    std::fs::write(&returns_path, serde_json::to_vec(&returns).unwrap()).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.look_at_worker_steps(&team_id(0)).await.unwrap();
+
+    let kept: agent_core::decide::worker_steps::WorkerStepReturns =
+        serde_json::from_slice(&std::fs::read(&returns_path).unwrap()).unwrap();
+    assert_eq!(kept, returns, "the notice of the hand-back changed");
+    assert!(
+        !messages(&daemon).contains("no worker took the step"),
+        "the hand-back notice was sent to the holder"
+    );
+}
+
+/// Points the owner's run engine at `dir`, where the fake `agent` of the test is: the look at the worker steps starts its
+/// dispatcher from the engine's directory, and a test process has no `agent` beside its own executable.
+fn point_the_engine_at(owner: &mut Owner, dir: &std::path::Path) {
+    let dir = AbsolutePath::from_str(dir.to_str().expect("the test directory is UTF-8"))
+        .expect("the test directory is absolute");
+    owner.parts.engine = RunEngine::new(EngineParts {
+        store: Arc::clone(&owner.parts.store),
+        texts: Arc::clone(&owner.parts.texts),
+        config: Arc::new(owner.parts.settings.config.clone()),
+        secrets: Arc::new(owner.parts.settings.secrets.clone()),
+        supervisor: Supervisor::new(MAX_RUNS),
+        clock: owner.parts.clock.clone(),
+        local_offset: time::UtcOffset::UTC,
+        timings: RunTimings {
+            poll: Duration::from_millis(20),
+            hang: Duration::from_secs(5),
+            stop_grace: Duration::from_secs(5),
+        },
+        agent_binary_dir: dir,
+    });
+}
+
+// Rule: `[workers] steps_per_task = 2` in the rules file of the repository lets the look at the steps give its worker
+// step, although the global configuration allows none: the look reads the repository's bound before it gives anything.
+#[tokio::test]
+async fn the_steps_per_task_of_the_rules_file_let_the_look_give_the_worker_step() {
+    let (daemon, _dispatcher) = setup(true, 0);
+    daemon.rules("[workers]\nsteps_per_task = 2\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    point_the_engine_at(&mut owner, daemon.home.root());
+    register(&owner, &daemon).await;
+
+    owner.look_at_worker_steps(&team_id(0)).await.unwrap();
+
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    assert_eq!(
+        requests.len(),
+        1,
+        "the look gives one worker step when the rules file of the repository allows one"
     );
 }

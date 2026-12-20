@@ -317,7 +317,8 @@ impl Owner {
                 GateEnd::Failed
             }
         };
-        let setting = if self.parts.settings.config.workers().gate_triage() {
+        // The triage belongs to the repository the gate belongs to: its rules file decides it.
+        let setting = if self.worker_settings_of(&team).gate_triage() {
             TriageSetting::On
         } else {
             TriageSetting::Off

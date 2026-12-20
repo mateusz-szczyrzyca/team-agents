@@ -835,17 +835,23 @@ and `reviewer_rules`, or `[repos.<repo>.prompts]` in `agents.toml`): bare file n
 replace the built-in developer rules for that repository's developer roles, investigators and security checker, and
 the built-in review rules for its reviewers. The texts are passed through verbatim, never rendered as templates; the
 daemon copies them to `run-config/rules/<repo>/` at its start and refuses to start when a named file is missing or not
-UTF-8; repositories without the table keep the built-in texts. Today the `[repo]` keys take effect through the global configuration, the `[repo] build_dirs` key takes effect in the worktree cleanup of that repository's tasks (when a round closes and on low disk), `[plan] check_refuse` takes effect in
-`_delegation-check` for a plan in that repository's worktree, the `[review]`, `[merge]`, `[publish]`, `[findings]` and
-project keys of `[security]` (`check`, `paths` and `document`) take effect in daemon decisions for that repository's
-teams, and the `[limits]` project keys, `[restart] session` and `[session] max_context` take effect for the
-repository's teams, tasks and runs: rounds, lead shifts, idle teams and runs, wake-ups, shares, turn limits, restarts,
-session bounds, `max_turns`, and the dashboard and `agent status` lead-shift display. Security checker selection from
-`[security] agents` stays machine-wide, and a repository without a rules file keeps the global defaults in
-`agents.toml`. The other project keys are accepted and validated but not used by daemon decisions yet. A sandboxed run
-in `writes` or `full` mode cannot create, change or remove files
-under `rules/` or `run-config/rules/`, even when `[sandbox] extra_writable` names them; in `full` mode it can read the
-copies under `run-config/rules/` but not `rules/`. See [`docs/configuration.md`](docs/configuration.md#project-rules).
+UTF-8; repositories without the table keep the built-in texts. The `[repo]` keys take effect through the global
+configuration, the `[repo] build_dirs` key takes effect in the worktree cleanup of that repository's tasks (when a round
+closes and on low disk), `[plan] check_refuse` takes effect in `_delegation-check` for a plan in that repository's
+worktree, the `[review]`, `[merge]`, `[publish]`, `[findings]` and project keys of `[security]` (`check`, `paths` and
+`document`) take effect in daemon decisions for that repository's teams, and the `[limits]` project keys, `[restart]
+session` and `[session] max_context` take effect for the repository's teams, tasks and runs: rounds, lead shifts, idle
+teams and runs, wake-ups, shares, turn limits, restarts, session bounds, `max_turns`, and the dashboard and `agent
+status` lead-shift display. The project keys of `[plan]`, `[split]`, `[workers]` (everything but `judge_last` and
+`poor_percent`), `[replacement]` (everything but `agents`, `limit_retries` and `limit_wait_minutes`),
+`[commit_reminder]`, `[serena]` and `[investigations]` are read for the repository a decision is made for: the
+checklist wait, the pool wait and the workers' run bound of its team, its automatic worker steps and gate triage, its
+replacement policy and plan bounces, its split limits, its reminders and the answer deadline of its investigations.
+Security checker selection from `[security] agents` stays machine-wide, and a repository without a rules file keeps the
+global defaults in `agents.toml`. The keys the rules table of [`docs/rules-keys.md`](docs/rules-keys.md) keeps
+machine-wide are still only for `agents.toml`. A sandboxed run in `writes` or `full` mode cannot create, change or
+remove files under `rules/` or `run-config/rules/`, even when `[sandbox] extra_writable` names them; in `full` mode it
+can read the copies under `run-config/rules/` but not `rules/`. See [`docs/configuration.md`](docs/configuration.md#project-rules).
 
 **`AGENTS_PROMPTS_DIR`.** An optional absolute path to the directory of the prompt files, read by `agent daemon`,
 `agent guard-commit` and `agent checkpoints`. When unset or empty, it defaults to `$AGENTS_HOME/prompts`; a relative

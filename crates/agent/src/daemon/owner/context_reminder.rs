@@ -105,10 +105,6 @@ impl Owner {
     /// Reminds the run of `task` once per session when the context of its session reaches the share of its bound that
     /// `[commit_reminder] context_percent` names. A look that fails is logged and the run goes on.
     pub(super) async fn remind_of_context(&mut self, task: &TaskId) {
-        let percent = self.parts.settings.config.commit_reminder().context_percent;
-        if percent == 0 {
-            return;
-        }
         let target = match watched_run(&self.parts.state, task) {
             Ok(Some(target)) => target,
             Ok(None) => return,
@@ -123,6 +119,17 @@ impl Owner {
                 return;
             }
         };
+        // The share belongs to the repository the task's team works on.
+        let percent = self
+            .parts
+            .settings
+            .config_for(&target.repo)
+            .commit_reminder()
+            .context_percent;
+        // A repository whose rules set the reminder off must not read its context file at all.
+        if percent == 0 {
+            return;
+        }
         if let Err(error) = self.remind_one_of_context(&target, percent).await {
             tracing::warn!(
                 event = error.event().as_str(),

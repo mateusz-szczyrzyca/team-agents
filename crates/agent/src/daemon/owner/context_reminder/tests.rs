@@ -266,3 +266,25 @@ async fn a_session_reminder_uses_the_max_context_of_the_repository_rules() {
     daemon.status_is(1, TaskStatus::Waiting).await;
     daemon.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_session_reminder_uses_the_context_percent_of_the_repository_rules() {
+    // The global configuration reminds only at 100 percent, so the session at 130000 of 150000 is reminded only when
+    // the rules file of the repository sets its own percent of 80.
+    let (mut daemon, worktree) =
+        daemon_for("[session]\nmax_context = 150000\n[commit_reminder]\ncontext_percent = 100\n");
+    std::fs::create_dir_all(daemon.home.rules_dir()).unwrap();
+    std::fs::write(
+        daemon.home.rules_dir().join("team-agents.toml"),
+        "[commit_reminder]\ncontext_percent = 80\n",
+    )
+    .unwrap();
+    daemon.start().await;
+
+    until("the reminder on the bus", || !chats(&daemon).is_empty()).await;
+    std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+    daemon.status_is(1, TaskStatus::Waiting).await;
+    daemon.stop().await.unwrap();
+
+    assert_eq!(chats(&daemon), vec![REMINDER.to_owned()]);
+}

@@ -113,7 +113,7 @@ pub(super) struct CommitOrder {
 /// A task with a run going that is reminded when it is due.
 pub(super) struct Watched {
     /// The repository of the task's team.
-    repo: RepoName,
+    pub(super) repo: RepoName,
     /// The task.
     pub(super) task: TaskId,
     /// The run that is going.
@@ -296,10 +296,6 @@ impl Owner {
     ///
     /// The clock is read once per call, that is once per look at a task, and only after the task is found to be watched.
     pub(super) async fn remind_to_commit(&mut self, task: &TaskId) {
-        let section = *self.parts.settings.config.commit_reminder();
-        if section.lines == 0 || section.minutes == 0 {
-            return;
-        }
         let target = match watched_run(&self.parts.state, task) {
             Ok(Some(target)) => target,
             Ok(None) => return,
@@ -314,6 +310,11 @@ impl Owner {
                 return;
             }
         };
+        // The bounds belong to the repository the task's team works on.
+        let section = *self.parts.settings.config_for(&target.repo).commit_reminder();
+        if section.lines == 0 || section.minutes == 0 {
+            return;
+        }
         let now = match Timestamp::now(&self.parts.clock) {
             Ok(now) => now,
             Err(source) => {

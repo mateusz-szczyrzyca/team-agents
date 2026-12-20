@@ -58,6 +58,8 @@ mod merged_snapshots;
 mod outside_round;
 mod owned_request;
 mod plan;
+#[cfg(test)]
+mod plan_rules_tests;
 mod plan_told;
 mod pool_wait;
 mod question_files;
@@ -68,11 +70,17 @@ mod readings;
 mod refusal_fix_tests;
 mod reminder;
 mod removal;
+#[cfg(test)]
+mod replacement_rules_tests;
+#[cfg(test)]
+mod repo_rules_tests;
 mod request_end;
 mod returned;
 mod round_limit;
 mod round_state;
 mod rounds;
+#[cfg(test)]
+mod rules_investigations_tests;
 mod seed_plan;
 mod session_account;
 mod shares;
@@ -108,7 +116,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_core::cli::SessionId as CliSessionId;
-use agent_core::config::{AbsolutePath, AccountName, InvalidValue};
+use agent_core::config::{AbsolutePath, AccountName, Config, InvalidValue, Replacement, WorkerSettings};
 use agent_core::decide::account_slot::{AccountFull, AccountSlot, slot_of};
 use agent_core::decide::ladder::{LadderStep, Renewals, Trouble, next_step};
 use agent_core::decide::limit::{Decision, Limit, Refusal, decide, next_refusals};
@@ -1042,6 +1050,40 @@ fn default_test_lock_file() -> PathBuf {
 }
 
 impl Owner {
+    /// The `[workers]` of the repository `team` works on: its rules file laid over the global configuration; the
+    /// global configuration when the state no longer holds `team`, whose work is then over anyway.
+    fn worker_settings_of(&self, team: &TeamId) -> WorkerSettings {
+        self.repo_config_of(team).workers().clone()
+    }
+
+    /// The `[replacement]` of the repository `team` works on: its rules file laid over the global configuration;
+    /// the global configuration when the state no longer holds `team`, whose work is then over anyway.
+    fn replacement_settings_of(&self, team: &TeamId) -> Replacement {
+        self.repo_config_of(team).replacement()
+    }
+
+    /// The `[replacement]` of the repository `task` works for: its team's rules file laid over the global
+    /// configuration; an error when the state does not hold `task`.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTask`] when the task is not in the state.
+    fn replacement_of_task(&self, task: &TaskId) -> Result<Replacement, OwnerError> {
+        self.parts
+            .state
+            .find_task(task)
+            .map(|found| self.parts.settings.config_for(found.team.repo()).replacement())
+            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })
+    }
+
+    /// The `[plan]` and `[repo]`-carrying configuration of the repository `team` works on: its rules file laid over
+    /// the global configuration; the global configuration when the state no longer holds `team`, whose work is then
+    /// over anyway.
+    fn repo_config_of(&self, team: &TeamId) -> &Config {
+        self.parts.state.team(team).map_or(&self.parts.settings.config, |team| {
+            self.parts.settings.config_for(team.repo())
+        })
+    }
+
     /// The refusal for a task that is not in the state: a pool worker's task, which only `self.serving` knows, is
     /// named as one, so that the human is sent to `agent status --running` instead of being told it does not exist.
     pub(super) fn no_such_task(&self, task: &TaskId) -> Failure {
@@ -1057,8 +1099,14 @@ impl Owner {
 
     /// The summary of `team` as `agent status` shows it: with the limit of returns `[replacement] rejections` sets.
     fn described(&self, team: &agent_core::state::Team) -> TeamSummary {
-        let mut summary = TeamSummary::described(team)
-            .with_rejection_limit(self.parts.settings.config.replacement().rejections().get());
+        let mut summary = TeamSummary::described(team).with_rejection_limit(
+            self.parts
+                .settings
+                .config_for(team.repo())
+                .replacement()
+                .rejections()
+                .get(),
+        );
         let going = self.all_runs_going();
         mark_runs_elsewhere(&mut summary.members, &going, self.parts.settings.config.limits());
         summary
@@ -3922,6 +3970,7 @@ impl Owner {
     /// The facts of a refusal that showed `limit`, the `refusals`-th in a row of its task, with the configured retries and
     /// the longest wait for a named reset.
     pub(super) fn refusal_facts(&self, limit: Limit, refusals: u32) -> Refusal {
+        // The retries and the longest wait are machine-wide: every repository's accounts pause and wait one way.
         let replacement = self.parts.settings.config.replacement();
         Refusal {
             limit,
@@ -4081,8 +4130,9 @@ impl Owner {
         role: Role,
         notice: Notice,
     ) -> Result<(TaskStatus, Option<Notice>), OwnerError> {
-        // `[replacement] mode = "off"`: the task fails and the human decides, as before the ladder took declared failures.
-        if self.parts.settings.config.replacement().mode() == ReplacementMode::Off {
+        // `[replacement] mode = "off"` of the task's repository: the task fails and the human decides, as before the
+        // ladder took declared failures.
+        if self.replacement_of_task(task)?.mode() == ReplacementMode::Off {
             return Ok((TaskStatus::Failed, Some(notice)));
         }
         let count = self
@@ -4252,7 +4302,8 @@ impl Owner {
         let limits = self.parts.settings.config_for(found.team.repo()).limits();
         let renewals = Renewals {
             used: member.renewals().map_or(0, agent_core::state::Renewals::used),
-            allowed: config.replacement().new_sessions().get(),
+            // The budget belongs to the repository the task works for: its rules file holds its own new sessions.
+            allowed: self.replacement_of_task(task)?.new_sessions().get(),
         };
         let step = next_step(
             role,
@@ -4513,7 +4564,8 @@ impl Owner {
         notice: Notice,
     ) -> Result<(TaskStatus, Option<Notice>), OwnerError> {
         self.release_watch(task);
-        let bounces = self.parts.settings.config.plan().bounces();
+        // The bounces belong to the repository the task works for: its rules file holds its own ones.
+        let bounces = self.repo_config_of(&self.locate(task)?.team).plan().bounces();
         let (_, mut member) = self.member_mut(task)?;
         let can_send_back = member.plan().is_some_and(|keeping| {
             let limit = keeping.limit(bounces);

@@ -387,6 +387,12 @@ impl Daemon {
         std::fs::read_to_string(self.home.worktree_dir(&repo(), &task(n)).join(name)).unwrap()
     }
 
+    /// Writes `text` as the rules file of the sample repository, so that the owner that starts after it reads it.
+    pub(super) fn rules(&self, text: &str) {
+        std::fs::create_dir_all(self.home.rules_dir()).unwrap();
+        std::fs::write(self.home.rules_dir().join("team-agents.toml"), text).unwrap();
+    }
+
     /// Starts the daemon and waits until its socket is there.
     ///
     /// A daemon that finds the home locked is started again after a moment: a process that another test forks at the very

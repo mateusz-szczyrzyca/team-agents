@@ -8,7 +8,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use agent_core::config::{AbsolutePath, Config, ConfigError, InvalidValue, MAX_CONFIG_BYTES, RepoName};
+use agent_core::config::{AbsolutePath, Config, InvalidValue, RepoName};
 use agent_core::ids::{AgentName, InvalidName};
 use agent_core::prompt::{AutopilotPrompt, PromptError, Variables, VariablesError};
 use agent_core::protocol::{
@@ -70,21 +70,14 @@ pub(crate) enum WordsError {
 /// Why `agent run` failed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RunError {
-    /// The local roster cannot be read for the advisory.
-    #[error("cannot read reviewer configuration {path:?}")]
-    ReadConfig {
-        /// Local configuration path.
-        path: PathBuf,
-        /// Read failure.
-        source: TextFileError,
-    },
-    /// The local roster is invalid.
-    #[error("invalid reviewer configuration {path:?}")]
-    Config {
-        /// Local configuration path.
-        path: PathBuf,
-        /// Configuration failure.
-        source: ConfigError,
+    /// The configuration of the home or a rules file of `repo` cannot be read or is refused.
+    #[error("cannot load the configuration for the repository {repo}")]
+    Settings {
+        /// Repository whose advisory needed its configuration.
+        repo: RepoName,
+        /// Why the configuration was not loaded; boxed because the settings error is large.
+        #[source]
+        source: Box<SettingsError>,
     },
     /// The local configuration with the repository's rules cannot be used for the advisory.
     #[error("cannot read reviewer configuration with its repository rules")]
@@ -487,16 +480,10 @@ pub(crate) async fn start(
     request: RunRequest,
     out: &mut impl Write,
 ) -> Result<(), RunError> {
+    // The advisory reads the configuration of the request's repository before the daemon starts the team: a rules
+    // file that cannot be loaded then stops the command before anything runs, not after the team is running.
+    let (limits, replacement) = local_config_of_repo(home, &request.repo).await?;
     let warning = rotation_warning_for(home, &request.agents, &request.repo).await?;
-    let (limits, replacement) = local_config(home).await?.map_or_else(
-        || {
-            (
-                agent_core::config::Limits::default(),
-                agent_core::config::Replacement::default(),
-            )
-        },
-        |cfg| (cfg.limits().clone(), cfg.replacement().clone()),
-    );
     // The daemon fetches the base from `origin` before it starts anything, which may take longer than an ordinary
     // request: it bounds that wait itself, and a client that gave up first would hide a team that starts anyway.
     let reply = connection
@@ -526,25 +513,32 @@ pub(crate) async fn start(
     out.flush().map_err(RunError::Output)
 }
 
-/// Reads the local configuration of `home`, when `agents.toml` exists there.
+/// The `[limits]` and `[replacement]` of `repo`: its rules file laid over `agents.toml`; the defaults when there is
+/// no `agents.toml` (a client-only home may use a daemon with its own configuration).
 ///
 /// # Errors
-/// [`RunError`] when the file cannot be read or is invalid.
-async fn local_config(home: &Home) -> Result<Option<Config>, RunError> {
-    let path = home.config_file();
-    let file = read_text_file(&path, MAX_CONFIG_BYTES)
+/// [`RunError::Settings`] when `agents.toml` or a rules file cannot be read or a configuration refused.
+async fn local_config_of_repo(
+    home: &Home,
+    repo: &RepoName,
+) -> Result<(agent_core::config::Limits, agent_core::config::Replacement), RunError> {
+    // The rules of every repository are read, not only this one's: a repository may be valid through the rules of
+    // another file only when the parser sees them all, as the daemon does.
+    let config = Settings::load_home_config_for(home, repo)
         .await
-        .map_err(|source| RunError::ReadConfig {
-            path: path.clone(),
-            source,
+        .map_err(|source| RunError::Settings {
+            repo: repo.clone(),
+            source: Box::new(source),
         })?;
-    // A client-only home may use a daemon with its own configuration: only that daemon validates the roster.
-    let Some(file) = file else {
-        return Ok(None);
-    };
-    Config::from_toml_str(&file.text)
-        .map(Some)
-        .map_err(|source| RunError::Config { path, source })
+    Ok(config.map_or_else(
+        || {
+            (
+                agent_core::config::Limits::default(),
+                agent_core::config::Replacement::default(),
+            )
+        },
+        |config| (config.limits().clone(), config.replacement()),
+    ))
 }
 
 /// Optional advisory for homes whose local configuration cannot provide disjoint review pairs.
@@ -552,8 +546,12 @@ async fn local_config(home: &Home) -> Result<Option<Config>, RunError> {
 /// # Errors
 /// [`RunError`] when the local configuration or warning cannot be read or rendered.
 #[cfg(test)]
+#[expect(
+    clippy::unused_async,
+    reason = "the tests of the advisory await it; it reads the home synchronously"
+)]
 async fn rotation_warning(home: &Home, agents: &AgentList) -> Result<Option<String>, RunError> {
-    let Some(config) = local_config(home).await? else {
+    let Some(config) = Settings::load_home_config_sync(home).map_err(RunError::Rules)? else {
         return Ok(None);
     };
     rotation_warning_text(&config, agents)
@@ -636,3 +634,6 @@ mod tests;
 
 #[cfg(test)]
 mod short_desc_tests;
+
+#[cfg(test)]
+mod rules_limits_tests;

@@ -849,3 +849,6 @@ async fn a_reminder_due_worktree_look_records_its_timestamp_for_the_task() {
     assert_eq!(chats(&daemon), vec![REMINDER.to_owned()]);
     assert_eq!(daemon.surroundings.commit_looks.last(&task(1)), Some(look_at));
 }
+
+#[path = "rules_tests.rs"]
+mod rules_tests;

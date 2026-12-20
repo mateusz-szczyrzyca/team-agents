@@ -158,7 +158,8 @@ impl Owner {
         } else {
             MembersWork::None
         };
-        let mode = self.parts.settings.config.replacement().mode();
+        // The question belongs to the repository the task works for: its rules file holds its own mode.
+        let mode = self.replacement_of_task(task)?.mode();
         Ok(after_last_step(mode, role, asked, held, work) == AfterLastStep::AskHuman)
     }
 

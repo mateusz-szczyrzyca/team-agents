@@ -125,7 +125,8 @@ impl Owner {
         let Some(since) = self.noted_since(request, now).await else {
             return false;
         };
-        let limit = self.parts.settings.config.workers().wait_seconds();
+        // The bound belongs to the repository the request comes from: its rules file holds its own wait.
+        let limit = self.parts.settings.config_for(&request.repo).workers().wait_seconds();
         match wait_verdict(since, now, limit) {
             WaitVerdict::Waits { .. } => false,
             WaitVerdict::Return { seconds } => self.return_request(request, seconds).await,

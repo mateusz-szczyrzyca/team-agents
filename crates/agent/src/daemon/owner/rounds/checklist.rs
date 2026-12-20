@@ -192,8 +192,9 @@ impl Owner {
         now: Timestamp,
     ) -> Result<Option<Held>, PublishError> {
         let lead = site.lead;
-        let config = &self.parts.settings.config;
-        let Some(repo) = config.repo(&lead.repo) else {
+        // The bounds belong to the repository the lead publishes on: its rules file holds its own wait.
+        let config = self.parts.settings.config_for(&lead.repo);
+        let Some(repo) = config.repo(&lead.repo).cloned() else {
             return Ok(None);
         };
         let Some(checklist) = repo.worker_checklist.clone() else {
@@ -201,7 +202,7 @@ impl Owner {
         };
         let base = repo.base_branch.clone();
         let limit = config.workers().checklist_minutes();
-        if config.worker_agents().is_empty() {
+        if self.parts.settings.config.worker_agents().is_empty() {
             return Ok(None);
         }
         let items = reviewing

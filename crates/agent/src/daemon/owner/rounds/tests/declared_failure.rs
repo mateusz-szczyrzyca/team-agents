@@ -839,3 +839,53 @@ async fn a_restart_after_the_last_rung_tells_nobody_again_and_starts_nothing() {
     assert_eq!(member.runs().len(), held.runs().len(), "no run was started");
     assert_eq!(told, 1, "the human was told once, not again after the restart");
 }
+
+// Rule: `[replacement] mode = "off"` in the rules file of the repository keeps a declared failure final, although the
+// global configuration hands the task over to `claude-2`: the rules of the repository decide.
+#[tokio::test]
+async fn mode_off_of_the_rules_file_keeps_a_declared_failure_final() {
+    let mut rig = Rig::new(
+        &[
+            investigator("inv-lead", "sleep"),
+            normal("claude-1", "fail-tool"),
+            normal("claude-2", "work"),
+            investigator("inv-r1", APPROVE),
+            investigator("inv-r2", APPROVE),
+        ],
+        5,
+        true,
+    )
+    .await;
+    configure(&rig, "[replacement]\nagents = [\"claude-2\"]\n");
+    std::fs::create_dir_all(rig.home.root().join("rules")).unwrap();
+    std::fs::write(
+        rig.home.root().join("rules").join("example.toml"),
+        "[replacement]\nmode = \"off\"\n",
+    )
+    .unwrap();
+    rig.start().await;
+    let (_, tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, Some("inv-lead"))
+        .await;
+
+    let state = rig
+        .state_where("the task failed", |state| {
+            state
+                .find_task(&tasks[1])
+                .is_some_and(|found| found.member.status() == TaskStatus::Failed)
+        })
+        .await;
+    rig.stop().await.unwrap();
+
+    let member = state.find_task(&tasks[1]).unwrap().member;
+    assert_eq!(
+        member.runs().len(),
+        1,
+        "mode off of the rules: the failed run is not started again"
+    );
+    assert_eq!(
+        member.past_holders().len(),
+        0,
+        "mode off of the rules: nothing is handed over"
+    );
+}

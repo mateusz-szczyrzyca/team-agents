@@ -1331,3 +1331,191 @@ async fn a_crew_worker_run_past_its_seconds_returns_the_past_seconds_reason() {
         "the crew request was given again: {dispatched:?}"
     );
 }
+
+// Rule: `[workers] tries = 2` in the rules file of the repository gives a stopped request a second try, although the
+// global configuration allows one try only.
+#[tokio::test]
+async fn the_tries_of_the_rules_file_give_a_stopped_request_a_second_try() {
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    let (daemon, _scripts, request) = fixture(2, 0, 1, &["glm-1", "glm-2"]);
+    daemon.rules("[workers]\nseconds = 1\ntries = 2\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    stop_and_settle(&daemon, &mut owner, &request).await;
+    owner.team_life().await.unwrap();
+
+    let workers = delegated_workers(&events);
+    owner.runs.abort_all();
+    while let Some(joined) = owner.runs.join_next().await {
+        assert!(joined.unwrap_err().is_cancelled());
+    }
+    assert_eq!(workers.len(), 2, "the rules file gives two tries: {workers:?}");
+}
+
+// Rule: `[workers] seconds = 1` in the rules file of the repository stops its worker run past one second, although the
+// global configuration stops no run.
+#[tokio::test]
+async fn the_seconds_of_the_rules_file_stop_a_worker_run_of_its_repository() {
+    let (daemon, _scripts, request) = fixture(2, 0, 1, &["glm-1"]);
+    daemon.rules("[workers]\nseconds = 1\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let worker_task = dispatch(&mut owner, &daemon, &request).await;
+    daemon.clock.advance(time::Duration::seconds(1));
+    owner.look_after(&team_id(0)).await.unwrap();
+
+    assert!(owner.cancels.get(&worker_task).unwrap().is_cancelled());
+    owner.runs.abort_all();
+    while let Some(joined) = owner.runs.join_next().await {
+        assert!(joined.unwrap_err().is_cancelled());
+    }
+}
+
+// Rule: `[workers] seconds = 1` in the rules file of another repository does not stop the worker run of this
+// repository, which keeps the global limit of zero.
+#[tokio::test]
+async fn the_seconds_of_another_repositorys_rules_file_stop_no_worker_run() {
+    let (daemon, _scripts, request) = fixture(2, 0, 1, &["glm-1"]);
+    daemon.append_config("\n[repos.other]\nbase_branch = \"main\"\ngate = [\"true\"]\n");
+    std::fs::create_dir_all(daemon.home.rules_dir()).unwrap();
+    std::fs::write(daemon.home.rules_dir().join("other.toml"), "[workers]\nseconds = 1\n").unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let worker_task = dispatch(&mut owner, &daemon, &request).await;
+    daemon.clock.advance(time::Duration::seconds(10));
+    owner.look_after(&team_id(0)).await.unwrap();
+
+    assert!(!owner.cancels.get(&worker_task).unwrap().is_cancelled());
+    owner.runs.abort_all();
+    while let Some(joined) = owner.runs.join_next().await {
+        assert!(joined.unwrap_err().is_cancelled());
+    }
+}
+
+// Rule: a worker run past `[workers] seconds = 1` of the rules file is settled as failed with the limit named in its
+// summary and its notice, although the global configuration has no limit.
+#[tokio::test]
+async fn the_seconds_of_the_rules_file_settle_a_stopped_request_with_its_limit() {
+    let (daemon, scripts, request) = fixture(2, 0, 1, &["glm-1"]);
+    daemon.rules("[workers]\nseconds = 1\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    stop_and_settle(&daemon, &mut owner, &request).await;
+    owner.team_life().await.unwrap();
+
+    let log = std::fs::read_to_string(scripts.path().join("owned.log")).unwrap();
+    let settle = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|value| value.get("action").and_then(serde_json::Value::as_str) == Some("settle"))
+        .expect("the stopped request was not settled");
+    assert_eq!(settle["status"], "failed", "{settle}");
+    let reason = "the worker's run lasted past 1 seconds";
+    assert!(
+        settle["summary"].as_str().is_some_and(|text| text.contains(reason)),
+        "the requester's summary does not name the limit: {settle}"
+    );
+}
+
+// Rule: `[workers] seconds = 1` and `tries = 2` in the rules file of the repository send a legacy request stopped past
+// its seconds to the next worker, although the global configuration stops no run and gives one try.
+#[tokio::test]
+async fn the_seconds_of_the_rules_file_send_a_stopped_legacy_request_to_the_next_try() {
+    let events = Events::default();
+    let _logged = tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
+    let (daemon, _scripts, request) = fixture_with(2, 0, 1, &["glm-1", "glm-2"], false, &[], None);
+    daemon.rules("[workers]\nseconds = 1\ntries = 2\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    stop_and_settle(&daemon, &mut owner, &request).await;
+    owner.team_life().await.unwrap();
+
+    let workers = delegated_workers(&events);
+    owner.runs.abort_all();
+    while let Some(joined) = owner.runs.join_next().await {
+        assert!(joined.unwrap_err().is_cancelled());
+    }
+    assert_eq!(
+        workers,
+        ["glm-1", "glm-2"],
+        "the legacy request was not sent to the next try: {workers:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_stopped_request_names_the_seconds_of_its_repositorys_rules() {
+    // Rule: `[workers] seconds = 1` in the rules of `team-agents` is the limit of its request: the global limit of
+    // 60 seconds would not stop the run, and the failed request names the limit of the rules.
+    let (daemon, scripts, request) =
+        fixture_with(2, 60, 1, &["glm-1"], true, &["src/lib.rs"], Some("exists src/lib.rs"));
+    daemon.rules("[workers]\nseconds = 1\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let worker_task = dispatch(&mut owner, &daemon, &request).await;
+    let worktree = agent_runtime::request_workspace::worktree_of(&daemon.home, &repo(), &worker_task).unwrap();
+    std::fs::create_dir_all(worktree.as_path().join("src")).unwrap();
+    std::fs::write(worktree.as_path().join("src/lib.rs"), "uncommitted\n").unwrap();
+
+    stop_dispatched(&daemon, &mut owner, &worker_task).await;
+    owner.team_life().await.unwrap();
+
+    let log = std::fs::read_to_string(scripts.path().join("owned.log")).unwrap();
+    let settle = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|value| value.get("action").and_then(serde_json::Value::as_str) == Some("settle"))
+        .expect("the stopped file request was not settled");
+    let reason = "the worker's run lasted past 1 seconds";
+    assert!(
+        settle["summary"].as_str().is_some_and(|text| text.contains(reason)),
+        "the summary does not name the limit of the rules: {settle}"
+    );
+}
+
+#[tokio::test]
+async fn the_journal_of_a_stopped_request_records_past_seconds_of_its_repositorys_rules() {
+    // Rule: `[workers] seconds = 1` in the rules of `team-agents`; the global limit of 60 would not count the run as
+    // past its seconds, so the rejection the journal keeps must name PastSeconds only because of the rules.
+    let (daemon, _scripts, request) = fixture_with(
+        2,
+        60,
+        2,
+        &["glm-1", "glm-2"],
+        true,
+        &["src/lib.rs"],
+        Some("exists src/lib.rs"),
+    );
+    daemon.rules("[workers]\nseconds = 1\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let worker_task = dispatch(&mut owner, &daemon, &request).await;
+    let worktree = agent_runtime::request_workspace::worktree_of(&daemon.home, &repo(), &worker_task).unwrap();
+    std::fs::create_dir_all(worktree.as_path().join("src")).unwrap();
+    std::fs::write(worktree.as_path().join("src/lib.rs"), "uncommitted\n").unwrap();
+
+    stop_dispatched(&daemon, &mut owner, &worker_task).await;
+    owner.team_life().await.unwrap();
+
+    let dir = daemon.home.records_dir(&request.from_task);
+    let journal = agent_runtime::worker_request::recovery::load(&dir, request.id)
+        .await
+        .unwrap()
+        .expect("the journal of the stopped request is kept");
+    let rejections: Vec<Vec<agent_core::decide::worker_result::Wrong>> = journal
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            agent_runtime::worker_request::recovery::Transition::Rejected { wrong, .. } => Some(wrong.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !rejections.is_empty(),
+        "the journal of the stopped request keeps no rejection"
+    );
+    for wrong in &rejections {
+        assert!(
+            wrong.contains(&agent_core::decide::worker_result::Wrong::PastSeconds),
+            "the rejection does not name the seconds of the rules: {wrong:?}"
+        );
+    }
+}

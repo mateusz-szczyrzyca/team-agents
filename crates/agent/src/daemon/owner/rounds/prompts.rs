@@ -340,7 +340,14 @@ async fn investigator_section(ctx: &Context<'_>, found: &TaskRef<'_>) -> Result<
             let values = Variables::new()
                 .with("item", item.to_string())?
                 .with("item_text", found.team.task_list().text())?
-                .with("part_limit", ctx.settings.config.split().part_limit.to_string())?
+                .with(
+                    "part_limit",
+                    ctx.settings
+                        .config_for(found.team.repo())
+                        .split()
+                        .part_limit
+                        .to_string(),
+                )?
                 .with("question", &inv.question)?;
             let text = ctx.texts.render(HarnessPrompt::InvestigationSplit, &values)?;
             return with_briefing(ctx, found, text).await;

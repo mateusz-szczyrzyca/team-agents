@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use agent_core::config::Config;
 use agent_core::decide::split::approval::{AskReason, ProposalDecision, ProposalFault, ProposalRead, decide_proposal};
 use agent_core::decide::split::submission::{
     Ending, Refusal, Sent, Submission, Telling, Wake, judge_submission, telling, wake_after,
@@ -70,6 +71,17 @@ impl From<ProposalEnd> for Settled {
 }
 
 impl Owner {
+    /// The effective configuration of the repository `team` works on: its rules file laid over the global
+    /// configuration.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTeam`] when the state does not hold `team`.
+    fn effective_config(&self, team: &TeamId) -> Result<&Config, OwnerError> {
+        if self.parts.state.team(team).is_none() {
+            return Err(OwnerError::LostTeam { team: team.clone() });
+        }
+        Ok(self.repo_config_of(team))
+    }
     /// Recognizes explicit submissions and durably saves input before deciding.
     pub(super) async fn split_at_end(
         &mut self,
@@ -165,7 +177,7 @@ impl Owner {
     ) -> Result<Option<Settled>, OwnerError> {
         let refused = self.parts.state.escalations_mut().count_split_refusal(task.clone());
         self.save().await?;
-        let limit = self.parts.settings.config.split().corrections;
+        let limit = self.effective_config(&located.team)?.split().corrections;
         let (id, values, item) = match refusal {
             Refusal::AlreadySplit { item } => (
                 TeamPrompt::SplitRefusedAlready,
@@ -378,12 +390,8 @@ impl Owner {
     ) -> Result<ProposalEnd, OwnerError> {
         let parsed = read_proposal(keeping.text());
         let read = proposal_read(&parsed, item, task);
-        let decision = decide_proposal(
-            read,
-            self.parts.settings.config.split(),
-            self.parts.settings.config.split_unit(),
-            keeping.corrections(),
-        );
+        let config = self.effective_config(&located.team)?;
+        let decision = decide_proposal(read, config.split(), config.split_unit(), keeping.corrections());
         match decision {
             ProposalDecision::Approve(plan) => self.approve_split(task, located, item, &keeping, plan).await,
             ProposalDecision::SendBack(fault) => {

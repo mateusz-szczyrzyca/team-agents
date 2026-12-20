@@ -206,3 +206,50 @@ pub(in crate::daemon::owner) async fn record_worker_wait_returned(observed: &mut
     assert_eq!(returned[0].level(), agent_core::log::LogLevel::Info);
     observed.insert(LogEvent::WorkerWaitReturned);
 }
+
+// Rule: `[workers] wait_seconds = 60` in the rules file of the request's repository returns the request nobody took,
+// although the global configuration waits for ever.
+#[tokio::test]
+async fn the_wait_of_the_rules_file_of_the_request_repository_returns_the_request() {
+    let mut f = fixture("wait_seconds = 0");
+    std::fs::create_dir_all(f.home.rules_dir()).unwrap();
+    std::fs::write(
+        f.home.rules_dir().join("example.toml"),
+        "[workers]\nwait_seconds = 60\n",
+    )
+    .unwrap();
+    let waiting = queue_two_requests(&mut f).await;
+
+    f.clock.advance(time::Duration::seconds(PAST_LIMIT));
+    let request = f.request_with(waiting.second, DelegationStatus::Failed).await;
+    f.stop().await.unwrap();
+
+    assert_eq!(request.summary, RETURNED);
+}
+
+// Rule: `[workers] wait_seconds = 60` in the rules file of another repository does not return a request of
+// `example`, which keeps the global wait of `wait_seconds = 0`: it waits for ever.
+#[tokio::test]
+async fn the_wait_of_another_repositorys_rules_file_does_not_return_the_request() {
+    let mut f = fixture("wait_seconds = 0");
+    let config = std::fs::read_to_string(f.home.config_file()).unwrap();
+    std::fs::write(
+        f.home.config_file(),
+        format!("{config}\n[repos.other]\nbase_branch = \"main\"\ngate = [\"true\"]\n"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(f.home.rules_dir()).unwrap();
+    std::fs::write(f.home.rules_dir().join("other.toml"), "[workers]\nwait_seconds = 60\n").unwrap();
+    let waiting = queue_two_requests(&mut f).await;
+
+    f.clock.advance(time::Duration::seconds(700));
+    for _ in 0..3 {
+        looked(&f).await;
+    }
+    let request = f.bus().helper_get(waiting.second).await.unwrap();
+    f.stop().await.unwrap();
+
+    assert_eq!(request.status, DelegationStatus::Queued);
+    assert!(waiting.note(&f).exists());
+    assert_eq!(logged(&f, LogEvent::WorkerWaitReturned), []);
+}

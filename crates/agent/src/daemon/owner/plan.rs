@@ -1498,7 +1498,8 @@ impl Owner {
                     read: &found.read,
                     earlier,
                     keeping: member.plan(),
-                    policy: self.parts.settings.config.plan(),
+                    // The plan rules belong to the repository the item works on: its rules file holds its own ones.
+                    policy: self.repo_config_of(holder.team.id()).plan(),
                 },
                 mismatch,
                 known.as_deref(),
@@ -1616,7 +1617,8 @@ impl Owner {
         };
         let previous = self.latest_judgements(task).await?;
         let to_judge = steps_for_run(plan, run, earlier, &previous);
-        let config = self.parts.settings.config.plan();
+        // The check rules belong to the repository the plan works for: its rules file holds its own ones.
+        let config = self.repo_config_of(&located.team).plan();
         let check_seconds = config.check_seconds();
         let refuse = config.check_refuse().to_vec();
         let task_dir = self.parts.store.home().task_dir(task);

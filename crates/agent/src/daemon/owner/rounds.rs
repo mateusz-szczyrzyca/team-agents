@@ -1317,6 +1317,22 @@ mod proposal_execution_tests;
 mod split_refusal_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/split_refusal_rules.rs"]
+mod split_refusal_rules_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/split_rules.rs"]
+mod split_rules_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/plan_prompt_rules.rs"]
+mod plan_prompt_rules_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/worker_checklist_rules.rs"]
+mod worker_checklist_rules_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/split_approval.rs"]
 mod split_approval_tests;
 
