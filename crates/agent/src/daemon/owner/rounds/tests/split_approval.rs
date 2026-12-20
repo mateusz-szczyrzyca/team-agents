@@ -2,7 +2,7 @@
 //! round's work.
 
 use super::rig::{CHAIN, ONE, Rig, investigator, normal, open_store};
-use agent_core::ids::ItemId;
+use agent_core::ids::{ItemId, TaskId, TeamId};
 use agent_core::state::split::keeping::ProposalKeeping;
 use agent_core::state::{ItemPhase, MergeMode};
 use agent_core::status::TaskStatus;
@@ -71,10 +71,46 @@ async fn chain_team(script: &'static str) -> Rig {
     rig
 }
 
-fn put(rig: &Rig, name: &str, value: &serde_json::Value) {
-    let dir = rig.home.root().join("fake-proposals");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(format!("{name}.json")), value.to_string()).unwrap();
+/// Writes the split proposal of item 1.1 into the task directories of `tasks`, as an asking member and its
+/// coordinator did.
+fn write_proposal(rig: &Rig, tasks: &[TaskId], value: &serde_json::Value) {
+    for task in tasks {
+        let dir = rig.home.task_dir(task);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("split-proposal-1.1.json"), value.to_string()).unwrap();
+    }
+}
+
+/// Waits until the member `claude-1` of `team` sleeps on the bus, so an approval notice reaches a sleeping member.
+async fn wait_member_sleeping(rig: &Rig, team: &TeamId) {
+    rig.wait_for("claude-1 to sleep on the bus", || {
+        let Ok(text) = std::fs::read_to_string(rig.home.root().join("bus/state.json")) else {
+            return false;
+        };
+        let Ok(state) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return false;
+        };
+        state["teams"][team.as_str()]["members"]["claude-1"]["state"] == "sleeping"
+    })
+    .await;
+}
+
+/// Runs a split of item 1.1 into `parts` parts whose member asked for the split and sleeps before the approval.
+async fn approve_split_after_member_sleeps(parts: usize) -> (Rig, TeamId, Vec<TaskId>) {
+    let mut rig = team_with("hold-done:SPLIT: 1.1,sleep").await;
+    rig.start().await;
+    let (id, tasks) = rig
+        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, None)
+        .await;
+    rig.prompt(&tasks[1], 1).await;
+    rig.status_is(&tasks[1], TaskStatus::Waiting).await;
+    wait_member_sleeping(&rig, &id).await;
+    write_proposal(&rig, &tasks, &proposal(parts));
+    std::fs::write(rig.home.root().join("fake-continue"), "").unwrap();
+    rig.prompt(&tasks[0], 2).await;
+    rig.prompt(&tasks[1], 2).await;
+    rig.stop().await.unwrap();
+    (rig, id, tasks)
 }
 
 /// The messages the bus of `rig` wrote, one JSON object per line.
@@ -103,16 +139,7 @@ fn approvals<'a>(messages: &'a [serde_json::Value], item: &str) -> Vec<&'a serde
 // once which parts the item has and that part a is the work of the open round.
 #[tokio::test]
 async fn an_approved_split_is_told_to_the_coordinator_and_the_member() {
-    let mut rig = team_with("proposal:good,sleep").await;
-    put(&rig, "good", &proposal(2));
-    rig.start().await;
-    let (id, tasks) = rig
-        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, None)
-        .await;
-
-    rig.prompt(&tasks[0], 2).await;
-    rig.status_is(&tasks[0], TaskStatus::Waiting).await;
-    rig.stop().await.unwrap();
+    let (rig, id, _) = approve_split_after_member_sleeps(2).await;
 
     let state = rig.state();
     assert_eq!(state.team(&id).unwrap().splits().len(), 1);
@@ -138,16 +165,7 @@ async fn an_approved_split_is_told_to_the_coordinator_and_the_member() {
 // Rule (#784): the notice names every part in order, part a first.
 #[tokio::test]
 async fn an_approved_three_part_split_names_all_parts() {
-    let mut rig = team_with("proposal:three,sleep").await;
-    put(&rig, "three", &proposal(3));
-    rig.start().await;
-    let (_, tasks) = rig
-        .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, None)
-        .await;
-
-    rig.prompt(&tasks[0], 2).await;
-    rig.status_is(&tasks[0], TaskStatus::Waiting).await;
-    rig.stop().await.unwrap();
+    let (rig, _, _) = approve_split_after_member_sleeps(3).await;
 
     let messages = bus_messages(&rig);
     let told = approvals(&messages, "1.1");
