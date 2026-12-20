@@ -992,6 +992,19 @@ impl Review {
             Permission::Disabled
         }
     }
+
+    /// Checks that an explicit full-review requirement fits `investigators`; files predating this key keep loading.
+    fn check_roster(&self, investigators: usize) -> Result<(), ConfigError> {
+        if let Some(required) = self.min_first_full_reviews
+            && required.get() > investigators
+        {
+            return Err(ConfigError::ReviewersUnavailable {
+                required: required.get(),
+                configured: investigators,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// `[plan]`: which roles keep a plan of their task, and how often a run that ends done against it goes back.
@@ -1786,15 +1799,7 @@ impl RawConfig {
         // fit its agents; no file written before these keys had them, so no existing configuration is refused.
         check_agent_keys(&agents, &investigators)?;
         let accounts = accounts::check(accounts, &agents, &investigators)?;
-        // Files predating this key keep loading; team creation still checks their default against its roster.
-        if let Some(required) = review.min_first_full_reviews
-            && required.get() > investigators.len()
-        {
-            return Err(ConfigError::ReviewersUnavailable {
-                required: required.get(),
-                configured: investigators.len(),
-            });
-        }
+        review.check_roster(investigators.len())?;
         Ok(Config {
             language,
             agents,
