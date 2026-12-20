@@ -1818,8 +1818,12 @@ fn check_repos(repos: BTreeMap<RepoName, RawRepoConfig>) -> Result<BTreeMap<Repo
     repos
         .into_iter()
         .map(|(name, raw)| {
-            let repo = RepoConfig::try_from(raw)
-                .map_err(|error| ConfigError::Parse(<toml::de::Error as serde::de::Error>::custom(error)))?;
+            let repo = RepoConfig::try_from(raw).map_err(|error| {
+                ConfigError::Parse(<toml::de::Error as serde::de::Error>::custom(format!(
+                    "missing field `{}` in a [repos.{name}] table",
+                    error.key
+                )))
+            })?;
             Ok((name, repo))
         })
         .collect()

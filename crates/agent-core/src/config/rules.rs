@@ -23,15 +23,33 @@ struct SectionRule {
 }
 
 /// The single table of sections and keys a rules file may set; everything else stays machine-wide or is unknown.
-// Hand-aligned table: one section per line so the project/machine-wide split is easy to scan.
-#[rustfmt::skip]
 const SECTION_RULES: &[SectionRule] = &[
-    project("repo", "release,base_branch,gate,gate_timeout_minutes,checks,publication", ""),
-    project("limits", "round_minutes,lead_shift_minutes,idle_team_minutes,idle_team_restarts,idle_run_minutes,max_turns,turn_limit_resumes,wake_ups_per_message,share_answer_minutes", "quota_pause_minutes,rate_limit_pause_minutes,tail_lines,runs_per_agent,runs_per_worker,run_memory_max_mib,run_cpu_percent,run_tasks_max"),
-    project("workers", "tries,seconds,wait_seconds,steps_per_task,step_wait_minutes,gate_triage,checklist_minutes", "judge_last,poor_percent"),
-    project("replacement", "new_sessions,mode,replacements,rejections,busy_after", "agents,limit_retries,limit_wait_minutes"),
+    project(
+        "repo",
+        "release,base_branch,gate,gate_timeout_minutes,checks,publication",
+        "",
+    ),
+    project(
+        "limits",
+        "round_minutes,lead_shift_minutes,idle_team_minutes,idle_team_restarts,idle_run_minutes,max_turns,turn_limit_resumes,wake_ups_per_message,share_answer_minutes",
+        "quota_pause_minutes,rate_limit_pause_minutes,tail_lines,runs_per_agent,runs_per_worker,run_memory_max_mib,run_cpu_percent,run_tasks_max",
+    ),
+    project(
+        "workers",
+        "tries,seconds,wait_seconds,steps_per_task,step_wait_minutes,gate_triage,checklist_minutes",
+        "judge_last,poor_percent",
+    ),
+    project(
+        "replacement",
+        "new_sessions,mode,replacements,rejections,busy_after",
+        "agents,limit_retries,limit_wait_minutes",
+    ),
     project("security", "check,paths,document", "agents"),
-    project("review", "allow_second_opinion_on_blocker,min_first_full_reviews,fix_passes,check_passes,replace_after_minutes", ""),
+    project(
+        "review",
+        "allow_second_opinion_on_blocker,min_first_full_reviews,fix_passes,check_passes,replace_after_minutes",
+        "",
+    ),
     project("merge", "conflict_passes,investigator_pass", ""),
     project("publish", "tries", ""),
     project("plan", "roles,bounces,check_seconds,check_refuse", ""),
@@ -99,7 +117,7 @@ impl RepoConfigs {
 ///
 /// # Errors
 /// The errors of [`Config::from_toml_str`] and [`ConfigError::RulesMachineWide`], [`ConfigError::RulesTwice`],
-/// [`ConfigError::RulesUnknownRepo`] and [`ConfigError::RulesParse`].
+/// [`ConfigError::RulesUnknownRepo`], [`ConfigError::RulesParse`] and [`ConfigError::RulesInvalid`].
 pub(super) fn for_repos(text: &str, rules: &BTreeMap<RepoName, String>) -> Result<RepoConfigs, ConfigError> {
     if rules.is_empty() {
         return Ok(RepoConfigs {
@@ -181,11 +199,13 @@ fn parse_rules_table(repo: &RepoName, table: Table) -> Result<Config, ConfigErro
 /// Parses and validates one rules file of `repo`.
 fn validate_rules(repo: &RepoName, text: &str) -> Result<ValidatedRules, ConfigError> {
     if text.len() > MAX_CONFIG_BYTES {
-        let message = format!(
-            "the rules file is {} bytes: the limit is {MAX_CONFIG_BYTES}",
-            text.len()
-        );
-        return Err(rules_parse(repo, message));
+        return Err(ConfigError::RulesInvalid {
+            repo: repo.clone(),
+            source: Box::new(ConfigError::TooLarge {
+                len: text.len(),
+                max: MAX_CONFIG_BYTES,
+            }),
+        });
     }
     let mut table: Table = text.parse().map_err(|source| rules_error(repo, source))?;
     validate_sections(repo, &table)?;
@@ -252,7 +272,7 @@ fn validate_known_keys(repo: &RepoName, section: &str, value: &Value, allowed: &
 
 /// Whether a comma-separated key list contains `key`.
 fn listed(keys: &str, key: &str) -> bool {
-    keys.split(',').any(|entry| entry == key)
+    !keys.is_empty() && keys.split(',').any(|entry| entry == key)
 }
 
 /// The key to name when a machine-wide section or key is refused.
@@ -335,6 +355,25 @@ fn fill_required_repo_keys(table: &mut Table, repo: &RepoName, section: &Table) 
         repo_table
             .entry("base_branch")
             .or_insert_with(|| Value::String("main".to_owned()));
+    }
+    let Some(Value::Table(release_section)) = section.get("release") else {
+        return;
+    };
+    if !repo_table.contains_key("release") {
+        repo_table.insert("release".to_owned(), Value::Table(Table::new()));
+    }
+    let Some(Value::Table(release)) = repo_table.get_mut("release") else {
+        return;
+    };
+    for key in ["whatsnew", "fragment", "tags"] {
+        if release_section.contains_key(key) {
+            let placeholder = if key == "tags" {
+                Value::Array(vec![Value::String("placeholder".to_owned())])
+            } else {
+                Value::String("placeholder".to_owned())
+            };
+            release.entry(key.to_owned()).or_insert(placeholder);
+        }
     }
 }
 
