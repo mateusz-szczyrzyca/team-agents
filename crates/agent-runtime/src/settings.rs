@@ -19,9 +19,11 @@ use crate::text_file::{TextFile, TextFileError, read_text_file};
 /// The configuration and the secrets of one home.
 #[derive(Debug, Clone)]
 pub struct Settings {
-    /// The global configuration, with every rules file's `[repo]` laid over its `[repos.<repo>]` entry and the
-    /// effective configuration of each repository with a rules file attached.
+    /// The global configuration, with every rules file's `[repo]` laid over its `[repos.<repo>]` entry.
     pub config: Config,
+    /// The effective configuration of each repository with a rules file when they were loaded from the home; `None`
+    /// for a `Settings` built by hand, where [`Settings::config_for`] falls back to [`Settings::config`].
+    pub(crate) configs: Option<BTreeMap<RepoName, Config>>,
     /// What `secrets.toml` says; empty when the home has no such file.
     pub secrets: Secrets,
 }
@@ -124,7 +126,10 @@ impl Settings {
     /// configuration when the repository has no rules file.
     #[must_use]
     pub fn config_for(&self, repo: &RepoName) -> &Config {
-        self.config.repository_config(repo).unwrap_or(&self.config)
+        self.configs
+            .as_ref()
+            .and_then(|configs| configs.get(repo))
+            .unwrap_or(&self.config)
     }
 
     /// Reads and parses only the configuration of `home`: the daemon's copy `run-config/agents.toml` when it can be
@@ -140,8 +145,8 @@ impl Settings {
     /// [`SettingsError::MissingConfig`], [`SettingsError::Read`], [`SettingsError::NotUtf8`], [`SettingsError::TooLarge`],
     /// [`SettingsError::InvalidRulesFile`], or [`SettingsError::Config`].
     pub async fn load_config(home: &Home) -> Result<Config, SettingsError> {
-        let configs = read_in_run_configs(home).await?;
-        Ok(configs.global().clone())
+        let (config, _) = read_in_run_configs(home).await?.into_parts();
+        Ok(config)
     }
 
     /// Reads the configuration of `home` for `repo`, with its rules file laid over `agents.toml`.
@@ -191,11 +196,12 @@ impl Settings {
                 })?;
         let rules_dir = home.rules_dir();
         let rules = read_rules_dir(&rules_dir).await?.unwrap_or_default();
-        let configs = Config::for_repos(&config_file.text, &rules).map_err(|source| SettingsError::Config {
-            path: config_error_path(&config_path, &rules_dir, &source),
-            source,
-        })?;
-        let config = configs.global_with_effective();
+        let (config, configs) = Config::for_repos(&config_file.text, &rules)
+            .map_err(|source| SettingsError::Config {
+                path: config_error_path(&config_path, &rules_dir, &source),
+                source,
+            })?
+            .into_parts();
         // Missing or non-UTF-8 `HOME` is reported as `SettingsError::SandboxHome` if any entry expands `~`.
         let home_env = std::env::var("HOME").ok();
         check_sandbox_extra_paths(&config, &config_path, home_env.as_deref()).await?;
@@ -216,7 +222,11 @@ impl Settings {
                 source,
             })?;
         Ok(LoadedSettings {
-            settings: Self { config, secrets },
+            settings: Self {
+                config,
+                configs: Some(configs),
+                secrets,
+            },
             config_text: config_file.text,
             rules,
         })
@@ -235,13 +245,13 @@ async fn read_in_run_configs(home: &Home) -> Result<RepoConfigs, SettingsError> 
 
 /// The file a configuration refusal is attributed to: the rules file for a rules refusal, `agents.toml` otherwise.
 fn config_error_path(config_path: &Path, rules_dir: &Path, error: &ConfigError) -> PathBuf {
-    let repo = match error {
-        ConfigError::RulesMachineWide { repo, .. }
-        | ConfigError::RulesTwice { repo, .. }
-        | ConfigError::RulesUnknownRepo { repo }
-        | ConfigError::RulesParse { repo, .. }
-        | ConfigError::RulesInvalid { repo, .. } => repo,
-        _ => return config_path.to_path_buf(),
+    let (ConfigError::RulesMachineWide { repo, .. }
+    | ConfigError::RulesTwice { repo, .. }
+    | ConfigError::RulesUnknownRepo { repo }
+    | ConfigError::RulesParse { repo, .. }
+    | ConfigError::RulesInvalid { repo, .. }) = error
+    else {
+        return config_path.to_path_buf();
     };
     rules_dir.join(format!("{repo}.toml"))
 }

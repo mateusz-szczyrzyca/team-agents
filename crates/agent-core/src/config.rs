@@ -1536,30 +1536,6 @@ pub struct Config {
     verify: Verify,
     /// The `[control]` section: whether the owner's token is required of the command line and the dashboard.
     control: Control,
-    /// The effective configurations attached by the runtime settings to the global configuration; derived metadata,
-    /// not part of the configuration value.
-    repository_configs: RepositoryConfigs,
-}
-
-/// Effective configurations attached to a global [`Config`] by the runtime settings, compared equal so that attached
-/// metadata does not change the equality of configuration values.
-#[derive(Clone, Default)]
-struct RepositoryConfigs(BTreeMap<RepoName, Config>);
-
-impl PartialEq for RepositoryConfigs {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
-
-impl Eq for RepositoryConfigs {}
-
-impl std::fmt::Debug for RepositoryConfigs {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RepositoryConfigs")
-            .field("repositories", &self.0.keys().collect::<Vec<_>>())
-            .finish()
-    }
 }
 
 /// The fewest searches of code without Serena that bring a reminder, by default.
@@ -1833,7 +1809,6 @@ impl RawConfig {
             control,
             web,
             repos,
-            repository_configs: RepositoryConfigs::default(),
         })
     }
 }
@@ -2059,18 +2034,6 @@ impl Config {
     /// [`ConfigError::RulesInvalid`].
     pub fn for_repos(text: &str, rules: &BTreeMap<RepoName, String>) -> Result<RepoConfigs, ConfigError> {
         rules::for_repos(text, rules)
-    }
-
-    /// The effective configuration of `repo` attached to this global configuration by the runtime settings, if the
-    /// repository has a rules file.
-    #[must_use]
-    pub fn repository_config(&self, repo: &RepoName) -> Option<&Config> {
-        self.repository_configs.0.get(repo)
-    }
-
-    /// Attaches `effective` to this global configuration for [`Config::repository_config`].
-    pub(super) fn attach_repository_configs(&mut self, effective: BTreeMap<RepoName, Config>) {
-        self.repository_configs = RepositoryConfigs(effective);
     }
 
     /// The language of the texts only the human reads.

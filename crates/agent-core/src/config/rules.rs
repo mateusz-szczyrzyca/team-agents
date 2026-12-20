@@ -89,12 +89,11 @@ impl RepoConfigs {
         self.effective.get(repo).unwrap_or(&self.global)
     }
 
-    /// The global configuration with every effective configuration attached for [`Config::repository_config`].
+    /// Consumes these configurations and returns the global configuration and the effective configuration of each
+    /// repository with a rules file.
     #[must_use]
-    pub fn global_with_effective(&self) -> Config {
-        let mut global = self.global.clone();
-        global.attach_repository_configs(self.effective.clone());
-        global
+    pub fn into_parts(self) -> (Config, BTreeMap<RepoName, Config>) {
+        (self.global, self.effective)
     }
 }
 
