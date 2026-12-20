@@ -487,7 +487,7 @@ pub(crate) async fn start(
     request: RunRequest,
     out: &mut impl Write,
 ) -> Result<(), RunError> {
-    let warning = rotation_warning_for(home, &request.agents, Some(&request.repo)).await?;
+    let warning = rotation_warning_for(home, &request.agents, &request.repo).await?;
     let (limits, replacement) = local_config(home).await?.map_or_else(
         || {
             (
@@ -551,6 +551,7 @@ async fn local_config(home: &Home) -> Result<Option<Config>, RunError> {
 ///
 /// # Errors
 /// [`RunError`] when the local configuration or warning cannot be read or rendered.
+#[cfg(test)]
 async fn rotation_warning(home: &Home, agents: &AgentList) -> Result<Option<String>, RunError> {
     let Some(config) = local_config(home).await? else {
         return Ok(None);
@@ -558,19 +559,11 @@ async fn rotation_warning(home: &Home, agents: &AgentList) -> Result<Option<Stri
     rotation_warning_text(&config, agents)
 }
 
-/// Optional advisory for the repository `repo`, whose rules file sets its review policy; without a repository it
-/// reads only the global local configuration.
+/// Optional advisory for the repository `repo`, whose rules file sets its review policy.
 ///
 /// # Errors
 /// [`RunError`] when the local configuration or warning cannot be read or rendered.
-async fn rotation_warning_for(
-    home: &Home,
-    agents: &AgentList,
-    repo: Option<&RepoName>,
-) -> Result<Option<String>, RunError> {
-    let Some(repo) = repo else {
-        return rotation_warning(home, agents).await;
-    };
+async fn rotation_warning_for(home: &Home, agents: &AgentList, repo: &RepoName) -> Result<Option<String>, RunError> {
     let config = match Settings::load_config_for(home, repo).await {
         Ok(config) => config,
         Err(SettingsError::MissingConfig { .. }) => return Ok(None),
