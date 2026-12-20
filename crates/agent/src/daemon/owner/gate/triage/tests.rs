@@ -442,7 +442,11 @@ async fn the_gate_triage_of_another_repositorys_rules_file_keeps_the_global_tria
     write_config(&daemon, false, agentbus_binary().to_str().unwrap());
     daemon.append_config("\n[repos.other]\nbase_branch = \"main\"\ngate = [\"true\"]\n");
     std::fs::create_dir_all(daemon.home.rules_dir()).unwrap();
-    std::fs::write(daemon.home.rules_dir().join("other.toml"), "[workers]\ngate_triage = true\n").unwrap();
+    std::fs::write(
+        daemon.home.rules_dir().join("other.toml"),
+        "[workers]\ngate_triage = true\n",
+    )
+    .unwrap();
 
     let mut owner = member_gate_to(&daemon, failed()).await;
 

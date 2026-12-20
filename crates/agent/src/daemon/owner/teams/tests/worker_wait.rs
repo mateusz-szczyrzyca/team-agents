@@ -213,7 +213,11 @@ pub(in crate::daemon::owner) async fn record_worker_wait_returned(observed: &mut
 async fn the_wait_of_the_rules_file_of_the_request_repository_returns_the_request() {
     let mut f = fixture("wait_seconds = 0");
     std::fs::create_dir_all(f.home.rules_dir()).unwrap();
-    std::fs::write(f.home.rules_dir().join("example.toml"), "[workers]\nwait_seconds = 60\n").unwrap();
+    std::fs::write(
+        f.home.rules_dir().join("example.toml"),
+        "[workers]\nwait_seconds = 60\n",
+    )
+    .unwrap();
     let waiting = queue_two_requests(&mut f).await;
 
     f.clock.advance(time::Duration::seconds(PAST_LIMIT));

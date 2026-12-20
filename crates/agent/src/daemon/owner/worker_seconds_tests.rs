@@ -1436,5 +1436,9 @@ async fn the_seconds_of_the_rules_file_send_a_stopped_legacy_request_to_the_next
     while let Some(joined) = owner.runs.join_next().await {
         assert!(joined.unwrap_err().is_cancelled());
     }
-    assert_eq!(workers, ["glm-1", "glm-2"], "the legacy request was not sent to the next try: {workers:?}");
+    assert_eq!(
+        workers,
+        ["glm-1", "glm-2"],
+        "the legacy request was not sent to the next try: {workers:?}"
+    );
 }

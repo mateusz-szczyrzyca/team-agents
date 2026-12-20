@@ -1184,7 +1184,11 @@ async fn the_steps_per_task_of_the_rules_file_give_the_worker_step() {
     owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
 
     let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
-    assert_eq!(requests.len(), 1, "the rules file of the repository allows one worker step");
+    assert_eq!(
+        requests.len(),
+        1,
+        "the rules file of the repository allows one worker step"
+    );
 }
 
 // Rule: `[workers] steps_per_task = 0` in the rules file of another repository does not stop the worker step of this
@@ -1194,7 +1198,11 @@ async fn the_steps_per_task_of_another_repositorys_rules_file_keep_the_global_li
     let (daemon, dispatcher) = setup(true, 2);
     daemon.append_config("\n[repos.other]\nbase_branch = \"main\"\ngate = [\"true\"]\n");
     std::fs::create_dir_all(daemon.home.rules_dir()).unwrap();
-    std::fs::write(daemon.home.rules_dir().join("other.toml"), "[workers]\nsteps_per_task = 0\n").unwrap();
+    std::fs::write(
+        daemon.home.rules_dir().join("other.toml"),
+        "[workers]\nsteps_per_task = 0\n",
+    )
+    .unwrap();
     let (mut owner, _sinks) = daemon.bare_owner().await;
     register(&owner, &daemon).await;
 

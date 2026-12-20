@@ -153,6 +153,10 @@ async fn the_new_sessions_of_the_rules_file_are_the_budget_of_its_repository() {
     let ours = owner.climb(&task(1), Role::Solo, Trouble::Failed, 1).unwrap();
     let theirs = owner.climb(&task(5), Role::Solo, Trouble::Failed, 1).unwrap();
 
-    assert_ne!(ours, super::Step::NewSession, "the rules of the repository allow no new session");
+    assert_ne!(
+        ours,
+        super::Step::NewSession,
+        "the rules of the repository allow no new session"
+    );
     assert_eq!(theirs, super::Step::NewSession);
 }
