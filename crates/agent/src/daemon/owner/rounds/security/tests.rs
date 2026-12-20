@@ -1129,7 +1129,9 @@ async fn a_failed_missing_document_outcome_rolls_back_the_security_state() {
         reason: "the file does not exist".to_owned(),
     };
 
-    let result = owner.ask_unreadable_document(&git, &lead, checker, &unreadable, at(0)).await;
+    let result = owner
+        .ask_unreadable_document(&git, &lead, checker, &unreadable, at(0))
+        .await;
 
     let Err(crate::daemon::owner::rounds::PublishError::Owner(error)) = result else {
         panic!("the logged outcome fails for the item in review: {result:?}");
@@ -1144,7 +1146,10 @@ async fn a_failed_missing_document_outcome_rolls_back_the_security_state() {
     );
     let team = owner.parts.state.team(&team_id(0)).unwrap();
     assert!(
-        !team.reviewers().iter().any(|member| member.role() == Some(Role::Security)),
+        !team
+            .reviewers()
+            .iter()
+            .any(|member| member.role() == Some(Role::Security)),
         "the failed outcome adds no security checker"
     );
 }
@@ -1553,11 +1558,7 @@ async fn a_replaced_checker_task_is_stopped_and_released_when_the_document_is_mi
 
     let second = check_of(&owner);
     assert_eq!(second.tip, first.tip, "the same reviewed tip is checked");
-    assert_ne!(
-        second.task,
-        Some(first_task.clone()),
-        "the refused checker is replaced"
-    );
+    assert_ne!(second.task, Some(first_task.clone()), "the refused checker is replaced");
     assert!(
         matches!(second.state, SecurityState::AskingHuman { .. }),
         "the missing document asks the human: {:?}",
