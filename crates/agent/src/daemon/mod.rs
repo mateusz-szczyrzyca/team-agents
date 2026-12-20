@@ -12,12 +12,14 @@
 //! Cancelling the shutdown token stops them in order: the server stops accepting, the owner stops its runs and records
 //! them as interrupted, the notifier delivers what is queued, and the socket is removed.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_core::config::{AbsolutePath, OpenQuestions};
+use agent_core::config::{AbsolutePath, OpenQuestions, RepoName};
 use agent_core::decide::control::TokenRequirement;
 use agent_core::local_time::Zone;
 use agent_core::log::LogEvent;
@@ -123,8 +125,8 @@ pub(crate) enum DaemonError {
     /// The settings cannot be read.
     #[error("cannot read the settings of the home")]
     Settings(#[from] SettingsError),
-    /// The directory of the daemon's configuration copy for its runs cannot be created.
-    #[error("cannot create the run configuration directory {path:?}")]
+    /// The directory of the daemon's configuration copies for its runs cannot be used.
+    #[error("the run configuration directory {path:?} cannot be used")]
     RunConfigDir {
         /// The directory.
         path: PathBuf,
@@ -132,7 +134,7 @@ pub(crate) enum DaemonError {
         #[source]
         source: std::io::Error,
     },
-    /// The daemon cannot write its copy of `agents.toml` for its runs.
+    /// The daemon cannot write a configuration copy for its runs.
     #[error("cannot write the run configuration copy {path:?}")]
     RunConfigCopy {
         /// The copy file.
@@ -140,6 +142,15 @@ pub(crate) enum DaemonError {
         /// What failed while replacing the file.
         #[source]
         source: ReplaceError,
+    },
+    /// The daemon cannot remove a stale rules copy for its runs.
+    #[error("cannot remove the stale run configuration copy {path:?}")]
+    RunConfigRemove {
+        /// The stale copy file.
+        path: PathBuf,
+        /// What the operating system said.
+        #[source]
+        source: std::io::Error,
     },
     /// The prompts of the harness cannot be loaded.
     #[error("cannot load the texts of the harness")]
@@ -426,6 +437,55 @@ async fn write_run_config_copy(home: &Home, text: &str) -> Result<(), DaemonErro
         .map_err(|source| DaemonError::RunConfigCopy { path, source })
 }
 
+/// Writes the exact rules-file texts the daemon parsed to `run-config/rules/<repo>.toml`, creating the directory
+/// when it is missing, and removes copies whose rules file is gone, so in-run commands read the rules the daemon runs
+/// with.
+async fn write_run_config_rules(home: &Home, rules: &BTreeMap<RepoName, String>) -> Result<(), DaemonError> {
+    let directory = home.run_config_rules_dir();
+    if let Err(source) = tokio::fs::create_dir_all(&directory).await {
+        return Err(DaemonError::RunConfigDir {
+            path: directory,
+            source,
+        });
+    }
+    let expected: BTreeSet<String> = rules.keys().map(|repo| format!("{repo}.toml")).collect();
+    for (repo, text) in rules {
+        let path = directory.join(format!("{repo}.toml"));
+        replace_text_file(&path, text, RUN_CONFIG_MODE)
+            .await
+            .map_err(|source| DaemonError::RunConfigCopy { path, source })?;
+    }
+    let mut entries = tokio::fs::read_dir(&directory)
+        .await
+        .map_err(|source| DaemonError::RunConfigDir {
+            path: directory.clone(),
+            source,
+        })?;
+    while let Some(entry) = entries.next_entry().await.map_err(|source| DaemonError::RunConfigDir {
+        path: directory.clone(),
+        source,
+    })? {
+        let path = entry.path();
+        if path.extension() != Some(OsStr::new("toml")) {
+            continue;
+        }
+        if path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| expected.contains(name))
+        {
+            continue;
+        }
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => {}
+            // The copy vanished between listing the directory and removing it: nothing is left to remove.
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => return Err(DaemonError::RunConfigRemove { path, source }),
+        }
+    }
+    Ok(())
+}
+
 /// Runs the daemon with either the process-wide logging layer supplied by the command or a scoped test layer.
 #[expect(
     clippy::too_many_lines,
@@ -439,9 +499,10 @@ async fn run_with_rng_and_log_layer(
     installed_log_layer: Option<HistoryLayer>,
 ) -> Result<(), DaemonError> {
     let store = open_store(&setup.home).await?;
-    let (loaded, config_text) = Settings::load_with_config_text(&setup.home).await?;
-    write_run_config_copy(&setup.home, &config_text).await?;
-    let settings = Arc::new(loaded);
+    let loaded = Settings::load_with_config_and_rules_text(&setup.home).await?;
+    write_run_config_copy(&setup.home, &loaded.config_text).await?;
+    write_run_config_rules(&setup.home, &loaded.rules).await?;
+    let settings = Arc::new(loaded.settings);
     let log_layer = daemon_log_layer(&settings, &setup, installed_log_layer);
     let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(log_layer.clone()).into();
     let daemon_texts = load_daemon_texts(&setup, &settings).await?;
