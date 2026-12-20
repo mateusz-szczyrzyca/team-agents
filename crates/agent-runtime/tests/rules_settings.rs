@@ -244,4 +244,59 @@ round_minutes = 120
             command(&["make", "gate-b"])
         );
     }
+
+    #[tokio::test]
+    async fn load_config_for_falls_back_to_home_rules_when_the_run_rules_copy_is_denied() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        write(&home.config_file(), BASE);
+        write_rule(&home, "a", "[plan]\ncheck_refuse = [\"home-rule\"]\n");
+        write(&home.run_config_file(), BASE);
+        let copy_dir = home.run_config_rules_dir();
+        std::fs::create_dir_all(&copy_dir).unwrap();
+        std::fs::set_permissions(&copy_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let config = Settings::load_config_for(&home, &repo_name("a")).await;
+        std::fs::set_permissions(&copy_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = config.expect("fall back to the home rules when the copy cannot be opened");
+
+        assert_eq!(config.plan().check_refuse(), ["home-rule"]);
+    }
+
+    #[tokio::test]
+    async fn load_config_for_refuses_a_run_rules_copy_that_is_not_utf8_without_falling_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        write(&home.config_file(), BASE);
+        write_rule(&home, "a", "[plan]\ncheck_refuse = [\"home-rule\"]\n");
+        write(&home.run_config_file(), BASE);
+        let copy = home.run_config_rules_dir().join("a.toml");
+        std::fs::create_dir_all(home.run_config_rules_dir()).unwrap();
+        std::fs::write(&copy, [0xff, 0xfe]).unwrap();
+
+        let error = Settings::load_config_for(&home, &repo_name("a"))
+            .await
+            .expect_err("a run rules copy that is not UTF-8 must not fall back to the home rules");
+
+        assert!(
+            matches!(&error, SettingsError::NotUtf8 { path: error_path, .. } if *error_path == copy),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_run_rules_copy_takes_precedence_over_rules_added_to_the_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        write(&home.config_file(), BASE);
+        write(&home.run_config_file(), BASE);
+        std::fs::create_dir_all(home.run_config_rules_dir()).unwrap();
+        write_rule(&home, "a", "[plan]\ncheck_refuse = [\"home-rule\"]\n");
+
+        let config = Settings::load_config_for(&home, &repo_name("a")).await.unwrap();
+
+        assert_eq!(config.plan().check_refuse(), ["agent gate", "make gate"]);
+    }
 }
