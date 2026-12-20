@@ -73,7 +73,7 @@ pub enum SettingsError {
         /// The limit, in bytes.
         limit: usize,
     },
-    /// `agents.toml` is not a valid configuration.
+    /// `agents.toml` or a repository rules file is not a valid configuration.
     #[error("{path:?} is not a valid configuration")]
     Config {
         /// The file.
