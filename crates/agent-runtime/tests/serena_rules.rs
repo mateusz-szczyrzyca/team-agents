@@ -206,11 +206,7 @@ mod serena_rules {
         async fn run(&self, scenario: &str) {
             std::fs::write(self.worktree.join(".fake-scenario"), scenario).unwrap();
             self.record_run_start();
-            let verdict = self
-                .engine
-                .run(self.job(), &CancellationToken::new())
-                .await
-                .unwrap();
+            let verdict = self.engine.run(self.job(), &CancellationToken::new()).await.unwrap();
             assert!(
                 matches!(verdict, RunVerdict::Finished(_)),
                 "the run goes to its end: {verdict:?}"
