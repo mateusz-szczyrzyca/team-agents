@@ -7,7 +7,8 @@ use agent_core::kinds::Role;
 use agent_core::state::{InvestigationRecord, Member};
 
 use super::fixture::{Daemon, pair_state};
-use crate::fixtures::{at, investigator, team_id, task};
+use agent_runtime::store::Home;
+use crate::fixtures::{at, investigator, task};
 
 /// An isolated bus boundary whose open request the reconciliation can fail by its deadline.
 struct Deadline {
@@ -23,7 +24,7 @@ impl Deadline {
         let bus = dir.path().join("bus");
         std::fs::write(
             &bus,
-            "#!/bin/sh\nset -eu\nroot=$(dirname \"$0\")\ncase \"$1\" in\ninv-list) printf '#1 running\\n';;\ninv-get) cat \"$root/request.json\";;\n*) printf '%s\\n' \"$@\" >> \"$root/calls\";;\nesac\n",
+            "#!/bin/sh\nset -eu\nroot=$(dirname \"$0\")\ncase \"$1\" in\ninv-list) printf '#1 running\\n';;\ninv-get) cat \"$root/request.json\";;\nsend) printf '%s\\n' \"$@\" >> \"$root/calls\"; printf '[#1 sent]\\n';;\n*) printf '%s\\n' \"$@\" >> \"$root/calls\";;\nesac\n",
         )
         .unwrap();
         std::fs::set_permissions(&bus, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -52,27 +53,18 @@ impl Deadline {
         std::fs::read_to_string(self.dir.path().join("calls")).unwrap_or_default()
     }
 
-    /// Writes the rules file of the team's repository with `text`.
-    fn write_rules(&self, text: &str) {
-        std::fs::create_dir_all(
-            self.dir
-                .path()
-                .join("rules"),
-        )
-        .unwrap();
-        std::fs::write(
-            self.dir.path().join("rules/team-agents.toml"),
-            text,
-        )
-        .unwrap();
+    /// Writes the rules file of the team's repository into `home`, the root of its daemon.
+    fn write_rules(home: &Home, text: &str) {
+        std::fs::create_dir_all(home.root().join("rules")).unwrap();
+        std::fs::write(home.root().join("rules/team-agents.toml"), text).unwrap();
     }
 }
 
 #[tokio::test]
 async fn the_answer_deadline_comes_from_the_repository_rules() {
     let deadline = Deadline::new();
-    deadline.write_rules("[investigations]\nanswer_minutes = 15\n");
     let daemon = Daemon::new(&deadline.state, Some(&deadline.bus));
+    Deadline::write_rules(&daemon.home, "[investigations]\nanswer_minutes = 15\n");
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let cancel = tokio_util::sync::CancellationToken::new();
     owner.cancels.insert(task(3), cancel.clone());
@@ -84,4 +76,19 @@ async fn the_answer_deadline_comes_from_the_repository_rules() {
     let calls = deadline.calls();
     assert!(calls.contains("no answer in 15 minutes"), "{calls}");
     assert!(!calls.contains("no answer in 30 minutes"), "{calls}");
+}
+
+/// A repository without a rules file keeps today's behaviour: the value of `agents.toml` alone.
+#[tokio::test]
+async fn without_rules_the_global_deadline_takes_effect() {
+    let deadline = Deadline::new();
+    let daemon = Daemon::new(&deadline.state, Some(&deadline.bus));
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.cancels.insert(task(3), tokio_util::sync::CancellationToken::new());
+    // The global deadline is 30 minutes: after 15 nothing fails.
+    daemon.clock.advance(time::Duration::minutes(15));
+
+    owner.reconcile_investigations().await.unwrap();
+
+    assert!(!deadline.calls().contains("no answer"), "{}", deadline.calls());
 }
