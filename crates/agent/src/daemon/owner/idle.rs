@@ -16,23 +16,30 @@ use journal::Outcome;
 impl Owner {
     /// Observes activity and attempts removal of teams beyond their idle limit.
     pub(super) async fn check_idle_teams(&mut self) -> Result<(), OwnerError> {
-        let limit = self.parts.settings.config.limits().idle_team_minutes.as_duration();
-        if limit.is_zero() {
-            return Ok(());
-        }
         let now = Timestamp::now(&self.parts.clock)?;
         let started_at = Timestamp::from_utc(self.started_at)?;
         self.idle_attempts.retain(|id, _| self.parts.state.team(id).is_some());
         let teams: Vec<_> = self.parts.state.teams().iter().map(|team| team.id().clone()).collect();
         // Observe every team first: the observations of a scan do not depend on which removals the cap allows.
         let mut due: Vec<(Timestamp, TeamId)> = Vec::new();
-        // A scan that sees any team saves once after the loop. Earlier scans saved after each team, so
-        // the state file was rewritten every scan; a held team records no watch, so it cannot be the signal.
-        let save_after_scan = !teams.is_empty();
+        // A scan that observes any team with idle removal enabled saves once after the loop. Earlier scans saved
+        // after each team, so the state file was rewritten every scan; a home with idle removal off never saved.
+        let mut save_after_scan = false;
         for id in teams {
             let Some(team) = self.parts.state.team(&id) else {
                 continue;
             };
+            let limit = self
+                .parts
+                .settings
+                .config_for(team.repo())
+                .limits()
+                .idle_team_minutes
+                .as_duration();
+            if limit.is_zero() {
+                continue;
+            }
+            save_after_scan = true;
             let observation = self.observe_idle(team, now).await;
             let (watch, hold) = match observation {
                 Ok((Some(watch), hold)) => (watch, hold),
@@ -79,6 +86,16 @@ impl Owner {
             if attempted >= IDLE_REMOVALS_PER_SCAN {
                 break;
             }
+            let Some(team) = self.parts.state.team(&id) else {
+                continue;
+            };
+            let limit = self
+                .parts
+                .settings
+                .config_for(team.repo())
+                .limits()
+                .idle_team_minutes
+                .as_duration();
             if self
                 .idle_attempts
                 .get(&id)

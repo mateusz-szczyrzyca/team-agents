@@ -57,7 +57,16 @@ pub(super) enum Wake {
 impl Owner {
     /// Leaves a shift announcement unread for the next useful run without waking an idle teammate for it.
     pub(super) fn hold_shift_notice(&mut self, task: &TaskId, message: NonZeroU64) {
-        let count = self.parts.settings.config.limits().wake_ups_per_message;
+        let count = self.parts.state.find_task(task).map_or_else(
+            || self.parts.settings.config.limits().wake_ups_per_message,
+            |found| {
+                self.parts
+                    .settings
+                    .config_for(found.team.repo())
+                    .limits()
+                    .wake_ups_per_message
+            },
+        );
         self.wake_counts.insert(
             task.clone(),
             WakeCount {
@@ -90,6 +99,12 @@ impl Owner {
         let Some(team) = self.parts.state.team(team_id) else {
             return Ok(Wake::Held);
         };
+        let limit = self
+            .parts
+            .settings
+            .config_for(team.repo())
+            .limits()
+            .wake_ups_per_message;
         let leads = team
             .crew()
             .roster()
@@ -125,7 +140,6 @@ impl Owner {
             })
         });
         let (message, mut woken) = self.wake_message(&agent, team_id, task, known).await;
-        let limit = self.parts.settings.config.limits().wake_ups_per_message;
         if woken.count >= limit {
             if !woken.stopped {
                 woken.stopped = true;

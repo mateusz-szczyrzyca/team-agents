@@ -75,10 +75,17 @@ impl Owner {
         }
         let now = Timestamp::now(&self.parts.clock)?;
         let refused = self.unavailable_agents_at(now);
-        let period = self.parts.settings.config.limits().share_answer_period();
         // The decision reads the team; the steps are carried out after it has been read.
         let steps = match self.parts.state.team(team) {
-            Some(found) => share_steps(found, &refused, period, now),
+            Some(found) => {
+                let period = self
+                    .parts
+                    .settings
+                    .config_for(found.repo())
+                    .limits()
+                    .share_answer_period();
+                share_steps(found, &refused, period, now)
+            }
             None => return Ok(()),
         };
         for step in steps {

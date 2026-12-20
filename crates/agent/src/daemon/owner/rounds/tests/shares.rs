@@ -1371,3 +1371,29 @@ async fn a_member_stopped_by_the_human_gets_no_share() {
     assert_eq!(stopped.idle(), Some(IdleCause::Stopped(StopCause::Human)));
     assert_eq!(stopped.runs().len(), 0);
 }
+
+#[tokio::test]
+async fn share_answer_minutes_comes_from_the_repository_rules() {
+    let mut state = team_state();
+    work_on(&mut state, "1.1", "claude-1");
+    let daemon = Daemon::new(&state, Some(agentbus_binary()));
+    daemon.configure("[limits]\nshare_answer_minutes = 60\n");
+    std::fs::create_dir_all(daemon.home.rules_dir()).unwrap();
+    std::fs::write(
+        daemon.home.rules_dir().join("team-agents.toml"),
+        "[limits]\nshare_answer_minutes = 1\n",
+    )
+    .unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    create_bus(&owner).await;
+    look(&mut owner).await;
+    look(&mut owner).await;
+
+    daemon.clock.advance(time::Duration::minutes(1));
+    look(&mut owner).await;
+
+    assert!(
+        matches!(share(&owner, "1.1#1"), Some(ShareState::Given { reminded: true, .. })),
+        "the rules file's one-minute period reminds the holder while the global sixty do not"
+    );
+}

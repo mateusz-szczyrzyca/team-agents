@@ -169,7 +169,7 @@ use super::notice::{AccountPausedNotice, Notice, NoticeContext, TaskWords, item_
 use super::notifier::Delivery;
 use super::questions;
 use super::questions::watch::{Report, Saves, Watcher};
-use super::recovery::{AfterCut, RecoveryError, after_cut, interrupted_status, open_round_of, recover_with};
+use super::recovery::{AfterCut, RecoveryError, after_cut, interrupted_status, open_round_of, recover_with_config};
 use super::settle::{Settled, limit_of, settle};
 use super::team::{AssignmentError, DoneNoticeError, NoticeRenderError, Why};
 use agent_runtime::process::error_chain;
@@ -1489,12 +1489,7 @@ impl Owner {
         // A command check a dead daemon left running is ended before any run is looked at: nothing runs without its daemon.
         self.recover_leftover_checks().await?;
         let now = Timestamp::now(&self.parts.clock)?;
-        let recovery = recover_with(
-            &mut self.parts.state,
-            now,
-            self.parts.settings.config.limits(),
-            self.parts.settings.config.restart().session,
-        )?;
+        let recovery = recover_with_config(&mut self.parts.state, now, &self.parts.settings.config)?;
         for task in &recovery.renewed {
             log_decision("restart", &task.as_str(), &"NewSession");
         }
@@ -4117,7 +4112,7 @@ impl Owner {
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
         let count = consecutive_turn_limits(found.member.session_runs());
         let session = found.member.runs().last().and_then(|run| run.session());
-        let limits = self.parts.settings.config.limits();
+        let limits = self.parts.settings.config_for(found.team.repo()).limits();
         let limit = limits.turn_limit_resumes;
         let next = match after_turn_limit(count, session, limits) {
             AfterTurnLimit::Resume => (TaskStatus::Queued, None),
@@ -4211,7 +4206,10 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when the task is gone or the state refuses the new session.
     fn begin_session_after_stop(&mut self, task: &TaskId, located: &Located) -> Result<(), OwnerError> {
-        let setting = self.parts.settings.config.restart().session;
+        let setting = self.parts.state.find_task(task).map_or_else(
+            || self.parts.settings.config.restart().session,
+            |found| self.parts.settings.config_for(found.team.repo()).restart().session,
+        );
         let round = open_round_of(&self.parts.state, task);
         let begins = self
             .parts
@@ -4245,12 +4243,13 @@ impl Owner {
     /// that a restart before the next run begins keeps them.
     fn climb(&mut self, task: &TaskId, role: Role, trouble: Trouble, count: u32) -> Result<Step, OwnerError> {
         let config = &self.parts.settings.config;
-        let member = self
+        let found = self
             .parts
             .state
             .find_task(task)
-            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?
-            .member;
+            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+        let member = found.member;
+        let limits = self.parts.settings.config_for(found.team.repo()).limits();
         let renewals = Renewals {
             used: member.renewals().map_or(0, agent_core::state::Renewals::used),
             allowed: config.replacement().new_sessions().get(),
@@ -4262,7 +4261,7 @@ impl Owner {
             member.last_session(),
             renewals,
             config.watchdog(),
-            config.limits(),
+            limits,
         );
         let renewed = match step {
             LadderStep::SameSession => Some(Step::SameSession),
@@ -5786,3 +5785,5 @@ fn question_watcher() -> (Option<Watcher>, Option<Saves>) {
 
 #[cfg(test)]
 mod records_tests;
+#[cfg(test)]
+mod rules_tests;

@@ -185,7 +185,10 @@ impl Owner {
     /// does but without a halt, so that the end of the run hands the task over (see [`Owner::hand_over_overdue`]). A run
     /// the human halts, or the daemon cut already, is left alone.
     pub(super) fn cut_overdue_round(&mut self, task: &TaskId) {
-        let limit = self.parts.settings.config.limits().round_minutes;
+        let limit = self.parts.state.find_task(task).map_or_else(
+            || self.parts.settings.config.limits().round_minutes,
+            |found| self.parts.settings.config_for(found.team.repo()).limits().round_minutes,
+        );
         if limit == 0
             || self.overdue_cuts.contains_key(task)
             || self.halts.contains_key(task)
