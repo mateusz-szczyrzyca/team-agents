@@ -1,0 +1,147 @@
+//! Repository-configured PR size exclusions replace the PR-1 defaults while configured test paths stay excluded.
+
+#[cfg(test)]
+mod size_exclude {
+    use std::path::Path;
+    use std::process::Command;
+
+    use agent_core::config::default_size_exclude;
+    use agent_core::repo_path::PathPatterns;
+    use agent_core::state::CommitId;
+    use agent_runtime::git::{CommitIdentity, Git, Revision};
+
+    fn git(repo: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+            .args(args)
+            .current_dir(repo)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.com")
+            .env("GIT_COMMITTER_NAME", "Fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.com")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {:?}", output.stderr);
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .trim_end_matches('\n')
+            .to_owned()
+    }
+
+    fn commit(repo: &Path) -> CommitId {
+        git(repo, &["add", "-A"]);
+        git(repo, &["commit", "-qm", "Fixture", "--allow-empty"]);
+        git(repo, &["rev-parse", "HEAD"]).parse().unwrap()
+    }
+
+    fn fixture() -> (tempfile::TempDir, Git, CommitId) {
+        let temp = tempfile::tempdir().unwrap();
+        git(temp.path(), &["init", "-q", "-b", "main"]);
+        let base = commit(temp.path());
+        let handle = Git::new(
+            temp.path().to_str().unwrap().parse().unwrap(),
+            CommitIdentity::new("Fixture".into(), "fixture@example.com".into(), None),
+        );
+        (temp, handle, base)
+    }
+
+    fn patterns(texts: &[&str]) -> PathPatterns {
+        PathPatterns::try_from(texts.iter().map(|text| text.parse().unwrap()).collect::<Vec<_>>()).unwrap()
+    }
+
+    fn write(repo: &Path, path: &str, lines: usize) {
+        let file = repo.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "line\n".repeat(lines)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn configured_size_exclude_replaces_the_pr1_defaults() {
+        let (temp, handle, base) = fixture();
+        write(temp.path(), "docs/guide.md", 20);
+        write(temp.path(), "src/a.rs", 5);
+        write(temp.path(), "tests/a.rs", 7);
+        write(temp.path(), "Cargo.lock", 9);
+        let head = commit(temp.path());
+        let count = handle
+            .pull_request_size_with_exclusions(
+                &Revision::Commit(base),
+                &head,
+                &PathPatterns::default(),
+                &patterns(&["docs/"]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(count, 21);
+    }
+
+    #[tokio::test]
+    async fn default_size_exclude_leaves_out_the_pr1_paths_at_any_depth() {
+        let (temp, handle, base) = fixture();
+        for (path, lines) in [
+            ("tests/a.rs", 3),
+            ("tests/deep/a.rs", 4),
+            ("sub/tests/a.rs", 5),
+            ("sub/deep/tests/a.rs", 6),
+            ("tests.rs", 7),
+            ("sub/deep/tests.rs", 8),
+            ("benches/a.rs", 9),
+            ("sub/deep/benches/a.rs", 10),
+            ("Cargo.lock", 11),
+            ("sub/Cargo.lock", 12),
+            ("a.snap", 13),
+            ("sub/a.snap", 14),
+            ("src/a.rs", 15),
+        ] {
+            write(temp.path(), path, lines);
+        }
+        let head = commit(temp.path());
+        let base = Revision::Commit(base);
+        let count = handle
+            .pull_request_size_with_exclusions(&base, &head, &PathPatterns::default(), &default_size_exclude())
+            .await
+            .unwrap();
+        assert_eq!(count, 15);
+        assert_eq!(handle.pull_request_size(&base, &head).await.unwrap(), 15);
+    }
+
+    #[tokio::test]
+    async fn size_exclude_and_configured_test_paths_are_both_left_out() {
+        let (temp, handle, base) = fixture();
+        write(temp.path(), "docs/guide.md", 20);
+        write(temp.path(), "src/a.rs", 5);
+        write(temp.path(), "src/a_tests.rs", 30);
+        let head = commit(temp.path());
+        let count = handle
+            .pull_request_size_with_exclusions(
+                &Revision::Commit(base),
+                &head,
+                &patterns(&["*_tests.rs"]),
+                &patterns(&["docs/"]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(count, 5);
+    }
+
+    #[tokio::test]
+    async fn size_exclude_without_a_slash_matches_a_file_name_at_any_depth() {
+        let (temp, handle, base) = fixture();
+        write(temp.path(), "root.log", 2);
+        write(temp.path(), "sub/a.log", 3);
+        write(temp.path(), "src/a.rs", 4);
+        let head = commit(temp.path());
+        let count = handle
+            .pull_request_size_with_exclusions(
+                &Revision::Commit(base),
+                &head,
+                &PathPatterns::default(),
+                &patterns(&["*.log"]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(count, 4);
+    }
+}

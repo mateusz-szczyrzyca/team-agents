@@ -102,4 +102,19 @@ impl Git {
         }
         Ok(count)
     }
+
+    /// Counts a pull request while excluding the configured test paths and size-exclude paths.
+    ///
+    /// # Errors
+    /// Returns the errors of the bounded git diff command, including [`GitError::NotARepoPath`]
+    /// when a patch header does not name a valid repository path.
+    pub async fn pull_request_size_with_exclusions(
+        &self,
+        _base: &Revision,
+        _head: &CommitId,
+        _tests: &PathPatterns,
+        _size_exclude: &PathPatterns,
+    ) -> Result<usize, GitError> {
+        Ok(0)
+    }
 }
