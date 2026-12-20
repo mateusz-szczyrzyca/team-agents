@@ -72,6 +72,8 @@ mod reminder;
 mod removal;
 #[cfg(test)]
 mod replacement_rules_tests;
+#[cfg(test)]
+mod repo_rules_tests;
 mod request_end;
 mod returned;
 mod round_limit;

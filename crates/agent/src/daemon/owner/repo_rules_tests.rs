@@ -1,0 +1,74 @@
+//! Two repositories in one configuration, the rules file of `team-agents` only: the decisions of a task or team of
+//! `team-agents` read its rules, and the same decisions for `other` keep the global configuration. Each test checks
+//! the repository of the task it asks about, so a lookup that falls back to the global configuration is seen.
+
+use agent_core::config::RepoName;
+use agent_core::decide::replacement::ReplacementMode;
+use agent_core::state::{Crew, Member, MergeMode, State, TaskListText, Team};
+
+use super::fixture::Daemon;
+use crate::fixtures::{at, normal, solo_state, task, team_id};
+
+/// The repository of the second team, which has no rules file.
+fn other() -> RepoName {
+    "other".parse().unwrap()
+}
+
+/// Two solo teams: `team-agents` with task 1 (`claude-1`) and `other` with task 5 (`claude-2`).
+fn two_repo_state() -> State {
+    let mut state = solo_state();
+    let crew = Crew::solo(Member::new(task(5), normal("claude-2"))).unwrap();
+    state
+        .insert_team(Team::new(
+            team_id(1),
+            other(),
+            at(0),
+            MergeMode::NoMerge,
+            TaskListText::new("Solo task.\n".to_owned()).unwrap(),
+            crew,
+        ))
+        .unwrap();
+    state
+}
+
+/// A daemon of [`two_repo_state`] whose configuration has a section for `other`, and whose rules file for
+/// `team-agents` holds `rules`.
+fn two_repos(rules: &str) -> Daemon {
+    let daemon = Daemon::new(&two_repo_state(), None);
+    daemon.append_config("\n[repos.other]\nbase_branch = \"main\"\ngate = [\"true\"]\n");
+    daemon.rules(rules);
+    daemon
+}
+
+// Rule: `[replacement] mode = "off"` in the rules of `team-agents` is the mode of its task; the task of `other` keeps
+// the global mode.
+#[tokio::test]
+async fn the_replacement_mode_of_a_task_is_the_one_of_its_repository() {
+    let daemon = two_repos("[replacement]\nmode = \"off\"\n");
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let global = owner.parts.settings.config.replacement().mode();
+
+    assert_ne!(global, ReplacementMode::Off, "the global configuration keeps the ladder");
+    assert_eq!(owner.replacement_of_task(&task(1)).unwrap().mode(), ReplacementMode::Off);
+    assert_eq!(owner.replacement_of_task(&task(5)).unwrap().mode(), global);
+}
+
+// Rule: `[workers]` of `team-agents` is the worker settings of its team; the team of `other` keeps the global ones
+// in every key the owner reads: the tries, the seconds, the steps per task and the gate triage.
+#[tokio::test]
+async fn the_worker_settings_of_a_team_are_the_ones_of_its_repository() {
+    let daemon = two_repos("[workers]\ntries = 3\nseconds = 120\nsteps_per_task = 4\ngate_triage = false\n");
+    let (owner, _sinks) = daemon.bare_owner().await;
+    let global = owner.parts.settings.config.workers().clone();
+
+    let ours = owner.worker_settings_of(&team_id(0));
+    assert_eq!(
+        (ours.tries(), ours.seconds(), ours.steps_per_task(), ours.gate_triage()),
+        (3, 120, 4, false)
+    );
+    let theirs = owner.worker_settings_of(&team_id(1));
+    assert_eq!(
+        (theirs.tries(), theirs.seconds(), theirs.steps_per_task(), theirs.gate_triage()),
+        (global.tries(), global.seconds(), global.steps_per_task(), global.gate_triage())
+    );
+}
