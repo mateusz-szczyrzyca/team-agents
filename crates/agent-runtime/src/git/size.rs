@@ -35,11 +35,12 @@ impl Git {
     /// Uses the destination path for a changed file and the original path for a deleted file.
     /// Changed paths and renames are discovered first, filtered with `PathPattern` semantics, and only the
     /// remaining paths are diffed, so excluded files never reach the patch output. Every rename is diffed,
-    /// including `R100`, because git's similarity score ignores line order.
+    /// including `R100`, because git's similarity score ignores line order. Changed-path names that are not
+    /// UTF-8 or not repository paths are skipped, so an excluded file with such a name does not fail the count.
     ///
     /// # Errors
     /// Returns the errors of the bounded git commands, including [`GitError::NotARepoPath`]
-    /// when a path or patch header does not name a valid repository path.
+    /// when a patch header does not name a valid repository path.
     pub async fn pull_request_size_with_exclusions(
         &self,
         base: &Revision,
@@ -195,7 +196,8 @@ fn is_excluded(path: &RepoPath, tests: &PathPatterns, size_exclude: &PathPattern
     tests.matches(path) || size_exclude.matches(path)
 }
 
-/// Reads the NUL-separated output of `git diff --name-status -M -z`.
+/// Reads the NUL-separated output of `git diff --name-status -M -z`, skipping entries whose paths are not
+/// valid UTF-8 repository paths.
 fn parse_changed_paths(operation: GitOperation, bytes: &[u8]) -> Result<Vec<ChangedPath>, GitError> {
     let mut tokens = bytes.split(|byte| *byte == 0).filter(|token| !token.is_empty());
     let mut entries = Vec::new();
@@ -207,33 +209,42 @@ fn parse_changed_paths(operation: GitOperation, bytes: &[u8]) -> Result<Vec<Chan
         let entry = match status.split_first() {
             Some((b'A' | b'M' | b'T' | b'D' | b'U' | b'X' | b'B', [])) => {
                 let path = tokens.next().ok_or_else(unexpected)?;
-                ChangedPath::Single(changed_path(operation, path)?)
+                changed_path(path).map(ChangedPath::Single)
             }
             Some((b'R', score)) if score.iter().all(u8::is_ascii_digit) => {
                 let from = tokens.next().ok_or_else(unexpected)?;
                 let to = tokens.next().ok_or_else(unexpected)?;
-                ChangedPath::Rename {
-                    from: changed_path(operation, from)?,
-                    to: changed_path(operation, to)?,
+                match (changed_path(from), changed_path(to)) {
+                    (Some(from), Some(to)) => Some(ChangedPath::Rename { from, to }),
+                    _ => None,
                 }
             }
             Some((b'C', score)) if score.iter().all(u8::is_ascii_digit) => {
                 let from = tokens.next().ok_or_else(unexpected)?;
                 let to = tokens.next().ok_or_else(unexpected)?;
-                ChangedPath::Copy {
-                    from: changed_path(operation, from)?,
-                    to: changed_path(operation, to)?,
+                match (changed_path(from), changed_path(to)) {
+                    (Some(from), Some(to)) => Some(ChangedPath::Copy { from, to }),
+                    _ => None,
                 }
             }
             _ => return Err(unexpected()),
         };
-        entries.push(entry);
+        if let Some(entry) = entry {
+            entries.push(entry);
+        }
     }
     Ok(entries)
 }
 
-/// A path token of `git diff --name-status -z` as a [`RepoPath`].
-fn changed_path(operation: GitOperation, bytes: &[u8]) -> Result<RepoPath, GitError> {
-    let text = String::from_utf8(bytes.to_vec()).map_err(|source| GitError::NotUtf8 { operation, source })?;
-    RepoPath::try_from(text).map_err(|source| GitError::NotARepoPath { operation, source })
+/// A path token of `git diff --name-status -z` as a [`RepoPath`], or `None` when git printed a name that is
+/// not UTF-8 or not a repository path.
+///
+/// Such a name cannot match a UTF-8 `PathPattern`; skipping it keeps an excluded file with such a name from
+/// failing the count. The `a_non_utf8_file_name_is_skipped` test pins that choice.
+fn changed_path(bytes: &[u8]) -> Option<RepoPath> {
+    // Git prints file names as bytes; a non-UTF-8 name cannot be a RepoPath or match a UTF-8 PathPattern.
+    let Ok(text) = String::from_utf8(bytes.to_vec()) else {
+        return None;
+    };
+    RepoPath::try_from(text).ok()
 }
