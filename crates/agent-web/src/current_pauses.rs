@@ -112,9 +112,7 @@ pub(crate) fn settings_reason(error: &SettingsError) -> &'static str {
         SettingsError::Read { .. } => "a configuration file cannot be read",
         SettingsError::NotUtf8 { .. } => "a configuration file is not UTF-8 text",
         SettingsError::TooLarge { .. } => "a configuration file is too large",
-        SettingsError::Config { .. } => {
-            "agents.toml is not a valid configuration, or a repository rules file is not"
-        }
+        SettingsError::Config { .. } => "agents.toml is not a valid configuration, or a repository rules file is not",
         SettingsError::InvalidRulesFile { .. } | SettingsError::InvalidRulesFileName { .. } => {
             "a rules file is not named after a repository"
         }

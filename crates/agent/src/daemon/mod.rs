@@ -499,10 +499,10 @@ async fn run_with_rng_and_log_layer(
     installed_log_layer: Option<HistoryLayer>,
 ) -> Result<(), DaemonError> {
     let store = open_store(&setup.home).await?;
-    let loaded = Settings::load_with_config_and_rules_text(&setup.home).await?;
-    write_run_config_copy(&setup.home, &loaded.config_text).await?;
-    write_run_config_rules(&setup.home, &loaded.rules).await?;
-    let settings = Arc::new(loaded.settings);
+    let (loaded, config_text, rules) = Settings::load_with_config_and_rules_text(&setup.home).await?;
+    write_run_config_copy(&setup.home, &config_text).await?;
+    write_run_config_rules(&setup.home, &rules).await?;
+    let settings = Arc::new(loaded);
     let log_layer = daemon_log_layer(&settings, &setup, installed_log_layer);
     let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(log_layer.clone()).into();
     let daemon_texts = load_daemon_texts(&setup, &settings).await?;

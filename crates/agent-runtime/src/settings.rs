@@ -26,17 +26,6 @@ pub struct Settings {
     pub secrets: Secrets,
 }
 
-/// The settings of a home and the exact texts of `agents.toml` and the rules files that were parsed.
-#[derive(Debug)]
-pub struct LoadedSettings {
-    /// The loaded settings.
-    pub settings: Settings,
-    /// The exact text of `agents.toml`.
-    pub config_text: String,
-    /// The exact text of each rules file, by repository.
-    pub rules: BTreeMap<RepoName, String>,
-}
-
 /// Why the settings of a home cannot be used.
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
@@ -201,17 +190,18 @@ impl Settings {
     /// # Errors
     /// The same [`SettingsError`] variants as [`Settings::load`].
     pub async fn load_with_config_text(home: &Home) -> Result<(Self, String), SettingsError> {
-        let loaded = Self::load_with_config_and_rules_text(home).await?;
-        Ok((loaded.settings, loaded.config_text))
+        let (settings, config_text, _) = Self::load_with_config_and_rules_text(home).await?;
+        Ok((settings, config_text))
     }
 
-    /// Reads `agents.toml`, its rules files and `secrets.toml` of `home`, and returns the settings and the exact texts
-    /// of `agents.toml` and the rules files that were parsed, so the daemon can copy them for its runs without reading
-    /// the files again.
+    /// Reads `agents.toml`, its rules files and `secrets.toml` of `home`, and returns the settings with the exact
+    /// texts of `agents.toml` and the rules files that were parsed, so the daemon can copy them for its runs.
     ///
     /// # Errors
     /// The same [`SettingsError`] variants as [`Settings::load`].
-    pub async fn load_with_config_and_rules_text(home: &Home) -> Result<LoadedSettings, SettingsError> {
+    pub async fn load_with_config_and_rules_text(
+        home: &Home,
+    ) -> Result<(Self, String, BTreeMap<RepoName, String>), SettingsError> {
         let config_path = home.config_file();
         let config_file =
             read_text(&config_path, MAX_CONFIG_BYTES)
@@ -246,11 +236,7 @@ impl Settings {
                 path: secrets_path,
                 source,
             })?;
-        Ok(LoadedSettings {
-            settings: Self { config, secrets },
-            config_text: config_file.text,
-            rules,
-        })
+        Ok((Self { config, secrets }, config_file.text, rules))
     }
 }
 
@@ -278,21 +264,15 @@ fn config_error_path(config_path: &Path, rules_dir: &Path, error: &ConfigError) 
 async fn read_run_rules(home: &Home) -> Result<(BTreeMap<RepoName, String>, PathBuf), SettingsError> {
     let copy_dir = home.run_config_rules_dir();
     match read_rules_dir(&copy_dir).await {
-        Ok(Some(rules)) => Ok((rules, copy_dir)),
-        Ok(None) => {
-            let home_dir = home.rules_dir();
-            let rules = read_rules_dir(&home_dir).await?.unwrap_or_default();
-            Ok((rules, home_dir))
-        }
+        Ok(Some(rules)) => return Ok((rules, copy_dir)),
+        Ok(None) => {}
         Err(SettingsError::Read { path, source })
-            if path == copy_dir && source.kind() == std::io::ErrorKind::PermissionDenied =>
-        {
-            let home_dir = home.rules_dir();
-            let rules = read_rules_dir(&home_dir).await?.unwrap_or_default();
-            Ok((rules, home_dir))
-        }
-        Err(error) => Err(error),
+            if path == copy_dir && source.kind() == std::io::ErrorKind::PermissionDenied => {}
+        Err(error) => return Err(error),
     }
+    let home_dir = home.rules_dir();
+    let rules = read_rules_dir(&home_dir).await?.unwrap_or_default();
+    Ok((rules, home_dir))
 }
 
 /// Reads every `.toml` file of `directory` as the rules file of the repository named by its stem; `None` when the
@@ -310,11 +290,10 @@ async fn read_rules_dir(directory: &Path) -> Result<Option<BTreeMap<RepoName, St
     let mut rules = BTreeMap::new();
     for path in paths {
         let repo = repo_name_from_rules_path(&path)?;
-        let Some(file) = read_text(&path, MAX_CONFIG_BYTES).await? else {
-            // The file vanished between listing the directory and reading it: there is no rule to load.
-            continue;
-        };
-        rules.insert(repo, file.text);
+        // A file that vanished between listing and reading has no rule to load.
+        if let Some(file) = read_text(&path, MAX_CONFIG_BYTES).await? {
+            rules.insert(repo, file.text);
+        }
     }
     Ok(Some(rules))
 }
@@ -345,22 +324,17 @@ pub(crate) async fn list_rules_files(directory: &Path) -> std::io::Result<Option
         Err(source) => return Err(source),
     };
     let mut paths = Vec::new();
-    loop {
-        let entry = match entries.next_entry().await {
-            Ok(Some(entry)) => entry,
-            Ok(None) => break,
-            Err(source) => return Err(source),
-        };
+    while let Some(entry) = entries.next_entry().await? {
         let path = entry.path();
-        if path.extension() != Some(OsStr::new("toml")) {
+        if path.extension() == Some(OsStr::new("toml")) {
+            paths.push(path);
+        } else {
             tracing::warn!(
                 event = agent_core::log::LogEvent::RulesEntryIgnored.as_str(),
                 path = %path.display(),
                 "ignoring a rules entry that is not a .toml file"
             );
-            continue;
         }
-        paths.push(path);
     }
     paths.sort();
     Ok(Some(paths))
@@ -376,15 +350,15 @@ fn list_rules_files_sync(directory: &Path) -> std::io::Result<Option<Vec<PathBuf
     let mut paths = Vec::new();
     for entry in entries {
         let path = entry?.path();
-        if path.extension() != Some(OsStr::new("toml")) {
+        if path.extension() == Some(OsStr::new("toml")) {
+            paths.push(path);
+        } else {
             tracing::warn!(
                 event = agent_core::log::LogEvent::RulesEntryIgnored.as_str(),
                 path = %path.display(),
                 "ignoring a rules entry that is not a .toml file"
             );
-            continue;
         }
-        paths.push(path);
     }
     paths.sort();
     Ok(Some(paths))
