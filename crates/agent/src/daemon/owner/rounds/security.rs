@@ -320,13 +320,7 @@ impl Owner {
                     source,
                 })?;
             replace_text_file(&directory.join(SECURITY_DOCUMENT), &document.text, 0o600).await?;
-            let previous_task = self
-                .parts
-                .state
-                .team(team)
-                .and_then(|team| team.item(id))
-                .and_then(|item| item.security.as_ref())
-                .and_then(|check| check.task.clone());
+            let previous_task = self.previous_checker_task(team, id);
             let mut state = self.parts.state.clone();
             for member in prepared.members() {
                 state.add_reviewer(team, member.clone().with_role(Role::Security))?;
@@ -375,6 +369,18 @@ impl Owner {
         }
     }
 
+    /// The checker task of the item's current security check, if it has one.
+    fn previous_checker_task(&self, team: &TeamId, id: ItemId) -> Option<TaskId> {
+        self.parts
+            .state
+            .team(team)?
+            .item(id)?
+            .security
+            .as_ref()?
+            .task
+            .clone()
+    }
+
     /// The round of the approved item `id` of `team`, which waits for its security check.
     fn security_round_of(&self, team: &TeamId, id: ItemId) -> Result<RoundId, PublishError> {
         self.parts
@@ -399,6 +405,7 @@ impl Owner {
         let Some(pulls) = self.pulls.clone() else {
             return Ok(());
         };
+        let previous_task = self.previous_checker_task(unreadable.team, unreadable.id);
         let mut prepared = Prepared::default();
         let result = async {
             self.prepare_reviewer(git, lead, checker, unreadable.tip, now, &mut prepared)
@@ -415,6 +422,7 @@ impl Owner {
             for member in prepared.members() {
                 state.add_reviewer(unreadable.team, member.clone().with_role(Role::Security))?;
             }
+            stop_replaced_checker(&mut state, previous_task, &task)?;
             state
                 .team_mut(unreadable.team)
                 .ok_or(PublishError::Lost)?
