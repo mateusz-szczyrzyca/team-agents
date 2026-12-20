@@ -4132,7 +4132,7 @@ impl Owner {
     ) -> Result<(TaskStatus, Option<Notice>), OwnerError> {
         // `[replacement] mode = "off"` of the task's repository: the task fails and the human decides, as before the
         // ladder took declared failures.
-        if self.parts.settings.config.replacement().mode() == ReplacementMode::Off {
+        if self.replacement_of_task(task)?.mode() == ReplacementMode::Off {
             return Ok((TaskStatus::Failed, Some(notice)));
         }
         let count = self

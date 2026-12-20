@@ -218,8 +218,7 @@ impl Owner {
     /// Runs automatic assignment from the normal owner look.
     pub(super) async fn look_at_worker_steps(&mut self, team: &TeamId) -> Result<(), OwnerError> {
         // The bound belongs to the repository the team works on: its rules file holds its own steps per task.
-        if self.parts.settings.config.workers().steps_per_task() == 0
-            || self.parts.settings.config.worker_agents().is_empty()
+        if self.worker_settings_of(team).steps_per_task() == 0 || self.parts.settings.config.worker_agents().is_empty()
         {
             return Ok(());
         }
@@ -230,8 +229,7 @@ impl Owner {
 
     /// Gives at most one eligible step of each holder to a worker during this look.
     pub(super) async fn give_worker_steps(&mut self, team: &TeamId, dispatcher: &Program) -> Result<(), OwnerError> {
-        if self.parts.settings.config.workers().steps_per_task() == 0
-            || self.parts.settings.config.worker_agents().is_empty()
+        if self.worker_settings_of(team).steps_per_task() == 0 || self.parts.settings.config.worker_agents().is_empty()
         {
             return Ok(());
         }
@@ -312,7 +310,7 @@ impl Owner {
         let refused: RefusedSteps = load(&refused_path, |text| serde_json::from_str(text)).await?;
         let default_paths = PathPatterns::default();
         let repo = self.parts.settings.config.repo(&holder.repo);
-        let steps_per_task = self.parts.settings.config.workers().steps_per_task();
+        let steps_per_task = self.worker_settings_of(&holder.team).steps_per_task();
         let Some(id) = worker_steps::next_assignment_with_paths(
             &plan,
             &source,
