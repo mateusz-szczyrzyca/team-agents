@@ -1,7 +1,7 @@
 //! Bounded answer deadline for investigator requests.
 
 /// Investigation answer policy; old configurations use thirty minutes.
-#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Investigations {
     /// Validated whole minutes, in `10..=1440`.

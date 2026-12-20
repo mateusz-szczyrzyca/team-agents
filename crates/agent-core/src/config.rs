@@ -40,6 +40,7 @@ mod split;
 pub use split::Split;
 mod control;
 mod review_count;
+mod rules;
 mod sandbox;
 mod secrets;
 #[cfg(test)]
@@ -54,6 +55,7 @@ mod worker_step_config_tests;
 pub use control::Control;
 pub use replacement::Replacement;
 pub use review_count::{ReviewCount, ReviewCountError};
+pub use rules::RepoConfigs;
 pub use sandbox::{InvalidSandboxMode, Sandbox, SandboxMode, SandboxPath, SandboxPathError, SandboxPathKey};
 pub use verify::{Census, Verify};
 
@@ -314,6 +316,46 @@ pub enum ConfigError {
         /// The name that is listed twice.
         name: AgentName,
     },
+    /// A rules file sets a section or key that stays machine-wide.
+    #[error("rules/{repo}.toml sets {key}, which is machine-wide")]
+    RulesMachineWide {
+        /// The repository whose rules file sets it.
+        repo: RepoName,
+        /// The section and key, such as `[limits] runs_per_agent`.
+        key: String,
+    },
+    /// A `[repo]` key is set in both `agents.toml` and the repository's rules file.
+    #[error("rules/{repo}.toml sets {key} in [repo], which [repos.{repo}] of agents.toml also sets")]
+    RulesTwice {
+        /// The repository whose rules file sets it again.
+        repo: RepoName,
+        /// The key of `[repo]` that is set in both places.
+        key: String,
+    },
+    /// A rules file exists for a repository that `agents.toml` does not configure.
+    #[error("rules/{repo}.toml names a repository with no [repos.{repo}] table in agents.toml")]
+    RulesUnknownRepo {
+        /// The repository named by the rules file.
+        repo: RepoName,
+    },
+    /// A rules file is not valid TOML or not a valid subset of `agents.toml`.
+    #[error("invalid rules file rules/{repo}.toml")]
+    RulesParse {
+        /// The repository whose rules file is invalid.
+        repo: RepoName,
+        /// What the parser or the subset check refused, boxed to keep [`ConfigError`] small.
+        #[source]
+        source: Box<toml::de::Error>,
+    },
+    /// A rules file sets a value that configuration validation refuses.
+    #[error("invalid rules file rules/{repo}.toml")]
+    RulesInvalid {
+        /// The repository whose rules file is invalid.
+        repo: RepoName,
+        /// The validation error caused by the rules file, boxed to keep [`ConfigError`] small.
+        #[source]
+        source: Box<ConfigError>,
+    },
 }
 
 /// One agent of `[agents.NAME]`: a normal agent or a worker, which of the two the lists of `[tiers]` say.
@@ -386,7 +428,7 @@ pub struct InvestigatorConfig {
 
 /// One repository of `[repos.NAME]`: what the harness needs to know to work on it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(from = "RawRepoConfig")]
+#[serde(try_from = "RawRepoConfig")]
 pub struct RepoConfig {
     /// Release files owned by the harness for per-item rounds; absent by default.
     pub release: Option<Release>,
@@ -429,16 +471,18 @@ pub struct Release {
 
 /// What `[repos.NAME]` says in the file: [`RepoConfig`] before the switch of the table `checks` is told apart from its
 /// lists.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawRepoConfig {
     /// See [`RepoConfig::release`].
     #[serde(default)]
     release: Option<Release>,
-    /// See [`RepoConfig::base_branch`].
-    base_branch: BranchName,
-    /// See [`RepoConfig::gate`].
-    gate: CommandLine,
+    /// See [`RepoConfig::base_branch`]; required after the rules overlay.
+    #[serde(default)]
+    base_branch: Option<BranchName>,
+    /// See [`RepoConfig::gate`]; required after the rules overlay.
+    #[serde(default)]
+    gate: Option<CommandLine>,
     /// See [`RepoConfig::gate_timeout_minutes`].
     #[serde(default = "default_gate_timeout")]
     gate_timeout_minutes: Minutes,
@@ -451,7 +495,7 @@ struct RawRepoConfig {
 }
 
 /// `[repos.NAME.checks]` as the file has it: the three lists of [`Checks`] and the switch of the early refusal.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 struct RawChecks {
     /// See [`Checks::test_paths`].
@@ -489,8 +533,20 @@ impl Default for RawChecks {
     }
 }
 
-impl From<RawRepoConfig> for RepoConfig {
-    fn from(raw: RawRepoConfig) -> Self {
+/// Why a `[repos.NAME]` table has no [`RepoConfig`]: a key that must be set after the rules overlay is absent.
+#[derive(Debug, thiserror::Error)]
+#[error("missing field `{key}` in a [repos.NAME] table")]
+struct MissingRepoKey {
+    /// The required key that is absent.
+    key: &'static str,
+}
+
+impl TryFrom<RawRepoConfig> for RepoConfig {
+    type Error = MissingRepoKey;
+
+    fn try_from(raw: RawRepoConfig) -> Result<Self, Self::Error> {
+        let base_branch = raw.base_branch.ok_or(MissingRepoKey { key: "base_branch" })?;
+        let gate = raw.gate.ok_or(MissingRepoKey { key: "gate" })?;
         let commit_guard = raw
             .checks
             .as_ref()
@@ -504,10 +560,10 @@ impl From<RawRepoConfig> for RepoConfig {
             .as_ref()
             .map_or_else(PathPatterns::default, |checks| checks.worker_paths.clone());
         let worker_checklist = raw.checks.as_ref().and_then(|checks| checks.worker_checklist.clone());
-        Self {
-            base_branch: raw.base_branch,
+        Ok(Self {
+            base_branch,
             release: raw.release,
-            gate: raw.gate,
+            gate,
             gate_timeout_minutes: raw.gate_timeout_minutes,
             checks: raw.checks.map(|checks| Checks {
                 test_paths: checks.test_paths,
@@ -519,7 +575,7 @@ impl From<RawRepoConfig> for RepoConfig {
             worker_checklist,
             publication: raw.publication,
             worker_paths,
-        }
+        })
     }
 }
 
@@ -1404,7 +1460,7 @@ pub struct Web {
 /// ```compile_fail
 /// let config = agent_core::config::Config { language: Default::default() };
 /// ```
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
     /// The language of the texts only the human reads.
     language: Language,
@@ -1623,9 +1679,9 @@ struct RawConfig {
     /// See [`Config::web`].
     #[serde(default)]
     web: Web,
-    /// The `[repos.NAME]` tables.
+    /// The `[repos.NAME]` tables, before the keys required after the rules overlay are checked.
     #[serde(default)]
-    repos: BTreeMap<RepoName, RepoConfig>,
+    repos: BTreeMap<RepoName, RawRepoConfig>,
     /// See [`Config::serena`].
     #[serde(default)]
     serena: SerenaSettings,
@@ -1692,6 +1748,7 @@ impl RawConfig {
             web,
             repos,
         } = self;
+        let repos = check_repos(repos)?;
         check_plan(&plan)?;
         commit_reminder.check()?;
         check_snapshot(&snapshot)?;
@@ -1754,6 +1811,22 @@ impl RawConfig {
             repos,
         })
     }
+}
+
+/// Checks that every repository has the keys required after the rules overlay and builds its [`RepoConfig`].
+fn check_repos(repos: BTreeMap<RepoName, RawRepoConfig>) -> Result<BTreeMap<RepoName, RepoConfig>, ConfigError> {
+    repos
+        .into_iter()
+        .map(|(name, raw)| {
+            let repo = RepoConfig::try_from(raw).map_err(|error| {
+                ConfigError::Parse(<toml::de::Error as serde::de::Error>::custom(format!(
+                    "missing field `{}` in a [repos.{name}] table",
+                    error.key
+                )))
+            })?;
+            Ok((name, repo))
+        })
+        .collect()
 }
 
 /// Checks the `context`, `output` and `capabilities` of every agent and investigator, agents first, name by name.
@@ -1951,6 +2024,16 @@ impl Config {
         toml::from_str::<RawConfig>(text)
             .map_err(ConfigError::Parse)?
             .validate()
+    }
+
+    /// Parses `agents.toml` and lays the rules file of each repository over it.
+    ///
+    /// # Errors
+    /// Any error of [`Config::from_toml_str`] or a rules-file refusal: [`ConfigError::RulesMachineWide`],
+    /// [`ConfigError::RulesTwice`], [`ConfigError::RulesUnknownRepo`], [`ConfigError::RulesParse`] or
+    /// [`ConfigError::RulesInvalid`].
+    pub fn for_repos(text: &str, rules: &BTreeMap<RepoName, String>) -> Result<RepoConfigs, ConfigError> {
+        rules::for_repos(text, rules)
     }
 
     /// The language of the texts only the human reads.

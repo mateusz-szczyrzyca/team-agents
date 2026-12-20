@@ -19,7 +19,7 @@ impl Default for Split {
 }
 
 /// Configuration boundary retaining the unit separately from the copyable policy.
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Settings {
     /// Maximum amount in the configured unit; zero disables comparison.

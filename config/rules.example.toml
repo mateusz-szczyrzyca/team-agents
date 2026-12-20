@@ -1,0 +1,3 @@
+# rules/<repo>.toml — project keys for one repository: copy to $AGENTS_HOME/rules/<repo>.toml.
+# [repo]
+# gate = ["make", "gate"]
