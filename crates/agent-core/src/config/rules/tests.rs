@@ -485,6 +485,21 @@ fn an_invalid_repo_release_value_is_refused_naming_the_rules_file() {
 }
 
 #[test]
+fn a_partial_repo_release_with_no_base_release_table_is_refused_for_the_rules_file() {
+    let error = Config::for_repos(
+        BASE,
+        &rules(&[("a", "[repo.release]\nwhatsnew = \"WhatsNew.md\"\n")]),
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesParse { repo, .. } if *repo == repo_name("a")),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("rules/a.toml"), "{error}");
+}
+
+#[test]
 fn an_oversized_rules_file_is_refused_with_the_too_large_cause() {
     let oversized = "#".repeat(MAX_CONFIG_BYTES + 1);
     let error = Config::for_repos(BASE, &rules(&[("a", &oversized)])).unwrap_err();
