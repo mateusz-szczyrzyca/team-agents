@@ -1314,6 +1314,10 @@ mod split_refusal_rules_tests;
 mod split_rules_tests;
 
 #[cfg(test)]
+#[path = "rounds/tests/plan_prompt_rules.rs"]
+mod plan_prompt_rules_tests;
+
+#[cfg(test)]
 #[path = "rounds/tests/worker_checklist_rules.rs"]
 mod worker_checklist_rules_tests;
 
