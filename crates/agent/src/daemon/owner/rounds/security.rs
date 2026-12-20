@@ -60,7 +60,7 @@ struct Unreadable<'a> {
 impl Owner {
     /// Starts security checks of approved items whose reviewed tip has no verdict.
     pub(super) async fn ask_security_checks(&mut self, team: &TeamId, look: &mut Look) -> Result<(), PublishError> {
-        let policy = self.parts.settings.config.security().check();
+        let policy = self.config_for_team(team).security().check();
         if policy == SecurityCheck::Off {
             return Ok(());
         }
@@ -73,7 +73,7 @@ impl Owner {
             };
             let touches = match policy {
                 SecurityCheck::Paths if self.some_check_undecided(team, &items, &tip) => {
-                    self.touches_security_paths(&git, &self.base_branch(&lead.repo)?, &tip)
+                    self.touches_security_paths(team, &git, &self.base_branch(&lead.repo)?, &tip)
                         .await?
                 }
                 SecurityCheck::Paths | SecurityCheck::Always | SecurityCheck::Off => true,
@@ -146,7 +146,7 @@ impl Owner {
                 refused_provider: None,
             });
         }
-        let patience = self.parts.settings.config.review().replace_after_minutes.as_duration();
+        let patience = self.config_for_team(team).review().replace_after_minutes.as_duration();
         let lead = self
             .parts
             .state
@@ -280,7 +280,7 @@ impl Owner {
             .store
             .home()
             .root()
-            .join(self.parts.settings.config.security().document());
+            .join(self.config_for_team(team).security().document());
         let document = match read_text_file(&source, DOCUMENT_BYTES).await {
             Ok(Some(document)) => document,
             Ok(None) => {
@@ -481,12 +481,18 @@ impl Owner {
     }
 
     /// Whether the diff of `tip` against the base branch `base` touches a path of `[security] paths`.
-    async fn touches_security_paths(&self, git: &Git, base: &BranchName, tip: &CommitId) -> Result<bool, PublishError> {
+    async fn touches_security_paths(
+        &self,
+        team: &TeamId,
+        git: &Git,
+        base: &BranchName,
+        tip: &CommitId,
+    ) -> Result<bool, PublishError> {
         let merge_base = git
             .merge_base(&Revision::RemoteBranch(base.clone()), &Revision::Commit(tip.clone()))
             .await?;
         let changed = git.changed_between(&merge_base, tip).await?;
-        let patterns = self.parts.settings.config.security().paths();
+        let patterns = self.config_for_team(team).security().paths();
         Ok(changed.iter().any(|path| patterns.matches(path)))
     }
 
@@ -496,7 +502,7 @@ impl Owner {
         team: &TeamId,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
-        if self.parts.settings.config.security().check() == SecurityCheck::Off {
+        if self.config_for_team(team).security().check() == SecurityCheck::Off {
             return Ok(());
         }
         let tasks: Vec<_> = self
@@ -523,10 +529,14 @@ impl Owner {
 
     /// Recovers security wake-ups of every team before startup schedules their runs.
     pub(in crate::daemon::owner) async fn recover_security_checks(&mut self) -> Result<(), OwnerError> {
-        if self.parts.settings.config.security().check() == SecurityCheck::Off {
-            return Ok(());
-        }
-        let teams: Vec<_> = self.parts.state.teams().iter().map(|team| team.id().clone()).collect();
+        let teams: Vec<_> = self
+            .parts
+            .state
+            .teams()
+            .iter()
+            .filter(|team| self.config_for_team(team.id()).security().check() != SecurityCheck::Off)
+            .map(|team| team.id().clone())
+            .collect();
         for team in teams {
             let mut look = Look::default();
             self.resume_security_checks(&team, &mut look)?;

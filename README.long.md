@@ -823,11 +823,14 @@ repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
 rules files at its start, validates them strictly and builds each repository's effective configuration by laying them
 over `agents.toml` key by key; a home without `rules/` behaves as before. A change takes effect when the daemon is
 restarted. Today the `[repo]` keys take effect through the global configuration, `[plan] check_refuse` takes effect in
-`_delegation-check` for a plan in that repository's worktree, and the `[limits]` project keys, `[restart] session` and
-`[session] max_context` take effect for the repository's teams, tasks and runs: rounds, lead shifts, idle teams and
-runs, wake-ups, shares, turn limits, restarts, session bounds, `max_turns`, and the dashboard and `agent status`
-lead-shift display. The other project keys are accepted and validated but not used by daemon decisions yet. A
-sandboxed run in `writes` or `full` mode cannot create, change or remove files
+`_delegation-check` for a plan in that repository's worktree, the `[review]`, `[merge]`, `[publish]`, `[findings]` and
+project keys of `[security]` (`check`, `paths` and `document`) take effect in daemon decisions for that repository's
+teams, and the `[limits]` project keys, `[restart] session` and `[session] max_context` take effect for the
+repository's teams, tasks and runs: rounds, lead shifts, idle teams and runs, wake-ups, shares, turn limits, restarts,
+session bounds, `max_turns`, and the dashboard and `agent status` lead-shift display. Security checker selection from
+`[security] agents` stays machine-wide, and a repository without a rules file keeps the global defaults in
+`agents.toml`. The other project keys are accepted and validated but not used by daemon decisions yet. A sandboxed run
+in `writes` or `full` mode cannot create, change or remove files
 under `rules/` or `run-config/rules/`, even when `[sandbox] extra_writable` names them; in `full` mode it can read the
 copies under `run-config/rules/` but not `rules/`. See [`docs/configuration.md`](docs/configuration.md#project-rules).
 

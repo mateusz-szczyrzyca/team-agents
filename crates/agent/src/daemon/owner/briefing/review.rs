@@ -185,7 +185,7 @@ impl Owner {
             .and_then(Round::item)
             .and_then(|id| found.team.item(id));
         let setting = ReviewSetting {
-            limit: self.parts.settings.config.review().fix_passes,
+            limit: self.parts.settings.config_for(found.team.repo()).review().fix_passes,
             zone: &self.parts.zone,
             waits_for_human: waits_for_human(self.held_for_the_human(task), why),
         };
