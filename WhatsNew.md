@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.401.0 — 20.12.2026 — PR #1045
+
+### New features
+- [agent] Review, merge, publication, findings and security decisions of a team use the effective configuration of its repository from `rules/<repo>.toml`: the keys of `[review]`, `[merge]`, `[publish]`, `[findings]` and the project keys of `[security]` (`check`, `paths` and `document`) can differ per repository; `[security] agents` stays machine-wide and a repository without a rules file keeps the settings in `agents.toml`.
+
 ## agent 0.400.0 · agent-runtime 0.276.0 · agent-web 0.153.0 — 20.12.2026 — PR #1044
 
 ### New features

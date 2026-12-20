@@ -1,2 +1,0 @@
-### New features
-- [agent] Review, merge, publication, findings and security decisions of a team use the effective configuration of its repository from `rules/<repo>.toml`: the keys of `[review]`, `[merge]`, `[publish]`, `[findings]` and the project keys of `[security]` (`check`, `paths` and `document`) can differ per repository; `[security] agents` stays machine-wide and a repository without a rules file keeps the settings in `agents.toml`.
