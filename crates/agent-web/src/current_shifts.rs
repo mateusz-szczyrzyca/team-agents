@@ -58,7 +58,7 @@ fn body(html: &mut Html, state: &State, config: &Config, now: Timestamp, zone: Z
             .limits()
             .lead_shift_minutes
     };
-    if state.teams().iter().all(|team| limit_for(team) == 0) {
+    if config.limits().lead_shift_minutes == 0 && state.teams().iter().all(|team| limit_for(team) == 0) {
         html.raw("<p>")
             .text("Shifts are off (lead_shift_minutes = 0).")
             .raw("</p>");
