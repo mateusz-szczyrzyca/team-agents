@@ -1052,8 +1052,28 @@ impl Owner {
         self.repo_config_of(team).workers().clone()
     }
 
-    /// The configuration of the repository `team` works on: its rules file laid over the global configuration; the
-    /// global configuration when the state no longer holds `team`, whose work is then over anyway.
+    /// The `[replacement]` of the repository `team` works on: its rules file laid over the global configuration;
+    /// the global configuration when the state no longer holds `team`, whose work is then over anyway.
+    fn replacement_settings_of(&self, team: &TeamId) -> Replacement {
+        self.repo_config_of(team).replacement()
+    }
+
+    /// The `[replacement]` of the repository `task` works for: its team's rules file laid over the global
+    /// configuration; an error when the state does not hold `task`.
+    ///
+    /// # Errors
+    /// [`OwnerError::LostTask`] when the task is not in the state.
+    fn replacement_of_task(&self, task: &TaskId) -> Result<Replacement, OwnerError> {
+        self.parts
+            .state
+            .find_task(task)
+            .map(|found| self.parts.settings.config_for(found.team.repo()).replacement())
+            .ok_or_else(|| OwnerError::LostTask { task: task.clone() })
+    }
+
+    /// The `[plan]` and `[repo]`-carrying configuration of the repository `team` works on: its rules file laid over
+    /// the global configuration; the global configuration when the state no longer holds `team`, whose work is then
+    /// over anyway.
     fn repo_config_of(&self, team: &TeamId) -> &Config {
         self.parts.state.team(team).map_or(&self.parts.settings.config, |team| {
             self.parts.settings.config_for(team.repo())
@@ -1075,8 +1095,14 @@ impl Owner {
 
     /// The summary of `team` as `agent status` shows it: with the limit of returns `[replacement] rejections` sets.
     fn described(&self, team: &agent_core::state::Team) -> TeamSummary {
-        let mut summary = TeamSummary::described(team)
-            .with_rejection_limit(self.parts.settings.config.replacement().rejections().get());
+        let mut summary = TeamSummary::described(team).with_rejection_limit(
+            self.parts
+                .settings
+                .config_for(team.repo())
+                .replacement()
+                .rejections()
+                .get(),
+        );
         let going = self.all_runs_going();
         mark_runs_elsewhere(&mut summary.members, &going, self.parts.settings.config.limits());
         summary
@@ -3945,6 +3971,7 @@ impl Owner {
     /// The facts of a refusal that showed `limit`, the `refusals`-th in a row of its task, with the configured retries and
     /// the longest wait for a named reset.
     pub(super) fn refusal_facts(&self, limit: Limit, refusals: u32) -> Refusal {
+        // The retries and the longest wait are machine-wide: every repository's accounts pause and wait one way.
         let replacement = self.parts.settings.config.replacement();
         Refusal {
             limit,
@@ -4104,8 +4131,9 @@ impl Owner {
         role: Role,
         notice: Notice,
     ) -> Result<(TaskStatus, Option<Notice>), OwnerError> {
-        // `[replacement] mode = "off"`: the task fails and the human decides, as before the ladder took declared failures.
-        if self.parts.settings.config.replacement().mode() == ReplacementMode::Off {
+        // `[replacement] mode = "off"` of the task's repository: the task fails and the human decides, as before the
+        // ladder took declared failures.
+        if self.replacement_of_task(task)?.mode() == ReplacementMode::Off {
             return Ok((TaskStatus::Failed, Some(notice)));
         }
         let count = self
@@ -4271,7 +4299,8 @@ impl Owner {
             .member;
         let renewals = Renewals {
             used: member.renewals().map_or(0, agent_core::state::Renewals::used),
-            allowed: config.replacement().new_sessions().get(),
+            // The budget belongs to the repository the task works for: its rules file holds its own new sessions.
+            allowed: self.replacement_of_task(task)?.new_sessions().get(),
         };
         let step = next_step(
             role,

@@ -46,7 +46,7 @@ impl Owner {
         now: Timestamp,
     ) -> Result<RefusalPick, OwnerError> {
         let config = &self.parts.settings.config;
-        let replacement = config.replacement();
+        let replacement = self.replacement_of_task(task)?;
         let found = self
             .parts
             .state

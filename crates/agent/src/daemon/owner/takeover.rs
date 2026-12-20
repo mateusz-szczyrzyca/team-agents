@@ -163,12 +163,13 @@ impl Owner {
     /// taken over as often as `replacements` allows, or nobody but the human fits. With no agents listed, `auto` gives a
     /// member's work to its lead, as `lead` does.
     fn choose_for(&self, task: &TaskId, role: Role) -> Result<Option<Chosen>, OwnerError> {
-        let replacement = self.parts.settings.config.replacement();
         let found = self
             .parts
             .state
             .find_task(task)
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+        // The choice belongs to the repository the task works for: its rules file holds its own replacement policy.
+        let replacement = self.replacement_settings_of(found.team.id());
         // The cap counts the takeovers of the round the task works for now, so that a takeover on an earlier item does not
         // use up the later one's; a task that works for no open round keeps its count over its whole life.
         let round_opened = found
@@ -555,12 +556,13 @@ impl Owner {
         since: Timestamp,
         now: Timestamp,
     ) -> Result<Option<(AgentName, Participant)>, OwnerError> {
-        let replacement = self.parts.settings.config.replacement();
         let found = self
             .parts
             .state
             .find_task(task)
             .ok_or_else(|| OwnerError::LostTask { task: task.clone() })?;
+        // The wait belongs to the repository the task works for: its rules file holds its own busy bound.
+        let replacement = self.replacement_settings_of(found.team.id());
         let held = found.member.agent().clone();
         let names: Vec<AgentName> = replacement.agents().to_vec();
         let teams = self.parts.state.teams();
