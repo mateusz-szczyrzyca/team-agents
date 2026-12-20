@@ -224,8 +224,89 @@ func TestTaskFileStillRefusesASymlinkInTheMiddle(t *testing.T) {
 	if err == nil {
 		t.Fatal("readTaskFile followed a symlinked middle directory")
 	}
-	if !errors.Is(err, syscall.ELOOP) {
-		t.Fatalf("readTaskFile through a symlink = %v; want ELOOP", err)
+	// openat2 with RESOLVE_NO_SYMLINKS returns ELOOP; the ENOSYS fallback's
+	// O_DIRECTORY|O_NOFOLLOW refuses a symlink with ENOTDIR.
+	if !errors.Is(err, syscall.ELOOP) && !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("readTaskFile through a symlink = %v; want ELOOP or ENOTDIR", err)
+	}
+}
+
+func TestTaskFileFallbackWalkOpensAndCreatesDirectories(t *testing.T) {
+	base := t.TempDir()
+	existing := filepath.Join(base, "existing")
+	if err := os.Mkdir(existing, 0700); err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(base, existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.Open(base) // #nosec G304 -- base is a test-owned temporary directory.
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, serr := walkTaskDirectory(root, relative, existing, false)
+	if serr != nil {
+		t.Fatalf("fallback walk on an existing directory: %v", serr)
+	}
+	if err := dir.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	missing := filepath.Join(base, "new", "nested")
+	relative, err = filepath.Rel(base, missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err = os.Open(base) // #nosec G304 -- base is a test-owned temporary directory.
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, serr = walkTaskDirectory(root, relative, missing, true)
+	if serr != nil {
+		t.Fatalf("fallback walk creating missing directories: %v", serr)
+	}
+	if err := dir.Close(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsDir() {
+		t.Fatalf("fallback walk created %s as a non-directory", missing)
+	}
+}
+
+func TestTaskFileFallbackWalkRefusesASymlink(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside")
+	if err := os.Mkdir(outside, 0700); err != nil {
+		t.Fatal(err)
+	}
+	taskDir := filepath.Join(base, "task")
+	if err := os.Mkdir(taskDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(taskDir, "middle")
+	taskFileLink(t, outside, path)
+	relative, err := filepath.Rel(base, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.Open(base) // #nosec G304 -- base is a test-owned temporary directory.
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, serr := walkTaskDirectory(root, relative, path, false)
+	if serr == nil {
+		if err := dir.Close(); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatal("fallback walk followed a symlinked middle directory")
+	}
+	if !errors.Is(serr, syscall.ENOTDIR) && !errors.Is(serr, syscall.ELOOP) {
+		t.Fatalf("fallback walk through a symlink = %v; want ENOTDIR or ELOOP", serr)
 	}
 }
 
