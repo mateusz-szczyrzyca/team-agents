@@ -1037,7 +1037,7 @@ impl Owner {
             found: None,
         };
         // The check rules belong to the repository the request works for: its rules file holds its own ones.
-        let config = self.parts.settings.config.plan();
+        let config = self.repo_config_of(&pending.team).plan();
         let reads_commit = work.check.as_deref().is_some_and(|text| match Check::from_str(text) {
             Ok(check) => request_check_needs_checkout(&check, config.check_seconds(), config.check_refuse()),
             // Parsing failures are reported by run_request_check; they cannot require reading a commit.
@@ -1195,8 +1195,8 @@ impl Owner {
         })();
         // The bounds of the check belong to the repository the request works for: its rules file holds its own ones.
         let (check_seconds, check_refuse) = {
-            let planconfig = &self.parts.settings.config.plan();
-            (planconfig.check_seconds(), planconfig.check_refuse().to_vec())
+            let plan = self.repo_config_of(&pending.team).plan();
+            (plan.check_seconds(), plan.check_refuse().to_vec())
         };
         let mut job = RequestCheck::new(worktree, task_dir.to_owned(), step, text, check_seconds, check_refuse);
         job.verification = verification;

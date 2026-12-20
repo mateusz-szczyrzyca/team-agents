@@ -57,9 +57,9 @@ mod launch_tests;
 mod merged_snapshots;
 mod outside_round;
 mod owned_request;
+mod plan;
 #[cfg(test)]
 mod plan_rules_tests;
-mod plan;
 mod plan_told;
 mod pool_wait;
 mod question_files;
@@ -68,10 +68,10 @@ mod reading_tests;
 mod readings;
 #[cfg(test)]
 mod refusal_fix_tests;
-#[cfg(test)]
-mod replacement_rules_tests;
 mod reminder;
 mod removal;
+#[cfg(test)]
+mod replacement_rules_tests;
 mod request_end;
 mod returned;
 mod round_limit;
@@ -4563,7 +4563,8 @@ impl Owner {
         notice: Notice,
     ) -> Result<(TaskStatus, Option<Notice>), OwnerError> {
         self.release_watch(task);
-        let bounces = self.parts.settings.config.plan().bounces();
+        // The bounces belong to the repository the task works for: its rules file holds its own ones.
+        let bounces = self.repo_config_of(&self.locate(task)?.team).plan().bounces();
         let (_, mut member) = self.member_mut(task)?;
         let can_send_back = member.plan().is_some_and(|keeping| {
             let limit = keeping.limit(bounces);

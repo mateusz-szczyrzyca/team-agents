@@ -282,7 +282,7 @@ async fn with_run_sections(
 ) -> Result<String, StartProblem> {
     let ctx = env.ctx;
     let (team, role, member, task) = (found.team, found.role, found.member, found.member.task());
-    let prompt = with_plan(ctx, role, member, kind, prompt, plan_start_of(ctx, found)?)?;
+    let prompt = with_plan(ctx, team, role, member, kind, prompt, plan_start_of(ctx, found)?)?;
     let prompt = super::split::with_correction(ctx.team_texts, team, role, prompt)?;
     // A run retried after its session reported FAILED without a tool call is told why, before its briefing.
     let prompt = match no_tool_call_note(ctx, member, member.agent())? {
@@ -553,13 +553,15 @@ pub(super) async fn plan(
 /// that waits for a run.
 fn with_plan(
     ctx: &Context<'_>,
+    team: &Team,
     role: Role,
     member: &Member,
     kind: PromptKind,
     prompt: String,
     plan: PlanStart,
 ) -> Result<String, ComposeError> {
-    let policy = ctx.settings.config.plan();
+    // The bounces and the roles a repository plans belong to it: its rules file holds its own ones.
+    let policy = ctx.settings.config_for(team.repo()).plan();
     let keeping = member.plan();
     let mut sections = Vec::new();
     if kind == PromptKind::First && keeping.is_some() && policy.bounces() > 0 && policy.roles().contains(&role) {
@@ -976,7 +978,8 @@ fn mcp_servers(
     // `working` is UTF-8 (`text` above), so the plan file under it is too.
     words.extend(plan_flag::bus_words(
         role,
-        ctx.settings.config.plan().roles(),
+        // The roles a repositories plans belong to it: its rules file holds its own ones.
+        ctx.settings.config_for(team.repo()).plan().roles(),
         member.agent().tier(),
         working,
     ));
