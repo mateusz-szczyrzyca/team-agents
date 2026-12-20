@@ -204,4 +204,22 @@ mod size_exclude {
         let count = handle.pull_request_size(&Revision::Commit(base), &head).await.unwrap();
         assert_eq!(count, 20);
     }
+
+    #[tokio::test]
+    async fn a_modified_rename_into_an_included_path_counts_only_changed_lines() {
+        let (temp, handle, _) = fixture();
+        write(temp.path(), "code.rs", 30);
+        let base = commit(temp.path());
+        std::fs::create_dir_all(temp.path().join("src")).unwrap();
+        std::fs::rename(temp.path().join("code.rs"), temp.path().join("src/code.rs")).unwrap();
+        let mut content = "line\n".repeat(30);
+        content.push_str("added\n");
+        std::fs::write(temp.path().join("src/code.rs"), content).unwrap();
+        let head = commit(temp.path());
+        let count = handle
+            .pull_request_size_with_exclusions(&Revision::Commit(base), &head, &PathPatterns::default(), &patterns(&[]))
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+    }
 }
