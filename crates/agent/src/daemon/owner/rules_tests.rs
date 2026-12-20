@@ -377,3 +377,130 @@ async fn without_rules_the_owner_keeps_the_global_limits() {
 
     assert!(owner.overdue_cuts.is_empty());
 }
+
+/// A solo state whose task 1 was woken once for message 7 and has not read it yet.
+fn woken_once_state() -> State {
+    let mut state = solo_state();
+    let message = NonZeroU64::new(7).unwrap();
+    state.record_wake_delivery(
+        task(1),
+        Some(WakeDelivery::Pending {
+            message: Some(message),
+            count: 1,
+        }),
+    );
+    state
+}
+
+#[tokio::test]
+async fn wake_member_uses_the_repository_wake_ups_per_message() {
+    let daemon = Daemon::new(&woken_once_state(), None);
+    daemon.configure("[limits]\nwake_ups_per_message = 1\n");
+    write_rules(&daemon, "[limits]\nwake_ups_per_message = 5\n");
+    let bus = daemon.home.root().join("bus");
+    std::fs::create_dir_all(&bus).unwrap();
+    std::fs::write(
+        bus.join("messages.jsonl"),
+        "{\"id\":7,\"from\":\"human\",\"to\":\"claude-1\"}\n",
+    )
+    .unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let mut look = super::teams::Look::default();
+
+    let wake = owner.wake_member(&team_id(0), &task(1), &mut look).await.unwrap();
+
+    assert_eq!(wake, super::wakes::Wake::Queued);
+    assert_eq!(
+        owner.parts.state.wake_delivery(&task(1)),
+        Some(WakeDelivery::Pending {
+            message: Some(NonZeroU64::new(7).unwrap()),
+            count: 2,
+        }),
+        "the rules file allows one more wake-up while the global limit is spent"
+    );
+}
+
+#[tokio::test]
+async fn investigator_run_permit_uses_the_repository_idle_run_minutes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use agent_core::state::InvestigationRecord;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bus = dir.path().join("bus");
+    std::fs::write(
+        &bus,
+        "#!/bin/sh\nset -eu\nroot=$(dirname \"$0\")\ncase \"$1\" in\ninv-get) cat \"$root/request.json\";;\n*) exit 1;;\nesac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&bus, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let request = serde_json::json!({
+        "id": 1,
+        "from_agent": "claude-2",
+        "from_task": task(2),
+        "branch": "main",
+        "question": "help",
+        "status": "running",
+        "inv_task": task(5),
+        "file": dir.path().join("answer.md"),
+    });
+    std::fs::write(dir.path().join("request.json"), serde_json::to_vec(&request).unwrap()).unwrap();
+    let mut state = idle_run_state();
+    state
+        .add_reviewer(
+            &team_id(0),
+            crate::fixtures::member(5, crate::fixtures::investigator("inv-1")),
+        )
+        .unwrap();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .record_investigation(InvestigationRecord {
+            id: std::num::NonZeroU32::MIN,
+            task: task(5),
+            started: at(5),
+            failed_with: Vec::new(),
+        });
+    let daemon = Daemon::new(&state, Some(&bus));
+    daemon.configure("[limits]\nidle_run_minutes = 0\n");
+    write_rules(&daemon, "[limits]\nidle_run_minutes = 5\n");
+    daemon.clock.advance(time::Duration::minutes(10));
+    let (owner, _sinks) = daemon.bare_owner().await;
+
+    assert_eq!(
+        owner.run_permit_of(&task(5), &[]).await.unwrap(),
+        RunPermit::OutsideRound,
+        "the rules file bounds the asker's first idle run while the global bound is off"
+    );
+}
+
+#[tokio::test]
+async fn turn_limit_climbs_with_the_repository_turn_limit_resumes() {
+    let daemon = Daemon::new(&turn_limit_state(), None);
+    daemon.configure("[limits]\nturn_limit_resumes = 5\n");
+    write_rules(&daemon, "[limits]\nturn_limit_resumes = 0\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let (status, notice) = owner.turn_limit(&task(2)).unwrap();
+
+    assert_eq!(status, TaskStatus::Queued);
+    assert!(notice.is_none());
+    let member = owner.parts.state.find_task(&task(2)).unwrap().member;
+    assert!(
+        member.renewals().is_some(),
+        "the rules file exhausts the turn-limit resumes and starts a new session"
+    );
+}
+
+#[tokio::test]
+async fn idle_scan_does_not_save_when_every_limit_is_zero() {
+    let daemon = Daemon::new(&solo_state(), None);
+    daemon.configure("[limits]\nidle_team_minutes = 0\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let path = daemon.home.state_file();
+    std::fs::write(&path, "unchanged").unwrap();
+
+    owner.check_idle_teams().await.unwrap();
+
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "unchanged");
+}

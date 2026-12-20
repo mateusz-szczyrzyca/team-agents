@@ -92,3 +92,43 @@ async fn status_shows_each_leads_shift_limit_from_its_repository_rules() {
     .collect();
     assert_eq!(shifts_map, expected);
 }
+
+#[tokio::test]
+async fn status_omits_a_lead_whose_repository_disables_shifts() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&AbsolutePath::try_from(dir.path().to_str().unwrap().to_owned()).unwrap());
+    std::fs::write(
+        home.config_file(),
+        "[limits]\nlead_shift_minutes = 240\n\
+         [agents.ann-claude-1]\ncli = \"claude\"\n\
+         [tiers]\nnormal = [\"ann-claude-1\"]\n\
+         [repos.a]\nbase_branch = \"main\"\ngate = [\"true\"]\n\
+         [repos.b]\nbase_branch = \"main\"\ngate = [\"true\"]\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.rules_dir()).unwrap();
+    std::fs::write(home.rules_dir().join("a.toml"), "[limits]\nlead_shift_minutes = 0\n").unwrap();
+    let task_a: TaskId = "task-20261202-100000-k3x9".parse().unwrap();
+    let task_b: TaskId = "task-20261202-100001-k3y8".parse().unwrap();
+    let mut state = State::new();
+    state
+        .insert_team(solo_team("team-20261202-100000-t1m1", "a", task_a.as_str()))
+        .unwrap();
+    state
+        .insert_team(solo_team("team-20261202-100001-t2m2", "b", task_b.as_str()))
+        .unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&state.to_json().unwrap()).unwrap();
+    record_worked(&mut json, &task_a, 130 * 60);
+    record_worked(&mut json, &task_b, 130 * 60);
+    let state = State::from_json(&json.to_string()).unwrap();
+    let teams: Vec<TeamSummary> = state.teams().iter().map(TeamSummary::from).collect();
+    let now = Timestamp::from_utc(OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap().into()).unwrap();
+    let settings = Settings::load(&home).await.unwrap();
+
+    let shifts_map = shifts(&settings.config, &state, now, &teams);
+
+    let expected: BTreeMap<TaskId, String> = [(task_b, "shift: 2h10m of 4h worked".to_owned())]
+        .into_iter()
+        .collect();
+    assert_eq!(shifts_map, expected);
+}
