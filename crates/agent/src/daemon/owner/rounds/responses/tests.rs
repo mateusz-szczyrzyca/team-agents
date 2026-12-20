@@ -367,6 +367,15 @@ fn a_list_ends_at_the_first_other_word() {
 }
 
 #[test]
+fn an_ampersand_and_mixed_separators_name_each_number() {
+    let ledger = ledger_ending_with_a_blocker();
+
+    let named = findings_named_in("findings 1 & 3, 5 or 7", &ledger);
+
+    assert_eq!(named, finding_numbers([1, 3, 5, 7]));
+}
+
+#[test]
 fn a_reversed_or_huge_range_names_only_its_ends() {
     let reversed = findings_named_in("findings 4-2", &ledger_ending_with_a_blocker());
     assert_eq!(reversed, finding_numbers([2, 4]));
