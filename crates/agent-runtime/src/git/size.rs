@@ -1,5 +1,7 @@
 //! Pull request size under the developer rules, independent of the checkout.
-use super::{Git, GitError, GitOperation, Reach, Revision, arg, text};
+use std::collections::BTreeSet;
+
+use super::{Git, GitError, GitOperation, Reach, Revision, arg, diagnostic, text};
 use agent_core::config::default_size_exclude;
 use agent_core::repo_path::{PathPatterns, RepoPath};
 use agent_core::state::CommitId;
@@ -31,12 +33,12 @@ impl Git {
 
     /// Counts a pull request while excluding the configured test paths and size-exclude paths.
     /// Uses the destination path for a changed file and the original path for a deleted file.
-    /// Rename detection sees every path; the exclusions are applied to the resulting patch with
-    /// `PathPattern` semantics rather than as git pathspecs, which match bytes and hide renames.
+    /// Changed paths and renames are discovered first, filtered with `PathPattern` semantics, and only the
+    /// remaining paths are diffed, so excluded files never reach the patch output.
     ///
     /// # Errors
-    /// Returns the errors of the bounded git diff command, including [`GitError::NotARepoPath`]
-    /// when a patch header does not name a valid repository path.
+    /// Returns the errors of the bounded git commands, including [`GitError::NotARepoPath`]
+    /// when a path or patch header does not name a valid repository path.
     pub async fn pull_request_size_with_exclusions(
         &self,
         base: &Revision,
@@ -46,7 +48,46 @@ impl Git {
     ) -> Result<usize, GitError> {
         let range = format!("{base}...{head}");
         let operation = GitOperation::Diff;
-        let args = [
+        let names_args = [
+            arg("-c"),
+            arg("core.quotePath=false"),
+            arg("diff"),
+            arg("--name-status"),
+            arg("-M"),
+            arg("-z"),
+            arg(&range),
+            arg("--"),
+            arg("."),
+        ];
+        let named = self.run_ok(operation, Reach::Local, &names_args).await?;
+        let mut paths = BTreeSet::new();
+        for entry in parse_changed_paths(operation, &named.stdout.bytes)? {
+            match entry {
+                ChangedPath::Single(path) => {
+                    if !is_excluded(&path, tests, size_exclude) {
+                        paths.insert(path);
+                    }
+                }
+                ChangedPath::Rename { from, to, unchanged } => {
+                    if unchanged || is_excluded(&to, tests, size_exclude) {
+                        continue;
+                    }
+                    paths.insert(from);
+                    paths.insert(to);
+                }
+                ChangedPath::Copy { from, to } => {
+                    if is_excluded(&to, tests, size_exclude) {
+                        continue;
+                    }
+                    paths.insert(from);
+                    paths.insert(to);
+                }
+            }
+        }
+        if paths.is_empty() {
+            return Ok(0);
+        }
+        let mut args = vec![
             arg("-c"),
             arg("core.quotePath=false"),
             arg("diff"),
@@ -56,8 +97,14 @@ impl Git {
             arg("-M"),
             arg(&range),
             arg("--"),
-            arg("."),
         ];
+        let literals = paths
+            .iter()
+            .map(|path| format!(":(literal){}", path.as_str()))
+            .collect::<Vec<_>>();
+        for literal in &literals {
+            args.push(arg(literal));
+        }
         let captured = self.run_ok(operation, Reach::Local, &args).await?;
         let patch = text(operation, &captured.stdout)?;
         let mut header = true;
@@ -78,7 +125,7 @@ impl Git {
                 if let Some(file) = line.strip_prefix("--- a/").or_else(|| line.strip_prefix("+++ b/")) {
                     let file = RepoPath::try_from(file.strip_suffix('\t').unwrap_or(file).to_owned())
                         .map_err(|source| GitError::NotARepoPath { operation, source })?;
-                    excluded = tests.matches(&file) || size_exclude.matches(&file);
+                    excluded = is_excluded(&file, tests, size_exclude);
                 }
                 if line.starts_with("@@") {
                     header = false;
@@ -109,4 +156,75 @@ impl Git {
         }
         Ok(count)
     }
+}
+
+/// One entry of `git diff --name-status -M -z`.
+enum ChangedPath {
+    /// An added, modified, type-changed, deleted or otherwise single-path change.
+    Single(RepoPath),
+    /// A rename from `from` to `to`, with whether its content is unchanged (`R100`).
+    Rename {
+        /// The path before the rename.
+        from: RepoPath,
+        /// The path after the rename.
+        to: RepoPath,
+        /// Whether git reported similarity 100, so there are no changed lines to count.
+        unchanged: bool,
+    },
+    /// A copy from `from` to `to`.
+    Copy {
+        /// The copied source path.
+        from: RepoPath,
+        /// The new copy path.
+        to: RepoPath,
+    },
+}
+
+/// Whether `path` is excluded by the configured test paths or size-exclude patterns.
+fn is_excluded(path: &RepoPath, tests: &PathPatterns, size_exclude: &PathPatterns) -> bool {
+    tests.matches(path) || size_exclude.matches(path)
+}
+
+/// Reads the NUL-separated output of `git diff --name-status -M -z`.
+fn parse_changed_paths(operation: GitOperation, bytes: &[u8]) -> Result<Vec<ChangedPath>, GitError> {
+    let mut tokens = bytes.split(|byte| *byte == 0).filter(|token| !token.is_empty());
+    let mut entries = Vec::new();
+    while let Some(status) = tokens.next() {
+        let unexpected = || GitError::Unexpected {
+            operation,
+            output: diagnostic(status),
+        };
+        let entry = match status.split_first() {
+            Some((b'A' | b'M' | b'T' | b'D' | b'U' | b'X' | b'B', [])) => {
+                let path = tokens.next().ok_or_else(|| unexpected())?;
+                ChangedPath::Single(changed_path(operation, path)?)
+            }
+            Some((b'R', score)) if score.iter().all(u8::is_ascii_digit) => {
+                let from = tokens.next().ok_or_else(|| unexpected())?;
+                let to = tokens.next().ok_or_else(|| unexpected())?;
+                ChangedPath::Rename {
+                    from: changed_path(operation, from)?,
+                    to: changed_path(operation, to)?,
+                    unchanged: score == b"100",
+                }
+            }
+            Some((b'C', score)) if score.iter().all(u8::is_ascii_digit) => {
+                let from = tokens.next().ok_or_else(|| unexpected())?;
+                let to = tokens.next().ok_or_else(|| unexpected())?;
+                ChangedPath::Copy {
+                    from: changed_path(operation, from)?,
+                    to: changed_path(operation, to)?,
+                }
+            }
+            _ => return Err(unexpected()),
+        };
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
+/// A path token of `git diff --name-status -z` as a [`RepoPath`].
+fn changed_path(operation: GitOperation, bytes: &[u8]) -> Result<RepoPath, GitError> {
+    let text = String::from_utf8(bytes.to_vec()).map_err(|source| GitError::NotUtf8 { operation, source })?;
+    RepoPath::try_from(text).map_err(|source| GitError::NotARepoPath { operation, source })
 }
