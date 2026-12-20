@@ -85,7 +85,7 @@ impl Owner {
             .first()
             .and_then(|id| self.parts.state.team(team_id)?.item(*id)?.findings());
         let additional = if ledger.is_some_and(|ledger| ledger.verification().is_some()) {
-            self.parts.settings.config.review().fix_passes
+            self.config_for_team(team_id).review().fix_passes
         } else {
             1
         };
@@ -120,7 +120,7 @@ impl Owner {
         let Some(team) = self.parts.state.team(team_id) else {
             return Ok(());
         };
-        let policy = RoundPolicy::new(team.merge(), self.parts.settings.config.review());
+        let policy = RoundPolicy::new(team.merge(), self.config_for_team(team_id).review());
         let mut moving = Vec::new();
         for id in &waits.items {
             let Some(progress) = team.item(*id) else {

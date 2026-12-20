@@ -66,7 +66,7 @@ impl Owner {
     ) -> Result<(), OwnerError> {
         use super::opinions::{OpinionCause, OpinionDaemonError};
         use agent_core::state::{OpinionFailure, OpinionStage};
-        let patience = self.parts.settings.config.review().replace_after_minutes.as_duration();
+        let patience = self.config_for_team(team).review().replace_after_minutes.as_duration();
         let tasks: HashSet<_> = self
             .parts
             .state
@@ -126,7 +126,11 @@ impl Owner {
         let Some(team) = self.parts.state.team(team_id) else {
             return found;
         };
-        let patience = self.parts.settings.config.review().replace_after_minutes.as_duration();
+        let patience = self
+            .config_for_team(team_id)
+            .review()
+            .replace_after_minutes
+            .as_duration();
         let Some(lead) = team.crew().roster().first().map(|(_, member)| member.status()) else {
             return found;
         };

@@ -245,6 +245,7 @@ impl Owner {
     /// Whether every item has a security verdict permitting this reviewed tip to merge.
     pub(super) fn security_merge_ready(&self, team: &TeamId, items: &[ItemId], tip: &CommitId) -> bool {
         use agent_core::decide::security::{SecurityStep, next};
+        let check = self.config_for_team(team).security().check();
         items.iter().all(|id| {
             self.parts
                 .state
@@ -252,12 +253,7 @@ impl Owner {
                 .and_then(|team| team.item(*id))
                 .is_some_and(|item| {
                     matches!(
-                        next(
-                            self.parts.settings.config.security().check(),
-                            true,
-                            tip,
-                            item.security.as_ref()
-                        ),
+                        next(check, true, tip, item.security.as_ref()),
                         SecurityStep::NotAsked | SecurityStep::Merge
                     )
                 })
@@ -272,7 +268,7 @@ impl Owner {
         pr: &PullRequest,
         items: &[ItemId],
     ) -> bool {
-        if self.parts.settings.config.security().check() == agent_core::config::SecurityCheck::Off {
+        if self.config_for_team(team).security().check() == agent_core::config::SecurityCheck::Off {
             return true;
         }
         let reviewed = async {
@@ -771,7 +767,7 @@ impl Owner {
             refusal,
             budget,
             agent_core::decide::merge_refusal::InvestigatorPass {
-                enabled: self.parts.settings.config.merge().investigator_pass,
+                enabled: self.config_for_team(team).merge().investigator_pass,
                 filed_for_head,
             },
         );
@@ -812,7 +808,7 @@ impl Owner {
             .map_or(0, agent_core::state::ItemProgress::merge_passes);
         ConflictBudget {
             spent,
-            limit: self.parts.settings.config.merge().conflict_passes,
+            limit: self.config_for_team(team).merge().conflict_passes,
         }
     }
 

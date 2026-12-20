@@ -293,7 +293,7 @@ impl Owner {
                         HistoryEvent::FixPassStarted {
                             pr,
                             pass: number,
-                            of: self.parts.settings.config.review().fix_passes,
+                            of: self.parts.settings.config_for(team.repo()).review().fix_passes,
                             findings: findings.clone(),
                         },
                     );

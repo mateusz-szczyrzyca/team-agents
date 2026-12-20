@@ -2173,7 +2173,7 @@ impl Owner {
         let Some(team) = self.parts.state.team(team_id) else {
             return Vec::new();
         };
-        let policy = RoundPolicy::new(team.merge(), self.parts.settings.config.review());
+        let policy = RoundPolicy::new(team.merge(), self.config_for_team(team_id).review());
         let mut confirmed = Vec::new();
         for id in &published.items {
             let stage = match (&publication.publish, team.item(*id)) {
@@ -2217,11 +2217,10 @@ impl Owner {
         look: &mut Look,
     ) -> Result<bool, OwnerError> {
         let confirmed = self.confirmed(team_id, publication, published);
+        let min_first_full_reviews = self.config_for_team(team_id).review().min_first_full_reviews();
         // A joining item shares the PR ledger, including the legacy protocol and existing comment ID.
         let findings = match &publication.publish {
-            Publish::Open { .. } => Some(agent_core::state::Findings::verifying(
-                self.parts.settings.config.review().min_first_full_reviews(),
-            )),
+            Publish::Open { .. } => Some(agent_core::state::Findings::verifying(min_first_full_reviews)),
             Publish::Update { fixing, .. } => fixing
                 .first()
                 .and_then(|id| self.parts.state.team(team_id)?.item(*id)?.findings())
@@ -2801,7 +2800,7 @@ impl Owner {
             }
             Ok(())
         })?;
-        let limit = self.parts.settings.config.publish().tries;
+        let limit = self.parts.settings.config_for(&site.lead.repo).publish().tries;
         let step = agent_core::decide::publish::publish_tries_step(max_tries, limit);
         log_decision(
             "publish_tries_step",
@@ -2886,7 +2885,7 @@ impl Owner {
             })?;
             Ok::<_, OwnerError>(largest.max(item.publish_tries()))
         })?;
-        let limit = self.parts.settings.config.publish().tries;
+        let limit = self.parts.settings.config_for(&site.lead.repo).publish().tries;
         if agent_core::decide::publish::publish_tries_step(tries, limit)
             != agent_core::decide::publish::PublishTriesStep::AskHuman
         {

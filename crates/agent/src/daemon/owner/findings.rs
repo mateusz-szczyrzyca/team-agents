@@ -167,7 +167,7 @@ pub(super) async fn for_owner(
     found: &TaskRef<'_>,
     zone: Zone,
 ) -> Option<String> {
-    let config = &ctx.settings.config;
+    let config = ctx.settings.config_for(found.team.repo());
     let bus = AgentBus::new(config.binaries().agentbus.clone(), ctx.home.absolute_root().clone());
     let delivery = Delivery {
         config,
