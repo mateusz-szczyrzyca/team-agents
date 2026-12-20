@@ -834,6 +834,65 @@ fn full_mode_starts_with_the_same_link_when_it_is_not_a_teammate_entry() {
     }
 }
 
+/// Builds the shell script of the S1 rules probe: six write attempts under `rules/` and `run-config/rules/`, plus
+/// the read checks of `full` mode.
+fn rules_probe_script(mode: agent_core::config::SandboxMode) -> String {
+    let read_checks = if mode == agent_core::config::SandboxMode::Full {
+        r#"
+if cat "$4" 2>/dev/null; then echo "COPY_READ"; else echo "COPY_READ_DENIED"; fi
+if cat "$2" 2>/dev/null; then echo "ORIGINAL_READ"; else echo "ORIGINAL_READ_DENIED"; fi
+"#
+    } else {
+        ""
+    };
+    format!(
+        r#"
+if ( : > "$1/new.toml" ) 2>/dev/null; then echo "RULES_CREATE_OK"; else echo "RULES_CREATE_DENIED"; fi
+if printf 'changed\n' > "$2" 2>/dev/null; then echo "RULES_CHANGE_OK"; else echo "RULES_CHANGE_DENIED"; fi
+if rm -- "$2" 2>/dev/null; then echo "RULES_REMOVE_OK"; else echo "RULES_REMOVE_DENIED"; fi
+if ( : > "$3/new.toml" ) 2>/dev/null; then echo "RUN_RULES_CREATE_OK"; else echo "RUN_RULES_CREATE_DENIED"; fi
+if printf 'changed\n' > "$4" 2>/dev/null; then echo "RUN_RULES_CHANGE_OK"; else echo "RUN_RULES_CHANGE_DENIED"; fi
+if rm -- "$4" 2>/dev/null; then echo "RUN_RULES_REMOVE_OK"; else echo "RUN_RULES_REMOVE_DENIED"; fi
+{read_checks}"#
+    )
+}
+
+/// Asserts the markers of the S1 probe script for `mode`.
+fn assert_rules_probe_output(mode: agent_core::config::SandboxMode, stdout: &str, stderr: &str) {
+    let lines: Vec<&str> = stdout.lines().collect();
+    for marker in [
+        "RULES_CREATE_DENIED",
+        "RULES_CHANGE_DENIED",
+        "RULES_REMOVE_DENIED",
+        "RUN_RULES_CREATE_DENIED",
+        "RUN_RULES_CHANGE_DENIED",
+        "RUN_RULES_REMOVE_DENIED",
+    ] {
+        assert!(
+            lines.contains(&marker),
+            "{mode:?}: missing {marker} in:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+    assert!(
+        lines.iter().all(|line| !line.ends_with("_OK")),
+        "{mode:?}: a write succeeded in:\n{stdout}"
+    );
+    if mode == agent_core::config::SandboxMode::Full {
+        assert!(
+            lines.contains(&"COPY_READ"),
+            "full mode must read the rules copy:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            lines.contains(&"ORIGINAL_READ_DENIED"),
+            "full mode must not read the original rules:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            !lines.contains(&"ORIGINAL_READ"),
+            "full mode read the original rules:\n{stdout}"
+        );
+    }
+}
+
 // S1 (item 2.3): in `writes` and `full` mode a run cannot create, change or remove files under `rules/` or
 // `run-config/rules/`, even when `[sandbox] extra_writable` names them; in `full` mode it reads the copy under
 // `run-config/rules/` but not the original under `rules/`.
@@ -895,24 +954,7 @@ fn rules_directories_are_not_writable_and_full_mode_reads_only_the_copies() {
         )
         .expect("non-off mode yields rules");
 
-        let read_checks = if mode == SandboxMode::Full {
-            r#"
-if cat "$4" 2>/dev/null; then echo "COPY_READ"; else echo "COPY_READ_DENIED"; fi
-if cat "$2" 2>/dev/null; then echo "ORIGINAL_READ"; else echo "ORIGINAL_READ_DENIED"; fi
-"#
-        } else {
-            ""
-        };
-        let script = format!(
-            r#"
-if ( : > "$1/new.toml" ) 2>/dev/null; then echo "RULES_CREATE_OK"; else echo "RULES_CREATE_DENIED"; fi
-if printf 'changed\n' > "$2" 2>/dev/null; then echo "RULES_CHANGE_OK"; else echo "RULES_CHANGE_DENIED"; fi
-if rm -- "$2" 2>/dev/null; then echo "RULES_REMOVE_OK"; else echo "RULES_REMOVE_DENIED"; fi
-if ( : > "$3/new.toml" ) 2>/dev/null; then echo "RUN_RULES_CREATE_OK"; else echo "RUN_RULES_CREATE_DENIED"; fi
-if printf 'changed\n' > "$4" 2>/dev/null; then echo "RUN_RULES_CHANGE_OK"; else echo "RUN_RULES_CHANGE_DENIED"; fi
-if rm -- "$4" 2>/dev/null; then echo "RUN_RULES_REMOVE_OK"; else echo "RUN_RULES_REMOVE_DENIED"; fi
-{read_checks}"#
-        );
+        let script = rules_probe_script(mode);
         let rules_path = dir.path().join("sandbox-rules.json");
         fs::write(&rules_path, serde_json::to_string(&rules).expect("serialize rules")).expect("write rules");
         let output = Command::new(env!("CARGO_BIN_EXE_agent"))
@@ -946,38 +988,7 @@ if rm -- "$4" 2>/dev/null; then echo "RUN_RULES_REMOVE_OK"; else echo "RUN_RULES
             output.status.code()
         );
         let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
-        let lines: Vec<&str> = stdout.lines().collect();
-        for marker in [
-            "RULES_CREATE_DENIED",
-            "RULES_CHANGE_DENIED",
-            "RULES_REMOVE_DENIED",
-            "RUN_RULES_CREATE_DENIED",
-            "RUN_RULES_CHANGE_DENIED",
-            "RUN_RULES_REMOVE_DENIED",
-        ] {
-            assert!(
-                lines.contains(&marker),
-                "{mode:?}: missing {marker} in:\n{stdout}\nstderr:\n{stderr}"
-            );
-        }
-        assert!(
-            lines.iter().all(|line| !line.ends_with("_OK")),
-            "{mode:?}: a write succeeded in:\n{stdout}"
-        );
-        if mode == SandboxMode::Full {
-            assert!(
-                lines.contains(&"COPY_READ"),
-                "full mode must read the rules copy:\n{stdout}\nstderr:\n{stderr}"
-            );
-            assert!(
-                lines.contains(&"ORIGINAL_READ_DENIED"),
-                "full mode must not read the original rules:\n{stdout}\nstderr:\n{stderr}"
-            );
-            assert!(
-                !lines.contains(&"ORIGINAL_READ"),
-                "full mode read the original rules:\n{stdout}"
-            );
-        }
+        assert_rules_probe_output(mode, &stdout, &stderr);
         assert_eq!(fs::read_to_string(&original).expect("read original"), "original\n");
         assert_eq!(fs::read_to_string(&copy).expect("read copy"), "copy\n");
         assert!(!rules_dir.join("new.toml").exists());
