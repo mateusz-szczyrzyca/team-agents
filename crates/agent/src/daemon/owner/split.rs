@@ -15,7 +15,7 @@ use agent_core::questions::{MAX_QUESTIONS_BYTES, quote};
 use agent_core::state::split::SplitPlan;
 use agent_core::state::split::keeping::{ProposalKeeping, ProposalStage};
 use agent_core::state::split::proposal::{ReadProposalError, ScopeChange, read_proposal};
-use agent_core::state::{ActivateSplitError, ItemPhase, RecordSplitError, Timestamp};
+use agent_core::state::{ActivateSplitError, RecordSplitError, Timestamp};
 use agent_core::status::TaskStatus;
 use agent_runtime::agentbus::Outgoing;
 use agent_runtime::team_prompts::{RenderTeamTextError, TeamPrompts};
@@ -271,16 +271,18 @@ impl Owner {
         keeping: &ProposalKeeping,
         plan: SplitPlan,
     ) -> Result<ProposalEnd, OwnerError> {
-        let parts = plan
-            .entries()
-            .map(|(id, _)| id.to_string())
+        let mut entries = plan.entries();
+        let Some((first, _)) = entries.next() else {
+            // A validated plan always has a first part; without one activation would fail before mutation.
+            return Err(OwnerError::Split(ActivateSplitError::FirstBlocked));
+        };
+        let first = first.to_string();
+        let parts = std::iter::once(first.clone())
+            .chain(entries.map(|(id, _)| id.to_string()))
             .collect::<Vec<_>>()
             .join(", ");
-        let first = parts
-            .split_once(", ")
-            .map_or(parts.as_str(), |(first, _)| first)
-            .to_owned();
-        let (activation, assignee) = {
+        let lead = self.lead_of(&located.team)?;
+        let activation = {
             let mut team = self
                 .parts
                 .state
@@ -288,32 +290,18 @@ impl Owner {
                 .ok_or_else(|| OwnerError::LostTeam {
                     team: located.team.clone(),
                 })?;
-            let assignee = match team.item(item).map(agent_core::state::ItemProgress::phase) {
-                Some(ItemPhase::InProgress { assignee, .. }) => Some(assignee.clone()),
-                Some(
-                    ItemPhase::Pending
-                    | ItemPhase::InReview { .. }
-                    | ItemPhase::Fixing { .. }
-                    | ItemPhase::Approved { .. }
-                    | ItemPhase::Done { .. },
-                )
-                | None => None,
-            };
-            let activation = team.activate_split(plan.with_approval(agent_core::state::split::SplitApproval::Harness));
+            let activation =
+                team.activate_split_assignee(plan.with_approval(agent_core::state::split::SplitApproval::Harness));
             if activation.is_err() {
                 // One team's proposal never stops the daemon (#622): a saved one would be decided again at every
                 // start. It is dropped; the coordinator runs again, and a new `SPLIT:` of the item is judged afresh.
                 team.drop_split_proposal(item);
             }
-            (activation, assignee)
+            activation
         };
-        let assignee = match (activation, assignee) {
-            (Ok(()), Some(assignee)) => assignee,
-            (Ok(()), None) => {
-                // activate_split succeeds only for an item in progress, whose assignee was read before it.
-                return Err(OwnerError::Split(ActivateSplitError::NotWorking { item }));
-            }
-            (Err(error), _) => {
+        let assignee = match activation {
+            Ok(assignee) => assignee,
+            Err(error) => {
                 tracing::warn!(event = LogEvent::RequestRefused.as_str(), team = %located.team, %task, %item,
                     error = %error, "an approved split cannot be activated: its proposal is dropped");
                 self.record_split_decision(
@@ -334,7 +322,6 @@ impl Owner {
             first,
             member: assignee.clone(),
         };
-        let lead = self.lead_of(&located.team)?;
         if lead.agent == assignee {
             self.tell_bus(&located.team, BusJob::Tell { to: lead.agent, notice });
             return Ok(ProposalEnd::Queued);
