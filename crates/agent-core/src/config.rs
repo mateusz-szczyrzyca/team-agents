@@ -358,6 +358,45 @@ pub enum ConfigError {
     },
 }
 
+impl ConfigError {
+    /// The repository whose rules file caused this refusal, or `None` when `agents.toml` itself is refused.
+    #[must_use]
+    pub fn rules_repo(&self) -> Option<&RepoName> {
+        match self {
+            Self::RulesMachineWide { repo, .. }
+            | Self::RulesTwice { repo, .. }
+            | Self::RulesUnknownRepo { repo }
+            | Self::RulesParse { repo, .. }
+            | Self::RulesInvalid { repo, .. } => Some(repo),
+            Self::Account(_)
+            | Self::Findings(_)
+            | Self::ReviewersUnavailable { .. }
+            | Self::ContextPercentAbove { .. }
+            | Self::AgentContextZero { .. }
+            | Self::AgentOutputZero { .. }
+            | Self::AgentOutputAboveContext { .. }
+            | Self::InvalidCapability { .. }
+            | Self::TooLarge { .. }
+            | Self::Parse(_)
+            | Self::UnknownName { .. }
+            | Self::DuplicateName { .. }
+            | Self::NameInTwoLists { .. }
+            | Self::AgentInNoList { .. }
+            | Self::PlanRole { .. }
+            | Self::PlanRoleTwice { .. }
+            | Self::SnapshotKeepZero
+            | Self::WorkersTriesZero
+            | Self::WorkersPoorPercent { .. }
+            | Self::SecurityAgentUnknown { .. }
+            | Self::SecurityAgentTwice { .. }
+            | Self::SecurityAgentNotInvestigator { .. }
+            | Self::SecurityDocumentEmpty
+            | Self::ReplacementAgentUnknown { .. }
+            | Self::ReplacementAgentTwice { .. } => None,
+        }
+    }
+}
+
 /// One agent of `[agents.NAME]`: a normal agent or a worker, which of the two the lists of `[tiers]` say.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -992,6 +1031,19 @@ impl Review {
             Permission::Disabled
         }
     }
+
+    /// Checks that an explicit full-review requirement fits `investigators`; files predating this key keep loading.
+    fn check_roster(&self, investigators: usize) -> Result<(), ConfigError> {
+        if let Some(required) = self.min_first_full_reviews
+            && required.get() > investigators
+        {
+            return Err(ConfigError::ReviewersUnavailable {
+                required: required.get(),
+                configured: investigators,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// `[plan]`: which roles keep a plan of their task, and how often a run that ends done against it goes back.
@@ -1536,6 +1588,30 @@ pub struct Config {
     verify: Verify,
     /// The `[control]` section: whether the owner's token is required of the command line and the dashboard.
     control: Control,
+    /// The effective configurations attached by the runtime settings to the global configuration; derived metadata,
+    /// not part of the configuration value.
+    repository_configs: RepositoryConfigs,
+}
+
+/// Effective configurations attached to a global [`Config`] by the runtime settings, compared equal so that attached
+/// metadata does not change the equality of configuration values.
+#[derive(Clone, Default)]
+struct RepositoryConfigs(BTreeMap<RepoName, Config>);
+
+impl PartialEq for RepositoryConfigs {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for RepositoryConfigs {}
+
+impl std::fmt::Debug for RepositoryConfigs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RepositoryConfigs")
+            .field("repositories", &self.0.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 /// The fewest searches of code without Serena that bring a reminder, by default.
@@ -1762,15 +1838,7 @@ impl RawConfig {
         // fit its agents; no file written before these keys had them, so no existing configuration is refused.
         check_agent_keys(&agents, &investigators)?;
         let accounts = accounts::check(accounts, &agents, &investigators)?;
-        // Files predating this key keep loading; team creation still checks their default against its roster.
-        if let Some(required) = review.min_first_full_reviews
-            && required.get() > investigators.len()
-        {
-            return Err(ConfigError::ReviewersUnavailable {
-                required: required.get(),
-                configured: investigators.len(),
-            });
-        }
+        review.check_roster(investigators.len())?;
         Ok(Config {
             language,
             agents,
@@ -1809,6 +1877,7 @@ impl RawConfig {
             control,
             web,
             repos,
+            repository_configs: RepositoryConfigs::default(),
         })
     }
 }
@@ -2034,6 +2103,18 @@ impl Config {
     /// [`ConfigError::RulesInvalid`].
     pub fn for_repos(text: &str, rules: &BTreeMap<RepoName, String>) -> Result<RepoConfigs, ConfigError> {
         rules::for_repos(text, rules)
+    }
+
+    /// The effective configuration of `repo` attached to this global configuration by the runtime settings, if the
+    /// repository has a rules file.
+    #[must_use]
+    pub fn repository_config(&self, repo: &RepoName) -> Option<&Config> {
+        self.repository_configs.0.get(repo)
+    }
+
+    /// Attaches `effective` to this global configuration for [`Config::repository_config`].
+    pub(super) fn attach_repository_configs(&mut self, effective: BTreeMap<RepoName, Config>) {
+        self.repository_configs = RepositoryConfigs(effective);
     }
 
     /// The language of the texts only the human reads.

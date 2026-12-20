@@ -112,7 +112,10 @@ pub(crate) fn settings_reason(error: &SettingsError) -> &'static str {
         SettingsError::Read { .. } => "a configuration file cannot be read",
         SettingsError::NotUtf8 { .. } => "a configuration file is not UTF-8 text",
         SettingsError::TooLarge { .. } => "a configuration file is too large",
-        SettingsError::Config { .. } => "agents.toml is not a valid configuration",
+        SettingsError::Config { .. } => "agents.toml is not a valid configuration, or a repository rules file is not",
+        SettingsError::InvalidRulesFile { .. } | SettingsError::InvalidRulesFileName { .. } => {
+            "a rules file is not named after a repository"
+        }
         SettingsError::Secrets { .. } => "secrets.toml cannot be used",
         SettingsError::AccountSecrets { .. } => "secrets.toml does not fit the accounts of the configuration",
         SettingsError::SandboxPath { .. } => "a [sandbox] extra path in agents.toml does not exist",

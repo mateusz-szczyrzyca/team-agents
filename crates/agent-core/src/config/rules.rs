@@ -88,6 +88,15 @@ impl RepoConfigs {
     pub fn get(&self, repo: &RepoName) -> &Config {
         self.effective.get(repo).unwrap_or(&self.global)
     }
+
+    /// Consumes these configurations and returns the global configuration with every effective configuration attached
+    /// for [`Config::repository_config`].
+    #[must_use]
+    pub fn into_config_with_effective(self) -> Config {
+        let mut global = self.global;
+        global.attach_repository_configs(self.effective);
+        global
+    }
 }
 
 /// Parses `text` and lays the rules of `rules` over it.

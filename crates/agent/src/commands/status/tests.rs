@@ -2553,3 +2553,35 @@ async fn targeted_status_shown_preserves_idle_cause() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn status_reads_configuration_with_a_gate_only_in_a_repository_rules_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let abs = agent_core::config::AbsolutePath::try_from(dir.path().to_str().unwrap().to_owned()).unwrap();
+    let home = Home::new(&abs);
+    std::fs::write(
+        home.config_file(),
+        "[repos.a]\nbase_branch = \"main\"\n\n[disk]\nlow_free_gb = 1\nmin_free_gb = 0\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.rules_dir()).unwrap();
+    std::fs::write(
+        home.rules_dir().join("a.toml"),
+        "[repo]\ngate = [\"make\", \"rules-gate\"]\n",
+    )
+    .unwrap();
+    std::fs::write(home.free_space_file(), (50 * 1024 * 1024 * 1024u64).to_string()).unwrap();
+    let activity = Activity::new(home, Zone::Fixed(UtcOffset::UTC));
+
+    assert_eq!(activity.disk_line(), None);
+    let config = activity
+        .config()
+        .await
+        .expect("configuration with rules reads")
+        .expect("configuration present");
+    let a: agent_core::config::RepoName = "a".parse().unwrap();
+    assert_eq!(
+        config.repo(&a).expect("repository a").gate,
+        agent_core::config::CommandLine::try_from(vec!["make".to_owned(), "rules-gate".to_owned()]).unwrap()
+    );
+}

@@ -1079,9 +1079,14 @@ async fn execute_delegation_check(
     out: &mut impl Write,
 ) -> Result<(), CommandError> {
     let home = environment.home()?;
-    let config = Settings::load_config(&home)
+    let repository = crate::commands::gate::worktree_in(&home, &args.plan)
         .await
-        .map_err(|source| DelegationCheckError::Settings { source })?;
+        .map(|(repository, _)| repository);
+    let config = match repository {
+        Some(repository) => Settings::load_config_for(&home, &repository).await,
+        None => Settings::load_config(&home).await,
+    }
+    .map_err(|source| DelegationCheckError::Settings { source })?;
     delegation_check::answer(args, config.plan().check_refuse(), out).map_err(DelegationCheckError::from)?;
     Ok(())
 }

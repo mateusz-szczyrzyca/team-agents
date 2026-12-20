@@ -148,16 +148,12 @@ impl Activity {
         }
     }
 
-    /// The `disk.low_free_gb` of the configuration: the default when the file is absent, the message to show when it
-    /// cannot be read or parsed.
+    /// The `disk.low_free_gb` of the configuration, read with its rules: the default when the file is absent, the
+    /// message to show when it cannot be read or parsed.
     fn low_free_gb(&self) -> Result<u64, String> {
-        match std::fs::read_to_string(self.home.config_file()) {
-            Ok(text) => agent_core::config::Config::from_toml_str(&text)
-                .map(|config| config.disk().low_free_gb)
-                .map_err(|error| format!("disk: cannot read the configuration ({})\n", error_chain(&error))),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok(agent_core::config::Disk::default().low_free_gb)
-            }
+        match Settings::load_home_config_sync(&self.home) {
+            Ok(Some(config)) => Ok(config.disk().low_free_gb),
+            Ok(None) => Ok(agent_core::config::Disk::default().low_free_gb),
             Err(error) => Err(format!(
                 "disk: cannot read the configuration ({})\n",
                 error_chain(&error)
@@ -304,19 +300,19 @@ impl Activity {
         }))
     }
 
-    /// The configuration, read asynchronously so status rendering never blocks its runtime thread; `None` when the file
-    /// does not exist, the only reason a configuration is omitted.
+    /// The configuration, read with its rules asynchronously so status rendering never blocks its runtime thread;
+    /// `None` when the configuration file does not exist, the only reason a configuration is omitted.
     ///
     /// # Errors
-    /// [`StatusError::ConfigRead`] when the file cannot be read, or [`StatusError::ConfigParse`] when it is invalid.
+    /// [`StatusError::ConfigRead`] when the file cannot be read, [`StatusError::ConfigParse`] when it is invalid, or
+    /// [`StatusError::Settings`] when another settings file cannot be used.
     async fn config(&self) -> Result<Option<agent_core::config::Config>, StatusError> {
-        let path = self.home.config_file();
-        match tokio::fs::read_to_string(&path).await {
-            Ok(text) => agent_core::config::Config::from_toml_str(&text)
-                .map(Some)
-                .map_err(|source| StatusError::ConfigParse { path, source }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(StatusError::ConfigRead { path, source }),
+        match Settings::load(&self.home).await {
+            Ok(settings) => Ok(Some(settings.config)),
+            Err(SettingsError::MissingConfig { .. }) => Ok(None),
+            Err(SettingsError::Config { path, source }) => Err(StatusError::ConfigParse { path, source }),
+            Err(SettingsError::Read { path, source }) => Err(StatusError::ConfigRead { path, source }),
+            Err(error) => Err(StatusError::Settings(error)),
         }
     }
 }

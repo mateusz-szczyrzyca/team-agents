@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.399.0 · agent-core 0.335.0 · agent-runtime 0.275.0 · agent-web 0.152.0 — 20.12.2026 — PR #1041
+
+### New features
+- [agent] [agent-core] [agent-runtime] [agent-web] Repository rules files in `AGENTS_HOME/rules/<repo>.toml` are now read at the daemon's start, validated strictly and laid over `agents.toml` per repository; the daemon copies them to `run-config/rules/` for in-run checks, `_delegation-check` uses the repository's `[plan] check_refuse`, `agent debug` copies the rules files into its bundle, and the `[repo]` keys take effect through the global configuration. The other project keys are accepted but not used by daemon decisions yet.
+
 ## agent-core 0.334.0 — 20.12.2026 — PR #1040
 
 ### New features

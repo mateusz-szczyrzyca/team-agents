@@ -1,4 +1,4 @@
-//! Collects configuration files (`agents.toml`) and redacted secret key/table names (`secrets.toml`).
+//! Collects configuration files (`agents.toml`, `rules/*.toml`) and redacted secret key/table names (`secrets.toml`).
 
 #[cfg(test)]
 mod tests;
@@ -83,6 +83,64 @@ pub(super) async fn collect_config(home: &Home) -> Result<String, ConfigError> {
         Ok(None) => Err(ConfigError::Missing { path }),
         Err(source) => Err(ConfigError::Read { path, source }),
     }
+}
+
+/// The rules files collected for a debug bundle: the readable raw texts and each file that could not be read.
+#[derive(Debug, Default)]
+pub(super) struct RulesCollection {
+    /// Readable rules texts keyed by their path in the bundle.
+    pub(super) readable: Vec<(PathBuf, String)>,
+    /// Rules files that could not be read, keyed by their path in the bundle.
+    pub(super) unreadable: Vec<RulesFailure>,
+}
+
+/// One rules file that could not be read for a debug bundle.
+#[derive(Debug)]
+pub(super) struct RulesFailure {
+    /// The file's path in the bundle.
+    pub(super) relative: PathBuf,
+    /// What failed while reading it.
+    pub(super) source: ConfigError,
+}
+
+/// Reads every `.toml` file of `rules/` raw, sorted by name and keyed by its relative path in the bundle; a missing
+/// `rules/` directory has no rules files. A non-`.toml` entry is ignored and logged. A `.toml` file that cannot be
+/// read is recorded beside the readable files instead of discarding them.
+///
+/// # Errors
+/// Returns [`ConfigError`] when the directory itself cannot be listed.
+pub(super) async fn collect_rules(home: &Home) -> Result<RulesCollection, ConfigError> {
+    let directory = home.rules_dir();
+    let Some(paths) = crate::settings::list_rules_files(&directory)
+        .await
+        .map_err(|source| ConfigError::Read {
+            path: directory.clone(),
+            source: TextFileError::Read(source),
+        })?
+    else {
+        return Ok(RulesCollection::default());
+    };
+    let mut collected = RulesCollection::default();
+    for path in paths {
+        let relative =
+            PathBuf::from("rules").join(path.strip_prefix(&directory).map_err(|source| ConfigError::Read {
+                path: path.clone(),
+                source: TextFileError::Read(std::io::Error::other(source)),
+            })?);
+        match read_text_file(&path, MAX_CONFIG_BYTES).await {
+            Ok(Some(file)) => collected.readable.push((relative, file.text)),
+            // The file vanished between listing the directory and reading it: there is no rule to copy.
+            Ok(None) => {}
+            Err(source) => collected.unreadable.push(RulesFailure {
+                relative,
+                source: ConfigError::Read {
+                    path: path.clone(),
+                    source,
+                },
+            }),
+        }
+    }
+    Ok(collected)
 }
 
 /// Resolves the notifier's configured directory, defaulting only when no setting exists.
