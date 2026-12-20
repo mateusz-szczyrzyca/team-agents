@@ -1,2 +1,0 @@
-### Bug fixes
-- [agentbus] The bus reads and writes task files also inside a sandboxed run, where the filesystem root itself cannot be opened; before, every task file read failed there and tests that start the bus failed in agent runs.
