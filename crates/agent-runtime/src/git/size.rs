@@ -1,9 +1,12 @@
 //! Pull request size under the developer rules, independent of the checkout.
 use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+use std::string::FromUtf8Error;
 
 use super::{Git, GitError, GitOperation, Reach, Revision, arg, diagnostic, text, whole};
 use agent_core::config::default_size_exclude;
-use agent_core::repo_path::{PathPatterns, RepoPath};
+use agent_core::repo_path::{InvalidRepoPath, PathPatterns, RepoPath};
 use agent_core::state::CommitId;
 impl Git {
     /// Counts added and deleted lines outside tests using the PR-1 diff and exclusions.
@@ -35,12 +38,18 @@ impl Git {
     /// Uses the destination path for a changed file and the original path for a deleted file.
     /// Changed paths and renames are discovered first, filtered with `PathPattern` semantics, and only the
     /// remaining paths are diffed, so excluded files never reach the patch output. Every rename is diffed,
-    /// including `R100`, because git's similarity score ignores line order. Changed-path names that are not
-    /// UTF-8 or not repository paths are skipped, so an excluded file with such a name does not fail the count.
+    /// including `R100`, because git's similarity score ignores line order.
+    ///
+    /// A changed-path name that is not UTF-8 is matched for exclusions after lossy decoding, so patterns with a
+    /// valid prefix or wildcard (`tests/**`, `*`) still cover it; invalid bytes become U+FFFD. An excluded name is
+    /// skipped, while an included single path or destination that is unparseable is an error rather than a silent
+    /// undercount. A rename or copy from an unparseable source to a valid included destination is counted by
+    /// passing both raw pathspecs to git, with `core.quotePath` on so its patch header is valid UTF-8.
     ///
     /// # Errors
-    /// Returns the errors of the bounded git commands, including [`GitError::NotARepoPath`]
-    /// when a patch header does not name a valid repository path.
+    /// Returns the errors of the bounded git commands, [`GitError::NotUtf8`] or [`GitError::NotARepoPath`] when an
+    /// included change has an unparseable path, and [`GitError::NotARepoPath`] when a patch header does not name a
+    /// valid repository path.
     pub async fn pull_request_size_with_exclusions(
         &self,
         base: &Revision,
@@ -63,26 +72,43 @@ impl Git {
         ];
         let named = self.run_ok(operation, Reach::Local, &names_args).await?;
         let mut paths = BTreeSet::new();
+        let mut raw_sources = BTreeSet::new();
         for entry in parse_changed_paths(operation, whole(operation, &named.stdout, self.limits)?)? {
             match entry {
-                ChangedPath::Single(path) => {
-                    if !is_excluded(&path, tests, size_exclude) {
-                        paths.insert(path);
+                ChangedPath::Single(path) => match path {
+                    PathToken::Repo(path) => {
+                        if !is_excluded(&path, tests, size_exclude) {
+                            paths.insert(path);
+                        }
                     }
-                }
-                ChangedPath::Rename { from, to } => {
+                    PathToken::Unparseable(path) => {
+                        if !path.is_excluded(tests, size_exclude) {
+                            return Err(path.into_error(operation));
+                        }
+                    }
+                },
+                ChangedPath::Rename { from, to } | ChangedPath::Copy { from, to } => {
+                    let to = match to {
+                        PathToken::Repo(path) => path,
+                        PathToken::Unparseable(path) => {
+                            if path.is_excluded(tests, size_exclude) {
+                                continue;
+                            }
+                            return Err(path.into_error(operation));
+                        }
+                    };
                     if is_excluded(&to, tests, size_exclude) {
                         continue;
+                    }
+                    match from {
+                        PathToken::Repo(from) => {
+                            paths.insert(from);
+                        }
+                        PathToken::Unparseable(from) => {
+                            raw_sources.insert(from.bytes().to_vec());
+                        }
                     }
                     // Git reports R100 for reordered lines, so the patch decides whether lines changed.
-                    paths.insert(from);
-                    paths.insert(to);
-                }
-                ChangedPath::Copy { from, to } => {
-                    if is_excluded(&to, tests, size_exclude) {
-                        continue;
-                    }
-                    paths.insert(from);
                     paths.insert(to);
                 }
             }
@@ -90,9 +116,18 @@ impl Git {
         if paths.is_empty() {
             return Ok(0);
         }
+        let mut literals = paths
+            .iter()
+            .map(|path| OsString::from(format!(":(literal){}", path.as_str())))
+            .collect::<Vec<_>>();
+        for bytes in &raw_sources {
+            let mut literal = b":(literal)".to_vec();
+            literal.extend_from_slice(bytes);
+            literals.push(OsString::from_vec(literal));
+        }
         let mut args = vec![
             arg("-c"),
-            arg("core.quotePath=false"),
+            arg("core.quotePath=true"),
             arg("diff"),
             arg("-U100000"),
             arg("--no-ext-diff"),
@@ -101,12 +136,8 @@ impl Git {
             arg(&range),
             arg("--"),
         ];
-        let literals = paths
-            .iter()
-            .map(|path| format!(":(literal){}", path.as_str()))
-            .collect::<Vec<_>>();
         for literal in &literals {
-            args.push(arg(literal));
+            args.push(literal.as_os_str());
         }
         let captured = self.run_ok(operation, Reach::Local, &args).await?;
         let patch = text(operation, &captured.stdout)?;
@@ -174,21 +205,79 @@ fn count_patch_lines(
 /// One entry of `git diff --name-status -M -z`.
 enum ChangedPath {
     /// An added, modified, type-changed, deleted or otherwise single-path change.
-    Single(RepoPath),
+    Single(PathToken),
     /// A rename from `from` to `to`.
     Rename {
         /// The path before the rename.
-        from: RepoPath,
+        from: PathToken,
         /// The path after the rename.
-        to: RepoPath,
+        to: PathToken,
     },
     /// A copy from `from` to `to`.
     Copy {
         /// The copied source path.
-        from: RepoPath,
+        from: PathToken,
         /// The new copy path.
-        to: RepoPath,
+        to: PathToken,
     },
+}
+
+/// A path token of `git diff --name-status -z`: a valid [`RepoPath`] or why it is not one.
+enum PathToken {
+    /// A valid repository path.
+    Repo(RepoPath),
+    /// A path git printed that cannot be represented as a [`RepoPath`].
+    Unparseable(UnparseablePath),
+}
+
+/// Why a path token is not a [`RepoPath`].
+enum UnparseablePath {
+    /// The token is not UTF-8.
+    NotUtf8(FromUtf8Error),
+    /// The token is valid UTF-8 but not a repository path.
+    NotRepoPath(InvalidRepoPath),
+}
+
+impl PathToken {
+    /// Parses one NUL-separated path token from git.
+    fn parse(bytes: &[u8]) -> Self {
+        match String::from_utf8(bytes.to_vec()) {
+            Ok(text) => match RepoPath::try_from(text) {
+                Ok(path) => Self::Repo(path),
+                Err(source) => Self::Unparseable(UnparseablePath::NotRepoPath(source)),
+            },
+            Err(source) => Self::Unparseable(UnparseablePath::NotUtf8(source)),
+        }
+    }
+}
+
+impl UnparseablePath {
+    /// The raw path bytes git printed.
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::NotUtf8(source) => source.as_bytes(),
+            Self::NotRepoPath(source) => source.value.as_bytes(),
+        }
+    }
+
+    /// Whether the path is excluded, matching its lossy UTF-8 form against the patterns.
+    ///
+    /// Invalid bytes become U+FFFD, so a pattern with a valid prefix or wildcard (`tests/**`, `*`) still covers
+    /// the name; a name that cannot be parsed even after lossy decoding is not excluded.
+    fn is_excluded(&self, tests: &PathPatterns, size_exclude: &PathPatterns) -> bool {
+        let Ok(path) = RepoPath::try_from(String::from_utf8_lossy(self.bytes()).into_owned()) else {
+            return false;
+        };
+        is_excluded(&path, tests, size_exclude)
+    }
+
+    /// The error returned when an included change with this path cannot be counted safely.
+    fn into_error(self, operation: GitOperation) -> GitError {
+        match self {
+            Self::NotUtf8(source) => GitError::NotUtf8 { operation, source },
+            Self::NotRepoPath(source) => GitError::NotARepoPath { operation, source },
+        }
+    }
 }
 
 /// Whether `path` is excluded by the configured test paths or size-exclude patterns.
@@ -196,8 +285,7 @@ fn is_excluded(path: &RepoPath, tests: &PathPatterns, size_exclude: &PathPattern
     tests.matches(path) || size_exclude.matches(path)
 }
 
-/// Reads the NUL-separated output of `git diff --name-status -M -z`, skipping entries whose paths are not
-/// valid UTF-8 repository paths.
+/// Reads the NUL-separated output of `git diff --name-status -M -z`.
 fn parse_changed_paths(operation: GitOperation, bytes: &[u8]) -> Result<Vec<ChangedPath>, GitError> {
     let mut tokens = bytes.split(|byte| *byte == 0).filter(|token| !token.is_empty());
     let mut entries = Vec::new();
@@ -209,42 +297,27 @@ fn parse_changed_paths(operation: GitOperation, bytes: &[u8]) -> Result<Vec<Chan
         let entry = match status.split_first() {
             Some((b'A' | b'M' | b'T' | b'D' | b'U' | b'X' | b'B', [])) => {
                 let path = tokens.next().ok_or_else(unexpected)?;
-                changed_path(path).map(ChangedPath::Single)
+                ChangedPath::Single(PathToken::parse(path))
             }
             Some((b'R', score)) if score.iter().all(u8::is_ascii_digit) => {
                 let from = tokens.next().ok_or_else(unexpected)?;
                 let to = tokens.next().ok_or_else(unexpected)?;
-                match (changed_path(from), changed_path(to)) {
-                    (Some(from), Some(to)) => Some(ChangedPath::Rename { from, to }),
-                    _ => None,
+                ChangedPath::Rename {
+                    from: PathToken::parse(from),
+                    to: PathToken::parse(to),
                 }
             }
             Some((b'C', score)) if score.iter().all(u8::is_ascii_digit) => {
                 let from = tokens.next().ok_or_else(unexpected)?;
                 let to = tokens.next().ok_or_else(unexpected)?;
-                match (changed_path(from), changed_path(to)) {
-                    (Some(from), Some(to)) => Some(ChangedPath::Copy { from, to }),
-                    _ => None,
+                ChangedPath::Copy {
+                    from: PathToken::parse(from),
+                    to: PathToken::parse(to),
                 }
             }
             _ => return Err(unexpected()),
         };
-        if let Some(entry) = entry {
-            entries.push(entry);
-        }
+        entries.push(entry);
     }
     Ok(entries)
-}
-
-/// A path token of `git diff --name-status -z` as a [`RepoPath`], or `None` when git printed a name that is
-/// not UTF-8 or not a repository path.
-///
-/// Such a name cannot match a UTF-8 `PathPattern`; skipping it keeps an excluded file with such a name from
-/// failing the count. The `a_non_utf8_file_name_is_skipped` test pins that choice.
-fn changed_path(bytes: &[u8]) -> Option<RepoPath> {
-    // Git prints file names as bytes; a non-UTF-8 name cannot be a RepoPath or match a UTF-8 PathPattern.
-    let Ok(text) = String::from_utf8(bytes.to_vec()) else {
-        return None;
-    };
-    RepoPath::try_from(text).ok()
 }
