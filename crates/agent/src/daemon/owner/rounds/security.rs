@@ -1,13 +1,17 @@
 //! Starting independent security checks of approved items.
 
 use agent_core::config::SecurityCheck;
-use agent_core::decide::reviewer::{Awaited, replace_after_refusal, replace_for_account_hold};
+use agent_core::decide::limit::Decision;
+use agent_core::decide::pool::provider_of;
+use agent_core::decide::reviewer::{Awaited, quiet_since, replace_after_refusal, replace_for_account_hold};
 use agent_core::decide::security::{SecurityStep, next};
 use agent_core::decide::wait::Obligation;
 use agent_core::ids::{AgentName, BranchName, ItemId, RoundId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
-use agent_core::state::{CommitId, ItemPhase, ItemProgress, PullRequest, SecurityCheckState, SecurityState, Timestamp};
+use agent_core::state::{
+    CommitId, IdleCause, ItemPhase, ItemProgress, PullRequest, SecurityCheckState, SecurityState, Timestamp,
+};
 use agent_core::status::TaskStatus;
 use agent_runtime::git::{Git, Revision};
 use agent_runtime::text_file::{ReplaceError, read_text_file, replace_text_file};
@@ -15,7 +19,7 @@ use agent_runtime::text_file::{ReplaceError, read_text_file, replace_text_file};
 use super::super::{Owner, OwnerError};
 use super::reviewers::Prepared;
 use super::{Lead, Look, PublishError};
-use crate::daemon::review::{Reviewer, security_checker};
+use crate::daemon::review::{Reviewer, investigator_of, security_checker};
 use crate::daemon::team::Why;
 use verdict::{Asking, report_pass};
 
@@ -24,6 +28,15 @@ pub(super) const SECURITY_DOCUMENT: &str = "security-threats.md";
 
 /// Maximum UTF-8 threat document size, limiting memory read from the configured file.
 const DOCUMENT_BYTES: usize = 1024 * 1024;
+
+/// A security checker that must be replaced: its agent and, when the refusal rule or an account hold changed it, the
+/// provider whose other investigators meet the same refusal.
+struct FailedChecker {
+    /// The agent whose task failed, was refused or is held.
+    agent: AgentName,
+    /// The provider whose investigators are not a replacement after a refusal or a long account hold.
+    refused_provider: Option<String>,
+}
 
 /// A threat document that cannot be read, and the approved item whose check it holds back: the question names the
 /// path and the reason.
@@ -64,20 +77,21 @@ impl Owner {
                 SecurityCheck::Paths | SecurityCheck::Always | SecurityCheck::Off => true,
             };
             for id in items {
-                if let Some(agent) = self.failed_checker(team, id, now) {
+                if let Some(failed) = self.failed_checker(team, id, now) {
                     // A checker whose run failed is replaced by another agent, and never by this one again.
                     self.watch
                         .security_failed
                         .entry((team.clone(), id))
                         .or_default()
-                        .insert(agent);
-                    self.launch_security_check(team, id, &pr, &tip, look).await?;
+                        .insert(failed.agent);
+                    self.launch_security_check(team, id, &pr, &tip, look, failed.refused_provider.as_deref())
+                        .await?;
                     continue;
                 }
                 match self.security_step(team, id, policy, touches, &tip)? {
                     SecurityStep::Start => {
                         self.watch.security_failed.remove(&(team.clone(), id));
-                        self.launch_security_check(team, id, &pr, &tip, look).await?;
+                        self.launch_security_check(team, id, &pr, &tip, look, None).await?;
                     }
                     SecurityStep::Skip => self.skip_security_check(team, id, &pr, &tip, look)?,
                     SecurityStep::NotAsked
@@ -94,7 +108,7 @@ impl Owner {
     /// The agent of the security check of the approved item `id` whose checker must be replaced: its run failed, its
     /// provider refused it, or its account is held longer than the replacement limit. The check then waits for another
     /// checker, and the agent that failed is never chosen again for this check.
-    fn failed_checker(&self, team: &TeamId, id: ItemId, now: Timestamp) -> Option<AgentName> {
+    fn failed_checker(&self, team: &TeamId, id: ItemId, now: Timestamp) -> Option<FailedChecker> {
         let check = self
             .parts
             .state
@@ -102,13 +116,15 @@ impl Owner {
             .and_then(|team| team.item(id))
             .and_then(|item| item.security.as_ref())
             .filter(|check| check.state == SecurityState::Running)?;
+        let agent = check.agent.clone()?;
         let task = check.task.as_ref()?;
         let found = self.parts.state.find_task(task)?;
         if found.member.status() == TaskStatus::Failed {
-            return check.agent.clone();
+            return Some(FailedChecker {
+                agent,
+                refused_provider: None,
+            });
         }
-        // The checker has no review request to wait from, so its quiet time counts as spent: a refusal or a held account
-        // replaces it by the rules of the reviewers, with the patience of `[review] replace_after_minutes` at most.
         let patience = self.parts.settings.config.review().replace_after_minutes.as_duration();
         let lead = self
             .parts
@@ -116,10 +132,14 @@ impl Owner {
             .team(team)
             .and_then(|team| team.crew().roster().first().map(|(_, member)| member.status()))
             .unwrap_or(TaskStatus::Running);
+        let runs = found.member.runs();
+        let requested_at = runs.first().map_or(now, |run| run.started_at());
+        let since = quiet_since(runs.iter().map(|run| run.state()), requested_at);
+        let quiet_for = std::time::Duration::try_from(now.as_utc() - since.as_utc()).unwrap_or_default();
         let awaited = Awaited {
             reviewer: found.member.status(),
             lead,
-            quiet_for: std::time::Duration::MAX,
+            quiet_for,
             patience,
         };
         let refusal = self.refusal_of(found.member);
@@ -130,7 +150,17 @@ impl Owner {
             time::Duration::minutes(i64::from(self.parts.settings.config.replacement().limit_wait_minutes()));
         let held = replace_for_account_hold(&awaited, hold_until, now, wait_limit);
         if held || replace_after_refusal(&awaited, refusal) {
-            return check.agent.clone();
+            let refused_provider = (held || refusal == Some(Decision::ChangeAgent))
+                .then(|| {
+                    investigator_of(found.member)
+                        .and_then(|name| self.parts.settings.config.investigators().get(name))
+                        .map(|config| provider_of(config.cli, config.model.as_ref()).to_owned())
+                })
+                .flatten();
+            return Some(FailedChecker {
+                agent,
+                refused_provider,
+            });
         }
         None
     }
@@ -209,17 +239,25 @@ impl Owner {
         pr: &PullRequest,
         tip: &CommitId,
         look: &mut Look,
+        refused_provider: Option<&str>,
     ) -> Result<(), PublishError> {
         let lead = self.lead_of(team)?;
         let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
         let now = Timestamp::now(&self.parts.clock).map_err(OwnerError::from)?;
         let round = self.security_round_of(team, id)?;
-        let failed = self
+        let mut failed = self
             .watch
             .security_failed
             .get(&(team.clone(), id))
             .cloned()
             .unwrap_or_default();
+        if let Some(provider) = refused_provider {
+            failed.extend(
+                self.on_provider(provider)
+                    .into_iter()
+                    .map(|name| AgentName::from(&name)),
+            );
+        }
         let Some(checker) = security_checker(&self.parts.state, &self.parts.settings.config, team, id, now, &failed)
         else {
             // No free checker: the round waits for one, and the next look asks again.
@@ -273,9 +311,30 @@ impl Owner {
                     source,
                 })?;
             replace_text_file(&directory.join(SECURITY_DOCUMENT), &document.text, 0o600).await?;
+            let previous_task = self
+                .parts
+                .state
+                .team(team)
+                .and_then(|team| team.item(id))
+                .and_then(|item| item.security.as_ref())
+                .and_then(|check| check.task.clone());
             let mut state = self.parts.state.clone();
             for member in prepared.members() {
                 state.add_reviewer(team, member.clone().with_role(Role::Security))?;
+            }
+            // A paused or queued checker would start once its pause or its account's hold ends, for a check that is
+            // not its any more: it is stopped and its account let go, as a replaced reviewer is.
+            if let Some(previous_task) = previous_task.filter(|previous| previous != task)
+                && let Some((_, mut old)) = state.find_task_mut(&previous_task)
+                && matches!(old.status(), TaskStatus::Paused | TaskStatus::Queued)
+            {
+                old.transition(TaskStatus::Stopped)
+                    .map_err(|source| OwnerError::Status {
+                        task: previous_task.clone(),
+                        source,
+                    })?;
+                old.set_idle(Some(IdleCause::NoReview));
+                state.release_task_from_account(&previous_task);
             }
             state
                 .team_mut(team)

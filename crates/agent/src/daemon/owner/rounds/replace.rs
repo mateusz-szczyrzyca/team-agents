@@ -411,7 +411,7 @@ impl Owner {
     }
 
     /// The investigators that run on `provider`.
-    fn on_provider(&self, provider: &str) -> BTreeSet<InvestigatorName> {
+    pub(super) fn on_provider(&self, provider: &str) -> BTreeSet<InvestigatorName> {
         let investigators = self.parts.settings.config.investigators();
         let all: Vec<_> = investigators
             .iter()
