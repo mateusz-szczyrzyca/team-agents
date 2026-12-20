@@ -15,7 +15,7 @@ use super::{Config, ConfigError, MAX_CONFIG_BYTES, RawConfig, RepoName};
 const SECTION_RULES: &[(&str, &str, &str)] = &[
     (
         "repo",
-        "release,base_branch,gate,gate_timeout_minutes,checks,publication",
+        "release,base_branch,gate,gate_timeout_minutes,checks,publication,size_exclude",
         "",
     ),
     (

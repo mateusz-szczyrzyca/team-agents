@@ -535,7 +535,7 @@ struct RawRepoConfig {
     #[serde(default)]
     publication: PublicationMode,
     /// See [`RepoConfig::size_exclude`].
-    #[serde(default)]
+    #[serde(default = "default_size_exclude")]
     size_exclude: PathPatterns,
 }
 
@@ -619,7 +619,7 @@ impl TryFrom<RawRepoConfig> for RepoConfig {
             versioned_dirs,
             worker_checklist,
             publication: raw.publication,
-            size_exclude: PathPatterns::default(),
+            size_exclude: raw.size_exclude,
             worker_paths,
         })
     }
@@ -683,6 +683,26 @@ pub struct Checks {
 /// The default of [`RepoConfig::gate_timeout_minutes`].
 fn default_gate_timeout() -> Minutes {
     Minutes::literal(DEFAULT_GATE_TIMEOUT_MINUTES)
+}
+
+/// The PR-1 default path patterns left out of a pull request's size count.
+pub const DEFAULT_SIZE_EXCLUDE: &[&str] = &["*Cargo.lock", "*.snap", "**/tests/", "tests.rs", "**/benches/"];
+
+/// Parses the fixed PR-1 default size exclusion patterns.
+///
+/// # Panics
+/// Panics only if the default literals cease to be valid patterns or exceed the pattern count bound.
+#[expect(
+    clippy::expect_used,
+    reason = "fixed default patterns and their count are covered by the defaults test"
+)]
+pub fn default_size_exclude() -> PathPatterns {
+    let patterns = DEFAULT_SIZE_EXCLUDE
+        .iter()
+        .map(|pattern| pattern.parse())
+        .collect::<Result<Vec<_>, _>>()
+        .expect("default size exclude patterns are valid literals");
+    PathPatterns::try_from(patterns).expect("default size exclude patterns fit the pattern limit")
 }
 
 /// `[binaries]`: the programs the harness runs and the `PATH` of the agents.
