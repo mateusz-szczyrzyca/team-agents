@@ -97,3 +97,59 @@ async fn without_rules_the_global_deadline_takes_effect() {
 
     assert!(!deadline.calls().contains("no answer"), "{}", deadline.calls());
 }
+
+/// Two repositories in one configuration, the rules file of `team-agents` only: the open investigation of `team-agents`
+/// fails at its 15 minutes, the open investigation of `other` keeps the global 30 minutes and fails only after them.
+#[tokio::test]
+async fn the_answer_deadlines_of_two_repositories_are_their_own() {
+    let deadline = Deadline::new();
+    let mut state = super::repo_rules_tests::two_repo_state();
+    for (team, investigator_task, id) in [(0, 3, 1), (1, 6, 2)] {
+        state
+            .add_reviewer(
+                &crate::fixtures::team_id(team),
+                Member::new(task(investigator_task), investigator(&format!("inv-{id}"))).with_role(Role::Investigator),
+            )
+            .unwrap();
+        state
+            .team_mut(&crate::fixtures::team_id(team))
+            .unwrap()
+            .record_investigation(InvestigationRecord {
+                id: std::num::NonZeroU32::new(id).unwrap(),
+                task: task(investigator_task),
+                started: at(0),
+                failed_with: vec![],
+            });
+    }
+    // Two requests, one per investigation: each names its own investigator task and the requester of its team.
+    let file = deadline.dir.path().join("answer.md");
+    for (id, inv_task, requester) in [(1, 3, 1), (2, 6, 5)] {
+        let request = serde_json::json!({"id":id,"from_agent":"claude-1","from_task":task(requester),"branch":"main","question":"help","status":"running","inv_task":task(inv_task),"file":file});
+        std::fs::write(
+            deadline.dir.path().join(format!("request-{id}.json")),
+            serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+    }
+    let script = "#!/bin/sh\nset -eu\nroot=$(dirname \"$0\")\ncase \"$1\" in\ninv-list) printf '#1 running\\n#2 running\\n';;\ninv-get) cat \"$root/request-$5.json\";;\nsend) printf '%s\\n' \"$@\" >> \"$root/calls\"; printf '[#1 sent]\\n';;\n*) printf '%s\\n' \"$@\" >> \"$root/calls\";;\nesac\n";
+    std::fs::write(&deadline.bus, script).unwrap();
+    let daemon = Daemon::new(&state, Some(&deadline.bus));
+    Deadline::write_rules(&daemon.home, "[investigations]\nanswer_minutes = 15\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    for investigator_task in [3, 6] {
+        owner
+            .cancels
+            .insert(task(investigator_task), tokio_util::sync::CancellationToken::new());
+    }
+
+    daemon.clock.advance(time::Duration::minutes(15));
+    owner.reconcile_investigations().await.unwrap();
+    let calls = deadline.calls();
+    assert_eq!(calls.matches("--summary\nno answer in 15 minutes\n").count(), 1, "{calls}");
+    assert!(!calls.contains("no answer in 30 minutes"), "{calls}");
+
+    daemon.clock.advance(time::Duration::minutes(15));
+    owner.reconcile_investigations().await.unwrap();
+    let calls = deadline.calls();
+    assert_eq!(calls.matches("--summary\nno answer in 30 minutes\n").count(), 1, "{calls}");
+}
