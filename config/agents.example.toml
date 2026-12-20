@@ -503,7 +503,9 @@ allowed_logins = ["you@example.com"]
 # One table per repository, named as GitHub names it. `gate` is the command (a program and its arguments, never a
 # shell line) that must pass before a pull request is opened, run in the worktree, for at most `gate_timeout_minutes`.
 
-# Project keys may also be set in AGENTS_HOME/rules/<repo>.toml, read by the daemon at its start; see docs/configuration.md ("Project rules").
+# Project keys may also be set in AGENTS_HOME/rules/<repo>.toml, read by the daemon at its start; see
+# docs/configuration.md ("Project rules"). Today the [repo] keys take effect through the global configuration, and
+# [plan] check_refuse takes effect in _delegation-check; the other project keys are accepted but not used yet.
 [repos.team-agents]
 base_branch = "main"
 gate = ["make", "gate"]

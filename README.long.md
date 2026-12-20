@@ -820,9 +820,11 @@ repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
 [`config/agents.example.toml`](config/agents.example.toml). A key the reference does not know is an error.
 
 **Project rules.** A repository may have its own rules file, `AGENTS_HOME/rules/<repo>.toml`. The daemon reads the
-rules files at its start and validates them strictly, laying them over `agents.toml` key by key for that repository;
-a home without `rules/` behaves as before. A change takes effect when the daemon is restarted. See
-[`docs/configuration.md`](docs/configuration.md#project-rules).
+rules files at its start, validates them strictly and builds each repository's effective configuration by laying them
+over `agents.toml` key by key; a home without `rules/` behaves as before. A change takes effect when the daemon is
+restarted. Today the `[repo]` keys take effect through the global configuration, and `[plan] check_refuse` takes effect
+in `_delegation-check` for a plan in that repository's worktree; the other project keys are accepted and validated but
+not used by daemon decisions yet. See [`docs/configuration.md`](docs/configuration.md#project-rules).
 
 **`AGENTS_PROMPTS_DIR`.** An optional absolute path to the directory of the prompt files, read by `agent daemon`,
 `agent guard-commit` and `agent checkpoints`. When unset or empty, it defaults to `$AGENTS_HOME/prompts`; a relative
@@ -1809,7 +1811,7 @@ It also identifies the daemon by ownership of the home lock and collects its pro
 The daemon log defaults to `<home>/daemon.log`; `--daemon-log FILE` selects another file. Its bounded tail
 keeps team/task lines and warnings or errors about any team. An unreadable explicit log is reported in its section.
 It works offline, reports unreadable parts, and changes no task or git ref. The bundle copies `agents.toml` and every
-`rules/*.toml` file raw. Before writing any artifact it replaces
+`rules/*.toml` file raw, but its summary parses `agents.toml` alone and ignores the rules files. Before writing any artifact it replaces
 exact values from `secrets.toml` and environment variables ending in `TOKEN`, `SECRET`, `PASSWORD` or `KEY` with
 `<cut>`, including JSON-escaped values in daemon logs. An unreadable secrets file stops collection before any
 bundle is written.
