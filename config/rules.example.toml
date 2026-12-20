@@ -4,3 +4,12 @@
 # [repo]
 # gate = ["make", "gate"]
 # size_exclude = ["*Cargo.lock", "*.snap", "**/tests/", "tests.rs", "**/benches/"]
+
+# Optional role rules texts: bare file names under $AGENTS_HOME/rules/<repo>/. The developer text replaces the built-in
+# developer rules for the repository's developer roles, investigators and security checker; the reviewer text replaces
+# the built-in review rules for its reviewers. Texts are used verbatim (no template variables), copied to
+# $AGENTS_HOME/run-config/rules/<repo>/ at daemon start, and a named file that is missing or not UTF-8 refuses the start.
+# Absent keys keep the built-in texts.
+# [repo.prompts]
+# developer_rules = "developer.md"
+# reviewer_rules = "review.md"

@@ -518,7 +518,7 @@ impl Owner {
     pub(super) fn decide(&self, team_id: &TeamId, asked: &Asked, verdict: ReviewVerdict) -> Option<Next> {
         let team = self.parts.state.team(team_id)?;
         let progress = asked.items.first().and_then(|id| team.item(*id))?;
-        let policy = RoundPolicy::new(team.merge(), self.parts.settings.config.review());
+        let policy = RoundPolicy::new(team.merge(), self.config_for_team(team_id).review());
         match after_verdict(progress, &asked.reviewer, verdict, policy) {
             Ok(next) => {
                 log_decision(

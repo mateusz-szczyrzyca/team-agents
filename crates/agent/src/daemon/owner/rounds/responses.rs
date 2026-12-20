@@ -156,6 +156,7 @@ impl Owner {
                     && needs_response(item, &run, *pass)
             })
             .collect();
+        let second_opinion = self.config_for_team(team_id).review().second_opinion();
         let mut explained = std::collections::HashSet::new();
         for (item, pass) in fixing {
             let id = item.id();
@@ -176,15 +177,7 @@ impl Owner {
                         .map(|round| human_acceptances(team, round, &ledger, copies))
                 })
                 .unwrap_or_default();
-            let answer = fix_answer(
-                pulls,
-                &mut ledger,
-                &message,
-                pass,
-                head,
-                self.parts.settings.config.review().second_opinion(),
-                &acceptances,
-            )?;
+            let answer = fix_answer(pulls, &mut ledger, &message, pass, head, second_opinion, &acceptances)?;
             let correction = match answer {
                 FixAnswer::Accepted(responses) => {
                     if let ItemPhase::Fixing { pr, .. } = item.phase()

@@ -9,6 +9,21 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.402.0 · agent-core 0.336.0 · agent-runtime 0.277.0 — 20.12.2026 — PR #1048
+
+### New features
+- [agent] [agent-core] [agent-runtime] A repository can name its developer and reviewer rules texts in `[repo.prompts]` of `rules/<repo>.toml`: `developer_rules` and `reviewer_rules` are file names under `rules/<repo>/`, passed to the developer roles (investigators and the security checker included) and reviewers verbatim without template rendering; absent keys keep the built-in texts.
+- [agent] [agent-runtime] The daemon copies the named rules texts into `run-config/rules/<repo>/` at its start and refuses to start when a named file is missing or not UTF-8.
+
+### Configuration
+- [agent-core] new: `[repo.prompts] developer_rules` (also `[repos.<repo>.prompts]` in `agents.toml`; default: built-in developer rules) — bare file name under `rules/<repo>/` whose text replaces the developer rules for the repository's developer roles, investigators and security checker.
+- [agent-core] new: `[repo.prompts] reviewer_rules` (also `[repos.<repo>.prompts]` in `agents.toml`; default: built-in review rules) — bare file name under `rules/<repo>/` whose text replaces the review rules for the repository's reviewers.
+
+## agent 0.401.0 — 20.12.2026 — PR #1045
+
+### New features
+- [agent] Review, merge, publication, findings and security decisions of a team use the effective configuration of its repository from `rules/<repo>.toml`: the keys of `[review]`, `[merge]`, `[publish]`, `[findings]` and the project keys of `[security]` (`check`, `paths` and `document`) can differ per repository; `[security] agents` stays machine-wide and a repository without a rules file keeps the settings in `agents.toml`.
+
 ## agent 0.400.0 · agent-runtime 0.276.0 · agent-web 0.153.0 — 20.12.2026 — PR #1044
 
 ### New features

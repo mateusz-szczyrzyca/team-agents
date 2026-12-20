@@ -510,9 +510,12 @@ allowed_logins = ["you@example.com"]
 
 # Project keys may also be set in AGENTS_HOME/rules/<repo>.toml, read by the daemon at its start; see
 # docs/configuration.md ("Project rules"). Today the [repo] keys take effect through the global configuration,
-# [plan] check_refuse takes effect in _delegation-check, and the [limits] project keys, [restart] session and
-# [session] max_context take effect for that repository's teams and runs; the other project keys are accepted but not
-# used yet.
+# [plan] check_refuse takes effect in _delegation-check, the [review], [merge], [publish], [findings] and project
+# keys of [security] (check, paths, document) take effect in daemon decisions for that repository's teams, and the
+# [limits] project keys, [restart] session and [session] max_context take effect for that repository's teams and runs;
+# security checker selection from [security] agents stays machine-wide, and a repository without a rules file keeps
+# the global defaults in agents.toml. The other project keys are accepted and validated but not used by daemon
+# decisions yet.
 [repos.team-agents]
 base_branch = "main"
 gate = ["make", "gate"]
@@ -551,6 +554,15 @@ worker_paths = ["README.md", "README.long.md", "docs/", "changes/"]
 protected_paths = [".github/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "Makefile", "tools/gate.sh", "tools/test-lock.sh", "Cargo.toml", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml"]
 # A worker runs this checklist on a round's diff before the review and tells the lead what is missing.
 # worker_checklist = "docs/review-checklist.md"
+
+# Optional role rules texts for this repository: bare file names under AGENTS_HOME/rules/<repo>/. `developer_rules`
+# replaces the built-in developer rules for the repository's developer roles, investigators and security checker;
+# `reviewer_rules` replaces the built-in review rules for its reviewers. Texts are used verbatim (no template
+# variables), copied to run-config/rules/<repo>/ at daemon start, and missing or non-UTF-8 files refuse the start.
+# Absent keys keep the built-in texts. May also be set in [repo.prompts] of rules/<repo>.toml.
+# [repos.team-agents.prompts]
+# developer_rules = "developer.md"
+# reviewer_rules = "review.md"
 
 # Optional release table for `publication = "per-item"` teams (off when absent; integration teams keep their behavior).
 # Set publication = "per-item" in [repos.team-agents] and versioned_dirs = ["crates/*"] in its checks table to use it.

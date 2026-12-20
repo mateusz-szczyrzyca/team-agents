@@ -11,9 +11,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::string::FromUtf8Error;
 
-use agent_core::config::Language;
+use agent_core::config::{Config, Language, RepoName, RulesFileName};
 use agent_core::prompt::{PromptError, PromptId, Variables, VariablesError};
 use tokio::io::AsyncReadExt;
+
+use crate::text_file::{TextFileError, read_text_file};
 
 /// The most bytes a prompt file may have: a bound on input from the disk, far above any prompt of the catalog.
 pub const MAX_PROMPT_BYTES: usize = 1 << 20;
@@ -115,11 +117,228 @@ pub enum RenderPromptError {
     },
 }
 
-/// The checked texts of the catalog.
+/// A text held by [`PromptLoader`]: a catalog prompt or a named repository rules text.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum PromptTextKey {
+    /// The text of a catalog prompt, as it was read.
+    Catalog(PromptId),
+    /// The named developer rules text of a repository, used verbatim.
+    DeveloperRules(RepoName),
+    /// The named reviewer rules text of a repository, used verbatim.
+    ReviewerRules(RepoName),
+}
+
+/// The checked texts of the catalog and the named rules texts of the repositories.
 #[derive(Debug, Clone)]
 pub struct PromptLoader {
-    /// The text of each prompt of the catalog, as it was read.
-    texts: BTreeMap<PromptId, String>,
+    /// The text of each prompt of the catalog and of each named repository rules text, keyed as they are used.
+    texts: BTreeMap<PromptTextKey, String>,
+}
+
+/// The named rules texts of the repositories, read from their rules directories.
+#[derive(Debug, Clone, Default)]
+pub struct ProjectRuleFiles {
+    /// The texts named by each repository that names at least one.
+    rules: BTreeMap<RepoName, RepoRuleTexts>,
+}
+
+/// The rules texts one repository names in `[repo.prompts]`.
+#[derive(Debug, Clone, Default)]
+struct RepoRuleTexts {
+    /// The file and text for the developer roles, including investigators and the security checker.
+    developer: Option<NamedRuleText>,
+    /// The file and text for reviewers.
+    reviewer: Option<NamedRuleText>,
+}
+
+/// A named rules file: its name under `rules/<repo>/` and its text, kept verbatim.
+#[derive(Debug, Clone)]
+struct NamedRuleText {
+    /// The file name in `[repo.prompts]`.
+    name: RulesFileName,
+    /// The exact text of the file, not rendered as a template.
+    text: String,
+}
+
+impl ProjectRuleFiles {
+    /// The named files, as `(repository, file name, text)`, in a deterministic order.
+    #[must_use]
+    pub fn named_files(&self) -> Vec<(&RepoName, &RulesFileName, &str)> {
+        let mut files = Vec::new();
+        for (repo, texts) in &self.rules {
+            for entry in [&texts.developer, &texts.reviewer].into_iter().flatten() {
+                files.push((repo, &entry.name, entry.text.as_str()));
+            }
+        }
+        files
+    }
+}
+
+/// Why a named rules file of a repository cannot be used.
+#[derive(Debug, thiserror::Error)]
+pub enum ProjectRuleFilesError {
+    /// The file named by a repository's rules file does not exist.
+    #[error("the {key} text rules/{repo}/{name} does not exist")]
+    Missing {
+        /// The repository whose rules file names it.
+        repo: RepoName,
+        /// The key in `[repo.prompts]`.
+        key: &'static str,
+        /// The file name that was tried.
+        name: RulesFileName,
+    },
+    /// The named file exists and cannot be read.
+    #[error("cannot read the {key} text rules/{repo}/{name}")]
+    Read {
+        /// The repository whose rules file names it.
+        repo: RepoName,
+        /// The key in `[repo.prompts]`.
+        key: &'static str,
+        /// The file name that was tried.
+        name: RulesFileName,
+        /// What the operating system said.
+        #[source]
+        source: io::Error,
+    },
+    /// The named file is longer than [`MAX_PROMPT_BYTES`].
+    #[error("the {key} text rules/{repo}/{name} is longer than {limit} bytes")]
+    TooLarge {
+        /// The repository whose rules file names it.
+        repo: RepoName,
+        /// The key in `[repo.prompts]`.
+        key: &'static str,
+        /// The file name that was tried.
+        name: RulesFileName,
+        /// The limit, in bytes.
+        limit: usize,
+    },
+    /// The named file is not UTF-8 text.
+    #[error("the {key} text rules/{repo}/{name} is not UTF-8 text")]
+    NotUtf8 {
+        /// The repository whose rules file names it.
+        repo: RepoName,
+        /// The key in `[repo.prompts]`.
+        key: &'static str,
+        /// The file name that was tried.
+        name: RulesFileName,
+        /// Where the bytes stop being UTF-8.
+        #[source]
+        source: FromUtf8Error,
+    },
+}
+
+/// Reads the rules texts named by `[repo.prompts]` under `rules_dir`.
+///
+/// # Errors
+/// [`ProjectRuleFilesError`] when a named file is missing, cannot be read, is too large or is not UTF-8 text.
+pub async fn read_project_rule_files(
+    rules_dir: &Path,
+    config: &Config,
+) -> Result<ProjectRuleFiles, ProjectRuleFilesError> {
+    let mut rules = BTreeMap::new();
+    for repo in config.repo_names() {
+        let Some(repo_config) = config.repo(repo) else {
+            continue;
+        };
+        let prompts = &repo_config.prompts;
+        if prompts.developer_rules.is_none() && prompts.reviewer_rules.is_none() {
+            continue;
+        }
+        let developer = match &prompts.developer_rules {
+            Some(name) => Some(NamedRuleText {
+                name: name.clone(),
+                text: read_named_rule_file(rules_dir, repo, "developer_rules", name).await?,
+            }),
+            None => None,
+        };
+        let reviewer = match &prompts.reviewer_rules {
+            Some(name) => Some(NamedRuleText {
+                name: name.clone(),
+                text: read_named_rule_file(rules_dir, repo, "reviewer_rules", name).await?,
+            }),
+            None => None,
+        };
+        rules.insert(repo.clone(), RepoRuleTexts { developer, reviewer });
+    }
+    Ok(ProjectRuleFiles { rules })
+}
+
+/// Reads one named rules text from `rules/<repo>/<name>`.
+async fn read_named_rule_file(
+    rules_dir: &Path,
+    repo: &RepoName,
+    key: &'static str,
+    name: &RulesFileName,
+) -> Result<String, ProjectRuleFilesError> {
+    let path = rules_dir.join(repo.as_str()).join(name.as_str());
+    match read_text_file(&path, MAX_PROMPT_BYTES).await {
+        Ok(Some(file)) => Ok(file.text),
+        Ok(None) => Err(ProjectRuleFilesError::Missing {
+            repo: repo.clone(),
+            key,
+            name: name.clone(),
+        }),
+        Err(TextFileError::Read(source)) => Err(ProjectRuleFilesError::Read {
+            repo: repo.clone(),
+            key,
+            name: name.clone(),
+            source,
+        }),
+        Err(TextFileError::TooLarge { limit }) => Err(ProjectRuleFilesError::TooLarge {
+            repo: repo.clone(),
+            key,
+            name: name.clone(),
+            limit,
+        }),
+        Err(TextFileError::NotUtf8(source)) => Err(ProjectRuleFilesError::NotUtf8 {
+            repo: repo.clone(),
+            key,
+            name: name.clone(),
+            source,
+        }),
+    }
+}
+
+impl PromptLoader {
+    /// Attaches the named rules texts of the repositories.
+    #[must_use]
+    pub fn with_project_rules(mut self, files: &ProjectRuleFiles) -> Self {
+        for (repo, texts) in &files.rules {
+            if let Some(entry) = &texts.developer {
+                self.texts
+                    .insert(PromptTextKey::DeveloperRules(repo.clone()), entry.text.clone());
+            }
+            if let Some(entry) = &texts.reviewer {
+                self.texts
+                    .insert(PromptTextKey::ReviewerRules(repo.clone()), entry.text.clone());
+            }
+        }
+        self
+    }
+
+    /// Renders the rule prompt `id` of `repo`: the text its repository names verbatim, else the catalog text rendered
+    /// with `values`.
+    ///
+    /// # Errors
+    /// [`RenderPromptError`] as for [`PromptLoader::render`] when the catalog text is used.
+    pub fn render_for_repo(
+        &self,
+        id: PromptId,
+        repo: &RepoName,
+        values: &Variables,
+    ) -> Result<String, RenderPromptError> {
+        let key = match id {
+            PromptId::AgentRustDeveloper | PromptId::WorkerAgentRustDeveloper | PromptId::InvestigatorRustDeveloper => {
+                PromptTextKey::DeveloperRules(repo.clone())
+            }
+            PromptId::InvestigatorCodeReview => PromptTextKey::ReviewerRules(repo.clone()),
+            PromptId::Clarification => return self.render(id, values),
+        };
+        if let Some(text) = self.texts.get(&key) {
+            return Ok(text.clone());
+        }
+        self.render(id, values)
+    }
 }
 
 impl PromptLoader {
@@ -134,7 +353,7 @@ impl PromptLoader {
         for id in PromptId::ALL {
             match load_one(dir, *id, language).await {
                 Ok(text) => {
-                    texts.insert(*id, text);
+                    texts.insert(PromptTextKey::Catalog(*id), text);
                 }
                 Err(problem) => problems.push(problem),
             }
@@ -152,7 +371,10 @@ impl PromptLoader {
     /// [`RenderPromptError::Prompt`] (with [`PromptError::Render`]) when `values` give no value for a variable of
     /// the prompt or one for another; [`RenderPromptError::NotLoaded`] for a loader that holds no text for `id`.
     pub fn render(&self, id: PromptId, values: &Variables) -> Result<String, RenderPromptError> {
-        let text = self.texts.get(&id).ok_or(RenderPromptError::NotLoaded { id })?;
+        let text = self
+            .texts
+            .get(&PromptTextKey::Catalog(id))
+            .ok_or(RenderPromptError::NotLoaded { id })?;
         id.spec()
             .render(text, values)
             .map_err(|source| RenderPromptError::Prompt { id, source })

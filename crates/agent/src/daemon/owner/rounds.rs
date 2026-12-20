@@ -40,7 +40,7 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
-use agent_core::config::{AbsolutePath, GithubLogin, InvalidValue, RepoName, Secret};
+use agent_core::config::{AbsolutePath, Config, GithubLogin, InvalidValue, RepoName, Secret};
 use agent_core::ids::{AgentName, BranchName, GenerateIdError, InvalidBranchName, InvalidName, TaskId, TeamId};
 use agent_core::prompt::{AutopilotPrompt, Variables, VariablesError};
 use agent_core::state::{CommitId, ItemPhase, PrNumber, State, Timestamp};
@@ -681,6 +681,17 @@ impl Owner {
         self.wake_sleeping_team(&pulls, team, look).await?;
         self.watch_stuck_members(&pulls, team).await?;
         Ok(())
+    }
+
+    /// The effective configuration of the repository of `team`: its rules file laid over `agents.toml`, or the global
+    /// configuration when the team is not in the state or its repository has no rules file.
+    pub(in crate::daemon::owner) fn config_for_team(&self, team: &TeamId) -> &Config {
+        self.parts
+            .state
+            .team(team)
+            .map_or(&self.parts.settings.config, |found| {
+                self.parts.settings.config_for(found.repo())
+            })
     }
 
     /// The lead of `team`: the coordinator, or the solo agent.

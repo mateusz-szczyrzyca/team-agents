@@ -623,6 +623,66 @@ async fn rotation_advisory_is_present_only_when_the_local_roster_is_too_small() 
     }
 }
 
+#[tokio::test]
+async fn rotation_advisory_reads_the_rules_of_the_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&AbsolutePath::from_str(dir.path().to_str().unwrap()).unwrap());
+    let agents = AgentList::try_from(vec!["lead".parse().unwrap()]).unwrap();
+    let mut text = "[tiers]\nnormal=['lead']\n[agents.lead]\ncli='claude'\n".to_owned();
+    for n in 0..4 {
+        write!(text, "[investigators.inv-{n}]\ncli='codex'\n").unwrap();
+    }
+    text.push_str("[repos.a]\nbase_branch='main'\ngate=['true']\n[repos.b]\nbase_branch='main'\ngate=['true']\n");
+    std::fs::write(home.config_file(), &text).unwrap();
+    std::fs::create_dir_all(home.rules_dir()).unwrap();
+    std::fs::write(
+        home.rules_dir().join("a.toml"),
+        "[review]\nmin_first_full_reviews = 3\n",
+    )
+    .unwrap();
+    let repo_a = "a".parse::<RepoName>().unwrap();
+    let repo_b = "b".parse::<RepoName>().unwrap();
+
+    let warning_a = rotation_warning_for(&home, &agents, &repo_a).await.unwrap();
+    let warning_b = rotation_warning_for(&home, &agents, &repo_b).await.unwrap();
+
+    let warning_a = warning_a.expect("the rules of a raise min_first_full_reviews to 3");
+    assert!(warning_a.starts_with("warning:"), "{warning_a}");
+    assert!(warning_a.contains('3'), "{warning_a}");
+    assert_eq!(warning_b, None);
+}
+
+#[tokio::test]
+async fn rotation_advisory_without_a_local_configuration_is_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&AbsolutePath::from_str(dir.path().to_str().unwrap()).unwrap());
+    let agents = AgentList::try_from(vec!["lead".parse().unwrap()]).unwrap();
+    let repo = "a".parse::<RepoName>().unwrap();
+
+    assert_eq!(rotation_warning_for(&home, &agents, &repo).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn rotation_advisory_refuses_an_invalid_rules_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(&AbsolutePath::from_str(dir.path().to_str().unwrap()).unwrap());
+    let agents = AgentList::try_from(vec!["lead".parse().unwrap()]).unwrap();
+    let text = "[tiers]\nnormal=['lead']\n[agents.lead]\ncli='claude'\n\
+                [repos.a]\nbase_branch='main'\ngate=['true']\n";
+    std::fs::write(home.config_file(), text).unwrap();
+    std::fs::create_dir_all(home.rules_dir()).unwrap();
+    std::fs::write(
+        home.rules_dir().join("a.toml"),
+        "[review]\nmin_first_full_reviews = 1\n",
+    )
+    .unwrap();
+    let repo = "a".parse::<RepoName>().unwrap();
+
+    let error = rotation_warning_for(&home, &agents, &repo).await.unwrap_err();
+
+    assert!(matches!(error, RunError::Rules(_)), "{error:?}");
+}
+
 #[test]
 fn started_team_prints_each_task_allowance() {
     let mut wire = serde_json::to_value(sample_team()).unwrap();
