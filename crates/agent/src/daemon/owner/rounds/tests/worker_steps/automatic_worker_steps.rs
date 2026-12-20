@@ -1171,3 +1171,35 @@ async fn a_finished_request_of_an_earlier_item_does_not_hold_back_the_same_step_
         matches!(record(&daemon).steps.get(&"1.1".parse().unwrap()), Some(WorkerStep::Out { request, .. }) if request.0 == requests[1].id.number())
     );
 }
+
+// Rule: `[workers] steps_per_task = 2` in the rules file of the repository gives its plan's worker step to a worker,
+// although the global configuration allows no worker step.
+#[tokio::test]
+async fn the_steps_per_task_of_the_rules_file_give_the_worker_step() {
+    let (daemon, dispatcher) = setup(true, 0);
+    daemon.rules("[workers]\nsteps_per_task = 2\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    assert_eq!(requests.len(), 1, "the rules file of the repository allows one worker step");
+}
+
+// Rule: `[workers] steps_per_task = 0` in the rules file of another repository does not stop the worker step of this
+// repository, which keeps the global limit of two.
+#[tokio::test]
+async fn the_steps_per_task_of_another_repositorys_rules_file_keep_the_global_limit() {
+    let (daemon, dispatcher) = setup(true, 2);
+    daemon.append_config("\n[repos.other]\nbase_branch = \"main\"\ngate = [\"true\"]\n");
+    std::fs::create_dir_all(daemon.home.rules_dir()).unwrap();
+    std::fs::write(daemon.home.rules_dir().join("other.toml"), "[workers]\nsteps_per_task = 0\n").unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    assert_eq!(requests.len(), 1, "the global limit of two gives the step");
+}
