@@ -823,11 +823,14 @@ repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
 rules files at its start, validates them strictly and builds each repository's effective configuration by laying them
 over `agents.toml` key by key; a home without `rules/` behaves as before. A change takes effect when the daemon is
 restarted. Today the `[repo]` keys take effect through the global configuration, `[plan] check_refuse` takes effect in
-`_delegation-check` for a plan in that repository's worktree, and the `[review]`, `[merge]`, `[publish]`, `[findings]`
-and project keys of `[security]` (`check`, `paths` and `document`) take effect in daemon decisions for that repository's
-teams; security checker selection from `[security] agents` stays machine-wide, and a repository without a rules file
-keeps the global defaults in `agents.toml`. The other project keys are accepted and validated but not used by daemon
-decisions yet. A sandboxed run in `writes` or `full` mode cannot create, change or remove files
+`_delegation-check` for a plan in that repository's worktree, the `[review]`, `[merge]`, `[publish]`, `[findings]` and
+project keys of `[security]` (`check`, `paths` and `document`) take effect in daemon decisions for that repository's
+teams, and the `[limits]` project keys, `[restart] session` and `[session] max_context` take effect for the
+repository's teams, tasks and runs: rounds, lead shifts, idle teams and runs, wake-ups, shares, turn limits, restarts,
+session bounds, `max_turns`, and the dashboard and `agent status` lead-shift display. Security checker selection from
+`[security] agents` stays machine-wide, and a repository without a rules file keeps the global defaults in
+`agents.toml`. The other project keys are accepted and validated but not used by daemon decisions yet. A sandboxed run
+in `writes` or `full` mode cannot create, change or remove files
 under `rules/` or `run-config/rules/`, even when `[sandbox] extra_writable` names them; in `full` mode it can read the
 copies under `run-config/rules/` but not `rules/`. See [`docs/configuration.md`](docs/configuration.md#project-rules).
 
@@ -1225,7 +1228,8 @@ the agent the daemon would pick then, skipping the agents whose account is pause
 `planned: no free agent` when every other agent is busy, paused or held, and `no agent chosen yet` when the daemon
 would not hand the task over: the lead's round has no pull request yet, or the lead is paused. At or past the limit
 the row says `due now, hands over to <agent>`, `due now, no free agent` or `due now, no agent chosen yet`. The section
-refreshes on `sse:tick`, and says `Shifts are off (lead_shift_minutes = 0).` when the limit is 0. It reads the same
+refreshes on `sse:tick`, and says `Shifts are off (lead_shift_minutes = 0).` when the limit is 0. Each team's limit
+comes from the rules of its repository when it has a rules file. It reads the same
 configuration and state as the other blocks: no daemon socket or file lock is used.
 
 Below the shifts, the Activity page lists the current model actions: one row per running run, with its team, round,
@@ -1328,7 +1332,7 @@ A run that resumes its session after a report receives only what happened since 
 Every run is instructed to read code, diffs and logs in small parts, find the place first, and print one dump per command.
 
 A Claude Code run that exhausts its turn budget resumes in the same session. Configure `[limits] max_turns`
-(default `300`) and `turn_limit_resumes` (default `3`); after that many consecutive resumes the task goes on in a new
+(default `300`; also in `rules/<repo>.toml`) and `turn_limit_resumes` (default `3`; also in `rules/<repo>.toml`); after that many consecutive resumes the task goes on in a new
 session (see [When a run goes wrong](#when-a-run-goes-wrong)), or fails and notifies you with the count when no new
 session is left. Any other ending resets the count. `agent log` records `turn_limit` and the reason of its continuation.
 
@@ -1339,7 +1343,9 @@ a part the CLI did not tell reads `not told` without the `tokens` unit (`context
 (last run)`).
 `agent debug --team <team>` puts the context of each run into its summary and names every run whose last context is
 above its agent's bound: `[session] max_context` (default 150000 tokens; `0` switches it off), or the agent's own
-`max_context`. A session whose last run reached more tokens than the bound is not resumed: the task's next run starts
+`max_context`. The daemon reads `[session] max_context` from `rules/<repo>.toml` for a repository's session bounds and
+reminders, while `agent debug`'s summary still reads `agents.toml` alone. A session whose last run reached more tokens
+than the bound is not resumed: the task's next run starts
 a new session, whose prompt opens with the size that ended the old one and then the briefing of the checkpoint (what
 was to be done, what is done, what is left). A size the CLI did not tell resumes the session as before, and so does
 a bound of `0`. The new session is not counted against `[replacement] new_sessions`.
@@ -1731,7 +1737,7 @@ Snapshots keep a worktree's work when its run was cut. When the daemon starts, i
 
 **`agent checkpoints <round|task>`** lists the checkpoints of a round (`round-…`) or of a task (`task-…`), oldest first, one line each: the time, the cause, the pull request and whether it is a draft or ready (`PR none` before one), the head, the review pass, how many commits and steps are done, how many steps and findings are left, and the snapshot reference (or `none`); the line of a checkpoint of a worker's request, a review or an investigation ends with `job worker_request`, `job review` or `job investigation`, and `agent checkpoints <task>` works for the task of a worker, a reviewer and an investigator as it does for a lead's. `--show [N]` prints checkpoint N (1 is the oldest; without N, the last) as an agent is told it: what is to be done, what is done and what is left. `--json` prints the records as JSON lines, as `agent log --json` does. A target with no checkpoint prints `No checkpoints for <target>.` and exits 0 (with `--json` the words go to the error stream, so that what is printed stays JSON lines and is empty); a round or task the history does not know exits 3 and a word that is neither a round nor a task exits 2, as `agent log` does. The command reads the history file itself, like `agent log`, and needs no running daemon. To restore a snapshot by hand, in the worktree of the task: `git checkout <snapshot reference> -- .` (the reference is the last column of the listing).
 
-A run the daemon's stop or crash cut goes on, by default, in a **new session** of the same agent, in the same worktree and on the same branch: its first prompt is the briefing (`prompts/harness/run/briefing.md`) with the reason `daemon_down` — the run was cut from outside, not by the agent's fault. The briefing lists who worked on the task and how each run ended, the commits, the files left uncommitted (the snapshot above is taken first; they stay in the worktree byte for byte), the plan's steps as the harness judged them (confirmed, declared, mismatch, not done), your answers so far, and tells the agent to find the real state first, trust the confirmed steps, check the declared ones and repair the mismatch before anything else. The round keeps its pull request and its review passes, and the cut counts as no retry of the task. `[restart] session = "same"` in `agents.toml` resumes the session the run was cut in, as before. A stop of the daemon at the last retry of a session is no retry either. The briefing tells only the last run before a `daemon_down` session as cut by the daemon: the record of a run keeps no mark of an earlier cut, so an earlier stop is told as "no status". A reviewer, a worker and a task whose round is closed resume as before.
+A run the daemon's stop or crash cut goes on, by default, in a **new session** of the same agent, in the same worktree and on the same branch: its first prompt is the briefing (`prompts/harness/run/briefing.md`) with the reason `daemon_down` — the run was cut from outside, not by the agent's fault. The briefing lists who worked on the task and how each run ended, the commits, the files left uncommitted (the snapshot above is taken first; they stay in the worktree byte for byte), the plan's steps as the harness judged them (confirmed, declared, mismatch, not done), your answers so far, and tells the agent to find the real state first, trust the confirmed steps, check the declared ones and repair the mismatch before anything else. The round keeps its pull request and its review passes, and the cut counts as no retry of the task. `[restart] session = "same"` in `agents.toml` (or `rules/<repo>.toml`) resumes the session the run was cut in, as before. A stop of the daemon at the last retry of a session is no retry either. The briefing tells only the last run before a `daemon_down` session as cut by the daemon: the record of a run keeps no mark of an earlier cut, so an earlier stop is told as "no status". A reviewer, a worker and a task whose round is closed resume as before.
 
 The briefing also has a section **The pull request and its review**, built from what the daemon already keeps of the item of the task's open round (no new state): the pull request (`Pull request #<n> on branch <branch>, opened <time>.`, or `No pull request yet.` when the task has no open round or its item has no pull request), where the review stands (in review, in a fix pass `n` of the limit, waiting for the human after a pass was sent back to its limit, approved, or not in review yet) and the findings of its reviews, one line each by permanent number with its severity, place, text, status (`open`, `resolved`, `not confirmed`), the pass and the reporter. With more than 40 findings the open ones are listed in full and one line says how many others are left out; a round from before the numbered findings says so and points to `gh pr view <number> --comments`. The briefing then tells the new session that the pull request is its own: it goes on in that pull request, opens no other and fixes every `open` finding. The section is part of every briefing, so a renewed task (`agent renew`), a task taken over because its agent was busy and a task taken over after failures all get it.
 
@@ -2082,7 +2088,7 @@ An unanswered question does not protect it. Idle teams are removed **without sta
 `[limits] idle_team_restarts = 1` is reserved and has no effect yet: the state already keeps what a replacement will
 need ([recovery state contract](docs/state.md#recovery-foundation)), but the daemon does not start one.
 
-Set `[limits] idle_team_minutes = 0` to keep idle teams. Idle time counts from the later of the team's last run or
+Set `[limits] idle_team_minutes = 0` (in `agents.toml` or `rules/<repo>.toml`) to keep idle teams. Idle time counts from the later of the team's last run or
 commit and the current daemon startup, so downtime never counts and an old team gets a full interval after a restart.
 Observations and a reported refusal survive restarts.
 

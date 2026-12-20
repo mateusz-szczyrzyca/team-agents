@@ -52,13 +52,16 @@ rules file that is not UTF-8 or over the size limit is refused like `agents.toml
 has each `[repo]` laid over `[repos.<repo>]`, and the effective configuration of a repository also has its project
 sections; `Settings::config_for` returns the effective configuration of one repository. Today the `[repo]` keys take
 effect through the global configuration, `[plan] check_refuse` takes effect in `_delegation-check` for a plan in that
-repository's worktree, and the `[review]`, `[merge]`, `[publish]`, `[findings]` and project keys of `[security]`
-(`check`, `paths` and `document`) take effect in daemon decisions for that repository's teams; security checker
-selection from `[security] agents` stays machine-wide, and a repository without a rules file keeps the global defaults
-in `agents.toml`. The other project keys are accepted and validated but are not used by daemon decisions yet.
-`agent debug` copies `agents.toml` and every `rules/*.toml` file raw into its bundle; the bundle's summary still
-parses `agents.toml` alone and ignores rules files. A sandboxed run in `writes` or `full` mode cannot create, change
-or remove files under `rules/` or `run-config/rules/`, even when `[sandbox] extra_writable` names them; in `full` mode
+repository's worktree, the `[review]`, `[merge]`, `[publish]`, `[findings]` and project keys of `[security]` (`check`,
+`paths` and `document`) take effect in daemon decisions for that repository's teams, and the `[limits]` project keys,
+`[restart] session` and `[session] max_context` take effect for the repository's teams, tasks and runs (rounds, lead
+shifts, idle teams and runs, wake-ups, shares, turn limits, restarts, session bounds, `max_turns`, and the dashboard and
+`agent status` lead-shift display); security checker selection from `[security] agents` stays machine-wide, and a
+repository without a rules file keeps the global defaults in `agents.toml`. The other project keys are accepted and
+validated but are not used by daemon decisions yet. `agent debug` copies `agents.toml` and every `rules/*.toml` file raw
+into its bundle; the bundle's summary still parses `agents.toml` alone and ignores rules files. A sandboxed run in
+`writes` or `full` mode cannot create, change or remove files under `rules/` or `run-config/rules/`, even when
+`[sandbox] extra_writable` names them; in `full` mode
 it can read the copies under `run-config/rules/` but not `rules/`.
 
 ## `agents.toml`
@@ -90,7 +93,7 @@ Top-level key and tables:
 | `[log]` | table | `level = "info"`, `keep_days = 0` | the daemon's own log (`stderr` and `history.db`) |
 | `[snapshot]` | table | `warn_mb = 200` | the snapshots of worktrees |
 | `[restart]` | table | `session = "new"` | the session a run that a restart of the daemon cut goes on in |
-| `[session]` | table | `max_context = 150000` | the bound in tokens of a session's context, for an agent without its own `max_context`; `0` switches it off; a session whose last run reached more tokens (the size of its run's outcome file, else the history) is not resumed, its next run starts a new one |
+| `[session]` | table | `max_context = 150000` | the bound in tokens of a session's context, for an agent without its own `max_context`; `0` switches it off; a session whose last run reached more tokens (the size of its run's outcome file, else the history) is not resumed, its next run starts a new one; `max_context` may also be set per repository in `rules/<repo>.toml` |
 | `agents.NAME.max_context` | optional tokens | the `[session]` bound | this agent's own bound on its session (and of `[investigators.NAME]`); above it the next run starts a new session; `0` switches it off |
 | `[findings] keep_days` | integer | `30` | retention in days, inclusive range `0–365`; `0` disables selection |
 | `[findings] max_shown` | integer | `8` | maximum findings in one run message, inclusive range `1–20` |
@@ -315,6 +318,10 @@ was reminded and how many calls of Serena it made after.
 | `limits.run_cpu_percent` | `0` | the most CPU time of one run, in percent of one CPU (`cpu.max`; `400` = four CPUs); `0` = no limit |
 | `limits.run_tasks_max` | `0` | the most processes and threads of one run (`pids.max`); `0` = no limit |
 
+`round_minutes`, `lead_shift_minutes`, `idle_team_minutes`, `idle_team_restarts`, `idle_run_minutes`, `max_turns`,
+`turn_limit_resumes`, `wake_ups_per_message` and `share_answer_minutes` may also be set per repository in
+`rules/<repo>.toml`; the other limits stay machine-wide.
+
 With any of the three set the daemon moves itself into `daemon/` of its own cgroup and starts each run in `runs/<task>-<run>/`; in Podman the daemon's unit needs `Unmask=/sys/fs/cgroup` and `PodmanArgs=--cgroupns=private`, on the host `Delegate=yes` in `agent-daemon.service`; when the cgroup tree cannot be used (read-only, a missing controller, the daemon sharing its cgroup with other processes) runs start without limits, the log and `agent debug` say why and you get a notification.
 
 A waiting task is never failed and is not handed to another agent by this limit: it starts when its agent is free. Waits
@@ -458,7 +465,7 @@ session.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `session` | `"new"` | `"new"`: a new session of the same agent, whose first prompt is the briefing of the task with the reason `daemon_down` — its commits, the files it left uncommitted (a snapshot of the worktree is taken first; the files stay in the worktree as they were), its plan with the steps as the harness judged them, who worked on the task before, and your answers. No retry of the task and no new session of `[replacement] new_sessions` is counted for a cut the daemon caused, and the round keeps its pull request and its review passes. `"same"`: the session the run was cut in is resumed with the note that the harness restarted, as before 0.77.0; a new session costs the reading of the task again, which is why the key exists |
+| `session` | `"new"` | may also be set per repository in `rules/<repo>.toml`. `"new"`: a new session of the same agent, whose first prompt is the briefing of the task with the reason `daemon_down` — its commits, the files it left uncommitted (a snapshot of the worktree is taken first; the files stay in the worktree as they were), its plan with the steps as the harness judged them, who worked on the task before, and your answers. No retry of the task and no new session of `[replacement] new_sessions` is counted for a cut the daemon caused, and the round keeps its pull request and its review passes. `"same"`: the session the run was cut in is resumed with the note that the harness restarted, as before 0.77.0; a new session costs the reading of the task again, which is why the key exists |
 
 A new session is started for a solo agent, a coordinator and a member whose task is queued and whose run worked for a round
 that is still open. A task that keeps no session id (a CLI that reports its session only when it ends) is started in a new

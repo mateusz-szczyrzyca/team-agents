@@ -244,3 +244,25 @@ fn the_context_to_tell_follows_the_bound_the_percent_and_what_was_told() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_session_reminder_uses_the_max_context_of_the_repository_rules() {
+    let (mut daemon, worktree) = daemon_for("[session]\nmax_context = 150000\n");
+    std::fs::create_dir_all(daemon.home.rules_dir()).unwrap();
+    std::fs::write(
+        daemon.home.rules_dir().join("team-agents.toml"),
+        "[session]\nmax_context = 100000\n",
+    )
+    .unwrap();
+    daemon.start().await;
+
+    until("the reminder on the bus", || !chats(&daemon).is_empty()).await;
+    let reminder = chats(&daemon).remove(0);
+    assert!(
+        reminder.contains("of its bound of 100000"),
+        "the rules file's bound is the one reminded against: {reminder}"
+    );
+    std::fs::write(worktree.join(".fake-continue"), "").unwrap();
+    daemon.status_is(1, TaskStatus::Waiting).await;
+    daemon.stop().await.unwrap();
+}

@@ -97,7 +97,7 @@ impl Owner {
             let (Some(last), Some(_)) = (member.runs().last(), member.last_session()) else {
                 return Ok(false);
             };
-            let Some(bound) = bound_of(&self.parts.settings.config, member.agent()) else {
+            let Some(bound) = bound_of(self.parts.settings.config_for(found.team.repo()), member.agent()) else {
                 return Ok(false);
             };
             (last.id().clone(), bound)
