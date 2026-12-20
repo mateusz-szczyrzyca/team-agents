@@ -167,9 +167,7 @@ fn count_patch_lines(
         }
         if header {
             // The old path remains selected for deletion, whose new path is /dev/null.
-            if let Some(file) = line.strip_prefix("--- a/").or_else(|| line.strip_prefix("+++ b/")) {
-                let file = RepoPath::try_from(file.strip_suffix('\t').unwrap_or(file).to_owned())
-                    .map_err(|source| GitError::NotARepoPath { operation, source })?;
+            if let Some(file) = patch_header_path(operation, line)? {
                 excluded = is_excluded(&file, tests, size_exclude);
             }
             if line.starts_with("@@") {
@@ -283,6 +281,95 @@ impl UnparseablePath {
 /// Whether `path` is excluded by the configured test paths or size-exclude patterns.
 fn is_excluded(path: &RepoPath, tests: &PathPatterns, size_exclude: &PathPatterns) -> bool {
     tests.matches(path) || size_exclude.matches(path)
+}
+
+/// The repository path named by a `--- ` or `+++ ` patch header, when it has one.
+///
+/// Git quotes paths with non-ASCII bytes, quotes, backslashes or control characters under
+/// `core.quotePath=true`; the body of a quoted path is decoded byte by byte. A header path that is not a valid
+/// [`RepoPath`] is ignored: included destinations were validated before diffing, so only a rename or copy source
+/// can be unparseable, and the destination decides whether the change is excluded.
+fn patch_header_path(operation: GitOperation, line: &str) -> Result<Option<RepoPath>, GitError> {
+    let (rest, prefix) = if let Some(rest) = line.strip_prefix("--- ") {
+        (rest, "a/")
+    } else if let Some(rest) = line.strip_prefix("+++ ") {
+        (rest, "b/")
+    } else {
+        return Ok(None);
+    };
+    let rest = rest.strip_suffix('\t').unwrap_or(rest);
+    let bytes = if let Some(quoted) = rest.strip_prefix('"') {
+        let Some(body) = quoted.strip_suffix('"') else {
+            return Err(GitError::Unexpected {
+                operation,
+                output: diagnostic(line.as_bytes()),
+            });
+        };
+        unquote_git_path(operation, body, line)?
+    } else {
+        rest.as_bytes().to_vec()
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Ok(None);
+    };
+    let Some(path) = text.strip_prefix(prefix) else {
+        return Ok(None);
+    };
+    match RepoPath::try_from(path.to_owned()) {
+        Ok(path) => Ok(Some(path)),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Decodes the body of a C-style quoted Git path, without its surrounding quotes.
+fn unquote_git_path(operation: GitOperation, body: &str, line: &str) -> Result<Vec<u8>, GitError> {
+    let unexpected = || GitError::Unexpected {
+        operation,
+        output: diagnostic(line.as_bytes()),
+    };
+    let mut bytes = Vec::with_capacity(body.len());
+    let mut rest = body.as_bytes();
+    while let Some((&first, tail)) = rest.split_first() {
+        if first != b'\\' {
+            bytes.push(first);
+            rest = tail;
+            continue;
+        }
+        let Some((&escaped, tail)) = tail.split_first() else {
+            return Err(unexpected());
+        };
+        rest = tail;
+        match escaped {
+            b'a' => bytes.push(0x07),
+            b'b' => bytes.push(0x08),
+            b't' => bytes.push(b'\t'),
+            b'n' => bytes.push(b'\n'),
+            b'v' => bytes.push(0x0b),
+            b'f' => bytes.push(0x0c),
+            b'r' => bytes.push(b'\r'),
+            b'\\' => bytes.push(b'\\'),
+            b'"' => bytes.push(b'"'),
+            b'0'..=b'7' => {
+                let mut value = u16::from(escaped - b'0');
+                for _ in 0..2 {
+                    let Some((&digit, tail)) = rest.split_first() else {
+                        return Err(unexpected());
+                    };
+                    if !(b'0'..=b'7').contains(&digit) {
+                        return Err(unexpected());
+                    }
+                    rest = tail;
+                    value = value.saturating_mul(8).saturating_add(u16::from(digit - b'0'));
+                }
+                let Ok(byte) = u8::try_from(value) else {
+                    return Err(unexpected());
+                };
+                bytes.push(byte);
+            }
+            _ => return Err(unexpected()),
+        }
+    }
+    Ok(bytes)
 }
 
 /// Reads the NUL-separated output of `git diff --name-status -M -z`.
