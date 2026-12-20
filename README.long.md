@@ -816,9 +816,9 @@ repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
 [`docs/configuration.md`](docs/configuration.md); the template is
 [`config/agents.example.toml`](config/agents.example.toml). A key the reference does not know is an error.
 
-**Project rules.** A repository may have its own rules file, `AGENTS_HOME/rules/<repo>.toml`, for the keys a
-project can set itself; `Config::for_repos` validates it strictly and lays it over `agents.toml` key by key, so a
-home without `rules/` behaves exactly as before. See [`docs/configuration.md`](docs/configuration.md#project-rules).
+**Project rules.** A repository may have its own rules file, `AGENTS_HOME/rules/<repo>.toml`; `Config::for_repos`
+validates it strictly and lays it over `agents.toml`, so a home without `rules/` behaves as before. See
+[`docs/configuration.md`](docs/configuration.md#project-rules).
 
 **`AGENTS_PROMPTS_DIR`.** An optional absolute path to the directory of the prompt files, read by `agent daemon`,
 `agent guard-commit` and `agent checkpoints`. When unset or empty, it defaults to `$AGENTS_HOME/prompts`; a relative
