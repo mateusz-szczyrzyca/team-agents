@@ -1525,7 +1525,7 @@ by the run's role, so an investigator that coordinates or is a member keeps its 
 investigator answering an investigation request has none), and `delegate` then asks the harness's hidden
 `agent _delegation-check --plan … --for … --files … --check … --do …` at the moment of the request — the plan is read
 then, because the requester edits it during a run. The command reads the plan with `agent_core::plan::parse_plan`, the
-paths with `RepoPath`, the check with `Check`'s rules and `[plan] check_refuse` of the home, and answers `ACCEPTED` with
+paths with `RepoPath`, the check with `Check`'s rules and `[plan] check_refuse` of the plan's repository, and answers `ACCEPTED` with
 the step and the request's own `Request files:`, `Request check:` and `Do:`, `REFUSED <KEYWORD>` with a line that says
 what to add, or `NO-PLAN` for an agent without a plan (the old form, for look-ups). The bus maps each keyword to its own
 `delegate` cause (`MissingFor`, `NoSuchStep`, `StepClosed`, `MissingFiles`, `PathOutside`, `MissingCheck`,

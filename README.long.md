@@ -78,6 +78,8 @@ Files in `AGENTS_HOME` include:
 - `daemon.alive` — the time the daemon was last seen running, rewritten every minute.
 - `run-config/agents.toml` — the copy of `agents.toml` the daemon wrote at its start; the commit guard and the
   other in-run checks read it; do not edit it — edit `agents.toml` and restart the daemon.
+- `run-config/rules/<repo>.toml` — the copies of the repository rules files the daemon wrote at its start; the
+  in-run checks read them; do not edit them — edit `rules/<repo>.toml` and restart the daemon.
 - `verify/<task>/` — the checkouts the step checks and gates of a task run in (see "The gate"): one directory per gate, `verify/<task>/<n>/<task>/`, and one per check, `verify/<task>/check-<pid>-<n>/<task>/`. The daemon removes them when the check has ended, and the task's verify directory together with its build directory when the task is done, stopped or failed; it also removes at its start the checkouts a previous daemon left behind.
 - `verify/census/` — the cached test listings of the round check, `verify/census/<commit>.json` (see "The gate"); a cache, kept for later rounds.
 
@@ -288,8 +290,9 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
   starts, never the `tmp` and `cache` directories of a task, and never a link: an entry that a teammate replaced with a
   link after the listing is skipped, so nothing is granted for it and the run still starts; `[git] signing_key`
   and its `.pub`; the exact entries of `AGENTS_HOME` that in-run commands read (`run-config/`, `agent.sock`,
-  `prompts/`) — the configuration they read is the copy the daemon wrote at its start, in `run-config/agents.toml`,
-  so an edit of `agents.toml` cannot take it away; and `[sandbox] extra_readable`.
+  `prompts/`) — the configuration they read is the copies the daemon wrote at its start, in `run-config/agents.toml`
+  and `run-config/rules/`, so an edit of `agents.toml` or a rules file cannot take them away; and
+  `[sandbox] extra_readable`.
 - **Never readable (`full`).** `secrets.toml`, `/run/secrets` (the token the container installation mounts as a Podman
   secret), `~/.ssh` (other than `[git] signing_key` and its `.pub`), `~/.gnupg`,
   `~/.config/gh`, the repository's own checkout outside its git directory, and other teams' task directories and
@@ -816,9 +819,9 @@ repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
 [`docs/configuration.md`](docs/configuration.md); the template is
 [`config/agents.example.toml`](config/agents.example.toml). A key the reference does not know is an error.
 
-**Project rules.** A repository may have its own rules file, `AGENTS_HOME/rules/<repo>.toml`. The configuration
-parser validates it strictly and lays it over `agents.toml` key by key, so a home without `rules/` behaves as
-before; the daemon does not read the file at runtime yet. See
+**Project rules.** A repository may have its own rules file, `AGENTS_HOME/rules/<repo>.toml`. The daemon reads the
+rules files at its start and validates them strictly, laying them over `agents.toml` key by key for that repository;
+a home without `rules/` behaves as before. A change takes effect when the daemon is restarted. See
 [`docs/configuration.md`](docs/configuration.md#project-rules).
 
 **`AGENTS_PROMPTS_DIR`.** An optional absolute path to the directory of the prompt files, read by `agent daemon`,

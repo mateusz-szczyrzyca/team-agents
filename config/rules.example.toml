@@ -1,3 +1,5 @@
 # rules/<repo>.toml — project keys for one repository: copy to $AGENTS_HOME/rules/<repo>.toml.
+# The daemon reads the rules files at its start and copies them to $AGENTS_HOME/run-config/rules/ for in-run
+# checks; a change takes effect when the daemon is restarted.
 # [repo]
 # gate = ["make", "gate"]
