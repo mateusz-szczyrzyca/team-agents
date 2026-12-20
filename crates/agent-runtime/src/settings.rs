@@ -19,11 +19,9 @@ use crate::text_file::{TextFile, TextFileError, read_text_file};
 /// The configuration and the secrets of one home.
 #[derive(Debug, Clone)]
 pub struct Settings {
-    /// The global configuration, with every rules file's `[repo]` laid over its `[repos.<repo>]` entry.
+    /// The global configuration, with every rules file's `[repo]` laid over its `[repos.<repo>]` entry and the
+    /// effective configuration of each repository with a rules file attached.
     pub config: Config,
-    /// The effective configuration of each repository with a rules file when they were loaded from the home; `None`
-    /// for a `Settings` built by hand, where [`Settings::config_for`] falls back to [`Settings::config`].
-    pub(crate) configs: Option<BTreeMap<RepoName, Config>>,
     /// What `secrets.toml` says; empty when the home has no such file.
     pub secrets: Secrets,
 }
@@ -126,10 +124,7 @@ impl Settings {
     /// configuration when the repository has no rules file.
     #[must_use]
     pub fn config_for(&self, repo: &RepoName) -> &Config {
-        self.configs
-            .as_ref()
-            .and_then(|configs| configs.get(repo))
-            .unwrap_or(&self.config)
+        self.config.repository_config(repo).unwrap_or(&self.config)
     }
 
     /// Reads and parses only the configuration of `home`: the daemon's copy `run-config/agents.toml` when it can be
@@ -145,8 +140,8 @@ impl Settings {
     /// [`SettingsError::MissingConfig`], [`SettingsError::Read`], [`SettingsError::NotUtf8`], [`SettingsError::TooLarge`],
     /// [`SettingsError::InvalidRulesFile`], or [`SettingsError::Config`].
     pub async fn load_config(home: &Home) -> Result<Config, SettingsError> {
-        let (config, _) = read_in_run_configs(home).await?.into_parts();
-        Ok(config)
+        let configs = read_in_run_configs(home).await?;
+        Ok(configs.global().clone())
     }
 
     /// Reads the configuration of `home` for `repo`, with its rules file laid over `agents.toml`.
@@ -196,12 +191,12 @@ impl Settings {
                 })?;
         let rules_dir = home.rules_dir();
         let rules = read_rules_dir(&rules_dir).await?.unwrap_or_default();
-        let (config, configs) = Config::for_repos(&config_file.text, &rules)
+        let config = Config::for_repos(&config_file.text, &rules)
             .map_err(|source| SettingsError::Config {
                 path: config_error_path(&config_path, &rules_dir, &source),
                 source,
             })?
-            .into_parts();
+            .into_config_with_effective();
         // Missing or non-UTF-8 `HOME` is reported as `SettingsError::SandboxHome` if any entry expands `~`.
         let home_env = std::env::var("HOME").ok();
         check_sandbox_extra_paths(&config, &config_path, home_env.as_deref()).await?;
@@ -222,11 +217,7 @@ impl Settings {
                 source,
             })?;
         Ok(LoadedSettings {
-            settings: Self {
-                config,
-                configs: Some(configs),
-                secrets,
-            },
+            settings: Self { config, secrets },
             config_text: config_file.text,
             rules,
         })

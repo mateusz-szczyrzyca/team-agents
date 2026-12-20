@@ -204,7 +204,6 @@ fn daemon_credentials_shared_factory_covers_checkout_and_deferred_handles() {
     let (root, git) = fixture("https://github.com/example/repo.git", false);
     let settings = Settings {
         config: Config::from_toml_str("[agents.coder]\ncli='codex'\n[investigators.reviewer]\ncli='codex'\n[tiers]\nnormal=['coder']\n[repos.example]\nbase_branch='main'\ngate=['true']\n").unwrap(),
-        configs: None,
         secrets: Secrets::parse("github_token='invented-factory-token'", 0o600).unwrap(),
     };
     let home = Home::new(&AbsolutePath::from_str(root.path().to_str().unwrap()).unwrap());
