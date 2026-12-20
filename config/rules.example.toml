@@ -3,3 +3,4 @@
 # checks; a change takes effect when the daemon is restarted.
 # [repo]
 # gate = ["make", "gate"]
+# size_exclude = ["*Cargo.lock", "*.snap", "**/tests/", "tests.rs", "**/benches/"]
