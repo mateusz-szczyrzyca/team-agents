@@ -4,7 +4,7 @@
 use agent_core::log::LogEvent;
 use agent_core::status::TaskStatus;
 
-use super::tests::{chats, daemon_for, logged, looked, until};
+use super::{chats, daemon_for, logged, looked, until};
 
 /// The rules file of the team's repository turns the reminder on at one minute and 300 lines; the global
 /// configuration stays at its 30-minute default, so no reminder can come unless the rules file is read.

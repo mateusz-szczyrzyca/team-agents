@@ -62,7 +62,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 /// A daemon with the solo task 1 whose stand-in does `scenario`, in a repository, under `[commit_reminder]` of `section`.
-pub(super) fn daemon_for(scenario: &str, section: &str) -> (Daemon, std::path::PathBuf) {
+fn daemon_for(scenario: &str, section: &str) -> (Daemon, std::path::PathBuf) {
     let daemon = Daemon::new(&solo_state(), Some(agentbus_binary()));
     daemon.configure(section);
     let worktree = daemon.scenario(1, scenario);
@@ -72,7 +72,7 @@ pub(super) fn daemon_for(scenario: &str, section: &str) -> (Daemon, std::path::P
 }
 
 /// The texts of the chats the harness put on the bus, oldest first.
-pub(super) fn chats(daemon: &Daemon) -> Vec<String> {
+fn chats(daemon: &Daemon) -> Vec<String> {
     let text = std::fs::read_to_string(daemon.home.root().join("bus/messages.jsonl")).unwrap_or_default();
     text.lines()
         .filter(|line| !line.trim().is_empty())
@@ -83,7 +83,7 @@ pub(super) fn chats(daemon: &Daemon) -> Vec<String> {
 }
 
 /// Waits until `ready` holds, polling; it never sleeps for a fixed time.
-pub(super) async fn until(what: &str, ready: impl Fn() -> bool) {
+async fn until(what: &str, ready: impl Fn() -> bool) {
     let deadline = Instant::now() + PATIENCE;
     while !ready() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -93,7 +93,7 @@ pub(super) async fn until(what: &str, ready: impl Fn() -> bool) {
 
 /// Waits until the daemon has gone through a few turns of its loop since the clock last moved: the answer to a request
 /// comes between two turns, and the look at the teams is at the start of one.
-pub(super) async fn looked(daemon: &Daemon) {
+async fn looked(daemon: &Daemon) {
     for _ in 0..3 {
         daemon
             .ask(Command::Status(StatusRequest { target: None }))
@@ -103,7 +103,7 @@ pub(super) async fn looked(daemon: &Daemon) {
 }
 
 /// The records of the daemon's log for `event`, after the daemon has stopped and its history is complete.
-pub(super) fn logged(daemon: &Daemon, event: LogEvent) -> Vec<agent_core::log::LogEntry> {
+fn logged(daemon: &Daemon, event: LogEvent) -> Vec<agent_core::log::LogEntry> {
     Reader::open(&daemon.home.history_file())
         .unwrap()
         .daemon_logs()
@@ -849,3 +849,6 @@ async fn a_reminder_due_worktree_look_records_its_timestamp_for_the_task() {
     assert_eq!(chats(&daemon), vec![REMINDER.to_owned()]);
     assert_eq!(daemon.surroundings.commit_looks.last(&task(1)), Some(look_at));
 }
+
+#[path = "rules_tests.rs"]
+mod rules_tests;
