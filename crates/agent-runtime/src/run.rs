@@ -59,7 +59,7 @@ use crate::run::output::{OutputTail, read_end};
 pub use crate::run::serena::DueReminder;
 use crate::run::serena::{SessionWatch, Watched as WatchStep};
 
-use crate::store::{StateStore, StoreError};
+use crate::store::{Home, StateStore, StoreError};
 pub use hold::{HoldGuard, WatchdogHold};
 pub use launch::{agent_path_directories, keep_out_of_git, keep_out_of_git_with_git};
 pub use readings::RunReadings;
@@ -774,7 +774,7 @@ impl RunEngine {
     /// kept in this engine, or, after a restart of the daemon, the count the history holds for the session. `None` when
     /// the run has no Serena or the reminder is off.
     async fn serena_watch(&self, job: &RunJob) -> Option<SessionWatch> {
-        let after = remind_after(job, &self.parts.config)?;
+        let after = remind_after(job, &self.parts.config, self.parts.store.home())?;
         if !matches!(job.mode, RunMode::Resume { .. }) {
             return SessionWatch::new(Some(after));
         }
@@ -1263,7 +1263,7 @@ impl RunEngine {
             },
             watch: self.serena_watch(job).await,
             session_key: session_key(&job.mode),
-            after: remind_after(job, &self.parts.config),
+            after: remind_after(job, &self.parts.config, self.parts.store.home()),
             cli: job.cli,
             steps: 0,
             calls: call_steps::CallSteps::default(),
@@ -1714,10 +1714,16 @@ impl Unreadable {
     }
 }
 
-/// The count at which the session of `job` is reminded, when the run has Serena and the reminder is not off.
-fn remind_after(job: &RunJob, config: &Config) -> Option<RemindAfter> {
+/// The count at which the session of `job` is reminded, when the run has Serena and the reminder is not off. The
+/// bound comes from the rules file of the repository `job`'s worktree is in; a run outside a worktree uses the
+/// global configuration.
+fn remind_after(job: &RunJob, config: &Config, home: &Home) -> Option<RemindAfter> {
+    let effective = home
+        .worktree_of(job.working_dir.as_path())
+        .and_then(|(repo, _)| config.repository_config(&repo))
+        .unwrap_or(config);
     given_serena(job)
-        .then(|| agent_core::config::remind_after(config))
+        .then(|| agent_core::config::remind_after(effective))
         .flatten()
 }
 
