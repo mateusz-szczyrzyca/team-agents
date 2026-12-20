@@ -9,8 +9,8 @@ use agent_core::kinds::Role;
 use agent_core::state::{ItemPhase, NewRun, RunEnd, State, WakeDelivery};
 use agent_core::status::{RunOutcome, TaskStatus};
 
-use super::fixture::{Daemon, pair_state};
 use super::Located;
+use super::fixture::{Daemon, pair_state};
 use crate::fixtures::{at, pr, repo, run, solo_state, task, team_id, team_state};
 
 /// Writes the rules file of the repository `team-agents` before the owner reads the configuration.
@@ -60,7 +60,10 @@ async fn round_minutes_comes_from_the_repository_rules() {
 
     owner.cut_overdue_round(&task(2));
 
-    let cut = owner.overdue_cuts.get(&task(2)).expect("the round is cut by the rules file");
+    let cut = owner
+        .overdue_cuts
+        .get(&task(2))
+        .expect("the round is cut by the rules file");
     assert_eq!(cut.limit, 120);
 }
 
@@ -109,9 +112,7 @@ fn due_solo_state() -> State {
 #[tokio::test]
 async fn lead_shift_minutes_comes_from_the_repository_rules() {
     let daemon = Daemon::new(&due_solo_state(), None);
-    daemon.configure(
-        "[limits]\nlead_shift_minutes = 0\n[replacement]\nagents = [\"claude-1\", \"claude-2\"]",
-    );
+    daemon.configure("[limits]\nlead_shift_minutes = 0\n[replacement]\nagents = [\"claude-1\", \"claude-2\"]");
     write_rules(&daemon, "[limits]\nlead_shift_minutes = 120\n");
     daemon.clock.advance(time::Duration::minutes(120));
     let (mut owner, _sinks) = daemon.bare_owner().await;
@@ -244,7 +245,10 @@ async fn turn_limit_resumes_comes_from_the_repository_rules() {
     assert_eq!(status, TaskStatus::Queued);
     assert!(notice.is_none());
     let member = owner.parts.state.find_task(&task(2)).unwrap().member;
-    assert!(member.renewals().is_none(), "two turn-limit endings are still resumed in the same session");
+    assert!(
+        member.renewals().is_none(),
+        "two turn-limit endings are still resumed in the same session"
+    );
 }
 
 /// A solo state in an open round whose run was going in session `ses-1`, as after a daemon stop or crash.
@@ -298,9 +302,7 @@ async fn restart_session_comes_from_the_repository_rules_after_a_stop() {
     let mut state = cut_in_round_state();
     {
         let mut member = state.find_task_mut(&task(1)).unwrap().1;
-        member
-            .end_run(at(20), RunEnd::NoStatus { exit_code: None })
-            .unwrap();
+        member.end_run(at(20), RunEnd::NoStatus { exit_code: None }).unwrap();
         member.transition(TaskStatus::Queued).unwrap();
     }
     let daemon = Daemon::new(&state, None);

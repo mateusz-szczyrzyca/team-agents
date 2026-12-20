@@ -278,8 +278,7 @@ min_free_gb = 0
             let state = state_of(&home);
             ["a", "b"].iter().all(|repo| {
                 state.find_task(&task_for(repo)).is_some_and(|found| {
-                    found.member.runs().len() >= 2
-                        && found.member.runs().last().is_some_and(|run| !run.is_running())
+                    found.member.runs().len() >= 2 && found.member.runs().last().is_some_and(|run| !run.is_running())
                 })
             })
         });
@@ -304,7 +303,11 @@ min_free_gb = 0
             {
                 let mut member = team.find_mut(&task).unwrap().1;
                 member
-                    .begin_run(run.clone(), "2026-12-18T10:00:02Z".parse().unwrap(), Some("ses-1".parse().unwrap()))
+                    .begin_run(
+                        run.clone(),
+                        "2026-12-18T10:00:02Z".parse().unwrap(),
+                        Some("ses-1".parse().unwrap()),
+                    )
                     .unwrap();
                 member
                     .end_run(
@@ -330,8 +333,7 @@ min_free_gb = 0
             let state = state_of(&home);
             ["a", "b"].iter().all(|repo| {
                 state.find_task(&task_for(repo)).is_some_and(|found| {
-                    found.member.runs().len() >= 2
-                        && found.member.runs().last().is_some_and(|run| !run.is_running())
+                    found.member.runs().len() >= 2 && found.member.runs().last().is_some_and(|run| !run.is_running())
                 })
             })
         });

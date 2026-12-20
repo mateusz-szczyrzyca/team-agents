@@ -130,10 +130,7 @@ async fn current_shifts_fragment_uses_each_teams_repository_shift_limit() -> Res
         "{body}"
     );
     assert!(body.contains("2h10m of 2h worked"), "{body}");
-    assert!(
-        body.contains("<li data-shift=\"task-20261202-100001-k3y8\">"),
-        "{body}"
-    );
+    assert!(body.contains("<li data-shift=\"task-20261202-100001-k3y8\">"), "{body}");
     assert!(body.contains("2h10m of 4h worked"), "{body}");
     Ok(())
 }

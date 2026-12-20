@@ -64,27 +64,15 @@ async fn status_shows_each_leads_shift_limit_from_its_repository_rules() {
     )
     .unwrap();
     std::fs::create_dir_all(home.rules_dir()).unwrap();
-    std::fs::write(
-        home.rules_dir().join("a.toml"),
-        "[limits]\nlead_shift_minutes = 120\n",
-    )
-    .unwrap();
+    std::fs::write(home.rules_dir().join("a.toml"), "[limits]\nlead_shift_minutes = 120\n").unwrap();
     let task_a: TaskId = "task-20261202-100000-k3x9".parse().unwrap();
     let task_b: TaskId = "task-20261202-100001-k3y8".parse().unwrap();
     let mut state = State::new();
     state
-        .insert_team(solo_team(
-            "team-20261202-100000-t1m1",
-            "a",
-            task_a.as_str(),
-        ))
+        .insert_team(solo_team("team-20261202-100000-t1m1", "a", task_a.as_str()))
         .unwrap();
     state
-        .insert_team(solo_team(
-            "team-20261202-100001-t2m2",
-            "b",
-            task_b.as_str(),
-        ))
+        .insert_team(solo_team("team-20261202-100001-t2m2", "b", task_b.as_str()))
         .unwrap();
     let mut json: serde_json::Value = serde_json::from_str(&state.to_json().unwrap()).unwrap();
     record_worked(&mut json, &task_a, 130 * 60);
