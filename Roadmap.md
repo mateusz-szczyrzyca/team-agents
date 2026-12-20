@@ -34,8 +34,9 @@ Since 06.12 the repository runs with `publication = "per-item"`:
   the findings) or ASK HUMAN (a question; the merge waits);
 - the verdict is bound to the reviewed commit and is redone whenever the approval is;
 - five items in three parts: settings and state, the verdict parser and texts, the daemon's run and merge hold.
-- parts 1 and 2 and item 3.1 merged (PRs #1020, #1021, #1025, #1028, #1030; `"paths"` mode works); item 3.2, acting
-  on the verdict, is in progress — keep `check = "off"` until it merges.
+- parts 1 and 2, item 3.1 and part 3.2a merged (PRs #1020, #1021, #1025, #1028, #1030, #1032): `"paths"` mode works, a
+  PASS merges, ASK HUMAN and a missing document ask you; part 3.2b (a BLOCK sends the PR back with its findings, a
+  correction run, a replacement checker) is in progress — keep `check = "off"` until it merges.
 
 # Planned
 
