@@ -25,7 +25,7 @@ commit_guard = true
 versioned_dirs = ["crates/*"]
 worker_paths = ["README.md", "README.long.md", "docs/", "changes/"]
 protected_paths = [".github/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "Makefile", "tools/gate.sh", "tools/test-lock.sh", "Cargo.toml", "clippy.toml", "rustfmt.toml", "rust-toolchain.toml"]
-# worker_checklist = "docs/review-checklist.md"
+worker_checklist = "docs/review-checklist.md"
 
 [repo.release]
 whatsnew = "WhatsNew.md"
@@ -38,16 +38,16 @@ remind_after = 40
 [investigations]
 answer_minutes = 30
 
-# A coordinator or solo holder rotates after 120 worked minutes; an item without its pull request in review is handed
-# over after 120 minutes. 0 (the code default) turns each off.
+# An item without its pull request in review is handed over after 120 minutes; lead shifts are off (0, the code
+# default). 0 turns each off.
 [limits]
 round_minutes = 120
-lead_shift_minutes = 120
+lead_shift_minutes = 0
 idle_team_minutes = 120
 idle_team_restarts = 1
 idle_run_minutes = 5
-max_turns = 300
-turn_limit_resumes = 3
+max_turns = 100
+turn_limit_resumes = 10
 wake_ups_per_message = 2
 share_answer_minutes = 60
 
@@ -66,10 +66,19 @@ check_refuse = ["agent gate", "make gate"]
 
 [workers]
 tries = 2
-seconds = 0
+seconds = 2700
 wait_seconds = 600
 steps_per_task = 2
 step_wait_minutes = 30
+gate_triage = true
+# checklist_minutes = 15
+
+# Optional security check of approved pull requests, off by default. "off" disables checks; "always" checks every
+# approved pull request; "paths" checks only an approved pull request whose diff touches a path of "paths" below.
+# [security]
+# check = "off"
+# paths = ["crates/agent-core/src/sandbox*", "crates/agent-core/src/sandbox*/", "Cargo.lock"]
+# document = "security/security-threats.md"
 
 [split]
 unit = "lines"
@@ -78,7 +87,7 @@ corrections = 2
 
 [replacement]
 new_sessions = 1
-replacements = 1
+replacements = 2
 mode = "auto"
 rejections = 5
 busy_after = 300
@@ -92,7 +101,7 @@ max_chars = 3000
 lines = 300
 minutes = 30
 cut_after = 20
-context_percent = 80
+context_percent = 100
 
 [merge]
 conflict_passes = 3
@@ -119,7 +128,7 @@ session = "new"
 # --- Example: a TypeScript project (AGENTS_HOME/rules/web.toml) ---------------------------------------------------
 # A short rules file for a repository whose [repos.web] table is in agents.toml. It runs `npm run gate`, leaves the
 # lock file and snapshots out of the PR size, removes the build output when a round closes, and gives its agents the
-# project's own rules texts from AGENTS_HOME/rules/web/developer.md and reviewer.md.
+# project's own rules texts from AGENTS_HOME/rules/web/developer.md and review.md.
 #
 # [repo]
 # base_branch = "main"

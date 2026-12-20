@@ -859,11 +859,12 @@ named file is missing or not UTF-8; repositories without the table keep the buil
 
 **What stays in `agents.toml`.** Everything about the machine: agents, investigators, accounts and their limits,
 tiers, programs and binaries, disk, snapshots, history, log, web, control, sandbox, verify, build, git identity,
-GitHub, notifications, questions, language and watchdog, and the keys of the project sections that name an agent, an
-investigator or an account: `[workers] judge_last` and `poor_percent`, `[replacement] agents`, `limit_retries` and
-`limit_wait_minutes`, `[security] agents`, and the account limits `[limits] quota_pause_minutes`,
-`rate_limit_pause_minutes`, `tail_lines`, `runs_per_agent`, `runs_per_worker`, `run_memory_max_mib`,
-`run_cpu_percent` and `run_tasks_max`. A rules file that sets one of them is refused; it is not ignored.
+GitHub, notifications, questions, language and watchdog, and the machine-wide keys of the project sections: the
+agent and investigator lists `[replacement] agents` and `[security] agents`; the pool judgement `[workers] judge_last`
+and `poor_percent`; the provider-retry limits `[replacement] limit_retries` and `limit_wait_minutes`; the account
+limits `[limits] quota_pause_minutes`, `rate_limit_pause_minutes`, `tail_lines`, `runs_per_agent` and `runs_per_worker`;
+and the per-run resource limits `run_memory_max_mib`, `run_cpu_percent` and `run_tasks_max`. A rules file that sets
+one of them is refused; it is not ignored.
 
 **How the two files combine.** The effective configuration of a repository is `agents.toml` with the repository's
 rules laid over it key by key: a key set in the rules file replaces the same key of `agents.toml`, tables merge, and

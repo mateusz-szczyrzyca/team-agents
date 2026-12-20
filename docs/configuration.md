@@ -52,8 +52,12 @@ falls back to `rules/` when they are absent, as from an older daemon). A non-`.t
 logged, and a directory such as `rules/<repo>/` is skipped; a rules file that is not UTF-8 or over the size limit is
 refused like `agents.toml`.
 
-In the tables of this page, a key whose meaning names `rules/<repo>.toml` is a project key: `agents.toml` may set
-it and the repository's rules file may override it. A key without that note may be set in `agents.toml` only.
+In the tables of this page, a key whose meaning names `rules/<repo>.toml` is a project key. A key of a project
+section (`[limits]`, `[review]`, …) may be set in `agents.toml` and in the repository's rules file, where the rules
+file overrides the same key of `agents.toml`. A key of `[repo]` (`[repo.checks]`, `[repo.release]` and
+`[repo.prompts]`) must be set in one file or the other, not both: a `[repo]` key that `[repos.<repo>]` (or its
+`checks`, `release` or `prompts` table) also sets is refused as "set in two places". A key without that note may be
+set in `agents.toml` only.
 
 A repository may also name its developer and reviewer rules texts in `[repo.prompts]` (or
 `[repos.<repo>.prompts]` in `agents.toml`, not both): `developer_rules` and `reviewer_rules` are bare file names of
@@ -637,13 +641,13 @@ The name is the repository's name as GitHub names it (`team-agents`; letters, di
 
 | Key | Default | Meaning |
 |---|---|---|
-| `base_branch` | required in the effective configuration | the branch pull requests are made against; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml` |
-| `gate` | required in the effective configuration | an array — a program and its arguments, never a shell line — that must pass before a pull request is opened; run by `agent gate` in the task's worktree, with the `PATH` of `[binaries] agent_path`; the tests step of each gate takes the machine's test lock, so those tests run one at a time on the machine (see `gates_at_once`); may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml` |
-| `gate_timeout_minutes` | `30` | the gate is stopped, with everything it started, and counts as failed after this long; neither the time it waits for the gates asked before it nor the time it waits in line for the machine's test lock counts; may also be set per repository in `rules/<repo>.toml` |
-| `build_dirs` | `["target"]` | the directories of a worktree that the cleanup removes when a round closes or a reviewer finishes while free disk space is below `disk.low_free_gb`; each a relative path with no `.` or `..` segment, written with `/` (`["dist", "packages/app/dist"]`); `[]` removes nothing; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml` |
+| `base_branch` | required in the effective configuration | the branch pull requests are made against; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both |
+| `gate` | required in the effective configuration | an array — a program and its arguments, never a shell line — that must pass before a pull request is opened; run by `agent gate` in the task's worktree, with the `PATH` of `[binaries] agent_path`; the tests step of each gate takes the machine's test lock, so those tests run one at a time on the machine (see `gates_at_once`); may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both |
+| `gate_timeout_minutes` | `30` | the gate is stopped, with everything it started, and counts as failed after this long; neither the time it waits for the gates asked before it nor the time it waits in line for the machine's test lock counts; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both |
+| `build_dirs` | `["target"]` | the directories of a worktree that the cleanup removes when a round closes or a reviewer finishes while free disk space is below `disk.low_free_gb`; each a relative path with no `.` or `..` segment, written with `/` (`["dist", "packages/app/dist"]`); `[]` removes nothing; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both |
 | `gates_at_once` | `1` | how many gates of different tasks run at once (1 to 3); the tests step of each still waits for the machine's test lock, so the others build and lint meanwhile; two gates of one task never run at once |
-| `publication` | `"integration"` | how the items of a team are published: `"integration"` (member work goes through the coordinator's integration branch, as now) or `"per-item"` (every item from its holder's own branch, as a pull request of its own). Read when a team is created; a running team keeps its mode.; may also be set per repository in `rules/<repo>.toml` |
-| `size_exclude` | `["*Cargo.lock", "*.snap", "**/tests/", "tests.rs", "**/benches/"]` | the path patterns left out of the pull request size count (A-11), in addition to `[repos.NAME.checks] test_paths`; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml` |
+| `publication` | `"integration"` | how the items of a team are published: `"integration"` (member work goes through the coordinator's integration branch, as now) or `"per-item"` (every item from its holder's own branch, as a pull request of its own). Read when a team is created; a running team keeps its mode; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both |
+| `size_exclude` | `["*Cargo.lock", "*.snap", "**/tests/", "tests.rs", "**/benches/"]` | the path patterns left out of the pull request size count (A-11), in addition to `[repos.NAME.checks] test_paths`; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both |
 
 A repository the file does not list has no entry (`Config::repo` returns `None`); the commands that need one refuse,
 naming it.
@@ -657,8 +661,8 @@ roles verbatim, not rendered as a template.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `developer_rules` | built-in developer rules | file under `rules/<repo>/` whose text replaces the developer rules for the repository's solo, coordinator, member, worker, investigator and security-checker runs; may also be set in `[repo.prompts]` of `rules/<repo>.toml` |
-| `reviewer_rules` | built-in review rules | file under `rules/<repo>/` whose text replaces the review rules for the repository's reviewers; may also be set in `[repo.prompts]` of `rules/<repo>.toml` |
+| `developer_rules` | built-in developer rules | file under `rules/<repo>/` whose text replaces the developer rules for the repository's solo, coordinator, member, worker, investigator and security-checker runs; may be set in `agents.toml` or `[repo.prompts]` of `rules/<repo>.toml`, not both |
+| `reviewer_rules` | built-in review rules | file under `rules/<repo>/` whose text replaces the review rules for the repository's reviewers; may be set in `agents.toml` or `[repo.prompts]` of `rules/<repo>.toml`, not both |
 
 A repository without the table, or without one key, keeps the built-in texts. The daemon copies the named files to
 `run-config/rules/<repo>/` at its start and refuses to start when a named file is missing, not UTF-8 or too large.
@@ -672,13 +676,13 @@ names a repository or its layout: these lists are all it has.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `test_paths` | `[]` | the test files, also excluded from the size of a round in addition to `[repos.NAME] size_exclude`. The example includes `*_tests.rs` for sibling Rust test modules; the default stays `[]`. A round may add lines to one; changing one that exists other than by added lines (its mode too), removing it or renaming it is for the human to allow; may also be set in `[repo.checks]` of `rules/<repo>.toml` |
-| `code_paths` | `[]` | the production code. A round that changes it has to add a line to a test file (or say in a commit `Test-First: not possible — <reason>`); may also be set in `[repo.checks]` of `rules/<repo>.toml` |
-| `protected_paths` | `[]` | the files that judge a round: the gate's scripts, lint and CI configuration, the repository's rules. Changing one is for the human to allow; may also be set in `[repo.checks]` of `rules/<repo>.toml` |
-| `versioned_dirs` | `[]` | the directories that are versioned crates, as path patterns (`["crates/*"]`); `[]` switches the version rule off. A directory with a `Cargo.toml` whose `[package]` has a line `version = "X.Y.Z"` is a versioned crate. A round that changes a file of it other than a test (`test_paths`) and its `Cargo.toml` has to leave its version at the merge base's with the minor + 1 and the patch 0 (major unchanged) — or the target branch tip's, when that one is newer; a round that changes its version and nothing else in it but tests is sent back too. Both go back to the team, never to the human as a question, like a lint suppression. The versions are read with `git show` at the merge base, at the tip of the target branch and at the head; a directory with no `Cargo.toml`, or one that inherits its version, is left alone; may also be set in `[repo.checks]` of `rules/<repo>.toml` |
-| `worker_paths` | `[]` | path patterns of files a worker may change alone (`["README.md", "README.long.md", "docs/", "changes/"]`); a `[ ]` plan step whose `Files:` all match one of them, with a `Check:` that shows a result, is given to a worker as if marked `By: worker`; `[]` switches it off; may also be set in `[repo.checks]` of `rules/<repo>.toml` |
-| `commit_guard` | `true` | `false` turns off the early refusal of a commit that changes a frozen test (below); the checks before a review stay on; may also be set in `[repo.checks]` of `rules/<repo>.toml` |
-| `worker_checklist` | none | a path in the repository: the checklist a pool worker runs on a round's diff before the round goes to its review; the report goes to the lead. Absent: no checklist; may also be set in `[repo.checks]` of `rules/<repo>.toml` |
+| `test_paths` | `[]` | the test files, also excluded from the size of a round in addition to `[repos.NAME] size_exclude`. The example includes `*_tests.rs` for sibling Rust test modules; the default stays `[]`. A round may add lines to one; changing one that exists other than by added lines (its mode too), removing it or renaming it is for the human to allow; may be set in `agents.toml` or `[repo.checks]` of `rules/<repo>.toml`, not both |
+| `code_paths` | `[]` | the production code. A round that changes it has to add a line to a test file (or say in a commit `Test-First: not possible — <reason>`); may be set in `agents.toml` or `[repo.checks]` of `rules/<repo>.toml`, not both |
+| `protected_paths` | `[]` | the files that judge a round: the gate's scripts, lint and CI configuration, the repository's rules. Changing one is for the human to allow; may be set in `agents.toml` or `[repo.checks]` of `rules/<repo>.toml`, not both |
+| `versioned_dirs` | `[]` | the directories that are versioned crates, as path patterns (`["crates/*"]`); `[]` switches the version rule off. A directory with a `Cargo.toml` whose `[package]` has a line `version = "X.Y.Z"` is a versioned crate. A round that changes a file of it other than a test (`test_paths`) and its `Cargo.toml` has to leave its version at the merge base's with the minor + 1 and the patch 0 (major unchanged) — or the target branch tip's, when that one is newer; a round that changes its version and nothing else in it but tests is sent back too. Both go back to the team, never to the human as a question, like a lint suppression. The versions are read with `git show` at the merge base, at the tip of the target branch and at the head; a directory with no `Cargo.toml`, or one that inherits its version, is left alone; may be set in `agents.toml` or `[repo.checks]` of `rules/<repo>.toml`, not both |
+| `worker_paths` | `[]` | path patterns of files a worker may change alone (`["README.md", "README.long.md", "docs/", "changes/"]`); a `[ ]` plan step whose `Files:` all match one of them, with a `Check:` that shows a result, is given to a worker as if marked `By: worker`; `[]` switches it off; may be set in `agents.toml` or `[repo.checks]` of `rules/<repo>.toml`, not both |
+| `commit_guard` | `true` | `false` turns off the early refusal of a commit that changes a frozen test (below); the checks before a review stay on; may be set in `agents.toml` or `[repo.checks]` of `rules/<repo>.toml`, not both |
+| `worker_checklist` | none | a path in the repository: the checklist a pool worker runs on a round's diff before the round goes to its review; the report goes to the lead. Absent: no checklist; may be set in `agents.toml` or `[repo.checks]` of `rules/<repo>.toml`, not both |
 
 The manual version rule above applies when the release table is absent and to `integration` teams. With
 [`[repos.NAME.release]`](#reposnamerelease), a `per-item` PR carries a notes fragment and leaves its versions unchanged;
@@ -718,9 +722,9 @@ to the repository root:
 
 | Key | Type | Meaning |
 |---|---|---|
-| `whatsnew` | relative path | path to the release notes file, such as `"WhatsNew.md"`; may also be set in `[repo.release]` of `rules/<repo>.toml` |
-| `fragment` | relative path | path to the per-PR release notes fragment file, such as `"changes/next.md"`; may also be set in `[repo.release]` of `rules/<repo>.toml` |
-| `tags` | list of strings | known crate/module tags in the order they appear in `WhatsNew` headings and lines, such as `["agent", "agent-core", "agent-runtime", "agent-web", "agentbus"]`; may also be set in `[repo.release]` of `rules/<repo>.toml` |
+| `whatsnew` | relative path | path to the release notes file, such as `"WhatsNew.md"`; may be set in `agents.toml` or `[repo.release]` of `rules/<repo>.toml`, not both |
+| `fragment` | relative path | path to the per-PR release notes fragment file, such as `"changes/next.md"`; may be set in `agents.toml` or `[repo.release]` of `rules/<repo>.toml`, not both |
+| `tags` | list of strings | known crate/module tags in the order they appear in `WhatsNew` headings and lines, such as `["agent", "agent-core", "agent-runtime", "agent-web", "agentbus"]`; may be set in `agents.toml` or `[repo.release]` of `rules/<repo>.toml`, not both |
 
 For a repository whose crates are under `crates/`, set `publication = "per-item"` in its existing `[repos.NAME]`
 table, `versioned_dirs = ["crates/*"]` in `[repos.NAME.checks]`, and add:
