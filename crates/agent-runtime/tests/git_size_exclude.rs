@@ -9,6 +9,7 @@ mod size_exclude {
     use agent_core::repo_path::PathPatterns;
     use agent_core::state::CommitId;
     use agent_runtime::git::{CommitIdentity, Git, Revision};
+    use agent_runtime::git::{GitError, GitLimits, GitOperation};
 
     fn git(repo: &Path, args: &[&str]) -> String {
         let output = Command::new("git")
@@ -248,5 +249,30 @@ mod size_exclude {
             .await
             .unwrap();
         assert_eq!(count, 58);
+    }
+
+    #[tokio::test]
+    async fn a_truncated_changed_path_list_is_an_error_not_zero() {
+        let (temp, handle, base) = fixture();
+        for index in 0..100 {
+            write(temp.path(), &format!("snapshot{index:03}.snap"), 1);
+        }
+        write(temp.path(), "z.rs", 20);
+        let head = commit(temp.path());
+        let handle = handle.with_limits(GitLimits {
+            max_output_bytes: 768,
+            ..GitLimits::default()
+        });
+        let result = handle.pull_request_size(&Revision::Commit(base), &head).await;
+        assert!(
+            matches!(
+                result,
+                Err(GitError::OutputTooLong {
+                    operation: GitOperation::Diff,
+                    limit: 768
+                })
+            ),
+            "got {result:?}"
+        );
     }
 }
