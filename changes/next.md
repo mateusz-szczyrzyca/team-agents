@@ -1,0 +1,2 @@
+### New features
+- [agent] [agent-runtime] [agent-web] Repository rules files in `AGENTS_HOME/rules/<repo>.toml` now drive the `[limits]` project keys, `[restart] session` and `[session] max_context` for that repository's teams, tasks and runs: round limits, lead shifts, idle teams and runs, wake-ups, share answer periods, turn-limit resumes, restarts, session bounds, `max_turns` and the dashboard and `agent status` lead-shift display; machine-wide limits stay global.
