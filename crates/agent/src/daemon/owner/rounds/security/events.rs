@@ -256,3 +256,83 @@ async fn a_security_check_ended_carries_its_fields() {
     assert_eq!(field(row, "verdict"), "block", "{row:?}");
     assert_eq!(row.fields().get("findings"), Some(&serde_json::json!(1)), "{row:?}");
 }
+
+#[tokio::test]
+async fn an_ask_human_report_logs_its_findings_count() {
+    const ASK: &str =
+        "SECURITY VERDICT: ASK HUMAN\n\nFINDING S1 [T1] crates/agent/src/x.rs:3\nunclear\n\nSTATUS: DONE\n";
+    let (mut owner, _sinks, _tip) = super::running_check().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Info,
+        SharedClock::new(owner.parts.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+
+    async {
+        let located = owner.locate(&task(20)).unwrap();
+        owner.security_ended(&task(20), &located, Some(ASK)).await.unwrap();
+    }
+    .with_subscriber(dispatch)
+    .await;
+    started.writer.close().unwrap();
+
+    let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let rows: Vec<_> = logs.iter().filter(|entry| entry.event().as_str() == ENDED).collect();
+    assert_eq!(rows.len(), 1, "one {ENDED} row: {rows:#?}");
+    let row = rows[0];
+    assert_eq!(field(row, "verdict"), "ask_human", "{row:?}");
+    assert_eq!(row.fields().get("findings"), Some(&serde_json::json!(1)), "{row:?}");
+}
+
+#[tokio::test]
+async fn a_block_at_the_fix_pass_limit_logs_one_security_check_ended() {
+    let (mut owner, _sinks, _tip) = super::running_check_with("[review]\nfix_passes = 0").await;
+    super::start_ledger(&mut owner);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let started = History::start(
+        HistoryDb::open(&path, MaxTextBytes::default()).unwrap(),
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Info,
+        SharedClock::new(owner.parts.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(layer).into();
+
+    async {
+        let located = owner.locate(&task(20)).unwrap();
+        owner
+            .security_ended(&task(20), &located, Some(super::BLOCK_REPORT))
+            .await
+            .unwrap();
+    }
+    .with_subscriber(dispatch)
+    .await;
+    started.writer.close().unwrap();
+
+    let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let rows: Vec<_> = logs.iter().filter(|entry| entry.event().as_str() == ENDED).collect();
+    assert_eq!(rows.len(), 1, "one {ENDED} row: {rows:#?}");
+    let row = rows[0];
+    assert_eq!(field(row, "verdict"), "block", "{row:?}");
+    assert_eq!(row.fields().get("findings"), Some(&serde_json::json!(1)), "{row:?}");
+}

@@ -930,6 +930,19 @@ impl CheckedMut<'_, ItemProgress> {
         self.value.advance(next)
     }
 
+    /// See [`ItemProgress::send_back_for_security`].
+    ///
+    /// # Errors
+    /// [`AdvanceError`], as for [`ItemProgress::send_back_for_security`].
+    pub fn send_back_for_security(
+        &mut self,
+        review: Review,
+        assignee: AgentName,
+        branch: BranchName,
+    ) -> Result<(), AdvanceError> {
+        self.value.send_back_for_security(review, assignee, branch)
+    }
+
     /// See [`ItemProgress::reassign`].
     ///
     /// # Errors
@@ -1810,6 +1823,34 @@ impl ItemProgress {
             self.security = None;
             self.fix_passes.push(FixPass { requested_by: reviews });
         }
+        Ok(())
+    }
+
+    /// Sends an approved item back to be fixed because its security checker blocked it: the fix pass is requested by
+    /// `review`, the checker's review, and the item is fixed by `assignee` on `branch`. Its security check keeps the
+    /// block: the check is started again only at a new tip.
+    ///
+    /// # Errors
+    /// [`AdvanceError`] when the item is not approved.
+    pub fn send_back_for_security(
+        &mut self,
+        review: Review,
+        assignee: AgentName,
+        branch: BranchName,
+    ) -> Result<(), AdvanceError> {
+        let ItemPhase::Approved { pr, .. } = &self.phase else {
+            return Err(InvalidAdvance {
+                item: self.id,
+                from: self.phase.kind(),
+                to: PhaseKind::Fixing,
+            }
+            .into());
+        };
+        let pr = pr.clone();
+        self.phase = ItemPhase::Fixing { assignee, branch, pr };
+        self.fix_passes.push(FixPass {
+            requested_by: vec![review],
+        });
         Ok(())
     }
 

@@ -47,6 +47,8 @@
 #                   text does not name a worktree
 #   security-verdict:V  as the security checker of a pull request: ends with the line SECURITY VERDICT: V and STATUS: DONE,
 #                   and appends its run number to `security-runs.txt` of the home; as a reviewer (a review prompt) it approves
+#   security-block-once  like security-verdict:V, but the first checker run of the home blocks with one finding and later
+#                   checker runs pass; as a reviewer it approves
 #   slowdone        waits a second, then ends with STATUS: DONE
 #   slowfail        waits a second, then ends with STATUS: FAILED
 #   gated           commits a file in the worktree, excludes its own `.fake-*` files from git, creates `.fake-committed-N` and waits
@@ -550,6 +552,24 @@ case $action in
     if [[ $prompt == *"SECURITY VERDICT"* ]]; then
       printf '%s\n' "$n" >> "$home/security-runs.txt"
       result "SECURITY VERDICT: ${action#*:}\nSTATUS: DONE"
+    else
+      head=$(git rev-parse HEAD)
+      result "VERDICT: APPROVE\nSUMMARY: commit \`$head\`\nSTATUS: DONE"
+    fi
+    ;;
+  security-block-once)
+    # As a security checker, the first checker run of the home blocks with one finding; every later checker run passes.
+    # A reviewer prompt gets an approving verdict, and a verification prompt resolves every open finding.
+    if [[ $prompt == *"SECURITY VERDICT"* ]]; then
+      printf '%s\n' "$n" >> "$home/security-runs.txt"
+      if mkdir "$home/.fake-security-blocked" 2> /dev/null; then
+        result "SECURITY VERDICT: BLOCK\n\nFINDING S1 [T2] crates/agent/src/x.rs:12\nthe token is logged\n\nSTATUS: DONE"
+      else
+        result "SECURITY VERDICT: PASS\nSTATUS: DONE"
+      fi
+    elif [[ $prompt == *'# OPEN FINDINGS TO VERIFY'* ]]; then
+      answers=$(awk '/^# OPEN FINDINGS TO VERIFY/ {open=1} open && /^[0-9]+\. \[/{sub(/\./, "", $1); printf "FINDING %s: RESOLVED — café regression checked\\n", $1}' <<< "$prompt")
+      result "VERDICT: APPROVE\n$answers\nSTATUS: DONE"
     else
       head=$(git rev-parse HEAD)
       result "VERDICT: APPROVE\nSUMMARY: commit \`$head\`\nSTATUS: DONE"

@@ -3,25 +3,50 @@
 
 use std::num::NonZeroU32;
 
+use agent_core::decide::round::RoundPolicy;
 use agent_core::decide::security::answer_allows;
+use agent_core::ids::InvestigatorName;
 use agent_core::ids::{ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
+use agent_core::protocol::EventKind;
 use agent_core::questions::QuestionsFile;
-use agent_core::security_verdict::{self, SecurityReport, SecurityReportProblem, SecurityVerdict};
-use agent_core::state::{IdleCause, ItemPhase, PullRequest, SecurityCheckState, SecurityState, StopCause, Timestamp};
-use agent_core::status::TaskStatus;
+use agent_core::review_findings::{Finding, Report, Severity};
+use agent_core::security_verdict::{self, SecurityFinding, SecurityReport, SecurityReportProblem, SecurityVerdict};
+use agent_core::state::{
+    IdleCause, ItemPhase, ItemProgress, PullRequest, Review, ReviewOutcome, SecurityCheckState, SecurityState,
+    StopCause, Timestamp,
+};
+use agent_core::status::{ItemStatus, ReviewVerdict, TaskStatus};
 use agent_runtime::process::error_chain;
 
 use super::super::super::{Located, Owner, OwnerError};
 use super::super::{Look, Pulls};
+use crate::daemon::merge::count;
 use crate::daemon::owner::rounds::AutopilotNotice;
 use crate::daemon::owner::start::next_number;
 use crate::daemon::owner::{Asked, QuestionOrigin};
+use crate::daemon::team::Why;
 
-/// The pass a security checker's report is kept under: one report per pull request in this part, so the pass is the
-/// first one.
-const SECURITY_PASS: u32 = 0;
+/// The pass a security checker's report is kept under: the number of review passes the item completed before the pass
+/// this report asks for, which is the pass the lead's fix-pass prompt reads.
+pub(super) fn report_pass(progress: &ItemProgress) -> u32 {
+    count(progress.completed_review_passes())
+}
+
+/// How many correction runs an unreadable report gets before the human is asked: one.
+const SECURITY_CORRECTIONS: u32 = 1;
+
+/// What came of sending an approved item back to fix its security checker's findings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SendBack {
+    /// The item went back to its team as a new fix pass.
+    Started,
+    /// The fix-pass limit is reached.
+    Limit,
+    /// No member of the team can fix the item.
+    NoMember,
+}
 
 impl Owner {
     /// Takes the final message of the security checker `task` whose run ended with `STATUS: DONE`: the verdict is saved,
@@ -43,16 +68,28 @@ impl Owner {
             return Ok(());
         };
         let now = Timestamp::now(&self.parts.clock).map_err(OwnerError::from)?;
+        let pass = self
+            .parts
+            .state
+            .team(&located.team)
+            .and_then(|team| team.item(id))
+            .map(report_pass)
+            .ok_or_else(|| OwnerError::LostItem {
+                team: located.team.clone(),
+                item: id,
+            })?;
         let parsed = match message {
             Some(text) => {
-                self.parts
-                    .store
-                    .save_review_report(task, pr.number, SECURITY_PASS, text)
-                    .await?;
+                self.parts.store.save_review_report(task, pr.number, pass, text).await?;
                 security_verdict::parse(text)
             }
             None => Err(SecurityReportProblem::Missing),
         };
+        if parsed.is_ok() {
+            // A readable verdict ends the corrections of this checker: a later unreadable report of a reused checker gets
+            // its own correction.
+            self.watch.bounces.remove(task);
+        }
         match parsed {
             Ok(SecurityReport {
                 verdict: SecurityVerdict::Pass,
@@ -65,28 +102,63 @@ impl Owner {
                 let reason = format!("{} finding(s); the change is not merged as it is", findings.len());
                 self.settle(located, id, &check, SecurityState::Blocked, "block", findings.len())
                     .await?;
-                self.notify_security(&pulls, located, &pr, task, &reason, now)
-            }
-            Ok(SecurityReport {
-                verdict: SecurityVerdict::AskHuman,
-                ..
-            }) => {
+                let asking = match self.send_back_for_security(located, id, &check, &pr, &findings, now)? {
+                    SendBack::Started => {
+                        let look = self.fixing_look(located, id)?;
+                        self.finish_look(&located.team, look).await?;
+                        return self.notify_security(&pulls, located, &pr, task, &reason, now);
+                    }
+                    // No fix pass can start (the limit is reached, or no member can fix): the human decides, as for a
+                    // reviewer's request for changes at the limit. Answer `a` merges; any other answer renews the
+                    // fix-pass allowance and starts the pass when one is configured.
+                    SendBack::Limit => format!(
+                        "the checker blocks the change with {} finding(s), and the fix-pass limit is reached",
+                        findings.len()
+                    ),
+                    SendBack::NoMember => format!(
+                        "the checker blocks the change with {} finding(s), and no member of the team can fix it",
+                        findings.len()
+                    ),
+                };
                 let asked = Asking {
                     id,
                     pr: &pr,
                     check: &check,
-                    verdict: "ask_human",
+                    answer: "BLOCK",
+                    reason: &asking,
+                };
+                self.ask_security_question(&pulls, located, asked, now).await
+            }
+            Ok(SecurityReport {
+                verdict: SecurityVerdict::AskHuman,
+                findings,
+            }) => {
+                self.log_ended(located, id, &check, "ask_human", findings.len())?;
+                let asked = Asking {
+                    id,
+                    pr: &pr,
+                    check: &check,
+                    answer: "ASK HUMAN",
                     reason: "the checker asks the human",
                 };
                 self.ask_security_question(&pulls, located, asked, now).await
             }
             Err(problem) => {
-                let reason = format!("its report cannot be read: {}", error_chain(&problem));
+                let detail = error_chain(&problem);
+                let count = self.watch.bounces.entry(task.clone()).or_insert(0);
+                *count = count.saturating_add(1);
+                if *count <= SECURITY_CORRECTIONS {
+                    let mut look = Look::default();
+                    self.release(task, Why::SecurityReport(detail), &mut look)?;
+                    return self.finish_look(&located.team, look).await;
+                }
+                let reason = format!("its report cannot be read: {detail}");
+                self.log_ended(located, id, &check, "unreadable", 0)?;
                 let asked = Asking {
                     id,
                     pr: &pr,
                     check: &check,
-                    verdict: "unreadable",
+                    answer: "ASK HUMAN",
                     reason: &reason,
                 };
                 self.ask_security_question(&pulls, located, asked, now).await
@@ -160,13 +232,12 @@ impl Owner {
             id,
             pr,
             check,
-            verdict,
+            answer,
             reason,
         } = asked;
         let Some(task) = check.task.clone() else {
             return Ok(());
         };
-        self.log_ended(located, id, check, verdict, 0)?;
         let number = next_number(&self.member_mut(&task)?.1)
             .ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
         let agent = check.agent.as_ref().map_or_else(String::new, ToString::to_string);
@@ -175,7 +246,7 @@ impl Owner {
             .with("pr", pr.number.to_string())?
             .with("head", check.tip.to_string())?
             .with("agent", agent)?
-            .with("verdict", "ASK HUMAN")?
+            .with("verdict", answer)?
             .with("findings", reason)?;
         let text = pulls.texts().render(AutopilotPrompt::SecurityQuestion, &values)?;
         self.write_question_rendered(&task, &text, number, now).await?;
@@ -210,6 +281,217 @@ impl Owner {
             | TaskStatus::Done => {}
         }
         self.commit(&task, located, now, events, notice).await
+    }
+
+    /// Sends the item `id` back to fix the `findings` its security checker of `check` reported: they are recorded as the
+    /// item's review findings, and the item goes to its team to fix them. Nothing starts at the fix-pass limit, or when no
+    /// member can fix; the caller tells the human then. The item must be approved.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the state cannot be changed.
+    pub(super) fn send_back_for_security(
+        &mut self,
+        located: &Located,
+        id: ItemId,
+        check: &SecurityCheckState,
+        pr: &PullRequest,
+        findings: &[SecurityFinding],
+        now: Timestamp,
+    ) -> Result<SendBack, OwnerError> {
+        let (Some(task), Some(agent)) = (check.task.clone(), check.agent.clone()) else {
+            return Ok(SendBack::NoMember);
+        };
+        let team = self
+            .parts
+            .state
+            .team(&located.team)
+            .ok_or_else(|| OwnerError::LostTeam {
+                team: located.team.clone(),
+            })?;
+        let progress = team.item(id).ok_or_else(|| OwnerError::LostItem {
+            team: located.team.clone(),
+            item: id,
+        })?;
+        let policy = RoundPolicy::new(team.merge(), self.parts.settings.config.review());
+        let extra = progress
+            .findings()
+            .and_then(|ledger| ledger.verification())
+            .map_or(0, |context| context.extra_fix_passes);
+        let limit = policy.fix_passes.saturating_add(extra);
+        if count(progress.review_requested_fix_passes()) >= limit {
+            return Ok(SendBack::Limit);
+        }
+        let passes = count(progress.review_requested_fix_passes());
+        let Some((assignee, branch)) = self.fix_assignment(&located.team, id, pr)? else {
+            return Ok(SendBack::NoMember);
+        };
+        let reviewer: InvestigatorName = agent.as_str().parse()?;
+        let review = Review {
+            reviewer,
+            task: task.clone(),
+            requested_at: now,
+            outcome: ReviewOutcome::Submitted {
+                verdict: ReviewVerdict::RequestChanges,
+                at: now,
+            },
+        };
+        let report = Report {
+            findings: findings.iter().map(security_finding).collect(),
+            answers: Vec::new(),
+        };
+        let pass = NonZeroU32::MIN.saturating_add(passes);
+        {
+            let mut team = self
+                .parts
+                .state
+                .team_mut(&located.team)
+                .ok_or_else(|| OwnerError::LostTeam {
+                    team: located.team.clone(),
+                })?;
+            let mut item = team.item_mut(id).ok_or_else(|| OwnerError::LostItem {
+                team: located.team.clone(),
+                item: id,
+            })?;
+            item.send_back_for_security(review.clone(), assignee, branch)
+                .map_err(|source| OwnerError::Item {
+                    team: located.team.clone(),
+                    item: id,
+                    source,
+                })?;
+            if item.findings().is_none() {
+                item.start_findings();
+            }
+            if let Some(ledger) = item.findings_mut() {
+                ledger.record(task.clone(), report);
+                ledger.finish(std::slice::from_ref(&review), pass)?;
+            }
+        }
+        tracing::info!(event = LogEvent::ItemPhaseChanged.as_str(), team = %located.team, item = %id,
+            phase = "fixing", pr = %pr.number, task = %task,
+            "a security check's block sends the item back to fix its findings");
+        Ok(SendBack::Started)
+    }
+
+    /// The look of a fix pass that has just started on item `id`: it carries the item's status change to the event
+    /// stream, as the human's answer that starts a fix pass does, so subscribers see the item go back to work.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the item's round cannot be found.
+    pub(super) fn fixing_look(&self, located: &Located, id: ItemId) -> Result<Look, OwnerError> {
+        let round = self.round_of_item(&located.team, id)?;
+        let mut look = Look {
+            changed: true,
+            ..Look::default()
+        };
+        look.events.push(EventKind::ItemStatus {
+            team: located.team.clone(),
+            item: id,
+            round,
+            status: ItemStatus::InProgress,
+        });
+        Ok(look)
+    }
+
+    /// Sends item `id` back to fix the findings of its refused security check: the findings are those the checker's saved
+    /// report gives, or one finding saying that the report gives none. The human is told when nothing starts.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the report cannot be read or the state cannot be changed.
+    pub(in crate::daemon::owner) async fn send_back_refused_check(
+        &mut self,
+        located: &Located,
+        id: ItemId,
+        now: Timestamp,
+    ) -> Result<(), OwnerError> {
+        let Some(check) = self
+            .parts
+            .state
+            .team(&located.team)
+            .and_then(|team| team.item(id))
+            .and_then(|item| item.security.clone())
+            .filter(|check| check.state == SecurityState::Refused)
+        else {
+            return Ok(());
+        };
+        let Some(task) = check.task.clone() else {
+            return Ok(());
+        };
+        let Some(pr) = self
+            .parts
+            .state
+            .team(&located.team)
+            .and_then(|team| team.item(id))
+            .and_then(|item| match item.phase() {
+                ItemPhase::Approved { pr, .. } => Some(pr.clone()),
+                ItemPhase::Pending
+                | ItemPhase::InProgress { .. }
+                | ItemPhase::InReview { .. }
+                | ItemPhase::Fixing { .. }
+                | ItemPhase::Done { .. } => None,
+            })
+        else {
+            return Ok(());
+        };
+        let pass = self
+            .parts
+            .state
+            .team(&located.team)
+            .and_then(|team| team.item(id))
+            .map(report_pass)
+            .ok_or_else(|| OwnerError::LostItem {
+                team: located.team.clone(),
+                item: id,
+            })?;
+        let text = self.parts.store.load_review_report(&task, pr.number, pass).await?;
+        let findings = refused_findings(text.as_deref());
+        let mut outcome = self.send_back_for_security(located, id, &check, &pr, &findings, now)?;
+        if outcome == SendBack::Limit {
+            // The human refused the checker's question at the fix-pass limit: that answer renews the allowance by the
+            // configured fix passes, as an answer to a reviewer's question at the limit does.
+            let policy = self
+                .parts
+                .state
+                .team(&located.team)
+                .map(|team| RoundPolicy::new(team.merge(), self.parts.settings.config.review()))
+                .ok_or_else(|| OwnerError::LostTeam {
+                    team: located.team.clone(),
+                })?;
+            if policy.fix_passes > 0 {
+                {
+                    let mut team_mut =
+                        self.parts
+                            .state
+                            .team_mut(&located.team)
+                            .ok_or_else(|| OwnerError::LostTeam {
+                                team: located.team.clone(),
+                            })?;
+                    let mut item = team_mut.item_mut(id).ok_or_else(|| OwnerError::LostItem {
+                        team: located.team.clone(),
+                        item: id,
+                    })?;
+                    if item.findings().is_none() {
+                        item.start_findings();
+                    }
+                    if let Some(context) = item.findings_mut().and_then(|ledger| ledger.verification_mut()) {
+                        context.extra_fix_passes = context.extra_fix_passes.saturating_add(policy.fix_passes);
+                    }
+                }
+                outcome = self.send_back_for_security(located, id, &check, &pr, &findings, now)?;
+            }
+        }
+        if outcome == SendBack::Started {
+            let look = self.fixing_look(located, id)?;
+            return self.finish_look(&located.team, look).await;
+        }
+        if let Some(pulls) = self.pulls.clone() {
+            let reason = match outcome {
+                SendBack::Limit => "the change is refused, and the fix-pass limit is reached",
+                SendBack::NoMember => "the change is refused, and no member of the team can fix it",
+                SendBack::Started => "the change is refused",
+            };
+            self.notify_security(&pulls, located, &pr, &task, reason, now)?;
+        }
+        Ok(())
     }
 
     /// Tells the human about a block of the security check of `pr`, through the notice of the team's lead.
@@ -283,8 +565,8 @@ impl Owner {
     }
 }
 
-/// A security check that asks the human: the item, its pull request and check, the verdict word for the log and the
-/// reason the question gives.
+/// A security check that asks the human: the item, its pull request and check, the answer shown in the question and
+/// the reason the question gives.
 pub(super) struct Asking<'a> {
     /// The item whose check asks.
     pub(super) id: ItemId,
@@ -292,8 +574,8 @@ pub(super) struct Asking<'a> {
     pub(super) pr: &'a PullRequest,
     /// The check as the item keeps it while the checker runs.
     pub(super) check: &'a SecurityCheckState,
-    /// The verdict word for the log: `ask_human`, `unreadable` or `document_missing`.
-    pub(super) verdict: &'static str,
+    /// The checker's answer shown in the question text: `BLOCK` or `ASK HUMAN`.
+    pub(super) answer: &'static str,
     /// What the question tells the human.
     pub(super) reason: &'a str,
 }
@@ -301,7 +583,7 @@ pub(super) struct Asking<'a> {
 impl Owner {
     /// Logs the outcome `verdict` with its `findings` of the security check of item `id`: the event has one fixed level,
     /// so the verdict word tells the outcome apart.
-    fn log_ended(
+    pub(super) fn log_ended(
         &self,
         located: &Located,
         id: ItemId,
@@ -325,5 +607,45 @@ impl Owner {
             task = %task, agent = %agent, pr = %pr.number, tip = %check.tip, verdict, findings,
             "the security checker's answer is read and acted on");
         Ok(())
+    }
+}
+
+/// The review finding a security finding stands for: a blocking finding of the threat's rule, at its place. A finding
+/// without a threat is filed under the security check as a whole.
+fn security_finding(finding: &SecurityFinding) -> Finding {
+    let rule = if finding.threat.is_empty() {
+        "security".to_owned()
+    } else {
+        finding.threat.clone()
+    };
+    Finding {
+        severity: Severity::Blocker,
+        rule,
+        place: finding.place.clone(),
+        text: finding.text.clone(),
+        check: format!("the problem at {} is gone", finding.place),
+    }
+}
+
+/// The findings a refused check hands to its fix pass. A report with findings gives them; a text the parser cannot
+/// read is the diagnostic the harness saved for the question (the document that cannot be read), and it is the
+/// finding itself; otherwise the report gives nothing and the finding says so.
+fn refused_findings(text: Option<&str>) -> Vec<SecurityFinding> {
+    let generic = || SecurityFinding {
+        id: String::new(),
+        threat: String::new(),
+        place: "the security check".to_owned(),
+        text: "the human refused the security checker's question; its report gives no finding".to_owned(),
+    };
+    match text.map(security_verdict::parse) {
+        Some(Ok(report)) if !report.findings.is_empty() => report.findings,
+        // The parser's problem is not needed: the text itself is the diagnostic, and an empty text falls back below.
+        Some(Err(_)) if text.is_some_and(|raw| !raw.trim().is_empty()) => vec![SecurityFinding {
+            id: String::new(),
+            threat: String::new(),
+            place: "the security check".to_owned(),
+            text: text.unwrap_or_default().trim().to_owned(),
+        }],
+        Some(Ok(_) | Err(_)) | None => vec![generic()],
     }
 }

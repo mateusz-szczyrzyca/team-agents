@@ -22,6 +22,8 @@ pub(in crate::daemon) enum Why {
     Review,
     /// An independent investigator checks the security of an approved pull request.
     Security,
+    /// A security checker's report cannot be read: it is asked for again, and `String` is the problem its prompt names.
+    SecurityReport(String),
     /// The reviewers asked for changes: the lead is given the fix pass; the findings are what its prompt says.
     FixPass,
     /// GitHub refused to merge an approved pull request for a conflict: the lead is given the merge of the base or the
@@ -141,6 +143,7 @@ pub(in crate::daemon) fn shape_for_plan(
         | Some(
             Why::Review
             | Why::Security
+            | Why::SecurityReport(_)
             | Why::FixPass
             | Why::MergeConflict
             | Why::AskHuman

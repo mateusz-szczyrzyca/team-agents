@@ -295,6 +295,11 @@ async fn round_sections_for(
         }
         (Role::Investigator, _) => investigator_section(ctx, found).await,
         (Role::Security, Some(Why::Security)) => Ok(security_request(ctx, texts, found)?.map(Addition::Append)),
+        (Role::Security, Some(Why::SecurityReport(problem))) => {
+            let values = Variables::new().with("problem", problem)?;
+            let text = texts.render(AutopilotPrompt::SecurityVerdictMissing, &values)?;
+            Ok(Some(Addition::Replace(text.trim_end().to_owned())))
+        }
         (Role::Security, _) => Ok(None),
     }
 }
