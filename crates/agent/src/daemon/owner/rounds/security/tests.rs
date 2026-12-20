@@ -1010,6 +1010,37 @@ async fn a_correction_budget_is_renewed_by_a_verdict() {
 }
 
 #[tokio::test]
+async fn a_failed_report_write_leaves_no_security_check() {
+    let daemon = approved("always");
+    std::fs::remove_file(daemon.home.root().join("threats.md")).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(github_pulls(&owner).await);
+    std::fs::write(daemon.home.root().join("records"), "not a directory").unwrap();
+
+    let result = owner.ask_security_checks(&team_id(0), &mut Look::default()).await;
+
+    let Err(crate::daemon::owner::rounds::PublishError::Store(error)) = result else {
+        panic!("the report write fails: {result:?}");
+    };
+    assert!(
+        matches!(error, agent_runtime::store::StoreError::CreateDir { .. }),
+        "the report write failed with {error:?}"
+    );
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    assert!(
+        team.item("1.1".parse().unwrap()).unwrap().security.is_none(),
+        "the failed report write leaves no security check"
+    );
+    assert!(
+        !team
+            .reviewers()
+            .iter()
+            .any(|member| member.role() == Some(Role::Security)),
+        "the failed report write adds no security checker"
+    );
+}
+
+#[tokio::test]
 async fn a_refused_missing_document_question_keeps_the_diagnostic() {
     let daemon = approved("always");
     std::fs::remove_file(daemon.home.root().join("threats.md")).unwrap();
