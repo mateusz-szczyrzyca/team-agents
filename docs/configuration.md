@@ -66,7 +66,9 @@ not UTF-8 or over the size limit refuses the daemon start, naming the repository
 The daemon's global configuration has each `[repo]` laid over `[repos.<repo>]`, and the effective configuration of a
 repository also has its project sections; `Settings::config_for` returns the effective configuration of one repository.
 Today the `[repo]` keys take
-effect through the global configuration, `[plan] check_refuse` takes effect in `_delegation-check` for a plan in that
+effect through the global configuration, the `[repo] build_dirs` key takes effect in the worktree cleanup of that
+repository's tasks (when a round closes and on low disk), `[plan] check_refuse` takes effect in `_delegation-check` for
+a plan in that
 repository's worktree, the `[review]`, `[merge]`, `[publish]`, `[findings]` and project keys of `[security]` (`check`,
 `paths` and `document`) take effect in daemon decisions for that repository's teams, and the `[limits]` project keys,
 `[restart] session` and `[session] max_context` take effect for the repository's teams, tasks and runs (rounds, lead
@@ -635,6 +637,7 @@ The name is the repository's name as GitHub names it (`team-agents`; letters, di
 | `base_branch` | required in the effective configuration | the branch pull requests are made against; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml` |
 | `gate` | required in the effective configuration | an array — a program and its arguments, never a shell line — that must pass before a pull request is opened; run by `agent gate` in the task's worktree, with the `PATH` of `[binaries] agent_path`; the tests step of each gate takes the machine's test lock, so those tests run one at a time on the machine (see `gates_at_once`); may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml` |
 | `gate_timeout_minutes` | `30` | the gate is stopped, with everything it started, and counts as failed after this long; neither the time it waits for the gates asked before it nor the time it waits in line for the machine's test lock counts |
+| `build_dirs` | `["target"]` | the directories of a worktree that the cleanup removes when a round closes or a reviewer finishes while free disk space is below `disk.low_free_gb`; each a relative path with no `.` or `..` segment, written with `/` (`["dist", "packages/app/dist"]`); `[]` removes nothing; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml` |
 | `gates_at_once` | `1` | how many gates of different tasks run at once (1 to 3); the tests step of each still waits for the machine's test lock, so the others build and lint meanwhile; two gates of one task never run at once |
 | `publication` | `"integration"` | how the items of a team are published: `"integration"` (member work goes through the coordinator's integration branch, as now) or `"per-item"` (every item from its holder's own branch, as a pull request of its own). Read when a team is created; a running team keeps its mode. |
 | `size_exclude` | `["*Cargo.lock", "*.snap", "**/tests/", "tests.rs", "**/benches/"]` | the path patterns left out of the pull request size count (A-11), in addition to `[repos.NAME.checks] test_paths`; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml` |

@@ -510,7 +510,8 @@ allowed_logins = ["you@example.com"]
 
 # Project keys may also be set in AGENTS_HOME/rules/<repo>.toml, read by the daemon at its start; see
 # docs/configuration.md ("Project rules"). Today the [repo] keys take effect through the global configuration,
-# [plan] check_refuse takes effect in _delegation-check, the [review], [merge], [publish], [findings] and project
+# [repo] build_dirs takes effect in worktree cleanup for that repository, [plan] check_refuse takes effect in
+# _delegation-check, the [review], [merge], [publish], [findings] and project
 # keys of [security] (check, paths, document) take effect in daemon decisions for that repository's teams, and the
 # [limits] project keys, [restart] session and [session] max_context take effect for that repository's teams and runs;
 # security checker selection from [security] agents stays machine-wide, and a repository without a rules file keeps
@@ -520,6 +521,8 @@ allowed_logins = ["you@example.com"]
 base_branch = "main"
 gate = ["make", "gate"]
 gate_timeout_minutes = 30
+# build_dirs = ["target"]       directories of a worktree removed by the cleanup (round close, low disk): relative paths
+#                               with no ".." segment; [] removes nothing. May also be set in [repo] of rules/<repo>.toml.
 # publication = "integration"   the default: member work goes through the coordinator's integration branch. "per-item"
 #                               publishes every item from its holder's own branch, as a pull request of its own; it is
 #                               read when a team is created. A running team keeps its mode.

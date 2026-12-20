@@ -501,6 +501,9 @@ pub struct RepoConfig {
     pub worker_paths: PathPatterns,
     /// The role rules texts named by `[repo.prompts]` (or `[repos.NAME.prompts]`); absent keys keep the built-in texts.
     pub prompts: RepoPrompts,
+    /// The directories of a worktree that the low-disk cleanup removes: the key `build_dirs` of `[repos.NAME]`, each a
+    /// relative path with no `..` segment; `["target"]` by default.
+    pub build_dirs: Vec<RepoPath>,
 }
 
 /// Opt-in ownership of release files for per-item pull requests.
@@ -544,6 +547,9 @@ struct RawRepoConfig {
     /// See [`RepoConfig::size_exclude`].
     #[serde(default = "default_size_exclude")]
     size_exclude: PathPatterns,
+    /// See [`RepoConfig::build_dirs`].
+    #[serde(default = "default_build_dirs")]
+    build_dirs: Vec<RepoPath>,
 }
 
 /// `[repos.NAME.checks]` as the file has it: the three lists of [`Checks`] and the switch of the early refusal.
@@ -629,6 +635,7 @@ impl TryFrom<RawRepoConfig> for RepoConfig {
             size_exclude: raw.size_exclude,
             worker_paths,
             prompts: raw.prompts,
+            build_dirs: raw.build_dirs,
         })
     }
 }
@@ -712,6 +719,23 @@ pub fn default_size_exclude() -> PathPatterns {
         .collect::<Result<Vec<_>, _>>()
         .expect("default size exclude patterns are valid literals");
     PathPatterns::try_from(patterns).expect("default size exclude patterns fit the pattern limit")
+}
+
+/// The default build directories removed from a worktree when disk space runs short: `["target"]`.
+///
+/// # Panics
+/// Panics only if the fixed literal ceases to be a valid repository path, which the defaults tests check.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed default literal is a valid repository path, covered by the defaults tests"
+)]
+#[must_use]
+pub fn default_build_dirs() -> Vec<RepoPath> {
+    vec![
+        "target"
+            .parse::<RepoPath>()
+            .expect("the default build directory is a relative path without dot segments"),
+    ]
 }
 
 /// `[binaries]`: the programs the harness runs and the `PATH` of the agents.

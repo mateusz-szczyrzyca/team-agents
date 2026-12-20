@@ -4,6 +4,8 @@
 # [repo]
 # gate = ["make", "gate"]
 # size_exclude = ["*Cargo.lock", "*.snap", "**/tests/", "tests.rs", "**/benches/"]
+# build_dirs = ["target"]   directories of a worktree the cleanup removes: relative paths with no ".." segment;
+#                           [] removes nothing. Default: ["target"].
 
 # Optional role rules texts: bare file names under $AGENTS_HOME/rules/<repo>/. The developer text replaces the built-in
 # developer rules for the repository's developer roles, investigators and security checker; the reviewer text replaces
