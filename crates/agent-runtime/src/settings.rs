@@ -3,11 +3,13 @@
 //! The core parses and checks the text ([`Config::from_toml_str`], [`Secrets::parse`]); reading the files, with a bound
 //! on their size and the mode of the secrets file, is the runtime's job.
 
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_core::config::{
-    AbsolutePath, AccountSecretsError, Config, ConfigError, MAX_CONFIG_BYTES, MAX_SECRETS_BYTES, RepoName,
+    AbsolutePath, AccountSecretsError, Config, ConfigError, MAX_CONFIG_BYTES, MAX_SECRETS_BYTES, RepoConfigs, RepoName,
     SandboxPathError, Secrets, SecretsError,
 };
 
@@ -17,10 +19,22 @@ use crate::text_file::{TextFile, TextFileError, read_text_file};
 /// The configuration and the secrets of one home.
 #[derive(Debug, Clone)]
 pub struct Settings {
-    /// What `agents.toml` says.
+    /// The global configuration, with every rules file's `[repo]` laid over its `[repos.<repo>]` entry and the
+    /// effective configuration of each repository with a rules file attached.
     pub config: Config,
     /// What `secrets.toml` says; empty when the home has no such file.
     pub secrets: Secrets,
+}
+
+/// The settings of a home and the exact texts of `agents.toml` and the rules files that were parsed.
+#[derive(Debug)]
+pub struct LoadedSettings {
+    /// The loaded settings.
+    pub settings: Settings,
+    /// The exact text of `agents.toml`.
+    pub config_text: String,
+    /// The exact text of each rules file, by repository.
+    pub rules: BTreeMap<RepoName, String>,
 }
 
 /// Why the settings of a home cannot be used.
@@ -109,55 +123,65 @@ impl Settings {
     /// The effective configuration of `repo`: `agents.toml` with the repository's rules laid over it, or the global
     /// configuration when the repository has no rules file.
     #[must_use]
-    pub fn config_for(&self, _repo: &RepoName) -> &Config {
-        &self.config
+    pub fn config_for(&self, repo: &RepoName) -> &Config {
+        self.config.repository_config(repo).unwrap_or(&self.config)
     }
 
     /// Reads and parses only the configuration of `home`: the daemon's copy `run-config/agents.toml` when it can be
     /// read, and `agents.toml` of `home` when the copy is missing or cannot be opened (`NotFound` or
     /// `PermissionDenied`, as in a run started by an older daemon). Other errors from the copy are returned, not
-    /// hidden by the fallback. Neither opens `secrets.toml` nor checks `[sandbox]` extra paths.
+    /// hidden by the fallback. Rules come from `run-config/rules/` when it can be read, and from `rules/` of the home
+    /// otherwise. Neither opens `secrets.toml` nor checks `[sandbox]` extra paths.
     ///
     /// Used by in-run commands (`guard-commit`, `_delegation-check`, `_board_done_check`) that run inside a `full`
     /// sandbox where `secrets.toml` is unreadable.
     ///
     /// # Errors
     /// [`SettingsError::MissingConfig`], [`SettingsError::Read`], [`SettingsError::NotUtf8`], [`SettingsError::TooLarge`],
-    /// or [`SettingsError::Config`].
+    /// [`SettingsError::InvalidRulesFile`], or [`SettingsError::Config`].
     pub async fn load_config(home: &Home) -> Result<Config, SettingsError> {
-        let (config_path, text) = read_config_text(home).await?;
-        Config::from_toml_str(&text).map_err(|source| SettingsError::Config {
-            path: config_path,
-            source,
-        })
+        let configs = read_in_run_configs(home).await?;
+        Ok(configs.global().clone())
     }
 
     /// Reads the configuration of `home` for `repo`, with its rules file laid over `agents.toml`.
     ///
     /// # Errors
     /// The same [`SettingsError`] variants as [`Settings::load_config`].
-    pub async fn load_config_for(home: &Home, _repo: &RepoName) -> Result<Config, SettingsError> {
-        Self::load_config(home).await
+    pub async fn load_config_for(home: &Home, repo: &RepoName) -> Result<Config, SettingsError> {
+        let configs = read_in_run_configs(home).await?;
+        Ok(configs.get(repo).clone())
     }
 
-    /// Reads `agents.toml` and `secrets.toml` of `home`.
+    /// Reads `agents.toml`, its rules files and `secrets.toml` of `home`.
     ///
     /// # Errors
     /// [`SettingsError`]: a missing configuration, a file that cannot be read, is not UTF-8 or is too long, a
-    /// configuration or a secrets file that its parser refuses (a secrets file that others can read among them),
-    /// missing or unresolvable `[sandbox]` extra paths (or unset/non-absolute `HOME` when expanding `~`), and
-    /// secrets of accounts that do not fit the configuration's accounts.
+    /// configuration, a rules file or a secrets file that its parser refuses (a secrets file that others can read
+    /// among them), missing or unresolvable `[sandbox]` extra paths (or unset/non-absolute `HOME` when expanding
+    /// `~`), and secrets of accounts that do not fit the configuration's accounts.
     pub async fn load(home: &Home) -> Result<Self, SettingsError> {
         let (settings, _) = Self::load_with_config_text(home).await?;
         Ok(settings)
     }
 
-    /// Reads `agents.toml` and `secrets.toml` of `home`, and returns the exact text of `agents.toml` that was parsed
-    /// alongside the settings, so the daemon can copy it for its runs without reading the file again.
+    /// Reads `agents.toml`, its rules files and `secrets.toml` of `home`, and returns the exact text of `agents.toml`
+    /// that was parsed alongside the settings, so the daemon can copy it for its runs without reading the file again.
     ///
     /// # Errors
     /// The same [`SettingsError`] variants as [`Settings::load`].
     pub async fn load_with_config_text(home: &Home) -> Result<(Self, String), SettingsError> {
+        let loaded = Self::load_with_config_and_rules_text(home).await?;
+        Ok((loaded.settings, loaded.config_text))
+    }
+
+    /// Reads `agents.toml`, its rules files and `secrets.toml` of `home`, and returns the settings and the exact texts
+    /// of `agents.toml` and the rules files that were parsed, so the daemon can copy them for its runs without reading
+    /// the files again.
+    ///
+    /// # Errors
+    /// The same [`SettingsError`] variants as [`Settings::load`].
+    pub async fn load_with_config_and_rules_text(home: &Home) -> Result<LoadedSettings, SettingsError> {
         let config_path = home.config_file();
         let config_file =
             read_text(&config_path, MAX_CONFIG_BYTES)
@@ -165,10 +189,13 @@ impl Settings {
                 .ok_or_else(|| SettingsError::MissingConfig {
                     path: config_path.clone(),
                 })?;
-        let config = Config::from_toml_str(&config_file.text).map_err(|source| SettingsError::Config {
-            path: config_path.clone(),
+        let rules_dir = home.rules_dir();
+        let rules = read_rules_dir(&rules_dir).await?.unwrap_or_default();
+        let configs = Config::for_repos(&config_file.text, &rules).map_err(|source| SettingsError::Config {
+            path: config_error_path(&config_path, &rules_dir, &source),
             source,
         })?;
+        let config = configs.global_with_effective();
         // Missing or non-UTF-8 `HOME` is reported as `SettingsError::SandboxHome` if any entry expands `~`.
         let home_env = std::env::var("HOME").ok();
         check_sandbox_extra_paths(&config, &config_path, home_env.as_deref()).await?;
@@ -188,8 +215,108 @@ impl Settings {
                 path: secrets_path,
                 source,
             })?;
-        Ok((Self { config, secrets }, config_file.text))
+        Ok(LoadedSettings {
+            settings: Self { config, secrets },
+            config_text: config_file.text,
+            rules,
+        })
     }
+}
+
+/// Reads the in-run configuration of `home` with the rules of `run-config/rules/` or, without that copy, of `rules/`.
+async fn read_in_run_configs(home: &Home) -> Result<RepoConfigs, SettingsError> {
+    let (config_path, text) = read_config_text(home).await?;
+    let (rules, rules_dir) = read_run_rules(home).await?;
+    Config::for_repos(&text, &rules).map_err(|source| SettingsError::Config {
+        path: config_error_path(&config_path, &rules_dir, &source),
+        source,
+    })
+}
+
+/// The file a configuration refusal is attributed to: the rules file for a rules refusal, `agents.toml` otherwise.
+fn config_error_path(config_path: &Path, rules_dir: &Path, error: &ConfigError) -> PathBuf {
+    let repo = match error {
+        ConfigError::RulesMachineWide { repo, .. }
+        | ConfigError::RulesTwice { repo, .. }
+        | ConfigError::RulesUnknownRepo { repo }
+        | ConfigError::RulesParse { repo, .. }
+        | ConfigError::RulesInvalid { repo, .. } => repo,
+        _ => return config_path.to_path_buf(),
+    };
+    rules_dir.join(format!("{repo}.toml"))
+}
+
+/// Reads the rules files of `run-config/rules/`, falling back to `rules/` of the home when the copy is absent or
+/// cannot be opened (a run started by an older daemon, or a sandbox without the copy). Returns the directory used so
+/// errors name the files that were read.
+async fn read_run_rules(home: &Home) -> Result<(BTreeMap<RepoName, String>, PathBuf), SettingsError> {
+    let copy_dir = home.run_config_rules_dir();
+    match read_rules_dir(&copy_dir).await {
+        Ok(Some(rules)) => Ok((rules, copy_dir)),
+        Ok(None) => {
+            let home_dir = home.rules_dir();
+            let rules = read_rules_dir(&home_dir).await?.unwrap_or_default();
+            Ok((rules, home_dir))
+        }
+        Err(SettingsError::Read { path, source })
+            if path == copy_dir && source.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            let home_dir = home.rules_dir();
+            let rules = read_rules_dir(&home_dir).await?.unwrap_or_default();
+            Ok((rules, home_dir))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Reads every `.toml` file of `directory` as the rules file of the repository named by its stem; `None` when the
+/// directory does not exist. A non-`.toml` entry is ignored and logged.
+async fn read_rules_dir(directory: &Path) -> Result<Option<BTreeMap<RepoName, String>>, SettingsError> {
+    let mut entries = match tokio::fs::read_dir(directory).await {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(SettingsError::Read {
+                path: directory.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let mut paths = Vec::new();
+    loop {
+        let entry = match entries.next_entry().await {
+            Ok(Some(entry)) => entry,
+            Ok(None) => break,
+            Err(source) => {
+                return Err(SettingsError::Read {
+                    path: directory.to_path_buf(),
+                    source,
+                });
+            }
+        };
+        let path = entry.path();
+        if path.extension() != Some(OsStr::new("toml")) {
+            tracing::warn!(path = %path.display(), "ignoring a rules entry that is not a .toml file");
+            continue;
+        }
+        paths.push(path);
+    }
+    paths.sort();
+    let mut rules = BTreeMap::new();
+    for path in paths {
+        let Some(stem) = path.file_stem().and_then(OsStr::to_str) else {
+            return Err(SettingsError::InvalidRulesFile { path });
+        };
+        let Ok(repo) = stem.parse::<RepoName>() else {
+            return Err(SettingsError::InvalidRulesFile { path });
+        };
+        let Some(file) = read_text(&path, MAX_CONFIG_BYTES).await? else {
+            // The file vanished between listing the directory and reading it: there is no rule to load.
+            continue;
+        };
+        rules.insert(repo, file.text);
+    }
+    Ok(Some(rules))
 }
 
 /// Verifies that every configured `[sandbox] extra_writable` and `[sandbox] extra_readable` path exists on disk.

@@ -54,6 +54,9 @@ const CONFIG_FILE: &str = "agents.toml";
 /// The directory in the home that holds the daemon's copy of the configuration for its runs.
 const RUN_CONFIG_DIR: &str = "run-config";
 
+/// The directory in the home that holds the per-repository rules files.
+const RULES_DIR: &str = "rules";
+
 /// The file of the secrets in the home.
 const SECRETS_FILE: &str = "secrets.toml";
 
@@ -280,13 +283,13 @@ impl Home {
     /// The directory of the repository rules files, `rules/`.
     #[must_use]
     pub fn rules_dir(&self) -> PathBuf {
-        PathBuf::new()
+        self.root().join(RULES_DIR)
     }
 
     /// The directory of the daemon's copies of the rules files, `run-config/rules/`.
     #[must_use]
     pub fn run_config_rules_dir(&self) -> PathBuf {
-        PathBuf::new()
+        self.run_config_dir().join(RULES_DIR)
     }
 
     /// The file of the secrets, `secrets.toml`.
