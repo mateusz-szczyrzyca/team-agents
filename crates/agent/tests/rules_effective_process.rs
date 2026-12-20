@@ -1003,4 +1003,52 @@ Integrate the work of the item.
             )) >= 1
         );
     }
+
+    #[test]
+    fn review_rules_of_a_raise_min_first_full_reviews_for_team_formation() {
+        let mut world = World::new(
+            MEMBER_PLAIN,
+            LEAD_PLAIN,
+            MEMBER_PLAIN,
+            Some("[review]\nmin_first_full_reviews = 3\n"),
+            "",
+        );
+        let args = [
+            "run",
+            "claude-lead",
+            "inv-1",
+            "--coordinator",
+            "claude-lead",
+            "-f",
+            "list.md",
+        ];
+        world.start();
+        let refused = world.command("a").args(args).output().unwrap();
+        assert!(
+            !refused.status.success(),
+            "a with min_first_full_reviews = 3 must refuse an investigator in the team: {}",
+            stdout(&refused)
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("fewer than 3 outside it to review"),
+            "the refusal names the required reviewers: {stderr}"
+        );
+        assert!(
+            world.state().is_none_or(|state| state.teams().is_empty()),
+            "no team is saved for a refused formation"
+        );
+        let allowed = world.command("b").args(args).output().unwrap();
+        assert!(
+            allowed.status.success(),
+            "b keeps the default min_first_full_reviews: {}",
+            String::from_utf8_lossy(&allowed.stderr)
+        );
+        let info = wait_team(&world);
+        world.stop();
+
+        let state = world.state().unwrap();
+        assert_eq!(state.teams().len(), 1);
+        assert_eq!(state.team(&info.team).unwrap().repo().as_str(), "b");
+    }
 }
