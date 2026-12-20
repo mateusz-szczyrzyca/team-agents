@@ -855,7 +855,7 @@ impl Owner {
                         },
                         journal.ending().ok_or(OwnerError::RequestOwnership)?,
                         pending.run_seconds,
-                        self.worker_settings_of(&pending.team).seconds(),
+                        self.parts.settings.config.workers().seconds(),
                     ),
                 },
             )
