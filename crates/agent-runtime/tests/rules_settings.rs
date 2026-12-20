@@ -7,9 +7,7 @@ mod rules_settings {
     use std::path::{Path, PathBuf};
     use std::str::FromStr;
 
-    use agent_core::config::{
-        AbsolutePath, CommandLine, Config, ConfigError, MAX_CONFIG_BYTES, RepoName, ValueRule,
-    };
+    use agent_core::config::{AbsolutePath, CommandLine, Config, ConfigError, MAX_CONFIG_BYTES, RepoName, ValueRule};
     use agent_runtime::settings::{Settings, SettingsError};
     use agent_runtime::store::Home;
 
