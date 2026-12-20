@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.407.0 · agent-runtime 0.280.0 — 20.12.2026 — PR #1047
+
+### Enhancements
+- [agent] [agent-runtime] A repository's `[plan]`, `[split]`, `[workers]` (all keys but `judge_last` and `poor_percent`), `[replacement]` (all keys but `agents`, `limit_retries` and `limit_wait_minutes`), `[commit_reminder]`, `[serena]` and `[investigations]` keys are read from its `rules/<repo>.toml` for the decisions of that repository: the checklist wait, the pool wait and the workers' run bound and tries, the automatic worker steps and the gate triage, the replacement policy and the plan bounces and check bounds, the split proposal policy, the reminders of a run and the answer deadline of its investigations, and the hand-over advisory of `agent run`. Keys that name an agent or judge the one shared pool stay machine-wide, as the reference documents.
+
 ## agentbus — 20.12.2026 — PR #1057
 
 ### Bug fixes
