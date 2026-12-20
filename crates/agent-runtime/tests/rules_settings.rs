@@ -60,6 +60,11 @@ round_minutes = 120
         CommandLine::try_from(words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>()).unwrap()
     }
 
+    /// [`BASE`] without the gate of repository `a`, so a rules file can supply it.
+    fn base_without_a_gate() -> String {
+        BASE.replace("gate = [\"make\", \"gate-a\"]\n", "")
+    }
+
     #[test]
     fn the_rules_directories_lie_beside_the_configuration_and_its_run_copy() {
         let home = Home::new(&AbsolutePath::from_str("/srv/agents-home").unwrap());
@@ -203,9 +208,10 @@ round_minutes = 120
     async fn load_config_reads_repository_rules_from_run_config_or_home() {
         let dir = tempfile::tempdir().unwrap();
         let home = home_in(&dir);
-        write(&home.config_file(), BASE);
+        let base = base_without_a_gate();
+        write(&home.config_file(), &base);
         write_rule(&home, "a", "[repo]\ngate = [\"make\", \"home-gate\"]\n");
-        write(&home.run_config_file(), BASE);
+        write(&home.run_config_file(), &base);
         let copy = home.run_config_rules_dir().join("a.toml");
         write(&copy, "[repo]\ngate = [\"make\", \"run-gate\"]\n");
         let a = repo_name("a");
@@ -222,7 +228,7 @@ round_minutes = 120
     async fn a_repo_gate_in_rules_is_in_the_global_configuration() {
         let dir = tempfile::tempdir().unwrap();
         let home = home_in(&dir);
-        write(&home.config_file(), BASE);
+        write(&home.config_file(), &base_without_a_gate());
         write_rule(&home, "a", "[repo]\ngate = [\"make\", \"rules-gate\"]\n");
 
         let settings = Settings::load(&home).await.unwrap();
