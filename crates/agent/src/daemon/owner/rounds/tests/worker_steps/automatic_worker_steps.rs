@@ -1,13 +1,18 @@
 //! Automatic assignment against a real bus, real repositories and an injected harness CLI.
 
 use std::os::unix::fs::PermissionsExt as _;
+use std::str::FromStr as _;
+use std::sync::Arc;
+use std::time::Duration;
 
-use agent_core::config::Program;
+use agent_core::config::{AbsolutePath, Program};
 use agent_core::decide::worker_steps::{WorkerStep, WorkerSteps};
 use agent_runtime::agentbus::{BusTier, DelegationStatus, DelegationUpdate, MemberState, NewMember, NewTeam};
+use agent_runtime::process::Supervisor;
+use agent_runtime::run::{EngineParts, RunEngine, RunTimings};
 
-use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::{Daemon, agentbus_binary, pair_state};
+use crate::daemon::owner::{MAX_RUNS, Owner};
 use crate::fixtures::{repo, task, team_id};
 
 /// A permitted worker step with a machine-verifiable result.
@@ -1331,6 +1336,28 @@ async fn the_zero_steps_per_task_of_the_rules_file_keeps_a_pending_hand_back_not
     );
 }
 
+/// Points the owner's run engine at `dir`, where the fake `agent` of the test is: the look at the worker steps starts its
+/// dispatcher from the engine's directory, and a test process has no `agent` beside its own executable.
+fn point_the_engine_at(owner: &mut Owner, dir: &std::path::Path) {
+    let dir = AbsolutePath::from_str(dir.to_str().expect("the test directory is UTF-8"))
+        .expect("the test directory is absolute");
+    owner.parts.engine = RunEngine::new(EngineParts {
+        store: Arc::clone(&owner.parts.store),
+        texts: Arc::clone(&owner.parts.texts),
+        config: Arc::new(owner.parts.settings.config.clone()),
+        secrets: Arc::new(owner.parts.settings.secrets.clone()),
+        supervisor: Supervisor::new(MAX_RUNS),
+        clock: owner.parts.clock.clone(),
+        local_offset: time::UtcOffset::UTC,
+        timings: RunTimings {
+            poll: Duration::from_millis(20),
+            hang: Duration::from_secs(5),
+            stop_grace: Duration::from_secs(5),
+        },
+        agent_binary_dir: dir,
+    });
+}
+
 // Rule: `[workers] steps_per_task = 2` in the rules file of the repository lets the look at the steps give its worker
 // step, although the global configuration allows none: the look reads the repository's bound before it gives anything.
 #[tokio::test]
@@ -1338,6 +1365,7 @@ async fn the_steps_per_task_of_the_rules_file_let_the_look_give_the_worker_step(
     let (daemon, _dispatcher) = setup(true, 0);
     daemon.rules("[workers]\nsteps_per_task = 2\n");
     let (mut owner, _sinks) = daemon.bare_owner().await;
+    point_the_engine_at(&mut owner, daemon.home.root());
     register(&owner, &daemon).await;
 
     owner.look_at_worker_steps(&team_id(0)).await.unwrap();
