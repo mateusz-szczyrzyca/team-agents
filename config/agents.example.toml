@@ -553,6 +553,15 @@ protected_paths = [".github/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "Makefile"
 # A worker runs this checklist on a round's diff before the review and tells the lead what is missing.
 # worker_checklist = "docs/review-checklist.md"
 
+# Optional role rules texts for this repository: bare file names under AGENTS_HOME/rules/<repo>/. `developer_rules`
+# replaces the built-in developer rules for the repository's developer roles, investigators and security checker;
+# `reviewer_rules` replaces the built-in review rules for its reviewers. Texts are used verbatim (no template
+# variables), copied to run-config/rules/<repo>/ at daemon start, and missing or non-UTF-8 files refuse the start.
+# Absent keys keep the built-in texts. May also be set in [repo.prompts] of rules/<repo>.toml.
+# [repos.team-agents.prompts]
+# developer_rules = "developer.md"
+# reviewer_rules = "review.md"
+
 # Optional release table for `publication = "per-item"` teams (off when absent; integration teams keep their behavior).
 # Set publication = "per-item" in [repos.team-agents] and versioned_dirs = ["crates/*"] in its checks table to use it.
 # The PR writes its notes to the fragment and leaves versions, Cargo.lock and WhatsNew to the harness.

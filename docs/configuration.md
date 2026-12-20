@@ -7,12 +7,13 @@ The Rust `agent` (see [`architecture.md`](architecture.md)) reads the configurat
 |---|---|---|
 | `agents.toml` | which agents and investigators exist, how they are run, limits, identity, notifications, the dashboard, the repositories | no secrets; [`config/agents.example.toml`](../config/agents.example.toml) is the template to copy |
 | `rules/<repo>.toml` | optional project keys laid over `[repos.<repo>]` and the project sections of `agents.toml` | one file per configured repository; see [Project rules](#project-rules) |
+| `rules/<repo>/` | optional rules texts named by `[repo.prompts]` in `rules/<repo>.toml` | bare file names; used verbatim and copied to `run-config/rules/<repo>/` |
 | `secrets.toml` | the GitHub token and the environment variables of the processes the harness starts | mode `0600`, never logged, never shown in an error |
 
-At its start the daemon copies the exact text of `agents.toml` it loaded to `run-config/agents.toml` and every rules
-file to `run-config/rules/<repo>.toml`; the commit guard and the other in-run checks read those copies, so an editor's
-save of `agents.toml` or of a rules file cannot take it away. Do not edit them — edit the files in `AGENTS_HOME` and
-restart the daemon.
+At its start the daemon copies the exact text of `agents.toml` it loaded to `run-config/agents.toml`, every rules file
+to `run-config/rules/<repo>.toml` and the rules texts named in `[repo.prompts]` to `run-config/rules/<repo>/<name>`;
+the commit guard and the other in-run checks read those copies, so an editor's save of `agents.toml` or of a rules
+file cannot take it away. Do not edit them — edit the files in `AGENTS_HOME` and restart the daemon.
 
 This page is the reference for these configuration files, and lists the decisions in them that are expensive to change
 once installations exist (the last section). It describes [`agent-core`](../crates/agent-core/src/config.rs), which
@@ -42,15 +43,29 @@ The old `agents.conf` (a Bash file) is not read, converted or kept compatible. T
 
 A repository may have a rules file, `AGENTS_HOME/rules/<repo>.toml`, where `<repo>` is a `[repos.<repo>]` table of
 `agents.toml`; it is optional, a home without `rules/` behaves as before, and it holds only the project keys of
-[`rules-keys.md`](rules-keys.md) (`[repo]`, `[repo.checks]`, `[repo.release]` for `[repos.<repo>]`).
-`Config::for_repos` validates both files strictly, refuses unknown, machine-wide, twice-set or invalid keys naming
-`rules/<repo>.toml` and the key, and returns global and per-repository effective configs. The daemon reads the rules
-files at its start with `agents.toml`; a change takes effect when the daemon is restarted. It copies them to
-`run-config/rules/<repo>.toml` for the in-run commands (`load_config` reads those copies first and falls back to
-`rules/` when they are absent, as from an older daemon). A non-`.toml` entry in `rules/` is ignored and logged; a
-rules file that is not UTF-8 or over the size limit is refused like `agents.toml`. The daemon's global configuration
-has each `[repo]` laid over `[repos.<repo>]`, and the effective configuration of a repository also has its project
-sections; `Settings::config_for` returns the effective configuration of one repository. Today the `[repo]` keys take
+[`rules-keys.md`](rules-keys.md) (`[repo]`, `[repo.checks]`, `[repo.release]` and `[repo.prompts]` for
+`[repos.<repo>]`). `Config::for_repos` validates both files strictly, refuses unknown, machine-wide, twice-set or
+invalid keys naming `rules/<repo>.toml` and the key, and returns global and per-repository effective configs. The
+daemon reads the rules files at its start with `agents.toml`; a change takes effect when the daemon is restarted. It
+copies them to `run-config/rules/<repo>.toml` for the in-run commands (`load_config` reads those copies first and
+falls back to `rules/` when they are absent, as from an older daemon). A non-`.toml` entry in `rules/` is ignored and
+logged, and a directory such as `rules/<repo>/` is skipped; a rules file that is not UTF-8 or over the size limit is
+refused like `agents.toml`.
+
+A repository may also name its developer and reviewer rules texts in `[repo.prompts]` (or
+`[repos.<repo>.prompts]` in `agents.toml`, not both): `developer_rules` and `reviewer_rules` are bare file names of
+text files under `rules/<repo>/`, with letters, digits, `.`, `_` and `-`, not `.` or `..`. The developer rules text is
+given verbatim to the repository's developer roles — solo, coordinator, member and worker, and also investigators and
+the security checker — and the reviewer rules text verbatim to its reviewers; absent keys keep the built-in catalog
+texts (`agent/rust-developer.md`, `worker-agent/rust-developer.md`, `investigator/rust-developer.md` or
+`investigator/code-review.md` by role and tier). The named texts are passed through as they are, never rendered as
+templates, so `{{...}}` stays literal. The daemon reads them at its start, copies them to
+`run-config/rules/<repo>/<name>` together with the rules file, and removes stale copies; a named file that is missing,
+not UTF-8 or over the size limit refuses the daemon start, naming the repository, key and file.
+
+The daemon's global configuration has each `[repo]` laid over `[repos.<repo>]`, and the effective configuration of a
+repository also has its project sections; `Settings::config_for` returns the effective configuration of one repository.
+Today the `[repo]` keys take
 effect through the global configuration, `[plan] check_refuse` takes effect in `_delegation-check` for a plan in that
 repository's worktree, the `[review]`, `[merge]`, `[publish]`, `[findings]` and project keys of `[security]` (`check`,
 `paths` and `document`) take effect in daemon decisions for that repository's teams, and the `[limits]` project keys,
@@ -625,6 +640,21 @@ The name is the repository's name as GitHub names it (`team-agents`; letters, di
 
 A repository the file does not list has no entry (`Config::repo` returns `None`); the commands that need one refuse,
 naming it.
+
+### `[repos.NAME.prompts]`
+
+Optional table that replaces the built-in rules texts of one repository; every key is also accepted in `[repo.prompts]`
+of `rules/<repo>.toml`. Each value names a text file under `AGENTS_HOME/rules/<repo>/`: 1 to 255 bytes of ASCII
+letters, digits, `.`, `_` and `-`, not `.` or `..` (a bare file name, never a path). The file's text is passed to the
+roles verbatim, not rendered as a template.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `developer_rules` | built-in developer rules | file under `rules/<repo>/` whose text replaces the developer rules for the repository's solo, coordinator, member, worker, investigator and security-checker runs |
+| `reviewer_rules` | built-in review rules | file under `rules/<repo>/` whose text replaces the review rules for the repository's reviewers |
+
+A repository without the table, or without one key, keeps the built-in texts. The daemon copies the named files to
+`run-config/rules/<repo>/` at its start and refuses to start when a named file is missing, not UTF-8 or too large.
 
 ### `[repos.NAME.checks]`
 

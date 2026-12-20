@@ -517,3 +517,65 @@ fn an_oversized_agents_toml_with_rules_is_refused_as_too_large() {
         "{error:?}"
     );
 }
+
+#[test]
+fn project_prompts_in_a_rules_file_are_accepted() {
+    let configs = Config::for_repos(
+        BASE,
+        &rules(&[(
+            "a",
+            "[repo.prompts]\ndeveloper_rules = \"dev.md\"\nreviewer_rules = \"review.md\"\n",
+        )]),
+    )
+    .unwrap();
+
+    assert!(configs.get(&repo_name("a")).repo(&repo_name("a")).is_some());
+}
+
+#[test]
+fn unknown_keys_and_non_tables_in_repo_prompts_are_refused() {
+    for text in [
+        "[repo.prompts]\nunknown = \"dev.md\"\n",
+        "[repo]\nprompts = \"dev.md\"\n",
+    ] {
+        let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("repo.prompts")),
+            "{text}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn invalid_prompt_rule_file_names_are_refused() {
+    for name in ["../secret.md", "a/b.md", "bad name.md", "."] {
+        let text = format!("[repo.prompts]\ndeveloper_rules = \"{name}\"\n");
+        let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && (source.message().contains("developer_rules") || source.message().contains("rules text file name"))),
+            "{text}: {error:?}"
+        );
+        assert!(error.to_string().contains("rules/a.toml"), "{error}");
+    }
+}
+
+#[test]
+fn prompt_rule_files_set_in_both_files_are_refused() {
+    let base = r#"
+[repos.a]
+base_branch = "main"
+gate = ["true"]
+
+[repos.a.prompts]
+developer_rules = "one.md"
+"#;
+    let error =
+        Config::for_repos(base, &rules(&[("a", "[repo.prompts]\ndeveloper_rules = \"two.md\"\n")])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesTwice { repo, key } if *repo == repo_name("a") && key == "prompts.developer_rules"),
+        "{error:?}"
+    );
+}
