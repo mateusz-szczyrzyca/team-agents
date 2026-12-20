@@ -162,6 +162,27 @@ impl Settings {
         Ok(configs.get(repo).clone())
     }
 
+    /// Reads `agents.toml` and the rules files of `home` synchronously; `None` when `agents.toml` does not exist. Used
+    /// by callers outside the async runtime (`agent status`), with the same strict parsing as
+    /// [`Settings::load_config`] but from the home itself.
+    ///
+    /// # Errors
+    /// The same [`SettingsError`] variants as [`Settings::load_config`].
+    pub fn load_home_config_sync(home: &Home) -> Result<Option<Config>, SettingsError> {
+        let config_path = home.config_file();
+        let Some(text) = read_text_sync(&config_path, MAX_CONFIG_BYTES)? else {
+            return Ok(None);
+        };
+        let rules_dir = home.rules_dir();
+        let rules = read_rules_dir_sync(&rules_dir)?;
+        Config::for_repos(&text, &rules.unwrap_or_default())
+            .map(|configs| Some(configs.global().clone()))
+            .map_err(|source| SettingsError::Config {
+                path: config_error_path(&config_path, &rules_dir, &source),
+                source,
+            })
+    }
+
     /// Reads `agents.toml`, its rules files and `secrets.toml` of `home`.
     ///
     /// # Errors
@@ -285,15 +306,7 @@ async fn read_rules_dir(directory: &Path) -> Result<Option<BTreeMap<RepoName, St
     };
     let mut rules = BTreeMap::new();
     for path in paths {
-        let Some(stem) = path.file_stem().and_then(OsStr::to_str) else {
-            return Err(SettingsError::InvalidRulesFileName { path });
-        };
-        let repo = stem
-            .parse::<RepoName>()
-            .map_err(|source| SettingsError::InvalidRulesFile {
-                path: path.clone(),
-                source,
-            })?;
+        let repo = repo_name_from_rules_path(&path)?;
         let Some(file) = read_text(&path, MAX_CONFIG_BYTES).await? else {
             // The file vanished between listing the directory and reading it: there is no rule to load.
             continue;
@@ -301,6 +314,20 @@ async fn read_rules_dir(directory: &Path) -> Result<Option<BTreeMap<RepoName, St
         rules.insert(repo, file.text);
     }
     Ok(Some(rules))
+}
+
+/// The repository named by a rules file path, or why the file stem is not a repository name.
+fn repo_name_from_rules_path(path: &Path) -> Result<RepoName, SettingsError> {
+    let Some(stem) = path.file_stem().and_then(OsStr::to_str) else {
+        return Err(SettingsError::InvalidRulesFileName {
+            path: path.to_path_buf(),
+        });
+    };
+    stem.parse::<RepoName>()
+        .map_err(|source| SettingsError::InvalidRulesFile {
+            path: path.to_path_buf(),
+            source,
+        })
 }
 
 /// Lists the `.toml` files of `directory`, sorted by path; `None` when the directory does not exist. A non-`.toml`
@@ -337,6 +364,80 @@ fn list_rules_files_sync(directory: &Path) -> std::io::Result<Option<Vec<PathBuf
     }
     paths.sort();
     Ok(Some(paths))
+}
+
+/// Reads every `.toml` file of `directory` as the rules file of the repository named by its stem synchronously.
+fn read_rules_dir_sync(directory: &Path) -> Result<Option<BTreeMap<RepoName, String>>, SettingsError> {
+    let Some(paths) = list_rules_files_sync(directory).map_err(|source| SettingsError::Read {
+        path: directory.to_path_buf(),
+        source,
+    })?
+    else {
+        return Ok(None);
+    };
+    let mut rules = BTreeMap::new();
+    for path in paths {
+        let repo = repo_name_from_rules_path(&path)?;
+        let Some(text) = read_text_sync(&path, MAX_CONFIG_BYTES)? else {
+            continue;
+        };
+        rules.insert(repo, text);
+    }
+    Ok(Some(rules))
+}
+
+/// Reads the text file at `path` synchronously with the same size bound and regular-file check as [`read_text_file`].
+fn read_text_sync(path: &Path, limit: usize) -> Result<Option<String>, SettingsError> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(SettingsError::Read {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let metadata = file.metadata().map_err(|source| SettingsError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if !metadata.file_type().is_file() {
+        return Err(SettingsError::Read {
+            path: path.to_path_buf(),
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "not a regular file: a FIFO, a socket or a device is refused",
+            ),
+        });
+    }
+    let bound = u64::try_from(limit).map_or(u64::MAX, |limit| limit.saturating_add(1));
+    let mut bytes = Vec::new();
+    file.take(bound)
+        .read_to_end(&mut bytes)
+        .map_err(|source| SettingsError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if bytes.len() > limit {
+        return Err(SettingsError::TooLarge {
+            path: path.to_path_buf(),
+            limit,
+        });
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|source| SettingsError::NotUtf8 {
+            path: path.to_path_buf(),
+            source,
+        })
 }
 
 /// Verifies that every configured `[sandbox] extra_writable` and `[sandbox] extra_readable` path exists on disk.
