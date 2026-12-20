@@ -80,6 +80,50 @@ fn approved(mode: &str) -> Daemon {
     daemon
 }
 
+/// An item in review, a real scratch checkout and a local threat document.
+fn in_review() -> Daemon {
+    let mut state = team_state();
+    let id = "1.1".parse().unwrap();
+    let branch: agent_core::ids::BranchName = "security-topic".parse().unwrap();
+    {
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        team.open_round("round-20261219-090000-test".parse().unwrap(), Some(id), at(0))
+            .unwrap();
+        team.advance_item(
+            id,
+            ItemPhase::InProgress {
+                assignee: "claude-1".parse().unwrap(),
+                branch: branch.clone(),
+            },
+        )
+        .unwrap();
+        team.advance_item(
+            id,
+            ItemPhase::InReview {
+                pr: PullRequest {
+                    number: PrNumber::new(std::num::NonZeroU32::new(1).unwrap()),
+                    branch,
+                    opened_at: at(1),
+                },
+                reviews: vec![crate::fixtures::review("inv-codex", 4)],
+            },
+        )
+        .unwrap();
+    }
+    let daemon = Daemon::new(&state, None);
+    daemon.configure("[security]\ncheck = \"always\"\ndocument = \"threats.md\"\n");
+    std::fs::write(daemon.home.root().join("threats.md"), "Read every changed path.").unwrap();
+    let checkout = daemon.home.worktree_dir(&"team-agents".parse().unwrap(), &task(1));
+    crate::recorded_worktree::create_on_branch(&daemon.home, &checkout, "security-topic", None, "fixture\n");
+    rig::git(&checkout, &["branch", "main"]);
+    let head = rig::git(&checkout, &["rev-parse", "HEAD"]);
+    rig::git(
+        &checkout,
+        &["update-ref", "refs/team-agents/reviewed/security-topic", &head],
+    );
+    daemon
+}
+
 #[tokio::test]
 async fn an_approved_item_starts_a_security_check_when_check_is_always() {
     let daemon = approved("always");
@@ -1053,6 +1097,55 @@ async fn a_failed_report_write_leaves_no_security_check() {
             .iter()
             .any(|member| member.role() == Some(Role::Security)),
         "the failed report write adds no security checker"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_missing_document_outcome_rolls_back_the_security_state() {
+    let daemon = in_review();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(github_pulls(&owner).await);
+    let team = team_id(0);
+    let id: agent_core::ids::ItemId = "1.1".parse().unwrap();
+    let ItemPhase::InReview { pr, .. } = item_1_1(&owner).phase() else {
+        panic!("the item is in review");
+    };
+    let pr = pr.clone();
+    let checkout = daemon.home.worktree_dir(&"team-agents".parse().unwrap(), &task(1));
+    let tip: agent_core::state::CommitId = rig::git(&checkout, &["rev-parse", "HEAD"]).parse().unwrap();
+    let lead = owner.lead_of(&team).unwrap();
+    let git = owner.worktree_git(&lead.repo, &lead.task, &lead.agent).unwrap();
+    let checker = crate::daemon::review::Reviewer {
+        name: "inv-1".parse().unwrap(),
+        slot: crate::daemon::review::Slot::New,
+    };
+    let source = daemon.home.root().join("threats.md");
+    let unreadable = super::Unreadable {
+        team: &team,
+        id,
+        pr: &pr,
+        path: &source,
+        tip: &tip,
+        reason: "the file does not exist".to_owned(),
+    };
+
+    let result = owner.ask_unreadable_document(&git, &lead, checker, &unreadable, at(0)).await;
+
+    let Err(crate::daemon::owner::rounds::PublishError::Owner(error)) = result else {
+        panic!("the logged outcome fails for the item in review: {result:?}");
+    };
+    assert!(
+        matches!(error.as_ref(), crate::daemon::owner::OwnerError::LostItem { .. }),
+        "the logged outcome fails with the lost item: {error:?}"
+    );
+    assert!(
+        item_1_1(&owner).security.is_none(),
+        "the failed outcome leaves no security check"
+    );
+    let team = owner.parts.state.team(&team_id(0)).unwrap();
+    assert!(
+        !team.reviewers().iter().any(|member| member.role() == Some(Role::Security)),
+        "the failed outcome adds no security checker"
     );
 }
 
