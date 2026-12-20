@@ -95,11 +95,7 @@ fn approvals<'a>(messages: &'a [serde_json::Value], item: &str) -> Vec<&'a serde
     let needle = format!("The harness approved the split of item {item} ");
     messages
         .iter()
-        .filter(|message| {
-            message["text"]
-                .as_str()
-                .is_some_and(|text| text.contains(&needle))
-        })
+        .filter(|message| message["text"].as_str().is_some_and(|text| text.contains(&needle)))
         .collect()
 }
 
@@ -203,8 +199,5 @@ async fn a_split_that_cannot_be_activated_tells_no_approval() {
     rig.stop().await.unwrap();
 
     let messages = bus_messages(&rig);
-    assert!(
-        approvals(&messages, "1.2").is_empty(),
-        "{messages:?}"
-    );
+    assert!(approvals(&messages, "1.2").is_empty(), "{messages:?}");
 }
