@@ -376,6 +376,19 @@ fn an_ampersand_and_mixed_separators_name_each_number() {
 }
 
 #[test]
+fn a_serial_comma_before_a_conjunction_keeps_the_list_going() {
+    let ledger = ledger_ending_with_a_blocker();
+
+    let and = findings_named_in("findings 1, 2, and 3", &ledger);
+    let or = findings_named_in("findings 1, 2, or 4", &ledger);
+    let ampersand = findings_named_in("findings 1, 2, & 3", &ledger);
+
+    assert_eq!(and, finding_numbers([1, 2, 3]));
+    assert_eq!(or, finding_numbers([1, 2, 4]));
+    assert_eq!(ampersand, finding_numbers([1, 2, 3]));
+}
+
+#[test]
 fn a_reversed_or_huge_range_names_only_its_ends() {
     let reversed = findings_named_in("findings 4-2", &ledger_ending_with_a_blocker());
     assert_eq!(reversed, finding_numbers([2, 4]));
