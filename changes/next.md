@@ -1,2 +1,0 @@
-### New features
-- [agent] [agent-core] [agent-runtime] [agent-web] Repository rules files in `AGENTS_HOME/rules/<repo>.toml` are now read at the daemon's start, validated strictly and laid over `agents.toml` per repository; the daemon copies them to `run-config/rules/` for in-run checks, `_delegation-check` uses the repository's `[plan] check_refuse`, `agent debug` copies the rules files into its bundle, and the `[repo]` keys take effect through the global configuration. The other project keys are accepted but not used by daemon decisions yet.
