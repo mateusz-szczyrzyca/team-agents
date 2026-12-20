@@ -463,11 +463,13 @@ impl Owner {
                         answer: "ASK HUMAN",
                         reason: &reason,
                     };
-                    self.log_ended(&located, unreadable.id, &check, "document_missing", 0)
-                        .map_err(PublishError::from)?;
-                    self.ask_security_question(&pulls, &located, asking, now)
-                        .await
-                        .map_err(PublishError::from)
+                    match self.log_ended(&located, unreadable.id, &check, "document_missing", 0) {
+                        Ok(()) => self
+                            .ask_security_question(&pulls, &located, asking, now)
+                            .await
+                            .map_err(PublishError::from),
+                        Err(error) => Err(PublishError::from(error)),
+                    }
                 }
                 Err(error) => Err(error),
             };
