@@ -1,16 +1,18 @@
 //! Starting independent security checks of approved items.
 
+use std::collections::BTreeSet;
+
 use agent_core::config::SecurityCheck;
 use agent_core::decide::limit::Decision;
 use agent_core::decide::pool::provider_of;
 use agent_core::decide::reviewer::{Awaited, quiet_since, replace_after_refusal, replace_for_account_hold};
 use agent_core::decide::security::{SecurityStep, next};
 use agent_core::decide::wait::Obligation;
-use agent_core::ids::{AgentName, BranchName, ItemId, RoundId, TeamId};
+use agent_core::ids::{AgentName, BranchName, ItemId, RoundId, TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::state::{
-    CommitId, IdleCause, ItemPhase, ItemProgress, PullRequest, SecurityCheckState, SecurityState, Timestamp,
+    CommitId, IdleCause, ItemPhase, ItemProgress, PullRequest, SecurityCheckState, SecurityState, State, Timestamp,
 };
 use agent_core::status::TaskStatus;
 use agent_runtime::git::{Git, Revision};
@@ -105,6 +107,25 @@ impl Owner {
         Ok(())
     }
 
+    /// The agents that cannot be the checker of the item `id` of `team`: those that already failed this check, and the
+    /// investigators of the provider that refused the checker when `refused_provider` is set.
+    fn excluded_checkers(&self, team: &TeamId, id: ItemId, refused_provider: Option<&str>) -> BTreeSet<AgentName> {
+        let mut failed = self
+            .watch
+            .security_failed
+            .get(&(team.clone(), id))
+            .cloned()
+            .unwrap_or_default();
+        if let Some(provider) = refused_provider {
+            failed.extend(
+                self.on_provider(provider)
+                    .into_iter()
+                    .map(|name| AgentName::from(&name)),
+            );
+        }
+        failed
+    }
+
     /// The agent of the security check of the approved item `id` whose checker must be replaced: its run failed, its
     /// provider refused it, or its account is held longer than the replacement limit. The check then waits for another
     /// checker, and the agent that failed is never chosen again for this check.
@@ -133,8 +154,8 @@ impl Owner {
             .and_then(|team| team.crew().roster().first().map(|(_, member)| member.status()))
             .unwrap_or(TaskStatus::Running);
         let runs = found.member.runs();
-        let requested_at = runs.first().map_or(now, |run| run.started_at());
-        let since = quiet_since(runs.iter().map(|run| run.state()), requested_at);
+        let requested_at = runs.first().map_or(now, agent_core::state::Run::started_at);
+        let since = quiet_since(runs.iter().map(agent_core::state::Run::state), requested_at);
         let quiet_for = std::time::Duration::try_from(now.as_utc() - since.as_utc()).unwrap_or_default();
         let awaited = Awaited {
             reviewer: found.member.status(),
@@ -245,19 +266,7 @@ impl Owner {
         let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
         let now = Timestamp::now(&self.parts.clock).map_err(OwnerError::from)?;
         let round = self.security_round_of(team, id)?;
-        let mut failed = self
-            .watch
-            .security_failed
-            .get(&(team.clone(), id))
-            .cloned()
-            .unwrap_or_default();
-        if let Some(provider) = refused_provider {
-            failed.extend(
-                self.on_provider(provider)
-                    .into_iter()
-                    .map(|name| AgentName::from(&name)),
-            );
-        }
+        let failed = self.excluded_checkers(team, id, refused_provider);
         let Some(checker) = security_checker(&self.parts.state, &self.parts.settings.config, team, id, now, &failed)
         else {
             // No free checker: the round waits for one, and the next look asks again.
@@ -322,20 +331,7 @@ impl Owner {
             for member in prepared.members() {
                 state.add_reviewer(team, member.clone().with_role(Role::Security))?;
             }
-            // A paused or queued checker would start once its pause or its account's hold ends, for a check that is
-            // not its any more: it is stopped and its account let go, as a replaced reviewer is.
-            if let Some(previous_task) = previous_task.filter(|previous| previous != task)
-                && let Some((_, mut old)) = state.find_task_mut(&previous_task)
-                && matches!(old.status(), TaskStatus::Paused | TaskStatus::Queued)
-            {
-                old.transition(TaskStatus::Stopped)
-                    .map_err(|source| OwnerError::Status {
-                        task: previous_task.clone(),
-                        source,
-                    })?;
-                old.set_idle(Some(IdleCause::NoReview));
-                state.release_task_from_account(&previous_task);
-            }
+            stop_replaced_checker(&mut state, previous_task, task)?;
             state
                 .team_mut(team)
                 .ok_or(PublishError::Lost)?
@@ -535,6 +531,24 @@ impl Owner {
         }
         Ok(())
     }
+}
+
+/// Stops the replaced checker task `previous` when it is paused or queued, so it cannot start once its pause or its
+/// account's hold ends, and releases it from its account; the new task `task` is not stopped.
+fn stop_replaced_checker(state: &mut State, previous: Option<TaskId>, task: &TaskId) -> Result<(), OwnerError> {
+    if let Some(previous) = previous.filter(|previous| previous != task)
+        && let Some((_, mut old)) = state.find_task_mut(&previous)
+        && matches!(old.status(), TaskStatus::Paused | TaskStatus::Queued)
+    {
+        old.transition(TaskStatus::Stopped)
+            .map_err(|source| OwnerError::Status {
+                task: previous.clone(),
+                source,
+            })?;
+        old.set_idle(Some(IdleCause::NoReview));
+        state.release_task_from_account(&previous);
+    }
+    Ok(())
 }
 
 mod verdict;
