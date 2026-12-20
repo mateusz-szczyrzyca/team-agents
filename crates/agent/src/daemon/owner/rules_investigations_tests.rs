@@ -7,8 +7,8 @@ use agent_core::kinds::Role;
 use agent_core::state::{InvestigationRecord, Member};
 
 use super::fixture::{Daemon, pair_state};
-use agent_runtime::store::Home;
 use crate::fixtures::{at, investigator, task};
+use agent_runtime::store::Home;
 
 /// An isolated bus boundary whose open request the reconciliation can fail by its deadline.
 struct Deadline {
@@ -34,7 +34,10 @@ impl Deadline {
         std::fs::write(dir.path().join("request.json"), serde_json::to_vec(&request).unwrap()).unwrap();
         let mut state = pair_state();
         state
-            .add_reviewer(&crate::fixtures::team_id(0), Member::new(task(3), investigator("inv-1")).with_role(Role::Investigator))
+            .add_reviewer(
+                &crate::fixtures::team_id(0),
+                Member::new(task(3), investigator("inv-1")).with_role(Role::Investigator),
+            )
             .unwrap();
         state
             .team_mut(&crate::fixtures::team_id(0))
@@ -84,7 +87,9 @@ async fn without_rules_the_global_deadline_takes_effect() {
     let deadline = Deadline::new();
     let daemon = Daemon::new(&deadline.state, Some(&deadline.bus));
     let (mut owner, _sinks) = daemon.bare_owner().await;
-    owner.cancels.insert(task(3), tokio_util::sync::CancellationToken::new());
+    owner
+        .cancels
+        .insert(task(3), tokio_util::sync::CancellationToken::new());
     // The global deadline is 30 minutes: after 15 nothing fails.
     daemon.clock.advance(time::Duration::minutes(15));
 

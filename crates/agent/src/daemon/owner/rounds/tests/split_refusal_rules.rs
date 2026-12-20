@@ -46,8 +46,7 @@ fn proposal_dir(rig: &Rig) -> std::path::PathBuf {
 }
 
 fn messages(rig: &Rig) -> String {
-    std::fs::read_to_string(rig.home.root().join("bus/messages.jsonl"))
-        .unwrap_or_default()
+    std::fs::read_to_string(rig.home.root().join("bus/messages.jsonl")).unwrap_or_default()
 }
 
 // Rule: with `[split] corrections = 0` in the repository's rules file the author of a refused line is told once,
@@ -55,7 +54,11 @@ fn messages(rig: &Rig) -> String {
 #[tokio::test]
 async fn with_rules_with_no_corrections_the_author_of_a_refused_line_is_told_once() {
     use agent_core::status::TaskStatus;
-    let mut rig = team_with_rules("proposal:good,split-line:1.1@SLEEPING,split-line:1.1@SLEEPING,sleep", "[split]\ncorrections = 0\n").await;
+    let mut rig = team_with_rules(
+        "proposal:good,split-line:1.1@SLEEPING,split-line:1.1@SLEEPING,sleep",
+        "[split]\ncorrections = 0\n",
+    )
+    .await;
     rig.start().await;
     let (_, tasks) = rig
         .run(&["inv-lead", "claude-1"], ONE, MergeMode::Autopilot, None)
