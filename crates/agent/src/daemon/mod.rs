@@ -35,7 +35,9 @@ use agent_runtime::history::{HistoryLayer, Scoped};
 use agent_runtime::notify::Notifier;
 use agent_runtime::process::Supervisor;
 use agent_runtime::process::error_chain;
-use agent_runtime::prompts::{PromptLoadError, PromptLoader};
+use agent_runtime::prompts::{
+    ProjectRuleFiles, ProjectRuleFilesError, PromptLoadError, PromptLoader, read_project_rule_files,
+};
 use agent_runtime::questions_prompts::{QuestionsPrompts, QuestionsPromptsError};
 use agent_runtime::run::{EngineParts, RunEngine, RunTimings};
 use agent_runtime::settings::{Settings, SettingsError};
@@ -173,6 +175,9 @@ pub(crate) enum DaemonError {
     /// The rules cannot be loaded.
     #[error("cannot load the rules")]
     Prompts(#[from] PromptLoadError),
+    /// The named rules texts of the repositories cannot be loaded.
+    #[error("cannot load the rules texts named by [repo.prompts]")]
+    ProjectRules(#[from] ProjectRuleFilesError),
     /// The operating system gives no entropy for the IDs.
     #[error("cannot seed the generator of IDs from the operating system")]
     Entropy(#[source] SysError),
@@ -364,7 +369,11 @@ struct DaemonTexts {
 /// # Errors
 /// Returns [`DaemonError::Prompts`] if loading prompt catalogs or rules fails.
 /// Returns [`DaemonError::Pulls`] if initializing pull request prompts fails.
-async fn load_daemon_texts(setup: &DaemonSetup, settings: &Settings) -> Result<DaemonTexts, DaemonError> {
+async fn load_daemon_texts(
+    setup: &DaemonSetup,
+    settings: &Settings,
+    project_rules: &ProjectRuleFiles,
+) -> Result<DaemonTexts, DaemonError> {
     let language = settings.config.language().clone();
     let texts = Arc::new(HarnessPrompts::load(&setup.prompts_dir, &language).await?);
     let team_texts = Arc::new(TeamPrompts::load(&setup.prompts_dir, &language).await?);
@@ -372,7 +381,11 @@ async fn load_daemon_texts(setup: &DaemonSetup, settings: &Settings) -> Result<D
     let autopilot_texts = Arc::new(AutopilotPrompts::load(&setup.prompts_dir, &language).await?);
     let checks_texts = Arc::new(ChecksPrompts::load(&setup.prompts_dir, &language).await?);
     let pulls = Pulls::new(autopilot_texts, checks_texts, settings)?;
-    let rules = Arc::new(PromptLoader::load(&setup.prompts_dir, &language).await?);
+    let rules = Arc::new(
+        PromptLoader::load(&setup.prompts_dir, &language)
+            .await?
+            .with_project_rules(project_rules),
+    );
     Ok(DaemonTexts {
         texts,
         team_texts,
@@ -486,6 +499,107 @@ async fn write_run_config_rules(home: &Home, rules: &BTreeMap<RepoName, String>)
     Ok(())
 }
 
+/// Writes the named rules texts of the repositories to `run-config/rules/<repo>/<name>`, creating the directories when
+/// they are missing, and removes named copies the configuration no longer names.
+async fn write_run_config_project_rules(home: &Home, files: &ProjectRuleFiles) -> Result<(), DaemonError> {
+    let directory = home.run_config_rules_dir();
+    if let Err(source) = tokio::fs::create_dir_all(&directory).await {
+        return Err(DaemonError::RunConfigDir {
+            path: directory,
+            source,
+        });
+    }
+    let named = files.named_files();
+    let expected: BTreeSet<(String, String)> = named
+        .iter()
+        .map(|(repo, name, _)| (repo.as_str().to_owned(), name.as_str().to_owned()))
+        .collect();
+    for (repo, name, text) in named {
+        let repo_dir = directory.join(repo.as_str());
+        if let Err(source) = tokio::fs::create_dir_all(&repo_dir).await {
+            return Err(DaemonError::RunConfigDir {
+                path: repo_dir,
+                source,
+            });
+        }
+        let path = repo_dir.join(name.as_str());
+        replace_text_file(&path, text, RUN_CONFIG_MODE)
+            .await
+            .map_err(|source| DaemonError::RunConfigCopy { path, source })?;
+    }
+    remove_stale_run_config_project_rules(&directory, &expected).await
+}
+
+/// Removes files below `run-config/rules/<repo>/` that are not in `expected`, and removes the directories left empty.
+async fn remove_stale_run_config_project_rules(
+    directory: &Path,
+    expected: &BTreeSet<(String, String)>,
+) -> Result<(), DaemonError> {
+    let read_error = |path: &Path, source| DaemonError::RunConfigDir {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut entries = tokio::fs::read_dir(directory)
+        .await
+        .map_err(|source| read_error(directory, source))?;
+    while let Some(entry) = entries.next_entry().await.map_err(|source| read_error(directory, source))? {
+        let repo_dir = entry.path();
+        let kind = entry
+            .file_type()
+            .await
+            .map_err(|source| read_error(&repo_dir, source))?;
+        if !kind.is_dir() {
+            continue;
+        }
+        let Some(repo) = repo_dir.file_name().and_then(OsStr::to_str).map(str::to_owned) else {
+            continue;
+        };
+        let mut children = tokio::fs::read_dir(&repo_dir)
+            .await
+            .map_err(|source| read_error(&repo_dir, source))?;
+        while let Some(child) = children
+            .next_entry()
+            .await
+            .map_err(|source| read_error(&repo_dir, source))?
+        {
+            let path = child.path();
+            let Some(name) = path.file_name().and_then(OsStr::to_str).map(str::to_owned) else {
+                continue;
+            };
+            if expected.contains(&(repo.clone(), name)) {
+                continue;
+            }
+            let kind = child
+                .file_type()
+                .await
+                .map_err(|source| read_error(&path, source))?;
+            if kind.is_dir() {
+                continue;
+            }
+            match tokio::fs::remove_file(&path).await {
+                Ok(()) => {}
+                Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => return Err(DaemonError::RunConfigRemove { path, source }),
+            }
+        }
+        match tokio::fs::remove_dir(&repo_dir).await {
+            Ok(()) => {}
+            Err(source)
+                if matches!(
+                    source.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+                ) => {}
+            Err(source) => {
+                return Err(DaemonError::RunConfigRemove {
+                    path: repo_dir,
+                    source,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Runs the daemon with either the process-wide logging layer supplied by the command or a scoped test layer.
 #[expect(
     clippy::too_many_lines,
@@ -500,12 +614,14 @@ async fn run_with_rng_and_log_layer(
 ) -> Result<(), DaemonError> {
     let store = open_store(&setup.home).await?;
     let (loaded, config_text, rules) = Settings::load_with_config_and_rules_text(&setup.home).await?;
+    let project_rules = read_project_rule_files(&setup.home.rules_dir(), &loaded.config).await?;
     write_run_config_copy(&setup.home, &config_text).await?;
     write_run_config_rules(&setup.home, &rules).await?;
+    write_run_config_project_rules(&setup.home, &project_rules).await?;
     let settings = Arc::new(loaded);
     let log_layer = daemon_log_layer(&settings, &setup, installed_log_layer);
     let dispatch: tracing::Dispatch = tracing_subscriber::registry().with(log_layer.clone()).into();
-    let daemon_texts = load_daemon_texts(&setup, &settings).await?;
+    let daemon_texts = load_daemon_texts(&setup, &settings, &project_rules).await?;
     let bus = make_bus(&setup.home, &settings);
     let state = store.load().await?;
     let timings = configured_timings(setup.timings, &settings);
