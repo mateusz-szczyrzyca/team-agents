@@ -517,10 +517,7 @@ async fn write_run_config_project_rules(home: &Home, files: &ProjectRuleFiles) -
     for (repo, name, text) in named {
         let repo_dir = directory.join(repo.as_str());
         if let Err(source) = tokio::fs::create_dir_all(&repo_dir).await {
-            return Err(DaemonError::RunConfigDir {
-                path: repo_dir,
-                source,
-            });
+            return Err(DaemonError::RunConfigDir { path: repo_dir, source });
         }
         let path = repo_dir.join(name.as_str());
         replace_text_file(&path, text, RUN_CONFIG_MODE)
@@ -542,7 +539,11 @@ async fn remove_stale_run_config_project_rules(
     let mut entries = tokio::fs::read_dir(directory)
         .await
         .map_err(|source| read_error(directory, source))?;
-    while let Some(entry) = entries.next_entry().await.map_err(|source| read_error(directory, source))? {
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|source| read_error(directory, source))?
+    {
         let repo_dir = entry.path();
         let kind = entry
             .file_type()
@@ -569,10 +570,7 @@ async fn remove_stale_run_config_project_rules(
             if expected.contains(&(repo.clone(), name)) {
                 continue;
             }
-            let kind = child
-                .file_type()
-                .await
-                .map_err(|source| read_error(&path, source))?;
+            let kind = child.file_type().await.map_err(|source| read_error(&path, source))?;
             if kind.is_dir() {
                 continue;
             }
@@ -590,10 +588,7 @@ async fn remove_stale_run_config_project_rules(
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
                 ) => {}
             Err(source) => {
-                return Err(DaemonError::RunConfigRemove {
-                    path: repo_dir,
-                    source,
-                });
+                return Err(DaemonError::RunConfigRemove { path: repo_dir, source });
             }
         }
     }

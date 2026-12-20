@@ -252,11 +252,9 @@ fn first_sections(
         texts
             .harness
             .render(role_prompt(input.role, publication), &Variables::new())?,
-        texts.rules.render_for_repo(
-            rules_prompt(input.role, input.tier),
-            input.repo,
-            &Variables::new(),
-        )?,
+        texts
+            .rules
+            .render_for_repo(rules_prompt(input.role, input.tier), input.repo, &Variables::new())?,
     ]);
     if !input.brief.trim().is_empty() {
         let values = Variables::new().with("brief", input.brief)?;

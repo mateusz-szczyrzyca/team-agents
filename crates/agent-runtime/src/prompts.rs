@@ -117,13 +117,22 @@ pub enum RenderPromptError {
     },
 }
 
-/// The checked texts of the catalog.
+/// A text held by [`PromptLoader`]: a catalog prompt or a named repository rules text.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum PromptTextKey {
+    /// The text of a catalog prompt, as it was read.
+    Catalog(PromptId),
+    /// The named developer rules text of a repository, used verbatim.
+    DeveloperRules(RepoName),
+    /// The named reviewer rules text of a repository, used verbatim.
+    ReviewerRules(RepoName),
+}
+
+/// The checked texts of the catalog and the named rules texts of the repositories.
 #[derive(Debug, Clone)]
 pub struct PromptLoader {
-    /// The text of each prompt of the catalog, as it was read.
-    texts: BTreeMap<PromptId, String>,
-    /// The named rules texts of the repositories, which replace the developer or reviewer rules verbatim.
-    project_rules: ProjectRuleFiles,
+    /// The text of each prompt of the catalog and of each named repository rules text, keyed as they are used.
+    texts: BTreeMap<PromptTextKey, String>,
 }
 
 /// The named rules texts of the repositories, read from their rules directories.
@@ -162,19 +171,6 @@ impl ProjectRuleFiles {
             }
         }
         files
-    }
-
-    /// The named text that replaces `id` for `repo`, if the repository names one for its role.
-    fn custom_text(&self, repo: &RepoName, id: PromptId) -> Option<&str> {
-        let texts = self.rules.get(repo)?;
-        let entry = match id {
-            PromptId::AgentRustDeveloper
-            | PromptId::WorkerAgentRustDeveloper
-            | PromptId::InvestigatorRustDeveloper => texts.developer.as_ref(),
-            PromptId::InvestigatorCodeReview => texts.reviewer.as_ref(),
-            _ => return None,
-        };
-        entry.map(|entry| entry.text.as_str())
     }
 }
 
@@ -307,7 +303,16 @@ impl PromptLoader {
     /// Attaches the named rules texts of the repositories.
     #[must_use]
     pub fn with_project_rules(mut self, files: &ProjectRuleFiles) -> Self {
-        self.project_rules = files.clone();
+        for (repo, texts) in &files.rules {
+            if let Some(entry) = &texts.developer {
+                self.texts
+                    .insert(PromptTextKey::DeveloperRules(repo.clone()), entry.text.clone());
+            }
+            if let Some(entry) = &texts.reviewer {
+                self.texts
+                    .insert(PromptTextKey::ReviewerRules(repo.clone()), entry.text.clone());
+            }
+        }
         self
     }
 
@@ -322,8 +327,15 @@ impl PromptLoader {
         repo: &RepoName,
         values: &Variables,
     ) -> Result<String, RenderPromptError> {
-        if let Some(text) = self.project_rules.custom_text(repo, id) {
-            return Ok(text.to_owned());
+        let key = match id {
+            PromptId::AgentRustDeveloper | PromptId::WorkerAgentRustDeveloper | PromptId::InvestigatorRustDeveloper => {
+                PromptTextKey::DeveloperRules(repo.clone())
+            }
+            PromptId::InvestigatorCodeReview => PromptTextKey::ReviewerRules(repo.clone()),
+            PromptId::Clarification => return self.render(id, values),
+        };
+        if let Some(text) = self.texts.get(&key) {
+            return Ok(text.clone());
         }
         self.render(id, values)
     }
@@ -341,16 +353,13 @@ impl PromptLoader {
         for id in PromptId::ALL {
             match load_one(dir, *id, language).await {
                 Ok(text) => {
-                    texts.insert(*id, text);
+                    texts.insert(PromptTextKey::Catalog(*id), text);
                 }
                 Err(problem) => problems.push(problem),
             }
         }
         if problems.is_empty() {
-            Ok(Self {
-                texts,
-                project_rules: ProjectRuleFiles::default(),
-            })
+            Ok(Self { texts })
         } else {
             Err(PromptLoadError { problems })
         }
@@ -362,7 +371,10 @@ impl PromptLoader {
     /// [`RenderPromptError::Prompt`] (with [`PromptError::Render`]) when `values` give no value for a variable of
     /// the prompt or one for another; [`RenderPromptError::NotLoaded`] for a loader that holds no text for `id`.
     pub fn render(&self, id: PromptId, values: &Variables) -> Result<String, RenderPromptError> {
-        let text = self.texts.get(&id).ok_or(RenderPromptError::NotLoaded { id })?;
+        let text = self
+            .texts
+            .get(&PromptTextKey::Catalog(id))
+            .ok_or(RenderPromptError::NotLoaded { id })?;
         id.spec()
             .render(text, values)
             .map_err(|source| RenderPromptError::Prompt { id, source })
