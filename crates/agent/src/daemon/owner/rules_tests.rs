@@ -11,7 +11,7 @@ use agent_core::status::{RunOutcome, TaskStatus};
 
 use super::fixture::{Daemon, pair_state};
 use super::Located;
-use crate::fixtures::{at, pr, run, solo_state, task, team_id, team_state};
+use crate::fixtures::{at, pr, repo, run, solo_state, task, team_id, team_state};
 
 /// Writes the rules file of the repository `team-agents` before the owner reads the configuration.
 fn write_rules(daemon: &Daemon, text: &str) {
@@ -142,6 +142,11 @@ async fn idle_team_minutes_comes_from_the_repository_rules() {
     let daemon = Daemon::new(&sleeping_pair_state(), None);
     daemon.configure("[limits]\nidle_team_minutes = 0\n");
     write_rules(&daemon, "[limits]\nidle_team_minutes = 1\n");
+    for n in [1, 2] {
+        let path = daemon.home.worktree_dir(&repo(), &task(n));
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("draft.txt"), "work").unwrap();
+    }
     let (mut owner, _sinks) = daemon.bare_owner().await;
     daemon.clock.advance(time::Duration::minutes(2));
 
