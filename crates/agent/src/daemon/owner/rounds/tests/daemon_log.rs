@@ -885,6 +885,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::CommitRefusedWorkerStep,
             LogEvent::ExcludedNotOnBus,
             LogEvent::QuestionsSelfAnswered,
+            LogEvent::RulesEntryIgnored,
         ] {
             daemon.clock.advance(time::Duration::seconds(1));
             tracing::warn!(
@@ -1888,6 +1889,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     record_gate_dropped(&mut observed).await;
     record_member_finished_repeat(&mut observed).await;
     record_owner_busy(&mut observed).await;
+    record_rules_entry_ignored(&mut observed).await;
     record_run_limits_events(&mut observed).await;
     super::worker_quality_tests::record_worker_quality_events(&mut observed).await;
     super::security::record_security_check_events(&mut observed).await;
@@ -2871,6 +2873,65 @@ async fn record_owner_busy(observed: &mut BTreeSet<LogEvent>) {
     assert_eq!(row.level(), LogLevel::Warn);
     assert_eq!(row.fields().get("step").and_then(|v| v.as_str()), Some("tick"));
     observed.insert(LogEvent::OwnerBusy);
+}
+
+/// Provokes [`LogEvent::RulesEntryIgnored`] by loading a home whose rules directory holds a non-`.toml` entry under a
+/// history layer, and requires the persisted warn row to name the ignored path.
+async fn record_rules_entry_ignored(observed: &mut BTreeSet<LogEvent>) {
+    use agent_core::config::AbsolutePath;
+    use agent_runtime::settings::Settings;
+    use agent_runtime::store::Home;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let db = HistoryDb::open(&path, MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(SilentReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let home_dir = dir.path().join("home");
+    std::fs::create_dir_all(home_dir.join("rules")).unwrap();
+    std::fs::write(
+        home_dir.join("agents.toml"),
+        "[repos.example]\nbase_branch = \"main\"\ngate = [\"true\"]\n",
+    )
+    .unwrap();
+    std::fs::write(home_dir.join("rules").join("notes.txt"), "notes").unwrap();
+    let abs = AbsolutePath::try_from(home_dir.to_str().unwrap().to_owned()).unwrap();
+    let home = Home::new(&abs);
+    let daemon = Daemon::new(&solo_state(), None);
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(daemon.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+    async {
+        Settings::load(&home).await.unwrap();
+    }
+    .with_subscriber(dispatch)
+    .await;
+    started.writer.close().unwrap();
+
+    let logs = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    let row = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::RulesEntryIgnored)
+        .expect("an ignored rules entry must be recorded as rules_entry_ignored");
+    assert_eq!(row.level(), LogLevel::Warn);
+    assert!(
+        row.fields()
+            .get("path")
+            .and_then(|value| value.as_str())
+            .is_some_and(|path| path.ends_with("notes.txt")),
+        "{row:?}"
+    );
+    observed.insert(LogEvent::RulesEntryIgnored);
 }
 
 /// Provokes [`LogEvent::MemberFinishedRepeat`] by running a member that reports DONE twice at the same branch tip.
