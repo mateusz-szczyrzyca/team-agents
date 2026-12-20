@@ -5,8 +5,11 @@
 use std::str::FromStr;
 
 use agent_core::config::AbsolutePath;
+use agent_core::protocol::{Frame, Reply, RequestId, Response};
+use agent_core::state::{MergeMode, TaskListText};
 
 use super::*;
+use crate::testing::{Answer, FakeDaemon};
 
 /// The roster and tiers every test configuration needs, without any `[repos.*]` table.
 const ROSTER: &str = "[agents.claude-1]\ncli = \"claude\"\n[agents.codex-1]\ncli = \"codex\"\n\
@@ -65,4 +68,34 @@ async fn a_repository_without_rules_file_keeps_the_global_limits() {
     let (limits, _) = local_config_of_repo(&home, &"a".parse().unwrap()).await.unwrap();
 
     assert_eq!(limits.round_minutes, 60);
+}
+
+/// A rules file that cannot be loaded stops `agent run` before the daemon is asked for the team: the advisory reads
+/// the configuration of the request's repository first, so no run request reaches the daemon.
+#[tokio::test]
+async fn a_rules_file_that_does_not_load_stops_the_run_before_the_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agent.sock");
+    let answer = Frame::Response(Response::ok(RequestId(1), Reply::Teams { teams: Vec::new() }))
+        .to_line()
+        .unwrap();
+    let daemon = FakeDaemon::serve(&socket, move |_| Answer::Lines(vec![answer.clone()]));
+    let mut connection = Connection::connect(daemon.socket()).await.unwrap();
+    let config = format!("{ROSTER}[repos.a]\ngate = [\"true\"]\nbase_branch = \"main\"\n");
+    let (_dir, home) = home_with(&config, &[("a", "[limits]\nno_such_key = 1\n")]);
+    let request = RunRequest {
+        allow_unpushed_base: false,
+        repo: "a".parse().unwrap(),
+        checkout: AbsolutePath::from_str("/work/a").unwrap(),
+        agents: AgentList::try_from(vec!["claude-1".parse::<AgentName>().unwrap()]).unwrap(),
+        task_list: TaskListText::new("Solo task.\n".to_owned()).unwrap(),
+        coordinator: None,
+        merge: MergeMode::Autopilot,
+    };
+    let mut out = Vec::new();
+
+    let error = start(&mut connection, &home, request, &mut out).await.expect_err("the rules file is refused");
+
+    assert!(matches!(error, RunError::Settings { .. }), "{error:?}");
+    assert!(daemon.requests().is_empty(), "no run request before the advisory: {:?}", daemon.requests());
 }
