@@ -6,7 +6,7 @@ use agent_core::config::RepoName;
 use agent_core::decide::replacement::ReplacementMode;
 use agent_core::state::{Crew, Member, MergeMode, State, TaskListText, Team};
 
-use super::fixture::Daemon;
+use super::fixture::{Daemon, n};
 use crate::fixtures::{at, normal, solo_state, task, team_id};
 
 /// The repository of the second team, which has no rules file.
@@ -71,4 +71,31 @@ async fn the_worker_settings_of_a_team_are_the_ones_of_its_repository() {
         (theirs.tries(), theirs.seconds(), theirs.steps_per_task(), theirs.gate_triage()),
         (global.tries(), global.seconds(), global.steps_per_task(), global.gate_triage())
     );
+}
+
+// Rule: `[plan] bounces = 1` in the rules of `team-agents` sends back a run whose questions file cannot be read, so
+// its task is queued again; the task of `other` keeps the global `bounces = 0` and fails.
+#[tokio::test]
+async fn unusable_questions_are_sent_back_by_the_bounces_of_their_repository() {
+    use crate::daemon::notice::Notice;
+    use agent_core::status::TaskStatus;
+
+    let daemon = two_repos("[plan]\nbounces = 1\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let global = owner.parts.settings.config.plan().bounces();
+    assert_eq!(global, 0, "the global configuration allows no send-back");
+    for (task_id, expected) in [(task(1), TaskStatus::Queued), (task(5), TaskStatus::Failed)] {
+        std::fs::create_dir_all(daemon.home.records_dir(&task_id)).unwrap();
+        std::fs::create_dir_all(daemon.home.task_dir(&task_id)).unwrap();
+        let notice = Notice::QuestionsMissing {
+            file: daemon.run_questions_file(1, 1),
+            reason: "missing run question".to_owned(),
+        };
+
+        let (status, _) = owner
+            .unusable_questions(&task_id, n(1), "missing run question".to_owned(), notice)
+            .unwrap();
+
+        assert_eq!(status, expected, "task {task_id:?}");
+    }
 }
