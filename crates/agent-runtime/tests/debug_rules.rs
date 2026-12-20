@@ -126,4 +126,35 @@ mod tests {
         );
         assert!(!result.bundle_dir.join("rules").join("a.toml").exists());
     }
+
+    #[tokio::test]
+    async fn debug_keeps_a_readable_rules_file_when_another_is_unreadable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = seed_debug_home(dir.path());
+        let rules = home.rules_dir();
+        fs::create_dir_all(&rules).expect("mkdir rules");
+        let valid = "[limits]\nround_minutes = 30\n";
+        fs::write(rules.join("a.toml"), valid).expect("write a");
+        fs::write(rules.join("z.toml"), [0xff, 0xfe]).expect("write invalid z");
+
+        let result = run_debug(&home, &dir.path().join("bundle")).await;
+        let summary = fs::read_to_string(result.summary_path).expect("read SUMMARY.md");
+        let daemon_section = summary
+            .split("## Daemon and Versions")
+            .nth(1)
+            .expect("daemon section")
+            .split("\n## ")
+            .next()
+            .expect("daemon section body");
+
+        assert_eq!(
+            fs::read_to_string(result.bundle_dir.join("rules").join("a.toml")).expect("copied a"),
+            valid
+        );
+        assert!(!result.bundle_dir.join("rules").join("z.toml").exists());
+        assert!(
+            daemon_section.contains("Could not read rules configuration rules/z.toml"),
+            "{daemon_section}"
+        );
+    }
 }
