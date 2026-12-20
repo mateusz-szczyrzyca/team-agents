@@ -1,14 +1,17 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
+	"unsafe"
 )
 
 // taskFileWrite creates fixture files without hiding a failed setup operation.
@@ -67,6 +70,243 @@ func TestTaskFileOpenRejectsEscapingAndNonregularPaths(t *testing.T) {
 				t.Fatalf("untyped task-file failure: %v", err)
 			}
 		})
+	}
+}
+
+// Landlock syscall numbers, rule type and access bits used by the sandbox tests.
+const (
+	// testSysLandlockCreateRuleset is the landlock_create_ruleset(2) syscall number.
+	testSysLandlockCreateRuleset = 444
+	// testSysLandlockAddRule is the landlock_add_rule(2) syscall number.
+	testSysLandlockAddRule = 445
+	// testSysLandlockRestrictSelf is the landlock_restrict_self(2) syscall number.
+	testSysLandlockRestrictSelf = 446
+	// testPRSetNoNewPrivs is the PR_SET_NO_NEW_PRIVS value for prctl(2).
+	testPRSetNoNewPrivs = 38
+	// testLandlockRuleTypePathBeneath is LANDLOCK_RULE_PATH_BENEATH, the path rule type.
+	testLandlockRuleTypePathBeneath = 1
+	// testLandlockAccessReadFile is LANDLOCK_ACCESS_FS_READ_FILE, the right to open a file for reading.
+	testLandlockAccessReadFile = 1 << 2
+	// testLandlockAccessReadDir is LANDLOCK_ACCESS_FS_READ_DIR, the right to open a directory for reading.
+	testLandlockAccessReadDir = 1 << 3
+)
+
+// applyLandlockReadOnly restricts the calling thread to reading files and directories beneath dir.
+// It returns the raw errno when the kernel cannot apply Landlock; the caller decides to skip.
+func applyLandlockReadOnly(dir string) error {
+	if _, _, errno := syscall.Syscall6(syscall.SYS_PRCTL, testPRSetNoNewPrivs, 1, 0, 0, 0, 0); errno != 0 {
+		return errno
+	}
+	access := uint64(testLandlockAccessReadFile | testLandlockAccessReadDir)
+	ruleset, _, errno := syscall.Syscall(
+		testSysLandlockCreateRuleset,
+		uintptr(unsafe.Pointer(&access)), // #nosec G103 -- the kernel ABI takes a pointer to the handled-access mask.
+		8,
+		0,
+	)
+	if errno != 0 {
+		return errno
+	}
+	rulesetFd := int(ruleset)
+	parent, err := os.Open(dir) // #nosec G304 -- dir is a test-owned temporary directory.
+	if err != nil {
+		return errors.Join(err, syscall.Close(rulesetFd))
+	}
+	// The kernel's landlock_path_beneath_attr is packed: a u64 allowed_access followed by an s32 parent_fd, 12 bytes.
+	var rule [12]byte
+	binary.LittleEndian.PutUint64(rule[:8], access)
+	binary.LittleEndian.PutUint32(rule[8:], uint32(parent.Fd())) // #nosec G115 -- a descriptor fits in the kernel's s32 parent_fd field.
+	_, _, errno = syscall.Syscall6(
+		testSysLandlockAddRule,
+		uintptr(rulesetFd),
+		testLandlockRuleTypePathBeneath,
+		uintptr(unsafe.Pointer(&rule)), // #nosec G103 -- the kernel ABI takes a pointer to the packed rule attribute.
+		0,
+		0,
+		0,
+	)
+	if errno != 0 {
+		return errors.Join(errno, parent.Close(), syscall.Close(rulesetFd))
+	}
+	_, _, errno = syscall.Syscall(testSysLandlockRestrictSelf, uintptr(rulesetFd), 0, 0)
+	closeErr := errors.Join(parent.Close(), syscall.Close(rulesetFd))
+	if errno != 0 {
+		return errors.Join(errno, closeErr)
+	}
+	return closeErr
+}
+
+// landlockUnsupported reports whether err is the kernel's answer for a missing or disabled Landlock.
+func landlockUnsupported(err error) bool {
+	return errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EOPNOTSUPP)
+}
+
+func TestTaskFileOpensWhereRootIsNotReadable(t *testing.T) {
+	base := t.TempDir()
+	taskDir := filepath.Join(base, "task")
+	if err := os.Mkdir(taskDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	taskFileWrite(t, filepath.Join(taskDir, "note.md"), "inside landlock")
+	result := make(chan error, 1)
+	var data []byte
+	go func() {
+		runtime.LockOSThread()
+		if err := applyLandlockReadOnly(base); err != nil {
+			result <- err
+			return
+		}
+		got, serr := readTaskFile(taskDir, "note.md")
+		if serr != nil {
+			result <- serr.asError()
+			return
+		}
+		data = got
+		result <- nil
+	}()
+	err := <-result
+	if landlockUnsupported(err) {
+		t.Skipf("landlock is not available: %v", err)
+	}
+	if err != nil {
+		t.Fatalf("readTaskFile under landlock: %v", err)
+	}
+	if string(data) != "inside landlock" {
+		t.Fatalf("readTaskFile under landlock = %q; want %q", data, "inside landlock")
+	}
+}
+
+func TestTaskFileCreatesMissingPartsWhereRootIsNotReadable(t *testing.T) {
+	base := t.TempDir()
+	target := filepath.Join(base, "task", "nested", "note.md")
+	result := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		if err := applyLandlockReadOnly(base); err != nil {
+			result <- err
+			return
+		}
+		if serr := writeTaskFile(target, "inside landlock", os.O_TRUNC); serr != nil {
+			result <- serr.asError()
+			return
+		}
+		result <- nil
+	}()
+	err := <-result
+	if landlockUnsupported(err) {
+		t.Skipf("landlock is not available: %v", err)
+	}
+	if err != nil {
+		t.Fatalf("writeTaskFile under landlock: %v", err)
+	}
+	got, err := os.ReadFile(target) // #nosec G304 -- the target is created inside a test-owned temporary directory.
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "inside landlock" {
+		t.Fatalf("written task file = %q; want %q", got, "inside landlock")
+	}
+}
+
+func TestTaskFileStillRefusesASymlinkInTheMiddle(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside")
+	if err := os.Mkdir(outside, 0700); err != nil {
+		t.Fatal(err)
+	}
+	taskFileWrite(t, filepath.Join(outside, "note.md"), "secret")
+	taskDir := filepath.Join(base, "task")
+	if err := os.Mkdir(taskDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	taskFileLink(t, outside, filepath.Join(taskDir, "middle"))
+	_, err := readTaskFile(filepath.Join(taskDir, "middle"), "note.md")
+	if err == nil {
+		t.Fatal("readTaskFile followed a symlinked middle directory")
+	}
+	// openat2 with RESOLVE_NO_SYMLINKS returns ELOOP; the ENOSYS fallback's
+	// O_DIRECTORY|O_NOFOLLOW refuses a symlink with ENOTDIR.
+	if !errors.Is(err, syscall.ELOOP) && !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("readTaskFile through a symlink = %v; want ELOOP or ENOTDIR", err)
+	}
+}
+
+func TestTaskFileFallbackWalkOpensAndCreatesDirectories(t *testing.T) {
+	base := t.TempDir()
+	existing := filepath.Join(base, "existing")
+	if err := os.Mkdir(existing, 0700); err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(base, existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.Open(base) // #nosec G304 -- base is a test-owned temporary directory.
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, serr := walkTaskDirectory(root, relative, existing, false)
+	if serr != nil {
+		t.Fatalf("fallback walk on an existing directory: %v", serr)
+	}
+	if err := dir.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	missing := filepath.Join(base, "new", "nested")
+	relative, err = filepath.Rel(base, missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err = os.Open(base) // #nosec G304 -- base is a test-owned temporary directory.
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, serr = walkTaskDirectory(root, relative, missing, true)
+	if serr != nil {
+		t.Fatalf("fallback walk creating missing directories: %v", serr)
+	}
+	if err := dir.Close(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsDir() {
+		t.Fatalf("fallback walk created %s as a non-directory", missing)
+	}
+}
+
+func TestTaskFileFallbackWalkRefusesASymlink(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside")
+	if err := os.Mkdir(outside, 0700); err != nil {
+		t.Fatal(err)
+	}
+	taskDir := filepath.Join(base, "task")
+	if err := os.Mkdir(taskDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(taskDir, "middle")
+	taskFileLink(t, outside, path)
+	relative, err := filepath.Rel(base, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.Open(base) // #nosec G304 -- base is a test-owned temporary directory.
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, serr := walkTaskDirectory(root, relative, path, false)
+	if serr == nil {
+		if err := dir.Close(); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatal("fallback walk followed a symlinked middle directory")
+	}
+	if !errors.Is(serr, syscall.ENOTDIR) && !errors.Is(serr, syscall.ELOOP) {
+		t.Fatalf("fallback walk through a symlink = %v; want ENOTDIR or ELOOP", serr)
 	}
 }
 

@@ -339,6 +339,11 @@ required; once applied it cannot be lifted). Configure it under `[sandbox]` (`mo
 - **Recognising and fixing a refused access.** A blocked read or write fails with `Permission denied` on a path outside
   the allowed places. Add the needed path to `[sandbox] extra_writable` or `[sandbox] extra_readable` (an absolute path
   or a path under `~`; the path must exist when the configuration is loaded).
+- **Task files in a sandboxed run.** The bus opens a task directory with `openat2(2)` and `RESOLVE_NO_SYMLINKS`, so it
+  reads and writes task files in `full` mode even though the sandbox does not allow opening `/`; a symlink anywhere in
+  a task path is refused. On a kernel without `openat2(2)` the bus falls back to walking from `/`, which needs `/` to
+  be readable; on such a kernel task-file operations still fail in `full` mode, and the bus needs `writes` or `off`
+  (or a newer kernel) there.
 - **What is not sandboxed and known limits.** Gates and the checks of plans and workers' steps use their own verification sandbox and checkout (see "The gate" and the checks paragraph below it).
   The daemon keeps its records of a task in `AGENTS_HOME/records/<task>/`, outside a run's writable places and, in
   `full`, its readable places: gate results, checks, review reports, context snapshots, worker ledgers, the session
