@@ -1,5 +1,5 @@
-//! Process tests for repository rules read by the daemon and run launcher: max_turns, [restart] session and
-//! [session] max_context apply to repository `a` through `rules/a.toml` while repository `b` keeps the global value.
+//! Process tests for repository rules read by the daemon and run launcher: `max_turns`, `[restart] session` and
+//! `[session] max_context` apply to repository `a` through `rules/a.toml` while repository `b` keeps the global value.
 
 #[cfg(test)]
 #[path = "support/recorded_worktree.rs"]
@@ -189,7 +189,7 @@ min_free_gb = 0
         (team, worktree)
     }
 
-    fn seed(home: &Home, state: State) {
+    fn seed(home: &Home, state: &State) {
         fs::write(home.state_file(), state.to_json().unwrap()).unwrap();
     }
 
@@ -229,7 +229,7 @@ min_free_gb = 0
         let mut state = State::new();
         state.insert_team(team_a).unwrap();
         state.insert_team(team_b).unwrap();
-        seed(&home, state);
+        seed(&home, &state);
 
         let daemon = start_daemon(home.root());
         eventually("both runs to record their arguments", || {
@@ -271,7 +271,7 @@ min_free_gb = 0
             .unwrap();
             state.insert_team(team).unwrap();
         }
-        seed(&home, state);
+        seed(&home, &state);
 
         let daemon = start_daemon(home.root());
         eventually("both tasks to run their recovered run", || {
@@ -326,7 +326,7 @@ min_free_gb = 0
             );
             state.insert_team(team).unwrap();
         }
-        seed(&home, state);
+        seed(&home, &state);
 
         let daemon = start_daemon(home.root());
         eventually("both tasks to run their next run", || {

@@ -27,7 +27,7 @@ fn round_state() -> State {
     let mut state = team_state();
     {
         let mut team = state.team_mut(&team_id(0)).unwrap();
-        team.open_round(round.clone(), Some(item.clone()), at(1)).unwrap();
+        team.open_round(round.clone(), Some(item), at(1)).unwrap();
         team.advance_item(
             item,
             ItemPhase::InProgress {
@@ -74,7 +74,7 @@ fn due_solo_state() -> State {
         let mut team = state.team_mut(&team_id(0)).unwrap();
         let round: RoundId = "round-20261115-090000-shft".parse().unwrap();
         let item: ItemId = "1.1".parse().unwrap();
-        team.open_round(round.clone(), Some(item.clone()), at(0)).unwrap();
+        team.open_round(round.clone(), Some(item), at(0)).unwrap();
         team.advance_item(
             item,
             ItemPhase::InProgress {

@@ -142,9 +142,8 @@ async fn model_page_shows_each_works_repository_shift_limit() -> Result<(), Box<
     let (status, body) = get_from(directory.path(), "/model/ann-claude-1").await?;
 
     assert_eq!(status, StatusCode::OK);
-    let start = body.find("id=\"model-shifts\"").ok_or("missing model-shifts")?;
-    let end = body[start..].find("</section>").ok_or("unclosed model-shifts")? + start;
-    let shifts = &body[start..end];
+    let (_, rest) = body.split_once("id=\"model-shifts\"").ok_or("missing model-shifts")?;
+    let (shifts, _) = rest.split_once("</section>").ok_or("unclosed model-shifts")?;
     assert!(shifts.contains("2h10m of 2h worked"), "{shifts}");
     assert!(shifts.contains("2h10m of 4h worked"), "{shifts}");
     Ok(())
