@@ -29,13 +29,6 @@ pub(super) struct Seen {
     pub(super) body: String,
 }
 
-impl Seen {
-    /// The body as JSON; `Null` for a request without one.
-    pub(super) fn json(&self) -> Value {
-        serde_json::from_str(&self.body).unwrap_or(Value::Null)
-    }
-}
-
 /// A pull request of the fake.
 #[derive(Debug, Clone)]
 pub(super) struct Pull {
@@ -64,8 +57,6 @@ pub(super) enum MergeAnswer {
     Allow,
     /// It refuses with this status.
     Refuse(u16),
-    /// It answers 409 "Head branch was modified" this many times, then merges as [`Self::Allow`].
-    HeadMovedTimes(u32),
 }
 
 /// One repository the fake serves.
@@ -206,41 +197,6 @@ impl FakeGitHub {
             .collect()
     }
 
-    /// The pull requests of `slug`.
-    pub(super) fn pulls(&self, slug: &str) -> Vec<Pull> {
-        self.world().repos[slug].pulls.clone()
-    }
-
-    /// The reviews posted on pull request `number` of `slug`, as GitHub got them.
-    pub(super) fn reviews(&self, slug: &str, number: u32) -> Vec<Value> {
-        self.world().repos[slug]
-            .reviews
-            .iter()
-            .filter(|(on, _)| *on == number)
-            .map(|(_, review)| review.clone())
-            .collect()
-    }
-
-    /// The comments posted on pull request `number` of `slug`.
-    pub(super) fn comments(&self, slug: &str, number: u32) -> Vec<String> {
-        self.world().repos[slug]
-            .comments
-            .iter()
-            .filter(|(on, _)| *on == number)
-            .map(|(_, text)| text.clone())
-            .collect()
-    }
-
-    /// Makes the posting of a review on `slug` be refused with `status` from now on.
-    pub(super) fn refuse_reviews(&self, slug: &str, status: u16) {
-        self.world().repos.get_mut(slug).unwrap().review_refusal = Some(status);
-    }
-
-    /// Makes every call fail with `status` from now on, as an API that cannot be reached or is overloaded does.
-    pub(super) fn fail_every_call(&self, status: u16) {
-        self.world().outage = Some((status, "Service Unavailable".to_owned()));
-    }
-
     /// Makes every `method` call of `target` (the exact path) fail with `status` from now on, while the other calls
     /// are answered: one call of GitHub that times out or is refused, and not the whole API.
     pub(super) fn fail_calls_to(&self, method: &str, target: &str, status: u16) {
@@ -249,103 +205,9 @@ impl FakeGitHub {
             .push((method.to_owned(), target.to_owned(), status));
     }
 
-    /// Makes the `failing` calls (method, exact target, status) fail from the first request that follows the
-    /// answer to the `seen.2`-th call of `seen.0` `seen.1` (method, exact target): the switch happens under the lock
-    /// that answers the requests, so no request falls between the count and the failure, as one made by a test that
-    /// polls would.
-    pub(super) fn fail_calls_after(&self, seen: (&str, &str, usize), failing: (&str, &str, u16)) {
-        self.world().armed.push(Armed {
-            method: seen.0.to_owned(),
-            target: seen.1.to_owned(),
-            after: seen.2,
-            failing: (failing.0.to_owned(), failing.1.to_owned(), failing.2),
-        });
-    }
-
-    /// Makes every `method` call of `target` (the exact path) be recorded and never answered from now on, as an API
-    /// that does not reply does: the call waits until its client gives up.
-    pub(super) fn hang_calls_to(&self, method: &str, target: &str) {
-        self.world().hanging.push((method.to_owned(), target.to_owned()));
-    }
-
-    /// Answers the `method` calls of `target` again.
-    pub(super) fn answer_calls_to(&self, method: &str, target: &str) {
-        let mut world = self.world();
-        world
-            .failing
-            .retain(|(failing, path, _)| !(failing == method && path == target));
-        world
-            .hanging
-            .retain(|(hanging, path)| !(hanging == method && path == target));
-    }
-
-    /// Answers every call again.
-    pub(super) fn answer_again(&self) {
-        self.world().outage = None;
-    }
-
     /// Makes a merge of `slug` be answered as `answer` from now on.
     pub(super) fn answer_merges(&self, slug: &str, answer: MergeAnswer) {
         self.world().repos.get_mut(slug).unwrap().merge = answer;
-    }
-
-    /// The human closes pull request `number` of `slug` on GitHub without merging it.
-    pub(super) fn closed_by_a_human(&self, slug: &str, number: u32) {
-        let mut world = self.world();
-        let repo = world.repos.get_mut(slug).unwrap();
-        if let Some(pull) = repo.pulls.iter_mut().find(|pull| pull.number == number) {
-            pull.closed = true;
-        }
-    }
-
-    /// Reopens an unmerged pull request of `slug` without changing its head or published work.
-    pub(super) fn reopened_by_a_human(&self, slug: &str, number: u32) {
-        let mut world = self.world();
-        let repo = world.repos.get_mut(slug).unwrap();
-        let pull = repo.pulls.iter_mut().find(|pull| pull.number == number).unwrap();
-        assert!(!pull.merged);
-        pull.closed = false;
-    }
-
-    /// The human points pull request `number` of `slug` at another head branch of the remote.
-    pub(super) fn head_changed_by_a_human(&self, slug: &str, number: u32, head: &str) {
-        let mut world = self.world();
-        let repo = world.repos.get_mut(slug).unwrap();
-        if let Some(pull) = repo.pulls.iter_mut().find(|pull| pull.number == number) {
-            head.clone_into(&mut pull.head);
-        }
-    }
-
-    /// Someone else opens a pull request for the branch `head` of the remote of `slug`; its number.
-    pub(super) fn foreign_pull(&self, slug: &str, head: &str) -> u32 {
-        let mut world = self.world();
-        let repo = world.repos.get_mut(slug).unwrap();
-        let number = repo
-            .pulls
-            .iter()
-            .map(|pull| pull.number)
-            .max()
-            .map_or(1, |last| last.saturating_add(1));
-        repo.pulls.push(Pull {
-            number,
-            title: "Work of another team".to_owned(),
-            body: String::new(),
-            head: head.to_owned(),
-            base: "main".to_owned(),
-            draft: false,
-            merged: false,
-            closed: false,
-        });
-        number
-    }
-
-    /// The human merges pull request `number` of `slug` on GitHub.
-    pub(super) fn merged_by_a_human(&self, slug: &str, number: u32) {
-        let mut world = self.world();
-        let repo = world.repos.get_mut(slug).unwrap();
-        if let Some(sha) = merge_into_base(repo, number) {
-            tracing::debug!(%sha, number, "a human merged a pull request");
-        }
     }
 }
 
@@ -634,14 +496,7 @@ fn pull_route(repo: &mut Repo, method: &str, number: u32, tail: &str, body: &Val
                 status,
                 body: json!({"message": "Pull Request is not mergeable"}),
             },
-            MergeAnswer::HeadMovedTimes(times) if times > 0 => {
-                repo.merge = MergeAnswer::HeadMovedTimes(times.saturating_sub(1));
-                Answer {
-                    status: 409,
-                    body: json!({"message": "Head branch was modified. Review and try the merge again."}),
-                }
-            }
-            MergeAnswer::HeadMovedTimes(_) | MergeAnswer::Allow => match merge_into_base(repo, number) {
+            MergeAnswer::Allow => match merge_into_base(repo, number) {
                 Some(sha) => ok(json!({"sha": sha, "merged": true, "message": "merged"})),
                 None => Answer {
                     status: 405,

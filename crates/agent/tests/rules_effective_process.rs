@@ -16,8 +16,8 @@ mod rules_effective_process {
     use std::time::{Duration, Instant};
 
     use agent_core::history::{HistoryEvent, Record};
-    use agent_core::log::LogEvent;
     use agent_core::kinds::Role;
+    use agent_core::log::LogEvent;
     use agent_core::state::{ItemPhase, MergeConflict, State};
     use agent_runtime::history::Reader;
     use rustix::process::{Pid, Signal};
@@ -59,8 +59,8 @@ Integrate the work of the item.
     /// Investigators that approve every review they are asked, and pass every security check.
     const APPROVING: &str = "security-verdict:PASS";
 
-    /// Investigators that request changes on the first pass and approve the next one.
-    const REQUEST_THEN_APPROVE: &str = "structured-commit:REQUEST_CHANGES,structured-commit:APPROVE";
+    /// Investigators of whom the first to review requests changes and every later one approves.
+    const REQUEST_THEN_APPROVE: &str = "structured-commit-once";
 
     /// A lead that plans, integrates the member's branch and then does nothing.
     const LEAD_PLAIN: &str = "plan-sleep:lead,integrate-step:1.1";
@@ -181,7 +181,7 @@ Integrate the work of the item.
     /// A home with the scratch repositories `a` and `b` whose remotes the fake GitHub serves, a lead, a member, three
     /// investigators and an optional `rules/a.toml`; the daemon is started by [`World::start`].
     struct World {
-        dir: tempfile::TempDir,
+        _dir: tempfile::TempDir,
         root: PathBuf,
         home: PathBuf,
         daemon: Option<Child>,
@@ -243,7 +243,9 @@ Integrate the work of the item.
                  [repos.a]\nbase_branch = \"main\"\ngate = [\"true\"]\n\
                  [repos.b]\nbase_branch = \"main\"\ngate = [\"true\"]\n\
                  [disk]\nlow_free_gb = 0\nmin_free_gb = 0\n",
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/team-cli.sh").display(),
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/team-cli.sh")
+                    .display(),
                 agentbus_binary().display(),
             )
             .unwrap();
@@ -267,10 +269,22 @@ Integrate the work of the item.
             )
             .unwrap();
             std::fs::set_permissions(&fix_script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let merge_script = home.join("fake-scripts/merge-base-step.sh");
+            std::fs::write(
+                &merge_script,
+                "#!/usr/bin/env bash\nset -eu\nwhile [ ! -e .fake-base-ready ]; do sleep 0.05; done\nrm -f .fake-base-ready\n\
+                 exclude=$(git rev-parse --git-path info/exclude)\n\
+                 grep -qxF '.fake-*' \"$exclude\" 2>/dev/null || printf '%s\\n' '.fake-*' >> \"$exclude\"\n\
+                 git fetch -q origin main\n\
+                 git -c user.name=Fake -c user.email=fake@example.com -c commit.gpgsign=false merge -q --no-ff --no-edit \\\n\
+                 -m \"Merge the base\" -m \"Step: 1.1\" origin/main\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&merge_script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             std::fs::create_dir_all(home.join("security")).unwrap();
             std::fs::write(home.join("security/security-threats.md"), THREATS).unwrap();
             Self {
-                dir,
+                _dir: dir,
                 root,
                 home,
                 daemon: None,
@@ -308,9 +322,7 @@ Integrate the work of the item.
         /// The `agent` binary in the scratch repository `repo` of this home.
         fn command(&self, repo: &str) -> Command {
             let mut agent = Command::new(env!("CARGO_BIN_EXE_agent"));
-            agent
-                .current_dir(self.root.join(repo))
-                .env("AGENTS_HOME", &self.home);
+            agent.current_dir(self.root.join(repo)).env("AGENTS_HOME", &self.home);
             agent
         }
 
@@ -351,7 +363,10 @@ Integrate the work of the item.
             git(&checkout, &["add", "base-file.txt"]);
             git(&checkout, &["commit", "-q", "-m", "Move the base"]);
             let origin = self.root.join("octo").join(format!("{repo}.git"));
-            git(&checkout, &["push", "-q", origin.to_str().unwrap(), "HEAD:refs/heads/main"]);
+            git(
+                &checkout,
+                &["push", "-q", origin.to_str().unwrap(), "HEAD:refs/heads/main"],
+            );
         }
 
         /// The worktree of `task` in `repo`.
@@ -449,12 +464,7 @@ Integrate the work of the item.
             .1
             .task()
             .clone();
-        let member = roster
-            .iter()
-            .find(|(role, _)| *role == Role::Member)?
-            .1
-            .task()
-            .clone();
+        let member = roster.iter().find(|(role, _)| *role == Role::Member)?.1.task().clone();
         Some(TeamInfo {
             team: team.id().clone(),
             lead,
@@ -481,11 +491,7 @@ Integrate the work of the item.
     }
 
     /// Counts the events of `team` in the history that `matches` accepts.
-    fn event_count(
-        world: &World,
-        team: &agent_core::ids::TeamId,
-        matches: impl Fn(&HistoryEvent) -> bool,
-    ) -> usize {
+    fn event_count(world: &World, team: &agent_core::ids::TeamId, matches: impl Fn(&HistoryEvent) -> bool) -> usize {
         world
             .records(team)
             .iter()
@@ -502,9 +508,9 @@ Integrate the work of the item.
         world
             .state()
             .and_then(|state| {
-                state.find_task(&info.lead).map(|found| {
-                    found.member.open_question().is_some()
-                })
+                state
+                    .find_task(&info.lead)
+                    .map(|found| found.member.open_question().is_some())
             })
             .unwrap_or(false)
     }
@@ -529,7 +535,7 @@ Integrate the work of the item.
     #[test]
     fn review_rules_of_a_limit_fix_passes_and_ask_the_human() {
         let mut world = World::new(
-            "structured-commit:REQUEST_CHANGES",
+            REQUEST_THEN_APPROVE,
             "plan-sleep:lead,integrate-step:1.1,ask-here",
             MEMBER_PLAIN,
             Some("[review]\nfix_passes = 0\n"),
@@ -540,7 +546,9 @@ Integrate the work of the item.
         let info = wait_team(&world);
         eventually("the lead to ask the human after both reviewers request changes", || {
             lead_has_open_question(&world, &info)
-                && world.with_item(|item| matches!(item.phase(), ItemPhase::InReview { .. })).unwrap_or(false)
+                && world
+                    .with_item(|item| matches!(item.phase(), ItemPhase::InReview { .. }))
+                    .unwrap_or(false)
         });
         world.stop();
 
@@ -548,21 +556,42 @@ Integrate the work of the item.
         let team = state.team(&info.team).unwrap();
         let item = team.item("1.1".parse().unwrap()).unwrap();
         assert!(matches!(item.phase(), ItemPhase::InReview { .. }), "{:?}", item.phase());
-        assert!(item.fix_passes().is_empty(), "no fix pass started: {}", item.fix_passes().len());
+        assert!(
+            item.fix_passes().is_empty(),
+            "no fix pass started: {}",
+            item.fix_passes().len()
+        );
         assert!(state.find_task(&info.lead).unwrap().member.open_question().is_some());
-        let question = world.home.join("records").join(info.lead.as_str()).join("questions-1.md");
+        let question = world
+            .home
+            .join("records")
+            .join(info.lead.as_str())
+            .join("questions-1.md");
         assert!(question.is_file(), "the lead's question file {question:?} exists");
-        assert!(event_count(&world, &info.team, |event| matches!(event, HistoryEvent::ReviewSubmitted { .. })) >= 2);
+        assert!(
+            event_count(&world, &info.team, |event| matches!(
+                event,
+                HistoryEvent::ReviewSubmitted { .. }
+            )) >= 2
+        );
         assert_eq!(
-            event_count(&world, &info.team, |event| matches!(event, HistoryEvent::FixPassStarted { .. })),
+            event_count(&world, &info.team, |event| matches!(
+                event,
+                HistoryEvent::FixPassStarted { .. }
+            )),
             0
         );
-        assert!(event_count(&world, &info.team, |event| matches!(
-            event,
-            HistoryEvent::QuestionAsked { task, .. } if task == &info.lead
-        )) >= 1);
+        assert!(
+            event_count(&world, &info.team, |event| matches!(
+                event,
+                HistoryEvent::QuestionAsked { task, .. } if task == &info.lead
+            )) >= 1
+        );
         assert_eq!(
-            event_count(&world, &info.team, |event| matches!(event, HistoryEvent::PullMerged { .. })),
+            event_count(&world, &info.team, |event| matches!(
+                event,
+                HistoryEvent::PullMerged { .. }
+            )),
             0
         );
     }
@@ -588,11 +617,19 @@ Integrate the work of the item.
         let item = state.teams()[0].item("1.1".parse().unwrap()).unwrap();
         assert!(matches!(item.phase(), ItemPhase::Done { .. }), "{:?}", item.phase());
         assert_eq!(
-            event_count(&world, &info.team, |event| matches!(event, HistoryEvent::FixPassStarted { .. })),
+            event_count(&world, &info.team, |event| matches!(
+                event,
+                HistoryEvent::FixPassStarted { .. }
+            )),
             1,
             "the default fix_passes starts a fix pass for b"
         );
-        assert!(event_count(&world, &info.team, |event| matches!(event, HistoryEvent::PullMerged { .. })) >= 1);
+        assert!(
+            event_count(&world, &info.team, |event| matches!(
+                event,
+                HistoryEvent::PullMerged { .. }
+            )) >= 1
+        );
         assert!(state.find_task(&info.lead).unwrap().member.open_question().is_none());
     }
 
@@ -610,7 +647,10 @@ Integrate the work of the item.
         world.run("a");
         let info = wait_team(&world);
         eventually("the merge failure notification of a", || {
-            world.notifications().iter().any(|text| text.contains("could not be merged"))
+            world
+                .notifications()
+                .iter()
+                .any(|text| text.contains("could not be merged"))
         });
         world.stop();
 
@@ -620,42 +660,53 @@ Integrate the work of the item.
         assert_eq!(item.merge_passes(), 0);
         assert!(item.merge_conflict().is_none(), "{:?}", item.merge_conflict());
         assert!(state.find_task(&info.lead).unwrap().member.open_question().is_none());
-        assert!(event_count(&world, &info.team, |event| matches!(event, HistoryEvent::PullApproved { .. })) >= 1);
+        assert!(
+            event_count(&world, &info.team, |event| matches!(
+                event,
+                HistoryEvent::PullApproved { .. }
+            )) >= 1
+        );
         assert_eq!(
-            event_count(&world, &info.team, |event| matches!(event, HistoryEvent::PullMerged { .. })),
+            event_count(&world, &info.team, |event| matches!(
+                event,
+                HistoryEvent::PullMerged { .. }
+            )),
             0
         );
-        assert!(event_count(&world, &info.team, |event| matches!(
-            event,
-            HistoryEvent::Notified { title, body, .. }
-                if title.contains("could not be merged") || body.contains("could not be merged")
-        )) >= 1);
+        assert!(
+            event_count(&world, &info.team, |event| matches!(
+                event,
+                HistoryEvent::Notified { title, body, .. }
+                    if title.contains("could not be merged") || body.contains("could not be merged")
+            )) >= 1
+        );
     }
 
     #[test]
     fn merge_without_rules_keeps_the_default_conflict_passes() {
         let mut world = World::new(
             APPROVING,
-            "plan-sleep:lead,integrate-step:1.1,merge-base",
+            "plan-sleep:lead,integrate-step:1.1,fix-script:merge-base-step",
             MEMBER_PLAIN,
             Some("[merge]\nconflict_passes = 0\n"),
             "",
         );
         world.start();
         world.github.fake().answer_merges("octo/b", MergeAnswer::Refuse(405));
-        let before = world.origin_main("b");
         world.run("b");
         let info = wait_team(&world);
         eventually("the lead of b to be sent to merge the base", || {
             world
                 .with_item(|item| {
-                    item.merge_passes() == 1
-                        && matches!(item.merge_conflict(), Some(MergeConflict::MergingBase { .. }))
+                    item.merge_passes() == 1 && matches!(item.merge_conflict(), Some(MergeConflict::MergingBase { .. }))
                 })
                 .unwrap_or(false)
         });
         assert!(
-            !world.notifications().iter().any(|text| text.contains("could not be merged")),
+            !world
+                .notifications()
+                .iter()
+                .any(|text| text.contains("could not be merged")),
             "a conflict pass tells no merge failure: {:?}",
             world.notifications()
         );
@@ -679,25 +730,26 @@ Integrate the work of the item.
             2,
             "the refused merge and the merge tried again"
         );
-        assert!(event_count(&world, &info.team, |event| matches!(event, HistoryEvent::PullMerged { .. })) >= 1);
+        assert!(
+            event_count(&world, &info.team, |event| matches!(
+                event,
+                HistoryEvent::PullMerged { .. }
+            )) >= 1
+        );
     }
 
     #[test]
     fn publish_rules_of_a_ask_the_human_on_the_first_failure() {
-        let mut world = World::new(
-            APPROVING,
-            LEAD_PLAIN,
-            MEMBER_PLAIN,
-            Some("[publish]\ntries = 0\n"),
-            "",
-        );
+        let mut world = World::new(APPROVING, LEAD_PLAIN, MEMBER_PLAIN, Some("[publish]\ntries = 0\n"), "");
         world.start();
         world.github.fake().fail_calls_to("POST", "/repos/octo/a/pulls", 500);
         world.run("a");
         let info = wait_team(&world);
         eventually("the human to be asked about the failed publication of a", || {
             lead_has_open_question(&world, &info)
-                && world.with_item(|item| item.publish_question().is_some()).unwrap_or(false)
+                && world
+                    .with_item(|item| item.publish_question().is_some())
+                    .unwrap_or(false)
         });
         world.stop();
 
@@ -706,26 +758,32 @@ Integrate the work of the item.
         assert_eq!(item.publish_tries(), 1);
         assert!(item.publish_question().is_some());
         assert_eq!(item.publish_question_task(), Some(&info.lead));
-        assert!(world.home.join("records").join(info.lead.as_str()).join("questions-1.md").is_file());
-        assert!(event_count(&world, &info.team, |event| matches!(
-            event,
-            HistoryEvent::QuestionAsked { task, .. } if task == &info.lead
-        )) >= 1);
+        assert!(
+            world
+                .home
+                .join("records")
+                .join(info.lead.as_str())
+                .join("questions-1.md")
+                .is_file()
+        );
+        assert!(
+            event_count(&world, &info.team, |event| matches!(
+                event,
+                HistoryEvent::QuestionAsked { task, .. } if task == &info.lead
+            )) >= 1
+        );
         assert_eq!(
-            event_count(&world, &info.team, |event| matches!(event, HistoryEvent::PullOpened { .. })),
+            event_count(&world, &info.team, |event| matches!(
+                event,
+                HistoryEvent::PullOpened { .. }
+            )),
             0
         );
     }
 
     #[test]
     fn publish_without_rules_keeps_the_default_tries() {
-        let mut world = World::new(
-            APPROVING,
-            LEAD_PLAIN,
-            MEMBER_PLAIN,
-            Some("[publish]\ntries = 0\n"),
-            "",
-        );
+        let mut world = World::new(APPROVING, LEAD_PLAIN, MEMBER_PLAIN, Some("[publish]\ntries = 0\n"), "");
         world.start();
         world.github.fake().fail_calls_to("POST", "/repos/octo/b/pulls", 500);
         world.run("b");
@@ -740,17 +798,38 @@ Integrate the work of the item.
         assert_eq!(item.publish_tries(), 1);
         assert!(item.publish_question().is_none(), "{:?}", item.publish_question());
         assert!(!lead_has_open_question(&world, &info));
-        assert!(!world.home.join("records").join(info.lead.as_str()).join("questions-1.md").exists());
+        assert!(
+            !world
+                .home
+                .join("records")
+                .join(info.lead.as_str())
+                .join("questions-1.md")
+                .exists()
+        );
         assert_eq!(
-            event_count(&world, &info.team, |event| matches!(event, HistoryEvent::QuestionAsked { .. })),
+            event_count(&world, &info.team, |event| matches!(
+                event,
+                HistoryEvent::QuestionAsked { .. }
+            )),
             0
         );
-        assert!(world.notifications().iter().any(|text| text.contains("could not be published")));
+        assert!(
+            world
+                .notifications()
+                .iter()
+                .any(|text| text.contains("could not be published"))
+        );
     }
 
     #[test]
     fn findings_rules_of_a_disable_delivery() {
-        let mut world = World::new(APPROVING, LEAD_PLAIN, MEMBER_PLAIN, Some("[findings]\nkeep_days = 0\n"), "");
+        let mut world = World::new(
+            APPROVING,
+            LEAD_PLAIN,
+            MEMBER_PLAIN,
+            Some("[findings]\nkeep_days = 0\n"),
+            "",
+        );
         write_finding(&world, "a");
         world.start();
         let before = world.origin_main("a");
@@ -770,7 +849,14 @@ Integrate the work of the item.
             0,
             "finding text delivered to a under keep_days = 0"
         );
-        assert!(!world.home.join("records").join(info.member.as_str()).join("findings-shown.json").exists());
+        assert!(
+            !world
+                .home
+                .join("records")
+                .join(info.member.as_str())
+                .join("findings-shown.json")
+                .exists()
+        );
         assert_eq!(
             world
                 .daemon_logs()
@@ -783,7 +869,13 @@ Integrate the work of the item.
 
     #[test]
     fn findings_without_rules_keep_the_default_delivery() {
-        let mut world = World::new(APPROVING, LEAD_PLAIN, MEMBER_PLAIN, Some("[findings]\nkeep_days = 0\n"), "");
+        let mut world = World::new(
+            APPROVING,
+            LEAD_PLAIN,
+            MEMBER_PLAIN,
+            Some("[findings]\nkeep_days = 0\n"),
+            "",
+        );
         write_finding(&world, "b");
         world.start();
         let before = world.origin_main("b");
@@ -794,11 +886,20 @@ Integrate the work of the item.
         world.stop();
 
         let prompt = std::fs::read_to_string(world.recorded_prompt("b", &info.member, 1)).unwrap();
-        assert!(prompt.contains("## Findings of other agents on the files of your work"), "{prompt}");
+        assert!(
+            prompt.contains("## Findings of other agents on the files of your work"),
+            "{prompt}"
+        );
         assert!(prompt.contains("Use the checked helper"), "{prompt}");
         let shown: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(world.home.join("records").join(info.member.as_str()).join("findings-shown.json"))
-                .unwrap(),
+            &std::fs::read(
+                world
+                    .home
+                    .join("records")
+                    .join(info.member.as_str())
+                    .join("findings-shown.json"),
+            )
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(shown, json!({"shown": ["F-1"]}));
@@ -828,11 +929,20 @@ Integrate the work of the item.
         assert_ne!(world.origin_main("a"), before);
         world.stop();
 
-        assert_eq!(world.checker_runs(), 1, "the checker runs once for the approved tip of a");
+        assert_eq!(
+            world.checker_runs(),
+            1,
+            "the checker runs once for the approved tip of a"
+        );
         let state = world.state().unwrap();
         let item = state.teams()[0].item("1.1".parse().unwrap()).unwrap();
         assert!(matches!(item.phase(), ItemPhase::Done { .. }), "{:?}", item.phase());
-        assert!(event_count(&world, &info.team, |event| matches!(event, HistoryEvent::PullMerged { .. })) >= 1);
+        assert!(
+            event_count(&world, &info.team, |event| matches!(
+                event,
+                HistoryEvent::PullMerged { .. }
+            )) >= 1
+        );
     }
 
     #[test]
@@ -856,7 +966,12 @@ Integrate the work of the item.
         let state = world.state().unwrap();
         let item = state.teams()[0].item("1.1".parse().unwrap()).unwrap();
         assert!(matches!(item.phase(), ItemPhase::Done { .. }), "{:?}", item.phase());
-        assert!(event_count(&world, &info.team, |event| matches!(event, HistoryEvent::PullMerged { .. })) >= 1);
+        assert!(
+            event_count(&world, &info.team, |event| matches!(
+                event,
+                HistoryEvent::PullMerged { .. }
+            )) >= 1
+        );
     }
 
     #[test]
@@ -881,6 +996,11 @@ Integrate the work of the item.
         let state = world.state().unwrap();
         let item = state.teams()[0].item("1.1".parse().unwrap()).unwrap();
         assert!(matches!(item.phase(), ItemPhase::Done { .. }), "{:?}", item.phase());
-        assert!(event_count(&world, &info.team, |event| matches!(event, HistoryEvent::PullMerged { .. })) >= 1);
+        assert!(
+            event_count(&world, &info.team, |event| matches!(
+                event,
+                HistoryEvent::PullMerged { .. }
+            )) >= 1
+        );
     }
 }
