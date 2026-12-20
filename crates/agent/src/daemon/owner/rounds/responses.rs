@@ -502,21 +502,26 @@ fn take_range_end(text: &str) -> Option<(std::num::NonZeroU32, &str)> {
 }
 
 /// Reads one list separator at `text` and returns the text after it, with no whitespace before the next number.
-/// The words `and` and `or` are separators only when they end the word or are followed by whitespace or a digit.
+/// A separator is `,`, `&`, `and` or `or`; a comma may be followed by `and`, `or` or `&`, as in a serial comma.
+/// The words `and` and `or` are separators only when whitespace or a digit follows.
 fn take_list_separator(text: &str) -> Option<&str> {
     let trimmed = text.trim_start();
-    for separator in [",", "&"] {
-        if let Some(after) = trimmed.strip_prefix(separator) {
+    let (comma, rest) = match trimmed.strip_prefix(',') {
+        Some(after) => (true, after.trim_start()),
+        None => (false, trimmed),
+    };
+    if let Some(after) = rest.strip_prefix('&') {
+        return Some(after.trim_start());
+    }
+    for separator in ["and", "or"] {
+        if let Some(after) = rest.strip_prefix(separator)
+            && (after.starts_with(char::is_whitespace) || after.starts_with(|c: char| c.is_ascii_digit()))
+        {
             return Some(after.trim_start());
         }
     }
-    for separator in ["and", "or"] {
-        let Some(after) = trimmed.strip_prefix(separator) else {
-            continue;
-        };
-        if after.starts_with(char::is_whitespace) || after.starts_with(|c: char| c.is_ascii_digit()) {
-            return Some(after.trim_start());
-        }
+    if comma {
+        return Some(rest);
     }
     None
 }
