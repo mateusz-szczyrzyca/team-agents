@@ -13,6 +13,7 @@ use std::time::SystemTime;
 
 use crate::daemon::pr::description::RequestWithSummary;
 use agent_core::config::PublicationMode;
+use agent_core::config::default_size_exclude;
 use agent_core::ids::{AgentName, BranchName, ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
@@ -1988,9 +1989,9 @@ impl Owner {
         Ok(String::new())
     }
 
-    /// The size of the pull request from `base` to `head` outside tests, counted once for each base tip, head and list of
-    /// test paths while the daemon runs. The base is resolved to its tip first, so a base that moved is counted anew; a
-    /// failed count is not remembered.
+    /// The size of the pull request from `base` to `head` outside tests and the repository's size-exclude paths,
+    /// counted once for each base tip, head and pattern lists while the daemon runs. The base is resolved to its tip
+    /// first, so a base that moved is counted anew; a failed count is not remembered.
     async fn size_of(
         &self,
         repo: &RepoName,
@@ -2000,17 +2001,29 @@ impl Owner {
         tests: &PathPatterns,
     ) -> Result<usize, PublishError> {
         let tip = git.rev_parse(base).await?;
+        let default_exclude = default_size_exclude();
+        let size_exclude = self
+            .parts
+            .settings
+            .config
+            .repo(repo)
+            .map_or(&default_exclude, |config| &config.size_exclude);
         let patterns = tests
             .as_slice()
             .iter()
             .map(|pattern| pattern.as_str().to_owned())
             .collect();
-        let key = (repo.clone(), tip.clone(), head.clone(), patterns);
+        let excluded = size_exclude
+            .as_slice()
+            .iter()
+            .map(|pattern| pattern.as_str().to_owned())
+            .collect();
+        let key = (repo.clone(), tip.clone(), head.clone(), patterns, excluded);
         if let Some(size) = self.git_memo.sizes.get(&key) {
             return Ok(size);
         }
         let size = git
-            .pull_request_size_excluding(&Revision::Commit(tip), head, tests)
+            .pull_request_size_with_exclusions(&Revision::Commit(tip), head, tests, size_exclude)
             .await?;
         self.git_memo.sizes.insert(key, size);
         Ok(size)

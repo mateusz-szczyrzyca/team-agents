@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::config::CommandLine;
+use crate::repo_path::RepoPath;
 
 const BASE: &str = r#"
 [repos.a]
@@ -516,6 +517,67 @@ fn an_oversized_agents_toml_with_rules_is_refused_as_too_large() {
         matches!(error, ConfigError::TooLarge { len, max } if len == oversized.len() && max == MAX_CONFIG_BYTES),
         "{error:?}"
     );
+}
+
+fn repo_path(path: &str) -> RepoPath {
+    path.parse().expect("valid repository path")
+}
+
+#[test]
+fn size_exclude_defaults_to_the_pr1_patterns() {
+    let config = Config::from_toml_str(BASE).unwrap();
+    let patterns = &config.repo(&repo_name("a")).unwrap().size_exclude;
+    for path in [
+        "Cargo.lock",
+        "sub/Cargo.lock",
+        "snapshot.snap",
+        "sub/snapshot.snap",
+        "tests/a.rs",
+        "tests/deep/a.rs",
+        "sub/tests/a.rs",
+        "sub/deep/tests/a.rs",
+        "tests.rs",
+        "sub/tests.rs",
+        "sub/deep/tests.rs",
+        "benches/a.rs",
+        "benches/deep/a.rs",
+        "sub/benches/a.rs",
+        "sub/deep/benches/a.rs",
+    ] {
+        assert!(patterns.matches(&repo_path(path)), "{path}");
+    }
+    for path in ["src/a.rs", "docs/a.md", "src/tests.rs.bak"] {
+        assert!(!patterns.matches(&repo_path(path)), "{path}");
+    }
+}
+
+#[test]
+fn size_exclude_in_the_repos_table_is_parsed() {
+    let base = r#"
+[repos.a]
+base_branch = "main"
+gate = ["true"]
+size_exclude = ["docs/", "*.md"]
+"#;
+    let config = Config::from_toml_str(base).unwrap();
+    let patterns = &config.repo(&repo_name("a")).unwrap().size_exclude;
+    assert!(patterns.matches(&repo_path("docs/guide.md")));
+    assert!(patterns.matches(&repo_path("notes.md")));
+    assert!(patterns.matches(&repo_path("sub/notes.md")));
+    assert!(!patterns.matches(&repo_path("src/a.rs")));
+    assert!(!patterns.matches(&repo_path("tests/a.rs")));
+}
+
+#[test]
+fn size_exclude_from_repo_rules_applies_to_that_repository_and_the_global_config() {
+    let configs = Config::for_repos(BASE, &rules(&[("a", "[repo]\nsize_exclude = [\"docs/\"]\n")])).unwrap();
+    let a = configs.get(&repo_name("a")).repo(&repo_name("a")).unwrap();
+    assert!(a.size_exclude.matches(&repo_path("docs/guide.md")));
+    assert!(!a.size_exclude.matches(&repo_path("tests/a.rs")));
+    let b = configs.get(&repo_name("b")).repo(&repo_name("b")).unwrap();
+    assert!(b.size_exclude.matches(&repo_path("tests/a.rs")));
+    let global_a = configs.global().repo(&repo_name("a")).unwrap();
+    assert!(global_a.size_exclude.matches(&repo_path("docs/guide.md")));
 }
 
 #[test]

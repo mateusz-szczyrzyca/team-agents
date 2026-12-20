@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.404.0 · agent-core 0.338.0 · agent-runtime 0.279.0 — 20.12.2026 — PR #1046
+
+### New features
+- [agent] [agent-core] [agent-runtime] A repository's rules can set `size_exclude` in `[repo]` (or `[repos.<repo>]` in `agents.toml`) to choose the path patterns left out of the pull request size count shown in the description, in addition to `[checks] test_paths`.
+
+### Configuration
+- [agent] [agent-core] [agent-runtime] new: `[repos.<repo>] size_exclude` (also `[repo] size_exclude` in `rules/<repo>.toml`; default `["*Cargo.lock", "*.snap", "**/tests/", "tests.rs", "**/benches/"]`) — path patterns left out of the pull request size count, in addition to `[repos.<repo>.checks] test_paths`.
+
 ## agent 0.403.0 · agent-core 0.337.0 · agent-runtime 0.278.0 — 20.12.2026 — PR #1049
 
 ### New features

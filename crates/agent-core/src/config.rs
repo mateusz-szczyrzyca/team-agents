@@ -493,6 +493,9 @@ pub struct RepoConfig {
     /// How the items of a team of this repository are published: the key `publication` of `[repos.NAME]`, `"integration"`
     /// by default. A team keeps the mode it was created with.
     pub publication: PublicationMode,
+    /// The paths left out of the pull request size in addition to `[repos.NAME.checks] test_paths`: the key
+    /// `size_exclude` of `[repos.NAME]`, defaulting to the PR-1 patterns.
+    pub size_exclude: PathPatterns,
     /// The paths a worker may take from an unmarked plan step: the key `worker_paths` of `[repos.NAME.checks]`; empty
     /// (the default) leaves unmarked steps with their holder.
     pub worker_paths: PathPatterns,
@@ -541,6 +544,9 @@ struct RawRepoConfig {
     /// See [`RepoConfig::prompts`].
     #[serde(default)]
     prompts: RepoPrompts,
+    /// See [`RepoConfig::size_exclude`].
+    #[serde(default = "default_size_exclude")]
+    size_exclude: PathPatterns,
     /// See [`RepoConfig::build_dirs`].
     #[serde(default = "default_build_dirs")]
     build_dirs: Vec<RepoPath>,
@@ -626,6 +632,7 @@ impl TryFrom<RawRepoConfig> for RepoConfig {
             versioned_dirs,
             worker_checklist,
             publication: raw.publication,
+            size_exclude: raw.size_exclude,
             worker_paths,
             prompts: raw.prompts,
             build_dirs: raw.build_dirs,
@@ -691,6 +698,27 @@ pub struct Checks {
 /// The default of [`RepoConfig::gate_timeout_minutes`].
 fn default_gate_timeout() -> Minutes {
     Minutes::literal(DEFAULT_GATE_TIMEOUT_MINUTES)
+}
+
+/// The PR-1 default path patterns left out of a pull request's size count.
+pub const DEFAULT_SIZE_EXCLUDE: &[&str] = &["*Cargo.lock", "*.snap", "**/tests/", "tests.rs", "**/benches/"];
+
+/// Parses the fixed PR-1 default size exclusion patterns.
+///
+/// # Panics
+/// Panics only if the default literals cease to be valid patterns or exceed the pattern count bound.
+#[must_use]
+#[expect(
+    clippy::expect_used,
+    reason = "fixed default patterns and their count are covered by the defaults test"
+)]
+pub fn default_size_exclude() -> PathPatterns {
+    let patterns = DEFAULT_SIZE_EXCLUDE
+        .iter()
+        .map(|pattern| pattern.parse())
+        .collect::<Result<Vec<_>, _>>()
+        .expect("default size exclude patterns are valid literals");
+    PathPatterns::try_from(patterns).expect("default size exclude patterns fit the pattern limit")
 }
 
 /// The default build directories removed from a worktree when disk space runs short: `["target"]`.
