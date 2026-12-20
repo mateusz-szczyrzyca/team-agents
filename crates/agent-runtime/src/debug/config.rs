@@ -122,10 +122,11 @@ pub(super) async fn collect_rules(home: &Home) -> Result<RulesCollection, Config
     };
     let mut collected = RulesCollection::default();
     for path in paths {
-        let relative = PathBuf::from("rules").join(path.strip_prefix(&directory).map_err(|source| ConfigError::Read {
-            path: path.clone(),
-            source: TextFileError::Read(std::io::Error::other(source)),
-        })?);
+        let relative =
+            PathBuf::from("rules").join(path.strip_prefix(&directory).map_err(|source| ConfigError::Read {
+                path: path.clone(),
+                source: TextFileError::Read(std::io::Error::other(source)),
+            })?);
         match read_text_file(&path, MAX_CONFIG_BYTES).await {
             Ok(Some(file)) => collected.readable.push((relative, file.text)),
             // The file vanished between listing the directory and reading it: there is no rule to copy.

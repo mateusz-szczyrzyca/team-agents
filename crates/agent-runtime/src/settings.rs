@@ -266,9 +266,10 @@ async fn read_in_run_configs(home: &Home) -> Result<RepoConfigs, SettingsError> 
 
 /// The file a configuration refusal is attributed to: the rules file for a rules refusal, `agents.toml` otherwise.
 fn config_error_path(config_path: &Path, rules_dir: &Path, error: &ConfigError) -> PathBuf {
-    error
-        .rules_repo()
-        .map_or_else(|| config_path.to_path_buf(), |repo| rules_dir.join(format!("{repo}.toml")))
+    error.rules_repo().map_or_else(
+        || config_path.to_path_buf(),
+        |repo| rules_dir.join(format!("{repo}.toml")),
+    )
 }
 
 /// Reads the rules files of `run-config/rules/`, falling back to `rules/` of the home when the copy is absent or
@@ -297,10 +298,12 @@ async fn read_run_rules(home: &Home) -> Result<(BTreeMap<RepoName, String>, Path
 /// Reads every `.toml` file of `directory` as the rules file of the repository named by its stem; `None` when the
 /// directory does not exist. A non-`.toml` entry is ignored and logged.
 async fn read_rules_dir(directory: &Path) -> Result<Option<BTreeMap<RepoName, String>>, SettingsError> {
-    let Some(paths) = list_rules_files(directory).await.map_err(|source| SettingsError::Read {
-        path: directory.to_path_buf(),
-        source,
-    })?
+    let Some(paths) = list_rules_files(directory)
+        .await
+        .map_err(|source| SettingsError::Read {
+            path: directory.to_path_buf(),
+            source,
+        })?
     else {
         return Ok(None);
     };
