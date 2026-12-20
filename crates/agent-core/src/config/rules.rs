@@ -318,9 +318,8 @@ fn fill_required_repo_keys(table: &mut Table, repo: &RepoName, section: &Table) 
     let Some(Value::Table(release_section)) = section.get("release") else {
         return;
     };
-    if !repo_table.contains_key("release") {
-        repo_table.insert("release".to_owned(), Value::Table(Table::new()));
-    }
+    // Without a release table in the base, a partial `[repo.release]` must be refused on the rules overlay and
+    // attributed to the rules file, not to a placeholder table inserted into `agents.toml`.
     let Some(Value::Table(release)) = repo_table.get_mut("release") else {
         return;
     };
