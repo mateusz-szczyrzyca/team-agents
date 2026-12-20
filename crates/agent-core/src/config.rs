@@ -419,7 +419,7 @@ pub struct InvestigatorConfig {
 
 /// One repository of `[repos.NAME]`: what the harness needs to know to work on it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(from = "RawRepoConfig")]
+#[serde(try_from = "RawRepoConfig")]
 pub struct RepoConfig {
     /// Release files owned by the harness for per-item rounds; absent by default.
     pub release: Option<Release>,
@@ -462,16 +462,18 @@ pub struct Release {
 
 /// What `[repos.NAME]` says in the file: [`RepoConfig`] before the switch of the table `checks` is told apart from its
 /// lists.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawRepoConfig {
     /// See [`RepoConfig::release`].
     #[serde(default)]
     release: Option<Release>,
-    /// See [`RepoConfig::base_branch`].
-    base_branch: BranchName,
-    /// See [`RepoConfig::gate`].
-    gate: CommandLine,
+    /// See [`RepoConfig::base_branch`]; required after the rules overlay.
+    #[serde(default)]
+    base_branch: Option<BranchName>,
+    /// See [`RepoConfig::gate`]; required after the rules overlay.
+    #[serde(default)]
+    gate: Option<CommandLine>,
     /// See [`RepoConfig::gate_timeout_minutes`].
     #[serde(default = "default_gate_timeout")]
     gate_timeout_minutes: Minutes,
@@ -484,7 +486,7 @@ struct RawRepoConfig {
 }
 
 /// `[repos.NAME.checks]` as the file has it: the three lists of [`Checks`] and the switch of the early refusal.
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 struct RawChecks {
     /// See [`Checks::test_paths`].
@@ -522,8 +524,23 @@ impl Default for RawChecks {
     }
 }
 
-impl From<RawRepoConfig> for RepoConfig {
-    fn from(raw: RawRepoConfig) -> Self {
+/// Why a `[repos.NAME]` table has no [`RepoConfig`]: a key that must be set after the rules overlay is absent.
+#[derive(Debug, thiserror::Error)]
+enum MissingRepoKey {
+    /// `base_branch` is absent.
+    #[error("missing field `base_branch` in a [repos.NAME] table")]
+    BaseBranch,
+    /// `gate` is absent.
+    #[error("missing field `gate` in a [repos.NAME] table")]
+    Gate,
+}
+
+impl TryFrom<RawRepoConfig> for RepoConfig {
+    type Error = MissingRepoKey;
+
+    fn try_from(raw: RawRepoConfig) -> Result<Self, Self::Error> {
+        let base_branch = raw.base_branch.ok_or(MissingRepoKey::BaseBranch)?;
+        let gate = raw.gate.ok_or(MissingRepoKey::Gate)?;
         let commit_guard = raw
             .checks
             .as_ref()
@@ -537,10 +554,10 @@ impl From<RawRepoConfig> for RepoConfig {
             .as_ref()
             .map_or_else(PathPatterns::default, |checks| checks.worker_paths.clone());
         let worker_checklist = raw.checks.as_ref().and_then(|checks| checks.worker_checklist.clone());
-        Self {
-            base_branch: raw.base_branch,
+        Ok(Self {
+            base_branch,
             release: raw.release,
-            gate: raw.gate,
+            gate,
             gate_timeout_minutes: raw.gate_timeout_minutes,
             checks: raw.checks.map(|checks| Checks {
                 test_paths: checks.test_paths,
@@ -552,7 +569,7 @@ impl From<RawRepoConfig> for RepoConfig {
             worker_checklist,
             publication: raw.publication,
             worker_paths,
-        }
+        })
     }
 }
 
@@ -1656,9 +1673,9 @@ struct RawConfig {
     /// See [`Config::web`].
     #[serde(default)]
     web: Web,
-    /// The `[repos.NAME]` tables.
+    /// The `[repos.NAME]` tables, before the keys required after the rules overlay are checked.
     #[serde(default)]
-    repos: BTreeMap<RepoName, RepoConfig>,
+    repos: BTreeMap<RepoName, RawRepoConfig>,
     /// See [`Config::serena`].
     #[serde(default)]
     serena: SerenaSettings,
@@ -1725,6 +1742,7 @@ impl RawConfig {
             web,
             repos,
         } = self;
+        let repos = check_repos(repos)?;
         check_plan(&plan)?;
         commit_reminder.check()?;
         check_snapshot(&snapshot)?;
@@ -1787,6 +1805,17 @@ impl RawConfig {
             repos,
         })
     }
+}
+
+/// Checks that every repository has the keys required after the rules overlay and builds its [`RepoConfig`].
+fn check_repos(repos: BTreeMap<RepoName, RawRepoConfig>) -> Result<BTreeMap<RepoName, RepoConfig>, ConfigError> {
+    let mut checked = BTreeMap::new();
+    for (name, raw) in repos {
+        let repo = RepoConfig::try_from(raw)
+            .map_err(|error| ConfigError::Parse(<toml::de::Error as serde::de::Error>::custom(error)))?;
+        checked.insert(name, repo);
+    }
+    Ok(checked)
 }
 
 /// Checks the `context`, `output` and `capabilities` of every agent and investigator, agents first, name by name.
