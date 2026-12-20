@@ -100,17 +100,13 @@ pub(in crate::daemon) fn render_notice_with_publication(
     publication: PublicationMode,
 ) -> Result<Outgoing, NoticeRenderError> {
     let (kind, details, text) = match notice {
-        BusNotice::SplitRequested { member, item, task } => (
-            NoticeKind::MemberQuestions,
-            vec![("member", member.to_string()), ("item", item.to_string())],
-            texts.render(
-                TeamPrompt::SplitRequested,
-                &Variables::new()
-                    .with("member", member.as_str())?
-                    .with("item", item.to_string())?
-                    .with("task", task.as_str())?,
-            )?,
-        ),
+        BusNotice::SplitRequested { member, item, task } => split_requested(texts, member, *item, task)?,
+        BusNotice::SplitApproved {
+            item,
+            parts,
+            first,
+            member,
+        } => split_approved(texts, *item, parts, first, member)?,
         BusNotice::MemberFinished { member, item, branch } => {
             member_finished(texts, member, item.as_ref(), branch, publication)?
         }
@@ -197,6 +193,48 @@ pub(in crate::daemon) fn render_notice_with_publication(
         .map(|(name, value)| Ok((name.parse::<FieldName>()?, value)))
         .collect::<Result<BTreeMap<_, _>, InvalidFieldName>>()?;
     Ok(Outgoing::Notice { kind, fields, text })
+}
+
+/// The notice that a member asks its coordinator to submit a split proposal.
+fn split_requested(
+    texts: &TeamPrompts,
+    member: &AgentName,
+    item: ItemId,
+    task: &TaskId,
+) -> Result<Rendered, NoticeRenderError> {
+    Ok((
+        NoticeKind::MemberQuestions,
+        vec![("member", member.to_string()), ("item", item.to_string())],
+        texts.render(
+            TeamPrompt::SplitRequested,
+            &Variables::new()
+                .with("member", member.as_str())?
+                .with("item", item.to_string())?
+                .with("task", task.as_str())?,
+        )?,
+    ))
+}
+
+/// The notice that the harness approved a split by itself, with its parts and first part.
+fn split_approved(
+    texts: &TeamPrompts,
+    item: ItemId,
+    parts: &str,
+    first: &str,
+    member: &AgentName,
+) -> Result<Rendered, NoticeRenderError> {
+    Ok((
+        NoticeKind::MemberQuestions,
+        vec![("item", item.to_string()), ("member", member.to_string())],
+        texts.render(
+            TeamPrompt::SplitApproved,
+            &Variables::new()
+                .with("item", item.to_string())?
+                .with("parts", parts)?
+                .with("first", first)?
+                .with("member", member.as_str())?,
+        )?,
+    ))
 }
 
 /// The kind, the fields and the text of the message that a member's work is its lead's now, with the briefing of what
