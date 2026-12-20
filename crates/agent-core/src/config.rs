@@ -358,6 +358,45 @@ pub enum ConfigError {
     },
 }
 
+impl ConfigError {
+    /// The repository whose rules file caused this refusal, or `None` when `agents.toml` itself is refused.
+    #[must_use]
+    pub fn rules_repo(&self) -> Option<&RepoName> {
+        match self {
+            Self::RulesMachineWide { repo, .. }
+            | Self::RulesTwice { repo, .. }
+            | Self::RulesUnknownRepo { repo }
+            | Self::RulesParse { repo, .. }
+            | Self::RulesInvalid { repo, .. } => Some(repo),
+            Self::Account(_)
+            | Self::Findings(_)
+            | Self::ReviewersUnavailable { .. }
+            | Self::ContextPercentAbove { .. }
+            | Self::AgentContextZero { .. }
+            | Self::AgentOutputZero { .. }
+            | Self::AgentOutputAboveContext { .. }
+            | Self::InvalidCapability { .. }
+            | Self::TooLarge { .. }
+            | Self::Parse(_)
+            | Self::UnknownName { .. }
+            | Self::DuplicateName { .. }
+            | Self::NameInTwoLists { .. }
+            | Self::AgentInNoList { .. }
+            | Self::PlanRole { .. }
+            | Self::PlanRoleTwice { .. }
+            | Self::SnapshotKeepZero
+            | Self::WorkersTriesZero
+            | Self::WorkersPoorPercent { .. }
+            | Self::SecurityAgentUnknown { .. }
+            | Self::SecurityAgentTwice { .. }
+            | Self::SecurityAgentNotInvestigator { .. }
+            | Self::SecurityDocumentEmpty
+            | Self::ReplacementAgentUnknown { .. }
+            | Self::ReplacementAgentTwice { .. } => None,
+        }
+    }
+}
+
 /// One agent of `[agents.NAME]`: a normal agent or a worker, which of the two the lists of `[tiers]` say.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]

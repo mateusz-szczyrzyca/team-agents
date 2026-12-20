@@ -236,15 +236,9 @@ async fn read_in_run_configs(home: &Home) -> Result<RepoConfigs, SettingsError> 
 
 /// The file a configuration refusal is attributed to: the rules file for a rules refusal, `agents.toml` otherwise.
 fn config_error_path(config_path: &Path, rules_dir: &Path, error: &ConfigError) -> PathBuf {
-    let (ConfigError::RulesMachineWide { repo, .. }
-    | ConfigError::RulesTwice { repo, .. }
-    | ConfigError::RulesUnknownRepo { repo }
-    | ConfigError::RulesParse { repo, .. }
-    | ConfigError::RulesInvalid { repo, .. }) = error
-    else {
-        return config_path.to_path_buf();
-    };
-    rules_dir.join(format!("{repo}.toml"))
+    error
+        .rules_repo()
+        .map_or_else(|| config_path.to_path_buf(), |repo| rules_dir.join(format!("{repo}.toml")))
 }
 
 /// Reads the rules files of `run-config/rules/`, falling back to `rules/` of the home when the copy is absent or
