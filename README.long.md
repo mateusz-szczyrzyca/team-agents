@@ -1339,9 +1339,10 @@ context is `not told`). `agent status <task>` ends with the context of the task'
 a part the CLI did not tell reads `not told` without the `tokens` unit (`context: first not told, last 2500 tokens
 (last run)`).
 `agent debug --team <team>` puts the context of each run into its summary and names every run whose last context is
-above its agent's bound: `[session] max_context` (default 150000 tokens; `0` switches it off; also in
-`rules/<repo>.toml`), or the agent's own
-`max_context`. A session whose last run reached more tokens than the bound is not resumed: the task's next run starts
+above its agent's bound: `[session] max_context` (default 150000 tokens; `0` switches it off), or the agent's own
+`max_context`. The daemon reads `[session] max_context` from `rules/<repo>.toml` for a repository's session bounds and
+reminders, while `agent debug`'s summary still reads `agents.toml` alone. A session whose last run reached more tokens
+than the bound is not resumed: the task's next run starts
 a new session, whose prompt opens with the size that ended the old one and then the briefing of the checkpoint (what
 was to be done, what is done, what is left). A size the CLI did not tell resumes the session as before, and so does
 a bound of `0`. The new session is not counted against `[replacement] new_sessions`.

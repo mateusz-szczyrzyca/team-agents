@@ -58,20 +58,25 @@ fn body(html: &mut Html, state: &State, config: &Config, now: Timestamp, zone: Z
             .limits()
             .lead_shift_minutes
     };
-    if config.limits().lead_shift_minutes == 0 && state.teams().iter().all(|team| limit_for(team) == 0) {
+    let shifts_off = config.limits().lead_shift_minutes == 0
+        && config.repo_names().all(|repo| {
+            config
+                .repository_config(repo)
+                .unwrap_or(config)
+                .limits()
+                .lead_shift_minutes
+                == 0
+        });
+    if shifts_off {
         html.raw("<p>")
             .text("Shifts are off (lead_shift_minutes = 0).")
             .raw("</p>");
         return;
     }
-    let leads: Vec<(&Team, &Member, u32)> = state
+    let working: Vec<(&Team, &Member)> = state
         .teams()
         .iter()
         .flat_map(|team| {
-            let limit = limit_for(team);
-            if limit == 0 {
-                return Vec::new();
-            }
             team.crew()
                 .roster()
                 .into_iter()
@@ -79,12 +84,25 @@ fn body(html: &mut Html, state: &State, config: &Config, now: Timestamp, zone: Z
                     // A closed team's leads are all done, stopped or failed: this filter leaves its rows out too.
                     matches!(role, Role::Solo | Role::Coordinator) && !status_is_over(lead.status())
                 })
-                .map(move |(_, lead)| (team, lead, limit))
-                .collect()
+                .map(move |(_, lead)| (team, lead))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    if working.is_empty() {
+        html.raw("<p>").text("No lead is working.").raw("</p>");
+        return;
+    }
+    let leads: Vec<(&Team, &Member, u32)> = working
+        .into_iter()
+        .filter_map(|(team, lead)| {
+            let limit = limit_for(team);
+            (limit != 0).then_some((team, lead, limit))
         })
         .collect();
     if leads.is_empty() {
-        html.raw("<p>").text("No lead is working.").raw("</p>");
+        html.raw("<p>")
+            .text("Shifts are off (lead_shift_minutes = 0).")
+            .raw("</p>");
         return;
     }
     let unavailable = unavailable_agents(state, config, now);
