@@ -66,6 +66,8 @@ mod reading_tests;
 mod readings;
 #[cfg(test)]
 mod refusal_fix_tests;
+#[cfg(test)]
+mod replacement_rules_tests;
 mod reminder;
 mod removal;
 mod request_end;
