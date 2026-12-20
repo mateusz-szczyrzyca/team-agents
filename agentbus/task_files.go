@@ -152,13 +152,20 @@ func createMissingDirectories(dir *os.File, missing []string, path string) (*os.
 
 // openTaskDirectoryFromRoot pins every ancestor with O_NOFOLLOW, starting from /.
 // It is the fallback for kernels whose openat2 returns ENOSYS.
-func openTaskDirectoryFromRoot(absolute, path string, create bool) (dir *os.File, serr *StorageError) {
+func openTaskDirectoryFromRoot(absolute, path string, create bool) (*os.File, *StorageError) {
 	fd, err := syscall.Open("/", syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, storageErr(err, "cannot open task filesystem root")
 	}
-	dir = os.NewFile(uintptr(fd), "/")
-	for _, part := range strings.Split(strings.TrimPrefix(absolute, "/"), "/") {
+	root := os.NewFile(uintptr(fd), "/")
+	return walkTaskDirectory(root, strings.TrimPrefix(absolute, "/"), path, create)
+}
+
+// walkTaskDirectory pins every relative component beneath root with O_NOFOLLOW,
+// creating missing components when create is true. It consumes root.
+func walkTaskDirectory(root *os.File, relative, path string, create bool) (dir *os.File, serr *StorageError) {
+	dir = root
+	for _, part := range strings.Split(relative, "/") {
 		if part == "" {
 			continue
 		}
