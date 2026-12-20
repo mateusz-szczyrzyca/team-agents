@@ -480,10 +480,10 @@ pub(crate) async fn start(
     request: RunRequest,
     out: &mut impl Write,
 ) -> Result<(), RunError> {
-    let warning = rotation_warning_for(home, &request.agents, &request.repo).await?;
     // The advisory reads the configuration of the request's repository before the daemon starts the team: a rules
     // file that cannot be loaded then stops the command before anything runs, not after the team is running.
     let (limits, replacement) = local_config_of_repo(home, &request.repo).await?;
+    let warning = rotation_warning_for(home, &request.agents, &request.repo).await?;
     // The daemon fetches the base from `origin` before it starts anything, which may take longer than an ordinary
     // request: it bounds that wait itself, and a client that gave up first would hide a team that starts anyway.
     let reply = connection
