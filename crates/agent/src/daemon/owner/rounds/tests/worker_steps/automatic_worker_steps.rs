@@ -1211,3 +1211,41 @@ async fn the_steps_per_task_of_another_repositorys_rules_file_keep_the_global_li
     let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
     assert_eq!(requests.len(), 1, "the global limit of two gives the step");
 }
+
+// Rule: `[workers] steps_per_task = 0` in the rules file of the repository gives no worker step to its plan, although
+// the global configuration allows two: the delegation of the team's steps is off for that repository.
+#[tokio::test]
+async fn the_zero_steps_per_task_of_the_rules_file_gives_no_worker_step() {
+    let (daemon, dispatcher) = setup(true, 2);
+    daemon.rules("[workers]\nsteps_per_task = 0\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    assert_eq!(
+        requests.len(),
+        0,
+        "the rules file of the repository allows no worker step"
+    );
+}
+
+// Rule: the look at the worker steps of a team reads the same `steps_per_task = 0` of its repository's rules file, so it
+// gives no worker step either.
+#[tokio::test]
+async fn the_zero_steps_per_task_of_the_rules_file_is_seen_by_the_look_at_the_steps() {
+    let (daemon, _dispatcher) = setup(true, 2);
+    daemon.rules("[workers]\nsteps_per_task = 0\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.look_at_worker_steps(&team_id(0)).await.unwrap();
+
+    let requests = owner.parts.bus.helper_dump(&task(2)).await.unwrap();
+    assert_eq!(
+        requests.len(),
+        0,
+        "the look gives no worker step when the rules file allows none"
+    );
+}
