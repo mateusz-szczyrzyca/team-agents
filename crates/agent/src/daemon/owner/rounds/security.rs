@@ -371,14 +371,7 @@ impl Owner {
 
     /// The checker task of the item's current security check, if it has one.
     fn previous_checker_task(&self, team: &TeamId, id: ItemId) -> Option<TaskId> {
-        self.parts
-            .state
-            .team(team)?
-            .item(id)?
-            .security
-            .as_ref()?
-            .task
-            .clone()
+        self.parts.state.team(team)?.item(id)?.security.as_ref()?.task.clone()
     }
 
     /// The round of the approved item `id` of `team`, which waits for its security check.
