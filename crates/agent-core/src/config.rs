@@ -39,6 +39,7 @@ use session::{check_context, check_output};
 mod split;
 pub use split::Split;
 mod control;
+mod prompts;
 mod review_count;
 mod rules;
 mod sandbox;
@@ -53,6 +54,7 @@ mod verify;
 mod worker_step_config_tests;
 
 pub use control::Control;
+pub use prompts::{RepoPrompts, RulesFileName};
 pub use replacement::Replacement;
 pub use review_count::{ReviewCount, ReviewCountError};
 pub use rules::RepoConfigs;
@@ -494,6 +496,8 @@ pub struct RepoConfig {
     /// The paths a worker may take from an unmarked plan step: the key `worker_paths` of `[repos.NAME.checks]`; empty
     /// (the default) leaves unmarked steps with their holder.
     pub worker_paths: PathPatterns,
+    /// The role rules texts named by `[repo.prompts]` (or `[repos.NAME.prompts]`); absent keys keep the built-in texts.
+    pub prompts: RepoPrompts,
 }
 
 /// Opt-in ownership of release files for per-item pull requests.
@@ -531,6 +535,9 @@ struct RawRepoConfig {
     /// See [`RepoConfig::publication`].
     #[serde(default)]
     publication: PublicationMode,
+    /// See [`RepoConfig::prompts`].
+    #[serde(default)]
+    prompts: RepoPrompts,
 }
 
 /// `[repos.NAME.checks]` as the file has it: the three lists of [`Checks`] and the switch of the early refusal.
@@ -614,6 +621,7 @@ impl TryFrom<RawRepoConfig> for RepoConfig {
             worker_checklist,
             publication: raw.publication,
             worker_paths,
+            prompts: raw.prompts,
         })
     }
 }
