@@ -47,9 +47,9 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 
 - team mqba, started 19:40 on 20.12 from `task-bugs-784-1034-1051.md` (3 items, one PR each), worked by the two
   DeepSeek 4.1 Flash 1214 members;
-- #784: an approved split is told to the coordinator and to the item's member;
 - #1051: `agentbus` reads task files inside a sandboxed run, where `/` itself cannot be opened.
-- merged: #1034, an answer that accepts "findings 2 and 3" accepts each of them (PR #1054).
+- merged: #1034, an answer that accepts "findings 2 and 3" accepts each of them (PR #1054); #784, an approved split
+  is told to the coordinator, and to the member when it asked for the split (PR #1055).
 
 # Planned
 
@@ -83,7 +83,7 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 | Runs and takeovers | #473, #293, #201, #226, #216 |
 | Rounds | #462, #418, #407, #466, #202, #204, #454 |
 | Questions | #211 (two parts), #298, #199 |
-| Being fixed (team mqba, above) | #784, #1051 |
+| Being fixed (team mqba, above) | #1051 |
 | To close after a live check | #509 (PR #693, #701), #847 (a live step check that reuses the warm build), #1007 (PR #1010: an item change gives its worker steps) |
 
 # Future

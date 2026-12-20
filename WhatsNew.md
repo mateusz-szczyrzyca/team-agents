@@ -12,7 +12,7 @@ code it changes, and only those, and the heading names them (`## agent 0.109.0 �
 ## agent 0.406.0 · agent-core 0.339.0 — 20.12.2026 — PR #1055
 
 ### Bug fixes
-- [agent] [agent-core] When the harness approves a split by itself, the coordinator and the member of the item are told at once which parts the item has and that part a is the work of the open round; before, nobody was told and the team slept or guessed.
+- [agent] [agent-core] When the harness approves a split by itself, the coordinator, and the member of the item when it asked for the split, are told at once which parts the item has and that part a is the work of the open round; before, nobody was told and the team slept or guessed.
 
 ## agent 0.405.0 — 20.12.2026 — PR #1054
 
