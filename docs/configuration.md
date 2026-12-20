@@ -54,7 +54,9 @@ sections; `Settings::config_for` returns the effective configuration of one repo
 effect through the global configuration, and `[plan] check_refuse` takes effect in `_delegation-check` for a plan in
 that repository's worktree; the other project keys are accepted and validated but are not used by daemon decisions
 yet. `agent debug` copies `agents.toml` and every `rules/*.toml` file raw into its bundle; the bundle's summary still
-parses `agents.toml` alone and ignores rules files.
+parses `agents.toml` alone and ignores rules files. A sandboxed run in `writes` or `full` mode cannot create, change
+or remove files under `rules/` or `run-config/rules/`, even when `[sandbox] extra_writable` names them; in `full` mode
+it can read the copies under `run-config/rules/` but not `rules/`.
 
 ## `agents.toml`
 

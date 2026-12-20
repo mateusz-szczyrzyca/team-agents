@@ -824,7 +824,9 @@ rules files at its start, validates them strictly and builds each repository's e
 over `agents.toml` key by key; a home without `rules/` behaves as before. A change takes effect when the daemon is
 restarted. Today the `[repo]` keys take effect through the global configuration, and `[plan] check_refuse` takes effect
 in `_delegation-check` for a plan in that repository's worktree; the other project keys are accepted and validated but
-not used by daemon decisions yet. See [`docs/configuration.md`](docs/configuration.md#project-rules).
+not used by daemon decisions yet. A sandboxed run in `writes` or `full` mode cannot create, change or remove files
+under `rules/` or `run-config/rules/`, even when `[sandbox] extra_writable` names them; in `full` mode it can read the
+copies under `run-config/rules/` but not `rules/`. See [`docs/configuration.md`](docs/configuration.md#project-rules).
 
 **`AGENTS_PROMPTS_DIR`.** An optional absolute path to the directory of the prompt files, read by `agent daemon`,
 `agent guard-commit` and `agent checkpoints`. When unset or empty, it defaults to `$AGENTS_HOME/prompts`; a relative
