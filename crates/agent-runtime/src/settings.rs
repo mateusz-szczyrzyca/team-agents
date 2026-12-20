@@ -163,14 +163,8 @@ impl Settings {
         let Some(file) = read_text(&config_path, MAX_CONFIG_BYTES).await? else {
             return Ok(None);
         };
-        let rules_dir = home.rules_dir();
-        let rules = read_rules_dir(&rules_dir).await?.unwrap_or_default();
-        Config::for_repos(&file.text, &rules)
-            .map(|configs| Some(configs.get(repo).clone()))
-            .map_err(|source| SettingsError::Config {
-                path: config_error_path(&config_path, &rules_dir, &source),
-                source,
-            })
+        let rules = read_rules_dir(&home.rules_dir()).await?.unwrap_or_default();
+        parse_home_configs(home, &file.text, &rules).map(|configs| Some(configs.get(repo).clone()))
     }
 
     /// Reads `agents.toml` and the rules files of `home` synchronously; `None` when `agents.toml` does not exist. Used
@@ -184,14 +178,8 @@ impl Settings {
         let Some(text) = read_text_sync(&config_path, MAX_CONFIG_BYTES)? else {
             return Ok(None);
         };
-        let rules_dir = home.rules_dir();
-        let rules = read_rules_dir_sync(&rules_dir)?;
-        Config::for_repos(&text, &rules.unwrap_or_default())
-            .map(|configs| Some(configs.global().clone()))
-            .map_err(|source| SettingsError::Config {
-                path: config_error_path(&config_path, &rules_dir, &source),
-                source,
-            })
+        let rules = read_rules_dir_sync(&home.rules_dir())?.unwrap_or_default();
+        parse_home_configs(home, &text, &rules).map(|configs| Some(configs.global().clone()))
     }
 
     /// Reads `agents.toml`, its rules files and `secrets.toml` of `home`.
@@ -267,6 +255,24 @@ async fn read_in_run_configs(home: &Home) -> Result<RepoConfigs, SettingsError> 
     let (config_path, text) = read_config_text(home).await?;
     let (rules, rules_dir) = read_run_rules(home).await?;
     Config::for_repos(&text, &rules).map_err(|source| SettingsError::Config {
+        path: config_error_path(&config_path, &rules_dir, &source),
+        source,
+    })
+}
+
+/// Parses the `agents.toml` text of `home` with the rules files that name its repositories. Both home-level loaders
+/// use this one parser, so a value the daemon refuses is refused by every reader of the home.
+///
+/// # Errors
+/// [`SettingsError::Config`] when the parser refuses the configuration or a rules file, naming that file.
+fn parse_home_configs(
+    home: &Home,
+    config_text: &str,
+    rules: &BTreeMap<RepoName, String>,
+) -> Result<RepoConfigs, SettingsError> {
+    let config_path = home.config_file();
+    let rules_dir = home.rules_dir();
+    Config::for_repos(config_text, rules).map_err(|source| SettingsError::Config {
         path: config_error_path(&config_path, &rules_dir, &source),
         source,
     })

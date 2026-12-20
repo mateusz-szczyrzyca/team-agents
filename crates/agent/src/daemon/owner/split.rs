@@ -75,11 +75,10 @@ impl Owner {
     /// # Errors
     /// [`OwnerError::LostTeam`] when the state does not hold `team`.
     fn effective_config(&self, team: &TeamId) -> Result<&Config, OwnerError> {
-        self.parts
-            .state
-            .team(team)
-            .map(|team| self.parts.settings.config_for(team.repo()))
-            .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })
+        if self.parts.state.team(team).is_none() {
+            return Err(OwnerError::LostTeam { team: team.clone() });
+        }
+        Ok(self.repo_config_of(team))
     }
     /// Recognizes explicit submissions and durably saves input before deciding.
     pub(super) async fn split_at_end(
