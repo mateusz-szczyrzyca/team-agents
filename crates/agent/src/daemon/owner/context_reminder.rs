@@ -144,12 +144,7 @@ impl Owner {
             .parts
             .state
             .find_task(&target.task)
-            .and_then(|found| {
-                bound_of(
-                    self.parts.settings.config_for(found.team.repo()),
-                    found.member.agent(),
-                )
-            })
+            .and_then(|found| bound_of(self.parts.settings.config_for(found.team.repo()), found.member.agent()))
         else {
             return Ok(());
         };
