@@ -479,6 +479,13 @@ async fn write_run_config_rules(home: &Home, rules: &BTreeMap<RepoName, String>)
         source,
     })? {
         let path = entry.path();
+        let kind = entry.file_type().await.map_err(|source| DaemonError::RunConfigDir {
+            path: path.clone(),
+            source,
+        })?;
+        if kind.is_dir() {
+            continue;
+        }
         if path.extension() != Some(OsStr::new("toml")) {
             continue;
         }
