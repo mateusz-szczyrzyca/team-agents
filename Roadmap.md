@@ -38,10 +38,11 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 - merged: the catalogue of keys (PR #1038); the rules file read at the daemon's start, checked and laid over
   `agents.toml`, copied for runs (PRs #1040, #1041); a run cannot write it (PR #1042); the limits, review, merge,
   publication, findings and security keys, the rules texts of the roles and the build directories per repository
-  (PRs #1044, #1045, #1048, #1049); what the PR size leaves out (PR #1046);
-- in progress: plans, splits, workers and reminders (item 5.1); then the guide (item 9.1);
-- after the merge: team-agents itself moves its project keys from `agents.toml` into `rules/team-agents.toml` with the
-  same values, and one round is watched to its merge.
+  (PRs #1044, #1045, #1048, #1049); what the PR size leaves out (PR #1046); plans, splits, workers, replacement and
+  reminders (PR #1047);
+- in progress: the guide (item 9.1);
+- team-agents itself runs on `rules/team-agents.toml` since 00:25 on 21.12: its 51 project keys moved out of
+  `agents.toml` with the same values; item 9.1 is the first round watched to its merge under it.
 
 # Planned
 
