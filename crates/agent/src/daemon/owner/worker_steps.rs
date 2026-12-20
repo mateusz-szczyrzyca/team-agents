@@ -218,7 +218,8 @@ impl Owner {
     /// Runs automatic assignment from the normal owner look.
     pub(super) async fn look_at_worker_steps(&mut self, team: &TeamId) -> Result<(), OwnerError> {
         // The bound belongs to the repository the team works on: its rules file holds its own steps per task.
-        if self.worker_settings_of(team).steps_per_task() == 0 || self.parts.settings.config.worker_agents().is_empty()
+        if self.parts.settings.config.workers().steps_per_task() == 0
+            || self.parts.settings.config.worker_agents().is_empty()
         {
             return Ok(());
         }
@@ -229,7 +230,8 @@ impl Owner {
 
     /// Gives at most one eligible step of each holder to a worker during this look.
     pub(super) async fn give_worker_steps(&mut self, team: &TeamId, dispatcher: &Program) -> Result<(), OwnerError> {
-        if self.worker_settings_of(team).steps_per_task() == 0 || self.parts.settings.config.worker_agents().is_empty()
+        if self.parts.settings.config.workers().steps_per_task() == 0
+            || self.parts.settings.config.worker_agents().is_empty()
         {
             return Ok(());
         }
