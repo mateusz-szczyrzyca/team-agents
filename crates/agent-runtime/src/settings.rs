@@ -151,6 +151,28 @@ impl Settings {
         Ok(configs.get(repo).clone())
     }
 
+    /// Reads `agents.toml` and every rules file of `home`, and returns the effective configuration of `repo`: its
+    /// rules file laid over `agents.toml`, or the global configuration when the repository has no rules file. `None`
+    /// when `agents.toml` does not exist, so that a client-only home without a configuration can still start a run.
+    ///
+    /// # Errors
+    /// [`SettingsError::Read`], [`SettingsError::NotUtf8`], [`SettingsError::TooLarge`],
+    /// [`SettingsError::InvalidRulesFileName`] or [`SettingsError::Config`] when a file cannot be read or is refused.
+    pub async fn load_home_config_for(home: &Home, repo: &RepoName) -> Result<Option<Config>, SettingsError> {
+        let config_path = home.config_file();
+        let Some(file) = read_text(&config_path, MAX_CONFIG_BYTES).await? else {
+            return Ok(None);
+        };
+        let rules_dir = home.rules_dir();
+        let rules = read_rules_dir(&rules_dir).await?.unwrap_or_default();
+        Config::for_repos(&file.text, &rules)
+            .map(|configs| Some(configs.get(repo).clone()))
+            .map_err(|source| SettingsError::Config {
+                path: config_error_path(&config_path, &rules_dir, &source),
+                source,
+            })
+    }
+
     /// Reads `agents.toml` and the rules files of `home` synchronously; `None` when `agents.toml` does not exist. Used
     /// by callers outside the async runtime (`agent status`), with the same strict parsing as
     /// [`Settings::load_config`] but from the home itself.

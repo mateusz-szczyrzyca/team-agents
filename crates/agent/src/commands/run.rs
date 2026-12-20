@@ -17,6 +17,7 @@ use agent_core::protocol::{
 use agent_core::state::{ItemPhase, MergeMode, Round, TaskListText, Team};
 use agent_core::task_list::{MAX_TASK_LIST_BYTES, SuspectLine, TaskListError, WorkerStepsError, suspect_item_lines};
 use agent_runtime::git::{CommitIdentity, Git, GitError};
+use agent_runtime::settings::{Settings, SettingsError};
 use agent_runtime::store::Home;
 use agent_runtime::text_file::{TextFileError, read_text_file};
 
@@ -70,6 +71,15 @@ pub(crate) enum WordsError {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RunError {
     /// The local roster cannot be read for the advisory.
+    /// The configuration of the home or a rules file of `repo` cannot be read or is refused.
+    #[error("cannot load the configuration for the repository {repo}")]
+    Settings {
+        /// Repository whose advisory needed its configuration.
+        repo: RepoName,
+        /// Why the configuration was not loaded; boxed because the settings error is large.
+        #[source]
+        source: Box<SettingsError>,
+    },
     #[error("cannot read reviewer configuration {path:?}")]
     ReadConfig {
         /// Local configuration path.
@@ -541,46 +551,28 @@ async fn local_config(home: &Home) -> Result<Option<Config>, RunError> {
 /// no `agents.toml` (a client-only home may use a daemon with its own configuration).
 ///
 /// # Errors
-/// [`RunError::ReadConfig`] or [`RunError::Config`] when `agents.toml` or the repository's rules file cannot be read
-/// or a configuration refused.
+/// [`RunError::Settings`] when `agents.toml` or a rules file cannot be read or a configuration refused.
 async fn local_config_of_repo(
     home: &Home,
     repo: &RepoName,
 ) -> Result<(agent_core::config::Limits, agent_core::config::Replacement), RunError> {
-    let path = home.config_file();
-    let file = read_text_file(&path, MAX_CONFIG_BYTES)
+    // The rules of every repository are read, not only this one's: a repository may be valid through the rules of
+    // another file only when the parser sees them all, as the daemon does.
+    let config = Settings::load_home_config_for(home, repo)
         .await
-        .map_err(|source| RunError::ReadConfig {
-            path: path.clone(),
-            source,
+        .map_err(|source| RunError::Settings {
+            repo: repo.clone(),
+            source: Box::new(source),
         })?;
-    // A client-only home may use a daemon with its own configuration: only that daemon validates the roster.
-    let Some(config_text) = file.map(|file| file.text) else {
-        return Ok((
-            agent_core::config::Limits::default(),
-            agent_core::config::Replacement::default(),
-        ));
-    };
-    let config = Config::from_toml_str(&config_text).map_err(|source| RunError::Config { path, source })?;
-    let rules_path = home.rules_dir().join(format!("{repo}.toml"));
-    let Some(rules_file) =
-        read_text_file(&rules_path, MAX_CONFIG_BYTES)
-            .await
-            .map_err(|source| RunError::ReadConfig {
-                path: rules_path.clone(),
-                source,
-            })?
-    else {
-        // No rules file: the global configuration decides, as it does today.
-        return Ok((config.limits().clone(), config.replacement()));
-    };
-    let rules = std::iter::once((repo.clone(), rules_file.text)).collect();
-    Config::for_repos(&config_text, &rules)
-        .map(|configs| (configs.get(repo).limits().clone(), configs.get(repo).replacement()))
-        .map_err(|source| RunError::Config {
-            path: rules_path,
-            source,
-        })
+    Ok(config.map_or_else(
+        || {
+            (
+                agent_core::config::Limits::default(),
+                agent_core::config::Replacement::default(),
+            )
+        },
+        |config| (config.limits().clone(), config.replacement()),
+    ))
 }
 
 /// Optional advisory for homes whose local configuration cannot provide disjoint review pairs.
