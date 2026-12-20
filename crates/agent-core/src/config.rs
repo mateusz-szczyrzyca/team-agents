@@ -343,9 +343,9 @@ pub enum ConfigError {
     RulesParse {
         /// The repository whose rules file is invalid.
         repo: RepoName,
-        /// What the parser or the subset check refused.
+        /// What the parser or the subset check refused, boxed to keep [`ConfigError`] small.
         #[source]
-        source: toml::de::Error,
+        source: Box<toml::de::Error>,
     },
 }
 

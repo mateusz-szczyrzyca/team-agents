@@ -269,7 +269,7 @@ fn validate_base(base_table: &Table, parsed: &[(RepoName, ValidatedRules)]) -> R
                 Err(ConfigError::Parse(source)) => {
                     return Err(ConfigError::RulesParse {
                         repo: repo.clone(),
-                        source,
+                        source: Box::new(source),
                     });
                 }
                 Err(other) => return Err(other),
@@ -317,13 +317,13 @@ fn parse_rules_table(repo: &RepoName, table: Table) -> Result<Config, ConfigErro
         Ok(raw) => raw.validate().map_err(|error| match error {
             ConfigError::Parse(source) => ConfigError::RulesParse {
                 repo: repo.clone(),
-                source,
+                source: Box::new(source),
             },
             other => other,
         }),
         Err(source) => Err(ConfigError::RulesParse {
             repo: repo.clone(),
-            source,
+            source: Box::new(source),
         }),
     }
 }
@@ -341,7 +341,7 @@ fn validate_rules(repo: &RepoName, text: &str) -> Result<ValidatedRules, ConfigE
     }
     let mut table: Table = text.parse().map_err(|source| ConfigError::RulesParse {
         repo: repo.clone(),
-        source,
+        source: Box::new(source),
     })?;
     validate_sections(repo, &table)?;
     let repo_section = match table.remove("repo") {
@@ -446,7 +446,7 @@ fn rules_parse(repo: &RepoName, message: String) -> ConfigError {
     let source = <toml::de::Error as serde::de::Error>::custom(message);
     ConfigError::RulesParse {
         repo: repo.clone(),
-        source,
+        source: Box::new(source),
     }
 }
 
