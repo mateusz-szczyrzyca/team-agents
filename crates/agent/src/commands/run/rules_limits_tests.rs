@@ -32,9 +32,14 @@ async fn the_gate_and_base_branch_of_the_rules_file_make_a_repository_valid() {
     let rules = "[repo]\ngate = [\"true\"]\nbase_branch = \"main\"\n[limits]\nround_minutes = 30\n";
     let (_dir, home) = home_with(&config, &[("team-agents", rules)]);
 
-    let (limits, _replacement) = local_config_of_repo(&home, &"team-agents".parse().unwrap()).await.unwrap();
+    let (limits, _replacement) = local_config_of_repo(&home, &"team-agents".parse().unwrap())
+        .await
+        .unwrap();
 
-    assert_eq!(limits.round_minutes, 30, "the rules file of the repository lays its [limits] over agents.toml");
+    assert_eq!(
+        limits.round_minutes, 30,
+        "the rules file of the repository lays its [limits] over agents.toml"
+    );
 }
 
 #[tokio::test]
@@ -53,7 +58,8 @@ async fn the_rules_of_a_second_repository_do_not_change_the_first_one() {
 
 #[tokio::test]
 async fn a_repository_without_rules_file_keeps_the_global_limits() {
-    let config = format!("{ROSTER}[limits]\nround_minutes = 60\n[repos.a]\ngate = [\"true\"]\nbase_branch = \"main\"\n");
+    let config =
+        format!("{ROSTER}[limits]\nround_minutes = 60\n[repos.a]\ngate = [\"true\"]\nbase_branch = \"main\"\n");
     let (_dir, home) = home_with(&config, &[]);
 
     let (limits, _) = local_config_of_repo(&home, &"a".parse().unwrap()).await.unwrap();
