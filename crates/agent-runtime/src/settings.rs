@@ -339,10 +339,31 @@ fn repo_name_from_rules_path(path: &Path) -> Result<RepoName, SettingsError> {
 /// # Errors
 /// The I/O failure of reading the directory or its entries.
 pub(crate) async fn list_rules_files(directory: &Path) -> std::io::Result<Option<Vec<PathBuf>>> {
-    let directory = directory.to_path_buf();
-    tokio::task::spawn_blocking(move || list_rules_files_sync(&directory))
-        .await
-        .map_err(std::io::Error::other)?
+    let mut entries = match tokio::fs::read_dir(directory).await {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(source),
+    };
+    let mut paths = Vec::new();
+    loop {
+        let entry = match entries.next_entry().await {
+            Ok(Some(entry)) => entry,
+            Ok(None) => break,
+            Err(source) => return Err(source),
+        };
+        let path = entry.path();
+        if path.extension() != Some(OsStr::new("toml")) {
+            tracing::warn!(
+                event = agent_core::log::LogEvent::RulesEntryIgnored.as_str(),
+                path = %path.display(),
+                "ignoring a rules entry that is not a .toml file"
+            );
+            continue;
+        }
+        paths.push(path);
+    }
+    paths.sort();
+    Ok(Some(paths))
 }
 
 /// Lists the `.toml` files of `directory` synchronously, sorted by path; `None` when the directory does not exist.
