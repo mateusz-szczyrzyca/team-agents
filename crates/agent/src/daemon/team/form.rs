@@ -201,6 +201,7 @@ pub(in crate::daemon) fn form_avoiding(
     rng: &mut impl Rng,
     taken: &TakenIds,
 ) -> Result<Formed, FormError> {
+    let config = config.repository_config(&request.repo).unwrap_or(config);
     let repo = config.repo(&request.repo).ok_or_else(|| FormError::UnknownRepo {
         repo: request.repo.to_string(),
     })?;

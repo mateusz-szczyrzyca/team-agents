@@ -2063,7 +2063,7 @@ impl Owner {
             }
 
             let delivery = super::findings::Delivery {
-                config: &self.parts.settings.config,
+                config: self.parts.settings.config_for(&requester_repo),
                 home: self.parts.store.home(),
                 bus: &self.parts.bus,
                 texts: &self.parts.texts,

@@ -354,6 +354,10 @@ pub(crate) async fn list_rules_files(directory: &Path) -> std::io::Result<Option
     let mut paths = Vec::new();
     while let Some(entry) = entries.next_entry().await? {
         let path = entry.path();
+        if entry.file_type().await?.is_dir() {
+            // `rules/<repo>/` holds the named rules texts of a repository; it is not a rules file.
+            continue;
+        }
         if path.extension() == Some(OsStr::new("toml")) {
             paths.push(path);
         } else {
@@ -377,7 +381,12 @@ fn list_rules_files_sync(directory: &Path) -> std::io::Result<Option<Vec<PathBuf
     };
     let mut paths = Vec::new();
     for entry in entries {
-        let path = entry?.path();
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            // `rules/<repo>/` holds the named rules texts of a repository; it is not a rules file.
+            continue;
+        }
         if path.extension() == Some(OsStr::new("toml")) {
             paths.push(path);
         } else {

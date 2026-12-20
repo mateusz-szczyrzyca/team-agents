@@ -15,7 +15,7 @@ use super::{Config, ConfigError, MAX_CONFIG_BYTES, RawConfig, RepoName};
 const SECTION_RULES: &[(&str, &str, &str)] = &[
     (
         "repo",
-        "release,base_branch,gate,gate_timeout_minutes,checks,publication",
+        "release,base_branch,gate,gate_timeout_minutes,build_dirs,checks,publication,prompts,size_exclude",
         "",
     ),
     (
@@ -57,6 +57,8 @@ const REPO_CHECKS_KEYS: &str =
     "test_paths,code_paths,protected_paths,commit_guard,versioned_dirs,worker_paths,worker_checklist";
 /// Keys of `[repo.release]` a rules file may set: every key of `[repos.<repo>.release]`.
 const REPO_RELEASE_KEYS: &str = "whatsnew,fragment,tags";
+/// Keys of `[repo.prompts]` a rules file may set: every key of `[repos.<repo>.prompts]`.
+const REPO_PROMPTS_KEYS: &str = "developer_rules,reviewer_rules";
 
 /// A validated rules file: the project sections and the `[repo]` table separated from each other.
 #[derive(Debug)]
@@ -231,6 +233,7 @@ fn validate_sections(repo: &RepoName, table: &Table) -> Result<(), ConfigError> 
                 match key.as_str() {
                     "checks" => validate_known_keys(repo, "repo.checks", value, REPO_CHECKS_KEYS)?,
                     "release" => validate_known_keys(repo, "repo.release", value, REPO_RELEASE_KEYS)?,
+                    "prompts" => validate_known_keys(repo, "repo.prompts", value, REPO_PROMPTS_KEYS)?,
                     _ => {}
                 }
             }

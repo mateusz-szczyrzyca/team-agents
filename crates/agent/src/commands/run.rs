@@ -95,6 +95,9 @@ pub(crate) enum RunError {
         /// Configuration failure.
         source: ConfigError,
     },
+    /// The local configuration with the repository's rules cannot be used for the advisory.
+    #[error("cannot read reviewer configuration with its repository rules")]
+    Rules(#[source] SettingsError),
     /// The warning template could not be rendered.
     #[error("cannot render reviewer rotation warning")]
     Warning(#[from] PromptError),
@@ -493,7 +496,7 @@ pub(crate) async fn start(
     request: RunRequest,
     out: &mut impl Write,
 ) -> Result<(), RunError> {
-    let warning = rotation_warning(home, &request.agents).await?;
+    let warning = rotation_warning_for(home, &request.agents, &request.repo).await?;
     // The advisory reads the configuration of the request's repository before the daemon starts the team: a rules
     // file that cannot be loaded then stops the command before anything runs, not after the team is running.
     let (limits, replacement) = local_config_of_repo(home, &request.repo).await?;
@@ -579,11 +582,30 @@ async fn local_config_of_repo(
 ///
 /// # Errors
 /// [`RunError`] when the local configuration or warning cannot be read or rendered.
+#[cfg(test)]
 async fn rotation_warning(home: &Home, agents: &AgentList) -> Result<Option<String>, RunError> {
     let Some(config) = local_config(home).await? else {
         return Ok(None);
     };
-    if !agent_core::decide::team::needs_review_rotation_warning(&config, agents) {
+    rotation_warning_text(&config, agents)
+}
+
+/// Optional advisory for the repository `repo`, whose rules file sets its review policy.
+///
+/// # Errors
+/// [`RunError`] when the local configuration or warning cannot be read or rendered.
+async fn rotation_warning_for(home: &Home, agents: &AgentList, repo: &RepoName) -> Result<Option<String>, RunError> {
+    let config = match Settings::load_config_for(home, repo).await {
+        Ok(config) => config,
+        Err(SettingsError::MissingConfig { .. }) => return Ok(None),
+        Err(source) => return Err(RunError::Rules(source)),
+    };
+    rotation_warning_text(&config, agents)
+}
+
+/// The rotation warning for `agents` under `config`, if its roster cannot provide disjoint review pairs.
+fn rotation_warning_text(config: &Config, agents: &AgentList) -> Result<Option<String>, RunError> {
+    if !agent_core::decide::team::needs_review_rotation_warning(config, agents) {
         return Ok(None);
     }
     let values = Variables::new().with("reviews", config.review().min_first_full_reviews().get().to_string())?;

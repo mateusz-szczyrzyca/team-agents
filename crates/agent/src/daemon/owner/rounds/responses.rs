@@ -156,6 +156,7 @@ impl Owner {
                     && needs_response(item, &run, *pass)
             })
             .collect();
+        let second_opinion = self.config_for_team(team_id).review().second_opinion();
         let mut explained = std::collections::HashSet::new();
         for (item, pass) in fixing {
             let id = item.id();
@@ -176,15 +177,7 @@ impl Owner {
                         .map(|round| human_acceptances(team, round, &ledger, copies))
                 })
                 .unwrap_or_default();
-            let answer = fix_answer(
-                pulls,
-                &mut ledger,
-                &message,
-                pass,
-                head,
-                self.parts.settings.config.review().second_opinion(),
-                &acceptances,
-            )?;
+            let answer = fix_answer(pulls, &mut ledger, &message, pass, head, second_opinion, &acceptances)?;
             let correction = match answer {
                 FixAnswer::Accepted(responses) => {
                     if let ItemPhase::Fixing { pr, .. } = item.phase()
@@ -440,33 +433,139 @@ fn reason_correction(
     )?)
 }
 
-/// The numbers of the findings of `ledger` that the text of a questions file names: `finding N`, `FINDING N` or `#N`.
+/// The most numbers a range may name before only its two ends are kept.
+const MAX_RANGE_NUMBERS: u64 = 50;
+
+/// The numbers of the findings of `ledger` that the text of a questions file names: `finding N`, `FINDING N`,
+/// `findings 2 and 3`, a list of numbers separated by `,`, `and`, `or` or `&`, a range `N-M` or `N–M`, or `#N`.
 /// A number that the ledger does not have is not a finding and is left out.
 fn findings_named_in(
     text: &str,
     ledger: &agent_core::state::Findings,
 ) -> std::collections::BTreeSet<std::num::NonZeroU32> {
     let lowered = text.to_ascii_lowercase();
-    let mut candidates: Vec<&str> = Vec::new();
+    let mut named = std::collections::BTreeSet::new();
     // The needles are ASCII, so the text after each one starts on a character boundary.
     for (index, _) in lowered.match_indices("finding") {
         let rest = lowered.get(index + "finding".len()..).unwrap_or_default();
-        if rest.starts_with(char::is_whitespace) {
-            candidates.push(rest.trim_start());
+        let after_word = rest.strip_prefix('s').unwrap_or(rest);
+        if after_word.starts_with(char::is_whitespace) {
+            read_finding_list(after_word.trim_start(), ledger, &mut named);
         }
     }
     for (index, _) in lowered.match_indices('#') {
-        candidates.push(lowered.get(index + 1..).unwrap_or_default());
+        let rest = lowered.get(index + 1..).unwrap_or_default();
+        if let Some((number, _)) = take_finding_number(rest) {
+            add_if_in_ledger(ledger, &mut named, number);
+        }
     }
-    // A candidate without digits, or a number too large for a finding, names no finding of the ledger.
-    candidates
-        .into_iter()
-        .filter_map(|rest| {
-            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-            digits.parse::<std::num::NonZeroU32>().ok()
-        })
-        .filter(|number| ledger.entries().iter().any(|entry| entry.number == *number))
-        .collect()
+    named
+}
+
+/// Reads the list of finding numbers at `rest` from its first number, adding every number it names.
+/// The list ends at the first token that is not a number, range or separator.
+fn read_finding_list(
+    rest: &str,
+    ledger: &agent_core::state::Findings,
+    named: &mut std::collections::BTreeSet<std::num::NonZeroU32>,
+) {
+    let mut cursor = rest;
+    while let Some((number, after_number)) = take_finding_number(cursor) {
+        let (next, range_end) = match take_range_end(after_number) {
+            Some((end, after_end)) => (after_end, Some(end)),
+            None => (after_number, None),
+        };
+        add_finding_or_range(ledger, named, number, range_end);
+        let Some(after_separator) = take_list_separator(next) else {
+            break;
+        };
+        cursor = after_separator;
+    }
+}
+
+/// Reads the finding number at the start of `text` and returns it with the text that follows its digits.
+/// A number that is zero or does not fit a finding number names no finding, so there is no number to return.
+fn take_finding_number(text: &str) -> Option<(std::num::NonZeroU32, &str)> {
+    let digits_len = text.bytes().take_while(u8::is_ascii_digit).count();
+    let digits = text.get(..digits_len)?;
+    let after = text.get(digits_len..)?;
+    match digits.parse::<std::num::NonZeroU32>() {
+        Ok(number) => Some((number, after)),
+        Err(_) => None,
+    }
+}
+
+/// Reads the end of a range directly after `text`, marked by a hyphen or an en dash and a finding number.
+fn take_range_end(text: &str) -> Option<(std::num::NonZeroU32, &str)> {
+    let rest = text.strip_prefix('-').or_else(|| text.strip_prefix('\u{2013}'))?;
+    take_finding_number(rest)
+}
+
+/// Reads one list separator at `text` and returns the text after it, with no whitespace before the next number.
+/// A separator is `,`, `&`, `and` or `or`; a comma may be followed by `and`, `or` or `&`, as in a serial comma.
+/// The words `and` and `or` are separators only when whitespace or a digit follows.
+fn take_list_separator(text: &str) -> Option<&str> {
+    let trimmed = text.trim_start();
+    let (comma, rest) = match trimmed.strip_prefix(',') {
+        Some(after) => (true, after.trim_start()),
+        None => (false, trimmed),
+    };
+    if let Some(after) = rest.strip_prefix('&') {
+        return Some(after.trim_start());
+    }
+    for separator in ["and", "or"] {
+        if let Some(after) = rest.strip_prefix(separator)
+            && (after.starts_with(char::is_whitespace) || after.starts_with(|c: char| c.is_ascii_digit()))
+        {
+            return Some(after.trim_start());
+        }
+    }
+    if comma {
+        return Some(rest);
+    }
+    None
+}
+
+/// Adds the finding `number`, or the numbers of the range from `number` to `range_end`, when the ledger has them.
+/// A reversed range, or one of more than [`MAX_RANGE_NUMBERS`] numbers, names only its two ends.
+fn add_finding_or_range(
+    ledger: &agent_core::state::Findings,
+    named: &mut std::collections::BTreeSet<std::num::NonZeroU32>,
+    number: std::num::NonZeroU32,
+    range_end: Option<std::num::NonZeroU32>,
+) {
+    let Some(end) = range_end else {
+        add_if_in_ledger(ledger, named, number);
+        return;
+    };
+    if end < number {
+        add_if_in_ledger(ledger, named, number);
+        add_if_in_ledger(ledger, named, end);
+        return;
+    }
+    let count = u64::from(end.get()) - u64::from(number.get()) + 1;
+    if count > MAX_RANGE_NUMBERS {
+        add_if_in_ledger(ledger, named, number);
+        add_if_in_ledger(ledger, named, end);
+        return;
+    }
+    for raw in number.get()..=end.get() {
+        let Some(candidate) = std::num::NonZeroU32::new(raw) else {
+            continue;
+        };
+        add_if_in_ledger(ledger, named, candidate);
+    }
+}
+
+/// Adds `number` to `named` when it is a finding of `ledger`.
+fn add_if_in_ledger(
+    ledger: &agent_core::state::Findings,
+    named: &mut std::collections::BTreeSet<std::num::NonZeroU32>,
+    number: std::num::NonZeroU32,
+) {
+    if ledger.entries().iter().any(|entry| entry.number == number) {
+        named.insert(number);
+    }
 }
 
 /// The questions of the tasks of `round` (see [`super::waiting::round_tasks`]) that the human answered at or after the round

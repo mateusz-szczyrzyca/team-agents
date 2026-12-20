@@ -312,7 +312,7 @@ impl Owner {
             team: located.team.clone(),
             item: id,
         })?;
-        let policy = RoundPolicy::new(team.merge(), self.parts.settings.config.review());
+        let policy = RoundPolicy::new(team.merge(), self.parts.settings.config_for(team.repo()).review());
         let extra = progress
             .findings()
             .and_then(|ledger| ledger.verification())
@@ -452,7 +452,7 @@ impl Owner {
                 .parts
                 .state
                 .team(&located.team)
-                .map(|team| RoundPolicy::new(team.merge(), self.parts.settings.config.review()))
+                .map(|team| RoundPolicy::new(team.merge(), self.parts.settings.config_for(team.repo()).review()))
                 .ok_or_else(|| OwnerError::LostTeam {
                     team: located.team.clone(),
                 })?;

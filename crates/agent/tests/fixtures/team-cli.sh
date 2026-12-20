@@ -583,6 +583,25 @@ case $action in
     head=$(git rev-parse HEAD)
     result "VERDICT: ${action#*:}\nSUMMARY: commit \`$head\`\nSTATUS: DONE"
     ;;
+  structured-commit-once)
+    # The first investigator run of the home requests changes; every later review, including the verification of a fix
+    # pass, approves and still answers the structured findings protocol.
+    head=$(git rev-parse HEAD)
+    verdict=APPROVE
+    if mkdir "$home/structured-request-once" 2>/dev/null; then verdict=REQUEST_CHANGES; fi
+    report="VERDICT: $verdict\nSUMMARY: commit \`$head\`"
+    verifying=false
+    while IFS= read -r line; do
+      if [[ $line == '# OPEN FINDINGS TO VERIFY' ]]; then verifying=true; fi
+      if [[ $verifying == true && $line =~ ^([0-9]+)\.\ \[ ]]; then
+        report+="\nFINDING ${BASH_REMATCH[1]}: RESOLVED"
+      fi
+    done <<< "$prompt"
+    if [[ $verdict == REQUEST_CHANGES ]]; then
+      report+='\nFINDINGS\n1. [MAJOR] TDD-2 work-1.txt:1 — the case is untested → add coverage\n   CHECK: read work-1.txt'
+    fi
+    result "$report"'\nSTATUS: DONE'
+    ;;
   structured-commit:*|late-structured-commit:*)
     # Commit-link scenarios also answer the structured findings protocol.
     if [[ $action == late-structured-commit:* ]]; then

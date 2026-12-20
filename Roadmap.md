@@ -23,7 +23,8 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 | C — scoped GitHub tokens | agents get read-only GitHub access or none; only the daemon pushes, with its own token | live since 17.12 (`agent_access = "read"`) |
 | D — per-run resource limits | the daemon gives each run its own cgroup (no systemd) with limits of memory, CPU and processes; a run killed by a limit says so | live since 19.12 (PRs #1003, #1005, #1008; `[limits] run_*`) |
 
-- `[control] require_token = true` is live since 01:55 on 20.12, after 8 hours without a stall.
+- `[control] require_token = true` is live since 01:55 on 20.12, and `[verify] census = "nextest"` since 13:47 on 20.12,
+  each after 8 hours without a stall: the isolation steps are complete.
 
 ## Project rules in their own file
 
@@ -35,9 +36,20 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 - machine settings (accounts, programs, disk, sandbox) stay in `agents.toml`;
 - agents may read the file and may not change it;
 - merged: the catalogue of keys (PR #1038); the rules file read at the daemon's start, checked and laid over
-  `agents.toml`, copied for runs, used by the delegation check and `agent debug` (PRs #1040, #1041); a run cannot write
-  it (PR #1042);
-- next: the project keys take effect in the daemon's decisions (features 3–8, in parallel), then the guide (feature 9).
+  `agents.toml`, copied for runs (PRs #1040, #1041); a run cannot write it (PR #1042); the limits, review, merge,
+  publication, findings and security keys, the rules texts of the roles and the build directories per repository
+  (PRs #1044, #1045, #1048, #1049); what the PR size leaves out (PR #1046);
+- in progress: plans, splits, workers and reminders (item 5.1); then the guide (item 9.1);
+- after the merge: team-agents itself moves its project keys from `agents.toml` into `rules/team-agents.toml` with the
+  same values, and one round is watched to its merge.
+
+## Bug fixes: team mqba
+
+- team mqba, started 19:40 on 20.12 from `task-bugs-784-1034-1051.md` (3 items, one PR each), worked by the two
+  DeepSeek 4.1 Flash 1214 members;
+- #784: an approved split is told to the coordinator and to the item's member;
+- #1051: `agentbus` reads task files inside a sandboxed run, where `/` itself cannot be opened.
+- merged: #1034, an answer that accepts "findings 2 and 3" accepts each of them (PR #1054).
 
 # Planned
 
@@ -46,15 +58,6 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 - **The human:** is asked only through question files.
 - **Step-ins are bugs:** every manual step-in needed to keep a team going (`agent say`, `agent resume`, ...) is
   treated as a harness bug.
-
-## Isolation: `require_token` and `census` after D
-
-- each step starts after the previous one is merged, live and has run 8 hours without a stall;
-- everything is off by default and is turned on one by one.
-
-| Step | Task file | Size | What it does |
-|---|---|---|---|
-| next | — | configuration | `[verify] census = "nextest"` turned on, after 8 hours without a stall with `require_token` on |
 
 ## Lifecycle stages of a task (after project rules)
 
@@ -80,6 +83,7 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 | Runs and takeovers | #473, #293, #201, #226, #216 |
 | Rounds | #462, #418, #407, #466, #202, #204, #454 |
 | Questions | #211 (two parts), #298, #199 |
+| Being fixed (team mqba, above) | #784, #1051 |
 | To close after a live check | #509 (PR #693, #701), #847 (a live step check that reuses the warm build), #1007 (PR #1010: an item change gives its worker steps) |
 
 # Future

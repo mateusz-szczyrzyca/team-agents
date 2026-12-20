@@ -80,6 +80,9 @@ Files in `AGENTS_HOME` include:
   other in-run checks read it; do not edit it — edit `agents.toml` and restart the daemon.
 - `run-config/rules/<repo>.toml` — the copies of the repository rules files the daemon wrote at its start; the
   in-run checks read them; do not edit them — edit `rules/<repo>.toml` and restart the daemon.
+- `run-config/rules/<repo>/<name>` — the copies of the rules texts a repository names in `[repo.prompts]`, written at
+  the daemon's start together with the rules file; do not edit them — edit the files under `rules/<repo>/` and restart
+  the daemon.
 - `verify/<task>/` — the checkouts the step checks and gates of a task run in (see "The gate"): one directory per gate, `verify/<task>/<n>/<task>/`, and one per check, `verify/<task>/check-<pid>-<n>/<task>/`. The daemon removes them when the check has ended, and the task's verify directory together with its build directory when the task is done, stopped or failed; it also removes at its start the checkouts a previous daemon left behind.
 - `verify/census/` — the cached test listings of the round check, `verify/census/<commit>.json` (see "The gate"); a cache, kept for later rounds.
 
@@ -822,18 +825,28 @@ repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
 **Project rules.** A repository may have its own rules file, `AGENTS_HOME/rules/<repo>.toml`. The daemon reads the
 rules files at its start, validates them strictly and builds each repository's effective configuration by laying them
 over `agents.toml` key by key; a home without `rules/` behaves as before. A change takes effect when the daemon is
-restarted. The `[repo]` keys take effect through the global configuration, `[plan] check_refuse` takes effect in
-`_delegation-check` for a plan in that repository's worktree, the `[limits]` project keys, `[restart] session` and
-`[session] max_context` take effect for the repository's teams, tasks and runs, and the project keys of `[plan]`,
-`[split]`, `[workers]` (everything but `judge_last` and `poor_percent`), `[replacement]` (everything but `agents`,
-`limit_retries` and `limit_wait_minutes`), `[commit_reminder]`, `[serena]` and `[investigations]` are read for the
-repository a decision is made for: the checklist wait, the pool wait and the workers' run bound of its team, its
-automatic worker steps and gate triage, its replacement policy and plan bounces, its split limits, its reminders and
-the answer deadline of its investigations. The keys the rules table of
-[`docs/rules-keys.md`](docs/rules-keys.md) keeps machine-wide are still only for `agents.toml`. A sandboxed run in
-`writes` or `full` mode cannot create, change or remove files
-under `rules/` or `run-config/rules/`, even when `[sandbox] extra_writable` names them; in `full` mode it can read the
-copies under `run-config/rules/` but not `rules/`. See [`docs/configuration.md`](docs/configuration.md#project-rules).
+restarted. A repository may also name its developer and reviewer rules texts in `[repo.prompts]` (`developer_rules`
+and `reviewer_rules`, or `[repos.<repo>.prompts]` in `agents.toml`): bare file names under `rules/<repo>/` whose texts
+replace the built-in developer rules for that repository's developer roles, investigators and security checker, and
+the built-in review rules for its reviewers. The texts are passed through verbatim, never rendered as templates; the
+daemon copies them to `run-config/rules/<repo>/` at its start and refuses to start when a named file is missing or not
+UTF-8; repositories without the table keep the built-in texts. The `[repo]` keys take effect through the global
+configuration, the `[repo] build_dirs` key takes effect in the worktree cleanup of that repository's tasks (when a round
+closes and on low disk), `[plan] check_refuse` takes effect in `_delegation-check` for a plan in that repository's
+worktree, the `[review]`, `[merge]`, `[publish]`, `[findings]` and project keys of `[security]` (`check`, `paths` and
+`document`) take effect in daemon decisions for that repository's teams, and the `[limits]` project keys, `[restart]
+session` and `[session] max_context` take effect for the repository's teams, tasks and runs: rounds, lead shifts, idle
+teams and runs, wake-ups, shares, turn limits, restarts, session bounds, `max_turns`, and the dashboard and `agent
+status` lead-shift display. The project keys of `[plan]`, `[split]`, `[workers]` (everything but `judge_last` and
+`poor_percent`), `[replacement]` (everything but `agents`, `limit_retries` and `limit_wait_minutes`),
+`[commit_reminder]`, `[serena]` and `[investigations]` are read for the repository a decision is made for: the
+checklist wait, the pool wait and the workers' run bound of its team, its automatic worker steps and gate triage, its
+replacement policy and plan bounces, its split limits, its reminders and the answer deadline of its investigations.
+Security checker selection from `[security] agents` stays machine-wide, and a repository without a rules file keeps the
+global defaults in `agents.toml`. The keys the rules table of [`docs/rules-keys.md`](docs/rules-keys.md) keeps
+machine-wide are still only for `agents.toml`. A sandboxed run in `writes` or `full` mode cannot create, change or
+remove files under `rules/` or `run-config/rules/`, even when `[sandbox] extra_writable` names them; in `full` mode it
+can read the copies under `run-config/rules/` but not `rules/`. See [`docs/configuration.md`](docs/configuration.md#project-rules).
 
 **`AGENTS_PROMPTS_DIR`.** An optional absolute path to the directory of the prompt files, read by `agent daemon`,
 `agent guard-commit` and `agent checkpoints`. When unset or empty, it defaults to `$AGENTS_HOME/prompts`; a relative
@@ -1744,7 +1757,7 @@ The briefing also has a section **The pull request and its review**, built from 
 
 The briefing opens, after its first paragraph, with **the last checkpoint** of the task's round, told as `agent checkpoints --show` tells it (what is to be done, what is done per requirement, what is left), and the line "This is where the work stands. Go on from it: do what is left, do not do again what is done." It is the task's own newest checkpoint of the round, or the round's newest when the task has none; a change of holder, and the end of a run that left the worktree as the checkpoint before it kept it, are skipped, because they tell the same work as the checkpoint before them. A round with no checkpoint says `No checkpoint yet.` The snapshot of the briefing is the snapshot of that checkpoint when the worktree is as the checkpoint kept it (the same head and the same tree): no new snapshot reference is made, and the briefing still names the checkpoint. A worktree changed since gets a new snapshot. Every new holder's first prompt is this briefing, from the last checkpoint: `agent renew`, an agent that was busy elsewhere and is replaced, a failed member, a round the round limit cut (`round_overdue`: the commits that were never pushed are under "What is done", and the plan's steps that are not done and the line `commit what is finished, run the gate and hand the round over` under "What is left"), a new session after the daemon or the machine went down, and a session that ended three times without a status. A lead that is given the work of a member is told the same checkpoint in a section of its own, "Where the member's work stands". A history that cannot be read fails the start of the new session, with the error of the runs, as before.
 
-Build directories (`target/`) are released when a round closes, except for a task that another open round of the team still holds (the lead holds every open round): its directory stays, and the lead's goes with the team's last round. They are also released when a reviewer finishes while free disk space is below `disk.low_free_gb` (default `100`), logging `build_directory_removed`. Only `target/` within harness worktrees is ever removed. Free disk space is continuously tracked: below `disk.low_free_gb`, a notification lists the five largest worktrees and `agent status` reports the free space; below `disk.min_free_gb` (default `20`), `agent run` is refused with cleanup guidance, open rounds wait with a single notification, and waiting rounds resume automatically once free space is restored.
+Build directories (`target/` by default, or the relative directories named by `[repo] build_dirs` of the repository's rules file — each a relative path with no `..`, `[]` removes nothing) are released when a round closes, except for a task that another open round of the team still holds (the lead holds every open round): its directory stays, and the lead's goes with the team's last round. They are also released when a reviewer finishes while free disk space is below `disk.low_free_gb` (default `100`), logging `build_directory_removed`. Only the configured build directories within harness worktrees are ever removed; symbolic links in their paths are refused. Free disk space is continuously tracked: below `disk.low_free_gb`, a notification lists the five largest worktrees and `agent status` reports the free space; below `disk.min_free_gb` (default `20`), `agent run` is refused with cleanup guidance, open rounds wait with a single notification, and waiting rounds resume automatically once free space is restored.
 
 `agent run` also refuses an agent named as the coordinator or a member (or the agent of a solo task) whose account is held by `hold_at` or paused after a provider's refusal until later than `[replacement] limit_wait_minutes` from now. The refusal names the agent, its account and the end of the hold; choose another agent. A shorter hold is accepted: the task waits for it.
 
@@ -2696,9 +2709,10 @@ header, this file, measured **Size** and recorded **Gate**, and the tests change
 at publication, after a fix pass and while the PR is open, including when only this file changes. Edit the file
 rather than the description on GitHub; manual body edits are replaced. A missing or empty file does not hold a
 round: the description says the lead supplied none. Size and Gate headings in the contribution are removed.
-Size follows PR-1 at the published commit, excluding its default test paths and every file matched by the
-repository's `[checks] test_paths`. For sibling Rust test modules, add `"*_tests.rs"` to that list. Without
-`[checks]`, or with an empty list, the count uses the PR-1 defaults. Gate names that commit, finish time, outcome and log;
+Size follows PR-1 at the published commit, leaving out every file matched by the repository's
+`[repos.NAME] size_exclude` (default: the PR-1 patterns `*Cargo.lock`, `*.snap`, `**/tests/`, `tests.rs`,
+`**/benches/`, which may also be set in `[repo]` of `rules/<repo>.toml`) and by `[checks] test_paths`. For sibling
+Rust test modules, add `"*_tests.rs"` to `test_paths`. Gate names that commit, finish time, outcome and log;
 a pass following a failed gate at the same commit is identified as a second run.
 
 Review and verification requests carry the gate record of the reviewed commit: the one that a task of the team (the

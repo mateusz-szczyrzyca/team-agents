@@ -9,6 +9,42 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.405.0 — 20.12.2026 — PR #1054
+
+### Bug fixes
+- [agent] An answer that accepts "findings 2 and 3" (or "findings 2, 3", "findings 2-3") now accepts each of them; before, only "finding N" or "#N" named a finding and the lead's ACCEPTED answer was refused.
+
+## agent 0.404.0 · agent-core 0.338.0 · agent-runtime 0.279.0 — 20.12.2026 — PR #1046
+
+### New features
+- [agent] [agent-core] [agent-runtime] A repository's rules can set `size_exclude` in `[repo]` (or `[repos.<repo>]` in `agents.toml`) to choose the path patterns left out of the pull request size count shown in the description, in addition to `[checks] test_paths`.
+
+### Configuration
+- [agent] [agent-core] [agent-runtime] new: `[repos.<repo>] size_exclude` (also `[repo] size_exclude` in `rules/<repo>.toml`; default `["*Cargo.lock", "*.snap", "**/tests/", "tests.rs", "**/benches/"]`) — path patterns left out of the pull request size count, in addition to `[repos.<repo>.checks] test_paths`.
+
+## agent 0.403.0 · agent-core 0.337.0 · agent-runtime 0.278.0 — 20.12.2026 — PR #1049
+
+### New features
+- [agent] [agent-core] [agent-runtime] A repository can choose the directories of a worktree that the cleanup removes in `[repo] build_dirs` of `rules/<repo>.toml` (or `[repos.<repo>]` in `agents.toml`): each a relative path with no `..`; the default keeps `["target"]`, and `[]` removes nothing.
+
+### Configuration
+- [agent-core] new: `[repo] build_dirs` (also `[repos.<repo>]` in `agents.toml`; default `["target"]`) — relative directories of a worktree that the round-close and low-disk cleanup removes; each a relative path with no `.` or `..` segment; `[]` removes nothing.
+
+## agent 0.402.0 · agent-core 0.336.0 · agent-runtime 0.277.0 — 20.12.2026 — PR #1048
+
+### New features
+- [agent] [agent-core] [agent-runtime] A repository can name its developer and reviewer rules texts in `[repo.prompts]` of `rules/<repo>.toml`: `developer_rules` and `reviewer_rules` are file names under `rules/<repo>/`, passed to the developer roles (investigators and the security checker included) and reviewers verbatim without template rendering; absent keys keep the built-in texts.
+- [agent] [agent-runtime] The daemon copies the named rules texts into `run-config/rules/<repo>/` at its start and refuses to start when a named file is missing or not UTF-8.
+
+### Configuration
+- [agent-core] new: `[repo.prompts] developer_rules` (also `[repos.<repo>.prompts]` in `agents.toml`; default: built-in developer rules) — bare file name under `rules/<repo>/` whose text replaces the developer rules for the repository's developer roles, investigators and security checker.
+- [agent-core] new: `[repo.prompts] reviewer_rules` (also `[repos.<repo>.prompts]` in `agents.toml`; default: built-in review rules) — bare file name under `rules/<repo>/` whose text replaces the review rules for the repository's reviewers.
+
+## agent 0.401.0 — 20.12.2026 — PR #1045
+
+### New features
+- [agent] Review, merge, publication, findings and security decisions of a team use the effective configuration of its repository from `rules/<repo>.toml`: the keys of `[review]`, `[merge]`, `[publish]`, `[findings]` and the project keys of `[security]` (`check`, `paths` and `document`) can differ per repository; `[security] agents` stays machine-wide and a repository without a rules file keeps the settings in `agents.toml`.
+
 ## agent 0.400.0 · agent-runtime 0.276.0 · agent-web 0.153.0 — 20.12.2026 — PR #1044
 
 ### New features

@@ -171,7 +171,7 @@ impl Owner {
             .into_iter()
             .filter(|subject| !matches!(subject, Subject::Commit { .. }))
             .collect();
-        let policy = ChecksPolicy::new(self.parts.settings.config.review());
+        let policy = ChecksPolicy::new(self.parts.settings.config_for(&lead.repo).review());
         let checking = Checking::after(record.passes_of(reviewing.items));
         let step = checking.conclude_with_commits(&issues, &refused, CommitsLeft::asking(settled.ask.len()), policy);
         log_decision(

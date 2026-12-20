@@ -504,7 +504,11 @@ async fn merge_conflict_text(
             if investigation.is_some_and(|record| record.answered) {
                 passes.to_string()
             } else {
-                ctx.settings.config.merge().conflict_passes.to_string()
+                ctx.settings
+                    .config_for(found.team.repo())
+                    .merge()
+                    .conflict_passes
+                    .to_string()
             },
         )?;
     let text = match conflict {
@@ -697,7 +701,7 @@ async fn fix_pass_text(
     let Some(asked) = progress.fix_passes().last() else {
         return Ok(None);
     };
-    let findings = findings_block(ctx, texts, progress, asked, pr.number).await?;
+    let findings = findings_block(ctx, texts, found.team.repo(), progress, asked, pr.number).await?;
     keep_findings_file(&protected, &findings_file, &findings).await;
     if let Some(correction) = progress
         .findings()
@@ -728,7 +732,14 @@ async fn fix_pass_text(
     let values = Variables::new()
         .with("pr", pr.number.to_string())?
         .with("pass", passes.to_string())?
-        .with("passes", ctx.settings.config.review().fix_passes.to_string())?
+        .with(
+            "passes",
+            ctx.settings
+                .config_for(found.team.repo())
+                .review()
+                .fix_passes
+                .to_string(),
+        )?
         .with("branch", branch.as_str())?
         .with("findings", findings)?;
     let text = texts
@@ -773,6 +784,7 @@ fn render_member_fix(
 async fn findings_block(
     ctx: &Context<'_>,
     texts: &AutopilotPrompts,
+    repo: &RepoName,
     progress: &ItemProgress,
     asked: &agent_core::state::FixPass,
     pr: PrNumber,
@@ -780,7 +792,9 @@ async fn findings_block(
     // The reports of the review pass that asked for this pass were kept under the number of the passes before it.
     let kept = count(progress.completed_review_passes().saturating_sub(1));
     let mut findings = vec![super::findings::open_text(texts, progress.findings())?];
-    if ctx.settings.config.review().second_opinion() == agent_core::review_response::opinion::Permission::Enabled {
+    if ctx.settings.config_for(repo).review().second_opinion()
+        == agent_core::review_response::opinion::Permission::Enabled
+    {
         findings.push(texts.render(AutopilotPrompt::ReviewOpinionOffer, &Variables::new())?);
     }
     findings.extend(reports_of(ctx, texts, &asked.requested_by, pr, kept).await?);
@@ -806,7 +820,7 @@ pub(super) async fn keep_response_findings(
     if let Some((progress, _, pr)) = fixing_item(found)
         && let Some(asked) = progress.fix_passes().last()
     {
-        let findings = findings_block(ctx, texts, progress, asked, pr.number).await?;
+        let findings = findings_block(ctx, texts, found.team.repo(), progress, asked, pr.number).await?;
         let passes = progress.completed_review_passes();
         let protected = ctx
             .home
@@ -896,7 +910,7 @@ pub(super) async fn ask_human(
                 .and_then(|id| team.item(*id))
                 .and_then(|item| item.findings())
                 .and_then(|ledger| ledger.verification())
-                .map_or(1, |_| ctx.settings.config.review().fix_passes)
+                .map_or(1, |_| ctx.settings.config_for(found.team.repo()).review().fix_passes)
                 .to_string(),
         )?
         .with("findings", findings.join("\n\n"))?

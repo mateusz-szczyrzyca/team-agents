@@ -7,12 +7,13 @@ The Rust `agent` (see [`architecture.md`](architecture.md)) reads the configurat
 |---|---|---|
 | `agents.toml` | which agents and investigators exist, how they are run, limits, identity, notifications, the dashboard, the repositories | no secrets; [`config/agents.example.toml`](../config/agents.example.toml) is the template to copy |
 | `rules/<repo>.toml` | optional project keys laid over `[repos.<repo>]` and the project sections of `agents.toml` | one file per configured repository; see [Project rules](#project-rules) |
+| `rules/<repo>/` | optional rules texts named by `[repo.prompts]` in `rules/<repo>.toml` | bare file names; used verbatim and copied to `run-config/rules/<repo>/` |
 | `secrets.toml` | the GitHub token and the environment variables of the processes the harness starts | mode `0600`, never logged, never shown in an error |
 
-At its start the daemon copies the exact text of `agents.toml` it loaded to `run-config/agents.toml` and every rules
-file to `run-config/rules/<repo>.toml`; the commit guard and the other in-run checks read those copies, so an editor's
-save of `agents.toml` or of a rules file cannot take it away. Do not edit them — edit the files in `AGENTS_HOME` and
-restart the daemon.
+At its start the daemon copies the exact text of `agents.toml` it loaded to `run-config/agents.toml`, every rules file
+to `run-config/rules/<repo>.toml` and the rules texts named in `[repo.prompts]` to `run-config/rules/<repo>/<name>`;
+the commit guard and the other in-run checks read those copies, so an editor's save of `agents.toml` or of a rules
+file cannot take it away. Do not edit them — edit the files in `AGENTS_HOME` and restart the daemon.
 
 This page is the reference for these configuration files, and lists the decisions in them that are expensive to change
 once installations exist (the last section). It describes [`agent-core`](../crates/agent-core/src/config.rs), which
@@ -42,24 +43,43 @@ The old `agents.conf` (a Bash file) is not read, converted or kept compatible. T
 
 A repository may have a rules file, `AGENTS_HOME/rules/<repo>.toml`, where `<repo>` is a `[repos.<repo>]` table of
 `agents.toml`; it is optional, a home without `rules/` behaves as before, and it holds only the project keys of
-[`rules-keys.md`](rules-keys.md) (`[repo]`, `[repo.checks]`, `[repo.release]` for `[repos.<repo>]`).
-`Config::for_repos` validates both files strictly, refuses unknown, machine-wide, twice-set or invalid keys naming
-`rules/<repo>.toml` and the key, and returns global and per-repository effective configs. The daemon reads the rules
-files at its start with `agents.toml`; a change takes effect when the daemon is restarted. It copies them to
-`run-config/rules/<repo>.toml` for the in-run commands (`load_config` reads those copies first and falls back to
-`rules/` when they are absent, as from an older daemon). A non-`.toml` entry in `rules/` is ignored and logged; a
-rules file that is not UTF-8 or over the size limit is refused like `agents.toml`. The daemon's global configuration
-has each `[repo]` laid over `[repos.<repo>]`, and the effective configuration of a repository also has its project
-sections; `Settings::config_for` returns the effective configuration of one repository. The `[repo]` keys take
-effect through the global configuration, `[plan] check_refuse` takes effect in `_delegation-check` for a plan in
-that repository's worktree, the `[limits]` project keys, `[restart] session` and `[session] max_context` take effect
-for the repository's teams, tasks and runs, and the project keys of `[plan]`, `[split]`, `[workers]` (everything but
-`judge_last` and `poor_percent`), `[replacement]` (everything but `agents`, `limit_retries` and `limit_wait_minutes`),
-`[commit_reminder]`, `[serena]` and `[investigations]` are read for the repository a decision is made for —
-see [`rules-keys.md`](rules-keys.md) for which sites and which keys, with the Machine-wide keys left for
-`agents.toml`. `agent debug` copies `agents.toml` and every `rules/*.toml` file raw into its bundle; the bundle's summary still
-parses `agents.toml` alone and ignores rules files. A sandboxed run in `writes` or `full` mode cannot create, change
-or remove files under `rules/` or `run-config/rules/`, even when `[sandbox] extra_writable` names them; in `full` mode
+[`rules-keys.md`](rules-keys.md) (`[repo]`, `[repo.checks]`, `[repo.release]` and `[repo.prompts]` for
+`[repos.<repo>]`). `Config::for_repos` validates both files strictly, refuses unknown, machine-wide, twice-set or
+invalid keys naming `rules/<repo>.toml` and the key, and returns global and per-repository effective configs. The
+daemon reads the rules files at its start with `agents.toml`; a change takes effect when the daemon is restarted. It
+copies them to `run-config/rules/<repo>.toml` for the in-run commands (`load_config` reads those copies first and
+falls back to `rules/` when they are absent, as from an older daemon). A non-`.toml` entry in `rules/` is ignored and
+logged, and a directory such as `rules/<repo>/` is skipped; a rules file that is not UTF-8 or over the size limit is
+refused like `agents.toml`.
+
+A repository may also name its developer and reviewer rules texts in `[repo.prompts]` (or
+`[repos.<repo>.prompts]` in `agents.toml`, not both): `developer_rules` and `reviewer_rules` are bare file names of
+text files under `rules/<repo>/`, with letters, digits, `.`, `_` and `-`, not `.` or `..`. The developer rules text is
+given verbatim to the repository's developer roles — solo, coordinator, member and worker, and also investigators and
+the security checker — and the reviewer rules text verbatim to its reviewers; absent keys keep the built-in catalog
+texts (`agent/rust-developer.md`, `worker-agent/rust-developer.md`, `investigator/rust-developer.md` or
+`investigator/code-review.md` by role and tier). The named texts are passed through as they are, never rendered as
+templates, so `{{...}}` stays literal. The daemon reads them at its start, copies them to
+`run-config/rules/<repo>/<name>` together with the rules file, and removes stale copies; a named file that is missing,
+not UTF-8 or over the size limit refuses the daemon start, naming the repository, key and file.
+
+The daemon's global configuration has each `[repo]` laid over `[repos.<repo>]`, and the effective configuration of a
+repository also has its project sections; `Settings::config_for` returns the effective configuration of one repository.
+Today the `[repo]` keys take effect through the global configuration, the `[repo] build_dirs` key takes effect in the
+worktree cleanup of that repository's tasks (when a round closes and on low disk), `[plan] check_refuse` takes effect in
+`_delegation-check` for a plan in that repository's worktree, the `[review]`, `[merge]`, `[publish]`, `[findings]` and
+project keys of `[security]` (`check`, `paths` and `document`) take effect in daemon decisions for that repository's
+teams, and the `[limits]` project keys, `[restart] session` and `[session] max_context` take effect for the
+repository's teams, tasks and runs (rounds, lead shifts, idle teams and runs, wake-ups, shares, turn limits, restarts,
+session bounds, `max_turns`, and the dashboard and `agent status` lead-shift display). The project keys of `[plan]`,
+`[split]`, `[workers]` (everything but `judge_last` and `poor_percent`), `[replacement]` (everything but `agents`,
+`limit_retries` and `limit_wait_minutes`), `[commit_reminder]`, `[serena]` and `[investigations]` are read for the
+repository a decision is made for — see [`rules-keys.md`](rules-keys.md) for which sites and which keys. Security
+checker selection from `[security] agents` stays machine-wide, and a repository without a rules file keeps the global
+defaults in `agents.toml`. `agent debug` copies `agents.toml` and every `rules/*.toml` file raw into its bundle; the
+bundle's summary still parses `agents.toml` alone and ignores rules files. A sandboxed run in `writes` or `full` mode
+cannot create, change or remove files under `rules/` or `run-config/rules/`, even when `[sandbox] extra_writable` names
+them; in `full` mode
 it can read the copies under `run-config/rules/` but not `rules/`.
 
 ## `agents.toml`
@@ -618,11 +638,28 @@ The name is the repository's name as GitHub names it (`team-agents`; letters, di
 | `base_branch` | required in the effective configuration | the branch pull requests are made against; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml` |
 | `gate` | required in the effective configuration | an array — a program and its arguments, never a shell line — that must pass before a pull request is opened; run by `agent gate` in the task's worktree, with the `PATH` of `[binaries] agent_path`; the tests step of each gate takes the machine's test lock, so those tests run one at a time on the machine (see `gates_at_once`); may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml` |
 | `gate_timeout_minutes` | `30` | the gate is stopped, with everything it started, and counts as failed after this long; neither the time it waits for the gates asked before it nor the time it waits in line for the machine's test lock counts |
+| `build_dirs` | `["target"]` | the directories of a worktree that the cleanup removes when a round closes or a reviewer finishes while free disk space is below `disk.low_free_gb`; each a relative path with no `.` or `..` segment, written with `/` (`["dist", "packages/app/dist"]`); `[]` removes nothing; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml` |
 | `gates_at_once` | `1` | how many gates of different tasks run at once (1 to 3); the tests step of each still waits for the machine's test lock, so the others build and lint meanwhile; two gates of one task never run at once |
 | `publication` | `"integration"` | how the items of a team are published: `"integration"` (member work goes through the coordinator's integration branch, as now) or `"per-item"` (every item from its holder's own branch, as a pull request of its own). Read when a team is created; a running team keeps its mode. |
+| `size_exclude` | `["*Cargo.lock", "*.snap", "**/tests/", "tests.rs", "**/benches/"]` | the path patterns left out of the pull request size count (A-11), in addition to `[repos.NAME.checks] test_paths`; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml` |
 
 A repository the file does not list has no entry (`Config::repo` returns `None`); the commands that need one refuse,
 naming it.
+
+### `[repos.NAME.prompts]`
+
+Optional table that replaces the built-in rules texts of one repository; every key is also accepted in `[repo.prompts]`
+of `rules/<repo>.toml`. Each value names a text file under `AGENTS_HOME/rules/<repo>/`: 1 to 255 bytes of ASCII
+letters, digits, `.`, `_` and `-`, not `.` or `..` (a bare file name, never a path). The file's text is passed to the
+roles verbatim, not rendered as a template.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `developer_rules` | built-in developer rules | file under `rules/<repo>/` whose text replaces the developer rules for the repository's solo, coordinator, member, worker, investigator and security-checker runs |
+| `reviewer_rules` | built-in review rules | file under `rules/<repo>/` whose text replaces the review rules for the repository's reviewers |
+
+A repository without the table, or without one key, keeps the built-in texts. The daemon copies the named files to
+`run-config/rules/<repo>/` at its start and refuses to start when a named file is missing, not UTF-8 or too large.
 
 ### `[repos.NAME.checks]`
 
@@ -633,7 +670,7 @@ names a repository or its layout: these lists are all it has.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `test_paths` | `[]` | the test files, also excluded from the size of a round in addition to the PR-1 defaults. The example includes `*_tests.rs` for sibling Rust test modules; the default stays `[]`. A round may add lines to one; changing one that exists other than by added lines (its mode too), removing it or renaming it is for the human to allow |
+| `test_paths` | `[]` | the test files, also excluded from the size of a round in addition to `[repos.NAME] size_exclude`. The example includes `*_tests.rs` for sibling Rust test modules; the default stays `[]`. A round may add lines to one; changing one that exists other than by added lines (its mode too), removing it or renaming it is for the human to allow |
 | `code_paths` | `[]` | the production code. A round that changes it has to add a line to a test file (or say in a commit `Test-First: not possible — <reason>`) |
 | `protected_paths` | `[]` | the files that judge a round: the gate's scripts, lint and CI configuration, the repository's rules. Changing one is for the human to allow |
 | `versioned_dirs` | `[]` | the directories that are versioned crates, as path patterns (`["crates/*"]`); `[]` switches the version rule off. A directory with a `Cargo.toml` whose `[package]` has a line `version = "X.Y.Z"` is a versioned crate. A round that changes a file of it other than a test (`test_paths`) and its `Cargo.toml` has to leave its version at the merge base's with the minor + 1 and the patch 0 (major unchanged) — or the target branch tip's, when that one is newer; a round that changes its version and nothing else in it but tests is sent back too. Both go back to the team, never to the human as a question, like a lint suppression. The versions are read with `git show` at the merge base, at the tip of the target branch and at the head; a directory with no `Cargo.toml`, or one that inherits its version, is left alone |
