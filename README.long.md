@@ -822,9 +822,15 @@ repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
 **Project rules.** A repository may have its own rules file, `AGENTS_HOME/rules/<repo>.toml`. The daemon reads the
 rules files at its start, validates them strictly and builds each repository's effective configuration by laying them
 over `agents.toml` key by key; a home without `rules/` behaves as before. A change takes effect when the daemon is
-restarted. Today the `[repo]` keys take effect through the global configuration, and `[plan] check_refuse` takes effect
-in `_delegation-check` for a plan in that repository's worktree; the other project keys are accepted and validated but
-not used by daemon decisions yet. A sandboxed run in `writes` or `full` mode cannot create, change or remove files
+restarted. The `[repo]` keys take effect through the global configuration, `[plan] check_refuse` takes effect in
+`_delegation-check` for a plan in that repository's worktree, and the project keys of `[plan]`, `[split]`,
+`[workers]` (everything but `judge_last` and `poor_percent`), `[replacement]` (everything but `agents`,
+`limit_retries` and `limit_wait_minutes`), `[commit_reminder]`, `[serena]` and `[investigations]` are read for the
+repository a decision is made for: the checklist wait, the pool wait and the workers' run bound of its team, its
+automatic worker steps and gate triage, its replacement policy and plan bounces, its split limits, its reminders and
+the answer deadline of its investigations. The keys the rules table of
+[`docs/rules-keys.md`](docs/rules-keys.md) keeps machine-wide are still only for `agents.toml`. A sandboxed run in
+`writes` or `full` mode cannot create, change or remove files
 under `rules/` or `run-config/rules/`, even when `[sandbox] extra_writable` names them; in `full` mode it can read the
 copies under `run-config/rules/` but not `rules/`. See [`docs/configuration.md`](docs/configuration.md#project-rules).
 

@@ -534,10 +534,7 @@ async fn local_config(home: &Home) -> Result<Option<Config>, RunError> {
     };
     Config::from_toml_str(&file.text)
         .map(Some)
-        .map_err(|source| RunError::Config {
-            path: path.to_owned(),
-            source,
-        })
+        .map_err(|source| RunError::Config { path, source })
 }
 
 /// The `[limits]` and `[replacement]` of `repo`: its rules file laid over `agents.toml`; the defaults when there is

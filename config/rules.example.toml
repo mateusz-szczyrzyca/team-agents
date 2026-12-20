@@ -1,5 +1,61 @@
 # rules/<repo>.toml — project keys for one repository: copy to $AGENTS_HOME/rules/<repo>.toml.
+# The file's name is the `team-agents`-like name of a `[repos.<repo>]` table of `agents.toml`; a rules file
+# without such a table is refused. Everything below is commented out: uncomment what the project needs.
 # The daemon reads the rules files at its start and copies them to $AGENTS_HOME/run-config/rules/ for in-run
 # checks; a change takes effect when the daemon is restarted.
+
 # [repo]
 # gate = ["make", "gate"]
+# base_branch = "main"
+# publication = "per-item"
+# gate_timeout_minutes = 30
+
+# [repo.checks]
+# test_paths = ["tests/"]
+# code_paths = ["src/"]
+# commit_guard = true
+
+# The plan: whose runs keep a plan, how many send-backs, and the command checks of the steps.
+# [plan]
+# roles = ["solo", "member", "coordinator"]
+# bounces = 3
+# check_seconds = 120
+# check_refuse = ["agent gate", "make gate"]
+
+# Automatic coordinator proposal policy.
+# [split]
+# part_limit = 1500
+# corrections = 2
+# unit = "lines"
+
+# The pool workers. Every key here may be set, except judge_last and poor_percent, which are machine-wide.
+# [workers]
+# tries = 2
+# seconds = 0
+# wait_seconds = 600
+# steps_per_task = 2
+# step_wait_minutes = 30
+# gate_triage = false
+# checklist_minutes = 15
+
+# How a task whose runs went bad is kept going. agents, limit_retries and limit_wait_minutes are machine-wide.
+# [replacement]
+# new_sessions = 1
+# replacements = 1
+# mode = "auto"
+# rejections = 5
+# busy_after = 300
+
+# The reminder to commit, the Serena reminder and the investigations of the repository.
+# [commit_reminder]
+# lines = 300
+# minutes = 30
+# cut_after = 20
+# context_percent = 80
+
+# The Serena reminder of a run that used Serena.
+# [serena]
+# remind_after = 40
+
+# [investigations]
+# answer_minutes = 30
