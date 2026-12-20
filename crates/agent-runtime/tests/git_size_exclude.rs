@@ -319,6 +319,21 @@ mod size_exclude {
     }
 
     #[tokio::test]
+    async fn a_rename_from_an_excluded_path_to_a_quoted_unicode_path_with_five_added_lines_counts_five() {
+        let (temp, handle, _) = fixture();
+        write(temp.path(), "tests/foo.rs", 30);
+        let base = commit(temp.path());
+        std::fs::create_dir_all(temp.path().join("src")).unwrap();
+        std::fs::rename(temp.path().join("tests/foo.rs"), temp.path().join("src/é.rs")).unwrap();
+        let mut content = "line\n".repeat(30);
+        content.push_str(&"added\n".repeat(5));
+        std::fs::write(temp.path().join("src/é.rs"), content).unwrap();
+        let head = commit(temp.path());
+        let count = handle.pull_request_size(&Revision::Commit(base), &head).await.unwrap();
+        assert_eq!(count, 5);
+    }
+
+    #[tokio::test]
     async fn a_rename_to_a_quoted_included_path_with_escapes_is_counted() {
         let (temp, handle, _) = fixture();
         write(temp.path(), "tests/old.rs", 30);
