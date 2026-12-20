@@ -9,6 +9,14 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.334.0 — 20.12.2026 — PR #1040
+
+### New features
+- [agent-core] The configuration parser validates a repository's rules file (`AGENTS_HOME/rules/<repo>.toml`) and lays it over `agents.toml` key by key, keeping one effective configuration per repository; the daemon does not read `rules/` at runtime yet.
+
+### Configuration
+- [agent-core] changed: in the effective configuration, `[repos.NAME] base_branch` and `gate` may come from either `agents.toml` or `[repo]` of `rules/<repo>.toml`; a key set in both files is refused, and a key set in neither is refused as before (the daemon does not read `rules/` yet).
+
 ## agent 0.398.0 · agent-core 0.333.0 — 20.12.2026 — PR #1036
 
 ### New features
