@@ -2086,3 +2086,85 @@ async fn the_holders_next_step_goes_out(
 }
 
 mod github_access;
+
+/// A bus program that answers `helper_work` with step 1.1, `check` and no files.
+fn work_bus(dir: &Path, check: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let program = dir.join("bus");
+    let work = serde_json::json!({"step": "1.1", "check": check, "files": Vec::<String>::new()});
+    std::fs::write(&program, format!("#!/bin/sh\ncat <<'WORK'\n{work}\nWORK\n")).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    program
+}
+
+#[tokio::test]
+async fn a_request_check_reads_a_commit_by_the_check_seconds_of_its_repository() {
+    use crate::daemon::owner::repo_rules_tests::two_repos_with_bus;
+    use crate::fixtures::team_id;
+    use agent_runtime::worker_request::Pending;
+
+    // Rule: `[plan] check_seconds = 0` in the rules of `team-agents` runs no command of a request's check, so that
+    // check reads no commit of the worker. The global limit of 60 seconds of `other` runs the command, which does.
+    let scratch = tempfile::tempdir().unwrap();
+    let program = work_bus(scratch.path(), "test -f result");
+    let daemon = two_repos_with_bus("[plan]\ncheck_seconds = 0\n", Some(&program));
+    let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+    std::fs::write(
+        daemon.home.config_file(),
+        config.replace("[plan]", "[plan]\ncheck_seconds = 60"),
+    )
+    .unwrap();
+    let (owner, _sinks) = daemon.bare_owner().await;
+
+    let ours = owner.gather_request(&a_matching_pending(), None).await;
+    assert!(
+        matches!(ours, super::Gathered::Check(..)),
+        "the check of team-agents runs no command, so it reads no commit"
+    );
+    let theirs = owner
+        .gather_request(
+            &Pending {
+                team: team_id(1),
+                ..a_matching_pending()
+            },
+            None,
+        )
+        .await;
+    assert!(
+        !matches!(theirs, super::Gathered::Check(..)),
+        "the check of other runs its command, which needs the commit of the worker"
+    );
+}
+
+#[tokio::test]
+async fn a_request_check_is_refused_by_the_refused_commands_of_its_repository() {
+    use crate::daemon::owner::repo_rules_tests::two_repos_with_bus;
+
+    // Rule: `[plan] check_refuse = ["test"]` in the rules of `team-agents` refuses the check `test -f result` of its
+    // requests. The global limit is 0 seconds, so nothing else would stop the check: only the refusal makes it fail.
+    let scratch = tempfile::tempdir().unwrap();
+    let program = work_bus(scratch.path(), "test -f result");
+    let daemon = two_repos_with_bus("[plan]\ncheck_refuse = [\"test\"]\n", Some(&program));
+    let config = std::fs::read_to_string(daemon.home.config_file()).unwrap();
+    std::fs::write(
+        daemon.home.config_file(),
+        config.replace("[plan]", "[plan]\ncheck_seconds = 0"),
+    )
+    .unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let pending = a_matching_pending();
+    let super::Gathered::Check(checked, step, text) = owner.gather_request(&pending, None).await else {
+        panic!("a check that runs no command needs no commit");
+    };
+    let task_dir = daemon.home.task_dir(&crate::fixtures::task(2));
+    std::fs::create_dir_all(&task_dir).unwrap();
+
+    owner.start_request_check(&task_dir, pending, checked, step, text, None);
+    let (_, found) = owner.request_checks.join_next_with_id().await.unwrap().unwrap();
+
+    assert_eq!(found.outcome, CheckOutcome::Failed, "{found:?}");
+    assert!(
+        found.reason.as_deref().is_some_and(|reason| reason.contains("refused")),
+        "{found:?}"
+    );
+}

@@ -1442,3 +1442,32 @@ async fn the_seconds_of_the_rules_file_send_a_stopped_legacy_request_to_the_next
         "the legacy request was not sent to the next try: {workers:?}"
     );
 }
+
+#[tokio::test]
+async fn a_stopped_request_names_the_seconds_of_its_repositorys_rules() {
+    // Rule: `[workers] seconds = 1` in the rules of `team-agents` is the limit of its request: the global limit of
+    // 60 seconds would not stop the run, and the failed request names the limit of the rules.
+    let (daemon, scripts, request) =
+        fixture_with(2, 60, 1, &["glm-1"], true, &["src/lib.rs"], Some("exists src/lib.rs"));
+    daemon.rules("[workers]\nseconds = 1\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let worker_task = dispatch(&mut owner, &daemon, &request).await;
+    let worktree = agent_runtime::request_workspace::worktree_of(&daemon.home, &repo(), &worker_task).unwrap();
+    std::fs::create_dir_all(worktree.as_path().join("src")).unwrap();
+    std::fs::write(worktree.as_path().join("src/lib.rs"), "uncommitted\n").unwrap();
+
+    stop_dispatched(&daemon, &mut owner, &worker_task).await;
+    owner.team_life().await.unwrap();
+
+    let log = std::fs::read_to_string(scripts.path().join("owned.log")).unwrap();
+    let settle = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|value| value.get("action").and_then(serde_json::Value::as_str) == Some("settle"))
+        .expect("the stopped file request was not settled");
+    let reason = "the worker's run lasted past 1 seconds";
+    assert!(
+        settle["summary"].as_str().is_some_and(|text| text.contains(reason)),
+        "the summary does not name the limit of the rules: {settle}"
+    );
+}
