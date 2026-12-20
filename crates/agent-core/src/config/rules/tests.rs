@@ -267,7 +267,7 @@ fn a_non_parse_validation_error_from_rules_names_the_file_and_key() {
     let error = Config::for_repos(BASE, &rules(&[("a", "[workers]\ntries = 0\n")])).unwrap_err();
 
     assert!(
-        matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("tries")),
+        matches!(&error, ConfigError::RulesInvalid { repo, source } if *repo == repo_name("a") && source.to_string().contains("tries")),
         "{error:?}"
     );
     assert!(error.to_string().contains("rules/a.toml"), "{error}");
@@ -302,7 +302,9 @@ base_branch = "main"
 fn a_non_parse_rules_error_keeps_the_typed_validation_error_as_source() {
     let error = Config::for_repos(BASE, &rules(&[("a", "[workers]\ntries = 0\n")])).unwrap_err();
 
-    let source = std::error::Error::source(&error).and_then(|source| source.downcast_ref::<ConfigError>());
+    let source = std::error::Error::source(&error)
+        .and_then(|source| source.downcast_ref::<Box<ConfigError>>())
+        .map(|source| source.as_ref());
     assert!(matches!(source, Some(ConfigError::WorkersTriesZero)), "{error:?}");
     assert!(error.to_string().contains("rules/a.toml"), "{error}");
 }
