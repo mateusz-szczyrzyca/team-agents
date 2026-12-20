@@ -2417,6 +2417,38 @@ async fn publication_size_without_checks_counts_sibling_tests_as_before() {
     assert!(body.contains("\n110 changed lines outside tests (PR-1)."), "{body}");
 }
 
+/// Publishes code and docs with the supplied repository rules file.
+async fn size_publication_with_rules(rules: &str) -> String {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "script:size-patterns"),
+            investigator("inv-r1", SILENT),
+            investigator("inv-r2", SILENT),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::create_dir_all(rig.home.rules_dir()).unwrap();
+    std::fs::write(rig.home.rules_dir().join("example.toml"), rules).unwrap();
+    script(
+        &rig,
+        "size-patterns",
+        "mkdir -p src docs\nfor n in $(seq 1 10); do echo code; done > src/a.rs\nfor n in $(seq 1 100); do echo doc; done > docs/a.md\ngit add src/a.rs docs/a.md\ncommit -m 'Add code and docs'\n",
+    );
+    rig.start().await;
+    rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    reviews_asked(&rig).await;
+    rig.stop().await.unwrap();
+    rig.github.pulls()[0].body.clone()
+}
+
+#[tokio::test]
+async fn publication_size_excludes_configured_repo_size_exclude() {
+    let body = size_publication_with_rules("[repo]\nsize_exclude = [\"docs/\"]\n").await;
+    assert!(body.contains("\n10 changed lines outside tests (PR-1)."), "{body}");
+}
+
 #[tokio::test]
 async fn a_lead_that_ends_sleeping_after_the_relay_has_the_checks_question_put_to_the_human() {
     let mut rig = checking_rig("script:edit-test,sleep", 2, SILENT, SILENT).await;
