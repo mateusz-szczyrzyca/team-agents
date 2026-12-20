@@ -653,3 +653,6 @@ mod tests;
 
 #[cfg(test)]
 mod short_desc_tests;
+
+#[cfg(test)]
+mod rules_limits_tests;
