@@ -287,9 +287,6 @@ async fn an_unreadable_configuration_is_said_without_the_path_of_the_home() -> R
     assert!(body.contains("<p data-reason>"), "{body}");
     let path = directory.path().to_str().ok_or("home is not UTF-8")?;
     assert!(!body.contains(path), "{body}");
-    assert!(
-        body.contains("agents.toml or a rules file is not a valid configuration"),
-        "{body}"
-    );
+    assert!(body.contains("agents.toml is not a valid configuration"), "{body}");
     Ok(())
 }
