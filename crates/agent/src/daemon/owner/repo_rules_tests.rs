@@ -15,7 +15,7 @@ fn other() -> RepoName {
 }
 
 /// Two solo teams: `team-agents` with task 1 (`claude-1`) and `other` with task 5 (`claude-2`).
-fn two_repo_state() -> State {
+pub(super) fn two_repo_state() -> State {
     let mut state = solo_state();
     let crew = Crew::solo(Member::new(task(5), normal("claude-2"))).unwrap();
     state
@@ -34,7 +34,12 @@ fn two_repo_state() -> State {
 /// A daemon of [`two_repo_state`] whose configuration has a section for `other`, and whose rules file for
 /// `team-agents` holds `rules`.
 fn two_repos(rules: &str) -> Daemon {
-    let daemon = Daemon::new(&two_repo_state(), None);
+    two_repos_with_bus(rules, None)
+}
+
+/// [`two_repos`] with the bus program `program` (none: the bus is not called).
+pub(super) fn two_repos_with_bus(rules: &str, program: Option<&std::path::Path>) -> Daemon {
+    let daemon = Daemon::new(&two_repo_state(), program);
     daemon.append_config("\n[repos.other]\nbase_branch = \"main\"\ngate = [\"true\"]\n");
     daemon.rules(rules);
     daemon
