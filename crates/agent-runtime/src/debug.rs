@@ -743,6 +743,24 @@ async fn observe_config(collection: &mut collect::Collection, home: &Home, secre
                 });
         }
     }
+
+    match config::collect_rules(home).await {
+        Ok(rules) => {
+            for (relative, text) in rules {
+                collection.add(relative, text.into_bytes());
+            }
+        }
+        Err(error) => {
+            collection
+                .assessment
+                .unreadable
+                .push(agent_core::diagnostic_assessment::ReadFailure {
+                    section: SummarySection::DaemonAndVersions,
+                    part: "rules configuration".to_owned(),
+                    reason: crate::process::error_chain(&error),
+                });
+        }
+    }
 }
 
 /// Records the verification policy and accounts in `text`, with variable names; a configuration that does not

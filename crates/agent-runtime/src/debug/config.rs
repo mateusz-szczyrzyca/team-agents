@@ -1,8 +1,9 @@
-//! Collects configuration files (`agents.toml`) and redacted secret key/table names (`secrets.toml`).
+//! Collects configuration files (`agents.toml`, `rules/*.toml`) and redacted secret key/table names (`secrets.toml`).
 
 #[cfg(test)]
 mod tests;
 
+use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use agent_core::config::{MAX_CONFIG_BYTES, Secrets};
@@ -83,6 +84,60 @@ pub(super) async fn collect_config(home: &Home) -> Result<String, ConfigError> {
         Ok(None) => Err(ConfigError::Missing { path }),
         Err(source) => Err(ConfigError::Read { path, source }),
     }
+}
+
+/// Reads every `.toml` file of `rules/` raw, sorted by name and keyed by its relative path in the bundle; a missing
+/// `rules/` directory has no rules files. A non-`.toml` entry is ignored and logged.
+///
+/// # Errors
+/// Returns [`ConfigError`] when the directory or a `.toml` file cannot be read, is too long or is not UTF-8.
+pub(super) async fn collect_rules(home: &Home) -> Result<Vec<(PathBuf, String)>, ConfigError> {
+    let directory = home.rules_dir();
+    let mut entries = match tokio::fs::read_dir(&directory).await {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(ConfigError::Read {
+                path: directory,
+                source: TextFileError::Read(source),
+            });
+        }
+    };
+    let mut files = Vec::new();
+    loop {
+        let entry = match entries.next_entry().await {
+            Ok(Some(entry)) => entry,
+            Ok(None) => break,
+            Err(source) => {
+                return Err(ConfigError::Read {
+                    path: directory,
+                    source: TextFileError::Read(source),
+                });
+            }
+        };
+        let path = entry.path();
+        if path.extension() != Some(OsStr::new("toml")) {
+            tracing::warn!(path = %path.display(), "ignoring a rules entry that is not a .toml file");
+            continue;
+        }
+        files.push((entry.file_name(), path));
+    }
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut rules = Vec::with_capacity(files.len());
+    for (name, path) in files {
+        let Some(file) = read_text_file(&path, MAX_CONFIG_BYTES)
+            .await
+            .map_err(|source| ConfigError::Read {
+                path: path.clone(),
+                source,
+            })?
+        else {
+            // The file vanished between listing the directory and reading it: there is no rule to copy.
+            continue;
+        };
+        rules.push((PathBuf::from("rules").join(name), file.text));
+    }
+    Ok(rules)
 }
 
 /// Resolves the notifier's configured directory, defaulting only when no setting exists.
