@@ -347,6 +347,15 @@ pub enum ConfigError {
         #[source]
         source: Box<toml::de::Error>,
     },
+    /// A rules file sets a value that configuration validation refuses.
+    #[error("invalid rules file rules/{repo}.toml")]
+    RulesInvalid {
+        /// The repository whose rules file is invalid.
+        repo: RepoName,
+        /// The validation error caused by the rules file, boxed to keep [`ConfigError`] small.
+        #[source]
+        source: Box<ConfigError>,
+    },
 }
 
 /// One agent of `[agents.NAME]`: a normal agent or a worker, which of the two the lists of `[tiers]` say.
@@ -2017,7 +2026,8 @@ impl Config {
     ///
     /// # Errors
     /// Any error of [`Config::from_toml_str`] or a rules-file refusal: [`ConfigError::RulesMachineWide`],
-    /// [`ConfigError::RulesTwice`], [`ConfigError::RulesUnknownRepo`] or [`ConfigError::RulesParse`].
+    /// [`ConfigError::RulesTwice`], [`ConfigError::RulesUnknownRepo`], [`ConfigError::RulesParse`] or
+    /// [`ConfigError::RulesInvalid`].
     pub fn for_repos(text: &str, rules: &BTreeMap<RepoName, String>) -> Result<RepoConfigs, ConfigError> {
         rules::for_repos(text, rules)
     }

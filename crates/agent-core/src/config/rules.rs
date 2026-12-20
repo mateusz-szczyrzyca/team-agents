@@ -171,7 +171,10 @@ fn parse_table(table: Table) -> Result<Config, ConfigError> {
 fn parse_rules_table(repo: &RepoName, table: Table) -> Result<Config, ConfigError> {
     parse_table(table).map_err(|error| match error {
         ConfigError::Parse(source) => rules_error(repo, source),
-        other => rules_parse(repo, other.to_string()),
+        other => ConfigError::RulesInvalid {
+            repo: repo.clone(),
+            source: Box::new(other),
+        },
     })
 }
 
