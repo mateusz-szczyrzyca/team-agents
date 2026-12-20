@@ -35,243 +35,128 @@ struct SectionRule {
 
 /// The single table of sections and keys a rules file may set; everything else stays machine-wide or is unknown.
 const SECTION_RULES: &[SectionRule] = &[
-    SectionRule {
-        name: "repo",
-        keys: SectionKeys::Split {
-            project: &[
-                "release",
-                "base_branch",
-                "gate",
-                "gate_timeout_minutes",
-                "checks",
-                "publication",
-            ],
-            machine_wide: &[],
-        },
-    },
-    SectionRule {
-        name: "limits",
-        keys: SectionKeys::Split {
-            project: &[
-                "round_minutes",
-                "lead_shift_minutes",
-                "idle_team_minutes",
-                "idle_team_restarts",
-                "idle_run_minutes",
-                "max_turns",
-                "turn_limit_resumes",
-                "wake_ups_per_message",
-                "share_answer_minutes",
-            ],
-            machine_wide: &[
-                "quota_pause_minutes",
-                "rate_limit_pause_minutes",
-                "tail_lines",
-                "runs_per_agent",
-                "runs_per_worker",
-                "run_memory_max_mib",
-                "run_cpu_percent",
-                "run_tasks_max",
-            ],
-        },
-    },
-    SectionRule {
-        name: "workers",
-        keys: SectionKeys::Split {
-            project: &[
-                "tries",
-                "seconds",
-                "wait_seconds",
-                "steps_per_task",
-                "step_wait_minutes",
-                "gate_triage",
-                "checklist_minutes",
-            ],
-            machine_wide: &["judge_last", "poor_percent"],
-        },
-    },
-    SectionRule {
-        name: "replacement",
-        keys: SectionKeys::Split {
-            project: &["new_sessions", "mode", "replacements", "rejections", "busy_after"],
-            machine_wide: &["agents", "limit_retries", "limit_wait_minutes"],
-        },
-    },
-    SectionRule {
-        name: "security",
-        keys: SectionKeys::Split {
-            project: &["check", "paths", "document"],
-            machine_wide: &["agents"],
-        },
-    },
-    SectionRule {
-        name: "review",
-        keys: SectionKeys::Split {
-            project: &[
-                "allow_second_opinion_on_blocker",
-                "min_first_full_reviews",
-                "fix_passes",
-                "check_passes",
-                "replace_after_minutes",
-            ],
-            machine_wide: &[],
-        },
-    },
-    SectionRule {
-        name: "merge",
-        keys: SectionKeys::Split {
-            project: &["conflict_passes", "investigator_pass"],
-            machine_wide: &[],
-        },
-    },
-    SectionRule {
-        name: "publish",
-        keys: SectionKeys::Split {
-            project: &["tries"],
-            machine_wide: &[],
-        },
-    },
-    SectionRule {
-        name: "plan",
-        keys: SectionKeys::Split {
-            project: &["roles", "bounces", "check_seconds", "check_refuse"],
-            machine_wide: &[],
-        },
-    },
-    SectionRule {
-        name: "split",
-        keys: SectionKeys::Split {
-            project: &["part_limit", "corrections", "unit"],
-            machine_wide: &[],
-        },
-    },
-    SectionRule {
-        name: "findings",
-        keys: SectionKeys::Split {
-            project: &["keep_days", "max_shown", "max_chars"],
-            machine_wide: &[],
-        },
-    },
-    SectionRule {
-        name: "commit_reminder",
-        keys: SectionKeys::Split {
-            project: &["lines", "minutes", "cut_after", "context_percent"],
-            machine_wide: &[],
-        },
-    },
-    SectionRule {
-        name: "serena",
-        keys: SectionKeys::Split {
-            project: &["remind_after"],
-            machine_wide: &[],
-        },
-    },
-    SectionRule {
-        name: "session",
-        keys: SectionKeys::Split {
-            project: &["max_context"],
-            machine_wide: &[],
-        },
-    },
-    SectionRule {
-        name: "restart",
-        keys: SectionKeys::Split {
-            project: &["session"],
-            machine_wide: &[],
-        },
-    },
-    SectionRule {
-        name: "investigations",
-        keys: SectionKeys::Split {
-            project: &["answer_minutes"],
-            machine_wide: &[],
-        },
-    },
-    SectionRule {
-        name: "language",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "agents",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "investigators",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "accounts",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "tiers",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "binaries",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "build",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "watchdog",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "disk",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "snapshot",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "git",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "github",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "notifications",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "questions",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "history",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "log",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "web",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "sandbox",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "verify",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "control",
-        keys: SectionKeys::MachineWide,
-    },
-    SectionRule {
-        name: "repos",
-        keys: SectionKeys::MachineWide,
-    },
+    project(
+        "repo",
+        &[
+            "release",
+            "base_branch",
+            "gate",
+            "gate_timeout_minutes",
+            "checks",
+            "publication",
+        ],
+        &[],
+    ),
+    project(
+        "limits",
+        &[
+            "round_minutes",
+            "lead_shift_minutes",
+            "idle_team_minutes",
+            "idle_team_restarts",
+            "idle_run_minutes",
+            "max_turns",
+            "turn_limit_resumes",
+            "wake_ups_per_message",
+            "share_answer_minutes",
+        ],
+        &[
+            "quota_pause_minutes",
+            "rate_limit_pause_minutes",
+            "tail_lines",
+            "runs_per_agent",
+            "runs_per_worker",
+            "run_memory_max_mib",
+            "run_cpu_percent",
+            "run_tasks_max",
+        ],
+    ),
+    project(
+        "workers",
+        &[
+            "tries",
+            "seconds",
+            "wait_seconds",
+            "steps_per_task",
+            "step_wait_minutes",
+            "gate_triage",
+            "checklist_minutes",
+        ],
+        &["judge_last", "poor_percent"],
+    ),
+    project(
+        "replacement",
+        &["new_sessions", "mode", "replacements", "rejections", "busy_after"],
+        &["agents", "limit_retries", "limit_wait_minutes"],
+    ),
+    project("security", &["check", "paths", "document"], &["agents"]),
+    project(
+        "review",
+        &[
+            "allow_second_opinion_on_blocker",
+            "min_first_full_reviews",
+            "fix_passes",
+            "check_passes",
+            "replace_after_minutes",
+        ],
+        &[],
+    ),
+    project("merge", &["conflict_passes", "investigator_pass"], &[]),
+    project("publish", &["tries"], &[]),
+    project("plan", &["roles", "bounces", "check_seconds", "check_refuse"], &[]),
+    project("split", &["part_limit", "corrections", "unit"], &[]),
+    project("findings", &["keep_days", "max_shown", "max_chars"], &[]),
+    project(
+        "commit_reminder",
+        &["lines", "minutes", "cut_after", "context_percent"],
+        &[],
+    ),
+    project("serena", &["remind_after"], &[]),
+    project("session", &["max_context"], &[]),
+    project("restart", &["session"], &[]),
+    project("investigations", &["answer_minutes"], &[]),
+    machine_wide("language"),
+    machine_wide("agents"),
+    machine_wide("investigators"),
+    machine_wide("accounts"),
+    machine_wide("tiers"),
+    machine_wide("binaries"),
+    machine_wide("build"),
+    machine_wide("watchdog"),
+    machine_wide("disk"),
+    machine_wide("snapshot"),
+    machine_wide("git"),
+    machine_wide("github"),
+    machine_wide("notifications"),
+    machine_wide("questions"),
+    machine_wide("history"),
+    machine_wide("log"),
+    machine_wide("web"),
+    machine_wide("sandbox"),
+    machine_wide("verify"),
+    machine_wide("control"),
+    machine_wide("repos"),
 ];
+
+/// A section rule whose listed project keys are allowed and whose listed machine-wide keys are refused as such.
+const fn project(
+    name: &'static str,
+    project: &'static [&'static str],
+    machine_wide: &'static [&'static str],
+) -> SectionRule {
+    SectionRule {
+        name,
+        keys: SectionKeys::Split { project, machine_wide },
+    }
+}
+
+/// A section rule for a section that stays machine-wide as a whole.
+const fn machine_wide(name: &'static str) -> SectionRule {
+    SectionRule {
+        name,
+        keys: SectionKeys::MachineWide,
+    }
+}
 
 /// Keys of `[repo.checks]` a rules file may set: every key of `[repos.<repo>.checks]`.
 const REPO_CHECKS_KEYS: &[&str] = &[
