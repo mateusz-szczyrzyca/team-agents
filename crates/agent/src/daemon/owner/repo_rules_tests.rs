@@ -116,3 +116,43 @@ async fn unusable_questions_are_sent_back_by_the_bounces_of_their_repository() {
         assert_eq!(status, expected, "task {task_id:?}");
     }
 }
+
+/// The two-repository state of [`two_repo_state`] where the member of each task has run once and stopped at its turn
+/// limit in session `ses-1`, so that a renewal of its session is possible.
+fn two_repo_runs_state() -> State {
+    use agent_core::state::RunEnd;
+    use agent_core::status::TaskStatus;
+
+    let mut state = two_repo_state();
+    for number in [1, 5] {
+        let mut member = state.find_task_mut(&task(number)).unwrap().1;
+        member.transition(TaskStatus::Running).unwrap();
+        member
+            .begin_run(crate::fixtures::run(1), at(10), Some("ses-1".parse().unwrap()))
+            .unwrap();
+        member.end_run(at(15), RunEnd::TurnLimit).unwrap();
+        member.transition(TaskStatus::Queued).unwrap();
+    }
+    state
+}
+
+// Rule: `[replacement] new_sessions = 0` in the rules of `team-agents` gives no new session to its task, so the ladder
+// after a failed run does not renew the member; the task of `other` keeps the global budget and is renewed.
+#[tokio::test]
+async fn the_new_sessions_of_the_rules_file_are_the_budget_of_its_repository() {
+    use agent_core::decide::ladder::Trouble;
+    use agent_core::kinds::Role;
+
+    let daemon = Daemon::new(&two_repo_runs_state(), None);
+    daemon.append_config("\n[repos.other]\nbase_branch = \"main\"\ngate = [\"true\"]\n");
+    daemon.rules("[replacement]\nnew_sessions = 0\n");
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let global = owner.parts.settings.config.replacement().new_sessions().get();
+    assert!(global > 0, "the global configuration allows a new session");
+
+    let ours = owner.climb(&task(1), Role::Solo, Trouble::Failed, 1).unwrap();
+    let theirs = owner.climb(&task(5), Role::Solo, Trouble::Failed, 1).unwrap();
+
+    assert_ne!(ours, super::Step::NewSession, "the rules of the repository allow no new session");
+    assert_eq!(theirs, super::Step::NewSession);
+}
