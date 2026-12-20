@@ -542,7 +542,7 @@ struct RawRepoConfig {
     #[serde(default)]
     prompts: RepoPrompts,
     /// See [`RepoConfig::build_dirs`].
-    #[serde(default)]
+    #[serde(default = "default_build_dirs")]
     build_dirs: Vec<RepoPath>,
 }
 
@@ -691,6 +691,21 @@ pub struct Checks {
 /// The default of [`RepoConfig::gate_timeout_minutes`].
 fn default_gate_timeout() -> Minutes {
     Minutes::literal(DEFAULT_GATE_TIMEOUT_MINUTES)
+}
+
+/// The default build directories removed from a worktree when disk space runs short: `["target"]`.
+///
+/// # Panics
+/// Panics only if the fixed literal ceases to be a valid repository path, which the defaults tests check.
+#[expect(
+    clippy::expect_used,
+    reason = "the fixed default literal is a valid repository path, covered by the defaults tests"
+)]
+#[must_use]
+pub fn default_build_dirs() -> Vec<RepoPath> {
+    vec!["target"
+        .parse::<RepoPath>()
+        .expect("the default build directory is a relative path without dot segments")]
 }
 
 /// `[binaries]`: the programs the harness runs and the `PATH` of the agents.
