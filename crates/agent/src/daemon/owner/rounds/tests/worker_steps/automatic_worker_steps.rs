@@ -1249,3 +1249,84 @@ async fn the_zero_steps_per_task_of_the_rules_file_is_seen_by_the_look_at_the_st
         "the look gives no worker step when the rules file allows none"
     );
 }
+
+/// Writes the worker-step record of task 2 as the harness would have left it before the rules file gave `steps_per_task = 0`.
+fn seed_record(
+    daemon: &Daemon,
+    steps: std::collections::BTreeMap<agent_core::decide::worker_steps::StepId, WorkerStep>,
+) {
+    let bytes = serde_json::to_vec(&WorkerSteps { steps }).unwrap();
+    std::fs::write(daemon.home.records_dir(&task(2)).join("worker-steps.json"), bytes).unwrap();
+}
+
+// Rule: `[workers] steps_per_task = 0` in the rules of `team-agents` stops the team's worker steps even for an accepted
+// assignment whose holder notice is still pending: nothing is delivered. The global limit of 2 would deliver it.
+#[tokio::test]
+async fn the_zero_steps_per_task_of_the_rules_file_keeps_a_pending_assignment_notice_undelivered() {
+    let (daemon, dispatcher) = setup(true, 2);
+    daemon.rules("[workers]\nsteps_per_task = 0\n");
+    let request = agent_core::decide::worker_steps::RequestId(std::num::NonZeroU64::new(7).unwrap());
+    let steps = std::collections::BTreeMap::from([(
+        "1.1".parse().unwrap(),
+        WorkerStep::Out {
+            request,
+            given: crate::fixtures::at(0),
+        },
+    )]);
+    seed_record(&daemon, steps.clone());
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.give_worker_steps(&team_id(0), &dispatcher).await.unwrap();
+
+    assert_eq!(record(&daemon), WorkerSteps { steps }, "the record changed");
+    assert!(
+        !daemon
+            .home
+            .records_dir(&task(2))
+            .join("worker-step-notices.json")
+            .exists(),
+        "the holder notice of the assignment was delivered"
+    );
+}
+
+// Rule: the look at the worker steps reads the same `steps_per_task = 0` of the rules file, so a hand-back whose notice is
+// still pending is not sent to the holder. The global limit of 2 would send it.
+#[tokio::test]
+async fn the_zero_steps_per_task_of_the_rules_file_keeps_a_pending_hand_back_notice_unsent() {
+    let (daemon, _dispatcher) = setup(true, 2);
+    daemon.rules("[workers]\nsteps_per_task = 0\n");
+    let steps = std::collections::BTreeMap::from([(
+        "1.1".parse().unwrap(),
+        WorkerStep::HandedBack {
+            at: crate::fixtures::at(0),
+            why: agent_core::decide::worker_steps::HandBack::NoWorker,
+        },
+    )]);
+    seed_record(&daemon, steps.clone());
+    let returns = agent_core::decide::worker_steps::WorkerStepReturns {
+        notices: std::collections::BTreeMap::from([(
+            "1.1".parse().unwrap(),
+            agent_core::decide::worker_steps::ReturnNotice {
+                at: crate::fixtures::at(0),
+                why: agent_core::decide::worker_steps::HandBack::NoWorker,
+                reason: "no worker took the step".to_owned(),
+                delivery: agent_core::decide::worker_steps::ReturnDelivery::Pending,
+            },
+        )]),
+    };
+    let returns_path = daemon.home.records_dir(&task(2)).join("worker-step-returns.json");
+    std::fs::write(&returns_path, serde_json::to_vec(&returns).unwrap()).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    register(&owner, &daemon).await;
+
+    owner.look_at_worker_steps(&team_id(0)).await.unwrap();
+
+    let kept: agent_core::decide::worker_steps::WorkerStepReturns =
+        serde_json::from_slice(&std::fs::read(&returns_path).unwrap()).unwrap();
+    assert_eq!(kept, returns, "the notice of the hand-back changed");
+    assert!(
+        !messages(&daemon).contains("no worker took the step"),
+        "the hand-back notice was sent to the holder"
+    );
+}
