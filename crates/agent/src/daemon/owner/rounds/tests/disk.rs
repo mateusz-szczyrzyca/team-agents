@@ -724,7 +724,11 @@ async fn repository_rules_build_dirs_choose_the_directories_removed_from_a_workt
 
     let (mut owner, _sinks) = daemon.bare_owner().await;
     owner.remove_target(&task(1), &worktree_dir);
-    let joined = owner.disk_jobs.join_next_with_id().await.expect("the removal was started");
+    let joined = owner
+        .disk_jobs
+        .join_next_with_id()
+        .await
+        .expect("the removal was started");
     owner.disk_job_done(joined).await;
 
     assert!(

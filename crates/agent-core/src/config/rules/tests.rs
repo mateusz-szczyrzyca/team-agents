@@ -590,7 +590,7 @@ fn repo_build_dirs_defaults_to_target_and_an_empty_list_is_allowed() {
     assert_eq!(config.repo(&repo_name("a")).unwrap().build_dirs, vec![target]);
 
     let empty = Config::from_toml_str(&format!("{base}build_dirs = []\n")).unwrap();
-    assert!(empty.repo(&repo_name("a")).unwrap().build_dirs.is_empty());
+    assert_eq!(empty.repo(&repo_name("a")).unwrap().build_dirs, Vec::<RepoPath>::new());
 }
 
 #[test]
