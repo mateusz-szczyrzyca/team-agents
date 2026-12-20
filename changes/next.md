@@ -1,0 +1,2 @@
+### Bug fixes
+- [agent] An answer that accepts "findings 2 and 3" (or "findings 2, 3", "findings 2-3") now accepts each of them; before, only "finding N" or "#N" named a finding and the lead's ACCEPTED answer was refused.
