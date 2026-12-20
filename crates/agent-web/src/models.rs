@@ -1,6 +1,6 @@
 //! The model pages: every configured agent and investigator, and one page for each of them.
 
-use agent_core::config::{AccountName, Config};
+use agent_core::config::{AccountName, Config, RepoName};
 use agent_core::decide::limit::Limit;
 use agent_core::decide::shift::{format_span, worked_secs};
 use agent_core::ids::AgentName;
@@ -45,6 +45,8 @@ struct Work<'a> {
     member: &'a Member,
     /// The role of the task in its team; none for a reviewer's task.
     role: Option<Role>,
+    /// The repository of the task's team, whose rules set its shift limit.
+    repo: &'a RepoName,
 }
 
 impl Work<'_> {
@@ -116,12 +118,12 @@ fn works<'a>(state: &'a State, agent: &AgentName) -> Vec<Work<'a>> {
                 .crew()
                 .roster()
                 .into_iter()
-                .map(|(role, member)| (Some(role), member));
-            let reviewers = team.reviewers().iter().map(|member| (None, member));
+                .map(|(role, member)| (Some(role), member, team.repo()));
+            let reviewers = team.reviewers().iter().map(|member| (None, member, team.repo()));
             crew.chain(reviewers).collect::<Vec<_>>()
         })
-        .filter(|(_, member)| member.agent().agent_name() == *agent)
-        .map(|(role, member)| Work { member, role })
+        .filter(|(_, member, _)| member.agent().agent_name() == *agent)
+        .map(|(role, member, repo)| Work { member, role, repo })
         .collect();
     works.sort_by_key(|work| std::cmp::Reverse(work.last_started()));
     works
@@ -380,7 +382,6 @@ fn account(html: &mut Html, facts: &Facts, model: &Entry<'_>) {
 /// The time its lead tasks worked in the shifts of this model.
 fn shifts(html: &mut Html, facts: &Facts, works: &[Work<'_>]) {
     html.raw("<section id=\"model-shifts\"><h2>Shifts worked</h2><ul>");
-    let limit = u64::from(facts.config.limits().lead_shift_minutes);
     for work in works
         .iter()
         .filter(|work| matches!(work.role, Some(Role::Solo | Role::Coordinator)))
@@ -389,6 +390,14 @@ fn shifts(html: &mut Html, facts: &Facts, works: &[Work<'_>]) {
         if minutes == 0 {
             continue;
         }
+        let limit = u64::from(
+            facts
+                .config
+                .repository_config(work.repo)
+                .unwrap_or(&facts.config)
+                .limits()
+                .lead_shift_minutes,
+        );
         let task = work.member.task().as_str();
         let of = if limit == 0 {
             String::new()

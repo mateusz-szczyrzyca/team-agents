@@ -51,17 +51,27 @@ pub(crate) async fn block(home: &Home, state: &State, zone: Zone) -> Markup {
 
 /// The rows of the lead tasks, or the line saying that shifts are off or that no lead is working.
 fn body(html: &mut Html, state: &State, config: &Config, now: Timestamp, zone: Zone) {
-    let limit = config.limits().lead_shift_minutes;
-    if limit == 0 {
+    let limit_for = |team: &Team| {
+        config
+            .repository_config(team.repo())
+            .unwrap_or(config)
+            .limits()
+            .lead_shift_minutes
+    };
+    if state.teams().iter().all(|team| limit_for(team) == 0) {
         html.raw("<p>")
             .text("Shifts are off (lead_shift_minutes = 0).")
             .raw("</p>");
         return;
     }
-    let leads: Vec<(&Team, &Member)> = state
+    let leads: Vec<(&Team, &Member, u32)> = state
         .teams()
         .iter()
         .flat_map(|team| {
+            let limit = limit_for(team);
+            if limit == 0 {
+                return Vec::new();
+            }
             team.crew()
                 .roster()
                 .into_iter()
@@ -69,7 +79,8 @@ fn body(html: &mut Html, state: &State, config: &Config, now: Timestamp, zone: Z
                     // A closed team's leads are all done, stopped or failed: this filter leaves its rows out too.
                     matches!(role, Role::Solo | Role::Coordinator) && !status_is_over(lead.status())
                 })
-                .map(move |(_, lead)| (team, lead))
+                .map(move |(_, lead)| (team, lead, limit))
+                .collect()
         })
         .collect();
     if leads.is_empty() {
@@ -78,13 +89,13 @@ fn body(html: &mut Html, state: &State, config: &Config, now: Timestamp, zone: Z
     }
     let unavailable = unavailable_agents(state, config, now);
     let replacement = config.replacement();
-    let limits = Limits {
-        minutes: limit,
-        replacement_agents: replacement.agents(),
-        unavailable: &unavailable,
-    };
     html.raw("<ul>");
-    for (team, lead) in leads {
+    for (team, lead, limit) in leads {
+        let limits = Limits {
+            minutes: limit,
+            replacement_agents: replacement.agents(),
+            unavailable: &unavailable,
+        };
         render_row(html, zone, state, now, &limits, team, lead);
     }
     html.raw("</ul>");
