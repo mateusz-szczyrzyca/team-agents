@@ -34,8 +34,10 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 - the code stays, only the values move; without the file everything works as today;
 - machine settings (accounts, programs, disk, sandbox) stay in `agents.toml`;
 - agents may read the file and may not change it;
-- item 1.1 (the catalogue `docs/guardrails.md` and `docs/rules-keys.md` refreshed) merged in PR #1038; item 2.1 in
-  progress.
+- merged: the catalogue of keys (PR #1038); the rules file read at the daemon's start, checked and laid over
+  `agents.toml`, copied for runs, used by the delegation check and `agent debug` (PRs #1040, #1041); a run cannot write
+  it (PR #1042);
+- next: the project keys take effect in the daemon's decisions (features 3–8, in parallel), then the guide (feature 9).
 
 # Planned
 
