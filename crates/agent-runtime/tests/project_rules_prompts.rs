@@ -184,7 +184,7 @@ gate = ["true"]
         let message = error.to_string();
         assert!(message.contains("missing.md"), "{message}");
         assert!(message.contains("developer_rules"), "{message}");
-        assert!(message.contains("a"), "{message}");
+        assert!(message.contains('a'), "{message}");
 
         write(&home.rules_dir().join("a/missing.md"), "ok");
         let bad = home.rules_dir().join("a/dev.md");
