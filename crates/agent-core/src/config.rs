@@ -692,6 +692,7 @@ pub const DEFAULT_SIZE_EXCLUDE: &[&str] = &["*Cargo.lock", "*.snap", "**/tests/"
 ///
 /// # Panics
 /// Panics only if the default literals cease to be valid patterns or exceed the pattern count bound.
+#[must_use]
 #[expect(
     clippy::expect_used,
     reason = "fixed default patterns and their count are covered by the defaults test"

@@ -1989,9 +1989,9 @@ impl Owner {
         Ok(String::new())
     }
 
-    /// The size of the pull request from `base` to `head` outside tests, counted once for each base tip, head and list of
-    /// test paths while the daemon runs. The base is resolved to its tip first, so a base that moved is counted anew; a
-    /// failed count is not remembered.
+    /// The size of the pull request from `base` to `head` outside tests and the repository's size-exclude paths,
+    /// counted once for each base tip, head and pattern lists while the daemon runs. The base is resolved to its tip
+    /// first, so a base that moved is counted anew; a failed count is not remembered.
     async fn size_of(
         &self,
         repo: &RepoName,
@@ -2000,24 +2000,14 @@ impl Owner {
         head: &CommitId,
         tests: &PathPatterns,
     ) -> Result<usize, PublishError> {
-        let size_exclude = default_size_exclude();
-        self.size_of_with_exclusions(repo, git, base, head, tests, &size_exclude)
-            .await
-    }
-
-    /// The size of the pull request from `base` to `head` outside tests and the configured size-exclude paths, counted
-    /// once for each base tip, head and pattern lists while the daemon runs. The base is resolved to its tip first, so
-    /// a base that moved is counted anew; a failed count is not remembered.
-    async fn size_of_with_exclusions(
-        &self,
-        repo: &RepoName,
-        git: &Git,
-        base: &Revision,
-        head: &CommitId,
-        tests: &PathPatterns,
-        size_exclude: &PathPatterns,
-    ) -> Result<usize, PublishError> {
         let tip = git.rev_parse(base).await?;
+        let default_exclude = default_size_exclude();
+        let size_exclude = self
+            .parts
+            .settings
+            .config
+            .repo(repo)
+            .map_or(&default_exclude, |config| &config.size_exclude);
         let patterns = tests
             .as_slice()
             .iter()
@@ -2072,15 +2062,14 @@ impl Owner {
             Revision::Commit(self.base_tip(repo, &git, &base).await?)
         };
         let empty = PathPatterns::default();
-        let repo_config = self.parts.settings.config.repo(repo);
-        let tests = repo_config
+        let tests = self
+            .parts
+            .settings
+            .config
+            .repo(repo)
             .and_then(|repo| repo.checks.as_ref())
             .map_or(&empty, |checks| &checks.test_paths);
-        let default_exclude = default_size_exclude();
-        let size_exclude = repo_config.map_or(&default_exclude, |repo| &repo.size_exclude);
-        let size = self
-            .size_of_with_exclusions(repo, &git, &base, &record.result.head, tests, size_exclude)
-            .await?;
+        let size = self.size_of(repo, &git, &base, &record.result.head, tests).await?;
         let previous = self.parts.store.previous_gate_record(&publisher.task).await?;
         let measured = crate::daemon::pr::description::measured_sections_in(
             &pulls.texts,
