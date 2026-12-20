@@ -526,21 +526,18 @@ impl Default for RawChecks {
 
 /// Why a `[repos.NAME]` table has no [`RepoConfig`]: a key that must be set after the rules overlay is absent.
 #[derive(Debug, thiserror::Error)]
-enum MissingRepoKey {
-    /// `base_branch` is absent.
-    #[error("missing field `base_branch` in a [repos.NAME] table")]
-    BaseBranch,
-    /// `gate` is absent.
-    #[error("missing field `gate` in a [repos.NAME] table")]
-    Gate,
+#[error("missing field `{key}` in a [repos.NAME] table")]
+struct MissingRepoKey {
+    /// The required key that is absent.
+    key: &'static str,
 }
 
 impl TryFrom<RawRepoConfig> for RepoConfig {
     type Error = MissingRepoKey;
 
     fn try_from(raw: RawRepoConfig) -> Result<Self, Self::Error> {
-        let base_branch = raw.base_branch.ok_or(MissingRepoKey::BaseBranch)?;
-        let gate = raw.gate.ok_or(MissingRepoKey::Gate)?;
+        let base_branch = raw.base_branch.ok_or(MissingRepoKey { key: "base_branch" })?;
+        let gate = raw.gate.ok_or(MissingRepoKey { key: "gate" })?;
         let commit_guard = raw
             .checks
             .as_ref()
@@ -1809,13 +1806,14 @@ impl RawConfig {
 
 /// Checks that every repository has the keys required after the rules overlay and builds its [`RepoConfig`].
 fn check_repos(repos: BTreeMap<RepoName, RawRepoConfig>) -> Result<BTreeMap<RepoName, RepoConfig>, ConfigError> {
-    let mut checked = BTreeMap::new();
-    for (name, raw) in repos {
-        let repo = RepoConfig::try_from(raw)
-            .map_err(|error| ConfigError::Parse(<toml::de::Error as serde::de::Error>::custom(error)))?;
-        checked.insert(name, repo);
-    }
-    Ok(checked)
+    repos
+        .into_iter()
+        .map(|(name, raw)| {
+            let repo = RepoConfig::try_from(raw)
+                .map_err(|error| ConfigError::Parse(<toml::de::Error as serde::de::Error>::custom(error)))?;
+            Ok((name, repo))
+        })
+        .collect()
 }
 
 /// Checks the `context`, `output` and `capabilities` of every agent and investigator, agents first, name by name.
@@ -2018,9 +2016,8 @@ impl Config {
     /// Parses `agents.toml` and lays the rules file of each repository over it.
     ///
     /// # Errors
-    /// Any error of [`Config::from_toml_str`] for `text`; [`ConfigError::RulesUnknownRepo`] for a rules entry whose
-    /// repository is not in `[repos]`; [`ConfigError::RulesMachineWide`], [`ConfigError::RulesTwice`] and
-    /// [`ConfigError::RulesParse`] for a rules file that is invalid or sets a key it may not set.
+    /// Any error of [`Config::from_toml_str`] or a rules-file refusal: [`ConfigError::RulesMachineWide`],
+    /// [`ConfigError::RulesTwice`], [`ConfigError::RulesUnknownRepo`] or [`ConfigError::RulesParse`].
     pub fn for_repos(text: &str, rules: &BTreeMap<RepoName, String>) -> Result<RepoConfigs, ConfigError> {
         rules::for_repos(text, rules)
     }
