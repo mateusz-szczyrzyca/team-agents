@@ -921,3 +921,35 @@ before_pr_published = [{ name = "spell", run = ["true"] }]
         );
     }
 }
+
+#[test]
+fn a_negative_timeout_is_refused_and_the_boundaries_are_accepted() {
+    let refused =
+        "[repo.stages]\nbefore_pr_published = [{ name = \"spell\", run = [\"true\"], timeout_minutes = -1 }]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", refused)])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("timeout_minutes")),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("rules/a.toml"), "{error}");
+
+    let accepted = r#"
+[repo.stages]
+before_pr_published = [
+  { name = "one", run = ["true"], timeout_minutes = 1 },
+  { name = "max", run = ["true"], timeout_minutes = 240 },
+]
+"#;
+    let configs = Config::for_repos(BASE, &rules(&[("a", accepted)])).unwrap();
+    let checks = configs
+        .get(&repo_name("a"))
+        .repo(&repo_name("a"))
+        .expect("repository a")
+        .stages()
+        .checks(StageName::BeforePrPublished);
+
+    assert_eq!(checks.len(), 2);
+    assert_eq!(checks[0].timeout().as_duration(), minutes(1));
+    assert_eq!(checks[1].timeout().as_duration(), minutes(240));
+}
