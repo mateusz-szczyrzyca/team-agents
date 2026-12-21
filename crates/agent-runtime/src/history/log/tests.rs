@@ -724,7 +724,7 @@ fn a_passed_stage_check_is_dropped_at_the_warn_threshold_by_its_outcome_level() 
     let lines = lines.lock().unwrap();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].starts_with("warn "), "{lines:?}");
-    assert!(lines[0].contains("outcome=\"failed\""), "{lines:?}");
+    assert!(lines[0].contains("fields={\"outcome\":\"failed\"}"), "{lines:?}");
 }
 
 #[test]
