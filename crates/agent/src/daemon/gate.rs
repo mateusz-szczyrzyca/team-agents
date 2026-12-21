@@ -610,9 +610,11 @@ fn outcome_name(outcome: GateOutcome) -> &'static str {
     }
 }
 
-/// Whether `outcome` is the refusal of the busy test lock: the command exited with [`LOCK_BUSY_EXIT`].
-fn refused_by_busy_lock(outcome: GateOutcome) -> bool {
-    matches!(outcome, GateOutcome::Failed { exit_code } if exit_code.get() == LOCK_BUSY_EXIT)
+/// Whether `record` is the refusal of the busy test lock: the gate command exited with [`LOCK_BUSY_EXIT`], not a
+/// `before_pr_published` check.
+fn refused_by_busy_lock(record: &GateRecord) -> bool {
+    record.result.check.is_none()
+        && matches!(record.result.outcome, GateOutcome::Failed { exit_code } if exit_code.get() == LOCK_BUSY_EXIT)
 }
 
 /// Whether a gate that ended with `outcome` at `finished_at` may be answered again without running, given the newest
@@ -1448,10 +1450,10 @@ impl Service {
     }
 
     /// Keeps `record` of a gate of `job` that ran, when it gated its commit: a gate that did not (the tree was not
-    /// clean, or the busy test lock refused it with [`LOCK_BUSY_EXIT`]) tells nothing about the commit, and the gate
-    /// before it is kept.
+    /// clean, or the busy test lock refused its command with [`LOCK_BUSY_EXIT`]) tells nothing about the commit, and
+    /// the gate before it is kept.
     fn remember(&mut self, job: &GateJob, record: &GateRecord, answered_at: Option<Timestamp>) {
-        if record.tree != GateTree::Clean || refused_by_busy_lock(record.result.outcome) {
+        if record.tree != GateTree::Clean || refused_by_busy_lock(record) {
             return;
         }
         let failures = match record.result.outcome {
