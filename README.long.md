@@ -853,9 +853,7 @@ and `poor_percent`; `[replacement]` — every key except `agents`, `limit_retrie
 `[findings]`, `[commit_reminder]` and `[serena]`; `[session] max_context`; `[restart] session`; and
 `[investigations] answer_minutes`.
 
-### `[repo.stages]`
-
-Optional table, only in the rules file, that lists checks for four stages of a pull request: `before_pr_published`,
+**`[repo.stages]`.** Optional table, only in the rules file, that lists checks for four stages of a pull request: `before_pr_published`,
 `after_pr_published`, `before_pr_merged` and `after_pr_merged`. Each is a list of at most 10 checks, each a command
 judged by its exit code (0 passes). A `stages` table under `[repos.<repo>]` in `agents.toml` is refused. Each check
 has:
