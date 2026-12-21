@@ -9,6 +9,12 @@ use super::rig::{ONE, Rig, investigator, normal};
 use agent_core::state::PrNumber;
 use crate::daemon::owner::fixture::{Daemon, LogEvents};
 use tracing_subscriber::layer::SubscriberExt;
+use std::str::FromStr;
+use std::sync::Arc;
+use agent_core::config::AbsolutePath;
+use agent_core::state::StageCheckResult;
+use super::Pulls;
+use crate::daemon::owner::Owner;
 
 /// A rules file with one `after_pr_merged` check `name` that runs `script`.
 fn after_merge_rules(name: &str, script: &str) -> String {
@@ -130,6 +136,120 @@ async fn a_failed_check_after_the_merge_notifies_the_human_and_changes_nothing()
     );
     let round = team_state.rounds().last().expect("last round");
     assert_eq!(round.ended(), Some(RoundEnd::Merged));
+}
+
+/// An owner with the GitHub connection of the fixture and its notification channel.
+async fn owner_with_pulls(
+    state: &agent_core::state::State,
+) -> (
+    Daemon,
+    Owner,
+    tokio::sync::mpsc::Receiver<crate::daemon::notifier::Delivery>,
+) {
+    let daemon = Daemon::new(state, None);
+    let secrets = daemon.home.root().join("secrets.toml");
+    std::fs::write(&secrets, "github_token = \"ghp_test_token_0123\"\n").unwrap();
+    std::fs::set_permissions(&secrets, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let (notices, deliveries) = tokio::sync::mpsc::channel(8);
+    owner.parts.notices = notices;
+    let prompts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = owner.parts.settings.config.language();
+    let pulls = Pulls::new(
+        Arc::new(
+            agent_runtime::autopilot_prompts::AutopilotPrompts::load(&prompts, language)
+                .await
+                .unwrap(),
+        ),
+        Arc::new(
+            agent_runtime::checks_prompts::ChecksPrompts::load(&prompts, language)
+                .await
+                .unwrap(),
+        ),
+        &owner.parts.settings,
+    )
+    .unwrap()
+    .unwrap();
+    owner.set_pulls(pulls);
+    (daemon, owner, deliveries)
+}
+
+/// A timed-out record of the check `slow` on the sample merge commit, with its log file made.
+fn timed_out_record(daemon: &Daemon, task: &TaskId) -> StageCheckRecord {
+    let log = daemon.home.stage_log(task, std::num::NonZeroU32::new(1).unwrap());
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "slow output\n").unwrap();
+    StageCheckRecord::new(
+        StageName::AfterPrMerged,
+        "slow".parse().unwrap(),
+        "0123456789abcdef0123456789abcdef01234567".parse().unwrap(),
+        StageCheckResult::TimedOut,
+        AbsolutePath::from_str(log.to_str().unwrap()).unwrap(),
+        crate::fixtures::at(20),
+    )
+}
+
+#[tokio::test]
+async fn a_timed_out_check_after_the_merge_notifies_the_human() {
+    let state = crate::fixtures::solo_state();
+    let (daemon, mut owner, mut deliveries) = owner_with_pulls(&state).await;
+    let team = crate::fixtures::team_id(0);
+    let lead = crate::fixtures::task(1);
+    let pr = PrNumber::new(std::num::NonZeroU32::new(1).unwrap());
+    let record = timed_out_record(&daemon, &lead);
+
+    owner
+        .notify_stage_failures(&team, &lead, pr, std::slice::from_ref(&record))
+        .unwrap();
+
+    let delivery = tokio::time::timeout(std::time::Duration::from_secs(1), deliveries.recv())
+        .await
+        .expect("a stage failure must be notified")
+        .expect("the delivery channel stays open");
+    let notification = delivery.notification;
+    assert!(
+        notification
+            .title()
+            .contains("Check slow after the merge of pull request 1"),
+        "{}",
+        notification.title()
+    );
+    assert!(notification.body().contains("slow"), "{}", notification.body());
+    assert!(
+        notification.body().contains("timed_out"),
+        "{}",
+        notification.body()
+    );
+    assert!(
+        notification.body().contains("Nothing was undone"),
+        "{}",
+        notification.body()
+    );
+    assert!(
+        notification.body().contains(&record.log.as_path().display().to_string()),
+        "{}",
+        notification.body()
+    );
+    assert!(deliveries.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_stage_failure_without_a_github_connection_logs_that_the_human_was_not_told() {
+    let daemon = Daemon::new(&crate::fixtures::solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let team = crate::fixtures::team_id(0);
+    let lead = crate::fixtures::task(1);
+    let pr = PrNumber::new(std::num::NonZeroU32::new(1).unwrap());
+    let record = timed_out_record(&daemon, &lead);
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    owner
+        .notify_stage_failures(&team, &lead, pr, std::slice::from_ref(&record))
+        .unwrap();
+
+    let rows = logs.named("notification_failed");
+    assert_eq!(rows.len(), 1, "{rows:?}");
 }
 
 #[tokio::test]

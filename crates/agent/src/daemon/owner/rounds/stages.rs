@@ -135,6 +135,17 @@ impl Owner {
         });
     }
 
+    /// Tells the human once for each failed or timed-out check in `records`.
+    pub(in crate::daemon::owner) fn notify_stage_failures(
+        &mut self,
+        _team: &TeamId,
+        _task: &TaskId,
+        _pr: PrNumber,
+        _records: &[StageCheckRecord],
+    ) -> Result<(), OwnerError> {
+        Ok(())
+    }
+
     /// Tells the human once for each failed or timed-out check of a finished stage job.
     pub(in crate::daemon::owner) fn stage_answer_done(
         &mut self,
