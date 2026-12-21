@@ -169,3 +169,32 @@ fn the_documented_security_wire_shape_matches_an_item() {
         Some(&serde_json::from_str::<serde_json::Value>(example).unwrap())
     );
 }
+
+#[test]
+fn a_stage_send_back_starts_a_fix_pass_of_an_approved_item() {
+    let mut progress = reviewed(ReviewVerdict::Approve);
+    let ItemPhase::InReview { pr: open, reviews } = progress.phase().clone() else {
+        panic!("in review")
+    };
+    progress.advance(ItemPhase::Approved { pr: open, reviews }).unwrap();
+    let stage_review = review(
+        "inv-stage",
+        6,
+        ReviewOutcome::Submitted {
+            verdict: ReviewVerdict::RequestChanges,
+            at: at(40),
+        },
+    );
+    progress
+        .send_back_for_stage(stage_review, agent("codex-1"), branch("agents/codex-1/item-1-2"))
+        .unwrap();
+    assert_eq!(
+        progress.phase(),
+        &ItemPhase::Fixing {
+            assignee: agent("codex-1"),
+            branch: branch("agents/codex-1/item-1-2"),
+            pr: pr(7),
+        }
+    );
+    assert_eq!(progress.fix_passes().len(), 1);
+}
