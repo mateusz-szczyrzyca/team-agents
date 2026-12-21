@@ -2093,3 +2093,67 @@ async fn a_removal_refuses_a_pool_worker_known_only_through_serving() {
         "the serving worker's records directory must be preserved"
     );
 }
+
+#[tokio::test]
+async fn a_team_is_removed_through_the_saved_checkout_when_its_repository_has_no_worktree_left() {
+    let state = pair_state();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let (unmerged, merged) = make_team_files(&daemon, dir.path(), &state, 1);
+    let tip = git(dir.path(), &["rev-parse", unmerged.as_str()]).trim().to_owned();
+    drop_worktrees(&daemon, dir.path(), 1);
+    let saved = daemon.home.snapshot_checkout_file(&repo());
+    std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+    std::fs::write(&saved, format!("{}\n", dir.path().display())).unwrap();
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let removal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("the saved checkout of the repository reaches the branches");
+
+    assert_eq!(removal.bundled, vec![unmerged.clone()]);
+    let bundle = daemon.home.removed_bundle(&team_id(0));
+    let heads = git(dir.path(), &["bundle", "list-heads", bundle.to_str().unwrap()]);
+    assert!(heads.contains(&format!("{tip} refs/heads/{unmerged}")), "{heads}");
+    assert_eq!(git(dir.path(), &["branch", "--list", unmerged.as_str()]).trim(), "");
+    assert_eq!(git(dir.path(), &["branch", "--list", merged.as_str()]).trim(), "");
+    for number in [1, 2] {
+        assert!(!daemon.home.task_dir(&task(number)).exists());
+    }
+    assert!(daemon.state().team(&team_id(0)).is_none());
+}
+
+#[tokio::test]
+async fn a_team_without_any_worktree_or_saved_checkout_of_its_repository_is_still_refused() {
+    let state = pair_state();
+    let daemon = Daemon::new(&state, None);
+    let dir = checkout();
+    let (unmerged, _merged) = make_team_files(&daemon, dir.path(), &state, 1);
+    drop_worktrees(&daemon, dir.path(), 1);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    let refusal = owner
+        .remove_request(
+            &Client::Cli,
+            RemoveRequest {
+                team: team_id(0),
+                force: false,
+            },
+        )
+        .await
+        .unwrap()
+        .expect_err("nothing reaches the branches");
+
+    assert_eq!(refusal.kind, FailureKind::Refused);
+    assert!(refusal.message.contains("no worktree survives"), "{}", refusal.message);
+    assert_ne!(git(dir.path(), &["branch", "--list", unmerged.as_str()]).trim(), "");
+    assert!(daemon.state().team(&team_id(0)).is_some());
+}

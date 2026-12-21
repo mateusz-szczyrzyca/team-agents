@@ -852,14 +852,15 @@ impl Owner {
         Ok((checkout, notes))
     }
 
-    /// Finds `repo` through surviving worktrees in name order, or returns `None` when none provides a checkout.
+    /// Finds `repo` through surviving worktrees in name order, then through the checkout saved in
+    /// `snapshot-checkouts/<repo>`, or returns `None` when neither provides a checkout.
     /// Recorded trees whose Git boundary cannot be read are skipped. Legacy trees require readable, absolute saved
     /// checkout metadata; a missing or invalid file or an identity-record inspection error refuses removal.
     async fn repository_checkout(&self, repo: &RepoName, agent: &AgentName) -> Result<Option<AbsolutePath>, Failure> {
         let dir = self.parts.store.home().worktrees_dir().join(repo.as_str());
         let mut entries = match tokio::fs::read_dir(&dir).await {
             Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return self.recorded_checkout(repo).await,
             Err(error) => return Err(internal("cannot list the worktrees of the repository", &error)),
         };
         let mut dirs = Vec::new();
@@ -886,7 +887,30 @@ impl Owner {
                 return Ok(Some(found));
             }
         }
-        Ok(None)
+        self.recorded_checkout(repo).await
+    }
+
+    /// The checkout of `repo` that `snapshot-checkouts/<repo>` names, when no worktree of the repository is left (its
+    /// last team finished); `None` when the file is missing or names no git checkout.
+    async fn recorded_checkout(&self, repo: &RepoName) -> Result<Option<AbsolutePath>, Failure> {
+        let file = self.parts.store.home().snapshot_checkout_file(repo);
+        let text = match tokio::fs::read_to_string(&file).await {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(internal(
+                    &format!("cannot read saved checkout {}", file.display()),
+                    &error,
+                ));
+            }
+        };
+        let checkout = AbsolutePath::from_str(text.trim_end_matches('\n'))
+            .map_err(|error| internal(&format!("invalid saved checkout in {}", file.display()), &error))?;
+        if exists(&checkout.as_path().join(".git")).await? {
+            Ok(Some(checkout))
+        } else {
+            Ok(None)
+        }
     }
 
     /// The distinct tasks of the pool workers that ran for `team`, as the history records them.
