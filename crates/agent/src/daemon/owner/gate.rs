@@ -231,7 +231,7 @@ impl Owner {
         joined: Result<(tokio::task::Id, ()), tokio::task::JoinError>,
     ) -> Result<(), OwnerError> {
         let (id, ()) = joined.map_err(OwnerError::GateAnswer)?;
-        if let Some(stage) = self.stage_answers.remove(&id) {
+        if let Some(stage) = self.shift_tracking.stage_answers.remove(&id) {
             return self.stage_answer_done(stage);
         }
         let outcome_rx = self.shift_tracking.gate_answer_results.remove(&id);

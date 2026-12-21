@@ -47,31 +47,8 @@ impl Owner {
             );
             return;
         };
-        let git = match self.worktree_git(&lead.repo, &lead.task, &lead.agent) {
-            Ok(git) => git,
-            Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::GitCallFailed.as_str(),
-                    team = %team,
-                    pr = %pr.number,
-                    error = %error,
-                    "after_pr_merged checks were not queued: the repository checkout cannot be read"
-                );
-                return;
-            }
-        };
-        let source = match checkout_of(&git).await {
-            Ok(source) => source,
-            Err(failure) => {
-                tracing::warn!(
-                    event = LogEvent::GitCallFailed.as_str(),
-                    team = %team,
-                    pr = %pr.number,
-                    error = %failure.message,
-                    "after_pr_merged checks were not queued: the repository checkout cannot be read"
-                );
-                return;
-            }
+        let Some(source) = self.after_pr_merged_source(team, lead, pr).await else {
+            return;
         };
         let jobs: Vec<StageCheckJob> = checks
             .iter()
@@ -95,9 +72,9 @@ impl Owner {
         };
         if let Err(not_queued) = queue.enqueue_stage(job) {
             let reason = match not_queued {
-                StageNotQueued::Full(_) => "the stage queue is full",
-                StageNotQueued::Stopped(_) => "the daemon is shutting down",
-                StageNotQueued::Unavailable(_) => "the daemon runs without a stage lane",
+                StageNotQueued::Full => "the stage queue is full",
+                StageNotQueued::Stopped => "the daemon is shutting down",
+                StageNotQueued::Unavailable => "the daemon runs without a stage lane",
             };
             tracing::warn!(
                 event = LogEvent::RequestRefused.as_str(),
@@ -124,7 +101,7 @@ impl Owner {
                 );
             }
         });
-        self.stage_answers.insert(
+        self.shift_tracking.stage_answers.insert(
             handle.id(),
             StageAnswer {
                 team: team.clone(),
@@ -133,6 +110,41 @@ impl Owner {
                 result: outcome_rx,
             },
         );
+    }
+
+    /// The repository checkout from which the after-merge verification checkout is made.
+    async fn after_pr_merged_source(
+        &self,
+        team: &TeamId,
+        lead: &Lead,
+        pr: &PullRequest,
+    ) -> Option<agent_core::config::AbsolutePath> {
+        let git = match self.worktree_git(&lead.repo, &lead.task, &lead.agent) {
+            Ok(git) => git,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::GitCallFailed.as_str(),
+                    team = %team,
+                    pr = %pr.number,
+                    error = %error,
+                    "after_pr_merged checks were not queued: the repository checkout cannot be read"
+                );
+                return None;
+            }
+        };
+        match checkout_of(&git).await {
+            Ok(source) => Some(source),
+            Err(failure) => {
+                tracing::warn!(
+                    event = LogEvent::GitCallFailed.as_str(),
+                    team = %team,
+                    pr = %pr.number,
+                    error = %failure.message,
+                    "after_pr_merged checks were not queued: the repository checkout cannot be read"
+                );
+                None
+            }
+        }
     }
 
     /// Handles the answer of an after-merge stage job: a failed or timed-out check tells the human, once.

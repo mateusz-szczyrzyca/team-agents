@@ -960,8 +960,6 @@ pub(super) struct Owner {
     gate_stops: HashMap<TaskId, CancellationToken>,
     /// Replies whose arrival proves the gate service has finished using task files.
     gate_answers: JoinSet<()>,
-    /// The after-merge stage jobs whose answers the owner waits for, by the task of their answer.
-    stage_answers: HashMap<JoinId, StageAnswer>,
     /// The bus requests of the gate triages: a worker reads the log of a failed gate. Each answer is handled by
     /// `gate_triage_done`, which tells the member of the request.
     gate_triages: JoinSet<Result<agent_runtime::agentbus::RequestId, gate::triage::TriageRefusal>>,
@@ -1201,7 +1199,6 @@ impl Owner {
             holds: HashMap::new(),
             gate_stops: HashMap::new(),
             gate_answers: JoinSet::new(),
-            stage_answers: HashMap::new(),
             gate_triages: JoinSet::new(),
             gate_triage_members: HashMap::new(),
             checklists: Box::default(),

@@ -189,15 +189,15 @@ pub(super) struct StageJob {
     pub(super) reply: oneshot::Sender<Result<Vec<StageCheckRecord>, Failure>>,
 }
 
-/// A stage job that could not be queued, given back so that its caller can report it.
+/// Why a stage job could not be queued.
 #[derive(Debug)]
 pub(super) enum StageNotQueued {
     /// [`QUEUE`] stage jobs are waiting already.
-    Full(Box<StageJob>),
+    Full,
     /// The service has ended: the daemon is shutting down.
-    Stopped(Box<StageJob>),
+    Stopped,
     /// The queue has no stage lane.
-    Unavailable(Box<StageJob>),
+    Unavailable,
 }
 
 /// The way to the queue of the service.
@@ -287,11 +287,11 @@ impl GateQueue {
     /// [`StageNotQueued`], with the job.
     pub(super) fn enqueue_stage(&self, job: StageJob) -> Result<(), StageNotQueued> {
         let Some(stage) = &self.stage else {
-            return Err(StageNotQueued::Unavailable(Box::new(job)));
+            return Err(StageNotQueued::Unavailable);
         };
         stage.try_send(job).map_err(|refused| match refused {
-            mpsc::error::TrySendError::Full(job) => StageNotQueued::Full(Box::new(job)),
-            mpsc::error::TrySendError::Closed(job) => StageNotQueued::Stopped(Box::new(job)),
+            mpsc::error::TrySendError::Full(_) => StageNotQueued::Full,
+            mpsc::error::TrySendError::Closed(_) => StageNotQueued::Stopped,
         })
     }
 }
@@ -1074,12 +1074,11 @@ impl Service {
                 if job.cancel.is_cancelled() {
                     return Err(GateError::Cancelled);
                 }
-                let (log, log_path) = match next_log.take() {
-                    Some(pair) => pair,
-                    None => {
-                        let (path, absolute, _number) = self.open_stage_log(&job.task).await?;
-                        (path, absolute)
-                    }
+                let (log, log_path) = if let Some(pair) = next_log.take() {
+                    pair
+                } else {
+                    let (path, absolute, _number) = self.open_stage_log(&job.task).await?;
+                    (path, absolute)
                 };
                 let spec = self.command_spec(check.run.program(), check.run.args().as_slice(), &job.source, &log)?;
                 let run = RunControl {
@@ -1310,15 +1309,8 @@ impl Service {
             &job.worktree,
             CommitIdentity::new("Verification".into(), "verification@example.com".into(), None),
         );
-        self.prepare_verification_checkout(
-            &job.task,
-            job.task.as_str(),
-            &job.worktree,
-            head,
-            &number.to_string(),
-            source_git,
-        )
-        .await
+        self.prepare_verification_checkout(job.task.as_str(), &job.worktree, head, &number.to_string(), source_git)
+            .await
     }
 
     /// Prepares the verification checkout of `job` for its commit, in the directory named after its first log.
@@ -1332,7 +1324,6 @@ impl Service {
             CommitIdentity::new("Verification".into(), "verification@example.com".into(), None),
         );
         self.prepare_verification_checkout(
-            &job.task,
             &format!("stage-{}", job.task.as_str()),
             &job.source,
             &job.commit,
@@ -1346,7 +1337,6 @@ impl Service {
     /// directory is named after `owner` so the protected identity record matches it.
     async fn prepare_verification_checkout(
         &self,
-        task: &TaskId,
         owner: &str,
         source: &AbsolutePath,
         head: &CommitId,
