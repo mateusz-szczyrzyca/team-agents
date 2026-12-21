@@ -12,6 +12,7 @@ use crate::daemon::owner::fixture::{Daemon, LogEvents};
 use agent_core::config::AbsolutePath;
 use agent_core::state::PrNumber;
 use agent_core::state::StageCheckResult;
+use std::fmt::Write as _;
 use std::str::FromStr;
 use std::sync::Arc;
 use tracing_subscriber::layer::SubscriberExt;
@@ -213,7 +214,10 @@ async fn a_timed_out_check_after_the_merge_notifies_the_human() {
     assert!(text.contains("timed_out"), "{text}");
     assert!(text.contains("Nothing was undone"), "{text}");
     assert!(text.contains(&record.log.as_path().display().to_string()), "{text}");
-    assert!(deliveries.try_recv().is_err());
+    assert!(matches!(
+        deliveries.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
 }
 
 #[tokio::test]
@@ -273,7 +277,7 @@ fn stage_rules(checks: &[(&str, &str)]) -> String {
     let mut text = String::from("[repo.stages]\nafter_pr_merged = [\n");
     for (name, script) in checks {
         let run = serde_json::to_string(script).unwrap();
-        text.push_str(&format!("  {{ name = {name:?}, run = [\"sh\", \"-c\", {run}] }},\n"));
+        writeln!(text, "  {{ name = {name:?}, run = [\"sh\", \"-c\", {run}] }},").unwrap();
     }
     text.push_str("]\n");
     text
