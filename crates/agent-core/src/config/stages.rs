@@ -19,7 +19,7 @@ const MAX_STAGE_CHECKS: usize = 10;
 const MAX_STAGE_CHECK_TIMEOUT_MINUTES: u32 = 240;
 
 /// Timeout of one stage check when `timeout_minutes` is absent, in minutes.
-const DEFAULT_STAGE_CHECK_TIMEOUT_MINUTES: u32 = 10;
+const DEFAULT_STAGE_CHECK_TIMEOUT_MINUTES: i64 = 10;
 
 /// A stage of a pull request at which a repository's rules file lists checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
@@ -93,7 +93,7 @@ pub enum InvalidStages {
     #[error("`timeout_minutes` in a [repo.stages] check must be from 1 to 240, not {value}")]
     Timeout {
         /// The refused number of minutes.
-        value: u32,
+        value: i64,
     },
     /// A stage lists two checks with the same `name`.
     #[error("stage `{stage}` lists the check `name` {name:?} twice")]
@@ -157,11 +157,11 @@ struct RawStageCheck {
     run: CommandLine,
     /// The `timeout_minutes` key; ten minutes when absent.
     #[serde(default = "default_stage_check_timeout")]
-    timeout_minutes: u32,
+    timeout_minutes: i64,
 }
 
 /// The default of `timeout_minutes` in a stage check.
-const fn default_stage_check_timeout() -> u32 {
+const fn default_stage_check_timeout() -> i64 {
     DEFAULT_STAGE_CHECK_TIMEOUT_MINUTES
 }
 
@@ -169,16 +169,17 @@ impl TryFrom<RawStageCheck> for StageCheck {
     type Error = InvalidStages;
 
     fn try_from(raw: RawStageCheck) -> Result<Self, Self::Error> {
-        let Some(timeout) = NonZeroU32::new(raw.timeout_minutes) else {
-            return Err(InvalidStages::Timeout {
-                value: raw.timeout_minutes,
-            });
-        };
-        if timeout.get() > MAX_STAGE_CHECK_TIMEOUT_MINUTES {
+        if !(1..=i64::from(MAX_STAGE_CHECK_TIMEOUT_MINUTES)).contains(&raw.timeout_minutes) {
             return Err(InvalidStages::Timeout {
                 value: raw.timeout_minutes,
             });
         }
+        let timeout = u32::try_from(raw.timeout_minutes).map_err(|_| InvalidStages::Timeout {
+            value: raw.timeout_minutes,
+        })?;
+        let timeout = NonZeroU32::new(timeout).ok_or(InvalidStages::Timeout {
+            value: raw.timeout_minutes,
+        })?;
         Ok(Self {
             name: raw.name,
             run: raw.run,
