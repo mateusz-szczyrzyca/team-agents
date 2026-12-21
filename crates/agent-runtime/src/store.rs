@@ -374,6 +374,7 @@ impl Home {
     }
 
     /// The file of the stage questions of `task`, in its protected records directory.
+    #[must_use]
     pub fn stage_questions_file(&self, task: &TaskId) -> PathBuf {
         self.records_dir(task).join(STAGE_QUESTIONS_FILE)
     }

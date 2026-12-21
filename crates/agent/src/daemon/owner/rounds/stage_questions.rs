@@ -99,7 +99,7 @@ impl Owner {
             state: StageQuestionState::Waiting,
             applied: false,
         };
-        self.keep_stage_question(task, question).await?;
+        self.store_stage_question(task, question).await?;
         let located = self.locate(task)?;
         let mut events = Vec::new();
         let (status, notice) = match self
@@ -125,25 +125,17 @@ impl Owner {
         self.commit(task, &located, now, events, notice).await
     }
 
-    /// Keeps `question` among the stage questions of `task` and writes them to its file.
+    /// Keeps `question` among the stage questions of `task`, in place of the one with its number, and writes the list
+    /// to its file; the list in memory changes only once the file is written.
     ///
     /// # Errors
     /// [`OwnerError`] when the file cannot be written.
-    async fn keep_stage_question(&mut self, task: &TaskId, question: StageQuestion) -> Result<(), OwnerError> {
+    async fn store_stage_question(&mut self, task: &TaskId, question: StageQuestion) -> Result<(), OwnerError> {
         let mut questions = self.watch.stage_questions.get(task).cloned().unwrap_or_default();
-        questions.push(question);
-        self.save_stage_questions_of(task, questions).await
-    }
-
-    /// Writes `questions` as the stage questions of `task`; the list in memory changes only once the file is written.
-    ///
-    /// # Errors
-    /// [`OwnerError`] when the file cannot be written.
-    async fn save_stage_questions_of(
-        &mut self,
-        task: &TaskId,
-        questions: Vec<StageQuestion>,
-    ) -> Result<(), OwnerError> {
+        match questions.iter_mut().find(|kept| kept.number == question.number) {
+            Some(kept) => *kept = question,
+            None => questions.push(question),
+        }
         self.parts.store.save_stage_questions(task, &questions).await?;
         self.watch.stage_questions.insert(task.clone(), questions);
         Ok(())
@@ -188,19 +180,8 @@ impl Owner {
             StageQuestionState::Refused
         };
         let answered = StageQuestion { state, ..question };
-        self.replace_stage_question(task, answered.clone()).await?;
+        self.store_stage_question(task, answered.clone()).await?;
         self.apply_stage_answer(located, task, answered).await
-    }
-
-    /// Replaces the stage question with the number of `question` in `task`, and writes the list.
-    async fn replace_stage_question(&mut self, task: &TaskId, question: StageQuestion) -> Result<(), OwnerError> {
-        let mut questions = self.watch.stage_questions.get(task).cloned().unwrap_or_default();
-        for kept in &mut questions {
-            if kept.number == question.number {
-                *kept = question.clone();
-            }
-        }
-        self.save_stage_questions_of(task, questions).await
     }
 
     /// Applies the answer of `question` once: a refusal renews the fix-pass allowance of its items and sends them back
@@ -221,7 +202,7 @@ impl Owner {
             applied: true,
             ..question
         };
-        self.replace_stage_question(task, applied).await
+        self.store_stage_question(task, applied).await
     }
 
     /// Renews the fix-pass allowance of the items of a refused stage question once, and sends them back with its
@@ -261,8 +242,10 @@ impl Owner {
         if started.is_empty() {
             return Ok(());
         }
-        let mut look = Look::default();
-        look.changed = true;
+        let mut look = Look {
+            changed: true,
+            ..Look::default()
+        };
         for id in started {
             let round = self.round_of_item(team, id)?;
             look.events.push(EventKind::ItemStatus {

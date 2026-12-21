@@ -584,11 +584,7 @@ impl Owner {
             match self.send_back_for_stage(team, *id, lead, pr, report)? {
                 StageSendBack::Started => started.push(*id),
                 StageSendBack::Limit => held = Some(StageSendBack::Limit),
-                StageSendBack::NoMember => {
-                    if held.is_none() {
-                        held = Some(StageSendBack::NoMember);
-                    }
-                }
+                StageSendBack::NoMember => held = held.or(Some(StageSendBack::NoMember)),
             }
         }
         Ok((started, held))
