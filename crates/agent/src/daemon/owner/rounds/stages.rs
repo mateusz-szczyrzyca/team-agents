@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use agent_core::config::{AbsolutePath, StageName};
 use agent_core::history::{HistoryEvent, Record};
-use agent_core::ids::{BranchName, TaskId, TeamId};
+use agent_core::ids::{TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::Variables;
 use agent_core::protocol::{Failure, FailureKind};
@@ -24,29 +24,32 @@ use crate::daemon::pr::publisher_of_pr;
 /// How long after a merge a daemon restart still re-queues the after-merge checks a restart cut.
 const AFTER_MERGE_RECOVERY_WINDOW: time::Duration = time::Duration::hours(24);
 
-/// What the history records about the pull requests of a team: their merge commit and their head branch.
-#[derive(Debug, Default)]
-struct MergedPullFacts {
-    /// The merge commit recorded by `PullMerged`, by pull request.
-    commits: HashMap<PrNumber, CommitId>,
-    /// The head branch recorded by `PullOpened`, by pull request.
-    branches: HashMap<PrNumber, BranchName>,
-}
-
-/// The items of `team` whose pull request merged inside the recovery window, each pull request once with its merge time.
-fn merged_items_within_window(team: &Team, now: Timestamp) -> Vec<(PrNumber, Timestamp)> {
-    let mut merged: Vec<(PrNumber, Timestamp)> = Vec::new();
+/// The pull requests of `team` merged inside the recovery window, each once.
+fn merged_items_within_window(team: &Team, now: Timestamp) -> Vec<PullRequest> {
+    let mut merged: Vec<PullRequest> = Vec::new();
     for item in team.items() {
         if let ItemPhase::Done {
             completion: Completion::Merged { pr, at },
         } = item.phase()
             && now.as_utc() - at.as_utc() <= AFTER_MERGE_RECOVERY_WINDOW
-            && !merged.iter().any(|(known, _)| *known == pr.number)
+            && !merged.iter().any(|known| known.number == pr.number)
         {
-            merged.push((pr.number, *at));
+            merged.push(pr.clone());
         }
     }
     merged
+}
+
+/// Logs a git failure of the merged item of `lead` with its operation.
+fn warn_git(lead: &Lead, error: &dyn std::error::Error, operation: &str) {
+    tracing::warn!(
+        event = LogEvent::GitCallFailed.as_str(),
+        repo = %lead.repo,
+        task = %lead.task,
+        operation,
+        error = %error_chain(error),
+        "a git call of a merged item failed"
+    );
 }
 
 /// The result of one stage job, as its answer task returns it to the owner.
@@ -88,47 +91,30 @@ impl Owner {
             if merged.is_empty() {
                 continue;
             }
-            let facts = self.merged_pull_facts(&team_id);
+            let commits = self.merged_pull_commits(&team_id);
             let mut queued: HashSet<(TaskId, CommitId)> = HashSet::new();
-            for (pr, merged_at) in merged {
-                let lead = self.merged_item_lead(&team_id, &team, pr, merged_at, &facts);
-                let lead = match lead {
+            for pull in merged {
+                let lead = match publisher_of_pr(&team, &pull)
+                    .map_or_else(|| self.lead_of(&team_id), |task| self.publisher_of(&team_id, &task))
+                {
                     Ok(lead) => lead,
                     Err(error) => {
-                        tracing::warn!(
-                            event = LogEvent::HistoryRecordIncomplete.as_str(),
-                            team = %team_id,
-                            pr = %pr,
-                            error = %error_chain(&error),
-                            "the lead of a merged item cannot be found; its after-merge checks are skipped"
-                        );
+                        tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %team_id, pr = %pull.number, error = %error_chain(&error), "the lead of a merged item cannot be found; its after-merge checks are skipped");
                         continue;
                     }
                 };
-                let commit = match facts.commits.get(&pr).cloned() {
+                let commit = match commits.get(&pull.number).cloned() {
                     Some(commit) => Some(commit),
-                    None => self.merge_commit_in_base(&lead, pr).await,
+                    None => self.merge_commit_in_base(&lead, pull.number).await,
                 };
                 let Some(commit) = commit else {
-                    tracing::warn!(
-                        event = LogEvent::GitCallFailed.as_str(),
-                        team = %team_id,
-                        task = %lead.task,
-                        pr = %pr,
-                        "no merge commit is known for the merged pull request; its after-merge checks are skipped"
-                    );
+                    tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team_id, task = %lead.task, pr = %pull.number, "no merge commit is known for the merged pull request; its after-merge checks are skipped");
                     continue;
                 };
                 let records = match self.parts.store.load_stage_records(&lead.task).await {
                     Ok(records) => records,
                     Err(error) => {
-                        tracing::warn!(
-                            event = LogEvent::HistoryRecordIncomplete.as_str(),
-                            team = %team_id,
-                            task = %lead.task,
-                            error = %error_chain(&error),
-                            "the stage records of a merged item cannot be read; its after-merge checks are skipped"
-                        );
+                        tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %team_id, task = %lead.task, error = %error_chain(&error), "the stage records of a merged item cannot be read; its after-merge checks are skipped");
                         continue;
                     }
                 };
@@ -142,154 +128,67 @@ impl Owner {
                 if !missing || !queued.insert((lead.task.clone(), commit.clone())) {
                     continue;
                 }
-                self.start_after_pr_merged_stage(&team_id, &lead, pr, Some(&commit))
+                self.start_after_pr_merged_stage(&team_id, &lead, pull.number, Some(&commit))
                     .await;
             }
         }
         Ok(())
     }
 
-    /// The merge commit and head branch recorded by the history for each pull request of `team`.
-    fn merged_pull_facts(&self, team: &TeamId) -> MergedPullFacts {
-        let path = self.parts.store.home().history_file();
-        let reader = match Reader::open(&path) {
-            Ok(reader) => reader,
-            Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::HistoryRecordIncomplete.as_str(),
-                    team = %team,
-                    error = %error,
-                    "the history of merged items cannot be read; their merge commits are looked for in the base branch"
-                );
-                return MergedPullFacts::default();
-            }
-        };
-        let records = match reader.team_records(team) {
+    /// The merge commit recorded by the history for each pull request of `team`.
+    fn merged_pull_commits(&self, team: &TeamId) -> HashMap<PrNumber, CommitId> {
+        let records =
+            Reader::open(&self.parts.store.home().history_file()).and_then(|reader| reader.team_records(team));
+        let records = match records {
             Ok(records) => records,
             Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::HistoryRecordIncomplete.as_str(),
-                    team = %team,
-                    error = %error,
-                    "the history of merged items cannot be read; their merge commits are looked for in the base branch"
-                );
-                return MergedPullFacts::default();
+                tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %team, error = %error, "the history of merged items cannot be read; their merge commits are looked for in the base branch");
+                return HashMap::new();
             }
         };
-        let mut facts = MergedPullFacts::default();
+        let mut commits = HashMap::new();
         for row in records {
-            if let Record::Event(event) = row.record {
-                match event.event {
-                    HistoryEvent::PullOpened { number, branch, .. } => {
-                        facts.branches.insert(number, branch);
-                    }
-                    HistoryEvent::PullMerged {
-                        pr,
-                        commit: Some(commit),
-                    } => {
-                        facts.commits.insert(pr, commit);
-                    }
-                    _ => {}
-                }
+            if let Record::Event(event) = row.record
+                && let HistoryEvent::PullMerged {
+                    pr,
+                    commit: Some(commit),
+                } = event.event
+            {
+                commits.insert(pr, commit);
             }
         }
-        facts
-    }
-
-    /// The lead task whose worktree publishes pull request `pr` of `team`; the team lead when the history has no branch.
-    fn merged_item_lead(
-        &self,
-        team_id: &TeamId,
-        team: &Team,
-        pr: PrNumber,
-        merged_at: Timestamp,
-        facts: &MergedPullFacts,
-    ) -> Result<Lead, OwnerError> {
-        let publisher = facts.branches.get(&pr).and_then(|branch| {
-            let pull = PullRequest {
-                number: pr,
-                branch: branch.clone(),
-                opened_at: merged_at,
-            };
-            publisher_of_pr(team, &pull)
-        });
-        match publisher {
-            Some(task) => self.publisher_of(team_id, &task),
-            None => self.lead_of(team_id),
-        }
+        commits
     }
 
     /// Finds the merge commit of pull request `pr` on the base branch when the history has no `PullMerged` commit.
     /// GitHub writes the pull request number in the merge commit message, so the base's first-parent line names it;
     /// this path runs only when the history was disabled or its merge record was lost.
     async fn merge_commit_in_base(&self, lead: &Lead, pr: PrNumber) -> Option<CommitId> {
-        let base = match self.base_branch(&lead.repo) {
-            Ok(base) => base,
-            Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::GitCallFailed.as_str(),
-                    repo = %lead.repo,
-                    task = %lead.task,
-                    error = %error_chain(&error),
-                    "the base branch of a merged item cannot be read"
-                );
-                return None;
-            }
-        };
-        let git = match self.worktree_git(&lead.repo, &lead.task, &lead.agent) {
-            Ok(git) => git,
-            Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::GitCallFailed.as_str(),
-                    repo = %lead.repo,
-                    task = %lead.task,
-                    error = %error_chain(&error),
-                    "the worktree of a merged item cannot be read"
-                );
-                return None;
-            }
-        };
-        let tip = match self.base_tip(&lead.repo, &git, &base).await {
-            Ok(tip) => tip,
-            Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::GitCallFailed.as_str(),
-                    repo = %lead.repo,
-                    task = %lead.task,
-                    error = %error_chain(&error),
-                    "the base tip of a merged item cannot be read"
-                );
-                return None;
-            }
-        };
-        let line = match git.first_parent_line(&tip).await {
-            Ok(line) => line,
-            Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::GitCallFailed.as_str(),
-                    repo = %lead.repo,
-                    task = %lead.task,
-                    error = %error_chain(&error),
-                    "the base history of a merged item cannot be read"
-                );
-                return None;
-            }
-        };
+        let base = self
+            .base_branch(&lead.repo)
+            .inspect_err(|error| warn_git(lead, error, "base branch"))
+            .ok()?;
+        let git = self
+            .worktree_git(&lead.repo, &lead.task, &lead.agent)
+            .inspect_err(|error| warn_git(lead, error, "lead worktree"))
+            .ok()?;
+        let tip = self
+            .base_tip(&lead.repo, &git, &base)
+            .await
+            .inspect_err(|error| warn_git(lead, error, "base tip"))
+            .ok()?;
+        let line = git
+            .first_parent_line(&tip)
+            .await
+            .inspect_err(|error| warn_git(lead, error, "base history"))
+            .ok()?;
         let needle = format!("#{pr}");
         for commit in line.into_iter().rev() {
-            let metadata = match git.read_commit_metadata(&commit).await {
-                Ok(metadata) => metadata,
-                Err(error) => {
-                    tracing::warn!(
-                        event = LogEvent::GitCallFailed.as_str(),
-                        team = %lead.repo,
-                        task = %lead.task,
-                        error = %error_chain(&error),
-                        "a commit of the base history cannot be read"
-                    );
-                    return None;
-                }
-            };
+            let metadata = git
+                .read_commit_metadata(&commit)
+                .await
+                .inspect_err(|error| warn_git(lead, error, "base commit"))
+                .ok()?;
             if metadata.message.contains(&needle) {
                 return Some(commit);
             }
@@ -300,38 +199,18 @@ impl Owner {
     /// A repository checkout for the after-merge stage checks: the lead worktree's repository checkout when it is
     /// still there, or a surviving worktree or the recorded checkout of the repository after a restart.
     async fn after_merge_source(&self, team: &TeamId, lead: &Lead) -> Option<AbsolutePath> {
-        match self.worktree_git(&lead.repo, &lead.task, &lead.agent) {
-            Ok(git) => match checkout_of(&git).await {
+        if let Ok(git) = self.worktree_git(&lead.repo, &lead.task, &lead.agent) {
+            match checkout_of(&git).await {
                 Ok(checkout) => return Some(checkout),
                 Err(error) => {
-                    tracing::warn!(
-                        event = LogEvent::GitCallFailed.as_str(),
-                        team = %team,
-                        task = %lead.task,
-                        error = %error.message,
-                        "the after-merge stage checks cannot find the repository checkout of the lead worktree"
-                    );
+                    tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team, task = %lead.task, error = %error.message, "the after-merge stage checks cannot find the repository checkout of the lead worktree");
                 }
-            },
-            Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::GitCallFailed.as_str(),
-                    team = %team,
-                    task = %lead.task,
-                    error = %error_chain(&error),
-                    "the after-merge stage checks cannot read the lead worktree"
-                );
             }
         }
         match self.checkout_of_repo(&lead.repo).await {
             Some(checkout) => Some(checkout),
             None => {
-                tracing::warn!(
-                    event = LogEvent::GitCallFailed.as_str(),
-                    team = %team,
-                    task = %lead.task,
-                    "the after-merge stage checks have no repository checkout left"
-                );
+                tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team, task = %lead.task, "the after-merge stage checks have no repository checkout left");
                 None
             }
         }
