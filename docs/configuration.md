@@ -95,7 +95,7 @@ sandbox; each check's output is in `tasks/<lead>/stage-<n>.log` and each finishe
 `records/<lead>/stages.json`; every finished check is logged as `stage_check_finished`, a daemon restart re-queues the checks of a merge in the last 24 hours that lack a record, and a failed or timed-out check is told to the human once while the merge stays as it
 is. The `after_pr_published` checks run on each pushed tip, the merge waits for them at the approved tip, and a failed
 check sends the round to a fix pass with its log lines as the finding. At the fix-pass limit a failed check holds the merge
-and is logged once per tip as a warning; the human is not asked yet. The `before_pr_merged` stage does not run yet.
+and is logged once per task and tip as `checks_decided` with `outcome = "stage_limit_held"`; the human is not asked yet. The `before_pr_merged` stage does not run yet.
 
 The daemon's global configuration has each `[repo]` laid over `[repos.<repo>]`, and the effective configuration of a
 repository also has its project sections; `Settings::config_for` returns the effective configuration of one repository.

@@ -883,8 +883,8 @@ commit it judged, its outcome, its exit code and its log file, so `agent log` an
 timed-out check is told to the human once, in a notification naming the check, the pull request and the team; the merge stays as it is and nothing
 is undone. A repository that lists no `after_pr_merged` check merges as before. The `after_pr_published` checks run
 on each pushed tip, the merge waits for them at the approved tip, and a failed check sends the round to a fix pass.
-When the fix-pass limit of the item is reached, a failed check holds the merge and the daemon logs one warning per tip
-(the human is not asked yet: that question follows in a later part of this change); the merge goes on only when the
+When the fix-pass limit of the item is reached, a failed check holds the merge and the daemon logs `checks_decided` with `outcome = "stage_limit_held"` once for
+each task and tip, at info level (the human is not asked yet: that question follows in a later part of this change); the merge goes on only when the
 checks pass at that tip. `before_pr_merged` does not run yet.
 
 In `[repo.prompts]`, `developer_rules` and `reviewer_rules` are bare file names under `rules/<repo>/`. The developer
