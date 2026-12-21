@@ -1046,3 +1046,40 @@ fn a_version_40_history_migrates_and_records_members_traded_at_info() {
         .unwrap();
     assert_eq!(links, 1);
 }
+
+#[test]
+fn a_passed_stage_check_keeps_its_info_level_when_fields_are_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let mut db = HistoryDb::open(&path, limit(32)).unwrap();
+    db.write_logs(&[LogRecord {
+        at: at(10, 0),
+        module: "agent::daemon::gate".to_owned(),
+        event: LogEvent::StageCheckFinished,
+        team: Some(LogTeamScope::new(team_a(), [round_a(1)])),
+        task: Some(LogTaskScope::new(task_a(), None)),
+        message: "stage check finished".to_owned(),
+        fields: BTreeMap::from([
+            ("team".to_owned(), json!("team-20260413-090000-aaa1")),
+            ("task".to_owned(), json!("task-20260413-090100-ccc3")),
+            ("stage".to_owned(), json!("after_pr_merged")),
+            ("check".to_owned(), json!("spell")),
+            (
+                "commit".to_owned(),
+                json!("0123456789abcdef0123456789abcdef01234567"),
+            ),
+            ("outcome".to_owned(), json!("passed")),
+            ("log".to_owned(), json!("records/task/stages/spell.log")),
+        ]),
+        cut: Cut::default(),
+    }])
+    .unwrap();
+    drop(db);
+
+    let entries = Reader::open(&path).unwrap().daemon_logs().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].event(), LogEvent::StageCheckFinished);
+    assert_eq!(entries[0].level(), LogLevel::Info);
+    assert!(entries[0].cut().has("fields"));
+    assert_eq!(entries[0].fields().get("truncated"), Some(&json!(true)));
+}
