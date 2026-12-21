@@ -386,10 +386,7 @@ async fn an_item_merged_before_the_window_is_ignored_after_a_restart() {
 fn add_merge_commit(rig: &Rig, message: &str) -> String {
     let main = rig.remote_tip("main");
     let tree = super::rig::git(&rig.origin, &["rev-parse", &format!("{main}^{{tree}}")]);
-    let side = super::rig::git(
-        &rig.origin,
-        &["commit-tree", &tree, "-p", &main, "-m", "Side branch"],
-    );
+    let side = super::rig::git(&rig.origin, &["commit-tree", &tree, "-p", &main, "-m", "Side branch"]);
     let merged = super::rig::git(
         &rig.origin,
         &["commit-tree", &tree, "-p", &main, "-p", &side, "-m", message],
@@ -402,10 +399,7 @@ fn add_merge_commit(rig: &Rig, message: &str) -> String {
 fn add_ordinary_commit(rig: &Rig, message: &str) -> String {
     let main = rig.remote_tip("main");
     let tree = super::rig::git(&rig.origin, &["rev-parse", &format!("{main}^{{tree}}")]);
-    let commit = super::rig::git(
-        &rig.origin,
-        &["commit-tree", &tree, "-p", &main, "-m", message],
-    );
+    let commit = super::rig::git(&rig.origin, &["commit-tree", &tree, "-p", &main, "-m", message]);
     super::rig::git(&rig.origin, &["update-ref", "refs/heads/main", &commit]);
     commit
 }
