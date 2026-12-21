@@ -1779,3 +1779,48 @@ async fn a_first_idle_run_honours_a_non_default_idle_run_minutes_bound() {
     assert_eq!(records[0]["task"], task(2).to_string());
     assert_eq!(records[0]["when"], "running");
 }
+
+/// Adds a notification command that appends the path of every notification it pushes to `pushed` in the home, and
+/// returns that file.
+fn pushing(daemon: &Daemon) -> std::path::PathBuf {
+    let pushed = daemon.home.root().join("pushed");
+    daemon.append_config(&format!(
+        "[notifications]\ncommand = ['sh', '-c', 'echo \"$0\" >> \"{}\"']\n",
+        pushed.display()
+    ));
+    pushed
+}
+
+// Rule: a member stopped with no round of its own — the normal wait for its item — is filed in the notifications but not
+// pushed to the human (the human, 21.12.2026).
+#[tokio::test]
+async fn a_member_stopped_with_no_round_is_filed_but_not_pushed() {
+    let mut state = idle_admission_state(false, false);
+    finished_idle_run(&mut state);
+    let daemon = Daemon::new(&state, None);
+    daemon.scenario(2, "hold");
+    let pushed = pushing(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    owner.start_queued().await.unwrap();
+
+    assert_eq!(status(&owner, 2), TaskStatus::Stopped);
+    assert_eq!(told(&daemon).len(), 1, "{:?}", daemon.notifications());
+    assert!(!pushed.exists(), "{:?}", std::fs::read_to_string(&pushed));
+}
+
+// Rule: a member stopped outside the rounds it was to work for is still pushed to the human: it may have work left.
+#[tokio::test]
+async fn a_member_stopped_outside_its_named_rounds_is_still_pushed() {
+    let daemon = Daemon::new(&pair_with_abandoned_item_round(), None);
+    daemon.scenario(2, "hold");
+    let pushed = pushing(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+
+    owner.start_queued().await.unwrap();
+
+    assert_eq!(status(&owner, 2), TaskStatus::Stopped);
+    assert_eq!(told(&daemon).len(), 1, "{:?}", daemon.notifications());
+    let lines = std::fs::read_to_string(&pushed).unwrap();
+    assert_eq!(lines.lines().count(), 1, "{lines}");
+}
