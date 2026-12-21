@@ -52,6 +52,13 @@ falls back to `rules/` when they are absent, as from an older daemon). A non-`.t
 logged, and a directory such as `rules/<repo>/` is skipped; a rules file that is not UTF-8 or over the size limit is
 refused like `agents.toml`.
 
+In the tables of this page, a key whose meaning names `rules/<repo>.toml` is a project key. A key of a project
+section (`[limits]`, `[review]`, …) may be set in `agents.toml` and in the repository's rules file, where the rules
+file overrides the same key of `agents.toml`. A key of `[repo]` (`[repo.checks]`, `[repo.release]` and
+`[repo.prompts]`) must be set in one file or the other, not both: a `[repo]` key that `[repos.<repo>]` (or its
+`checks`, `release` or `prompts` table) also sets is refused as "set in two places". A key without that note may be
+set in `agents.toml` only.
+
 A repository may also name its developer and reviewer rules texts in `[repo.prompts]` (or
 `[repos.<repo>.prompts]` in `agents.toml`, not both): `developer_rules` and `reviewer_rules` are bare file names of
 text files under `rules/<repo>/`, with letters, digits, `.`, `_` and `-`, not `.` or `..`. The developer rules text is
@@ -113,10 +120,10 @@ Top-level key and tables:
 | `[restart]` | table | `session = "new"` | the session a run that a restart of the daemon cut goes on in |
 | `[session]` | table | `max_context = 150000` | the bound in tokens of a session's context, for an agent without its own `max_context`; `0` switches it off; a session whose last run reached more tokens (the size of its run's outcome file, else the history) is not resumed, its next run starts a new one; `max_context` may also be set per repository in `rules/<repo>.toml` |
 | `agents.NAME.max_context` | optional tokens | the `[session]` bound | this agent's own bound on its session (and of `[investigators.NAME]`); above it the next run starts a new session; `0` switches it off |
-| `[findings] keep_days` | integer | `30` | retention in days, inclusive range `0–365`; `0` disables selection |
-| `[findings] max_shown` | integer | `8` | maximum findings in one run message, inclusive range `1–20` |
-| `[findings] max_chars` | integer | `3000` | maximum sum of characters in their texts in one message, inclusive range `500–10000`; whole findings are removed from the end to fit |
-| `[commit_reminder]` | table | `lines = 300`, `minutes = 30`, `cut_after = 20`, `context_percent = 80` | when a run that holds uncommitted work is reminded to commit it: it must hold at least `lines` uncommitted lines (added plus removed) and have made no commit for `minutes` minutes (counted from the later of its last commit and its start); a key at `0` turns the reminder off. `cut_after` (minutes, default `20`) is how long after the reminder a run that has not committed goes on: then the daemon stops it, never while a gate of `agent gate` or a test run started in its worktree holds the machine's test lock, and resumes the same session with the order to commit first; the cut counts as no retry, turn, rejection or replacement of the task, and `0` turns it off. `context_percent` (`0` to `100`; above `100` is refused) is the percent of its bound (`[session] max_context`, or the agent's own) at which a session is told once to commit and to write down where it is; `0` turns that reminder off, and so does a session with no bound or a CLI that tells no context (Codex) |
+| `[findings] keep_days` | integer | `30` | retention in days, inclusive range `0–365`; `0` disables selection; may also be set per repository in `rules/<repo>.toml` |
+| `[findings] max_shown` | integer | `8` | maximum findings in one run message, inclusive range `1–20`; may also be set per repository in `rules/<repo>.toml` |
+| `[findings] max_chars` | integer | `3000` | maximum sum of characters in their texts in one message, inclusive range `500–10000`; whole findings are removed from the end to fit; may also be set per repository in `rules/<repo>.toml` |
+| `[commit_reminder]` | table | `lines = 300`, `minutes = 30`, `cut_after = 20`, `context_percent = 80` | when a run that holds uncommitted work is reminded to commit it: it must hold at least `lines` uncommitted lines (added plus removed) and have made no commit for `minutes` minutes (counted from the later of its last commit and its start); a key at `0` turns the reminder off. `cut_after` (minutes, default `20`) is how long after the reminder a run that has not committed goes on: then the daemon stops it, never while a gate of `agent gate` or a test run started in its worktree holds the machine's test lock, and resumes the same session with the order to commit first; the cut counts as no retry, turn, rejection or replacement of the task, and `0` turns it off. `context_percent` (`0` to `100`; above `100` is refused) is the percent of its bound (`[session] max_context`, or the agent's own) at which a session is told once to commit and to write down where it is; `0` turns that reminder off, and so does a session with no bound or a CLI that tells no context (Codex). Every key of this table may also be set per repository in `rules/<repo>.toml` |
 | `[merge]` | table | `conflict_passes = 3` | what happens when GitHub refuses an approved pull request for a conflict |
 | `[publish]` | table | `tries = 3` | what happens when a branch cannot be published to GitHub |
 | `[web]` | table | loopback, answering off | the dashboard and the logins that may answer |
@@ -268,7 +275,7 @@ not affect builds started by hand. Copy [`agents.example.toml`](../config/agents
 
 | Key | Default | Meaning |
 |---|---|---|
-| `serena.remind_after` | `40` | a run that has Serena and made this many searches of code without it is told once in its session to find code with Serena; `0` turns the reminder off. A file without `[serena]` keeps the default, and a run without Serena is never reminded |
+| `serena.remind_after` | `40` | a run that has Serena and made this many searches of code without it is told once in its session to find code with Serena; `0` turns the reminder off. A file without `[serena]` keeps the default, and a run without Serena is never reminded; may also be set per repository in `rules/<repo>.toml` |
 
 **What counts as a search of code.** A step of the run counts when it searches or reads code without calling Serena:
 the shell running `grep`, `rg`, `sed -n`, `cat`, `head`, `tail` or `find` over a file of code, or the CLI's own
@@ -318,27 +325,26 @@ was reminded and how many calls of Serena it made after.
 | `watchdog.loop_failures` | `30` | this many failed ends of one same call in a row (same command, file edit or tool call), with no call ending well in between: the run is stopped and counted as a hang. `0` turns the check off |
 | `watchdog.asleep_minutes` | `5` | every task of a team sleeps this long with an item unfinished: the lead is woken and told that nobody works; after two such wake-ups the human is told |
 | `watchdog.nothing_wake_minutes` | `5` | a round that waits for nothing (no run going, nobody owes a step) stands this long: a sleeping member of the round is woken (else the lead); again every 10 minutes, at most 3 times, then the human is told once |
-| `limits.max_turns` | `300` | positive per-run turn budget, passed as `--max-turns` to Claude Code; CLIs without a turn limit ignore it |
-| `limits.turn_limit_resumes` | `3` | maximum consecutive automatic resumes after a turn limit; `0` fails on the first exhaustion |
-| `limits.quota_pause_minutes` | `30` | the pause of an exhausted quota when the CLI gives no reset time |
-| `limits.rate_limit_pause_minutes` | `5` | the pause of a rate limit (HTTP 429) |
-| `limits.idle_team_minutes` | `120` | minutes without a run or new branch commit before automatic team removal; `0` disables it |
-| `limits.idle_team_restarts` | `1` | reserved replacement budget; unused in this removal-only release |
-| `limits.tail_lines` | `30` | how many of a run's last lines of error output are read to recognise a limit |
-| `limits.wake_ups_per_message` | `2` | runs a task is woken for one unread message; after that many that end without the message read, the task is not woken for it again, a `bus_down` warning names the task, the message and the count, and the message waits for the task's next run; `0` never wakes a task for a message |
-| `limits.share_answer_minutes` | `60` | minutes a member has to answer a share of its item: it is reminded once after one period and the share goes back to the holder of its item after two; a waiting share goes back after one period without a free member; `0` gives no deadline (shares are still given out, and never return for lack of an answer). See [Shares of an item](../README.long.md#shares-of-an-item) |
-| `limits.runs_per_agent` | `1` | runs an agent may have going at once over all its teams and solo tasks, for normal agents and investigators; a task queued for an agent at its limit waits, queued, until the run that holds the agent ends (`agent status` says whom it waits for and where); `0` is no limit, as before this key |
-| `limits.runs_per_worker` | `1` | the same for the agents of `[tiers] workers`; `0` is no limit |
-| `limits.round_minutes` | `0` | minutes a solo agent, a member or a coordinator may work on an item without its pull request in review; then the daemon stops its run and hands the task over through `[replacement]` (another agent, the lead, or nobody: the task fails and you are notified). The exception is an overdue team member that its lead cannot use (a `per-item` team, or a team whose lead has a `[sandbox]` mode other than `off`) when no `[replacement]` agent is free: it gets one new session of its own on its own worktree, with the same agent, and a second overdue of the same round stops the task and asks you in its questions file whether it gets one more session on the same agent (answer `a`) or stays stopped (`b`). The clock starts at the latest of the round's opening, the hand-over to the agent that holds the task and the first run after a stopped run; time waiting for your answer is excluded, and so is the time while the task's own gate is queued or running and the time while the team's lead has a question open for the member's round; `0` turns it off; the example configuration gives `120` |
-| `limits.lead_shift_minutes` | `0` | worked minutes per coordinator or solo holder before the daemon rotates to the next free agent on its minute tick; `0` disables shifts, range `1`–`1440`, example `120`. Completed runs and the current run count, with the total reset when the holder changes. Requires the round to have a pull request; a round without one remains subject to `round_minutes`. A running gate may finish first, for at most 15 minutes. Team holders trade coordinator and member tasks; a solo task passes to a replacement agent. No agent of a paused or held account is picked. Shifts do not use the replacement allowance; if none is free the holder continues and the daemon retries |
-| `limits.idle_run_minutes` | `5` | minutes a member's or worker's first run may go on with no round of its own while its team has an open round; then the next team check stops it as outside a round, and it is woken when a round of its own opens; `0` gives no bound |
-| `limits.run_memory_max_mib` | `0` | the most memory, in MiB, of one agent's run with everything it starts (`memory.max` of its cgroup; swap is off when set; over it the kernel kills the whole run); `0` = no limit |
-| `limits.run_cpu_percent` | `0` | the most CPU time of one run, in percent of one CPU (`cpu.max`; `400` = four CPUs); `0` = no limit |
-| `limits.run_tasks_max` | `0` | the most processes and threads of one run (`pids.max`); `0` = no limit |
+| `limits.max_turns` | `300` | positive per-run turn budget, passed as `--max-turns` to Claude Code; CLIs without a turn limit ignore it; may also be set per repository in `rules/<repo>.toml` |
+| `limits.turn_limit_resumes` | `3` | maximum consecutive automatic resumes after a turn limit; `0` fails on the first exhaustion; may also be set per repository in `rules/<repo>.toml` |
+| `limits.quota_pause_minutes` | `30` | the pause of an exhausted quota when the CLI gives no reset time; stays machine-wide (only in `agents.toml`) |
+| `limits.rate_limit_pause_minutes` | `5` | the pause of a rate limit (HTTP 429); stays machine-wide (only in `agents.toml`) |
+| `limits.idle_team_minutes` | `120` | minutes without a run or new branch commit before automatic team removal; `0` disables it; may also be set per repository in `rules/<repo>.toml` |
+| `limits.idle_team_restarts` | `1` | reserved replacement budget; unused in this removal-only release; may also be set per repository in `rules/<repo>.toml` |
+| `limits.tail_lines` | `30` | how many of a run's last lines of error output are read to recognise a limit; stays machine-wide (only in `agents.toml`) |
+| `limits.wake_ups_per_message` | `2` | runs a task is woken for one unread message; after that many that end without the message read, the task is not woken for it again, a `bus_down` warning names the task, the message and the count, and the message waits for the task's next run; `0` never wakes a task for a message; may also be set per repository in `rules/<repo>.toml` |
+| `limits.share_answer_minutes` | `60` | minutes a member has to answer a share of its item: it is reminded once after one period and the share goes back to the holder of its item after two; a waiting share goes back after one period without a free member; `0` gives no deadline (shares are still given out, and never return for lack of an answer). See [Shares of an item](../README.long.md#shares-of-an-item); may also be set per repository in `rules/<repo>.toml` |
+| `limits.runs_per_agent` | `1` | runs an agent may have going at once over all its teams and solo tasks, for normal agents and investigators; a task queued for an agent at its limit waits, queued, until the run that holds the agent ends (`agent status` says whom it waits for and where); `0` is no limit, as before this key; stays machine-wide (only in `agents.toml`) |
+| `limits.runs_per_worker` | `1` | the same for the agents of `[tiers] workers`; `0` is no limit; stays machine-wide (only in `agents.toml`) |
+| `limits.round_minutes` | `0` | minutes a solo agent, a member or a coordinator may work on an item without its pull request in review; then the daemon stops its run and hands the task over through `[replacement]` (another agent, the lead, or nobody: the task fails and you are notified). The exception is an overdue team member that its lead cannot use (a `per-item` team, or a team whose lead has a `[sandbox]` mode other than `off`) when no `[replacement]` agent is free: it gets one new session of its own on its own worktree, with the same agent, and a second overdue of the same round stops the task and asks you in its questions file whether it gets one more session on the same agent (answer `a`) or stays stopped (`b`). The clock starts at the latest of the round's opening, the hand-over to the agent that holds the task and the first run after a stopped run; time waiting for your answer is excluded, and so is the time while the task's own gate is queued or running and the time while the team's lead has a question open for the member's round; `0` turns it off; the example configuration gives `120`; may also be set per repository in `rules/<repo>.toml` |
+| `limits.lead_shift_minutes` | `0` | worked minutes per coordinator or solo holder before the daemon rotates to the next free agent on its minute tick; `0` disables shifts, range `1`–`1440`, example `120`. Completed runs and the current run count, with the total reset when the holder changes. Requires the round to have a pull request; a round without one remains subject to `round_minutes`. A running gate may finish first, for at most 15 minutes. Team holders trade coordinator and member tasks; a solo task passes to a replacement agent. No agent of a paused or held account is picked. Shifts do not use the replacement allowance; if none is free the holder continues and the daemon retries; may also be set per repository in `rules/<repo>.toml` |
+| `limits.idle_run_minutes` | `5` | minutes a member's or worker's first run may go on with no round of its own while its team has an open round; then the next team check stops it as outside a round, and it is woken when a round of its own opens; `0` gives no bound; may also be set per repository in `rules/<repo>.toml` |
+| `limits.run_memory_max_mib` | `0` | the most memory, in MiB, of one agent's run with everything it starts (`memory.max` of its cgroup; swap is off when set; over it the kernel kills the whole run); `0` = no limit; stays machine-wide (only in `agents.toml`) |
+| `limits.run_cpu_percent` | `0` | the most CPU time of one run, in percent of one CPU (`cpu.max`; `400` = four CPUs); `0` = no limit; stays machine-wide (only in `agents.toml`) |
+| `limits.run_tasks_max` | `0` | the most processes and threads of one run (`pids.max`); `0` = no limit; stays machine-wide (only in `agents.toml`) |
 
-`round_minutes`, `lead_shift_minutes`, `idle_team_minutes`, `idle_team_restarts`, `idle_run_minutes`, `max_turns`,
-`turn_limit_resumes`, `wake_ups_per_message` and `share_answer_minutes` may also be set per repository in
-`rules/<repo>.toml`; the other limits stay machine-wide.
+Every limit marked `rules/<repo>.toml` in the table above may also be set per repository; the other limits stay
+machine-wide.
 
 With any of the three set the daemon moves itself into `daemon/` of its own cgroup and starts each run in `runs/<task>-<run>/`; in Podman the daemon's unit needs `Unmask=/sys/fs/cgroup` and `PodmanArgs=--cgroupns=private`, on the host `Delegate=yes` in `agent-daemon.service`; when the cgroup tree cannot be used (read-only, a missing controller, the daemon sharing its cgroup with other processes) runs start without limits, the log and `agent debug` say why and you get a notification.
 
@@ -373,11 +379,11 @@ of the history requirement. Set `idle_team_minutes = 0` before upgrading to reta
 
 | Key | Default | Meaning |
 |---|---|---|
-| `min_first_full_reviews` | `2` | reviews per pass; explicit values below two or above the configured investigator count are refused; team creation requires this many outside investigators |
-| `allow_second_opinion_on_blocker` | `true` | permission for one second opinion on an open BLOCKER; omission means true. Stored for the later daemon activation; requests are still refused in this release |
-| `fix_passes` | `5` | "changes requested" goes back to the team at most this many times; then the human is asked. `0` asks at once |
-| `check_passes` | `2` | the checks before a review ([`[repos.NAME.checks]`](#reposnamechecks)) send a round back to the team at most this many times; then the human is asked. `0` asks at once |
-| `replace_after_minutes` | `15` | a reviewer that is paused this long with its review still to come is replaced by another free investigator — counted from its last run that its provider did not refuse (a rate limit or a used-up quota), never before the review was asked; one whose task failed or was stopped is replaced at once. A reviewer its provider refused (a rate limit, an overload, a used-up quota) is not held to it: when `[replacement] limit_retries` are used up, or a quota's reset is further away than `limit_wait_minutes`, its review goes at once to a free investigator of another provider. With no investigator free the human is told |
+| `min_first_full_reviews` | `2` | reviews per pass; explicit values below two or above the configured investigator count are refused; team creation requires this many outside investigators; may also be set per repository in `rules/<repo>.toml` |
+| `allow_second_opinion_on_blocker` | `true` | permission for one second opinion on an open BLOCKER; omission means true. Stored for the later daemon activation; requests are still refused in this release; may also be set per repository in `rules/<repo>.toml` |
+| `fix_passes` | `5` | "changes requested" goes back to the team at most this many times; then the human is asked. `0` asks at once; may also be set per repository in `rules/<repo>.toml` |
+| `check_passes` | `2` | the checks before a review ([`[repos.NAME.checks]`](#reposnamechecks)) send a round back to the team at most this many times; then the human is asked. `0` asks at once; may also be set per repository in `rules/<repo>.toml` |
+| `replace_after_minutes` | `15` | a reviewer that is paused this long with its review still to come is replaced by another free investigator — counted from its last run that its provider did not refuse (a rate limit or a used-up quota), never before the review was asked; one whose task failed or was stopped is replaced at once. A reviewer its provider refused (a rate limit, an overload, a used-up quota) is not held to it: when `[replacement] limit_retries` are used up, or a quota's reset is further away than `limit_wait_minutes`, its review goes at once to a free investigator of another provider. With no investigator free the human is told; may also be set per repository in `rules/<repo>.toml` |
 
 ### `[security]`
 
@@ -387,10 +393,10 @@ checks only the approved pull requests whose diff touches a path of `paths`. Omi
 
 | Key | Values | Default | Meaning |
 |---|---|---|---|
-| `check` | `"off"`, `"always"`, `"paths"` | `"off"` | disable checks, check every approved pull request, or (`"paths"`) check only one whose diff matches `paths`; other values are refused |
-| `paths` | list of path patterns, as [`protected_paths`](#reposnamechecks) | sensitive paths in the example | paths that request a check with `check = "paths"`; an empty list matches nothing |
-| `agents` | list of distinct configured investigator names | `[]` | eligible security checkers; empty means any free investigator. Unknown names, duplicates and normal agents or workers are refused |
-| `document` | nonempty path | `"security/security-threats.md"` | the threat document; relative paths start at `AGENTS_HOME`, absolute paths are accepted. Configuration parsing does not read or install the document |
+| `check` | `"off"`, `"always"`, `"paths"` | `"off"` | disable checks, check every approved pull request, or (`"paths"`) check only one whose diff matches `paths`; other values are refused; may also be set per repository in `rules/<repo>.toml` |
+| `paths` | list of path patterns, as [`protected_paths`](#reposnamechecks) | sensitive paths in the example | paths that request a check with `check = "paths"`; an empty list matches nothing; may also be set per repository in `rules/<repo>.toml` |
+| `agents` | list of distinct configured investigator names | `[]` | eligible security checkers; empty means any free investigator. Unknown names, duplicates and normal agents or workers are refused; stays machine-wide (only in `agents.toml`) |
+| `document` | nonempty path | `"security/security-threats.md"` | the threat document; relative paths start at `AGENTS_HOME`, absolute paths are accepted. Configuration parsing does not read or install the document; may also be set per repository in `rules/<repo>.toml` |
 
 Default paths cover sandbox and container setup, cgroups, the control socket and tokens, GitHub and merge/review
 code, settings and secret redaction, git and commit boundaries, the checks themselves, judging rules and tools,
@@ -407,10 +413,10 @@ history; a run of a role here that ends `STATUS: DONE` against its plan is sent 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `roles` | `["solo", "member", "coordinator"]` | the roles whose runs are sent back for their plan. Only these three: a worker or a reviewer keeps no plan, and naming one is refused (`PlanRole`), as is a role named twice (`PlanRoleTwice`). A file without `[plan]` has these roles |
-| `bounces` | `3` | how many times in a row a task's runs go back for its plan before the human is asked once, in a questions file; a run whose plan is accepted at `DONE` starts the count again. `0` never sends a run back; its plan is still recorded |
-| `check_seconds` | `120` | timeout in seconds for executing a done step's command check; `0` disables command checks, keeping them declared |
-| `check_refuse` | `["agent gate", "make gate"]` | command prefixes refused as step checks so that recursive gate runs are never executed; refused steps remain declared |
+| `roles` | `["solo", "member", "coordinator"]` | the roles whose runs are sent back for their plan. Only these three: a worker or a reviewer keeps no plan, and naming one is refused (`PlanRole`), as is a role named twice (`PlanRoleTwice`). A file without `[plan]` has these roles; may also be set per repository in `rules/<repo>.toml` |
+| `bounces` | `3` | how many times in a row a task's runs go back for its plan before the human is asked once, in a questions file; a run whose plan is accepted at `DONE` starts the count again. `0` never sends a run back; its plan is still recorded; may also be set per repository in `rules/<repo>.toml` |
+| `check_seconds` | `120` | timeout in seconds for executing a done step's command check; `0` disables command checks, keeping them declared; may also be set per repository in `rules/<repo>.toml` |
+| `check_refuse` | `["agent gate", "make gate"]` | command prefixes refused as step checks so that recursive gate runs are never executed; refused steps remain declared; may also be set per repository in `rules/<repo>.toml` |
 
 A task created before the daemon first ran with plans keeps none of this: its plan, if it writes one, is recorded, and
 its runs are never sent back. Done steps are nevertheless judged for all roles and outcomes, even with
@@ -434,15 +440,15 @@ A restart while the request waits for its second worker does not lose it.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `tries` | `2` | how many tries a request gets, its first try included. `1` never gives it to a second worker; `0` is refused (`WorkersTriesZero`). A request gets one second try at most: a value above `2` behaves as `2` |
-| `seconds` | `0` | how long a worker's run may last, in seconds; a run that reaches it is stopped and counts as a wrong result. `0` has no limit |
-| `wait_seconds` | `600` | how long a request waits in the queue for a free worker of the pool, in seconds. A request nobody takes for that long is answered `failed` with the words `Nobody took your request H3 (step 2) for 10 minutes: no worker of the pool was free. Do the step yourself now.`, and its requester does the step itself. `0` has no limit |
-| `steps_per_task` | `2` | how many `By: worker` steps of one holder's task may be out with workers at once; `0` disables automatic assignment |
-| `step_wait_minutes` | `30` | how many minutes a step waits for a free worker before it returns to its holder; `0` disables this deadline |
-| `gate_triage` | `false` | when `true`, a gate that fails after its member's or coordinator's run has ended is given to a worker to read; the worker reports the failing tests and checks to the holder, who is told to wait for the report. Nothing is sent when no worker is configured |
-| `checklist_minutes` | `15` | how long the publication of a round waits for the worker's checklist report (see `worker_checklist`); after it the round goes on without the report. `0` does not wait: the checklist is off |
-| `judge_last` | `10` | how many of a worker's latest results the pool judges it by. A result is bad when its check failed or its holder rated it `corrected` or `discarded`. A worker with fewer than 4 judged results is not judged. `0` turns the judgement off |
-| `poor_percent` | `50` | a worker whose bad results reach this share of its judged results (`1` to `100`) is served last: only when no other free worker fits the request. It is never barred |
+| `tries` | `2` | how many tries a request gets, its first try included. `1` never gives it to a second worker; `0` is refused (`WorkersTriesZero`). A request gets one second try at most: a value above `2` behaves as `2`; may also be set per repository in `rules/<repo>.toml` |
+| `seconds` | `0` | how long a worker's run may last, in seconds; a run that reaches it is stopped and counts as a wrong result. `0` has no limit; may also be set per repository in `rules/<repo>.toml` |
+| `wait_seconds` | `600` | how long a request waits in the queue for a free worker of the pool, in seconds. A request nobody takes for that long is answered `failed` with the words `Nobody took your request H3 (step 2) for 10 minutes: no worker of the pool was free. Do the step yourself now.`, and its requester does the step itself. `0` has no limit; may also be set per repository in `rules/<repo>.toml` |
+| `steps_per_task` | `2` | how many `By: worker` steps of one holder's task may be out with workers at once; `0` disables automatic assignment; may also be set per repository in `rules/<repo>.toml` |
+| `step_wait_minutes` | `30` | how many minutes a step waits for a free worker before it returns to its holder; `0` disables this deadline; may also be set per repository in `rules/<repo>.toml` |
+| `gate_triage` | `false` | when `true`, a gate that fails after its member's or coordinator's run has ended is given to a worker to read; the worker reports the failing tests and checks to the holder, who is told to wait for the report. Nothing is sent when no worker is configured; may also be set per repository in `rules/<repo>.toml` |
+| `checklist_minutes` | `15` | how long the publication of a round waits for the worker's checklist report (see `worker_checklist`); after it the round goes on without the report. `0` does not wait: the checklist is off; may also be set per repository in `rules/<repo>.toml` |
+| `judge_last` | `10` | how many of a worker's latest results the pool judges it by. A result is bad when its check failed or its holder rated it `corrected` or `discarded`. A worker with fewer than 4 judged results is not judged. `0` turns the judgement off; stays machine-wide (only in `agents.toml`) |
+| `poor_percent` | `50` | a worker whose bad results reach this share of its judged results (`1` to `100`) is served last: only when no other free worker fits the request. It is never barred; stays machine-wide (only in `agents.toml`) |
 
 A file without `[workers]`, or without `wait_seconds`, gets these defaults, so existing configurations need no change.
 
@@ -466,10 +472,10 @@ deciding and retains its corrections and human question across restarts. The
 
 | Key | Default | Meaning |
 |---|---|---|
-| `part_limit` | `1500` | maximum estimate when its unit matches the repository unit — case, surrounding spaces and a plural `s` are ignored (`Lines`, `line`); `0` disables this check. Other units are retained without conversion |
-| `corrections` | `2` | send-backs allowed before a faulty proposal needs a human decision; `0` asks on the first fault. A valid proposal remains eligible after the budget is exhausted |
+| `part_limit` | `1500` | maximum estimate when its unit matches the repository unit — case, surrounding spaces and a plural `s` are ignored (`Lines`, `line`); `0` disables this check. Other units are retained without conversion; may also be set per repository in `rules/<repo>.toml` |
+| `corrections` | `2` | send-backs allowed before a faulty proposal needs a human decision; `0` asks on the first fault. A valid proposal remains eligible after the budget is exhausted; may also be set per repository in `rules/<repo>.toml` |
 
-| `unit` | `"lines"` | nonblank repository unit used for the size comparison, such as `pages` or `images`; no conversion between units |
+| `unit` | `"lines"` | nonblank repository unit used for the size comparison, such as `pages` or `images`; no conversion between units; may also be set per repository in `rules/<repo>.toml` |
 
 `part_limit` and `corrections` are nonnegative integers through `4294967295`. Missing tables or keys use the defaults; unknown keys,
 negative values, fractional values and strings are rejected. Scope changes always require human approval once
@@ -507,14 +513,14 @@ and a member are started anew; a worker and a reviewer are not.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `new_sessions` | `1` | how many new sessions of its agent a task is started in after its runs went bad; `0` turns them off; at most `10`. The count is kept in the state, so it survives a restart of the daemon |
-| `agents` | `[]` | the agents that may take a task over when its new session went bad too, in the order to try them: names from `[agents.NAME]` or `[investigators.NAME]`. A name that is not configured, or given twice, is refused. With an empty list, `mode = "auto"` gives a member's work to the team's lead, as `lead` does. For a refused-provider takeover: a name in the task's team, busy, refused itself or of the refused provider is skipped; when the list is empty or no agent fits, the tier `normal` is tried (for a coordinator, the investigators); a member's task never goes to a worker, and a coordinator's to an investigator. A solo or coordinator task of an investigator that no investigator of the list can take goes to the first free normal agent of the list |
-| `mode` | `"auto"` | how far the harness goes without you: `auto` — another agent of `agents`, then, for a member, the team's lead, then you; `lead` — a member's work goes to the team's lead at once, other tasks fail; `off` — the task fails at once, as before `agents` existed |
-| `replacements` | `1` | how many times in its round a task whose runs went bad is taken over by another agent; `0` takes none over; at most `10`. Past it, a member's work goes to the team's lead when the lead can take it (modes `auto` and `lead`); other tasks fail and you are asked. The count is in the state. A busy hand-over (`busy_after`) is not limited by it |
-| `rejections` | `5` | the limit of times the lead of a team may return the work of an item to the member, which `agent status` shows against the count (`returned 3 of 5`); `0` is no limit; at most `10`. The count is kept with the item in the state and survives a restart |
-| `limit_retries` | `1` | how many times a task is tried again in the same session after its provider refused a run (rate limit, overload or quota) and the pause ended; `0` changes the agent at the first refusal, as no retry is allowed; at most `10`. The count of refusals in a row is in the state and is cleared by a run that ends any other way |
-| `limit_wait_minutes` | `60` | the longest wait for a quota's named reset, in minutes; a reset further away than this makes the rule answer "change agent" at once, since a retry before the reset would fail; `0` never waits for a reset. A queued or paused reviewer whose account hold ends further away is also replaced at once by an investigator of another provider, even without a named quota reset. Rate limits and overloads without an account hold name no reset and are not affected |
-| `busy_after` | `300` | seconds a queued task waits for its agent, which runs another task at its `[limits] runs_per_agent` limit, before a free agent of `agents` of the same tier (normal for normal, investigator for investigator) takes it over; `0` never hands a task over for this reason. Only the agents listed in `agents` are candidates: an empty `agents` list means no hand-over for a busy agent, and the task waits on. The moment the wait began is kept in the state, so a restart of the daemon keeps the time waited |
+| `new_sessions` | `1` | how many new sessions of its agent a task is started in after its runs went bad; `0` turns them off; at most `10`. The count is kept in the state, so it survives a restart of the daemon; may also be set per repository in `rules/<repo>.toml` |
+| `agents` | `[]` | the agents that may take a task over when its new session went bad too, in the order to try them: names from `[agents.NAME]` or `[investigators.NAME]`. A name that is not configured, or given twice, is refused. With an empty list, `mode = "auto"` gives a member's work to the team's lead, as `lead` does. For a refused-provider takeover: a name in the task's team, busy, refused itself or of the refused provider is skipped; when the list is empty or no agent fits, the tier `normal` is tried (for a coordinator, the investigators); a member's task never goes to a worker, and a coordinator's to an investigator. A solo or coordinator task of an investigator that no investigator of the list can take goes to the first free normal agent of the list; stays machine-wide (only in `agents.toml`) |
+| `mode` | `"auto"` | how far the harness goes without you: `auto` — another agent of `agents`, then, for a member, the team's lead, then you; `lead` — a member's work goes to the team's lead at once, other tasks fail; `off` — the task fails at once, as before `agents` existed; may also be set per repository in `rules/<repo>.toml` |
+| `replacements` | `1` | how many times in its round a task whose runs went bad is taken over by another agent; `0` takes none over; at most `10`. Past it, a member's work goes to the team's lead when the lead can take it (modes `auto` and `lead`); other tasks fail and you are asked. The count is in the state. A busy hand-over (`busy_after`) is not limited by it; may also be set per repository in `rules/<repo>.toml` |
+| `rejections` | `5` | the limit of times the lead of a team may return the work of an item to the member, which `agent status` shows against the count (`returned 3 of 5`); `0` is no limit; at most `10`. The count is kept with the item in the state and survives a restart; may also be set per repository in `rules/<repo>.toml` |
+| `limit_retries` | `1` | how many times a task is tried again in the same session after its provider refused a run (rate limit, overload or quota) and the pause ended; `0` changes the agent at the first refusal, as no retry is allowed; at most `10`. The count of refusals in a row is in the state and is cleared by a run that ends any other way; stays machine-wide (only in `agents.toml`) |
+| `limit_wait_minutes` | `60` | the longest wait for a quota's named reset, in minutes; a reset further away than this makes the rule answer "change agent" at once, since a retry before the reset would fail; `0` never waits for a reset. A queued or paused reviewer whose account hold ends further away is also replaced at once by an investigator of another provider, even without a named quota reset. Rate limits and overloads without an account hold name no reset and are not affected; stays machine-wide (only in `agents.toml`) |
+| `busy_after` | `300` | seconds a queued task waits for its agent, which runs another task at its `[limits] runs_per_agent` limit, before a free agent of `agents` of the same tier (normal for normal, investigator for investigator) takes it over; `0` never hands a task over for this reason. Only the agents listed in `agents` are candidates: an empty `agents` list means no hand-over for a busy agent, and the task waits on. The moment the wait began is kept in the state, so a restart of the daemon keeps the time waited; may also be set per repository in `rules/<repo>.toml` |
 
 A first run of a session that reports `STATUS: FAILED` without calling any tool gets one startup retry for every role.
 This retry is unconditional, including when `new_sessions = 0`, and consumes one of the counted new sessions. With the
@@ -635,13 +641,13 @@ The name is the repository's name as GitHub names it (`team-agents`; letters, di
 
 | Key | Default | Meaning |
 |---|---|---|
-| `base_branch` | required in the effective configuration | the branch pull requests are made against; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml` |
-| `gate` | required in the effective configuration | an array — a program and its arguments, never a shell line — that must pass before a pull request is opened; run by `agent gate` in the task's worktree, with the `PATH` of `[binaries] agent_path`; the tests step of each gate takes the machine's test lock, so those tests run one at a time on the machine (see `gates_at_once`); may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml` |
-| `gate_timeout_minutes` | `30` | the gate is stopped, with everything it started, and counts as failed after this long; neither the time it waits for the gates asked before it nor the time it waits in line for the machine's test lock counts |
-| `build_dirs` | `["target"]` | the directories of a worktree that the cleanup removes when a round closes or a reviewer finishes while free disk space is below `disk.low_free_gb`; each a relative path with no `.` or `..` segment, written with `/` (`["dist", "packages/app/dist"]`); `[]` removes nothing; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml` |
+| `base_branch` | required in the effective configuration | the branch pull requests are made against; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both |
+| `gate` | required in the effective configuration | an array — a program and its arguments, never a shell line — that must pass before a pull request is opened; run by `agent gate` in the task's worktree, with the `PATH` of `[binaries] agent_path`; the tests step of each gate takes the machine's test lock, so those tests run one at a time on the machine (see `gates_at_once`); may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both |
+| `gate_timeout_minutes` | `30` | the gate is stopped, with everything it started, and counts as failed after this long; neither the time it waits for the gates asked before it nor the time it waits in line for the machine's test lock counts; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both |
+| `build_dirs` | `["target"]` | the directories of a worktree that the cleanup removes when a round closes or a reviewer finishes while free disk space is below `disk.low_free_gb`; each a relative path with no `.` or `..` segment, written with `/` (`["dist", "packages/app/dist"]`); `[]` removes nothing; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both |
 | `gates_at_once` | `1` | how many gates of different tasks run at once (1 to 3); the tests step of each still waits for the machine's test lock, so the others build and lint meanwhile; two gates of one task never run at once |
-| `publication` | `"integration"` | how the items of a team are published: `"integration"` (member work goes through the coordinator's integration branch, as now) or `"per-item"` (every item from its holder's own branch, as a pull request of its own). Read when a team is created; a running team keeps its mode. |
-| `size_exclude` | `["*Cargo.lock", "*.snap", "**/tests/", "tests.rs", "**/benches/"]` | the path patterns left out of the pull request size count (A-11), in addition to `[repos.NAME.checks] test_paths`; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml` |
+| `publication` | `"integration"` | how the items of a team are published: `"integration"` (member work goes through the coordinator's integration branch, as now) or `"per-item"` (every item from its holder's own branch, as a pull request of its own). Read when a team is created; a running team keeps its mode; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both |
+| `size_exclude` | `["*Cargo.lock", "*.snap", "**/tests/", "tests.rs", "**/benches/"]` | the path patterns left out of the pull request size count (A-11), in addition to `[repos.NAME.checks] test_paths`; may be set in `agents.toml` or `[repo]` of `rules/<repo>.toml`, not both |
 
 A repository the file does not list has no entry (`Config::repo` returns `None`); the commands that need one refuse,
 naming it.
@@ -655,8 +661,8 @@ roles verbatim, not rendered as a template.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `developer_rules` | built-in developer rules | file under `rules/<repo>/` whose text replaces the developer rules for the repository's solo, coordinator, member, worker, investigator and security-checker runs |
-| `reviewer_rules` | built-in review rules | file under `rules/<repo>/` whose text replaces the review rules for the repository's reviewers |
+| `developer_rules` | built-in developer rules | file under `rules/<repo>/` whose text replaces the developer rules for the repository's solo, coordinator, member, worker, investigator and security-checker runs; may be set in `agents.toml` or `[repo.prompts]` of `rules/<repo>.toml`, not both |
+| `reviewer_rules` | built-in review rules | file under `rules/<repo>/` whose text replaces the review rules for the repository's reviewers; may be set in `agents.toml` or `[repo.prompts]` of `rules/<repo>.toml`, not both |
 
 A repository without the table, or without one key, keeps the built-in texts. The daemon copies the named files to
 `run-config/rules/<repo>/` at its start and refuses to start when a named file is missing, not UTF-8 or too large.
@@ -670,13 +676,13 @@ names a repository or its layout: these lists are all it has.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `test_paths` | `[]` | the test files, also excluded from the size of a round in addition to `[repos.NAME] size_exclude`. The example includes `*_tests.rs` for sibling Rust test modules; the default stays `[]`. A round may add lines to one; changing one that exists other than by added lines (its mode too), removing it or renaming it is for the human to allow |
-| `code_paths` | `[]` | the production code. A round that changes it has to add a line to a test file (or say in a commit `Test-First: not possible — <reason>`) |
-| `protected_paths` | `[]` | the files that judge a round: the gate's scripts, lint and CI configuration, the repository's rules. Changing one is for the human to allow |
-| `versioned_dirs` | `[]` | the directories that are versioned crates, as path patterns (`["crates/*"]`); `[]` switches the version rule off. A directory with a `Cargo.toml` whose `[package]` has a line `version = "X.Y.Z"` is a versioned crate. A round that changes a file of it other than a test (`test_paths`) and its `Cargo.toml` has to leave its version at the merge base's with the minor + 1 and the patch 0 (major unchanged) — or the target branch tip's, when that one is newer; a round that changes its version and nothing else in it but tests is sent back too. Both go back to the team, never to the human as a question, like a lint suppression. The versions are read with `git show` at the merge base, at the tip of the target branch and at the head; a directory with no `Cargo.toml`, or one that inherits its version, is left alone |
-| `worker_paths` | `[]` | path patterns of files a worker may change alone (`["README.md", "README.long.md", "docs/", "changes/"]`); a `[ ]` plan step whose `Files:` all match one of them, with a `Check:` that shows a result, is given to a worker as if marked `By: worker`; `[]` switches it off |
-| `commit_guard` | `true` | `false` turns off the early refusal of a commit that changes a frozen test (below); the checks before a review stay on |
-| `worker_checklist` | none | a path in the repository: the checklist a pool worker runs on a round's diff before the round goes to its review; the report goes to the lead. Absent: no checklist |
+| `test_paths` | `[]` | the test files, also excluded from the size of a round in addition to `[repos.NAME] size_exclude`. The example includes `*_tests.rs` for sibling Rust test modules; the default stays `[]`. A round may add lines to one; changing one that exists other than by added lines (its mode too), removing it or renaming it is for the human to allow; may be set in `agents.toml` or `[repo.checks]` of `rules/<repo>.toml`, not both |
+| `code_paths` | `[]` | the production code. A round that changes it has to add a line to a test file (or say in a commit `Test-First: not possible — <reason>`); may be set in `agents.toml` or `[repo.checks]` of `rules/<repo>.toml`, not both |
+| `protected_paths` | `[]` | the files that judge a round: the gate's scripts, lint and CI configuration, the repository's rules. Changing one is for the human to allow; may be set in `agents.toml` or `[repo.checks]` of `rules/<repo>.toml`, not both |
+| `versioned_dirs` | `[]` | the directories that are versioned crates, as path patterns (`["crates/*"]`); `[]` switches the version rule off. A directory with a `Cargo.toml` whose `[package]` has a line `version = "X.Y.Z"` is a versioned crate. A round that changes a file of it other than a test (`test_paths`) and its `Cargo.toml` has to leave its version at the merge base's with the minor + 1 and the patch 0 (major unchanged) — or the target branch tip's, when that one is newer; a round that changes its version and nothing else in it but tests is sent back too. Both go back to the team, never to the human as a question, like a lint suppression. The versions are read with `git show` at the merge base, at the tip of the target branch and at the head; a directory with no `Cargo.toml`, or one that inherits its version, is left alone; may be set in `agents.toml` or `[repo.checks]` of `rules/<repo>.toml`, not both |
+| `worker_paths` | `[]` | path patterns of files a worker may change alone (`["README.md", "README.long.md", "docs/", "changes/"]`); a `[ ]` plan step whose `Files:` all match one of them, with a `Check:` that shows a result, is given to a worker as if marked `By: worker`; `[]` switches it off; may be set in `agents.toml` or `[repo.checks]` of `rules/<repo>.toml`, not both |
+| `commit_guard` | `true` | `false` turns off the early refusal of a commit that changes a frozen test (below); the checks before a review stay on; may be set in `agents.toml` or `[repo.checks]` of `rules/<repo>.toml`, not both |
+| `worker_checklist` | none | a path in the repository: the checklist a pool worker runs on a round's diff before the round goes to its review; the report goes to the lead. Absent: no checklist; may be set in `agents.toml` or `[repo.checks]` of `rules/<repo>.toml`, not both |
 
 The manual version rule above applies when the release table is absent and to `integration` teams. With
 [`[repos.NAME.release]`](#reposnamerelease), a `per-item` PR carries a notes fragment and leaves its versions unchanged;
@@ -716,9 +722,9 @@ to the repository root:
 
 | Key | Type | Meaning |
 |---|---|---|
-| `whatsnew` | relative path | path to the release notes file, such as `"WhatsNew.md"` |
-| `fragment` | relative path | path to the per-PR release notes fragment file, such as `"changes/next.md"` |
-| `tags` | list of strings | known crate/module tags in the order they appear in `WhatsNew` headings and lines, such as `["agent", "agent-core", "agent-runtime", "agent-web", "agentbus"]` |
+| `whatsnew` | relative path | path to the release notes file, such as `"WhatsNew.md"`; may be set in `agents.toml` or `[repo.release]` of `rules/<repo>.toml`, not both |
+| `fragment` | relative path | path to the per-PR release notes fragment file, such as `"changes/next.md"`; may be set in `agents.toml` or `[repo.release]` of `rules/<repo>.toml`, not both |
+| `tags` | list of strings | known crate/module tags in the order they appear in `WhatsNew` headings and lines, such as `["agent", "agent-core", "agent-runtime", "agent-web", "agentbus"]`; may be set in `agents.toml` or `[repo.release]` of `rules/<repo>.toml`, not both |
 
 For a repository whose crates are under `crates/`, set `publication = "per-item"` in its existing `[repos.NAME]`
 table, `versioned_dirs = ["crates/*"]` in `[repos.NAME.checks]`, and add:
@@ -779,8 +785,8 @@ does not allow (`Allow:`) is reviewed again before the merge. Every other refusa
 
 | Key | Default | Meaning |
 |---|---|---|
-| `investigator_pass` | `true` | after ordinary conflict passes, ask an investigator once per item and PR head; a completed answer gives the lead one extra pass. Failure asks the human. `false` keeps the direct human fallback |
-| `conflict_passes` | `3` | ordinary lead passes per round to merge the base after a conflict; when spent, the investigator pass runs before the human fallback. `0` tells the human at once, regardless of `investigator_pass` |
+| `investigator_pass` | `true` | after ordinary conflict passes, ask an investigator once per item and PR head; a completed answer gives the lead one extra pass. Failure asks the human. `false` keeps the direct human fallback; may also be set per repository in `rules/<repo>.toml` |
+| `conflict_passes` | `3` | ordinary lead passes per round to merge the base after a conflict; when spent, the investigator pass runs before the human fallback. `0` tells the human at once, regardless of `investigator_pass`; may also be set per repository in `rules/<repo>.toml` |
 
 ### `[publish]`
 
@@ -788,7 +794,7 @@ What happens when a branch cannot be published to GitHub (push failure, pull req
 
 | Key | Default | Meaning |
 |---|---|---|
-| `tries` | `3` | how many times publication is tried before the lead is told once, and after that you are asked in a questions file. `0` asks you at once |
+| `tries` | `3` | how many times publication is tried before the lead is told once, and after that you are asked in a questions file. `0` asks you at once; may also be set per repository in `rules/<repo>.toml` |
 
 ### `[sandbox]`
 
@@ -903,4 +909,4 @@ These are choices the plan left open, made in `agent-core`. Each is cheap to cha
 
 ### Investigation deadline
 
-`[investigations] answer_minutes` defaults to `30` and accepts whole minutes from `10` through `1440`. The deadline starts when the current investigator task is created; time waiting for an investigator does not count. A missed deadline ends the request and tells its requester to decide or ask the human.
+`[investigations] answer_minutes` defaults to `30` and accepts whole minutes from `10` through `1440`; may also be set per repository in `rules/<repo>.toml`. The deadline starts when the current investigator task is created; time waiting for an investigator does not count. A missed deadline ends the request and tells its requester to decide or ask the human.

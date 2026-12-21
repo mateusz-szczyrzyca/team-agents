@@ -47,6 +47,7 @@ terminal panel now. The new [dashboard](#the-dashboard) starts with a read-only 
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [Configuration](#configuration)
+  - [Rules of a project](#rules-of-a-project)
 - [Usage](#usage)
 - [The dashboard](#the-dashboard)
 - [What the daemon does](#what-the-daemon-does)
@@ -827,31 +828,80 @@ repositories) and `secrets.toml`, both in `AGENTS_HOME`. The reference is
 [`docs/configuration.md`](docs/configuration.md); the template is
 [`config/agents.example.toml`](config/agents.example.toml). A key the reference does not know is an error.
 
-**Project rules.** A repository may have its own rules file, `AGENTS_HOME/rules/<repo>.toml`. The daemon reads the
-rules files at its start, validates them strictly and builds each repository's effective configuration by laying them
-over `agents.toml` key by key; a home without `rules/` behaves as before. A change takes effect when the daemon is
-restarted. A repository may also name its developer and reviewer rules texts in `[repo.prompts]` (`developer_rules`
-and `reviewer_rules`, or `[repos.<repo>.prompts]` in `agents.toml`): bare file names under `rules/<repo>/` whose texts
-replace the built-in developer rules for that repository's developer roles, investigators and security checker, and
-the built-in review rules for its reviewers. The texts are passed through verbatim, never rendered as templates; the
-daemon copies them to `run-config/rules/<repo>/` at its start and refuses to start when a named file is missing or not
-UTF-8; repositories without the table keep the built-in texts. The `[repo]` keys take effect through the global
-configuration, the `[repo] build_dirs` key takes effect in the worktree cleanup of that repository's tasks (when a round
-closes and on low disk), `[plan] check_refuse` takes effect in `_delegation-check` for a plan in that repository's
-worktree, the `[review]`, `[merge]`, `[publish]`, `[findings]` and project keys of `[security]` (`check`, `paths` and
-`document`) take effect in daemon decisions for that repository's teams, and the `[limits]` project keys, `[restart]
-session` and `[session] max_context` take effect for the repository's teams, tasks and runs: rounds, lead shifts, idle
-teams and runs, wake-ups, shares, turn limits, restarts, session bounds, `max_turns`, and the dashboard and `agent
-status` lead-shift display. The project keys of `[plan]`, `[split]`, `[workers]` (everything but `judge_last` and
-`poor_percent`), `[replacement]` (everything but `agents`, `limit_retries` and `limit_wait_minutes`),
-`[commit_reminder]`, `[serena]` and `[investigations]` are read for the repository a decision is made for: the
-checklist wait, the pool wait and the workers' run bound of its team, its automatic worker steps and gate triage, its
-replacement policy and plan bounces, its split limits, its reminders and the answer deadline of its investigations.
-Security checker selection from `[security] agents` stays machine-wide, and a repository without a rules file keeps the
-global defaults in `agents.toml`. The keys the rules table of [`docs/rules-keys.md`](docs/rules-keys.md) keeps
-machine-wide are still only for `agents.toml`. A sandboxed run in `writes` or `full` mode cannot create, change or
-remove files under `rules/` or `run-config/rules/`, even when `[sandbox] extra_writable` names them; in `full` mode it
-can read the copies under `run-config/rules/` but not `rules/`. See [`docs/configuration.md`](docs/configuration.md#project-rules).
+### Rules of a project
+
+Every value by which the harness judges and drives a round can be set for one project alone, in a file
+`AGENTS_HOME/rules/<repo>.toml`. `<repo>` is the name of a `[repos.<repo>]` table in `agents.toml` — for this
+repository, `team-agents`, so its file is `AGENTS_HOME/rules/team-agents.toml`. The file is optional: a home without
+`rules/` behaves exactly as before. You do not need to know Rust to write it; it is ordinary TOML with the same
+section and key names as `agents.toml`. [`config/rules.example.toml`](config/rules.example.toml) shows a complete
+file for this repository and two short examples, for a TypeScript project and for a set of PDF documents;
+[`docs/configuration.md`](docs/configuration.md#project-rules) marks every key that may be set per project, and
+[`docs/rules-keys.md`](docs/rules-keys.md) lists them all.
+
+**What goes in it.** The `[repo]` table holds the keys of `[repos.<repo>]`: `base_branch`, `gate`,
+`gate_timeout_minutes`, `publication`, `size_exclude` and `build_dirs`. Beside it go `[repo.checks]` (the checks
+before a review: test, code and protected paths, versioned crates, worker paths and checklist), `[repo.release]` (the
+release notes file, the notes fragment and the tags for `publication = "per-item"`), and `[repo.prompts]` (the
+repository's own rules texts). The project sections may set only the keys that concern one repository: `[limits]` —
+`round_minutes`, `lead_shift_minutes`, `idle_team_minutes`, `idle_team_restarts`, `idle_run_minutes`, `max_turns`,
+`turn_limit_resumes`, `wake_ups_per_message` and `share_answer_minutes`; `[workers]` — every key except `judge_last`
+and `poor_percent`; `[replacement]` — every key except `agents`, `limit_retries` and `limit_wait_minutes`;
+`[security]` — `check`, `paths` and `document`; every key of `[review]`, `[merge]`, `[publish]`, `[plan]`, `[split]`,
+`[findings]`, `[commit_reminder]` and `[serena]`; `[session] max_context`; `[restart] session`; and
+`[investigations] answer_minutes`.
+
+In `[repo.prompts]`, `developer_rules` and `reviewer_rules` are bare file names under `rules/<repo>/`. The developer
+text replaces the built-in developer rules for the repository's developer roles, investigators and security checker;
+the reviewer text replaces the built-in review rules for its reviewers. The texts are passed through verbatim, never
+rendered as templates; the daemon copies them to `run-config/rules/<repo>/` at its start and refuses to start when a
+named file is missing or not UTF-8; repositories without the table keep the built-in texts.
+
+**What stays in `agents.toml`.** Everything about the machine: agents, investigators, accounts and their limits,
+tiers, programs and binaries, disk, snapshots, history, log, web, control, sandbox, verify, build, git identity,
+GitHub, notifications, questions, language and watchdog, and the machine-wide keys of the project sections: the
+agent and investigator lists `[replacement] agents` and `[security] agents`; the pool judgement `[workers] judge_last`
+and `poor_percent`; the provider-retry limits `[replacement] limit_retries` and `limit_wait_minutes`; the account
+limits `[limits] quota_pause_minutes`, `rate_limit_pause_minutes`, `tail_lines`, `runs_per_agent` and `runs_per_worker`;
+and the per-run resource limits `run_memory_max_mib`, `run_cpu_percent` and `run_tasks_max`. A rules file that sets
+one of them is refused; it is not ignored.
+
+**How the two files combine.** The effective configuration of a repository is `agents.toml` with the repository's
+rules laid over it key by key: a key set in the rules file replaces the same key of `agents.toml`, tables merge, and
+an array replaces the old array whole. The `[repo]` table is laid over `[repos.<repo>]` in the global configuration
+too, so every reader of a repository's entry sees the project's values. The result is parsed and checked by the same
+rules as `agents.toml`, so every bound and every refusal of a value holds for a rules file as well. A repository
+without a rules file keeps the values of `agents.toml`.
+
+**Refusals.** A rules file is checked strictly when the daemon starts. The daemon does not start when the file is not
+valid TOML, when its name matches no `[repos.<repo>]` table of `agents.toml`, when it has an unknown section or key,
+when it sets a machine-wide section or key, when a `[repo]` key is also set in `[repos.<repo>]` of `agents.toml`
+("set in two places"), or when a value is out of bounds. The message names the file and the key; for example:
+
+```text
+"/home/you/agents/rules/team-agents.toml" is not a valid configuration: rules/team-agents.toml sets [limits] runs_per_agent, which is machine-wide
+```
+
+**When it is read.** At the daemon's start, together with `agents.toml`; a change takes effect when the daemon is
+restarted. The daemon copies each rules file to `run-config/rules/<repo>.toml` and the rules texts to
+`run-config/rules/<repo>/` for the commands that run inside an agent's run (`guard-commit`, `_delegation-check`), so
+an edit of the live file cannot take them away; do not edit those copies. In a sandboxed run in `writes` or `full`
+mode the agent cannot create, change or remove any file under `rules/` or `run-config/rules/`, even when
+`[sandbox] extra_writable` names them; in `full` mode it can read the copies under `run-config/rules/`, but not
+`rules/`.
+
+The `[repo]` keys take effect through the global configuration. The `[repo] build_dirs` key takes effect in the
+worktree cleanup of that repository's tasks (when a round closes and on low disk); `[plan] check_refuse` takes effect
+in `_delegation-check` for a plan in that repository's worktree; the `[review]`, `[merge]`, `[publish]`, `[findings]`
+and project keys of `[security]` (`check`, `paths` and `document`) take effect in daemon decisions for that
+repository's teams; and the `[limits]` project keys, `[restart] session` and `[session] max_context` take effect for
+the repository's teams, tasks and runs (rounds, lead shifts, idle teams and runs, wake-ups, shares, turn limits,
+restarts, session bounds, `max_turns`, and the dashboard and `agent status` lead-shift display). The project keys of
+`[plan]`, `[split]`, `[workers]`, `[replacement]`, `[commit_reminder]`, `[serena]` and `[investigations]` are read for
+the repository a decision is made for: the checklist wait, the pool wait and the workers' run bound of its team, its
+automatic worker steps and gate triage, its replacement policy and plan bounces, its split limits, its reminders and
+the answer deadline of its investigations. Security checker selection from `[security] agents` stays machine-wide,
+and a repository without a rules file keeps the global defaults in `agents.toml`.
 
 **`AGENTS_PROMPTS_DIR`.** An optional absolute path to the directory of the prompt files, read by `agent daemon`,
 `agent guard-commit` and `agent checkpoints`. When unset or empty, it defaults to `$AGENTS_HOME/prompts`; a relative
