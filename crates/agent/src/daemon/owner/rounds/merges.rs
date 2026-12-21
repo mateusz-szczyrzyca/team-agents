@@ -353,7 +353,10 @@ impl Owner {
                         now,
                         team_id,
                         self.rounds_of_items(team_id, &items),
-                        HistoryEvent::PullMerged { pr: pr.number, commit },
+                        HistoryEvent::PullMerged {
+                            pr: pr.number,
+                            commit: commit.clone(),
+                        },
                     );
                     self.complete(
                         &About {
@@ -366,6 +369,10 @@ impl Owner {
                         look,
                     )
                     .await?;
+                    if let Some(commit) = &commit {
+                        self.start_after_pr_merged_stage(team_id, &publisher, pr.number, commit)
+                            .await;
+                    }
                 }
                 Ok(Merge::Waits) => {
                     // Retry and refusal state changes are saved immediately when their escalations change.

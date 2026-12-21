@@ -281,6 +281,9 @@ pub(crate) enum OwnerError {
     /// A gate answer task failed before its completion could be recorded.
     #[error("cannot settle a gate answer")]
     GateAnswer(#[source] JoinError),
+    /// A stage answer task failed before its completion could be recorded.
+    #[error("cannot settle a stage answer")]
+    StageAnswer(#[source] JoinError),
     /// A background census comparison ended before it could return its result.
     #[error("cannot settle a census comparison")]
     CensusJoin(#[source] JoinError),
@@ -1378,6 +1381,12 @@ impl Owner {
                     let ended = Timestamp::now(&self.parts.clock)?;
                     self.note_busy(OwnerStep::GateAnswer, started, ended);
                 }
+                Some(joined) = self.watch.stage_answers.join_next_with_id() => {
+                    let started = Timestamp::now(&self.parts.clock)?;
+                    self.stage_answer_done(joined)?;
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::GateAnswer, started, ended);
+                }
                 Some(joined) = self.gate_triages.join_next_with_id() => {
                     let started = Timestamp::now(&self.parts.clock)?;
                     self.gate_triage_done(joined)?;
@@ -1457,6 +1466,9 @@ impl Owner {
         }
         while let Some(joined) = self.gate_answers.join_next_with_id().await {
             self.gate_answer_done(joined)?;
+        }
+        while let Some(joined) = self.watch.stage_answers.join_next_with_id().await {
+            self.stage_answer_done(joined)?;
         }
         while let Some(joined) = self.gate_triages.join_next_with_id().await {
             self.gate_triage_done(joined)?;
