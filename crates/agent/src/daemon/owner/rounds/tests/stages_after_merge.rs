@@ -77,9 +77,10 @@ async fn a_check_after_the_merge_runs_on_the_merge_commit_and_its_pass_tells_not
 
 #[tokio::test]
 async fn a_failed_check_after_the_merge_notifies_the_human_and_changes_nothing() {
-    let (mut rig, team, task) =
-        team_with_rules("[repo.stages]\nafter_pr_merged = [{ name = \"broken\", run = [\"sh\", \"-c\", \"exit 3\"] }]\n")
-            .await;
+    let (mut rig, team, task) = team_with_rules(
+        "[repo.stages]\nafter_pr_merged = [{ name = \"broken\", run = [\"sh\", \"-c\", \"exit 3\"] }]\n",
+    )
+    .await;
 
     let notification = rig.notification_with("Check broken after the merge").await;
 
