@@ -824,6 +824,14 @@ impl Rig {
     }
 }
 
+impl Rig {
+    /// Writes the repository's rules file `rules/example.toml` with `text`.
+    pub(super) fn write_rules(&self, text: &str) {
+        std::fs::create_dir_all(self.home.rules_dir()).unwrap();
+        std::fs::write(self.home.rules_dir().join("example.toml"), text).unwrap();
+    }
+}
+
 #[cfg(test)]
 #[path = "rig/tests.rs"]
 mod tests;
