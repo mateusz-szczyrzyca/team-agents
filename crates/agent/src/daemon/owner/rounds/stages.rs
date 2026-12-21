@@ -676,7 +676,7 @@ impl Owner {
         Ok(())
     }
 
-    /// Tells the human once for each failed or timed-out after-merge check, and looks at the team for an after-publish job.
+    /// Tells the human once for each failed or timed-out check of a finished stage job.
     pub(in crate::daemon::owner) fn stage_answer_done(
         &mut self,
         joined: Result<(tokio::task::Id, StageAnswer), tokio::task::JoinError>,
