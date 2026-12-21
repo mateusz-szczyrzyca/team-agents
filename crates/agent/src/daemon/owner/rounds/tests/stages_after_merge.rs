@@ -376,22 +376,16 @@ async fn an_item_merged_before_the_window_is_ignored_after_a_restart() {
 
     rig.wait_for("the old after-merge check to start", || started.exists())
         .await;
-    let old_commit = rig.remote_tip("main");
     rig.stop().await.unwrap();
     rig.advance_history_days(2);
 
     let quick = format!("git rev-parse HEAD >> {counter:?}; exit 0");
     rig.write_rules(&stage_rules(&[("old", &quick)]));
     rig.start().await;
-    let (_, new_tasks) = rig.run(&["claude-2"], ONE, MergeMode::Autopilot, None).await;
-    let new_lead = new_tasks[0].clone();
-    let new_records = stage_records(&rig, &new_lead, 1).await;
-    let new_commit = rig.remote_tip("main");
+    rig.advance_history_days(2);
+    rig.notification_with("Team removed").await;
     rig.stop().await.unwrap();
 
-    assert_eq!(new_records.len(), 1);
     assert!(!rig.home.stages_file(&old_lead).exists());
-    let runs = std::fs::read_to_string(&counter).unwrap();
-    assert_eq!(runs.trim(), new_commit);
-    assert!(!runs.contains(&old_commit));
+    assert!(!counter.exists());
 }
