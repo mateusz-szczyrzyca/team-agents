@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.413.0 · agent-core 0.344.0 · agent-runtime 0.284.0 — 21.12.2026 — PR #1076
+
+### Enhancements
+- [agent] [agent-core] [agent-runtime] Every check of a stage logs `stage_check_finished` with its stage, name, commit, outcome and log file, so `agent log` and the history show it.
+
 ## agent 0.412.0 · agent-core 0.343.0 — 21.12.2026 — PR #1075
 
 ### New features
