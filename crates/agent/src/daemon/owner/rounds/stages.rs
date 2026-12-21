@@ -106,13 +106,20 @@ async fn read_log_tail(path: &Path) -> std::io::Result<String> {
     file.seek(SeekFrom::End(-offset)).await?;
     let mut bytes = vec![0; size];
     file.read_exact(&mut bytes).await?;
-    let text = String::from_utf8(bytes).map_err(|source| Error::new(ErrorKind::InvalidData, source))?;
     let truncated = read_len < len;
-    let body = if truncated {
-        text.split_once('\n').map_or(text.as_str(), |(_, rest)| rest)
+    // A cut start can fall inside a multi-byte character; a newline byte never does, so the partial first line is
+    // dropped at the first newline before the bytes are decoded.
+    let whole: &[u8] = if truncated {
+        let empty: &[u8] = &[];
+        // No newline at all: the whole read is one partial line, so nothing is left to show.
+        bytes
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .map_or(empty, |at| bytes.get(at + 1..).unwrap_or(empty))
     } else {
-        text.as_str()
+        &bytes
     };
+    let body = std::str::from_utf8(whole).map_err(|source| Error::new(ErrorKind::InvalidData, source))?;
     let mut lines: Vec<&str> = body.lines().rev().take(STAGE_LOG_TAIL_LINES).collect();
     lines.reverse();
     if truncated {
