@@ -876,7 +876,7 @@ verification checkout of their own, with the gate's sandbox and each check's own
 each check is in `tasks/<lead>/stage-<n>.log` (`<n>` counts from 1 for each task), and every finished check is
 recorded in `records/<lead>/stages.json` with its stage, its name, the commit it judged, its outcome (`passed`,
 `failed` or `timed_out`), its exit code (absent when the check timed out), the file with its output and the time it
-finished; a check that has a record at the same commit is not run again. A failed or timed-out check is told to the
+finished; a check that has a record at the same commit is not run again, and a daemon restart re-queues the checks of a merge in the last 24 hours that lack a record. A failed or timed-out check is told to the
 human once, in a notification naming the check, the pull request and the team; the merge stays as it is and nothing
 is undone. A repository that lists no `after_pr_merged` check merges as before. The `after_pr_published` and
 `before_pr_merged` stages are read and validated, but do not run yet.

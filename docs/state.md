@@ -727,7 +727,7 @@ Removing a task removes its protected records too.
   is refused before the previous list is touched. A task whose stage checks have not run has no file, and an empty
   list reads as none. The output of each check is in `tasks/<task>/stage-<n>.log` (`<n>` counts from 1 for each task);
   the daemon writes it and never reads it back, so a run that changes the file does not change the record. A check that
-  has a record at the same commit and stage is not run again. The `before_pr_published` checks that run inside the gate
+  has a record at the same commit and stage is not run again, and a daemon restart re-queues the checks of a merge in the last 24 hours that lack a record. The `before_pr_published` checks that run inside the gate
   are not in this list; the gate record names the one that failed.
 - **The try of a request** — optional `tasks/<worker task>/worker-try-<n>.json`, `{"number": 2, "earlier": ["why the first result did not serve"]}`, written when a request is given to a worker for the second time and removed when the request is answered; a request without it is on its first try. An unknown field is refused. The settlement `again` of a request's file (`{"settled": "again", "reasons": [...]}`) keeps the first worker's file until the bus has the request with another worker.
 - **The request of a worker whose run has ended** — optional `tasks/<worker task>/worker-request-<n>.json`, written by the
