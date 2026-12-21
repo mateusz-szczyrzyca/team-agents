@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 
 use agent_core::config::StageName;
 use agent_core::ids::TaskId;
+use agent_core::ids::TeamId;
 use agent_core::state::{ItemPhase, MergeMode, StageCheckOutcome, StageCheckRecord};
 
 use super::rig::{ONE, Rig, investigator, normal};
@@ -21,8 +22,10 @@ use agent_core::status::ReviewVerdict;
 
 use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::Daemon;
+use crate::daemon::owner::fixture::LogEvents;
 use crate::daemon::owner::rounds::{Look, Pulls};
 use crate::fixtures::{at, task, team_id, team_state};
+use tracing_subscriber::layer::SubscriberExt;
 
 /// A rules file with one `after_pr_published` check `name` that runs `script`.
 fn after_publish_rules(name: &str, script: &str) -> String {
@@ -436,4 +439,98 @@ async fn a_long_check_log_gives_the_finding_a_bounded_tail_and_says_it_was_cut()
         "{}",
         entry.finding.text
     );
+}
+
+/// Gives item `id` one completed fix pass, so that it is approved again with one fix pass spent.
+fn complete_one_fix_pass(owner: &mut Owner, team: &TeamId, id: ItemId, pr: &PullRequest) {
+    let review = agent_core::state::Review {
+        reviewer: "inv-codex".parse().unwrap(),
+        task: task(4),
+        requested_at: at(3),
+        outcome: agent_core::state::ReviewOutcome::Submitted {
+            verdict: ReviewVerdict::RequestChanges,
+            at: at(3),
+        },
+    };
+    {
+        let mut team_mut = owner.parts.state.team_mut(team).unwrap();
+        let mut item = team_mut.item_mut(id).unwrap();
+        item.send_back_for_stage(review, "claude-1".parse().unwrap(), pr.branch.clone())
+            .unwrap();
+    }
+    let reviews = {
+        let mut team_mut = owner.parts.state.team_mut(team).unwrap();
+        team_mut
+            .advance_item(
+                id,
+                ItemPhase::InReview {
+                    pr: pr.clone(),
+                    reviews: vec![agent_core::state::Review {
+                        reviewer: "inv-codex".parse().unwrap(),
+                        task: task(4),
+                        requested_at: at(4),
+                        outcome: agent_core::state::ReviewOutcome::Pending,
+                    }],
+                },
+            )
+            .unwrap();
+        let mut item = team_mut.item_mut(id).unwrap();
+        item.submit_review(&task(4), ReviewVerdict::Approve, at(5)).unwrap();
+        let ItemPhase::InReview { reviews, .. } = item.phase() else {
+            panic!("review phase")
+        };
+        reviews.clone()
+    };
+    owner
+        .parts
+        .state
+        .team_mut(team)
+        .unwrap()
+        .advance_item(
+            id,
+            ItemPhase::Approved {
+                pr: pr.clone(),
+                reviews,
+            },
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn at_the_fix_pass_limit_a_failed_check_holds_the_merge_and_warns_once() {
+    let (_daemon, mut owner, _sinks, tip) = stage_owner(1, false).await;
+    let team = team_id(0);
+    let id: ItemId = "1.1".parse().unwrap();
+    let pr = approved_pr(&owner);
+    complete_one_fix_pass(&mut owner, &team, id, &pr);
+    save_failed_check(&owner, &tip, "still broken\nlast line of check output\n").await;
+    let lead = owner.lead_of(&team).unwrap();
+    let items = vec![id];
+    let pulls = owner.pulls.clone().unwrap();
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    for _ in 0..2 {
+        assert!(
+            !owner
+                .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+                .await
+                .unwrap(),
+            "the failed check holds the merge"
+        );
+    }
+
+    let item = owner.parts.state.team(&team).unwrap().item(id).unwrap();
+    assert!(matches!(item.phase(), ItemPhase::Approved { .. }), "{:?}", item.phase());
+    assert_eq!(item.fix_passes().len(), 1);
+    let warnings: Vec<_> = logs
+        .named("stage_check_finished")
+        .into_iter()
+        .filter(|row| {
+            row.get("message")
+                .is_some_and(|message| message.contains("fix-pass limit"))
+        })
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].get("commit").map(String::as_str), Some(tip.as_str()));
 }
