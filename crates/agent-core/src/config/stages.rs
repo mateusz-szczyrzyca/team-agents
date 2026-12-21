@@ -174,9 +174,11 @@ impl TryFrom<RawStageCheck> for StageCheck {
                 value: raw.timeout_minutes,
             });
         }
-        let timeout = u32::try_from(raw.timeout_minutes).map_err(|_| InvalidStages::Timeout {
-            value: raw.timeout_minutes,
-        })?;
+        let Ok(timeout) = u32::try_from(raw.timeout_minutes) else {
+            return Err(InvalidStages::Timeout {
+                value: raw.timeout_minutes,
+            });
+        };
         let timeout = NonZeroU32::new(timeout).ok_or(InvalidStages::Timeout {
             value: raw.timeout_minutes,
         })?;
