@@ -94,15 +94,16 @@ impl GateRecord {
     #[must_use]
     pub fn summary(&self) -> String {
         let head: String = self.result.head.as_str().chars().take(SHORT_COMMIT_LEN).collect();
-        let how = match &self.result.check {
-            Some(check) => match self.result.outcome {
-                GateOutcome::Failed { exit_code } => {
-                    format!("failed in before_pr_published check {check} (exit {exit_code})")
-                }
-                GateOutcome::TimedOut => format!("timed out in before_pr_published check {check}"),
-                other => format!("{} in before_pr_published check {check}", other.describe()),
-            },
-            None => self.result.outcome.describe(),
+        let how = match (&self.result.check, self.result.outcome) {
+            (Some(check), GateOutcome::Failed { exit_code }) => {
+                format!("failed in before_pr_published check {check} (exit {exit_code})")
+            }
+            (Some(check), GateOutcome::TimedOut) => format!("timed out in before_pr_published check {check}"),
+            (Some(check), GateOutcome::Passed) => format!("passed in before_pr_published check {check}"),
+            (Some(check), outcome @ GateOutcome::TestCensusMismatch { .. }) => {
+                format!("{} in before_pr_published check {check}", outcome.describe())
+            }
+            (None, outcome) => outcome.describe(),
         };
         let tree = match self.tree {
             GateTree::Clean => "",

@@ -750,6 +750,9 @@ struct Service {
     texts: Option<Arc<HarnessPrompts>>,
     /// The priority of the job this clone runs; `None` for the service itself, which runs no job.
     priority: Option<GatePriority>,
+    /// Test-only override for the timeout of every `before_pr_published` check.
+    #[cfg(test)]
+    check_timeout: Option<Duration>,
 }
 
 impl Service {
@@ -772,6 +775,8 @@ impl Service {
             task_git,
             texts: None,
             priority: None,
+            #[cfg(test)]
+            check_timeout: None,
         }
     }
 
@@ -810,7 +815,8 @@ impl Service {
 
     /// Test-only: lets a test give `before_pr_published` checks a shorter timeout.
     #[cfg(test)]
-    fn with_check_timeout(self, _timeout: Duration) -> Self {
+    fn with_check_timeout(mut self, timeout: Duration) -> Self {
+        self.check_timeout = Some(timeout);
         self
     }
 
@@ -1273,8 +1279,19 @@ impl Service {
                 checkout.checkout(),
                 log,
             )?;
+            let timeout = {
+                #[cfg(test)]
+                {
+                    self.check_timeout
+                        .unwrap_or_else(|| stage_check.timeout().as_duration())
+                }
+                #[cfg(not(test))]
+                {
+                    stage_check.timeout().as_duration()
+                }
+            };
             let run = RunControl {
-                timeout: stage_check.timeout().as_duration(),
+                timeout,
                 cancel: &job.cancel,
                 lock_watch: None,
             };
