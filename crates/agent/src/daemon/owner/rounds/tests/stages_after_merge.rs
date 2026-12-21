@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use agent_core::config::StageName;
 use agent_core::ids::TaskId;
-use agent_core::log::LogEvent;
+use agent_core::log::{LogEvent, LogLevel};
 use agent_core::state::{Completion, ItemPhase, MergeMode, RoundEnd, StageCheckOutcome, StageCheckRecord};
 use agent_runtime::history::Reader;
 use serde_json::json;
@@ -172,6 +172,32 @@ async fn a_stage_check_result_is_logged_once_with_its_fields() {
     }
     assert!(passed.fields().get("exit_code").is_none(), "{passed:?}");
     assert_eq!(failed.fields().get("exit_code"), Some(&json!(3)));
+    assert_eq!(passed.level(), LogLevel::Info, "{passed:?}");
+    assert_eq!(failed.level(), LogLevel::Warn, "{failed:?}");
+}
+
+#[tokio::test]
+async fn a_passed_stage_check_is_emitted_at_info_and_dropped_at_the_warn_log_level() {
+    let mut rig = autopilot_rig().await;
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    std::fs::write(rig.home.config_file(), format!("{config}\n[log]\nlevel = \"warn\"\n")).unwrap();
+    rig.write_rules(&after_merge_rules("logged", "exit 0"));
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    let records = stage_records(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let rows: Vec<_> = logs
+        .iter()
+        .filter(|row| row.event() == LogEvent::StageCheckFinished)
+        .collect();
+    assert!(rows.is_empty(), "{rows:?}");
 }
 
 /// Runs a passing after-merge check and requires its persisted `stage_check_finished` row.

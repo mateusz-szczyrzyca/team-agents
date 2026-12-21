@@ -5345,6 +5345,104 @@ async fn a_stage_check_past_its_timeout_is_recorded_as_timed_out() {
 }
 
 #[tokio::test]
+async fn stage_check_rows_record_their_outcome_level_and_timed_out_has_no_exit_code() {
+    use agent_core::config::Secrets;
+    use agent_core::history::MaxTextBytes;
+    use agent_core::log::{LogEvent, LogLevel};
+    use agent_runtime::history::{DEFAULT_QUEUE, History, HistoryDb, HistoryLayer, Reader, Setup, TracingReporter};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let db = HistoryDb::open(&rig.home.history_file(), MaxTextBytes::default()).unwrap();
+    let started = History::start(
+        db,
+        Setup {
+            reporter: Arc::new(TracingReporter),
+            capacity: DEFAULT_QUEUE,
+        },
+    )
+    .unwrap();
+    let layer = HistoryLayer::new(
+        LogLevel::Debug,
+        SharedClock::new(rig.clock.clone()),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let (_, census) = mpsc::channel(QUEUE);
+    let task_git = agent_runtime::git::task::TaskGit::new(rig.home.clone());
+    let service = tokio::spawn(tracing::instrument::WithSubscriber::with_subscriber(
+        run_lanes(
+            lanes,
+            census,
+            rig.parts(),
+            ServiceSupport {
+                history: started.history.clone(),
+                task_git,
+                texts: None,
+                stage_jobs,
+            },
+            GateConfiguration {
+                build: Build::default(),
+                verify: rig.verify,
+            },
+            rig.shutdown.clone(),
+        ),
+        dispatch,
+    ));
+    let checks = vec![
+        StageCheckJob {
+            name: "pass".parse().unwrap(),
+            run: sh("exit 0"),
+            timeout: LONG,
+        },
+        StageCheckJob {
+            name: "slow".parse().unwrap(),
+            run: sh("sleep 5"),
+            timeout: Duration::from_secs(1),
+        },
+    ];
+    let (job, answer) = stage_job(&rig, 1, checks);
+    queue.enqueue_stage(job).unwrap();
+
+    let records = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap().unwrap();
+    rig.shutdown.cancel();
+    tokio::time::timeout(PATIENCE, service).await.unwrap().unwrap();
+    started.writer.close().unwrap();
+
+    assert_eq!(records.len(), 2);
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let rows: Vec<_> = logs
+        .iter()
+        .filter(|row| row.event() == LogEvent::StageCheckFinished)
+        .collect();
+    assert_eq!(rows.len(), 2, "{logs:?}");
+    let passed = rows
+        .iter()
+        .find(|row| row.fields().get("check").and_then(serde_json::Value::as_str) == Some("pass"))
+        .expect("a row for the passed check");
+    let timed_out = rows
+        .iter()
+        .find(|row| row.fields().get("check").and_then(serde_json::Value::as_str) == Some("slow"))
+        .expect("a row for the timed-out check");
+    assert_eq!(passed.level(), LogLevel::Info, "{passed:?}");
+    assert_eq!(timed_out.level(), LogLevel::Warn, "{timed_out:?}");
+    assert_eq!(
+        passed.fields().get("outcome").and_then(serde_json::Value::as_str),
+        Some("passed")
+    );
+    assert!(passed.fields().get("exit_code").is_none(), "{passed:?}");
+    assert_eq!(
+        timed_out.fields().get("outcome").and_then(serde_json::Value::as_str),
+        Some("timed_out")
+    );
+    assert!(timed_out.fields().get("exit_code").is_none(), "{timed_out:?}");
+}
+
+#[tokio::test]
 async fn a_stage_job_with_a_task_worktree_source_whose_identity_record_is_missing_is_refused_and_records_nothing() {
     let mut rig = Rig::new().await;
     rig.without_sandbox();
