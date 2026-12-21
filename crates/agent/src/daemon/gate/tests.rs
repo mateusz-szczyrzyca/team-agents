@@ -530,6 +530,47 @@ async fn a_gate_with_other_checks_is_not_reused() {
 }
 
 #[tokio::test]
+async fn a_check_named_list_runs_with_the_nextest_census_and_the_sandbox() {
+    if !sandbox_runs_here() {
+        return;
+    }
+    let mut rig = Rig::new().await;
+    let config = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\ncensus='nextest'\n",
+    )
+    .unwrap();
+    rig.verify = *config.verify();
+    census_cargo(&mut rig);
+    let worktree = rig.worktree(1);
+    std::fs::write(
+        worktree.join("census.json"),
+        r#"{"rust-suites":{"fixture":{"testcases":{"a":{"ignored":false}}}}}"#,
+    )
+    .unwrap();
+    git(&worktree, &["add", "census.json"]);
+    git(&worktree, &["commit", "-qm", "Add census fixture"]);
+    rig.start();
+    let checks = vec![stage_check("list", "echo list-output")];
+
+    let record = recorded(rig.ask_with_checks(
+        1,
+        "printf 'Summary [0.1s] 1 tests run: 1 passed, 0 skipped\\n'",
+        LONG,
+        checks,
+    ))
+    .await;
+
+    assert_eq!(record.result.outcome, GateOutcome::Passed);
+    assert_eq!(record.result.check, None);
+    assert_eq!(
+        std::fs::read_to_string(record.result.log.as_path()).unwrap(),
+        "Summary [0.1s] 1 tests run: 1 passed, 0 skipped\n\
+         == before_pr_published check list ==\n\
+         list-output\n"
+    );
+}
+
+#[tokio::test]
 async fn a_gate_on_a_merge_in_progress_is_run_and_recorded_as_not_clean() {
     let mut rig = Rig::new().await;
     let tree = rig.worktree(1);
