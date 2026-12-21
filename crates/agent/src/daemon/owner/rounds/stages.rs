@@ -96,7 +96,7 @@ const STAGE_LOG_TAIL_LINES: usize = 30;
 /// Reads at most the last [`STAGE_LOG_TAIL_LINES`] lines of the log at `path`, from at most its last
 /// [`STAGE_LOG_TAIL_BYTES`] bytes; a cut start is marked.
 async fn read_log_tail(path: &Path) -> std::io::Result<String> {
-    use std::io::{Error, ErrorKind, SeekFrom};
+    use std::io::{Error, SeekFrom};
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
     let mut file = tokio::fs::File::open(path).await?;
     let len = file.metadata().await?.len();
@@ -119,7 +119,8 @@ async fn read_log_tail(path: &Path) -> std::io::Result<String> {
     } else {
         &bytes
     };
-    let body = std::str::from_utf8(whole).map_err(|source| Error::new(ErrorKind::InvalidData, source))?;
+    // A byte that is not UTF-8 becomes U+FFFD: the fixer still gets the lines, which a strict decode would drop.
+    let body = String::from_utf8_lossy(whole);
     let mut lines: Vec<&str> = body.lines().rev().take(STAGE_LOG_TAIL_LINES).collect();
     lines.reverse();
     if truncated {
