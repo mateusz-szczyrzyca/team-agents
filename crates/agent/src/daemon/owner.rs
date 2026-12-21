@@ -1385,7 +1385,7 @@ impl Owner {
                     let started = Timestamp::now(&self.parts.clock)?;
                     self.stage_answer_done(joined)?;
                     let ended = Timestamp::now(&self.parts.clock)?;
-                    self.note_busy(OwnerStep::GateAnswer, started, ended);
+                    self.note_busy(OwnerStep::StageAnswer, started, ended);
                 }
                 Some(joined) = self.gate_triages.join_next_with_id() => {
                     let started = Timestamp::now(&self.parts.clock)?;

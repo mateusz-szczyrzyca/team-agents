@@ -45,6 +45,13 @@ impl Owner {
             return;
         }
         let Some(commit) = commit else {
+            tracing::warn!(
+                event = LogEvent::GithubCallFailed.as_str(),
+                team = %team,
+                task = %lead.task,
+                pr = %pr,
+                "the after-merge stage checks are skipped: GitHub reported no merge commit"
+            );
             return;
         };
         let Some(queue) = self.gate.clone() else {
@@ -151,6 +158,13 @@ impl Owner {
         };
         let now = Timestamp::now(&self.parts.clock)?;
         let Some(pulls) = self.pulls.clone() else {
+            tracing::warn!(
+                event = LogEvent::NotificationFailed.as_str(),
+                team = %team,
+                task = %task,
+                pr = %pr,
+                "the human is not told of an after-merge stage failure: this daemon has no GitHub connection"
+            );
             return Ok(());
         };
         let lead = match self.lead_of(&team) {

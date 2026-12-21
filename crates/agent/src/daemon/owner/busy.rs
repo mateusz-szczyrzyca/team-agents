@@ -28,6 +28,8 @@ pub(super) enum OwnerStep {
     GitRefusals,
     /// The answers of a gate that was waiting for one.
     GateAnswer,
+    /// The answer of an after-merge stage job.
+    StageAnswer,
     /// The census of the tests of a finished check.
     Census,
     /// The end of a run, and what it told the bus.
@@ -54,6 +56,7 @@ impl OwnerStep {
             Self::Subscribe => "subscribe",
             Self::GitRefusals => "git_refusals",
             Self::GateAnswer => "gate_answer",
+            Self::StageAnswer => "stage_answer",
             Self::Census => "census",
             Self::RunEnd => "run_end",
             Self::Report => "report",
@@ -74,6 +77,7 @@ impl OwnerStep {
             | Self::Subscribe
             | Self::GitRefusals
             | Self::GateAnswer
+            | Self::StageAnswer
             | Self::Census
             | Self::RunEnd
             | Self::Report
