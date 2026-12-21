@@ -1064,10 +1064,7 @@ fn a_passed_stage_check_keeps_its_info_level_when_fields_are_cut() {
             ("task".to_owned(), json!("task-20260413-090100-ccc3")),
             ("stage".to_owned(), json!("after_pr_merged")),
             ("check".to_owned(), json!("spell")),
-            (
-                "commit".to_owned(),
-                json!("0123456789abcdef0123456789abcdef01234567"),
-            ),
+            ("commit".to_owned(), json!("0123456789abcdef0123456789abcdef01234567")),
             ("outcome".to_owned(), json!("passed")),
             ("log".to_owned(), json!("records/task/stages/spell.log")),
         ]),
