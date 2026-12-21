@@ -273,7 +273,7 @@ impl GateQueue {
     /// The same queue with a merge lane for the harness's own gates, and the receiver the service takes them from.
     pub(super) fn with_merge_lane(mut self) -> (Self, mpsc::Receiver<GateJob>) {
         let (merge, lane) = mpsc::channel(QUEUE);
-        self.lanes.get_or_insert_with(ExtraLanes::default).merge = Some(merge);
+        self.lanes.get_or_insert_with(Box::default).merge = Some(merge);
         (self, lane)
     }
 
@@ -291,7 +291,7 @@ impl GateQueue {
     /// The same queue with a lane for stage jobs, and the receiver the service takes them from.
     pub(super) fn with_stage_lane(mut self) -> (Self, mpsc::Receiver<StageJob>) {
         let (stage, lane) = mpsc::channel(QUEUE);
-        self.lanes.get_or_insert_with(ExtraLanes::default).stage = Some(stage);
+        self.lanes.get_or_insert_with(Box::default).stage = Some(stage);
         (self, lane)
     }
 
