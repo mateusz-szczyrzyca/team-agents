@@ -271,9 +271,10 @@ impl HistoryLayer {
         fields: BTreeMap<String, Value>,
         destination: Destination,
     ) {
+        let level = event.level_for(&fields);
         let (clock, redactor, history, stderr_sink, dual_stderr) = {
             let state = locked(&self.state);
-            if !state.level.keeps(event.level()) {
+            if !state.level.keeps(level) {
                 return;
             }
             (
@@ -290,7 +291,7 @@ impl HistoryLayer {
                 // A record without a time cannot be stored: it is told on `stderr`, with why it is not in the history.
                 self.write_plain_stderr(&format!(
                     "{} {module} event={event} message={message:?} fields={fields:?} (not in the history: {error})",
-                    event.level()
+                    level
                 ));
                 return;
             }
