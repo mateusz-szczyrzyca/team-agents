@@ -574,3 +574,35 @@ async fn a_log_cut_inside_a_multibyte_character_keeps_its_last_lines() {
         entry.finding.text
     );
 }
+
+#[tokio::test]
+async fn a_recheck_at_the_fix_pass_limit_records_no_stage_check_finished() {
+    let (_daemon, mut owner, _sinks, tip) = stage_owner(1, false).await;
+    let team = team_id(0);
+    let id: ItemId = "1.1".parse().unwrap();
+    let pr = approved_pr(&owner);
+    complete_one_fix_pass(&mut owner, &team, id, &pr);
+    save_failed_check(&owner, &tip, "still broken\nlast line of check output\n").await;
+    let lead = owner.lead_of(&team).unwrap();
+    let items = vec![id];
+    let pulls = owner.pulls.clone().unwrap();
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    for _ in 0..2 {
+        assert!(
+            !owner
+                .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+                .await
+                .unwrap(),
+            "the failed check holds the merge"
+        );
+    }
+
+    assert!(
+        logs.named("stage_check_finished").is_empty(),
+        "{:?}",
+        logs.named("stage_check_finished")
+    );
+    assert_eq!(logs.named("stage_check_limit_held").len(), 1);
+}
