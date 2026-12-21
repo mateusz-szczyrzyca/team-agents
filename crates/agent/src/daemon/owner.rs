@@ -139,8 +139,9 @@ use agent_core::protocol::{
 };
 use agent_core::sandbox::TeammatePlaces;
 use agent_core::state::{
-    BeginRunError, CloseRoundError, CommitId, InvalidTimestamp, NewRun, Outage, Participant, PlanReason, Question,
-    QuestionError, RunEnd, RunError, SessionId, State, StateOpenRoundError, StopCause, Team, Timestamp,
+    BeginRunError, CloseRoundError, CommitId, InvalidTimestamp, NewRun, Outage, Participant, PlanReason, PrNumber,
+    Question, QuestionError, RunEnd, RunError, SessionId, StageCheckRecord, State, StateOpenRoundError, StopCause,
+    Team, Timestamp,
 };
 use agent_core::status::{InvalidTransition, RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{AgentBus, AgentBusError, InvTransition, MemberState, Outgoing, Recipient};
@@ -776,6 +777,18 @@ struct PoolDispatch {
     waits_swept: bool,
 }
 
+/// One after-merge stage job the owner waits for, with what a failed check tells the human.
+struct StageAnswer {
+    /// The team whose pull request merged.
+    team: TeamId,
+    /// The lead task the stage results belong to.
+    lead_task: TaskId,
+    /// The merged pull request.
+    pr: PrNumber,
+    /// The results the gate service sends when the stage job ends.
+    result: oneshot::Receiver<Result<Vec<StageCheckRecord>, Failure>>,
+}
+
 /// The owner.
 pub(super) struct Owner {
     /// What it is made of. Boxed: an owner is held by value in the futures of its callers, and clippy's `large_futures` limit
@@ -947,6 +960,8 @@ pub(super) struct Owner {
     gate_stops: HashMap<TaskId, CancellationToken>,
     /// Replies whose arrival proves the gate service has finished using task files.
     gate_answers: JoinSet<()>,
+    /// The after-merge stage jobs whose answers the owner waits for, by the task of their answer.
+    stage_answers: HashMap<JoinId, StageAnswer>,
     /// The bus requests of the gate triages: a worker reads the log of a failed gate. Each answer is handled by
     /// `gate_triage_done`, which tells the member of the request.
     gate_triages: JoinSet<Result<agent_runtime::agentbus::RequestId, gate::triage::TriageRefusal>>,
@@ -1186,6 +1201,7 @@ impl Owner {
             holds: HashMap::new(),
             gate_stops: HashMap::new(),
             gate_answers: JoinSet::new(),
+            stage_answers: HashMap::new(),
             gate_triages: JoinSet::new(),
             gate_triage_members: HashMap::new(),
             checklists: Box::default(),

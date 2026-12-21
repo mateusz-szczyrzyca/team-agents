@@ -1310,8 +1310,15 @@ impl Service {
             &job.worktree,
             CommitIdentity::new("Verification".into(), "verification@example.com".into(), None),
         );
-        self.prepare_verification_checkout(&job.task, &job.worktree, head, &number.to_string(), source_git)
-            .await
+        self.prepare_verification_checkout(
+            &job.task,
+            job.task.as_str(),
+            &job.worktree,
+            head,
+            &number.to_string(),
+            source_git,
+        )
+        .await
     }
 
     /// Prepares the verification checkout of `job` for its commit, in the directory named after its first log.
@@ -1326,6 +1333,7 @@ impl Service {
         );
         self.prepare_verification_checkout(
             &job.task,
+            &format!("stage-{}", job.task.as_str()),
             &job.source,
             &job.commit,
             &format!("check-{}-{number}", std::process::id()),
@@ -1334,23 +1342,18 @@ impl Service {
         .await
     }
 
-    /// Prepares a fresh verification checkout of `head` from `source` under `verify/<task>/<name>`.
+    /// Prepares a fresh verification checkout of `head` from `source` under `verify/<owner>/<name>`; the checkout's
+    /// directory is named after `owner` so the protected identity record matches it.
     async fn prepare_verification_checkout(
         &self,
         task: &TaskId,
+        owner: &str,
         source: &AbsolutePath,
         head: &CommitId,
         name: &str,
         source_git: Git,
     ) -> Result<VerificationCheckout, GateError> {
-        let directory = self
-            .parts
-            .store
-            .home()
-            .root()
-            .join("verify")
-            .join(task.as_str())
-            .join(name);
+        let directory = self.parts.store.home().root().join("verify").join(owner).join(name);
         VerificationCheckout::prepare_with_git(
             VerificationRequest {
                 directory: absolute(&directory)?,
