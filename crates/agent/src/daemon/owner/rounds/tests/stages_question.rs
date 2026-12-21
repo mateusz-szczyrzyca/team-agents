@@ -5,7 +5,9 @@ use std::num::NonZeroU32;
 
 use agent_core::config::StageName;
 use agent_core::ids::TaskId;
+use agent_core::review_findings::Report;
 use agent_core::state::{ItemPhase, MergeMode, StageCheckRecord};
+use agent_core::state::{StageQuestion, StageQuestionState};
 
 use super::rig::{ONE, Rig, investigator, normal};
 
@@ -393,4 +395,49 @@ async fn a_stage_question_survives_a_restart_and_keeps_the_security_verdict() {
             .unwrap(),
         "the allowed answer survives the restart"
     );
+}
+
+#[tokio::test]
+async fn a_refusal_given_before_a_restart_is_applied_once_after_it() {
+    let (daemon, mut owner, sinks, tip) = stage_owner(1, false).await;
+    save_failed_check(&owner, &tip, "still broken\n").await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let pr = approved_pr(&owner);
+    let question = StageQuestion {
+        number: NonZeroU32::MIN,
+        tip: tip.clone(),
+        pr: pr.number,
+        items: vec!["1.1".parse().unwrap()],
+        report: Report::default(),
+        state: StageQuestionState::Refused,
+        applied: false,
+    };
+    owner
+        .parts
+        .store
+        .save_stage_questions(&lead.task, &[question])
+        .await
+        .unwrap();
+    drop(owner);
+    drop(sinks);
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(pulls_of(&owner).await);
+    owner.recover_stage_questions().await.unwrap();
+
+    let item = owner
+        .parts
+        .state
+        .team(&team)
+        .unwrap()
+        .item("1.1".parse().unwrap())
+        .unwrap();
+    assert!(
+        matches!(item.phase(), ItemPhase::Fixing { .. }),
+        "the refusal given before the restart starts its fix pass: {:?}",
+        item.phase()
+    );
+    let saved = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
+    assert!(saved[0].applied, "the refusal is marked applied");
 }
