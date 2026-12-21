@@ -88,7 +88,7 @@ text_value!(CheckName, check_check_name, keep_check_name);
 
 /// Why the checks of `[repo.stages]` are refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum InvalidStages {
+enum InvalidStages {
     /// A check's `timeout_minutes` is outside 1 to 240.
     #[error("`timeout_minutes` in a [repo.stages] check must be from 1 to 240, not {value}")]
     Timeout {
