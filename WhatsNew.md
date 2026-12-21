@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.411.0 — 21.12.2026 — PR #1073
+
+### Enhancements
+- [agent] Stage checks run through the gate service's own lane, each in one detached verification checkout with the gate's sandbox, per-check timeouts and stage logs; finished checks are saved to `records/<task>/stages.json` so a check with a recorded result is skipped at the same commit.
+
 ## agent 0.410.0 · agent-core 0.342.0 · agent-runtime 0.283.0 — 21.12.2026 — PR #1070
 
 ### New features

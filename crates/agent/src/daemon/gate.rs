@@ -23,14 +23,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_core::config::{
-    AbsolutePath, Build, CheckName, CommandLine, EnvName, InvalidValue, Program, StageCheck, Verify,
+    AbsolutePath, Build, CheckName, CommandLine, EnvName, InvalidValue, Program, StageCheck, StageName, Verify,
 };
 use agent_core::history::{EventRecord, HistoryEvent, LostCause, LostKind, Record};
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::protocol::{Event, EventKind, Failure, FailureKind, Reply};
-use agent_core::state::{CommitId, GateOutcome, GateRecord, GateResult, GateTree, InvalidTimestamp, Timestamp};
+#[cfg(test)]
+use agent_core::state::StageCheckOutcome;
+use agent_core::state::{
+    CommitId, GateOutcome, GateRecord, GateResult, GateTree, InvalidTimestamp, StageCheckRecord, StageCheckResult,
+    Timestamp,
+};
 use agent_runtime::clock::SharedClock;
 use agent_runtime::git::{CommitIdentity, Git, GitError, MergeState, Revision, TreeState};
 use agent_runtime::harness_prompts::HarnessPrompts;
@@ -155,13 +160,70 @@ pub(super) struct GateJob {
     pub(super) reply: oneshot::Sender<Result<Reply, Failure>>,
 }
 
+/// One check of a stage job: its name, command and own timeout.
+#[derive(Debug, Clone)]
+pub(super) struct StageCheckJob {
+    /// The check's name in its stage.
+    pub(super) name: CheckName,
+    /// The command line, judged by its exit code.
+    pub(super) run: CommandLine,
+    /// How long the check may run before it is stopped and counts as timed out.
+    pub(super) timeout: Duration,
+}
+
+/// One stage of a pull request to run through the gate service: its checks, in order, in one verification checkout.
+#[derive(Debug)]
+pub(super) struct StageJob {
+    /// The task whose records and logs keep the results.
+    pub(super) task: TaskId,
+    /// The task's team.
+    pub(super) team: TeamId,
+    /// A repository checkout from which the commit is verified.
+    pub(super) source: AbsolutePath,
+    /// The stage the checks belong to.
+    pub(super) stage: StageName,
+    /// The commit the checks judge.
+    pub(super) commit: CommitId,
+    /// The stage's checks, in order.
+    pub(super) checks: Vec<StageCheckJob>,
+    /// Cancelled when the task is stopped or the daemon shuts down: the running check is stopped and nothing of it is
+    /// recorded.
+    pub(super) cancel: CancellationToken,
+    /// Where the results of the checks that finished go.
+    pub(super) reply: oneshot::Sender<Result<Vec<StageCheckRecord>, Failure>>,
+}
+
+/// Why a stage job could not be queued.
+#[derive(Debug)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "queued by the after-merge stage trigger in part 2.1c")
+)]
+pub(super) enum StageNotQueued {
+    /// [`QUEUE`] stage jobs are waiting already.
+    Full,
+    /// The service has ended: the daemon is shutting down.
+    Stopped,
+    /// The queue has no stage lane.
+    Unavailable,
+}
+
+/// The optional extra lanes of a queue, kept behind one pointer so the queue stays small inside the owner.
+#[derive(Debug, Clone, Default)]
+struct ExtraLanes {
+    /// The lane of the harness's own gates; `None` when the queue has none, and then they wait in `jobs`.
+    merge: Option<mpsc::Sender<GateJob>>,
+    /// The lane of the stage jobs; `None` when the queue has none.
+    stage: Option<mpsc::Sender<StageJob>>,
+}
+
 /// The way to the queue of the service.
 #[derive(Debug, Clone)]
 pub(super) struct GateQueue {
     /// The jobs waiting, oldest first.
     jobs: mpsc::Sender<GateJob>,
-    /// The lane of the harness's own gates; `None` when the queue has none, and then they wait in `jobs`.
-    merge: Option<mpsc::Sender<GateJob>>,
+    /// The extra lanes; `None` when the queue has none.
+    lanes: Option<Box<ExtraLanes>>,
     /// The census listings the service takes too; `None` when the owner was given no census, so that it lists nothing.
     census: Option<CensusQueue>,
 }
@@ -182,7 +244,7 @@ impl GateQueue {
         (
             Self {
                 jobs,
-                merge: None,
+                lanes: None,
                 census: None,
             },
             waiting,
@@ -211,7 +273,7 @@ impl GateQueue {
     /// The same queue with a merge lane for the harness's own gates, and the receiver the service takes them from.
     pub(super) fn with_merge_lane(mut self) -> (Self, mpsc::Receiver<GateJob>) {
         let (merge, lane) = mpsc::channel(QUEUE);
-        self.merge = Some(merge);
+        self.lanes.get_or_insert_with(Box::default).merge = Some(merge);
         (self, lane)
     }
 
@@ -220,10 +282,35 @@ impl GateQueue {
     /// # Errors
     /// [`NotQueued`], with the job.
     pub(super) fn enqueue_merge(&self, job: GateJob) -> Result<(), NotQueued> {
-        match &self.merge {
+        match self.lanes.as_ref().and_then(|lanes| lanes.merge.as_ref()) {
             Some(merge) => send(merge, job),
             None => self.enqueue(job),
         }
+    }
+
+    /// The same queue with a lane for stage jobs, and the receiver the service takes them from.
+    pub(super) fn with_stage_lane(mut self) -> (Self, mpsc::Receiver<StageJob>) {
+        let (stage, lane) = mpsc::channel(QUEUE);
+        self.lanes.get_or_insert_with(Box::default).stage = Some(stage);
+        (self, lane)
+    }
+
+    /// Puts the stage `job` on the stage lane.
+    ///
+    /// # Errors
+    /// [`StageNotQueued`], with the job.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "called by the after-merge stage trigger in part 2.1c")
+    )]
+    pub(super) fn enqueue_stage(&self, job: StageJob) -> Result<(), StageNotQueued> {
+        let Some(stage) = self.lanes.as_ref().and_then(|lanes| lanes.stage.as_ref()) else {
+            return Err(StageNotQueued::Unavailable);
+        };
+        stage.try_send(job).map_err(|refused| match refused {
+            mpsc::error::TrySendError::Full(_) => StageNotQueued::Full,
+            mpsc::error::TrySendError::Closed(_) => StageNotQueued::Stopped,
+        })
     }
 }
 
@@ -276,6 +363,8 @@ pub(super) struct ServiceSupport {
     pub(super) task_git: agent_runtime::git::task::TaskGit,
     /// The harness's prompt texts; `None` when the run has none and the service keeps its default.
     pub(super) texts: Option<Arc<HarnessPrompts>>,
+    /// The stage jobs waiting, oldest first.
+    pub(super) stage_jobs: mpsc::Receiver<StageJob>,
 }
 
 /// Puts `job` on `sender` without waiting: a full lane and a closed one are told apart, each with the job back.
@@ -508,6 +597,17 @@ pub(super) enum GateError {
         /// What the store said.
         source: StoreError,
     },
+    /// The stage check results of a task cannot be read or saved.
+    #[error("the stage check results of task {task} cannot be used")]
+    StageRecords {
+        /// The task.
+        task: TaskId,
+        /// What the store said.
+        source: StoreError,
+    },
+    /// A stage check ended with a test census mismatch, which stage checks do not run.
+    #[error("a stage check ended with a test census mismatch, which stage checks do not run")]
+    StageCensusMismatch,
 }
 
 impl GateError {
@@ -544,7 +644,9 @@ impl GateError {
             | Self::GitAfter { .. }
             | Self::Supervise { .. }
             | Self::Clock(_)
-            | Self::Record { .. } => FailureKind::Internal,
+            | Self::Record { .. }
+            | Self::StageRecords { .. }
+            | Self::StageCensusMismatch => FailureKind::Internal,
         };
         Failure {
             kind,
@@ -580,7 +682,9 @@ impl GateError {
                 | Self::GitAfter { .. }
                 | Self::Supervise { .. }
                 | Self::Clock(_)
-                | Self::Record { .. } => error_chain(self),
+                | Self::Record { .. }
+                | Self::StageRecords { .. }
+                | Self::StageCensusMismatch => error_chain(self),
             },
         }
     }
@@ -597,6 +701,64 @@ fn outcome_of(exit: ExitReport) -> GateOutcome {
             // A signal number is positive, so the sum is never zero; a sum that were zero would still be a failure.
             exit_code: NonZeroI32::new(SIGNAL_EXIT_BASE.saturating_add(signal)).unwrap_or(NonZeroI32::MIN),
         },
+    }
+}
+
+/// Claims the first unused log file of `task` with `path`, records the next number in `next`, and returns the path,
+/// its absolute form and its number.
+async fn claim_log(
+    home: &agent_runtime::store::Home,
+    next: &mut HashMap<TaskId, NonZeroU32>,
+    task: &TaskId,
+    path: impl Fn(&TaskId, NonZeroU32) -> PathBuf,
+) -> Result<(PathBuf, AbsolutePath, NonZeroU32), GateError> {
+    let dir = home.task_dir(task);
+    tokio::fs::create_dir_all(&dir).await.map_err(|source| GateError::Log {
+        path: dir.clone(),
+        source,
+    })?;
+    let mut number = next.get(task).copied().unwrap_or(NonZeroU32::MIN);
+    loop {
+        let log = path(task, number);
+        let made = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&log)
+            .await;
+        match made {
+            Ok(_claimed) => {
+                let following = number
+                    .checked_add(1)
+                    .ok_or_else(|| GateError::LogNumbers { task: task.clone() })?;
+                next.insert(task.clone(), following);
+                let text = log.to_str().ok_or_else(|| GateError::Path {
+                    path: log.clone(),
+                    source: None,
+                })?;
+                let absolute = AbsolutePath::from_str(text).map_err(|source| GateError::Path {
+                    path: log.clone(),
+                    source: Some(source),
+                })?;
+                return Ok((log, absolute, number));
+            }
+            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
+                number = number
+                    .checked_add(1)
+                    .ok_or_else(|| GateError::LogNumbers { task: task.clone() })?;
+            }
+            Err(source) => return Err(GateError::Log { path: log, source }),
+        }
+    }
+}
+
+/// How a stage check's command end is recorded: a zero exit passed, any other code failed, and a timeout timed out.
+fn stage_result_of(outcome: GateOutcome) -> Result<StageCheckResult, GateError> {
+    match outcome {
+        GateOutcome::Passed => Ok(StageCheckResult::Passed),
+        GateOutcome::Failed { exit_code } => Ok(StageCheckResult::Failed { exit_code }),
+        GateOutcome::TimedOut => Ok(StageCheckResult::TimedOut),
+        // Stage checks run no test census, so a mismatch has no valid stage result to record.
+        GateOutcome::TestCensusMismatch { .. } => Err(GateError::StageCensusMismatch),
     }
 }
 
@@ -744,6 +906,8 @@ struct Service {
     supervisor: Supervisor,
     /// The number the next log of each task is tried with.
     next_log: HashMap<TaskId, NonZeroU32>,
+    /// The number the next stage check log of each task is tried with.
+    next_stage_log: HashMap<TaskId, NonZeroU32>,
     /// The last gate of each task that gated its commit: one entry a task, kept while the service runs.
     last: HashMap<TaskId, LastGate>,
     /// Shared daemon factory binding task and verification Git commands to recorded creation identities.
@@ -770,6 +934,7 @@ impl Service {
             history: History::disabled(),
             supervisor: Supervisor::new(NonZeroUsize::MIN),
             next_log: HashMap::new(),
+            next_stage_log: HashMap::new(),
             last: HashMap::new(),
             task_git,
             texts: None,
@@ -819,6 +984,14 @@ impl Service {
             }
             None => {
                 self.next_log.remove(task);
+            }
+        }
+        match served.next_stage_log.remove(task) {
+            Some(next) => {
+                self.next_stage_log.insert(task.clone(), next);
+            }
+            None => {
+                self.next_stage_log.remove(task);
             }
         }
         match served.last.remove(task) {
@@ -897,6 +1070,131 @@ impl Service {
                 task = %task,
                 "the client of a gate went away before its answer"
             );
+        }
+    }
+
+    /// Runs the stage job `job` and answers its client.
+    async fn serve_stage(&mut self, job: StageJob) {
+        let span = tracing::error_span!("stage", team = %job.team, task = %job.task, stage = job.stage.as_str());
+        let outcome = self.execute_stage(&job).instrument(span.clone()).await;
+        let StageJob { task, team, reply, .. } = job;
+        let answer = match outcome {
+            Ok(records) => Ok(records),
+            Err(error) => {
+                let _entered = span.enter();
+                if matches!(error, GateError::Cancelled) {
+                    tracing::warn!(
+                        event = LogEvent::RequestRefused.as_str(),
+                        task = %task,
+                        error = %error_chain(&error),
+                        "a stage check was not run or not recorded"
+                    );
+                } else {
+                    tracing::error!(
+                        event = LogEvent::GateCannotStart.as_str(),
+                        task = %task,
+                        team = %team,
+                        error = %error_chain(&error),
+                        "a stage check was not run or not recorded"
+                    );
+                }
+                Err(error.failure())
+            }
+        };
+        if reply.send(answer).is_err() {
+            tracing::debug!(
+                event = LogEvent::PeerGone.as_str(),
+                task = %task,
+                "the client of a stage check went away before its answer"
+            );
+        }
+    }
+
+    /// Runs the checks of `job` in order in one verification checkout and records each finished one.
+    async fn execute_stage(&mut self, job: &StageJob) -> Result<Vec<StageCheckRecord>, GateError> {
+        if job.cancel.is_cancelled() {
+            return Err(GateError::Cancelled);
+        }
+        let mut records =
+            self.parts
+                .store
+                .load_stage_records(&job.task)
+                .await
+                .map_err(|source| GateError::StageRecords {
+                    task: job.task.clone(),
+                    source,
+                })?;
+        let pending: Vec<StageCheckJob> = job
+            .checks
+            .iter()
+            .filter(|check| {
+                !records.iter().any(|record| {
+                    record.stage == job.stage
+                        && record.commit == job.commit
+                        && record.check.as_str() == check.name.as_str()
+                })
+            })
+            .cloned()
+            .collect();
+        if pending.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (first_log, first_path, first_number) = self.open_stage_log(&job.task).await?;
+        let checkout = self.prepare_stage_verification(job, first_number).await?;
+        let mut next_log = Some((first_log, first_path));
+        let mut newly = Vec::with_capacity(pending.len());
+        let executed: Result<(), GateError> = async {
+            for check in pending {
+                if job.cancel.is_cancelled() {
+                    return Err(GateError::Cancelled);
+                }
+                let (log, log_path) = if let Some(pair) = next_log.take() {
+                    pair
+                } else {
+                    let (path, absolute, _number) = self.open_stage_log(&job.task).await?;
+                    (path, absolute)
+                };
+                let spec = self.command_spec(check.run.program(), check.run.args().as_slice(), &job.source, &log)?;
+                let run = RunControl {
+                    timeout: check.timeout,
+                    cancel: &job.cancel,
+                    lock_watch: None,
+                };
+                let outcome = self.checkout_command(run, &log, &checkout, spec).await?.outcome;
+                let finished_at = Timestamp::now(&self.parts.clock)?;
+                let result = stage_result_of(outcome)?;
+                let record =
+                    StageCheckRecord::new(job.stage, check.name, job.commit.clone(), result, log_path, finished_at);
+                records.push(record.clone());
+                self.parts
+                    .store
+                    .save_stage_records(&job.task, &records)
+                    .await
+                    .map_err(|source| GateError::StageRecords {
+                        task: job.task.clone(),
+                        source,
+                    })?;
+                newly.push(record);
+            }
+            Ok(())
+        }
+        .await;
+        let cleanup = checkout.close().await;
+        match executed {
+            Ok(()) => {
+                cleanup.map_err(|source| GateError::Verification { source })?;
+                Ok(newly)
+            }
+            Err(error) => {
+                if let Err(cleanup) = cleanup {
+                    tracing::warn!(
+                        task = %job.task,
+                        error = %error_chain(&cleanup),
+                        "cannot remove failed stage verification"
+                    );
+                }
+                Err(error)
+            }
         }
     }
 
@@ -1070,23 +1368,50 @@ impl Service {
             .get(&job.task)
             .and_then(|next| next.get().checked_sub(1))
             .ok_or_else(|| GateError::LogNumbers { task: job.task.clone() })?;
-        let directory = self
-            .parts
-            .store
-            .home()
-            .root()
-            .join("verify")
-            .join(job.task.as_str())
-            .join(number.to_string());
         let source_git = self.task_git.git(
             &job.task,
             &job.worktree,
             CommitIdentity::new("Verification".into(), "verification@example.com".into(), None),
         );
+        self.prepare_verification_checkout(job.task.as_str(), &job.worktree, head, &number.to_string(), source_git)
+            .await
+    }
+
+    /// Prepares the verification checkout of `job` for its commit, in the directory named after its first log.
+    async fn prepare_stage_verification(
+        &self,
+        job: &StageJob,
+        number: NonZeroU32,
+    ) -> Result<VerificationCheckout, GateError> {
+        let source_git = self.task_git.checkout(
+            job.source.clone(),
+            CommitIdentity::new("Verification".into(), "verification@example.com".into(), None),
+        );
+        self.prepare_verification_checkout(
+            &format!("stage-{}", job.task.as_str()),
+            &job.source,
+            &job.commit,
+            &format!("check-{}-{number}", std::process::id()),
+            source_git,
+        )
+        .await
+    }
+
+    /// Prepares a fresh verification checkout of `head` from `source` under `verify/<owner>/<name>`; the checkout's
+    /// directory is named after `owner` so the protected identity record matches it.
+    async fn prepare_verification_checkout(
+        &self,
+        owner: &str,
+        source: &AbsolutePath,
+        head: &CommitId,
+        name: &str,
+        source_git: Git,
+    ) -> Result<VerificationCheckout, GateError> {
+        let directory = self.parts.store.home().root().join("verify").join(owner).join(name);
         VerificationCheckout::prepare_with_git(
             VerificationRequest {
                 directory: absolute(&directory)?,
-                source: job.worktree.clone(),
+                source: source.clone(),
                 head: head.clone(),
                 policy: self.verify,
                 test_lock: absolute(&self.test_lock)?,
@@ -1584,46 +1909,21 @@ impl Service {
 
     /// Makes the file for the output of the next gate of `task`: the first number nobody used.
     async fn open_log(&mut self, task: &TaskId) -> Result<(PathBuf, AbsolutePath), GateError> {
-        let home = self.parts.store.home();
-        let dir = home.task_dir(task);
-        tokio::fs::create_dir_all(&dir).await.map_err(|source| GateError::Log {
-            path: dir.clone(),
-            source,
-        })?;
-        let mut number = self.next_log.get(task).copied().unwrap_or(NonZeroU32::MIN);
-        loop {
-            let path = home.gate_log(task, number);
-            let made = tokio::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .await;
-            match made {
-                // The file is made only to claim its number: the gate command writes it.
-                Ok(_claimed) => {
-                    let next = number
-                        .checked_add(1)
-                        .ok_or_else(|| GateError::LogNumbers { task: task.clone() })?;
-                    self.next_log.insert(task.clone(), next);
-                    let text = path.to_str().ok_or_else(|| GateError::Path {
-                        path: path.clone(),
-                        source: None,
-                    })?;
-                    let absolute = AbsolutePath::from_str(text).map_err(|source| GateError::Path {
-                        path: path.clone(),
-                        source: Some(source),
-                    })?;
-                    return Ok((path, absolute));
-                }
-                // A log of an earlier gate (the daemon was restarted since): the next number is tried.
-                Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
-                    number = number
-                        .checked_add(1)
-                        .ok_or_else(|| GateError::LogNumbers { task: task.clone() })?;
-                }
-                Err(source) => return Err(GateError::Log { path, source }),
-            }
-        }
+        let home = self.parts.store.home().clone();
+        let (path, absolute, _number) = claim_log(&home, &mut self.next_log, task, |task, number| {
+            home.gate_log(task, number)
+        })
+        .await?;
+        Ok((path, absolute))
+    }
+
+    /// Makes the file for the output of the next stage check of `task`: the first number nobody used.
+    async fn open_stage_log(&mut self, task: &TaskId) -> Result<(PathBuf, AbsolutePath, NonZeroU32), GateError> {
+        let home = self.parts.store.home().clone();
+        claim_log(&home, &mut self.next_stage_log, task, |task, number| {
+            home.stage_log(task, number)
+        })
+        .await
     }
 
     /// The process of `job`, its output going to `log`.
@@ -1976,8 +2276,10 @@ pub(super) async fn run_bound(
     texts: Option<Arc<HarnessPrompts>>,
     shutdown: CancellationToken,
 ) {
-    // The sender is dropped at once: the merge lane is closed from the start, so only `jobs` feeds the service.
+    // The senders are dropped at once: the merge and stage lanes are closed from the start, so only `jobs` feeds
+    // the service.
     let (_, merge) = mpsc::channel(QUEUE);
+    let (_, stage_jobs) = mpsc::channel(QUEUE);
     run_lanes(
         GateLanes { jobs, merge },
         census,
@@ -1986,6 +2288,7 @@ pub(super) async fn run_bound(
             history,
             task_git,
             texts,
+            stage_jobs,
         },
         configuration,
         shutdown,
@@ -2008,6 +2311,7 @@ pub(super) async fn run_lanes(
         history,
         task_git,
         texts,
+        mut stage_jobs,
     } = support;
     let GateLanes {
         jobs: mut queued,
@@ -2026,13 +2330,21 @@ pub(super) async fn run_lanes(
     let mut running = Running::new(service.verify.gates_at_once());
     let mut jobs_open = true;
     let mut merge_open = true;
+    let mut stage_open = true;
     let mut census_open = true;
     loop {
         running
-            .take_ready(&mut queued, &mut own, &mut jobs_open, &mut merge_open)
+            .take_ready(
+                &mut queued,
+                &mut own,
+                &mut stage_jobs,
+                &mut jobs_open,
+                &mut merge_open,
+                &mut stage_open,
+            )
             .await;
         running.start_ready(&service);
-        if !jobs_open && running.idle() {
+        if !jobs_open && !stage_open && running.idle() {
             break;
         }
         tokio::select! {
@@ -2047,6 +2359,10 @@ pub(super) async fn run_lanes(
             job = own.recv(), if merge_open => match job {
                 Some(job) => running.push_own(job),
                 None => merge_open = false,
+            },
+            job = stage_jobs.recv(), if stage_open => match job {
+                Some(job) => running.push_stage(job),
+                None => stage_open = false,
             },
             Some(ended) = running.jobs.join_next_with_id(), if !running.jobs.is_empty() => {
                 running.finish(&mut service, ended);
@@ -2091,6 +2407,7 @@ pub(super) async fn run_with_lanes_under(
 ) {
     let task_git = agent_runtime::git::task::TaskGit::new(parts.store.home().clone());
     let (_, census) = mpsc::channel(QUEUE);
+    let (_, stage_jobs) = mpsc::channel(QUEUE);
     run_lanes(
         lanes,
         census,
@@ -2099,11 +2416,30 @@ pub(super) async fn run_with_lanes_under(
             history: History::disabled(),
             task_git,
             texts: None,
+            stage_jobs,
         },
         configuration,
         shutdown,
     )
     .await;
+}
+
+/// A job waiting on the service: a gate or a stage job.
+enum PendingJob {
+    /// A gate job.
+    Gate(GateJob),
+    /// A stage job.
+    Stage(StageJob),
+}
+
+impl PendingJob {
+    /// The task whose files the job uses.
+    fn task(&self) -> &TaskId {
+        match self {
+            Self::Gate(job) => &job.task,
+            Self::Stage(job) => &job.task,
+        }
+    }
 }
 
 /// The gate jobs that run beside each other: at most `limit` at once, never two of one task, and each one starts
@@ -2115,7 +2451,7 @@ struct Running {
     tasks: HashMap<tokio::task::Id, TaskId>,
     /// The jobs that have not started, by priority and then by the order they were asked in. The first entry is the
     /// head: a later job never starts before it, so the order holds.
-    pending: BTreeMap<(GatePriority, u64), GateJob>,
+    pending: BTreeMap<(GatePriority, u64), PendingJob>,
     /// How many jobs were ever put in `pending`: the order key of the next one. A `u64` cannot run out in practice;
     /// `saturating_add` keeps it from wrapping if it ever does.
     arrivals: u64,
@@ -2156,8 +2492,18 @@ impl Running {
         self.insert(GatePriority::Merge, job);
     }
 
-    /// Puts `job` in `pending` under `priority`, after the jobs of that priority already waiting.
+    /// Puts the stage `job` on the harness's own priority.
+    fn push_stage(&mut self, job: StageJob) {
+        self.insert_pending(GatePriority::Merge, PendingJob::Stage(job));
+    }
+
+    /// Puts the gate `job` in `pending` under `priority`, after the jobs of that priority already waiting.
     fn insert(&mut self, priority: GatePriority, job: GateJob) {
+        self.insert_pending(priority, PendingJob::Gate(job));
+    }
+
+    /// Puts `job` in `pending` under `priority`, after the jobs of that priority already waiting.
+    fn insert_pending(&mut self, priority: GatePriority, job: PendingJob) {
         self.arrivals = self.arrivals.saturating_add(1);
         self.pending.insert((priority, self.arrivals), job);
     }
@@ -2170,8 +2516,10 @@ impl Running {
         &mut self,
         queued: &mut mpsc::Receiver<GateJob>,
         own: &mut mpsc::Receiver<GateJob>,
+        stage: &mut mpsc::Receiver<StageJob>,
         jobs_open: &mut bool,
         merge_open: &mut bool,
+        stage_open: &mut bool,
     ) {
         loop {
             let mut moved = false;
@@ -2200,6 +2548,16 @@ impl Running {
                     Err(mpsc::error::TryRecvError::Disconnected) => *merge_open = false,
                 }
             }
+            if *stage_open {
+                match stage.try_recv() {
+                    Ok(job) => {
+                        self.push_stage(job);
+                        moved = true;
+                    }
+                    Err(mpsc::error::TryRecvError::Empty) => {}
+                    Err(mpsc::error::TryRecvError::Disconnected) => *stage_open = false,
+                }
+            }
             if !moved {
                 break;
             }
@@ -2218,7 +2576,7 @@ impl Running {
         let Some(entry) = self.pending.first_entry() else {
             return false;
         };
-        let task = entry.get().task.clone();
+        let task = entry.get().task().clone();
         if self.jobs.len() >= self.limit || self.tasks.values().any(|running| *running == task) {
             return false;
         }
@@ -2228,7 +2586,10 @@ impl Running {
         copy.priority = Some(priority);
         let handle = self.jobs.spawn(
             async move {
-                copy.serve(job).await;
+                match job {
+                    PendingJob::Gate(job) => copy.serve(job).await,
+                    PendingJob::Stage(job) => copy.serve_stage(job).await,
+                }
                 (owner, copy)
             }
             .with_current_subscriber(),
