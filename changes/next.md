@@ -1,2 +1,2 @@
-### New features
-- [agent] The checks of `[repo.stages] after_pr_merged` run on the merge commit right after the harness merges a pull request, sandboxed like the gate; a failed check is told to the human in a notification and nothing is undone.
+### Enhancements
+- [agent] Stage checks run through the gate service's own lane, each in one detached verification checkout with the gate's sandbox, per-check timeouts and stage logs; finished checks are saved to `records/<task>/stages.json` so a check with a recorded result is skipped at the same commit.
