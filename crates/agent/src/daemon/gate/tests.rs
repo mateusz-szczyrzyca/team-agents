@@ -1721,6 +1721,41 @@ async fn a_gate_that_failed_twice_on_a_commit_is_not_run_a_third_time_and_says_w
 }
 
 #[tokio::test]
+async fn a_check_that_exits_with_the_busy_lock_code_is_reused_as_a_failure() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.start();
+    let count = rig.home.root().join("count");
+    let script = counted(&count, "echo gate-output");
+    let checks = vec![stage_check("lock-busy", "exit 75")];
+
+    let first = recorded(rig.ask_with_checks(1, &script, LONG, checks.clone())).await;
+    let second = recorded(rig.ask_with_checks(1, &script, LONG, checks.clone())).await;
+    let third = recorded(rig.ask_with_checks(1, &script, LONG, checks)).await;
+
+    let busy = GateOutcome::Failed {
+        exit_code: NonZeroI32::new(LOCK_BUSY_EXIT).unwrap(),
+    };
+    assert_eq!(first.result.outcome, busy);
+    assert_eq!(
+        first.result.check.as_ref().map(agent_core::config::CheckName::as_str),
+        Some("lock-busy")
+    );
+    assert_eq!(
+        runs(&count),
+        2,
+        "two failures settle the commit and the third gate is reused"
+    );
+    assert_eq!(second.result.outcome, busy);
+    assert_eq!(third.result.outcome, busy);
+    assert_eq!(third.result.check, second.result.check);
+    assert_eq!(third.result.finished_at, second.result.finished_at);
+    assert!(told(&third).contains("not run again"), "{}", told(&third));
+}
+
+#[tokio::test]
 async fn a_new_commit_runs_the_gate_again_after_two_failures() {
     let mut rig = Rig::new().await;
     // This fixture writes its counter outside the verification checkout.
