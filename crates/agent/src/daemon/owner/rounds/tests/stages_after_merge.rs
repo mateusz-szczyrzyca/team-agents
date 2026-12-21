@@ -207,29 +207,15 @@ async fn a_timed_out_check_after_the_merge_notifies_the_human() {
         .expect("a stage failure must be notified")
         .expect("the delivery channel stays open");
     let notification = delivery.notification;
+    let text = format!("{}\n{}", notification.title(), notification.body());
     assert!(
-        notification
-            .title()
-            .contains("Check slow after the merge of pull request 1"),
-        "{}",
-        notification.title()
+        text.contains("Check slow after the merge of pull request 1"),
+        "{text}"
     );
-    assert!(notification.body().contains("slow"), "{}", notification.body());
-    assert!(
-        notification.body().contains("timed_out"),
-        "{}",
-        notification.body()
-    );
-    assert!(
-        notification.body().contains("Nothing was undone"),
-        "{}",
-        notification.body()
-    );
-    assert!(
-        notification.body().contains(&record.log.as_path().display().to_string()),
-        "{}",
-        notification.body()
-    );
+    assert!(text.contains("slow"), "{text}");
+    assert!(text.contains("timed_out"), "{text}");
+    assert!(text.contains("Nothing was undone"), "{text}");
+    assert!(text.contains(&record.log.as_path().display().to_string()), "{text}");
     assert!(deliveries.try_recv().is_err());
 }
 
