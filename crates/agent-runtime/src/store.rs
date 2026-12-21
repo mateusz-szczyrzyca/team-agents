@@ -1174,8 +1174,17 @@ impl StateStore {
     /// # Errors
     /// [`StoreError::RenderStagesRecord`], [`StoreError::CreateDir`], [`StoreError::WriteTemp`],
     /// [`StoreError::Replace`], [`StoreError::SyncDir`] and [`StoreError::Worker`].
-    pub async fn save_stage_records(&self, _task: &TaskId, _records: &[StageCheckRecord]) -> Result<(), StoreError> {
-        Ok(())
+    pub async fn save_stage_records(&self, task: &TaskId, records: &[StageCheckRecord]) -> Result<(), StoreError> {
+        let text = serde_json::to_vec_pretty(records).map_err(|source| StoreError::RenderStagesRecord { source })?;
+        let dir = self.home.records_dir(task);
+        let target = self.home.stages_file(task);
+        let write_dir = dir.clone();
+        let file = blocking(move || {
+            create_dir(&write_dir)?;
+            write_temp(&write_dir, &text)
+        })
+        .await?;
+        StagedState { file, target, dir }.commit().await
     }
 
     /// The stage check results of `task`; an empty list when there are none.
@@ -1183,8 +1192,12 @@ impl StateStore {
     /// # Errors
     /// [`StoreError::ReadTaskFile`] when the file cannot be read, is too large or is not UTF-8 text;
     /// [`StoreError::ParseStagesRecord`] when it is not a list of stage check records.
-    pub async fn load_stage_records(&self, _task: &TaskId) -> Result<Vec<StageCheckRecord>, StoreError> {
-        Ok(Vec::new())
+    pub async fn load_stage_records(&self, task: &TaskId) -> Result<Vec<StageCheckRecord>, StoreError> {
+        let path = self.home.stages_file(task);
+        let Some(file) = read_task_file(&path).await? else {
+            return Ok(Vec::new());
+        };
+        serde_json::from_str(&file).map_err(|source| StoreError::ParseStagesRecord { path, source })
     }
 
     /// Saves `report`, the report of a review of pull request `pr` after `pass` fix passes, in the protected records
