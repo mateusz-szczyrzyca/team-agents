@@ -5,16 +5,16 @@ use agent_core::config::StageName;
 use agent_core::ids::TaskId;
 use agent_core::state::{Completion, ItemPhase, MergeMode, RoundEnd, StageCheckOutcome, StageCheckRecord};
 
+use super::Pulls;
 use super::rig::{ONE, Rig, investigator, normal};
-use agent_core::state::PrNumber;
+use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::{Daemon, LogEvents};
-use tracing_subscriber::layer::SubscriberExt;
+use agent_core::config::AbsolutePath;
+use agent_core::state::PrNumber;
+use agent_core::state::StageCheckResult;
 use std::str::FromStr;
 use std::sync::Arc;
-use agent_core::config::AbsolutePath;
-use agent_core::state::StageCheckResult;
-use super::Pulls;
-use crate::daemon::owner::Owner;
+use tracing_subscriber::layer::SubscriberExt;
 
 /// A rules file with one `after_pr_merged` check `name` that runs `script`.
 fn after_merge_rules(name: &str, script: &str) -> String {
@@ -208,10 +208,7 @@ async fn a_timed_out_check_after_the_merge_notifies_the_human() {
         .expect("the delivery channel stays open");
     let notification = delivery.notification;
     let text = format!("{}\n{}", notification.title(), notification.body());
-    assert!(
-        text.contains("Check slow after the merge of pull request 1"),
-        "{text}"
-    );
+    assert!(text.contains("Check slow after the merge of pull request 1"), "{text}");
     assert!(text.contains("slow"), "{text}");
     assert!(text.contains("timed_out"), "{text}");
     assert!(text.contains("Nothing was undone"), "{text}");
@@ -241,9 +238,7 @@ async fn a_stage_failure_without_a_github_connection_logs_that_the_human_was_not
 #[tokio::test]
 async fn a_merge_without_a_reported_commit_logs_that_the_after_merge_checks_are_skipped() {
     let daemon = Daemon::new(&crate::fixtures::solo_state(), None);
-    daemon.rules(
-        "[repo.stages]\nafter_pr_merged = [{ name = \"check\", run = [\"true\"] }]\n",
-    );
+    daemon.rules("[repo.stages]\nafter_pr_merged = [{ name = \"check\", run = [\"true\"] }]\n");
     let (mut owner, _sinks) = daemon.bare_owner().await;
     let team = crate::fixtures::team_id(0);
     let lead = owner.lead_of(&team).unwrap();
@@ -251,9 +246,7 @@ async fn a_merge_without_a_reported_commit_logs_that_the_after_merge_checks_are_
     let logs = LogEvents::default();
     let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
 
-    owner
-        .start_after_pr_merged_stage(&team, &lead, pr, None)
-        .await;
+    owner.start_after_pr_merged_stage(&team, &lead, pr, None).await;
 
     let rows = logs.named("github_call_failed");
     assert_eq!(rows.len(), 1, "{rows:?}");
@@ -280,9 +273,7 @@ fn stage_rules(checks: &[(&str, &str)]) -> String {
     let mut text = String::from("[repo.stages]\nafter_pr_merged = [\n");
     for (name, script) in checks {
         let run = serde_json::to_string(script).unwrap();
-        text.push_str(&format!(
-            "  {{ name = {name:?}, run = [\"sh\", \"-c\", {run}] }},\n"
-        ));
+        text.push_str(&format!("  {{ name = {name:?}, run = [\"sh\", \"-c\", {run}] }},\n"));
     }
     text.push_str("]\n");
     text
@@ -346,10 +337,7 @@ async fn a_recorded_check_is_not_run_again_at_the_same_commit_after_a_restart() 
     assert_eq!(records[0].check.as_str(), "first");
     assert_eq!(records[1].check.as_str(), "second");
     assert_eq!(std::fs::read_to_string(&first_counter).unwrap().lines().count(), 1);
-    assert_eq!(
-        std::fs::read_to_string(&second_counter).unwrap().lines().count(),
-        1
-    );
+    assert_eq!(std::fs::read_to_string(&second_counter).unwrap().lines().count(), 1);
 }
 
 #[tokio::test]
