@@ -39,7 +39,7 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 |---|---|---|
 | 1 | the four PR stages run commands from `[repo.stages]` | team fog1, started 21.12 |
 | 2 | `before_task_starts`, `before_task_closes`, the *accepting* state, `## Acceptance` | after task 1 |
-| 3 | agent and observation checks; a non-Rust fixture project; a live pilot | after task 2 |
+| 3 | agent and observation checks; shared devices (`[resources]`: one run at a time reaches a board such as an RP2350, through the harness); a non-Rust fixture project; a live pilot | after task 2 |
 
 # Planned
 
