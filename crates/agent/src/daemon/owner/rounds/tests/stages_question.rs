@@ -558,7 +558,11 @@ async fn a_waiting_question_that_was_never_recorded_is_dropped_at_restart_and_as
     );
     let found = owner.parts.state.find_task(&lead.task).unwrap();
     assert!(
-        found.member.questions().iter().any(agent_core::state::Question::is_open),
+        found
+            .member
+            .questions()
+            .iter()
+            .any(agent_core::state::Question::is_open),
         "the lead has an open question"
     );
 }
