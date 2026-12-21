@@ -209,7 +209,7 @@ pub(super) enum StageNotQueued {
 }
 
 /// The optional extra lanes of a queue, kept behind one pointer so the queue stays small inside the owner.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct ExtraLanes {
     /// The lane of the harness's own gates; `None` when the queue has none, and then they wait in `jobs`.
     merge: Option<mpsc::Sender<GateJob>>,
@@ -273,15 +273,7 @@ impl GateQueue {
     /// The same queue with a merge lane for the harness's own gates, and the receiver the service takes them from.
     pub(super) fn with_merge_lane(mut self) -> (Self, mpsc::Receiver<GateJob>) {
         let (merge, lane) = mpsc::channel(QUEUE);
-        match &mut self.lanes {
-            Some(lanes) => lanes.merge = Some(merge),
-            None => {
-                self.lanes = Some(Box::new(ExtraLanes {
-                    merge: Some(merge),
-                    stage: None,
-                }));
-            }
-        }
+        self.lanes.get_or_insert_with(ExtraLanes::default).merge = Some(merge);
         (self, lane)
     }
 
@@ -299,15 +291,7 @@ impl GateQueue {
     /// The same queue with a lane for stage jobs, and the receiver the service takes them from.
     pub(super) fn with_stage_lane(mut self) -> (Self, mpsc::Receiver<StageJob>) {
         let (stage, lane) = mpsc::channel(QUEUE);
-        match &mut self.lanes {
-            Some(lanes) => lanes.stage = Some(stage),
-            None => {
-                self.lanes = Some(Box::new(ExtraLanes {
-                    merge: None,
-                    stage: Some(stage),
-                }));
-            }
-        }
+        self.lanes.get_or_insert_with(ExtraLanes::default).stage = Some(stage);
         (self, lane)
     }
 
