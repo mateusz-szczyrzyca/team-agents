@@ -560,10 +560,18 @@ async fn a_waiting_question_that_was_never_recorded_is_dropped_at_restart_and_as
 
 #[tokio::test]
 async fn a_refusal_replayed_after_its_fix_pass_started_renews_the_allowance_once() {
-    let (daemon, owner, sinks, tip) = stage_owner(1, false).await;
+    let (daemon, mut owner, sinks, tip) = stage_owner(1, false).await;
     save_failed_check(&owner, &tip, "still broken\n").await;
     let lead = owner.lead_of(&team_id(0)).unwrap();
     let pr = approved_pr(&owner);
+    // Only a rotating ledger carries an allowance; a legacy PR renews nothing. The state is saved for the restart.
+    {
+        let mut team = owner.parts.state.team_mut(&team_id(0)).unwrap();
+        let mut item = team.item_mut("1.1".parse().unwrap()).unwrap();
+        item.start_findings();
+        *item.findings_mut().unwrap() = agent_core::state::Findings::verifying(agent_core::config::ReviewCount::TWO);
+    }
+    owner.parts.store.save(&owner.parts.state).await.unwrap();
     let refused = StageQuestion {
         number: NonZeroU32::MIN,
         tip: tip.clone(),
