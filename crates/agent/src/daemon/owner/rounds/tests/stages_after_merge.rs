@@ -529,6 +529,29 @@ async fn a_longer_pull_request_number_is_not_the_merge_commit_of_pull_request_on
 }
 
 #[tokio::test]
+async fn pull_request_12_is_not_taken_for_the_newer_pull_request_123_after_a_restart() {
+    let mut rig = autopilot_rig().await;
+    for index in 0..11 {
+        rig.github.foreign_pull(&format!("foreign-{index}"));
+    }
+    let lead = stop_while_after_merge_check_runs(&mut rig, "pr12-started").await;
+
+    add_merge_commit(&rig, "Merge pull request #123 from octo/hundred-twenty-three");
+    let merge = add_merge_commit(&rig, "Merge pull request #12 from octo/twelve");
+    remove_history(&rig);
+    let head = rig.home.root().join("pr12-head");
+    let script = format!("git rev-parse HEAD > {}; exit 0", head.display());
+    rig.write_rules(&after_merge_rules("head", &script));
+    rig.start_with_log_layer(log_layer(&rig)).await;
+    let records = stage_records(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].commit.as_str(), merge);
+    assert_eq!(std::fs::read_to_string(&head).unwrap().trim(), merge);
+}
+
+#[tokio::test]
 async fn an_ordinary_commit_mentioning_the_pull_request_is_not_its_merge_commit_after_a_restart() {
     let mut rig = autopilot_rig().await;
     let lead = stop_while_after_merge_check_runs(&mut rig, "ordinary-started").await;
