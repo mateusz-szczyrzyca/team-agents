@@ -524,7 +524,7 @@ async fn at_the_fix_pass_limit_a_failed_check_holds_the_merge_and_warns_once() {
     assert!(matches!(item.phase(), ItemPhase::Approved { .. }), "{:?}", item.phase());
     assert_eq!(item.fix_passes().len(), 1);
     let warnings: Vec<_> = logs
-        .named("stage_check_finished")
+        .named("stage_check_limit_held")
         .into_iter()
         .filter(|row| {
             row.get("message")
