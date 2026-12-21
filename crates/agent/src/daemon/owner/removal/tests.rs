@@ -2154,10 +2154,6 @@ async fn a_team_without_any_worktree_or_saved_checkout_of_its_repository_is_stil
 
     assert_eq!(refusal.kind, FailureKind::Refused);
     assert!(refusal.message.contains("no worktree survives"), "{}", refusal.message);
-    assert!(
-        !git(dir.path(), &["branch", "--list", unmerged.as_str()])
-            .trim()
-            .is_empty()
-    );
+    assert_ne!(git(dir.path(), &["branch", "--list", unmerged.as_str()]).trim(), "");
     assert!(daemon.state().team(&team_id(0)).is_some());
 }
