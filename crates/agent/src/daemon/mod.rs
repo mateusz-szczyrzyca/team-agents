@@ -668,7 +668,6 @@ async fn run_with_rng_and_log_layer(
     let (events, _unused) = broadcast::channel(EVENT_BACKLOG);
     let (gates, gate_jobs) = gate::GateQueue::new();
     let (gates, own_gate_jobs) = gates.with_merge_lane();
-    let (gates, stage_jobs) = gates.with_stage_lane();
     let mut sides: JoinSet<()> = JoinSet::new();
     let serving = shutdown.clone();
     // The side tasks are scoped, not only polled with the subscriber: one that is still going when the daemon ends is
@@ -704,7 +703,6 @@ async fn run_with_rng_and_log_layer(
             history: opened.history.clone(),
             task_git: task_git.clone(),
             texts: Some(Arc::clone(&daemon_texts.texts)),
-            stage_jobs,
         },
         gate::GateConfiguration::from(&settings.config),
         shutdown.clone(),
