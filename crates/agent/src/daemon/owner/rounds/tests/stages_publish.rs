@@ -636,7 +636,7 @@ async fn a_held_check_is_logged_once_as_a_checks_decided_hold_with_its_task_and_
         );
     }
 
-    assert!(logs.named("stage_check_finished").is_empty());
+    assert_eq!(logs.named("stage_check_finished").len(), 0);
     let holds: Vec<_> = logs
         .named("checks_decided")
         .into_iter()
