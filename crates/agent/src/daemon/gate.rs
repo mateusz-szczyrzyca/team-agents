@@ -681,6 +681,53 @@ fn outcome_of(exit: ExitReport) -> GateOutcome {
     }
 }
 
+/// Claims the first unused log file of `task` with `path`, records the next number in `next`, and returns the path,
+/// its absolute form and its number.
+async fn claim_log(
+    home: &agent_runtime::store::Home,
+    next: &mut HashMap<TaskId, NonZeroU32>,
+    task: &TaskId,
+    path: impl Fn(&TaskId, NonZeroU32) -> PathBuf,
+) -> Result<(PathBuf, AbsolutePath, NonZeroU32), GateError> {
+    let dir = home.task_dir(task);
+    tokio::fs::create_dir_all(&dir).await.map_err(|source| GateError::Log {
+        path: dir.clone(),
+        source,
+    })?;
+    let mut number = next.get(task).copied().unwrap_or(NonZeroU32::MIN);
+    loop {
+        let log = path(task, number);
+        let made = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&log)
+            .await;
+        match made {
+            Ok(_claimed) => {
+                let following = number
+                    .checked_add(1)
+                    .ok_or_else(|| GateError::LogNumbers { task: task.clone() })?;
+                next.insert(task.clone(), following);
+                let text = log.to_str().ok_or_else(|| GateError::Path {
+                    path: log.clone(),
+                    source: None,
+                })?;
+                let absolute = AbsolutePath::from_str(text).map_err(|source| GateError::Path {
+                    path: log.clone(),
+                    source: Some(source),
+                })?;
+                return Ok((log, absolute, number));
+            }
+            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
+                number = number
+                    .checked_add(1)
+                    .ok_or_else(|| GateError::LogNumbers { task: task.clone() })?;
+            }
+            Err(source) => return Err(GateError::Log { path: log, source }),
+        }
+    }
+}
+
 /// How a stage check's command end is recorded: a zero exit passed, any other code failed, and a timeout timed out.
 fn stage_outcome_of(outcome: GateOutcome) -> (StageCheckOutcome, Option<i32>) {
     match outcome {
@@ -1086,7 +1133,7 @@ impl Service {
                     cancel: &job.cancel,
                     lock_watch: None,
                 };
-                let outcome = self.stage_checkout_command(run, &log, &checkout, spec).await?;
+                let outcome = self.checkout_command(run, &log, &checkout, spec).await?.outcome;
                 let finished_at = Timestamp::now(&self.parts.clock)?;
                 let (outcome, exit_code) = stage_outcome_of(outcome);
                 let record = StageCheckRecord {
@@ -1524,14 +1571,14 @@ impl Service {
         }
     }
 
-    /// Applies the verification checkout, sandbox wrapper and diagnostics to `spec`.
-    async fn prepared_checkout_spec(
+    /// Executes one step and checks the daemon-owned sandbox diagnostics before trusting its output.
+    async fn checkout_command(
         &self,
         run: RunControl<'_>,
         log: &Path,
         checkout: &VerificationCheckout,
         spec: ProcessSpec,
-    ) -> Result<(ProcessSpec, PathBuf), GateError> {
+    ) -> Result<output::CommandOutput, GateError> {
         if checkout.sandbox_plan().is_some() {
             self.check_wrapper().await?;
         }
@@ -1570,42 +1617,6 @@ impl Service {
             let path = absolute(&diagnostics)?;
             spec.env.insert(name, path.as_path().display().to_string());
         }
-        Ok((spec, diagnostics))
-    }
-
-    /// Checks the daemon-owned sandbox diagnostics before trusting a command's output.
-    async fn check_sandbox_transcript(
-        &self,
-        checkout: &VerificationCheckout,
-        diagnostics: &Path,
-    ) -> Result<(), GateError> {
-        if let Some(plan) = checkout.sandbox_plan() {
-            let transcript = read_text_file(diagnostics, VERIFICATION_METADATA_BYTES)
-                .await
-                .map_err(|source| GateError::Wrapper {
-                    path: diagnostics.to_path_buf(),
-                    source: Some(source),
-                })?;
-            if transcript.as_ref().map(|file| file.text.as_str()) != Some(format!("{}\n", plan.status_line()).as_str())
-            {
-                return Err(GateError::Wrapper {
-                    path: diagnostics.to_path_buf(),
-                    source: None,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    /// Executes one step and checks the daemon-owned sandbox diagnostics before trusting its output.
-    async fn checkout_command(
-        &self,
-        run: RunControl<'_>,
-        log: &Path,
-        checkout: &VerificationCheckout,
-        spec: ProcessSpec,
-    ) -> Result<output::CommandOutput, GateError> {
-        let (spec, diagnostics) = self.prepared_checkout_spec(run, log, checkout, spec).await?;
         let result = if self.verify.census() == agent_core::config::Census::Nextest {
             self.capture_command(run, spec).await?
         } else {
@@ -1615,22 +1626,22 @@ impl Service {
                 stderr: Vec::new(),
             }
         };
-        self.check_sandbox_transcript(checkout, &diagnostics).await?;
+        if let Some(plan) = checkout.sandbox_plan() {
+            let transcript = read_text_file(&diagnostics, VERIFICATION_METADATA_BYTES)
+                .await
+                .map_err(|source| GateError::Wrapper {
+                    path: diagnostics.clone(),
+                    source: Some(source),
+                })?;
+            if transcript.as_ref().map(|file| file.text.as_str()) != Some(format!("{}\n", plan.status_line()).as_str())
+            {
+                return Err(GateError::Wrapper {
+                    path: diagnostics,
+                    source: None,
+                });
+            }
+        }
         Ok(result)
-    }
-
-    /// Runs one stage check under the gate's sandbox and environment, judged by its exit code.
-    async fn stage_checkout_command(
-        &self,
-        run: RunControl<'_>,
-        log: &Path,
-        checkout: &VerificationCheckout,
-        spec: ProcessSpec,
-    ) -> Result<GateOutcome, GateError> {
-        let (spec, diagnostics) = self.prepared_checkout_spec(run, log, checkout, spec).await?;
-        let outcome = self.run_command(run, spec, None, CancellationToken::new()).await?;
-        self.check_sandbox_transcript(checkout, &diagnostics).await?;
-        Ok(outcome)
     }
 
     /// The gate `job` is answered with without running, and the other task whose gate it was (`None` when it is
@@ -1819,88 +1830,21 @@ impl Service {
 
     /// Makes the file for the output of the next gate of `task`: the first number nobody used.
     async fn open_log(&mut self, task: &TaskId) -> Result<(PathBuf, AbsolutePath), GateError> {
-        let home = self.parts.store.home();
-        let dir = home.task_dir(task);
-        tokio::fs::create_dir_all(&dir).await.map_err(|source| GateError::Log {
-            path: dir.clone(),
-            source,
-        })?;
-        let mut number = self.next_log.get(task).copied().unwrap_or(NonZeroU32::MIN);
-        loop {
-            let path = home.gate_log(task, number);
-            let made = tokio::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .await;
-            match made {
-                // The file is made only to claim its number: the gate command writes it.
-                Ok(_claimed) => {
-                    let next = number
-                        .checked_add(1)
-                        .ok_or_else(|| GateError::LogNumbers { task: task.clone() })?;
-                    self.next_log.insert(task.clone(), next);
-                    let text = path.to_str().ok_or_else(|| GateError::Path {
-                        path: path.clone(),
-                        source: None,
-                    })?;
-                    let absolute = AbsolutePath::from_str(text).map_err(|source| GateError::Path {
-                        path: path.clone(),
-                        source: Some(source),
-                    })?;
-                    return Ok((path, absolute));
-                }
-                // A log of an earlier gate (the daemon was restarted since): the next number is tried.
-                Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
-                    number = number
-                        .checked_add(1)
-                        .ok_or_else(|| GateError::LogNumbers { task: task.clone() })?;
-                }
-                Err(source) => return Err(GateError::Log { path, source }),
-            }
-        }
+        let home = self.parts.store.home().clone();
+        let (path, absolute, _number) = claim_log(&home, &mut self.next_log, task, |task, number| {
+            home.gate_log(task, number)
+        })
+        .await?;
+        Ok((path, absolute))
     }
 
     /// Makes the file for the output of the next stage check of `task`: the first number nobody used.
     async fn open_stage_log(&mut self, task: &TaskId) -> Result<(PathBuf, AbsolutePath, NonZeroU32), GateError> {
-        let home = self.parts.store.home();
-        let dir = home.task_dir(task);
-        tokio::fs::create_dir_all(&dir).await.map_err(|source| GateError::Log {
-            path: dir.clone(),
-            source,
-        })?;
-        let mut number = self.next_stage_log.get(task).copied().unwrap_or(NonZeroU32::MIN);
-        loop {
-            let path = home.stage_log(task, number);
-            let made = tokio::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .await;
-            match made {
-                Ok(_claimed) => {
-                    let next = number
-                        .checked_add(1)
-                        .ok_or_else(|| GateError::LogNumbers { task: task.clone() })?;
-                    self.next_stage_log.insert(task.clone(), next);
-                    let text = path.to_str().ok_or_else(|| GateError::Path {
-                        path: path.clone(),
-                        source: None,
-                    })?;
-                    let absolute = AbsolutePath::from_str(text).map_err(|source| GateError::Path {
-                        path: path.clone(),
-                        source: Some(source),
-                    })?;
-                    return Ok((path, absolute, number));
-                }
-                Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
-                    number = number
-                        .checked_add(1)
-                        .ok_or_else(|| GateError::LogNumbers { task: task.clone() })?;
-                }
-                Err(source) => return Err(GateError::Log { path, source }),
-            }
-        }
+        let home = self.parts.store.home().clone();
+        claim_log(&home, &mut self.next_stage_log, task, |task, number| {
+            home.stage_log(task, number)
+        })
+        .await
     }
 
     /// The process of `job`, its output going to `log`.
