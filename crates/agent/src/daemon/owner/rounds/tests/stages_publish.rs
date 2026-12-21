@@ -568,11 +568,7 @@ async fn a_log_cut_inside_a_multibyte_character_keeps_its_last_lines() {
         "{}",
         entry.finding.text
     );
-    assert!(
-        !entry.finding.text.contains("cannot be read"),
-        "{}",
-        entry.finding.text
-    );
+    assert!(!entry.finding.text.contains("cannot be read"), "{}", entry.finding.text);
 }
 
 #[tokio::test]
