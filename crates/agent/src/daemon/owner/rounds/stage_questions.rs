@@ -6,6 +6,7 @@ use agent_core::config::StageName;
 use agent_core::decide::round::RoundPolicy;
 use agent_core::decide::security::answer_allows;
 use agent_core::ids::{ItemId, TaskId, TeamId};
+use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::protocol::EventKind;
 use agent_core::questions::{Entry, QuestionsFile};
@@ -16,11 +17,15 @@ use agent_core::state::{
 use agent_core::status::ItemStatus;
 use agent_core::status::TaskStatus;
 
+use agent_runtime::process::error_chain;
+
+use super::stages::StageSendBack;
 use super::{Lead, Owner, OwnerError, Pulls};
 use crate::daemon::owner::Located;
 use crate::daemon::owner::start::next_number;
 use crate::daemon::owner::teams::Look;
 use crate::daemon::owner::{Asked, QuestionOrigin};
+use crate::daemon::questions::{self, Judgement};
 
 /// A failed stage check that holds approved items at their fix-pass limit: what the question tells and keeps.
 pub(super) struct Held<'a> {
@@ -180,8 +185,9 @@ impl Owner {
         self.apply_stage_answer(located, task, answered).await
     }
 
-    /// Applies the answer of `question` once: a refusal renews the items' allowance and sends them back.
-    async fn apply_stage_answer(
+    /// Applies the answer of `question` once: a refusal renews the items' allowance and sends them back. A refusal
+    /// whose items did not all go back stays unapplied; the merge path applies it again.
+    pub(super) async fn apply_stage_answer(
         &mut self,
         located: &Located,
         task: &TaskId,
@@ -190,8 +196,8 @@ impl Owner {
         if question.applied {
             return Ok(());
         }
-        if question.state == StageQuestionState::Refused {
-            self.send_back_refused_stage(located, &question).await?;
+        if question.state == StageQuestionState::Refused && !self.send_back_refused_stage(located, &question).await? {
+            return Ok(());
         }
         let applied = StageQuestion {
             applied: true,
@@ -200,9 +206,14 @@ impl Owner {
         self.store_stage_question(task, applied).await
     }
 
-    /// Renews the fix-pass allowance of the items of a refused stage question once, and sends them back with its
-    /// findings. The items that cannot go back are left waiting, as the merge waits for them.
-    async fn send_back_refused_stage(&mut self, located: &Located, question: &StageQuestion) -> Result<(), OwnerError> {
+    /// Renews the fix-pass allowance of the items of a refused stage question and sends them back with its findings.
+    /// Only the items still approved on the question's pull request and tip are renewed, so a replay after a restart
+    /// renews nothing again; an item that does not go back keeps its allowance. Returns whether every item went back.
+    async fn send_back_refused_stage(
+        &mut self,
+        located: &Located,
+        question: &StageQuestion,
+    ) -> Result<bool, OwnerError> {
         let team = &located.team;
         let policy = self
             .parts
@@ -210,31 +221,22 @@ impl Owner {
             .team(team)
             .map(|found| RoundPolicy::new(found.merge(), self.parts.settings.config_for(found.repo()).review()))
             .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
-        {
-            let mut team_mut = self
-                .parts
-                .state
-                .team_mut(team)
-                .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
-            for id in &question.items {
-                let mut item = team_mut.item_mut(*id).ok_or_else(|| OwnerError::LostItem {
-                    team: team.clone(),
-                    item: *id,
-                })?;
-                if item.findings().is_none() {
-                    item.start_findings();
-                }
-                if let Some(context) = item.findings_mut().and_then(|ledger| ledger.verification_mut()) {
-                    context.extra_fix_passes = context.extra_fix_passes.saturating_add(policy.fix_passes);
+        let pending = self.pending_refusal(team, question)?;
+        let lead = self.lead_of(team)?;
+        let mut started = Vec::new();
+        for (id, pr) in &pending {
+            let before = self.set_extra_fix_passes(team, *id, |extra| extra.saturating_add(policy.fix_passes))?;
+            match self.send_back_for_stage(team, *id, &lead, pr, &question.report)? {
+                StageSendBack::Started => started.push(*id),
+                StageSendBack::Limit | StageSendBack::NoMember => {
+                    self.set_extra_fix_passes(team, *id, |_| before)?;
                 }
             }
         }
-        let pr = self.approved_pull_request(team, &question.items)?;
-        let lead = self.lead_of(team)?;
-        let (started, _) = self.send_back_stage_items(team, &lead, &pr, &question.items, &question.report)?;
         if started.is_empty() {
-            return Ok(());
+            return Ok(pending.is_empty());
         }
+        let all_went_back = started.len() == pending.len();
         let mut look = Look {
             changed: true,
             ..Look::default()
@@ -249,49 +251,133 @@ impl Owner {
             });
         }
         self.look_at(team);
-        self.finish_look(team, look).await
+        self.finish_look(team, look).await?;
+        Ok(all_went_back)
     }
 
-    /// The approved pull request the items of a question are in: the first of them still approved.
-    fn approved_pull_request(&self, team: &TeamId, items: &[ItemId]) -> Result<PullRequest, OwnerError> {
+    /// The items of `question` still approved on its pull request and tip, with their pull request.
+    fn pending_refusal(
+        &self,
+        team: &TeamId,
+        question: &StageQuestion,
+    ) -> Result<Vec<(ItemId, PullRequest)>, OwnerError> {
         let found = self
             .parts
             .state
             .team(team)
             .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
-        items
+        Ok(question
+            .items
             .iter()
-            .find_map(|id| match found.item(*id)?.phase() {
-                ItemPhase::Approved { pr, .. } => Some(pr.clone()),
-                ItemPhase::Pending
-                | ItemPhase::InProgress { .. }
-                | ItemPhase::InReview { .. }
-                | ItemPhase::Fixing { .. }
-                | ItemPhase::Done { .. } => None,
+            .filter_map(|id| {
+                let item = found.item(*id)?;
+                let ItemPhase::Approved { pr, .. } = item.phase() else {
+                    return None;
+                };
+                // An item with no recorded security check has no tip of its own to compare with.
+                let same_tip = item.security.as_ref().is_none_or(|check| check.tip == question.tip);
+                (pr.number == question.pr && same_tip).then(|| (*id, pr.clone()))
             })
-            .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })
+            .collect())
     }
 
-    /// Loads the stage questions of every team's lead after a restart, and applies the answers not yet applied.
+    /// Sets the extra fix passes of item `id` to what `change` makes of them; returns what they were before.
+    fn set_extra_fix_passes(
+        &mut self,
+        team: &TeamId,
+        id: ItemId,
+        change: impl FnOnce(u32) -> u32,
+    ) -> Result<u32, OwnerError> {
+        let mut team_mut = self
+            .parts
+            .state
+            .team_mut(team)
+            .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
+        let mut item = team_mut.item_mut(id).ok_or_else(|| OwnerError::LostItem {
+            team: team.clone(),
+            item: id,
+        })?;
+        if item.findings().is_none() {
+            item.start_findings();
+        }
+        // An item without a verification context has no allowance to change: nothing was renewed.
+        let Some(context) = item.findings_mut().and_then(|ledger| ledger.verification_mut()) else {
+            return Ok(0);
+        };
+        let before = context.extra_fix_passes;
+        context.extra_fix_passes = change(before);
+        Ok(before)
+    }
+
+    /// Loads the stage questions of every team's lead after a restart. A question still waiting is reconciled with
+    /// its task first; then the answers not yet applied are applied.
     ///
     /// # Errors
-    /// [`OwnerError`] when a team has no lead, a file cannot be read, or an answer cannot be applied.
+    /// [`OwnerError`] when a team has no lead, a file cannot be read or written, or an answer cannot be applied.
     pub(in crate::daemon::owner) async fn recover_stage_questions(&mut self) -> Result<(), OwnerError> {
         let teams: Vec<TeamId> = self.parts.state.teams().iter().map(|team| team.id().clone()).collect();
         for team in teams {
             let lead = self.lead_of(&team)?;
             let questions = self.parts.store.load_stage_questions(&lead.task).await?;
-            let pending: Vec<StageQuestion> = questions
-                .iter()
-                .filter(|question| question.state != StageQuestionState::Waiting && !question.applied)
-                .cloned()
-                .collect();
-            self.watch.stage_questions.insert(lead.task.clone(), questions);
-            for question in pending {
+            self.watch.stage_questions.insert(lead.task.clone(), questions.clone());
+            for question in questions {
                 let located = self.locate(&lead.task)?;
-                self.apply_stage_answer(&located, &lead.task, question).await?;
+                if question.state == StageQuestionState::Waiting {
+                    self.reconcile_waiting_question(&located, &lead.task, question).await?;
+                } else if !question.applied {
+                    self.apply_stage_answer(&located, &lead.task, question).await?;
+                }
             }
         }
+        Ok(())
+    }
+
+    /// Reconciles a question still marked waiting with the lead's own record of it, which may be newer: settles it
+    /// from its questions file when the lead's question is answered there, drops it when the lead never recorded it
+    /// (so the check asks again), and keeps it while the question is open.
+    async fn reconcile_waiting_question(
+        &mut self,
+        located: &Located,
+        task: &TaskId,
+        question: StageQuestion,
+    ) -> Result<(), OwnerError> {
+        let asked = self.parts.state.find_task(task).and_then(|found| {
+            found
+                .member
+                .questions()
+                .iter()
+                .find(|asked| asked.number() == question.number)
+                .map(agent_core::state::Question::is_open)
+        });
+        match asked {
+            None => self.forget_stage_question(task, question.number).await,
+            Some(true) => Ok(()),
+            Some(false) => {
+                let path = self.parts.store.home().questions_file(task, question.number);
+                match questions::read(&path).await {
+                    Ok(loaded) if matches!(questions::judge(&loaded.file), Judgement::Answered) => {
+                        self.settle_stage_answer(located, task, question.number, &loaded.file)
+                            .await
+                    }
+                    Ok(_) => {
+                        tracing::warn!(event = LogEvent::QuestionsFileInvalid.as_str(), task = %task, number = question.number.get(), "the answered question has no answer in its file; the stage question keeps waiting");
+                        Ok(())
+                    }
+                    Err(problem) => {
+                        tracing::warn!(event = LogEvent::QuestionsFileInvalid.as_str(), task = %task, number = question.number.get(), error = %error_chain(&problem), "the file of the answered question cannot be read; the stage question keeps waiting");
+                        Ok(())
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drops the stage question `number` of `task`, which the lead never recorded, so that the check asks again.
+    async fn forget_stage_question(&mut self, task: &TaskId, number: NonZeroU32) -> Result<(), OwnerError> {
+        let mut questions = self.watch.stage_questions.get(task).cloned().unwrap_or_default();
+        questions.retain(|kept| kept.number != number);
+        self.parts.store.save_stage_questions(task, &questions).await?;
+        self.watch.stage_questions.insert(task.clone(), questions);
         Ok(())
     }
 }

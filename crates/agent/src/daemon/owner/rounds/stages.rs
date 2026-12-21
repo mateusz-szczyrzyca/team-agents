@@ -481,7 +481,12 @@ impl Owner {
         if failed.is_empty() {
             return Ok(true);
         }
-        if let Some(question) = self.stage_question_at(&lead.task, &tip) {
+        if let Some(question) = self.stage_question_at(&lead.task, &tip).cloned() {
+            // A refusal whose items did not all go back is applied again here, until they have.
+            if question.state == StageQuestionState::Refused && !question.applied {
+                let located = self.locate(&lead.task)?;
+                self.apply_stage_answer(&located, &lead.task, question.clone()).await?;
+            }
             return Ok(question.state == StageQuestionState::Allowed);
         }
         let site = Site { pulls, team, lead };
@@ -623,7 +628,7 @@ impl Owner {
     }
 
     /// Sends the approved item `id` back to fix `report` as a review of `lead`'s task by the stage.
-    fn send_back_for_stage(
+    pub(super) fn send_back_for_stage(
         &mut self,
         team: &TeamId,
         id: ItemId,
