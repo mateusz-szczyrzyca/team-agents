@@ -5345,6 +5345,31 @@ async fn a_stage_check_past_its_timeout_is_recorded_as_timed_out() {
 }
 
 #[tokio::test]
+async fn a_stage_job_with_a_task_worktree_source_whose_identity_record_is_missing_is_refused_and_records_nothing() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    let tree = rig.worktree(1);
+    let record = agent_runtime::git::identity::record_path(&rig.home, &tree).unwrap();
+    std::fs::remove_file(record).unwrap();
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service(&rig, lanes, stage_jobs);
+    let checks = vec![StageCheckJob {
+        name: "head".parse().unwrap(),
+        run: sh("exit 0"),
+        timeout: LONG,
+    }];
+    let (job, answer) = stage_job(&rig, 1, checks);
+    queue.enqueue_stage(job).unwrap();
+
+    let answer = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap();
+    let failure = answer.expect_err("a task worktree source without its identity record must be refused");
+
+    assert_eq!(failure.kind, FailureKind::Refused);
+    assert!(!rig.home.stages_file(&task(1)).exists());
+    service.abort();
+}
+
+#[tokio::test]
 async fn a_recorded_check_is_not_run_again_at_the_same_commit() {
     let mut rig = Rig::new().await;
     rig.without_sandbox();
