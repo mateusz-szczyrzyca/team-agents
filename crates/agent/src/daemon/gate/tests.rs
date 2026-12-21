@@ -473,7 +473,7 @@ async fn a_timed_out_check_before_publishing_is_recorded_and_stops_later_checks(
         stage_check("second", "echo second-output"),
     ];
     let (job, answer) = rig.job_with_checks(1, "echo gate-output", LONG, checks);
-    let service = Service::new(rig.parts());
+    let mut service = Service::new(rig.parts());
 
     service.serve(job).await;
     let record = match tokio::time::timeout(Duration::from_secs(120), answer)
