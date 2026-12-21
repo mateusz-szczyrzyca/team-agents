@@ -14,7 +14,8 @@ use std::string::FromUtf8Error;
 use agent_core::config::{AbsolutePath, RepoName};
 use agent_core::ids::{RunId, TaskId, TeamId};
 use agent_core::state::{
-    ChecksRecord, GateRecord, MAX_STATE_BYTES, PrNumber, RenderError, StageCheckRecord, State, StateError, Timestamp,
+    ChecksRecord, GateRecord, MAX_STATE_BYTES, PrNumber, RenderError, StageCheckRecord, StageQuestion, State,
+    StateError, Timestamp,
 };
 use tempfile::NamedTempFile;
 use tokio::io::AsyncReadExt;
@@ -1218,6 +1219,24 @@ impl StateStore {
         serde_json::from_str(&file).map_err(|source| StoreError::ParseStagesRecord { path, source })
     }
 
+    /// Saves the stage questions of `task`, replacing the file of the task before.
+    ///
+    /// # Errors
+    /// Not yet implemented: always succeeds without writing.
+    pub async fn save_stage_questions(&self, task: &TaskId, questions: &[StageQuestion]) -> Result<(), StoreError> {
+        let _ = (task, questions);
+        Ok(())
+    }
+
+    /// The stage questions of `task`; an empty list when there are none.
+    ///
+    /// # Errors
+    /// Not yet implemented: always returns an empty list.
+    pub async fn load_stage_questions(&self, task: &TaskId) -> Result<Vec<StageQuestion>, StoreError> {
+        let _ = task;
+        Ok(Vec::new())
+    }
+
     /// Saves `report`, the report of a review of pull request `pr` after `pass` fix passes, in the protected records
     /// directory of `task` ([`Home::records_dir`]), replacing the one before: written to a temporary file and renamed, so that a reader sees a whole report
     /// or none.
@@ -1789,6 +1808,24 @@ mod tests {
         let stored: Vec<StageCheckRecord> = serde_json::from_str(&text).unwrap();
         assert_eq!(stored, records);
         assert_eq!(stored.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn stage_questions_roundtrip_through_their_file() {
+        use agent_core::state::StageQuestionState;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let store = StateStore::open(home.clone()).await.unwrap();
+        let task: TaskId = "task-20261111-193001-k3x9".parse().unwrap();
+        let text = r#"[{"number":1,"tip":"cccccccccccccccccccccccccccccccccccccccc","pr":1077,"items":["1.1"],
+            "report":{"findings":[],"answers":[]},"state":"waiting","applied":false}]"#;
+        let questions: Vec<StageQuestion> = serde_json::from_str(text).unwrap();
+
+        store.save_stage_questions(&task, &questions).await.unwrap();
+
+        assert_eq!(store.load_stage_questions(&task).await.unwrap(), questions);
+        assert_eq!(questions[0].state, StageQuestionState::Waiting);
     }
 
     #[tokio::test]

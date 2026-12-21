@@ -1,11 +1,13 @@
 //! The results of the checks of the pull-request stages, in `records/<task>/stages.json`.
 
-use std::num::NonZeroI32;
+use std::num::{NonZeroI32, NonZeroU32};
 use std::ops::Deref;
 
 use serde::{Deserialize, Serialize, Serializer};
 
-use super::values::{CommitId, Timestamp};
+use super::values::{CommitId, PrNumber, Timestamp};
+use crate::ids::ItemId;
+use crate::review_findings::Report;
 use crate::config::{AbsolutePath, CheckName, StageName};
 
 /// How one stage check ended.
@@ -198,3 +200,36 @@ impl TryFrom<RawStageCheckRecord> for StageCheckRecord {
 
 #[cfg(test)]
 mod tests;
+
+/// A question the human answers at the fix-pass limit when a failed `after_pr_published` check still holds an approved
+/// pull request. Kept in `records/<task>/stage-questions.json`, beside the check results.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StageQuestion {
+    /// The number of the question in the lead task's question file.
+    pub number: NonZeroU32,
+    /// The approved tip whose failed checks the question judges.
+    pub tip: CommitId,
+    /// The pull request the items are approved in.
+    pub pr: PrNumber,
+    /// The approved items of the pull request; one answer applies to all of them.
+    pub items: Vec<ItemId>,
+    /// The findings of the failed checks: a refusal starts a fix pass with them.
+    pub report: Report,
+    /// Whether the human has answered, and how.
+    pub state: StageQuestionState,
+    /// Whether the answer has been applied: a refusal has started its fix pass, so a restart does not start it again.
+    pub applied: bool,
+}
+
+/// The state of a [`StageQuestion`]: one variant at a time, so an answer cannot be given twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StageQuestionState {
+    /// The human has not answered yet, and the merge waits.
+    Waiting,
+    /// The human allowed the change: the merge goes on under the usual guards.
+    Allowed,
+    /// The human refused the change: the items go back to fix the findings.
+    Refused,
+}
