@@ -862,4 +862,11 @@ impl Rig {
     pub(super) fn set_zone(&mut self, zone: agent_core::local_time::Zone) {
         self.zone = zone;
     }
+
+    /// Writes `rules/example.toml` of the rig's home with `text`.
+    pub(super) fn write_rules(&self, text: &str) {
+        let dir = self.home.rules_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("example.toml"), text).unwrap();
+    }
 }

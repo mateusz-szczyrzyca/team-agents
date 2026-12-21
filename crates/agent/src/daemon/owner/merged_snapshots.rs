@@ -169,7 +169,7 @@ impl Owner {
 
     /// A checkout to run git in for `repo`: a worktree of it that is on disk, else the checkout the daemon recorded for it
     /// (see `remember_checkout`). None when neither is left.
-    async fn checkout_of_repo(&self, repo: &RepoName) -> Option<AbsolutePath> {
+    pub(super) async fn checkout_of_repo(&self, repo: &RepoName) -> Option<AbsolutePath> {
         if let Some(worktree) = self.worktree_of_repo(repo).await {
             return Some(worktree);
         }

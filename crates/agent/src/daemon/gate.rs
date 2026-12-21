@@ -178,7 +178,8 @@ pub(super) struct StageJob {
     pub(super) task: TaskId,
     /// The task's team.
     pub(super) team: TeamId,
-    /// A repository checkout from which the commit is verified.
+    /// A repository checkout outside the protected task worktrees, or a task worktree whose recorded identity is
+    /// validated before every git command, from which the commit is verified.
     pub(super) source: AbsolutePath,
     /// The stage the checks belong to.
     pub(super) stage: StageName,
@@ -195,10 +196,6 @@ pub(super) struct StageJob {
 
 /// Why a stage job could not be queued.
 #[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "queued by the after-merge stage trigger in part 2.1c")
-)]
 pub(super) enum StageNotQueued {
     /// [`QUEUE`] stage jobs are waiting already.
     Full,
@@ -299,10 +296,6 @@ impl GateQueue {
     ///
     /// # Errors
     /// [`StageNotQueued`], with the job.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "called by the after-merge stage trigger in part 2.1c")
-    )]
     pub(super) fn enqueue_stage(&self, job: StageJob) -> Result<(), StageNotQueued> {
         let Some(stage) = self.lanes.as_ref().and_then(|lanes| lanes.stage.as_ref()) else {
             return Err(StageNotQueued::Unavailable);
@@ -1383,10 +1376,11 @@ impl Service {
         job: &StageJob,
         number: NonZeroU32,
     ) -> Result<VerificationCheckout, GateError> {
-        let source_git = self.task_git.checkout(
-            job.source.clone(),
-            CommitIdentity::new("Verification".into(), "verification@example.com".into(), None),
-        );
+        let identity = CommitIdentity::new("Verification".into(), "verification@example.com".into(), None);
+        let source_git = match self.task_git.home().worktree_of(job.source.as_path()) {
+            Some((_repo, task)) => self.task_git.git(&task, &job.source, identity),
+            None => self.task_git.checkout(job.source.clone(), identity),
+        };
         self.prepare_verification_checkout(
             &format!("stage-{}", job.task.as_str()),
             &job.source,

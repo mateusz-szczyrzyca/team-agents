@@ -405,7 +405,7 @@ impl Owner {
     /// What stops the gate of `task`: a token the task owns, whether or not it has a run going — a gate outlives the run
     /// that asked for it, and the run's own token goes with the run. The human's stop or pause of the task cancels it
     /// (`stop_gates`), and the shutdown of the daemon cancels all of them.
-    fn gate_cancel(&mut self, task: &TaskId) -> CancellationToken {
+    pub(super) fn gate_cancel(&mut self, task: &TaskId) -> CancellationToken {
         self.gate_stops
             .entry(task.clone())
             .or_insert_with(|| self.shutdown.child_token())

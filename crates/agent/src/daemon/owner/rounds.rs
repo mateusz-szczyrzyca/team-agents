@@ -30,6 +30,7 @@ pub(crate) use opinions::OpinionDaemonError;
 pub(crate) use responses::ResponseTextError;
 mod reviewers;
 mod security;
+mod stages;
 mod stuck;
 mod verdicts;
 mod waiting;
@@ -184,6 +185,8 @@ pub(super) struct PullWatch {
     /// The final messages of the verifiers whose verdict waits for git to read the commit they verified, by task:
     /// each is taken again at a later look, as when the run ended.
     held_verdicts: HashMap<TaskId, String>,
+    /// Stage jobs queued after a merge whose answers have not arrived yet.
+    pub(super) stage_answers: tokio::task::JoinSet<stages::StageAnswer>,
 }
 
 impl PullWatch {
@@ -553,6 +556,8 @@ pub(super) enum AutopilotNotice {
     GithubRefused,
     /// Pull request merged.
     Merged,
+    /// A stage check after the merge failed or timed out.
+    StageFailed,
 }
 
 impl AutopilotNotice {
@@ -580,6 +585,7 @@ impl AutopilotNotice {
             Self::MergeFailed => AutopilotPrompt::NoticeMergeFailed,
             Self::GithubRefused => AutopilotPrompt::NoticeGithubRefused,
             Self::Merged => AutopilotPrompt::NoticeMerged,
+            Self::StageFailed => AutopilotPrompt::NoticeStageFailed,
         }
     }
 
@@ -599,6 +605,7 @@ impl AutopilotNotice {
             Self::Approved => NoticeKind::Approved,
             Self::MergeFailed => NoticeKind::MergeFailed,
             Self::Merged => NoticeKind::Merged,
+            Self::StageFailed => NoticeKind::Failed,
         }
     }
 
@@ -1587,3 +1594,7 @@ mod conflict_boundary_tests;
 #[cfg(test)]
 #[path = "rounds/tests/worker_quality.rs"]
 mod worker_quality_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/stages_after_merge.rs"]
+mod stages_after_merge_tests;

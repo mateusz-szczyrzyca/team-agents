@@ -675,7 +675,7 @@ no round (it had none to open). Version 1 is read only through this migration; t
 Each is derived or lives elsewhere, so that there is one place for it:
 
 Daemon-authored task records live in `AGENTS_HOME/records/<task>/`: current and previous gate results,
-`checks.json`, `review-pr<n>-pass<p>.md` reports, `context.json`, `findings-shown.json`,
+`checks.json`, `stages.json`, `review-pr<n>-pass<p>.md` reports, `context.json`, `findings-shown.json`,
 `worker-steps.json`, `worker-step-{claims,refusals,returns,notices}.json` and `worker-recovery-<n>.json`.
 They are outside a run's writable places and outside its readable places in full sandbox mode.
 At the first upgraded daemon start, these files are renamed from `tasks/<task>/` before any task resumes.
@@ -715,6 +715,13 @@ Removing a task removes its protected records too.
   a `clean` tree is a pass of `head`. The previous record, in the same format, is retained in optional
   `records/<task>/gate-previous.json` before replacing the latest record. This lets descriptions disclose a pass
   after a failure at the same commit. An older task directory without it reads as before.
+- **The results of the stage checks** — `records/<task>/stages.json`, the list of the **stage check records** of a task, written by the daemon only: a JSON list of `{"stage","check","commit","outcome","exit_code","log","finished_at"}`, where `stage` is one of `before_pr_published`, `after_pr_published`, `before_pr_merged` and `after_pr_merged`,
+  `outcome` is `passed`, `failed` or `timed_out`, `exit_code` is 0 when passed, the non-zero code when failed and absent when timed out, `log` is the absolute path of the output file and `finished_at` is when it ended.
+  A pair of `outcome` and `exit_code` that cannot both be true is refused, and the file is written through a temporary file and renamed; a list over the 1 MiB read limit is refused before the previous list is touched.
+  A task whose stage checks have not run has no file, and an empty list reads as none.
+  The output of each check is in `tasks/<task>/stage-<n>.log` (`<n>` counts from 1 for each task); the daemon writes it and never reads it back.
+  A check with a record at the same commit and stage is not run again, and a daemon restart re-queues the checks of a merge in the last 24 hours that lack a record.
+  The `before_pr_published` checks inside the gate are not in this list; the gate record names the one that failed.
 - **The try of a request** — optional `tasks/<worker task>/worker-try-<n>.json`, `{"number": 2, "earlier": ["why the first result did not serve"]}`, written when a request is given to a worker for the second time and removed when the request is answered; a request without it is on its first try. An unknown field is refused. The settlement `again` of a request's file (`{"settled": "again", "reasons": [...]}`) keeps the first worker's file until the bus has the request with another worker.
 - **The request of a worker whose run has ended** — optional `tasks/<worker task>/worker-request-<n>.json`, written by the
   daemon when a worker's run ends `STATUS: DONE` and replaced, through a temporary file, after each stage of settling its

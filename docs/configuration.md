@@ -89,8 +89,11 @@ line like `[repo] gate`, judged by its exit code; 0 passes) and `timeout_minutes
 key of `[repo.stages]` or of a check is refused naming `rules/<repo>.toml` and the key. A stage left out has no
 checks. The `before_pr_published` checks run inside every gate after `[repo] gate` passes, in the same verification
 checkout, each with its own `timeout_minutes`; the first failed or timed-out check fails the gate and is named in its
-summary, and a gate asked again with other checks is not reused. The other three stages are read and validated, but do
-not run yet.
+summary, and a gate asked again with other checks is not reused. The `after_pr_merged` checks run right after the
+harness merges a pull request, on the merge commit, in one verification checkout of their own, with the gate's
+sandbox; each check's output is in `tasks/<lead>/stage-<n>.log` and each finished check is recorded in
+`records/<lead>/stages.json`; a daemon restart re-queues the checks of a merge in the last 24 hours that lack a record, and a failed or timed-out check is told to the human once while the merge stays as it
+is. The `after_pr_published` and `before_pr_merged` stages are read and validated, but do not run yet.
 
 The daemon's global configuration has each `[repo]` laid over `[repos.<repo>]`, and the effective configuration of a
 repository also has its project sections; `Settings::config_for` returns the effective configuration of one repository.
