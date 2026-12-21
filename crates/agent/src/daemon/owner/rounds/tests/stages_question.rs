@@ -487,7 +487,12 @@ async fn a_restart_after_the_answer_was_recorded_settles_the_waiting_question() 
     let mut questions = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
     questions[0].state = StageQuestionState::Waiting;
     questions[0].applied = false;
-    owner.parts.store.save_stage_questions(&lead.task, &questions).await.unwrap();
+    owner
+        .parts
+        .store
+        .save_stage_questions(&lead.task, &questions)
+        .await
+        .unwrap();
     drop(owner);
     drop(sinks);
 
@@ -553,7 +558,7 @@ async fn a_waiting_question_that_was_never_recorded_is_dropped_at_restart_and_as
     );
     let found = owner.parts.state.find_task(&lead.task).unwrap();
     assert!(
-        found.member.questions().iter().any(|question| question.is_open()),
+        found.member.questions().iter().any(agent_core::state::Question::is_open),
         "the lead has an open question"
     );
 }
@@ -597,7 +602,12 @@ async fn a_refusal_replayed_after_its_fix_pass_started_renews_the_allowance_once
     // The crash after the fix pass was saved and before the answer was marked applied.
     let mut questions = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
     questions[0].applied = false;
-    owner.parts.store.save_stage_questions(&lead.task, &questions).await.unwrap();
+    owner
+        .parts
+        .store
+        .save_stage_questions(&lead.task, &questions)
+        .await
+        .unwrap();
     drop(owner);
     drop(sinks);
 
@@ -609,8 +619,18 @@ async fn a_refusal_replayed_after_its_fix_pass_started_renews_the_allowance_once
         .expect("the replayed refusal does not abort the recovery");
 
     assert_eq!(first, 1, "the refusal renews the allowance once");
-    assert_eq!(renewed_allowance(&owner, "1.1"), first, "the replay renews nothing again");
-    let item = owner.parts.state.team(&team_id(0)).unwrap().item("1.1".parse().unwrap()).unwrap();
+    assert_eq!(
+        renewed_allowance(&owner, "1.1"),
+        first,
+        "the replay renews nothing again"
+    );
+    let item = owner
+        .parts
+        .state
+        .team(&team_id(0))
+        .unwrap()
+        .item("1.1".parse().unwrap())
+        .unwrap();
     assert!(matches!(item.phase(), ItemPhase::Fixing { .. }), "{:?}", item.phase());
 }
 
@@ -643,8 +663,21 @@ async fn a_refusal_that_cannot_go_back_is_not_applied_and_renews_nothing() {
     owner.recover_stage_questions().await.unwrap();
 
     let saved = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
-    assert!(!saved[0].applied, "a refusal that started no fix pass is not applied yet");
-    assert_eq!(renewed_allowance(&owner, "1.1"), 0, "no allowance is renewed without a fix pass");
-    let item = owner.parts.state.team(&team_id(0)).unwrap().item("1.1".parse().unwrap()).unwrap();
+    assert!(
+        !saved[0].applied,
+        "a refusal that started no fix pass is not applied yet"
+    );
+    assert_eq!(
+        renewed_allowance(&owner, "1.1"),
+        0,
+        "no allowance is renewed without a fix pass"
+    );
+    let item = owner
+        .parts
+        .state
+        .team(&team_id(0))
+        .unwrap()
+        .item("1.1".parse().unwrap())
+        .unwrap();
     assert!(matches!(item.phase(), ItemPhase::Approved { .. }), "{:?}", item.phase());
 }
