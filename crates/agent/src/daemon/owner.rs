@@ -346,9 +346,6 @@ pub(crate) enum OwnerError {
     /// The state cannot be saved.
     #[error("the state cannot be saved")]
     Store(#[from] StoreError),
-    /// The stage question record cannot be read or kept.
-    #[error(transparent)]
-    StageQuestion(#[from] rounds::stages::StageQuestionError),
     /// The clock gives a time that cannot be recorded.
     #[error("the clock gives a time that cannot be recorded")]
     Clock(#[from] InvalidTimestamp),
@@ -1592,7 +1589,6 @@ impl Owner {
         self.ask_unanswered_reviews().await?;
         self.recover_security_checks().await?;
         self.recover_after_pr_merged_stages().await?;
-        self.recover_stage_questions().await?;
         self.hold_restarted_opinions().await?;
         self.remember_closed_teams();
         self.look_at_every_team();

@@ -271,8 +271,6 @@ pub enum AutopilotPrompt {
     SecurityRequest,
     /// The question the human is asked when the security checker cannot say the change is safe.
     SecurityQuestion,
-    /// The question the human is asked when a stage check fails at the fix-pass limit.
-    StageQuestion,
     /// What a security checker that gave no readable verdict is told.
     SecurityVerdictMissing,
     /// What a solo task that a message woke is told first: to read its messages.
@@ -458,7 +456,6 @@ impl AutopilotPrompt {
         Self::ReviewVerdictMissing,
         Self::SecurityRequest,
         Self::SecurityQuestion,
-        Self::StageQuestion,
         Self::SecurityVerdictMissing,
         Self::SoloWake,
         Self::ReviewSeverityMinor,
@@ -677,7 +674,6 @@ impl AutopilotPrompt {
             Self::ReviewVerdictMissing => "harness/review/verdict-missing.md",
             Self::SecurityRequest => "harness/review/security-request.md",
             Self::SecurityQuestion => "harness/review/security-question.md",
-            Self::StageQuestion => "harness/pr/stage-question.md",
             Self::SecurityVerdictMissing => "harness/review/security-verdict-missing.md",
             Self::SoloWake => "harness/pr/solo-wake.md",
             Self::OpinionAttemptFailed => "harness/review/opinion-attempt-failed.md",
@@ -752,7 +748,6 @@ impl AutopilotPrompt {
             Self::SecurityRequest => &["pr", "head", "base", "document", "item"],
             Self::SecurityQuestion => &["task", "pr", "head", "agent", "verdict", "findings"],
             Self::StageFinding => &["stage", "check", "commit", "outcome", "tail"],
-            Self::StageQuestion => &["task", "pr", "head", "stage", "check", "outcome", "findings"],
             Self::SecurityVerdictMissing => &["problem"],
             Self::ReviewFixNoCommit => &["branch", "tip", "sent", "limit"],
             Self::ReviewFixNoCommitReason => &["tip"],
