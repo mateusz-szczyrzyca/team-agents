@@ -684,3 +684,40 @@ async fn a_log_with_a_non_utf8_byte_keeps_its_last_lines() {
     assert!(entry.finding.text.contains("line B"), "{}", entry.finding.text);
     assert!(!entry.finding.text.contains("cannot be read"), "{}", entry.finding.text);
 }
+
+/// A rig whose lead finishes one item and whose two reviewers go to sleep without a verdict.
+async fn pending_reviewers_rig() -> Rig {
+    let rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-r1", "sleep"),
+            investigator("inv-r2", "sleep"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    rig
+}
+
+#[tokio::test]
+async fn a_check_after_publishing_runs_while_the_reviewers_have_not_answered() {
+    let mut rig = pending_reviewers_rig().await;
+    rig.write_rules(&after_publish_rules("head", "exit 0"));
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    rig.item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
+        .await;
+    let records = stage_records(&rig, &lead, 1).await;
+    let pull = rig.github.pulls().into_iter().next().unwrap();
+    let pr_head = rig.remote_tip(&pull.head);
+    rig.stop().await.unwrap();
+
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].stage, StageName::AfterPrPublished);
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+    assert_eq!(records[0].commit.as_str(), pr_head);
+}
