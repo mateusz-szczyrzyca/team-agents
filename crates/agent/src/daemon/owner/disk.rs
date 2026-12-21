@@ -292,6 +292,20 @@ impl Owner {
     /// text would fail again), and one whose file is written but whose command failed counts as delivered (sending it
     /// again would put a second file in the directory).
     pub(super) async fn try_deliver(&mut self, title: &str, body: &str, what: &str) -> Result<(), NotDelivered> {
+        self.try_send(title, body, what, Call::Push).await
+    }
+
+    /// Writes a notification to its file without running the notification command: a record of a normal event that
+    /// must not call the human. A failure is logged as by [`Owner::deliver`].
+    pub(super) async fn deliver_filed_only(&mut self, title: &str, body: &str, what: &str) {
+        if let Err(error) = self.try_send(title, body, what, Call::FileOnly).await {
+            // The cause was logged where it happened; the record is not written again.
+            tracing::debug!(error = %error, "the {what} is not written again");
+        }
+    }
+
+    /// Sends or files a notification, as [`Owner::try_deliver`] says.
+    async fn try_send(&mut self, title: &str, body: &str, what: &str, call: Call) -> Result<(), NotDelivered> {
         let notification = match Notification::new(title, body) {
             Ok(notification) => notification,
             Err(error) => {
@@ -306,7 +320,11 @@ impl Owner {
                 return Err(NotDelivered);
             }
         };
-        let Err(error) = self.parts.notifier.notify(now, &notification).await else {
+        let sent = match call {
+            Call::Push => self.parts.notifier.notify(now, &notification).await,
+            Call::FileOnly => self.parts.notifier.notify_filed_only(now, &notification).await,
+        };
+        let Err(error) = sent else {
             return Ok(());
         };
         tracing::warn!(event = LogEvent::NotificationFailed.as_str(), error = %error_chain(&error), "cannot deliver the {what}");
@@ -320,6 +338,15 @@ impl Owner {
             | NotifyError::EmergencyFailed { .. } => Err(NotDelivered),
         }
     }
+}
+
+/// Whether a notification calls the human or is only written to its file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Call {
+    /// The notification command is run: the human is called.
+    Push,
+    /// Only the file is written: a record of a normal event.
+    FileOnly,
 }
 
 /// A notification that no file holds: it can be sent again. What went wrong is in the log.
