@@ -66,6 +66,7 @@ async fn a_check_after_the_merge_runs_on_the_merge_commit_and_its_pass_tells_not
     assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
     assert_eq!(records[0].exit_code, Some(0));
     assert_eq!(std::fs::read_to_string(&head).unwrap().trim(), merge_commit);
+    assert!(records[0].log.as_path().is_file());
     let notifications = rig.notifications();
     assert_eq!(
         notifications.iter().filter(|text| text.contains("is merged")).count(),
