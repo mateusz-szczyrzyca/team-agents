@@ -35,7 +35,7 @@ impl Owner {
         team: &TeamId,
         lead: &Lead,
         pr: PrNumber,
-        commit: &CommitId,
+        commit: Option<&CommitId>,
     ) {
         let Some(configured) = self.config_for_team(team).repo(&lead.repo) else {
             return;
@@ -44,6 +44,9 @@ impl Owner {
         if checks.is_empty() {
             return;
         }
+        let Some(commit) = commit else {
+            return;
+        };
         let Some(queue) = self.gate.clone() else {
             tracing::warn!(
                 event = LogEvent::GateCannotStart.as_str(),

@@ -6,6 +6,9 @@ use agent_core::ids::TaskId;
 use agent_core::state::{Completion, ItemPhase, MergeMode, RoundEnd, StageCheckOutcome, StageCheckRecord};
 
 use super::rig::{ONE, Rig, investigator, normal};
+use agent_core::state::PrNumber;
+use crate::daemon::owner::fixture::{Daemon, LogEvents};
+use tracing_subscriber::layer::SubscriberExt;
 
 /// A rules file with one `after_pr_merged` check `name` that runs `script`.
 fn after_merge_rules(name: &str, script: &str) -> String {
@@ -127,6 +130,27 @@ async fn a_failed_check_after_the_merge_notifies_the_human_and_changes_nothing()
     );
     let round = team_state.rounds().last().expect("last round");
     assert_eq!(round.ended(), Some(RoundEnd::Merged));
+}
+
+#[tokio::test]
+async fn a_merge_without_a_reported_commit_logs_that_the_after_merge_checks_are_skipped() {
+    let daemon = Daemon::new(&crate::fixtures::solo_state(), None);
+    daemon.rules(
+        "[repo.stages]\nafter_pr_merged = [{ name = \"check\", run = [\"true\"] }]\n",
+    );
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let team = crate::fixtures::team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let pr = PrNumber::new(std::num::NonZeroU32::new(1).unwrap());
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    owner
+        .start_after_pr_merged_stage(&team, &lead, pr, None)
+        .await;
+
+    let rows = logs.named("github_call_failed");
+    assert_eq!(rows.len(), 1, "{rows:?}");
 }
 
 #[tokio::test]

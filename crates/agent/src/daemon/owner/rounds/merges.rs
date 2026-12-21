@@ -369,10 +369,8 @@ impl Owner {
                         look,
                     )
                     .await?;
-                    if let Some(commit) = &commit {
-                        self.start_after_pr_merged_stage(team_id, &publisher, pr.number, commit)
-                            .await;
-                    }
+                    self.start_after_pr_merged_stage(team_id, &publisher, pr.number, commit.as_ref())
+                        .await;
                 }
                 Ok(Merge::Waits) => {
                     // Retry and refusal state changes are saved immediately when their escalations change.
