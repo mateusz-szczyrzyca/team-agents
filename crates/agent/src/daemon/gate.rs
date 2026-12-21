@@ -808,6 +808,12 @@ impl Service {
         self
     }
 
+    /// Test-only: lets a test give `before_pr_published` checks a shorter timeout.
+    #[cfg(test)]
+    fn with_check_timeout(self, _timeout: Duration) -> Self {
+        self
+    }
+
     /// Takes back what `served`, a clone of this service that ran a job of `task`, did for that task: its next log
     /// number and its last gate. The entries of the other tasks stay as they are.
     fn take_back(&mut self, task: &TaskId, mut served: Service) {

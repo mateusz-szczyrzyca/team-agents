@@ -465,6 +465,37 @@ async fn a_failing_gate_command_runs_no_check_before_publishing() {
 }
 
 #[tokio::test]
+async fn a_timed_out_check_before_publishing_is_recorded_and_stops_later_checks() {
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let checks = vec![
+        stage_check("slow", "sleep 4"),
+        stage_check("second", "echo second-output"),
+    ];
+    let (job, answer) = rig.job_with_checks(1, "echo gate-output", LONG, checks);
+    let mut service = Service::new(rig.parts()).with_check_timeout(Duration::from_millis(100));
+
+    service.serve(job).await;
+    let record = recorded(answer).await;
+
+    assert_eq!(record.result.outcome, GateOutcome::TimedOut);
+    assert_eq!(
+        record.result.check.as_ref().map(agent_core::config::CheckName::as_str),
+        Some("slow")
+    );
+    let head: String = record.result.head.as_str().chars().take(7).collect();
+    assert_eq!(
+        record.summary(),
+        format!("timed out in before_pr_published check slow at {head}")
+    );
+    assert_eq!(
+        std::fs::read_to_string(record.result.log.as_path()).unwrap(),
+        "gate-output\n\
+         == before_pr_published check slow ==\n"
+    );
+}
+
+#[tokio::test]
 async fn a_gate_with_other_checks_is_not_reused() {
     let mut rig = Rig::new().await;
     // This fixture writes its counter outside the verification checkout.
