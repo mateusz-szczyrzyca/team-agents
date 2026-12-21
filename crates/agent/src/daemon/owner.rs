@@ -346,6 +346,9 @@ pub(crate) enum OwnerError {
     /// The state cannot be saved.
     #[error("the state cannot be saved")]
     Store(#[from] StoreError),
+    /// The stage question record cannot be read or kept.
+    #[error(transparent)]
+    StageQuestion(#[from] rounds::stages::StageQuestionError),
     /// The clock gives a time that cannot be recorded.
     #[error("the clock gives a time that cannot be recorded")]
     Clock(#[from] InvalidTimestamp),

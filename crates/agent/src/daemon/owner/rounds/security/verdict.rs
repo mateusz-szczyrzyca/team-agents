@@ -39,7 +39,7 @@ const SECURITY_CORRECTIONS: u32 = 1;
 
 /// What came of sending an approved item back to fix its security checker's findings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SendBack {
+pub(in crate::daemon::owner) enum SendBack {
     /// The item went back to its team as a new fix pass.
     Started,
     /// The fix-pass limit is reached.

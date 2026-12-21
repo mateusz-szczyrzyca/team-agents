@@ -30,7 +30,7 @@ pub(crate) use opinions::OpinionDaemonError;
 pub(crate) use responses::ResponseTextError;
 mod reviewers;
 mod security;
-mod stages;
+pub(super) mod stages;
 mod stuck;
 mod verdicts;
 mod waiting;
@@ -189,6 +189,8 @@ pub(super) struct PullWatch {
     pub(super) stage_answers: tokio::task::JoinSet<stages::StageAnswer>,
     /// The stage jobs running now, so that the same stage is not started twice at one tip of a task.
     pub(super) stage_runs: HashSet<(TaskId, StageName, CommitId)>,
+    /// The stage questions by lead task, with their answers.
+    pub(super) stage_questions: HashMap<TaskId, agent_core::state::StageQuestion>,
 }
 
 impl PullWatch {

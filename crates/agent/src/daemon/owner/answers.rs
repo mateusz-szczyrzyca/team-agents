@@ -874,6 +874,8 @@ impl Owner {
         }
         self.unwatch_task(task);
         self.commit(task, &open.located, now, events, None).await?;
+        self.settle_stage_question(&open.located.team, task, open.number)
+            .await?;
         if let Some(id) = security_item {
             self.send_back_refused_check(&open.located, id, now).await?;
         }

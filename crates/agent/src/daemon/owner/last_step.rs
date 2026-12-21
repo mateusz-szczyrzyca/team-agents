@@ -261,6 +261,9 @@ impl Owner {
         if let Some(id) = self.security_question_item(&located.team, task, number) {
             return self.answer_security_question(&located.team, id, file);
         }
+        if let Some(answer) = self.answer_stage_question(task, number, file) {
+            return Ok(answer);
+        }
         let found = self
             .parts
             .state

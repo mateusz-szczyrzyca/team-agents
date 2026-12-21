@@ -953,7 +953,7 @@ impl CheckedMut<'_, ItemProgress> {
         assignee: AgentName,
         branch: BranchName,
     ) -> Result<(), AdvanceError> {
-        self.value.send_back_for_security(review, assignee, branch)
+        self.value.send_back_for_stage(review, assignee, branch)
     }
 
     /// See [`ItemProgress::reassign`].

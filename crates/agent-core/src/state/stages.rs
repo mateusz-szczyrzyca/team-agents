@@ -1,12 +1,45 @@
 //! The results of the checks of the pull-request stages, in `records/<task>/stages.json`.
 
-use std::num::NonZeroI32;
+use std::num::{NonZeroI32, NonZeroU32};
 use std::ops::Deref;
 
 use serde::{Deserialize, Serialize, Serializer};
 
 use super::values::{CommitId, Timestamp};
 use crate::config::{AbsolutePath, CheckName, StageName};
+use crate::ids::ItemId;
+use crate::review_findings::Report;
+use crate::state::PullRequest;
+
+/// The stage question waiting for the human's answer, kept in `records/<task>/stage-question.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StageQuestion {
+    /// The question number in the lead task's questions file.
+    pub question: NonZeroU32,
+    /// The approved tip whose checks failed.
+    pub tip: CommitId,
+    /// The approved pull request held by the question.
+    pub pr: PullRequest,
+    /// The approved items of the pull request held by the question.
+    pub items: Vec<ItemId>,
+    /// The findings a refusal sends back to fix.
+    pub report: Report,
+    /// Whether the question waits, was allowed or was refused.
+    pub state: StageQuestionState,
+}
+
+/// What the human answered to a stage question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StageQuestionState {
+    /// The question waits for the human.
+    AskingHuman,
+    /// The human allowed the merge.
+    Allowed,
+    /// The human refused the merge.
+    Refused,
+}
 
 /// How one stage check ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -3,7 +3,8 @@
 
 use super::super::removal::checkout_of;
 use super::publish::Site;
-use super::{AutopilotNotice, Lead, Owner, OwnerError, Pulls};
+use super::security::SendBack;
+use super::{AutopilotNotice, Lead, Owner, OwnerError, PublishError, Pulls};
 use crate::daemon::gate::{StageCheckJob, StageJob, StageNotQueued};
 use crate::daemon::merge::count;
 use crate::daemon::owner::start::next_number;
@@ -12,20 +13,25 @@ use crate::daemon::owner::{Asked, QuestionOrigin};
 use crate::daemon::pr::publisher_of_pr;
 use agent_core::config::{AbsolutePath, StageName};
 use agent_core::decide::round::RoundPolicy;
+use agent_core::decide::security::answer_allows;
 use agent_core::history::{HistoryEvent, Record};
-use agent_core::ids::{InvestigatorName, ItemId, TaskId, TeamId};
+use agent_core::ids::{ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
 use agent_core::protocol::{Failure, FailureKind};
+use agent_core::questions::{Entry, QuestionsFile};
 use agent_core::review_findings::{Finding, Report, Severity};
 use agent_core::state::{
-    CommitId, Completion, ItemPhase, PrNumber, PullRequest, Review, ReviewOutcome, SecurityCheckState, SecurityState,
-    StageCheckOutcome, StageCheckRecord, Team, Timestamp,
+    CommitId, Completion, IdleCause, ItemPhase, PrNumber, PullRequest, Review, ReviewOutcome, StageCheckOutcome,
+    StageCheckRecord, StageQuestion, StageQuestionState, StopCause, Team, Timestamp,
 };
 use agent_core::status::{ReviewVerdict, TaskStatus};
-use agent_runtime::{history::Reader, process::error_chain};
+use agent_runtime::history::Reader;
+use agent_runtime::process::error_chain;
+use agent_runtime::text_file::{ReplaceError, TextFileError, read_text_file, replace_text_file};
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
 use tokio::sync::oneshot;
 /// How long after a merge a daemon restart still re-queues the after-merge checks a restart cut.
 const AFTER_MERGE_RECOVERY_WINDOW: time::Duration = time::Duration::hours(24);
@@ -78,17 +84,75 @@ pub(in crate::daemon::owner) struct StageAnswer {
     result: Result<Vec<StageCheckRecord>, Failure>,
 }
 
-/// What came of sending an approved item back to fix a failed stage check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StageSendBack {
-    /// The item went back to its team as a new fix pass.
-    Started,
-    /// The fix-pass limit is reached, or no member of the team can fix the item.
-    Limit,
-}
+/// The file of the stage question in a task's records directory.
+const STAGE_QUESTION_FILE: &str = "stage-question.json";
+
+/// The permission bits of the stage question record.
+const STAGE_QUESTION_MODE: u32 = 0o600;
+
+/// The read bound of the stage question record.
+const STAGE_QUESTION_LIMIT: usize = 256 * 1024;
+
+/// How many bytes from the end of a failed check's log its finding reads.
+const STAGE_LOG_TAIL_BYTES: u64 = 64 * 1024;
 
 /// How many of the newest lines of a failed check's log the finding shows.
 const STAGE_LOG_TAIL_LINES: usize = 30;
+
+/// Why the stage question record could not be read or kept.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StageQuestionError {
+    /// The record file cannot be read.
+    #[error("cannot read the stage question record {0:?}")]
+    Read(PathBuf, #[source] TextFileError),
+    /// The record file is not valid.
+    #[error("cannot parse the stage question record {0:?}")]
+    Parse(PathBuf, #[source] serde_json::Error),
+    /// The record file cannot be written.
+    #[error("cannot write the stage question record {0:?}")]
+    Write(PathBuf, #[source] ReplaceError),
+}
+
+/// Reads at most the last [`STAGE_LOG_TAIL_LINES`] lines of the log at `path`, from at most its last
+/// [`STAGE_LOG_TAIL_BYTES`] bytes; a cut start is marked.
+async fn read_log_tail(path: &Path) -> std::io::Result<String> {
+    use std::io::{Error, ErrorKind, SeekFrom};
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let mut file = tokio::fs::File::open(path).await?;
+    let len = file.metadata().await?.len();
+    let read_len = len.min(STAGE_LOG_TAIL_BYTES);
+    let size = usize::try_from(read_len).map_err(Error::other)?;
+    let offset = i64::try_from(read_len).map_err(Error::other)?;
+    file.seek(SeekFrom::End(-offset)).await?;
+    let mut bytes = vec![0; size];
+    file.read_exact(&mut bytes).await?;
+    let text = String::from_utf8(bytes).map_err(|source| Error::new(ErrorKind::InvalidData, source))?;
+    let truncated = read_len < len;
+    let body = if truncated {
+        text.split_once('\n').map_or(text.as_str(), |(_, rest)| rest)
+    } else {
+        text.as_str()
+    };
+    let mut lines: Vec<&str> = body.lines().rev().take(STAGE_LOG_TAIL_LINES).collect();
+    lines.reverse();
+    if truncated {
+        lines.insert(0, "(earlier log lines omitted)");
+    }
+    Ok(lines.join("\n"))
+}
+
+/// The error of a team that is not in the state.
+fn lost_team(team: &TeamId) -> OwnerError {
+    OwnerError::LostTeam { team: team.clone() }
+}
+
+/// The error of an item that is not in its team.
+fn lost_item(team: &TeamId, item: ItemId) -> OwnerError {
+    OwnerError::LostItem {
+        team: team.clone(),
+        item,
+    }
+}
 
 impl Owner {
     /// Loads the stage questions waiting for the human's answer after a restart.
@@ -96,7 +160,37 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when a stage question record cannot be read.
     pub(in crate::daemon::owner) async fn recover_stage_questions(&mut self) -> Result<(), OwnerError> {
+        let teams: Vec<TeamId> = self.parts.state.teams().iter().map(|team| team.id().clone()).collect();
+        for team in teams {
+            let task = self.lead_of(&team)?.task;
+            if let Some(question) = self.load_stage_question(&task).await? {
+                self.watch.stage_questions.insert(task, question);
+            }
+        }
         Ok(())
+    }
+
+    /// The stage question record of `task`, if it has one.
+    async fn load_stage_question(&self, task: &TaskId) -> Result<Option<StageQuestion>, OwnerError> {
+        let path = self.parts.store.home().records_dir(task).join(STAGE_QUESTION_FILE);
+        let Some(file) = read_text_file(&path, STAGE_QUESTION_LIMIT)
+            .await
+            .map_err(|source| StageQuestionError::Read(path.clone(), source))?
+        else {
+            return Ok(None);
+        };
+        serde_json::from_str(&file.text)
+            .map(Some)
+            .map_err(|source| StageQuestionError::Parse(path, source).into())
+    }
+
+    /// Keeps the stage question record of `task`.
+    async fn save_stage_question(&self, task: &TaskId, question: &StageQuestion) -> Result<(), OwnerError> {
+        let path = self.parts.store.home().records_dir(task).join(STAGE_QUESTION_FILE);
+        let text = serde_json::to_string(question).map_err(|source| StageQuestionError::Parse(path.clone(), source))?;
+        replace_text_file(&path, &text, STAGE_QUESTION_MODE)
+            .await
+            .map_err(|source| StageQuestionError::Write(path, source).into())
     }
 
     /// Re-queues the repository's `after_pr_merged` checks for items merged in the last 24 hours whose records lack a
@@ -257,6 +351,7 @@ impl Owner {
         }
     }
 
+    /// Queues the repository's `stage` checks on `commit` for the lead task of `team`, when the rules file lists any.
     pub(super) async fn start_stage(
         &mut self,
         team: &TeamId,
@@ -273,7 +368,14 @@ impl Owner {
             return;
         }
         let Some(commit) = commit else {
-            tracing::warn!(event = LogEvent::GithubCallFailed.as_str(), team = %team, task = %lead.task, pr = %pr, stage = stage.as_str(), "the stage checks are skipped: GitHub reported no merge commit");
+            tracing::warn!(
+                event = LogEvent::GithubCallFailed.as_str(),
+                team = %team,
+                task = %lead.task,
+                pr = %pr,
+                stage = stage.as_str(),
+                "the stage checks are skipped: GitHub reported no merge commit"
+            );
             return;
         };
         let key = (lead.task.clone(), stage, commit.clone());
@@ -281,7 +383,13 @@ impl Owner {
             return;
         }
         let Some(queue) = self.gate.clone() else {
-            tracing::warn!(event = LogEvent::GateCannotStart.as_str(), team = %team, task = %lead.task, stage = stage.as_str(), "the stage checks are not queued: this daemon runs without a gate service");
+            tracing::warn!(
+                event = LogEvent::GateCannotStart.as_str(),
+                team = %team,
+                task = %lead.task,
+                stage = stage.as_str(),
+                "the stage checks are not queued: this daemon runs without a gate service"
+            );
             return;
         };
         let Some(source) = self.stage_source(team, lead).await else {
@@ -312,7 +420,14 @@ impl Owner {
                 StageNotQueued::Stopped => "the daemon is shutting down",
                 StageNotQueued::Unavailable => "the gate service has no stage lane",
             };
-            tracing::warn!(event = LogEvent::GateCannotStart.as_str(), team = %team, task = %lead.task, reason, stage = stage.as_str(), "the stage checks are not queued");
+            tracing::warn!(
+                event = LogEvent::GateCannotStart.as_str(),
+                team = %team,
+                task = %lead.task,
+                reason,
+                stage = stage.as_str(),
+                "the stage checks are not queued"
+            );
             return;
         }
         self.watch.stage_runs.insert(key);
@@ -346,6 +461,10 @@ impl Owner {
         self.start_stage(team, lead, pr, StageName::AfterPrMerged, commit).await;
     }
 
+    /// Whether the approved pull request `pr` may merge after its `after_pr_published` checks at its tip.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the check records or question cannot be kept.
     pub(super) async fn after_pr_published_ready(
         &mut self,
         pulls: &Pulls,
@@ -362,14 +481,12 @@ impl Owner {
         if checks.is_empty() {
             return Ok(true);
         }
-        let git = match self.worktree_git(&lead.repo, &lead.task, &lead.agent) {
-            Ok(git) => git,
-            Err(error) => {
-                tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team, task = %lead.task, error = %error_chain(&error), "the approved tip of the pull request cannot be read for its after-publish checks");
-                return Ok(false);
-            }
-        };
-        let tip = match git.reviewed_tip(&pr.branch).await {
+        let tip = match async {
+            let git = self.worktree_git(&lead.repo, &lead.task, &lead.agent)?;
+            git.reviewed_tip(&pr.branch).await.map_err(PublishError::from)
+        }
+        .await
+        {
             Ok(Some(tip)) => tip,
             Ok(None) => return Ok(false),
             Err(error) => {
@@ -377,12 +494,9 @@ impl Owner {
                 return Ok(false);
             }
         };
-        let records = match self.parts.store.load_stage_records(&lead.task).await {
-            Ok(records) => records,
-            Err(error) => {
-                tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %team, task = %lead.task, error = %error_chain(&error), "the stage records of the pull request cannot be read; its merge waits");
-                return Ok(false);
-            }
+        let Ok(records) = self.parts.store.load_stage_records(&lead.task).await else {
+            tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %team, task = %lead.task, "the stage records of the pull request cannot be read; its merge waits");
+            return Ok(false);
         };
         let result_for = |name: &str| {
             records.iter().find(|record| {
@@ -403,22 +517,10 @@ impl Owner {
         if failed.is_empty() {
             return Ok(true);
         }
-        let stage_question = self.parts.state.team(team).and_then(|found| {
-            items.iter().find_map(|id| {
-                let check = found.item(*id)?.security.as_ref()?;
-                (check.tip == tip
-                    && check.task.as_ref() == Some(&lead.task)
-                    && check.agent.as_ref() == Some(&lead.agent))
-                .then(|| check.state.clone())
-            })
-        });
-        if let Some(state) = stage_question {
-            if state == SecurityState::Allowed {
-                return Ok(true);
-            }
-            if matches!(state, SecurityState::AskingHuman { .. } | SecurityState::Refused) {
-                return Ok(false);
-            }
+        if let Some(question) = self.watch.stage_questions.get(&lead.task)
+            && question.tip == tip
+        {
+            return Ok(question.state == StageQuestionState::Allowed);
         }
         let site = Site { pulls, team, lead };
         self.send_back_stage_failures(&site, pr, items, &tip, &failed, look)
@@ -426,6 +528,7 @@ impl Owner {
         Ok(false)
     }
 
+    /// Renders the findings of the failed checks and sends them back, asking the human at the fix-pass limit.
     async fn send_back_stage_failures(
         &mut self,
         site: &Site<'_>,
@@ -438,16 +541,8 @@ impl Owner {
         let (pulls, team, lead) = (site.pulls, site.team, site.lead);
         let mut findings = Vec::with_capacity(failed.len());
         for record in failed {
-            let tail = match tokio::fs::read_to_string(record.log.as_path()).await {
-                Ok(text) => text
-                    .lines()
-                    .rev()
-                    .take(STAGE_LOG_TAIL_LINES)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect::<Vec<_>>()
-                    .join("\n"),
+            let tail = match read_log_tail(record.log.as_path()).await {
+                Ok(tail) => tail,
                 Err(error) => {
                     tracing::warn!(event = LogEvent::GateLogCopyFailed.as_str(), path = %record.log.as_path().display(), error = %error, "the log of a failed stage check cannot be read; its finding has no output");
                     format!("(the log {} cannot be read: {error})", record.log.as_path().display())
@@ -459,14 +554,13 @@ impl Owner {
                 .with("commit", record.commit.as_str())?
                 .with("outcome", record.outcome.as_str())?
                 .with("tail", tail)?;
-            let text = pulls.texts().render(AutopilotPrompt::StageFinding, &values)?;
             findings.push(Finding {
                 severity: Severity::Blocker,
                 rule: "stage".to_owned(),
                 place: format!("{}/{}", record.stage.as_str(), record.check.as_str()),
-                text,
+                text: pulls.texts().render(AutopilotPrompt::StageFinding, &values)?,
                 check: format!(
-                    "the {} check {} passes at {}",
+                    "{} {} passes at {}",
                     record.stage.as_str(),
                     record.check.as_str(),
                     record.commit.as_str()
@@ -474,28 +568,55 @@ impl Owner {
             });
         }
         let report = Report {
-            findings: findings.clone(),
+            findings,
             answers: Vec::new(),
         };
-        let now = Timestamp::now(&self.parts.clock)?;
-        let (mut started, mut limited) = (Vec::new(), false);
-        for id in items {
-            match self.send_back_for_stage(team, *id, lead, pr, &report, now)? {
-                StageSendBack::Started => started.push(*id),
-                StageSendBack::Limit => limited = true,
-            }
-        }
+        let (started, waiting) = self.send_back_stage_items(team, lead, pr, items, &report, false)?;
         if !started.is_empty() {
             look.changed = true;
             self.look_at(team);
             return Ok(());
         }
-        if limited {
-            self.ask_stage_question(site, pr, items, tip, failed, &findings).await?;
+        if waiting {
+            self.ask_stage_question(site, pr, items, tip, failed, &report).await?;
         }
         Ok(())
     }
 
+    /// Sends the approved items `items` back to fix `report`; with `renew`, renews once at the fix-pass limit.
+    fn send_back_stage_items(
+        &mut self,
+        team: &TeamId,
+        lead: &Lead,
+        pr: &PullRequest,
+        items: &[ItemId],
+        report: &Report,
+        renew: bool,
+    ) -> Result<(Vec<ItemId>, bool), OwnerError> {
+        let (mut started, mut waiting) = (Vec::new(), false);
+        for id in items {
+            match self.send_back_for_stage(team, *id, lead, pr, report, renew)? {
+                SendBack::Started => started.push(*id),
+                SendBack::Limit | SendBack::NoMember => waiting = true,
+            }
+        }
+        Ok((started, waiting))
+    }
+
+    /// Grants item `id` `passes` more fix passes after a refusal at the limit.
+    fn renew_fix_passes(&mut self, team: &TeamId, id: ItemId, passes: u32) -> Result<(), OwnerError> {
+        let mut team_mut = self.parts.state.team_mut(team).ok_or_else(|| lost_team(team))?;
+        let mut item = team_mut.item_mut(id).ok_or_else(|| lost_item(team, id))?;
+        if item.findings().is_none() {
+            item.start_findings();
+        }
+        if let Some(context) = item.findings_mut().and_then(|ledger| ledger.verification_mut()) {
+            context.extra_fix_passes = context.extra_fix_passes.saturating_add(passes);
+        }
+        Ok(())
+    }
+
+    /// Sends the approved item `id` back to fix `report` as a review of `lead`'s task by the stage.
     fn send_back_for_stage(
         &mut self,
         team: &TeamId,
@@ -503,32 +624,30 @@ impl Owner {
         lead: &Lead,
         pr: &PullRequest,
         report: &Report,
-        now: Timestamp,
-    ) -> Result<StageSendBack, OwnerError> {
-        let found = self
-            .parts
-            .state
-            .team(team)
-            .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
-        let progress = found.item(id).ok_or_else(|| OwnerError::LostItem {
-            team: team.clone(),
-            item: id,
-        })?;
-        let policy = RoundPolicy::new(found.merge(), self.parts.settings.config_for(found.repo()).review());
-        let extra = progress
-            .findings()
-            .and_then(|ledger| ledger.verification())
-            .map_or(0, |context| context.extra_fix_passes);
-        let passes = count(progress.review_requested_fix_passes());
+        renew: bool,
+    ) -> Result<SendBack, OwnerError> {
+        let now = Timestamp::now(&self.parts.clock)?;
+        let (policy, extra, passes) = {
+            let found = self.parts.state.team(team).ok_or_else(|| lost_team(team))?;
+            let progress = found.item(id).ok_or_else(|| lost_item(team, id))?;
+            let policy = RoundPolicy::new(found.merge(), self.parts.settings.config_for(found.repo()).review());
+            let extra = progress
+                .findings()
+                .and_then(|ledger| ledger.verification())
+                .map_or(0, |context| context.extra_fix_passes);
+            (policy, extra, count(progress.review_requested_fix_passes()))
+        };
         if passes >= policy.fix_passes.saturating_add(extra) {
-            return Ok(StageSendBack::Limit);
+            if !renew || policy.fix_passes == 0 {
+                return Ok(SendBack::Limit);
+            }
+            self.renew_fix_passes(team, id, policy.fix_passes)?;
         }
         let Some((assignee, branch)) = self.fix_assignment(team, id, pr)? else {
-            return Ok(StageSendBack::Limit);
+            return Ok(SendBack::NoMember);
         };
-        let reviewer: InvestigatorName = "stage".parse()?;
         let review = Review {
-            reviewer,
+            reviewer: "stage".parse()?,
             task: lead.task.clone(),
             requested_at: now,
             outcome: ReviewOutcome::Submitted {
@@ -537,34 +656,26 @@ impl Owner {
             },
         };
         let pass = NonZeroU32::MIN.saturating_add(passes);
-        {
-            let mut team_mut = self
-                .parts
-                .state
-                .team_mut(team)
-                .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
-            let mut item = team_mut.item_mut(id).ok_or_else(|| OwnerError::LostItem {
+        let mut team_mut = self.parts.state.team_mut(team).ok_or_else(|| lost_team(team))?;
+        let mut item = team_mut.item_mut(id).ok_or_else(|| lost_item(team, id))?;
+        item.send_back_for_stage(review.clone(), assignee, branch)
+            .map_err(|source| OwnerError::Item {
                 team: team.clone(),
                 item: id,
+                source,
             })?;
-            item.send_back_for_stage(review.clone(), assignee, branch)
-                .map_err(|source| OwnerError::Item {
-                    team: team.clone(),
-                    item: id,
-                    source,
-                })?;
-            if item.findings().is_none() {
-                item.start_findings();
-            }
-            if let Some(ledger) = item.findings_mut() {
-                ledger.record(lead.task.clone(), report.clone());
-                ledger.finish(std::slice::from_ref(&review), pass)?;
-            }
+        if item.findings().is_none() {
+            item.start_findings();
+        }
+        if let Some(ledger) = item.findings_mut() {
+            ledger.record(lead.task.clone(), report.clone());
+            ledger.finish(std::slice::from_ref(&review), pass)?;
         }
         tracing::info!(event = LogEvent::ItemPhaseChanged.as_str(), team = %team, item = %id, phase = "fixing", pr = %pr.number, task = %lead.task, "a failed stage check sends the item back to fix its findings");
-        Ok(StageSendBack::Started)
+        Ok(SendBack::Started)
     }
 
+    /// Writes the stage question for the human and waits for its answer.
     async fn ask_stage_question(
         &mut self,
         site: &Site<'_>,
@@ -572,7 +683,7 @@ impl Owner {
         items: &[ItemId],
         tip: &CommitId,
         failed: &[StageCheckRecord],
-        findings: &[Finding],
+        report: &Report,
     ) -> Result<(), OwnerError> {
         let (pulls, team, lead) = (site.pulls, site.team, site.lead);
         let now = Timestamp::now(&self.parts.clock)?;
@@ -581,7 +692,8 @@ impl Owner {
             .ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
         let checks = failed.iter().map(|r| r.check.as_str()).collect::<Vec<_>>().join(", ");
         let outcome = failed.first().map_or(StageCheckOutcome::Failed, |r| r.outcome);
-        let findings_text = findings
+        let findings = report
+            .findings
             .iter()
             .map(|f| f.text.as_str())
             .collect::<Vec<_>>()
@@ -593,26 +705,19 @@ impl Owner {
             .with("stage", StageName::AfterPrPublished.as_str())?
             .with("check", checks)?
             .with("outcome", outcome.as_str())?
-            .with("findings", findings_text)?;
+            .with("findings", findings)?;
         let text = pulls.texts().render(AutopilotPrompt::StageQuestion, &values)?;
         self.write_question_rendered(&task, &text, number, now).await?;
-        {
-            let mut team_mut = self
-                .parts
-                .state
-                .team_mut(team)
-                .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
-            for id in items {
-                if let Some(mut item) = team_mut.item_mut(*id) {
-                    item.set_security_check(SecurityCheckState {
-                        tip: tip.clone(),
-                        task: Some(task.clone()),
-                        agent: Some(lead.agent.clone()),
-                        state: SecurityState::AskingHuman { question: number },
-                    });
-                }
-            }
-        }
+        let question = StageQuestion {
+            question: number,
+            tip: tip.clone(),
+            pr: pr.clone(),
+            items: items.to_vec(),
+            report: report.clone(),
+            state: StageQuestionState::AskingHuman,
+        };
+        self.save_stage_question(&task, &question).await?;
+        self.watch.stage_questions.insert(task.clone(), question);
         let located = self.locate(&task)?;
         let mut events = Vec::new();
         let (status, notice) = match self
@@ -630,6 +735,64 @@ impl Owner {
             self.move_to(&task, team, status, &mut events)?;
         }
         self.commit(&task, &located, now, events, notice).await
+    }
+
+    /// Answers the stage question `number` of `task`: `a` or `allow` allows the merge and any other answer refuses it.
+    pub(in crate::daemon::owner) fn answer_stage_question(
+        &mut self,
+        task: &TaskId,
+        number: NonZeroU32,
+        file: &QuestionsFile,
+    ) -> Option<(TaskStatus, Option<IdleCause>)> {
+        let question = self.watch.stage_questions.get_mut(task)?;
+        if question.question != number {
+            return None;
+        }
+        if answer_allows(file.entries().first().and_then(Entry::verdict)) {
+            question.state = StageQuestionState::Allowed;
+            Some((TaskStatus::Stopped, Some(IdleCause::Stopped(StopCause::Human))))
+        } else {
+            question.state = StageQuestionState::Refused;
+            Some((TaskStatus::Queued, None))
+        }
+    }
+
+    /// Saves the human's answer and, when refused, sends the question's items back to fix its findings; a refusal at
+    /// the fix-pass limit renews the allowance once.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the record or state cannot be saved.
+    pub(in crate::daemon::owner) async fn settle_stage_question(
+        &mut self,
+        team: &TeamId,
+        task: &TaskId,
+        number: NonZeroU32,
+    ) -> Result<(), OwnerError> {
+        let Some(question) = self.watch.stage_questions.get(task).cloned() else {
+            return Ok(());
+        };
+        if question.question != number || question.state == StageQuestionState::AskingHuman {
+            return Ok(());
+        }
+        self.save_stage_question(task, &question).await?;
+        if question.state == StageQuestionState::Allowed {
+            return Ok(());
+        }
+        let lead = self.lead_of(team)?;
+        let (started, _) =
+            self.send_back_stage_items(team, &lead, &question.pr, &question.items, &question.report, true)?;
+        if started.is_empty() {
+            tracing::warn!(event = LogEvent::ItemPhaseChanged.as_str(), team = %team, task = %task, "a refused stage check cannot start a fix pass");
+            return Ok(());
+        }
+        self.finish_look(
+            team,
+            Look {
+                changed: true,
+                ..Look::default()
+            },
+        )
+        .await
     }
 
     /// Tells the human once for each failed or timed-out check in `records`.

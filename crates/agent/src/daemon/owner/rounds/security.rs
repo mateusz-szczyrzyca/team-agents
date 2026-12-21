@@ -566,6 +566,8 @@ fn stop_replaced_checker(state: &mut State, previous: Option<TaskId>, task: &Tas
 
 mod verdict;
 
+pub(in crate::daemon::owner) use verdict::SendBack;
+
 #[cfg(test)]
 mod tests;
 
