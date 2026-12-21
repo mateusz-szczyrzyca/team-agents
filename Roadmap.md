@@ -26,24 +26,6 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 - `[control] require_token = true` is live since 01:55 on 20.12, and `[verify] census = "nextest"` since 13:47 on 20.12,
   each after 8 hours without a stall: the isolation steps are complete.
 
-## Project rules in their own file
-
-- team ok6t, started 02:00 on 20.12 from `task-rules-per-project.md` (9 features, 11 items, ≤500 lines each);
-- `AGENTS_HOME/rules/<repo>.toml` holds the values by which the harness judges and leads the rounds of that repository:
-  round limit, lead change, fix passes, split, what the PR size leaves out, build directories, the rules text of every
-  role;
-- the code stays, only the values move; without the file everything works as today;
-- machine settings (accounts, programs, disk, sandbox) stay in `agents.toml`;
-- agents may read the file and may not change it;
-- merged: the catalogue of keys (PR #1038); the rules file read at the daemon's start, checked and laid over
-  `agents.toml`, copied for runs (PRs #1040, #1041); a run cannot write it (PR #1042); the limits, review, merge,
-  publication, findings and security keys, the rules texts of the roles and the build directories per repository
-  (PRs #1044, #1045, #1048, #1049); what the PR size leaves out (PR #1046); plans, splits, workers, replacement and
-  reminders (PR #1047);
-- in progress: the guide (item 9.1);
-- team-agents itself runs on `rules/team-agents.toml` since 00:25 on 21.12: its 51 project keys moved out of
-  `agents.toml` with the same values; item 9.1 is the first round watched to its merge under it.
-
 # Planned
 
 - **Order:** the entries below start from top to bottom.
