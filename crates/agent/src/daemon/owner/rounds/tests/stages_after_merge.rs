@@ -381,3 +381,176 @@ async fn an_item_merged_before_the_window_is_ignored_after_a_restart() {
     assert!(!rig.home.stages_file(&old_lead).exists());
     assert!(!counter.exists());
 }
+
+/// Adds a two-parent merge commit with `message` on top of the remote `main` branch and returns its hash.
+fn add_merge_commit(rig: &Rig, message: &str) -> String {
+    let main = rig.remote_tip("main");
+    let tree = super::rig::git(&rig.origin, &["rev-parse", &format!("{main}^{{tree}}")]);
+    let side = super::rig::git(
+        &rig.origin,
+        &["commit-tree", &tree, "-p", &main, "-m", "Side branch"],
+    );
+    let merged = super::rig::git(
+        &rig.origin,
+        &["commit-tree", &tree, "-p", &main, "-p", &side, "-m", message],
+    );
+    super::rig::git(&rig.origin, &["update-ref", "refs/heads/main", &merged]);
+    merged
+}
+
+/// Adds a one-parent commit with `message` on top of the remote `main` branch and returns its hash.
+fn add_ordinary_commit(rig: &Rig, message: &str) -> String {
+    let main = rig.remote_tip("main");
+    let tree = super::rig::git(&rig.origin, &["rev-parse", &format!("{main}^{{tree}}")]);
+    let commit = super::rig::git(
+        &rig.origin,
+        &["commit-tree", &tree, "-p", &main, "-m", message],
+    );
+    super::rig::git(&rig.origin, &["update-ref", "refs/heads/main", &commit]);
+    commit
+}
+
+/// Removes the history of `rig` so that a restart has to find the merge commit on the base branch.
+fn remove_history(rig: &Rig) {
+    let history = rig.home.history_file();
+    std::fs::remove_file(&history).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let mut path = history.clone().into_os_string();
+        path.push(suffix);
+        let path = std::path::PathBuf::from(path);
+        if path.exists() {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+}
+
+/// The log layer that records the daemon log rows a test waits for in the history.
+fn log_layer(rig: &Rig) -> agent_runtime::history::HistoryLayer {
+    agent_runtime::history::HistoryLayer::deferred(
+        agent_core::log::LogLevel::Info,
+        rig.history_test_clock(),
+        agent_core::config::Secrets::default(),
+    )
+}
+
+/// Waits until the daemon log has a row with `event` whose message contains `needle`.
+async fn wait_for_log(rig: &Rig, event: agent_core::log::LogEvent, needle: &str) {
+    rig.wait_for(&format!("a log row {event:?} with {needle:?}"), || {
+        agent_runtime::history::Reader::open(&rig.home.history_file())
+            .and_then(|reader| reader.daemon_logs())
+            .is_ok_and(|rows| {
+                rows.iter()
+                    .any(|row| row.event() == event && row.message().contains(needle))
+            })
+    })
+    .await;
+}
+
+/// Runs an item to a merge with a slow after-merge check and stops the daemon while that check is running.
+async fn stop_while_after_merge_check_runs(rig: &mut Rig, marker: &str) -> TaskId {
+    let started = rig.home.root().join(marker);
+    let slow = format!("touch {started:?}; sleep 30");
+    rig.write_rules(&stage_rules(&[("slow", &slow)]));
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    rig.wait_for("the slow after-merge check to start", || started.exists())
+        .await;
+    rig.stop().await.unwrap();
+    lead
+}
+
+#[tokio::test]
+async fn the_after_merge_checks_fall_back_to_the_exact_merge_commit_of_the_pull_request() {
+    let mut rig = autopilot_rig().await;
+    let lead = stop_while_after_merge_check_runs(&mut rig, "fallback-started").await;
+
+    add_merge_commit(&rig, "Merge pull request #10 from octo/ten");
+    add_merge_commit(&rig, "Merge pull request #100 from octo/hundred");
+    let merge = add_merge_commit(&rig, "Merge pull request #1 from octo/one");
+    add_ordinary_commit(&rig, "Mention #1 in passing");
+    remove_history(&rig);
+    let head = rig.home.root().join("fallback-head");
+    let script = format!("git rev-parse HEAD > {}; exit 0", head.display());
+    rig.write_rules(&after_merge_rules("head", &script));
+    rig.start_with_log_layer(log_layer(&rig)).await;
+    let records = stage_records(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].commit.as_str(), merge);
+    assert_eq!(std::fs::read_to_string(&head).unwrap().trim(), merge);
+}
+
+#[tokio::test]
+async fn a_longer_pull_request_number_is_not_the_merge_commit_of_pull_request_one_after_a_restart() {
+    let mut rig = autopilot_rig().await;
+    let lead = stop_while_after_merge_check_runs(&mut rig, "collide-started").await;
+
+    add_merge_commit(&rig, "Merge pull request #10 from octo/ten");
+    add_merge_commit(&rig, "Merge pull request #100 from octo/hundred");
+    remove_history(&rig);
+    let counter = rig.home.root().join("collide-runs");
+    let quick = format!("echo run >> {counter:?}; exit 0");
+    rig.write_rules(&stage_rules(&[("slow", &quick)]));
+    rig.start_with_log_layer(log_layer(&rig)).await;
+    wait_for_log(
+        &rig,
+        agent_core::log::LogEvent::GitCallFailed,
+        "no unambiguous merge commit is known for the merged pull request",
+    )
+    .await;
+    rig.stop().await.unwrap();
+
+    assert!(!rig.home.stages_file(&lead).exists());
+    assert!(!counter.exists());
+}
+
+#[tokio::test]
+async fn an_ordinary_commit_mentioning_the_pull_request_is_not_its_merge_commit_after_a_restart() {
+    let mut rig = autopilot_rig().await;
+    let lead = stop_while_after_merge_check_runs(&mut rig, "ordinary-started").await;
+
+    add_ordinary_commit(&rig, "Mention #1 in passing");
+    add_ordinary_commit(&rig, "Merge pull request #1 from octo/one");
+    add_ordinary_commit(&rig, "Unrelated change");
+    remove_history(&rig);
+    let counter = rig.home.root().join("ordinary-runs");
+    let quick = format!("echo run >> {counter:?}; exit 0");
+    rig.write_rules(&stage_rules(&[("slow", &quick)]));
+    rig.start_with_log_layer(log_layer(&rig)).await;
+    wait_for_log(
+        &rig,
+        agent_core::log::LogEvent::GitCallFailed,
+        "no unambiguous merge commit is known for the merged pull request",
+    )
+    .await;
+    rig.stop().await.unwrap();
+
+    assert!(!rig.home.stages_file(&lead).exists());
+    assert!(!counter.exists());
+}
+
+#[tokio::test]
+async fn two_merge_commits_for_the_same_pull_request_are_ambiguous_and_skipped_after_a_restart() {
+    let mut rig = autopilot_rig().await;
+    let lead = stop_while_after_merge_check_runs(&mut rig, "ambiguous-started").await;
+
+    add_merge_commit(&rig, "Merge pull request #1 from octo/one");
+    add_merge_commit(&rig, "Merge pull request #1 from octo/two");
+    remove_history(&rig);
+    let counter = rig.home.root().join("ambiguous-runs");
+    let quick = format!("echo run >> {counter:?}; exit 0");
+    rig.write_rules(&stage_rules(&[("slow", &quick)]));
+    rig.start_with_log_layer(log_layer(&rig)).await;
+    wait_for_log(
+        &rig,
+        agent_core::log::LogEvent::GitCallFailed,
+        "several commits on the base branch look like the merge commit",
+    )
+    .await;
+    rig.stop().await.unwrap();
+
+    assert!(!rig.home.stages_file(&lead).exists());
+    assert!(!counter.exists());
+}
