@@ -274,3 +274,124 @@ async fn without_after_pr_merged_checks_a_merge_runs_no_stage() {
 
     assert!(!rig.home.stages_file(&lead).exists());
 }
+
+/// A rules file with the `after_pr_merged` checks `checks`, each a `sh -c` script.
+fn stage_rules(checks: &[(&str, &str)]) -> String {
+    let mut text = String::from("[repo.stages]\nafter_pr_merged = [\n");
+    for (name, script) in checks {
+        let run = serde_json::to_string(script).unwrap();
+        text.push_str(&format!(
+            "  {{ name = {name:?}, run = [\"sh\", \"-c\", {run}] }},\n"
+        ));
+    }
+    text.push_str("]\n");
+    text
+}
+
+#[tokio::test]
+async fn a_restart_after_the_merge_before_the_checks_end_runs_the_missing_check_once() {
+    let mut rig = autopilot_rig().await;
+    let started = rig.home.root().join("slow-started");
+    let counter = rig.home.root().join("slow-runs");
+    let slow = format!("touch {started:?}; sleep 30");
+    rig.write_rules(&stage_rules(&[("slow", &slow)]));
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    rig.wait_for("the slow after-merge check to start", || started.exists())
+        .await;
+    let merge_commit = rig.remote_tip("main");
+    rig.stop().await.unwrap();
+    assert!(!rig.home.stages_file(&lead).exists());
+
+    let quick = format!("echo run >> {counter:?}; exit 0");
+    rig.write_rules(&stage_rules(&[("slow", &quick)]));
+    rig.start().await;
+    let records = stage_records(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].commit.as_str(), merge_commit);
+    assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 1);
+}
+
+#[tokio::test]
+async fn a_recorded_check_is_not_run_again_at_the_same_commit_after_a_restart() {
+    let mut rig = autopilot_rig().await;
+    let started = rig.home.root().join("second-started");
+    let first_counter = rig.home.root().join("first-runs");
+    let second_counter = rig.home.root().join("second-runs");
+    let first = format!("echo run >> {first_counter:?}; exit 0");
+    let second = format!("touch {started:?}; sleep 30");
+    rig.write_rules(&stage_rules(&[("first", &first), ("second", &second)]));
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    let first_records = stage_records(&rig, &lead, 1).await;
+    assert_eq!(first_records.len(), 1);
+    rig.wait_for("the second after-merge check to start", || started.exists())
+        .await;
+    rig.stop().await.unwrap();
+
+    let quick_second = format!("echo run >> {second_counter:?}; exit 0");
+    rig.write_rules(&stage_rules(&[("first", &first), ("second", &quick_second)]));
+    rig.start().await;
+    let records = stage_records(&rig, &lead, 2).await;
+    rig.stop().await.unwrap();
+
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].check.as_str(), "first");
+    assert_eq!(records[1].check.as_str(), "second");
+    assert_eq!(std::fs::read_to_string(&first_counter).unwrap().lines().count(), 1);
+    assert_eq!(
+        std::fs::read_to_string(&second_counter).unwrap().lines().count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn an_item_merged_before_the_window_is_ignored_after_a_restart() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            normal("claude-2", "work"),
+            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    let started = rig.home.root().join("old-started");
+    let counter = rig.home.root().join("stage-runs");
+    let slow = format!("touch {started:?}; sleep 30");
+    rig.write_rules(&stage_rules(&[("old", &slow)]));
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let old_lead = tasks[0].clone();
+
+    rig.wait_for("the old after-merge check to start", || started.exists())
+        .await;
+    let old_commit = rig.remote_tip("main");
+    rig.stop().await.unwrap();
+    rig.advance_history_days(2);
+
+    let quick = format!("git rev-parse HEAD >> {counter:?}; exit 0");
+    rig.write_rules(&stage_rules(&[("old", &quick)]));
+    rig.start().await;
+    let (_, new_tasks) = rig.run(&["claude-2"], ONE, MergeMode::Autopilot, None).await;
+    let new_lead = new_tasks[0].clone();
+    let new_records = stage_records(&rig, &new_lead, 1).await;
+    let new_commit = rig.remote_tip("main");
+    rig.stop().await.unwrap();
+
+    assert_eq!(new_records.len(), 1);
+    assert!(!rig.home.stages_file(&old_lead).exists());
+    let runs = std::fs::read_to_string(&counter).unwrap();
+    assert_eq!(runs.trim(), new_commit);
+    assert!(!runs.contains(&old_commit));
+}
