@@ -1027,7 +1027,10 @@ fn malformed_stage_shapes_are_refused() {
     for (text, key) in [
         ("[repo]\nstages = []\n", "[repo.stages]"),
         ("[repo.stages]\nbefore_pr_published = \"sh\"\n", "before_pr_published"),
-        ("[repo.stages]\nbefore_pr_published = [\"true\"]\n", "before_pr_published"),
+        (
+            "[repo.stages]\nbefore_pr_published = [\"true\"]\n",
+            "before_pr_published",
+        ),
     ] {
         let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
 
