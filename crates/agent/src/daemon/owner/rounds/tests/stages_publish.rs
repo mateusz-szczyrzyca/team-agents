@@ -611,3 +611,38 @@ async fn a_recheck_at_the_fix_pass_limit_records_no_stage_check_finished() {
         .count();
     assert_eq!(holds, 1);
 }
+
+#[tokio::test]
+async fn a_held_check_is_logged_once_as_a_checks_decided_hold_with_its_task_and_tip() {
+    let (_daemon, mut owner, _sinks, tip) = stage_owner(1, false).await;
+    let team = team_id(0);
+    let id: ItemId = "1.1".parse().unwrap();
+    let pr = approved_pr(&owner);
+    complete_one_fix_pass(&mut owner, &team, id, &pr);
+    save_failed_check(&owner, &tip, "still broken\nlast line of check output\n").await;
+    let lead = owner.lead_of(&team).unwrap();
+    let items = vec![id];
+    let pulls = owner.pulls.clone().unwrap();
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    for _ in 0..3 {
+        assert!(
+            !owner
+                .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+                .await
+                .unwrap(),
+            "the failed check holds the merge"
+        );
+    }
+
+    assert!(logs.named("stage_check_finished").is_empty());
+    let holds: Vec<_> = logs
+        .named("checks_decided")
+        .into_iter()
+        .filter(|row| row.get("outcome").map(String::as_str) == Some("stage_limit_held"))
+        .collect();
+    assert_eq!(holds.len(), 1, "{holds:?}");
+    assert_eq!(holds[0].get("task").cloned(), Some(lead.task.to_string()));
+    assert_eq!(holds[0].get("commit").map(String::as_str), Some(tip.as_str()));
+}
