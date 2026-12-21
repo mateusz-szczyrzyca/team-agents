@@ -842,7 +842,7 @@ file for this repository and two short examples, for a TypeScript project and fo
 **What goes in it.** The `[repo]` table holds the keys of `[repos.<repo>]`: `base_branch`, `gate`,
 `gate_timeout_minutes`, `publication`, `size_exclude` and `build_dirs`. Beside it go `[repo.checks]` (the checks
 before a review: test, code and protected paths, versioned crates, worker paths and checklist), `[repo.release]` (the
-release notes file, the notes fragment and the tags for `publication = "per-item"`), and `[repo.prompts]` (the
+release notes file, the notes fragment and the tags for `publication = "per-item"`), `[repo.stages]` (the checks for the four stages of a pull request: before PR published, after PR published, before PR merged, after PR merged), and `[repo.prompts]` (the
 repository's own rules texts). The project sections may set only the keys that concern one repository: `[limits]` —
 `round_minutes`, `lead_shift_minutes`, `idle_team_minutes`, `idle_team_restarts`, `idle_run_minutes`, `max_turns`,
 `turn_limit_resumes`, `wake_ups_per_message` and `share_answer_minutes`; `[workers]` — every key except `judge_last`
@@ -850,6 +850,18 @@ and `poor_percent`; `[replacement]` — every key except `agents`, `limit_retrie
 `[security]` — `check`, `paths` and `document`; every key of `[review]`, `[merge]`, `[publish]`, `[plan]`, `[split]`,
 `[findings]`, `[commit_reminder]` and `[serena]`; `[session] max_context`; `[restart] session`; and
 `[investigations] answer_minutes`.
+
+### `[repo.stages]`
+
+Optional table that lists checks for four stages of a pull request. Each stage is a command with a name and a timeout, judged by its exit code.
+
+Each stage (`before_pr_published`, `after_pr_published`, `before_pr_merged`, `after_pr_merged`) is a table of arrays of stage checks. Each stage check has:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `name` | string | the name of the check, unique within its stage |
+| `run` | array of strings | the command and its arguments, one array element each |
+| `timeout_minutes` | positive integer | the timeout in minutes; `0` disables the check |
 
 In `[repo.prompts]`, `developer_rules` and `reviewer_rules` are bare file names under `rules/<repo>/`. The developer
 text replaces the built-in developer rules for the repository's developer roles, investigators and security checker;

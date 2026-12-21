@@ -43,7 +43,7 @@ The old `agents.conf` (a Bash file) is not read, converted or kept compatible. T
 
 A repository may have a rules file, `AGENTS_HOME/rules/<repo>.toml`, where `<repo>` is a `[repos.<repo>]` table of
 `agents.toml`; it is optional, a home without `rules/` behaves as before, and it holds only the project keys of
-[`rules-keys.md`](rules-keys.md) (`[repo]`, `[repo.checks]`, `[repo.release]` and `[repo.prompts]` for
+[`rules-keys.md`](rules-keys.md) (`[repo]`, `[repo.checks]`, `[repo.release]`, `[repo.stages]` and `[repo.prompts]` for
 `[repos.<repo>]`). `Config::for_repos` validates both files strictly, refuses unknown, machine-wide, twice-set or
 invalid keys naming `rules/<repo>.toml` and the key, and returns global and per-repository effective configs. The
 daemon reads the rules files at its start with `agents.toml`; a change takes effect when the daemon is restarted. It
@@ -54,7 +54,7 @@ refused like `agents.toml`.
 
 In the tables of this page, a key whose meaning names `rules/<repo>.toml` is a project key. A key of a project
 section (`[limits]`, `[review]`, …) may be set in `agents.toml` and in the repository's rules file, where the rules
-file overrides the same key of `agents.toml`. A key of `[repo]` (`[repo.checks]`, `[repo.release]` and
+file overrides the same key of `agents.toml`. A key of `[repo]` (`[repo.checks]`, `[repo.release]`, `[repo.stages]` and
 `[repo.prompts]`) must be set in one file or the other, not both: a `[repo]` key that `[repos.<repo>]` (or its
 `checks`, `release` or `prompts` table) also sets is refused as "set in two places". A key without that note may be
 set in `agents.toml` only.
@@ -745,6 +745,24 @@ notes with the actual PR number. It removes the fragment and pushes this release
 advances, the harness restores the fragment and repeats the release against the new base. See
 [Versions and WhatsNew in the per-item mode](../README.long.md#versions-and-whatsnew-in-the-per-item-mode) for the
 fragment format and conflict handling.
+
+### `[repos.NAME.stages]`
+
+Optional table that lists checks for four stages of a pull request. Each stage is a command with a name and a timeout, judged by its exit code.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `before_pr_published` | table | a command to run before the PR is published; may be set in `agents.toml` or `[repo.stages]` of `rules/<repo>.toml`, not both |
+| `after_pr_published` | table | a command to run after the PR is published; may be set in `agents.toml` or `[repo.stages]` of `rules/<repo>.toml`, not both |
+| `before_pr_merged` | table | a command to run before the PR is merged; may be set in `agents.toml` or `[repo.stages]` of `rules/<repo>.toml`, not both |
+| `after_pr_merged` | table | a command to run after the PR is merged; may be set in `agents.toml` or `[repo.stages]` of `rules/<repo>.toml`, not both |
+
+Each stage table has the following keys:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `command` | array of strings | the command and its arguments, one array element each |
+| `timeout_minutes` | positive integer | the timeout in minutes; `0` disables the check |
 
 ### `[disk]`
 
