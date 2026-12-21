@@ -290,8 +290,7 @@ impl HistoryLayer {
             Err(error) => {
                 // A record without a time cannot be stored: it is told on `stderr`, with why it is not in the history.
                 self.write_plain_stderr(&format!(
-                    "{} {module} event={event} message={message:?} fields={fields:?} (not in the history: {error})",
-                    level
+                    "{level} {module} event={event} message={message:?} fields={fields:?} (not in the history: {error})"
                 ));
                 return;
             }
