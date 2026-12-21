@@ -442,11 +442,12 @@ A daemon killed with SIGKILL leaves its runs alive, because they are separate pr
 
 - **What it runs.** `agent gate` sends the worktree's gate to the daemon's gate service. The command is
   `[repos.NAME] gate`; in this repository it is `make gate`: fmt, clippy `-D warnings`, the tests under the
-  machine's test lock, and the docs.
+  machine's test lock, and the docs. After it passes, the `[repo.stages] before_pr_published` checks run in the
+  same checkout, each with its own timeout; the first failure or timeout fails the gate and is named in its summary.
 - **The record.** It is written to `gate.json` and keeps the commit, the result and whether the tree was clean.
   A gate that changes the tree or moves HEAD is recorded **not clean** (`gate_dirty_tree`) and does not count.
-- **No useless reruns.** On a clean tree at the same head, with the same command, a gate that passed, or failed
-  twice in a row, is not run again; a pass of another task of the same team on the same commit with the same command answers it too.
+- **No useless reruns.** On a clean tree at the same head, with the same command and `before_pr_published` checks, a gate that passed, or failed
+  twice in a row, is not run again; a pass of another task of the same team on the same commit with the same command and checks answers it too.
   The reply says "gate: not run again" (`gate_reused`).
 - **The test lock.** The daemon runs a gate with `TEST_LOCK_WAIT=1`: a gate that finds the test lock held waits in
   line for it. A gate still refused by a busy test lock exits 75. It is recorded as failed, but it does not count

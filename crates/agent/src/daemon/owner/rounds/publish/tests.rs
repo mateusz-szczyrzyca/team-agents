@@ -1131,6 +1131,7 @@ fn passed_gate_on(fixture: &GitFixture, tip: &CommitId) -> agent_core::state::Ga
             finished_at: "2026-12-05T10:00:00Z".parse().unwrap(),
             outcome: agent_core::state::GateOutcome::Passed,
             log: AbsolutePath::from_str(fixture.dir.path().join("gate.log").to_str().unwrap()).unwrap(),
+            check: None,
         },
     }
 }

@@ -2826,6 +2826,7 @@ mod tests {
                 exit_code: std::num::NonZeroI32::new(2).unwrap(),
             },
             log: "/home/u/agents/tasks/task-1/gate.log".parse().unwrap(),
+            check: None,
         });
 
         let value = serde_json::to_value(&item).unwrap();

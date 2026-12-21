@@ -167,6 +167,7 @@ session = "new"
 # round_minutes = 90
 
 # Checks the harness runs at four stages of a pull request (a command judged by its exit code; 0 = passed).
+# Only before_pr_published runs today, inside the gate; the other three stages are read and validated but do not run yet.
 # [repo.stages]
 # before_pr_published = [{ name = "spell", run = ["sh", "tools/spell.sh"], timeout_minutes = 5 }]
 # after_pr_published = [{ name = "links", run = ["sh", "tools/links.sh"] }]

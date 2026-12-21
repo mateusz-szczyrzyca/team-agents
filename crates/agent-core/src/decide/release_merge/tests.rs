@@ -38,6 +38,7 @@ fn gate(head: &CommitId, outcome: GateOutcome) -> GateResult {
         finished_at: Timestamp::from_str("2026-11-16T10:00:00Z").expect("a valid timestamp"),
         outcome,
         log: AbsolutePath::from_str("/home/tasks/t/gate-1.log").expect("a valid path"),
+        check: None,
     }
 }
 

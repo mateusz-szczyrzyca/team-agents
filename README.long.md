@@ -864,7 +864,12 @@ has:
 | `run` | array of strings | the command and its arguments, one array element each |
 | `timeout_minutes` | integer | 1 to 240 minutes; 10 when absent |
 
-In this version the configuration reads and validates the checks; they do not run yet.
+The `before_pr_published` checks run inside every gate, after the repository's gate command passed and in the
+same verification checkout, each with its own `timeout_minutes`. Each check's output is appended to the gate log
+after the line `== before_pr_published check <name> ==`. The first failed or timed-out check ends the gate: the
+gate is recorded as failed (with that exit code) or timed out, the failed check is named in its summary
+(`failed in before_pr_published check spell (exit 3) at 26b65de`), and the later checks do not run. A gate asked
+again with other checks is not reused. The other three stages are read and validated, but do not run yet.
 
 In `[repo.prompts]`, `developer_rules` and `reviewer_rules` are bare file names under `rules/<repo>/`. The developer
 text replaces the built-in developer rules for the repository's developer roles, investigators and security checker;
@@ -3288,7 +3293,7 @@ the same order. A single wait longer than 90 minutes is stopped and recorded as 
 the busy lock had refused it (exit 75): it ran no check and is not a failure of the commit. Only `tools/test-lock.sh` itself holds the lock, not the
 commands it runs, so a process a test leaves behind does not keep it once the gate is over; stopping or pausing the task stops its gate too. A holder of the test lock is taken for hung — its test run stopped and the lock taken over by the next in line — only when it is alive past `TEST_LOCK_STALE_MIN` minutes (default 10) *and* its process group has used no CPU for `TEST_LOCK_IDLE_SEC` seconds (default 60), or when it is past `TEST_LOCK_MAX_MIN` minutes (default 30), whatever it does; a gate that is slow under the load of other teams but works is left alone. The CPU is sampled by whoever asks for the lock, into `<lock file>.progress`, and the stop message says why: `no CPU for <n> s` or `past <m> min`. A holder that runs in another PID namespace — a gate inside the daemon's container — is never stopped from here: the caller names it and waits for the holder to end, because its process-group number means nothing on this side. A waiter is kept in line by an `flock` on its place file, not by a PID, so a waiter that runs in another PID namespace is not dropped either. A test run of a branch whose `tools/test-lock.sh` predates this (it judges waiters and holders by PID) still excludes the others by the `flock` on the lock file, but it judges a holder of another PID namespace by its PID: it can drop a waiter of the container's place or, once the holder looks stale, signal the container holder's process-group number. Update the branch (merge the base branch) before its gates run beside the daemon's container. The result is recorded with the pinned commit
 and whether the live tree was clean before the gate and the verification tree stayed clean, in `records/<task>/gate.json` and the task's activity log, and the full output is
-in `tasks/<task>/gate-<n>.log`. That log contains only the command’s output. The first line `agent gate` prints names this log first, and the record only as the harness's copy that a run cannot read: a sandboxed run cannot read `records/`, and when its shell cuts the command short it waits for the log's line that says the steps passed or failed instead of asking for the gate again. A companion
+in `tasks/<task>/gate-<n>.log`. That log contains the command’s output, followed, when `[repo.stages]` sets `before_pr_published` checks and the command passed, by each check’s output under the line `== before_pr_published check <name> ==`. The first line `agent gate` prints names this log first, and the record only as the harness's copy that a run cannot read: a sandboxed run cannot read `records/`, and when its shell cuts the command short it waits for the log's line that says the steps passed or failed instead of asking for the gate again. A companion
 `gate-<n>.verification.json` records the judged `head` and `sandbox` mode (`writes` or `off`) without changing the
 strict `gate.json` format; reused results retain their original mode. Missing companions on old gates mean the mode
 is unknown. The daemon also logs sandboxed gates as `sandbox_applied`; private wrapper diagnostics are kept outside
@@ -3299,15 +3304,15 @@ that waits for its own gate is never cut by the watchdog. The command succeeds f
 failure, a timeout and a refusal. The command says first where the result is recorded: a model CLI cuts a shell command that runs long (the Bash tool of Claude Code has a time limit, in minutes, and a gate may take 30) while the gate goes on, and the agent uses the command's reported result; full sandbox mode cannot read the protected record. When a gate ends after the run that asked for it, the harness wakes the team member or coordinator with the result (on failure, or on a pass after `STATUS: SLEEPING`); a reviewer or investigator is not woken.
 
 A gate is not run again when its answer is already known. When the tree is clean, `HEAD` is the commit of the task's
-last gate and the gate command has not changed, a gate that passed there is answered with that pass, and one that failed
+last gate and the gate command and its `before_pr_published` checks have not changed, a gate that passed there is answered with that pass, and one that failed
 there twice in a row is answered with its last failure: the command says the same as that gate did, the new
 `gate-<n>.log` holds that gate's output and ends with a line `gate: not run again: ...` that says why and what to do (for
 a failure: fix the cause and commit, or, when the failure is not caused by the change, say so in the questions file; once
 the human answers a question of the task, the next gate runs, and a failure before that answer is not answered with
 again: the failures count from 1 after the answer). A pass is shared between the tasks of a team: when the last gate of another task of the same team
-passed on the same commit with the same command, a gate asked on a clean tree at that commit is answered with that pass,
+passed on the same commit with the same command and checks, a gate asked on a clean tree at that commit is answered with that pass,
 and its last line names the task whose gate ran (`... in the gate of task <task> ...`); a failure is answered only to
-the task whose gate failed. A gate that the busy test lock still refused (a gate command that does not wait in line exits with 75 and says "another tests are running now") ran no check and does not count: it is neither a failure nor a pass of the commit, it does not reset the count of the failures before it, and the next gate runs. A new commit, a changed tree or a changed command runs the gate again. The daemon logs each such
+the task whose gate failed. A gate that the busy test lock still refused (a gate command that does not wait in line exits with 75 and says "another tests are running now") ran no check and does not count: it is neither a failure nor a pass of the commit, it does not reset the count of the failures before it, and the next gate runs. A new commit, a changed tree, a changed command or changed checks runs the gate again. The daemon logs each such
 answer as `checks_decided` with `outcome` `gate_reused`, the `head`, `from_task` (the task whose pass it repeats, empty
 for the task's own gate), the `gate` it repeats (`passed`, `failed` or
 `timed_out`) and the `failures` in a row. The daemon remembers the last gates in memory only: after a restart of the

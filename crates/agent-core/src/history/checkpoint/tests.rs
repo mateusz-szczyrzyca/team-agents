@@ -436,6 +436,7 @@ fn the_gate_a_second_opinion_that_ended_a_control_and_a_reminder_leave_no_checkp
                     finished_at: at,
                     outcome: crate::state::GateOutcome::Passed,
                     log: "/tmp/gate.log".parse().unwrap(),
+                    check: None,
                 },
             },
         },

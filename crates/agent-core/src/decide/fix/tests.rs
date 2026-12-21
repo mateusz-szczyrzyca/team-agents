@@ -204,6 +204,7 @@ fn current_fix_uses_base_gate_request_time_instead_of_the_original_approval() {
             finished_at: at(29),
             outcome: GateOutcome::TimedOut,
             log: "/tmp/example-gate.log".parse().unwrap(),
+            check: None,
         },
         at(30),
     );

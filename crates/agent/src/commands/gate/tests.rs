@@ -34,6 +34,7 @@ fn record(tree: GateTree, outcome: GateOutcome, log: &Path) -> GateRecord {
             finished_at: "2026-11-13T09:30:00Z".parse().unwrap(),
             outcome,
             log: AbsolutePath::from_str(log.to_str().unwrap()).unwrap(),
+            check: None,
         },
     }
 }

@@ -624,6 +624,7 @@ fn passed_record(daemon: &Daemon, head: CommitId) -> GateRecord {
             finished_at: at(30 * 60),
             outcome: GateOutcome::Passed,
             log: AbsolutePath::from_str(daemon.home.root().join("gate-1.log").to_str().unwrap()).unwrap(),
+            check: None,
         },
     }
 }

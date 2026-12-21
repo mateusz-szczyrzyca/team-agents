@@ -31,6 +31,7 @@ async fn measured_sections_are_written_from_records_and_only_a_same_head_failure
             finished_at: "2026-11-19T09:30:00Z".parse().unwrap(),
             outcome: GateOutcome::Passed,
             log: "/tmp/tasks/task-1/gate-2.log".parse().unwrap(),
+            check: None,
         },
     };
     let mut previous = gate.clone();
@@ -120,6 +121,7 @@ async fn measured_sections_in_formats_gate_finished_time_in_the_daemon_zone() {
             finished_at: "2026-11-19T09:30:00Z".parse().unwrap(),
             outcome: GateOutcome::Passed,
             log: "/tmp/tasks/task-1/gate-2.log".parse().unwrap(),
+            check: None,
         },
     };
     let east = Zone::Fixed(time::UtcOffset::from_hms(1, 0, 0).expect("valid"));

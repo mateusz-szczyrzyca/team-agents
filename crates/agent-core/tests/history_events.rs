@@ -74,6 +74,7 @@ mod history_events {
                     finished_at: world::at(9),
                     outcome: GateOutcome::Passed,
                     log: "/tmp/gate.log".parse().unwrap(),
+                    check: None,
                 },
             },
         }

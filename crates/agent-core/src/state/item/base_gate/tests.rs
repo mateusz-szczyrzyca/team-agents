@@ -38,6 +38,7 @@ fn failed() -> GateResult {
             exit_code: NonZeroI32::new(1).unwrap(),
         },
         log: "/tmp/example-gate.log".parse().unwrap(),
+        check: None,
     }
 }
 
