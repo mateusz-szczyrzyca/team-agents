@@ -11,7 +11,7 @@ const COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const LOG: &str = "/srv/agents/tasks/task-1/stage-1.log";
 const FINISHED_AT: &str = "2026-11-19T09:30:00Z";
 
-fn record_value(stage: &str, outcome: &str, exit_code: serde_json::Value) -> serde_json::Value {
+fn record_value(stage: &str, outcome: &str, exit_code: &serde_json::Value) -> serde_json::Value {
     json!({
         "stage": stage,
         "check": "spell",
@@ -94,7 +94,7 @@ fn stage_check_records_keep_all_stages_and_outcomes_in_snake_case() {
     ];
 
     for (stage, stage_text, outcome, outcome_text, exit_code_json, exit_code) in cases {
-        let value = record_value(stage_text, outcome_text, exit_code_json);
+        let value = record_value(stage_text, outcome_text, &exit_code_json);
 
         let record: StageCheckRecord = serde_json::from_value(value.clone()).unwrap();
 
@@ -111,7 +111,7 @@ fn stage_check_records_keep_all_stages_and_outcomes_in_snake_case() {
 
 #[test]
 fn stage_check_record_rejects_unknown_fields_missing_fields_and_unknown_outcomes() {
-    let valid = record_value("before_pr_published", "passed", json!(0));
+    let valid = record_value("before_pr_published", "passed", &json!(0));
 
     let mut unknown_field = valid.clone();
     unknown_field["extra"] = json!(true);
@@ -137,7 +137,7 @@ fn stage_check_record_refuses_mismatched_outcome_and_exit_code() {
     ];
 
     for (outcome, exit_code) in cases {
-        let value = record_value("after_pr_merged", outcome, exit_code);
+        let value = record_value("after_pr_merged", outcome, &exit_code);
         assert_refused::<StageCheckRecord>(&value);
     }
 }
