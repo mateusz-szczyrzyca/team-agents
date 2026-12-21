@@ -30,7 +30,7 @@ pub(crate) use opinions::OpinionDaemonError;
 pub(crate) use responses::ResponseTextError;
 mod reviewers;
 mod security;
-pub(super) mod stages;
+mod stages;
 mod stuck;
 mod verdicts;
 mod waiting;
