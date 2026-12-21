@@ -265,6 +265,7 @@ fn a_gate_event_without_rounds_that_fails_to_write_is_noted_in_the_rounds_of_its
                     finished_at: at(2000, 0),
                     outcome: GateOutcome::Passed,
                     log: "/tmp/gate-1.log".parse().unwrap(),
+                    check: None,
                 },
             },
         },

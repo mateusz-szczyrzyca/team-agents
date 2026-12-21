@@ -51,6 +51,7 @@ async fn a_gate_completed_during_the_git_read_uses_its_new_record() {
             finished_at: at(2),
             outcome: GateOutcome::Passed,
             log: daemon.home.root().join("gate.log").to_str().unwrap().parse().unwrap(),
+            check: None,
         },
     };
     let (completed, answer) = oneshot::channel();

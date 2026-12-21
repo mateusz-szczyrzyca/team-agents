@@ -28,6 +28,7 @@ mod task_files {
                 finished_at: "2026-11-13T09:30:00Z".parse().unwrap(),
                 outcome: GateOutcome::Passed,
                 log: AbsolutePath::from_str("/x/gate-1.log").unwrap(),
+                check: None,
             },
         }
     }

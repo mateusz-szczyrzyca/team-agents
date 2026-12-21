@@ -87,7 +87,10 @@ after a pull request is opened or a fix pass is pushed), `before_pr_merged` (rig
 to 40 characters of `a-z`, `0-9` and `-`, starting with a letter or digit, unique within its stage), `run` (a command
 line like `[repo] gate`, judged by its exit code; 0 passes) and `timeout_minutes` (1 to 240, default 10). An unknown
 key of `[repo.stages]` or of a check is refused naming `rules/<repo>.toml` and the key. A stage left out has no
-checks. In this version the configuration reads and validates the checks; they do not run yet.
+checks. The `before_pr_published` checks run inside every gate after `[repo] gate` passes, in the same verification
+checkout, each with its own `timeout_minutes`; the first failed or timed-out check fails the gate and is named in its
+summary, and a gate asked again with other checks is not reused. The other three stages are read and validated, but do
+not run yet.
 
 The daemon's global configuration has each `[repo]` laid over `[repos.<repo>]`, and the effective configuration of a
 repository also has its project sections; `Settings::config_for` returns the effective configuration of one repository.

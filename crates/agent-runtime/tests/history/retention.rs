@@ -309,6 +309,7 @@ fn retention_refuses_a_gate_parent_symlink_and_keeps_the_round_atomic() {
                         finished_at: at(2000, 0),
                         outcome: GateOutcome::Passed,
                         log: gate.to_str().unwrap().parse().unwrap(),
+                        check: None,
                     },
                 },
             },

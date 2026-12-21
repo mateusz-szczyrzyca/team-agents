@@ -708,7 +708,8 @@ Removing a task removes its protected records too.
 - **Activity** — what a run did, in its activity log, and what the human did to the task (`{"kind":"control","action":"pause","by":{"kind":"cli"}}`, and an `info` line for an answer); the state keeps only how a run began and ended.
 - **Review reports, gate output** — in files; the state keeps their verdicts and paths. A gate run is in
   `tasks/<task>/gate-<n>.log` (its output) and `records/<task>/gate.json`, the task's last **gate record**
-  `{"tree":"clean"|"not_clean","result":{head, finished_at, outcome, log}}`: the daemon's own record of the run, which says
+  `{"tree":"clean"|"not_clean","result":{head, finished_at, outcome, check?, log}}` (`check` names the failed or timed-out
+  `before_pr_published` check and is omitted when absent; records without it still load): the daemon's own record of the run, which says
   whether the tree was clean at the start and at the end of the command (a changed or untracked file, a moved `HEAD`, or a
   merge waiting to be committed, is not). Only a `passed` on
   a `clean` tree is a pass of `head`. The previous record, in the same format, is retained in optional

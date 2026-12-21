@@ -945,6 +945,7 @@ fn failed_gate_record(tree: &Path, tip: &agent_core::state::CommitId) -> agent_c
                 exit_code: std::num::NonZeroI32::new(1).unwrap(),
             },
             log: agent_core::config::AbsolutePath::from_str(tree.join("gate.log").to_str().unwrap()).unwrap(),
+            check: None,
         },
     }
 }

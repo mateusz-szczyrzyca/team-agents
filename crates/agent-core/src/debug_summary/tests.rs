@@ -118,6 +118,7 @@ fn sample_input() -> SummaryInput {
                     finished_at: ts("2026-11-17T19:50:00Z"),
                     outcome: GateOutcome::Passed,
                     log: "/tmp/gate.log".parse::<AbsolutePath>().expect("valid path"),
+                    check: None,
                 },
             }),
             recent_output_tails: vec!["Gate passed with zero findings".to_owned()],

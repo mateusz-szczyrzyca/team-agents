@@ -19,6 +19,7 @@ fn gate() -> GateRecord {
             finished_at: "2026-11-17T12:00:00Z".parse().unwrap(),
             outcome: GateOutcome::Passed,
             log: "/tmp/gate.log".parse().unwrap(),
+            check: None,
         },
     }
 }

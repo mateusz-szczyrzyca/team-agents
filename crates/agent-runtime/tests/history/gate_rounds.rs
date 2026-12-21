@@ -23,6 +23,7 @@ fn gate_of(world: &super::support::World, task: &agent_core::ids::TaskId) -> Rec
                     finished_at: at(2000, 0),
                     outcome: GateOutcome::Passed,
                     log: "/tmp/gate-1.log".parse().unwrap(),
+                    check: None,
                 },
             },
         },

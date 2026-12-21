@@ -17,6 +17,7 @@ fn record(head: char, outcome: GateOutcome, tree: GateTree) -> GateRecord {
             finished_at: Timestamp::from_str("2026-11-16T10:00:00Z").unwrap(),
             outcome,
             log: AbsolutePath::from_str("/home/tasks/t/gate-1.log").unwrap(),
+            check: None,
         },
     }
 }

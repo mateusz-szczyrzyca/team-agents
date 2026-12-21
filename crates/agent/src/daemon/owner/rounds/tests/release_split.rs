@@ -222,6 +222,7 @@ fn failed_gate_on(tree: &Path, tip: &CommitId) -> GateRecord {
                 exit_code: std::num::NonZeroI32::new(1).unwrap(),
             },
             log: AbsolutePath::from_str(tree.join("gate.log").to_str().unwrap()).unwrap(),
+            check: None,
         },
     }
 }

@@ -209,6 +209,7 @@ async fn a_creation_record_does_not_change_the_answer_outside_the_hosted_bus() {
             finished_at: "2026-12-10T12:00:00Z".parse().unwrap(),
             outcome: agent_core::state::GateOutcome::Passed,
             log: home.task_dir(&task).join("gate.log").to_str().unwrap().parse().unwrap(),
+            check: None,
         },
     };
     fs::create_dir_all(home.records_dir(&task)).unwrap();
@@ -297,6 +298,7 @@ async fn a_clean_gitlink_is_accepted_outside_the_hosted_bus_before_and_after_cap
             finished_at: "2026-12-10T12:00:00Z".parse().unwrap(),
             outcome: agent_core::state::GateOutcome::Passed,
             log: home.task_dir(&task).join("gate.log").to_str().unwrap().parse().unwrap(),
+            check: None,
         },
     };
     fs::create_dir_all(home.records_dir(&task)).unwrap();

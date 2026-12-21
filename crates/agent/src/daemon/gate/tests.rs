@@ -55,6 +55,16 @@ fn sh(script: &str) -> CommandLine {
     CommandLine::try_from(vec!["sh".to_owned(), "-c".to_owned(), script.to_owned()]).unwrap()
 }
 
+/// A `before_pr_published` check that runs `script` with `sh`.
+fn stage_check(name: &str, script: &str) -> agent_core::config::StageCheck {
+    serde_json::from_value(serde_json::json!({
+        "name": name,
+        "run": ["sh", "-c", script],
+        "timeout_minutes": 1,
+    }))
+    .expect("a stage check")
+}
+
 /// Whether the process is gone: not in the process table, or a zombie that only waits to be reaped.
 fn is_gone(pid: i32) -> bool {
     let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
@@ -206,6 +216,7 @@ impl Rig {
             role,
             worktree: abs(&self.home.worktree_dir(&repo(), &task(n))),
             command: sh(script),
+            checks: Vec::new(),
             timeout,
             answered_at,
             cancel: self.shutdown.child_token(),
@@ -215,9 +226,35 @@ impl Rig {
         (job, answer)
     }
 
+    /// A job of task `n` that runs `script`, then `checks` in order.
+    fn job_with_checks(
+        &self,
+        n: u32,
+        script: &str,
+        timeout: Duration,
+        checks: Vec<agent_core::config::StageCheck>,
+    ) -> (GateJob, Answer) {
+        let (mut job, answer) = self.job(n, script, timeout);
+        job.checks = checks;
+        (job, answer)
+    }
+
     /// Asks for a gate of task `n` that runs `script`.
     fn ask(&self, n: u32, script: &str, timeout: Duration) -> Answer {
         let (job, answer) = self.job(n, script, timeout);
+        self.queue.enqueue(job).unwrap();
+        answer
+    }
+
+    /// Asks for a gate of task `n` that runs `script`, then `checks` in order.
+    fn ask_with_checks(
+        &self,
+        n: u32,
+        script: &str,
+        timeout: Duration,
+        checks: Vec<agent_core::config::StageCheck>,
+    ) -> Answer {
+        let (job, answer) = self.job_with_checks(n, script, timeout, checks);
         self.queue.enqueue(job).unwrap();
         answer
     }
@@ -329,6 +366,207 @@ async fn a_gate_that_fails_is_recorded_with_its_exit_code_and_does_not_count_as_
         std::fs::read_to_string(record.result.log.as_path()).unwrap(),
         "broken\n",
         "the standard error is in the log too"
+    );
+}
+
+#[tokio::test]
+async fn the_checks_before_publishing_run_after_a_passing_gate_command_in_its_checkout() {
+    let mut rig = Rig::new().await;
+    rig.worktree(1);
+    rig.start();
+    let checks = vec![
+        stage_check("first", "cat gate-marker; echo first-output"),
+        stage_check("second", "cat gate-marker; echo second-output"),
+    ];
+
+    let record =
+        recorded(rig.ask_with_checks(1, "echo gate-output; echo gate-marker > gate-marker", LONG, checks)).await;
+
+    assert_eq!(record.result.outcome, GateOutcome::Passed);
+    assert_eq!(record.result.check, None);
+    assert_eq!(
+        std::fs::read_to_string(record.result.log.as_path()).unwrap(),
+        "gate-output\n\
+         == before_pr_published check first ==\n\
+         gate-marker\n\
+         first-output\n\
+         == before_pr_published check second ==\n\
+         gate-marker\n\
+         second-output\n"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_check_before_publishing_fails_the_gate_and_is_named() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.start();
+    let third_ran = rig.home.root().join("third-ran");
+    let checks = vec![
+        stage_check("first", "echo first-output"),
+        stage_check("spell", "echo spell-output; exit 3"),
+        stage_check("third", &format!("touch {third_ran:?}")),
+    ];
+
+    let record = recorded(rig.ask_with_checks(1, "echo gate-output", LONG, checks)).await;
+
+    assert_eq!(
+        record.result.outcome,
+        GateOutcome::Failed {
+            exit_code: std::num::NonZeroI32::new(3).unwrap()
+        }
+    );
+    assert_eq!(
+        record.result.check.as_ref().map(agent_core::config::CheckName::as_str),
+        Some("spell")
+    );
+    let head: String = record.result.head.as_str().chars().take(7).collect();
+    assert_eq!(
+        record.summary(),
+        format!("failed in before_pr_published check spell (exit 3) at {head}")
+    );
+    assert_eq!(
+        std::fs::read_to_string(record.result.log.as_path()).unwrap(),
+        "gate-output\n\
+         == before_pr_published check first ==\n\
+         first-output\n\
+         == before_pr_published check spell ==\n\
+         spell-output\n"
+    );
+    assert!(!third_ran.exists(), "the check after the failed one must not run");
+}
+
+#[tokio::test]
+async fn a_failing_gate_command_runs_no_check_before_publishing() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.start();
+    let check_ran = rig.home.root().join("check-ran");
+    let checks = vec![stage_check("spell", &format!("touch {check_ran:?}"))];
+
+    let record = recorded(rig.ask_with_checks(1, "echo gate-output; exit 2", LONG, checks)).await;
+
+    assert_eq!(
+        record.result.outcome,
+        GateOutcome::Failed {
+            exit_code: std::num::NonZeroI32::new(2).unwrap()
+        }
+    );
+    assert_eq!(record.result.check, None);
+    assert!(!check_ran.exists(), "a failed gate command runs no check");
+    assert_eq!(
+        std::fs::read_to_string(record.result.log.as_path()).unwrap(),
+        "gate-output\n"
+    );
+}
+
+#[tokio::test]
+async fn a_timed_out_check_before_publishing_is_recorded_and_stops_later_checks() {
+    let rig = Rig::new().await;
+    rig.worktree(1);
+    let checks = vec![
+        stage_check("slow", "sleep 90"),
+        stage_check("second", "echo second-output"),
+    ];
+    let (job, answer) = rig.job_with_checks(1, "echo gate-output", LONG, checks);
+    let mut service = Service::new(rig.parts());
+
+    service.serve(job).await;
+    let record = match tokio::time::timeout(Duration::from_secs(120), answer)
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        Ok(Reply::GateRecorded { record }) => record,
+        other => panic!("a record was expected: {other:?}"),
+    };
+
+    assert_eq!(record.result.outcome, GateOutcome::TimedOut);
+    assert_eq!(
+        record.result.check.as_ref().map(agent_core::config::CheckName::as_str),
+        Some("slow")
+    );
+    let head: String = record.result.head.as_str().chars().take(7).collect();
+    assert_eq!(
+        record.summary(),
+        format!("timed out in before_pr_published check slow at {head}")
+    );
+    assert_eq!(
+        std::fs::read_to_string(record.result.log.as_path()).unwrap(),
+        "gate-output\n\
+         == before_pr_published check slow ==\n"
+    );
+}
+
+#[tokio::test]
+async fn a_gate_with_other_checks_is_not_reused() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.start();
+    let count = rig.home.root().join("count");
+    let script = counted(&count, "echo all passed");
+
+    let first = recorded(rig.ask_with_checks(1, &script, LONG, vec![stage_check("first", "true")])).await;
+    let second = recorded(rig.ask_with_checks(1, &script, LONG, vec![stage_check("second", "true")])).await;
+
+    assert_eq!(first.result.outcome, GateOutcome::Passed);
+    assert_eq!(
+        runs(&count),
+        2,
+        "a gate whose job has other checks than the last gate is not reused"
+    );
+    assert!(!told(&second).contains("not run again"), "{}", told(&second));
+
+    let again = recorded(rig.ask_with_checks(1, &script, LONG, vec![stage_check("second", "true")])).await;
+
+    assert_eq!(runs(&count), 2, "a gate with the same checks is reused");
+    assert!(told(&again).contains("not run again"), "{}", told(&again));
+}
+
+#[tokio::test]
+async fn a_check_named_list_runs_with_the_nextest_census_and_the_sandbox() {
+    if !sandbox_runs_here() {
+        return;
+    }
+    let mut rig = Rig::new().await;
+    let config = agent_core::config::Config::from_toml_str(
+        "[agents.codex]\ncli='codex'\n[tiers]\nnormal=['codex']\n[verify]\ncensus='nextest'\n",
+    )
+    .unwrap();
+    rig.verify = *config.verify();
+    census_cargo(&mut rig);
+    let worktree = rig.worktree(1);
+    std::fs::write(
+        worktree.join("census.json"),
+        r#"{"rust-suites":{"fixture":{"testcases":{"a":{"ignored":false}}}}}"#,
+    )
+    .unwrap();
+    git(&worktree, &["add", "census.json"]);
+    git(&worktree, &["commit", "-qm", "Add census fixture"]);
+    rig.start();
+    let checks = vec![stage_check("list", "echo list-output")];
+
+    let record = recorded(rig.ask_with_checks(
+        1,
+        "printf 'Summary [0.1s] 1 tests run: 1 passed, 0 skipped\\n'",
+        LONG,
+        checks,
+    ))
+    .await;
+
+    assert_eq!(record.result.outcome, GateOutcome::Passed);
+    assert_eq!(record.result.check, None);
+    assert_eq!(
+        std::fs::read_to_string(record.result.log.as_path()).unwrap(),
+        "Summary [0.1s] 1 tests run: 1 passed, 0 skipped\n\
+         == before_pr_published check list ==\n\
+         list-output\n"
     );
 }
 
@@ -611,6 +849,7 @@ async fn a_gate_command_that_cannot_be_started_refuses_the_gate() {
             role: Role::Solo,
             worktree: abs(&rig.home.worktree_dir(&repo(), &task(1))),
             command: CommandLine::try_from(vec!["/nonexistent/gate".to_owned()]).unwrap(),
+            checks: Vec::new(),
             timeout: LONG,
             answered_at: None,
             cancel: rig.shutdown.child_token(),
@@ -641,6 +880,7 @@ async fn a_sandboxed_gate_whose_wrapper_is_missing_is_refused_at_once_and_names_
             role: Role::Solo,
             worktree: abs(&rig.home.worktree_dir(&repo(), &task(1))),
             command: CommandLine::try_from(vec!["/bin/true".to_owned()]).unwrap(),
+            checks: Vec::new(),
             timeout: LONG,
             answered_at: None,
             cancel: rig.shutdown.child_token(),
@@ -1478,6 +1718,41 @@ async fn a_gate_that_failed_twice_on_a_commit_is_not_run_a_third_time_and_says_w
         "{told}"
     );
     assert_eq!(rig.saved_record(1), third);
+}
+
+#[tokio::test]
+async fn a_check_that_exits_with_the_busy_lock_code_is_reused_as_a_failure() {
+    let mut rig = Rig::new().await;
+    // This fixture writes its counter outside the verification checkout.
+    rig.without_sandbox();
+    rig.worktree(1);
+    rig.start();
+    let count = rig.home.root().join("count");
+    let script = counted(&count, "echo gate-output");
+    let checks = vec![stage_check("lock-busy", "exit 75")];
+
+    let first = recorded(rig.ask_with_checks(1, &script, LONG, checks.clone())).await;
+    let second = recorded(rig.ask_with_checks(1, &script, LONG, checks.clone())).await;
+    let third = recorded(rig.ask_with_checks(1, &script, LONG, checks)).await;
+
+    let busy = GateOutcome::Failed {
+        exit_code: NonZeroI32::new(LOCK_BUSY_EXIT).unwrap(),
+    };
+    assert_eq!(first.result.outcome, busy);
+    assert_eq!(
+        first.result.check.as_ref().map(agent_core::config::CheckName::as_str),
+        Some("lock-busy")
+    );
+    assert_eq!(
+        runs(&count),
+        2,
+        "two failures settle the commit and the third gate is reused"
+    );
+    assert_eq!(second.result.outcome, busy);
+    assert_eq!(third.result.outcome, busy);
+    assert_eq!(third.result.check, second.result.check);
+    assert_eq!(third.result.finished_at, second.result.finished_at);
+    assert!(told(&third).contains("not run again"), "{}", told(&third));
 }
 
 #[tokio::test]

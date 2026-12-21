@@ -1330,24 +1330,28 @@ shutting down"). If git cannot read the worktree after the command ran, nothing 
 `internal` with the log's name. The owner keeps one token per task for its gates, whether the run that asked for the gate is still going or
 not (a gate outlives its run: the agent may finish while the gate waits), and cancels it when the human stops or pauses the
 task. An exit code of 0 is `passed`; any other code `failed` with that code, and a signal `failed` with 128 plus its
-number. The worktree is read again when the command and its group have ended: a gate that changed a tracked file, left
+number. After the gate command passed, the repository's `[repo.stages] before_pr_published` checks run in the same
+verification checkout, in order, each with its own `timeout_minutes`; each check appends its output to the gate log
+after the line `== before_pr_published check <name> ==`, and the first failed or timed-out check ends the gate with that
+outcome and is recorded in `check`. The worktree is read again when the command and its group have ended: a gate that changed a tracked file, left
 an untracked one or moved `HEAD` (a commit, a reset) is recorded **not clean** too, at the commit it started from — the
 commit does not hold what the gate passed. The files a gate leaves must therefore be ignored by git (`target/`, `build/`).
 
 **The record.** `GateRecord` is `{tree, result}`: whether the tree was `clean` or `not_clean`, and the `GateResult`
-(`head`, `finished_at`, `outcome`, `log`). The last record of a task is saved in `tasks/<task>/gate.json` (a temporary file
+(`head`, `finished_at`, `outcome`, optional `check`, `log`). `check` names the failed or timed-out `before_pr_published`
+check and is omitted when the gate command itself decided the outcome; old records without it still load. The last record of a task is saved in `tasks/<task>/gate.json` (a temporary file
 and a rename: a reader sees a whole record or none), told to the subscribers (`gate_finished`) and written to the task's
 activity log. **Only a pass on a clean tree is a pass of the commit** (`GateRecord::counts_as_pass`): the gate on a
 tree that is not clean says nothing about `head`. The record is the result the autopilot reads ("Pull requests, reviews and the merge"); an agent's word for
 it counts for nothing.
 
 **A gate asked again** (`Service::reusable`). The service remembers, per task and while it runs, the last gate that gated
-its commit (clean before and after): its commit, its command, its record and how many gates failed in a row there. A gate
-asked when the tree is clean at that commit with that command is not run when that gate passed, or when it failed
+its commit (clean before and after): its commit, its command, its `before_pr_published` checks, its record and how many gates failed in a row there. A gate
+asked when the tree is clean at that commit with that command and those checks is not run when that gate passed, or when it failed
 `FAILED_RUNS_PER_COMMIT` (2) times in a row — one failure may be a flaky test and runs once more, so the harness's
 `GateStep::Retry` still runs after a lead's single failure. The client is answered with that record, under a log of its own
 holding that gate's output and a last line `gate: not run again: ...` that says why and what to do. When the task's own last
-gate does not answer it, the last gate of another task of the same team that **passed** at the same commit with the same command does: the
+gate does not answer it, the last gate of another task of the same team that **passed** at the same commit with the same command and checks does: the
 verification checkout of a commit is the same for every task, so its pass holds for all of them; the note names that task,
 and the pass becomes the asking task's last gate. A failure is never answered across tasks, and separate teams and solo agents each gate for themselves. The record is saved and
 told as any gate's, the history keeps only the gates that ran, and the answer is logged `checks_decided` with `outcome`
