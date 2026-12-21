@@ -869,7 +869,17 @@ same verification checkout, each with its own `timeout_minutes`. Each check's ou
 after the line `== before_pr_published check <name> ==`. The first failed or timed-out check ends the gate: the
 gate is recorded as failed (with that exit code) or timed out, the failed check is named in its summary
 (`failed in before_pr_published check spell (exit 3) at 26b65de`), and the later checks do not run. A gate asked
-again with other checks is not reused. The other three stages are read and validated, but do not run yet.
+again with other checks is not reused.
+
+The `after_pr_merged` checks run right after the harness merges a pull request, on the merge commit, in one
+verification checkout of their own, with the gate's sandbox and each check's own `timeout_minutes`. The output of
+each check is in `tasks/<lead>/stage-<n>.log` (`<n>` counts from 1 for each task), and every finished check is
+recorded in `records/<lead>/stages.json` with its stage, its name, the commit it judged, its outcome (`passed`,
+`failed` or `timed_out`), its exit code (absent when the check timed out), the file with its output and the time it
+finished; a check that has a record at the same commit is not run again. A failed or timed-out check is told to the
+human once, in a notification naming the check, the pull request and the team; the merge stays as it is and nothing
+is undone. A repository that lists no `after_pr_merged` check merges as before. The `after_pr_published` and
+`before_pr_merged` stages are read and validated, but do not run yet.
 
 In `[repo.prompts]`, `developer_rules` and `reviewer_rules` are bare file names under `rules/<repo>/`. The developer
 text replaces the built-in developer rules for the repository's developer roles, investigators and security checker;
@@ -2550,9 +2560,11 @@ if you need to downgrade.
 With a `github_token` in `secrets.toml` the daemon runs the autopilot: when an item's branch has a green gate it opens the pull
 request, `[review] min_first_full_reviews` investigators from outside the team review it (default `2`). The harness publishes
 the passing gated commit directly to the pull request branch without switching worktree branches; agents do not switch
-branches in their worktree. All their approvals merge it and start the next item. A pull request merged on GitHub by
-a human while in review or during a fix pass also completes its items, closes their rounds as merged, and announces
-the merge. Other in-progress items of the same team also close with that pull request when their exact branch
+branches in their worktree. All their approvals merge it and start the next item. When the repository's rules file
+lists `after_pr_merged` checks, they run on the merge commit right after that merge; a failed or timed-out check is
+told to the human once and nothing is undone (see [`[repo.stages]`](#rules-of-a-project)). A pull request merged on
+GitHub by a human while in review or during a fix pass also completes its items, closes their rounds as merged, and
+announces the merge. Other in-progress items of the same team also close with that pull request when their exact branch
 commits are now ancestors of the base through a merge. Their rounds close as merged without another round or pull
 request. An untouched branch at a fork point on the base's first-parent history stays in progress. A pull request
 closed on GitHub without being merged is left in its phase. Before publishing a fix,
