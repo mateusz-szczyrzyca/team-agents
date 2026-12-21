@@ -13,6 +13,7 @@ use std::time::SystemTime;
 
 use crate::daemon::pr::description::RequestWithSummary;
 use agent_core::config::PublicationMode;
+use agent_core::config::StageName;
 use agent_core::config::default_size_exclude;
 use agent_core::ids::{AgentName, BranchName, ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
@@ -823,6 +824,7 @@ impl Owner {
 
     /// Publishes the branches of `team_id` that are ready: its pull requests are opened or updated, and its items go in
     /// review.
+    #[expect(clippy::too_many_lines, reason = "the publication steps run in order")]
     pub(super) async fn publish_branches(
         &mut self,
         pulls: &Pulls,
@@ -886,6 +888,14 @@ impl Owner {
                     if self.record_publication(team_id, &publication, &published, look)? {
                         self.note_reviewed(&lead, &published.pr.branch, &published.gated).await;
                     }
+                    self.start_stage(
+                        team_id,
+                        &lead,
+                        published.pr.number,
+                        StageName::AfterPrPublished,
+                        Some(&published.gated),
+                    )
+                    .await;
                 }
                 Ok(Attempt::Held(held)) => {
                     self.watch.retry_at.remove(&key);

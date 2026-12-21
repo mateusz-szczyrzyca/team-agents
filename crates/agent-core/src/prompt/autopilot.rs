@@ -96,6 +96,8 @@ pub enum AutopilotPrompt {
     PrBodyChecks,
     /// The comment that tells the reviewers a fix pass updated the pull request.
     PrUpdate,
+    /// The finding of one failed stage check, given to the fixer.
+    StageFinding,
     /// Measured pull request size.
     PrSize,
     /// Task-authored path allowances used by this round.
@@ -368,6 +370,7 @@ impl AutopilotPrompt {
         Self::PrBodyExpected,
         Self::PrBodyChecks,
         Self::PrUpdate,
+        Self::StageFinding,
         Self::PrSize,
         Self::PrAllowedBeforehand,
         Self::PrUnpushedBase,
@@ -572,6 +575,7 @@ impl AutopilotPrompt {
             Self::PrBodyExpected => "harness/pr/body-expected.md",
             Self::PrBodyChecks => "harness/pr/body-checks.md",
             Self::PrUpdate => "harness/pr/update.md",
+            Self::StageFinding => "harness/pr/stage-finding.md",
             Self::PrSize => "harness/pr/size.md",
             Self::PrAllowedBeforehand => "harness/pr/allowed-beforehand.md",
             Self::PrUnpushedBase => "harness/pr/unpushed-base.md",
@@ -743,6 +747,7 @@ impl AutopilotPrompt {
             | Self::SoloWake => &[],
             Self::SecurityRequest => &["pr", "head", "base", "document", "item"],
             Self::SecurityQuestion => &["task", "pr", "head", "agent", "verdict", "findings"],
+            Self::StageFinding => &["stage", "check", "commit", "outcome", "tail"],
             Self::SecurityVerdictMissing => &["problem"],
             Self::ReviewFixNoCommit => &["branch", "tip", "sent", "limit"],
             Self::ReviewFixNoCommitReason => &["tip"],

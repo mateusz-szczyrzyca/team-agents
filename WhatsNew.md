@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.414.0 · agent-core 0.345.0 — 21.12.2026 — PR #1077
+
+### New features
+- [agent] [agent-core] The checks of `[repo.stages] after_pr_published` run on each tip pushed to a pull request, while it is reviewed; the merge waits for them at the approved tip, and a failed check sends the round to a fix pass with the check's output as its finding.
+
 ## agent 0.413.0 · agent-core 0.344.0 · agent-runtime 0.284.0 — 21.12.2026 — PR #1076
 
 ### Enhancements

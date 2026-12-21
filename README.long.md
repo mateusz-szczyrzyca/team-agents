@@ -881,8 +881,11 @@ a merge in the last 24 hours that lack a record. Every recorded check is also lo
 `stage_check_finished` (`info` when it passed, `warn` otherwise) with the team, the task, its stage, its name, the
 commit it judged, its outcome, its exit code and its log file, so `agent log` and the history show it. A failed or
 timed-out check is told to the human once, in a notification naming the check, the pull request and the team; the merge stays as it is and nothing
-is undone. A repository that lists no `after_pr_merged` check merges as before. The `after_pr_published` and
-`before_pr_merged` stages are read and validated, but do not run yet.
+is undone. A repository that lists no `after_pr_merged` check merges as before. The `after_pr_published` checks run
+on each pushed tip, the merge waits for them at the approved tip, and a failed check sends the round to a fix pass.
+When the fix-pass limit of the item is reached, a failed check holds the merge and the daemon logs `checks_decided` with `outcome = "stage_limit_held"` once for
+each task and tip, at info level (the human is not asked yet: that question follows in a later part of this change); the merge goes on only when the
+checks pass at that tip. `before_pr_merged` does not run yet.
 
 In `[repo.prompts]`, `developer_rules` and `reviewer_rules` are bare file names under `rules/<repo>/`. The developer
 text replaces the built-in developer rules for the repository's developer roles, investigators and security checker;
