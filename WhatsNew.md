@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.409.0 · agent-runtime 0.281.0 — 21.12.2026 — PR #1067
+
+### Enhancements
+- [agent] [agent-runtime] A member or worker stopped because it has no round of its own yet (its item waits for another to be merged) no longer calls you: the notice is still written to the notifications directory, but the notification command is not run for it. A stop that names the rounds a run was to work for still calls you.
+
 ## agent 0.408.0 — 21.12.2026 — PR #1064
 
 ### Bug fixes

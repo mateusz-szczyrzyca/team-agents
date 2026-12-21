@@ -240,17 +240,31 @@ impl Notifier {
     /// [`NotifyError::Command`] and [`NotifyError::CommandFailed`] when the file is written and the command is not
     /// run, or fails.
     pub async fn notify(&self, at: Timestamp, notification: &Notification) -> Result<PathBuf, NotifyError> {
-        let directory = self.directory.clone();
-        // A file name without the colons of the time.
-        let stamp = at.to_string().replace(':', "");
-        let content = format!("{}\n{}", notification.title, notification.body);
-        let file = tokio::task::spawn_blocking(move || write_notification(&directory, &stamp, content.as_bytes()))
-            .await
-            .map_err(|source| NotifyError::Worker { source })??;
+        let file = self.file(at, notification).await?;
         if let Some(command_line) = &self.command {
             self.run_command(command_line, &file).await?;
         }
         Ok(file)
+    }
+
+    /// Writes `notification` to its file like [`Notifier::notify`] but runs no notification command: a record of a
+    /// normal event that must not call the human.
+    ///
+    /// # Errors
+    /// As [`Notifier::notify`] for the file.
+    pub async fn notify_filed_only(&self, at: Timestamp, notification: &Notification) -> Result<PathBuf, NotifyError> {
+        self.file(at, notification).await
+    }
+
+    /// Writes `notification` to a new file of the notification directory, named by `at`, and returns its path.
+    async fn file(&self, at: Timestamp, notification: &Notification) -> Result<PathBuf, NotifyError> {
+        let directory = self.directory.clone();
+        // A file name without the colons of the time.
+        let stamp = at.to_string().replace(':', "");
+        let content = format!("{}\n{}", notification.title, notification.body);
+        tokio::task::spawn_blocking(move || write_notification(&directory, &stamp, content.as_bytes()))
+            .await
+            .map_err(|source| NotifyError::Worker { source })?
     }
 
     /// Runs `line` with `file` as its last argument and the secrets in its environment.
@@ -632,6 +646,21 @@ mod tests {
             record,
             format!("extra-argument|{}|{SECRET}|{}", file.display(), notes.display())
         );
+    }
+
+    // Rule: a notification filed only is written as a file, and the command is not run for it (the human, 21.12.2026).
+    #[tokio::test]
+    async fn a_notification_filed_only_is_written_and_its_command_is_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let notifier = notifier(dir.path(), Some(recording_command(dir.path())));
+
+        let file = notifier
+            .notify_filed_only(at(), &notification("Run", "body"))
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Run\nbody");
+        assert!(!dir.path().join("record").exists());
     }
 
     // Rule: a command that fails leaves the file and is reported with it; what it said is cut and has no secret.

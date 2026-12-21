@@ -346,7 +346,9 @@ impl Owner {
     }
 
     /// Tells the human that the run of `task` was stopped: the notice for its rounds, or the one for a run with no
-    /// round of its own. A notice that cannot be made is logged and dropped.
+    /// round of its own. The second is only filed, not pushed: it is the normal wait of a member or a worker whose item
+    /// is still to come, was delivered or was taken by the lead (the human, 21.12.2026). A notice that cannot be made is
+    /// logged and dropped.
     pub(super) async fn tell_outside_round(&mut self, task: &TaskId, team: &TeamId, agent: &str, rounds: &[RoundId]) {
         let rendered = outside_round_notice(task, team, agent, rounds)
             .map_err(|error| error.to_string())
@@ -359,7 +361,11 @@ impl Owner {
         match rendered {
             Ok(text) => {
                 let (title, body) = text.split_once('\n').unwrap_or((text.as_str(), ""));
-                self.deliver(title, body, "run outside a round notice").await;
+                if rounds.is_empty() {
+                    self.deliver_filed_only(title, body, "run outside a round notice").await;
+                } else {
+                    self.deliver(title, body, "run outside a round notice").await;
+                }
             }
             Err(error) => tracing::warn!(
                 event = LogEvent::NotificationFailed.as_str(),
