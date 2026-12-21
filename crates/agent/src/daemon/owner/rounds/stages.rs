@@ -4,6 +4,7 @@
 
 use super::super::removal::checkout_of;
 use super::publish::Site;
+use super::stage_questions::Held;
 use super::{AutopilotNotice, Lead, Owner, OwnerError, Pulls};
 use crate::daemon::gate::{StageCheckJob, StageJob, StageNotQueued};
 use crate::daemon::merge::count;
@@ -19,7 +20,7 @@ use agent_core::protocol::{EventKind, Failure, FailureKind};
 use agent_core::review_findings::{Finding, Report, Severity};
 use agent_core::state::{
     CommitId, Completion, ItemPhase, PrNumber, PullRequest, Review, ReviewOutcome, StageCheckOutcome, StageCheckRecord,
-    Team, Timestamp,
+    StageQuestionState, Team, Timestamp,
 };
 use agent_core::status::{ItemStatus, ReviewVerdict};
 use agent_runtime::history::Reader;
@@ -84,9 +85,10 @@ pub(in crate::daemon::owner) struct StageAnswer {
 enum StageSendBack {
     /// The item went back to its team as a new fix pass.
     Started,
-    /// The item cannot go back to fix: its fix passes are spent, or no member of the team can take the fix pass. The
-    /// merge waits either way, and the log says which.
+    /// The item cannot go back to fix: its fix passes are spent. The human is asked then.
     Limit,
+    /// No member of the team can take the fix pass. The merge waits, and the human is not asked.
+    NoMember,
 }
 
 /// How many bytes from the end of a failed check's log its finding reads.
@@ -487,6 +489,9 @@ impl Owner {
         if failed.is_empty() {
             return Ok(true);
         }
+        if let Some(question) = self.stage_question_at(&lead.task, &tip) {
+            return Ok(question.state == StageQuestionState::Allowed);
+        }
         let site = Site { pulls, team, lead };
         self.send_back_stage_failures(&site, pr, items, &tip, &failed, look)
             .await?;
@@ -536,7 +541,7 @@ impl Owner {
             findings,
             answers: Vec::new(),
         };
-        let (started, waiting) = self.send_back_stage_items(team, lead, pr, items, &report)?;
+        let (started, held) = self.send_back_stage_items(team, lead, pr, items, &report)?;
         if !started.is_empty() {
             look.changed = true;
             for id in started {
@@ -551,13 +556,29 @@ impl Owner {
             self.look_at(team);
             return Ok(());
         }
-        if waiting {
-            self.note_stage_limit_held(team, lead, pr, tip, failed);
+        match held {
+            Some(StageSendBack::Limit) => {
+                let now = Timestamp::now(&self.parts.clock)?;
+                let held = Held {
+                    team,
+                    lead,
+                    pr,
+                    items,
+                    tip,
+                    failed,
+                    report: &report,
+                };
+                self.ask_stage_question(pulls, &held, now).await?;
+                self.note_stage_limit_held(team, lead, pr, tip, failed);
+            }
+            Some(StageSendBack::NoMember) => self.note_stage_limit_held(team, lead, pr, tip, failed),
+            Some(StageSendBack::Started) | None => {}
         }
         Ok(())
     }
 
-    /// Sends the approved items `items` back to fix `report`; returns the started items and whether any waits.
+    /// Sends the approved items `items` back to fix `report`; returns the started items and the outcome that held
+    /// the others, the fix-pass limit before no member.
     fn send_back_stage_items(
         &mut self,
         team: &TeamId,
@@ -565,15 +586,20 @@ impl Owner {
         pr: &PullRequest,
         items: &[ItemId],
         report: &Report,
-    ) -> Result<(Vec<ItemId>, bool), OwnerError> {
-        let (mut started, mut waiting) = (Vec::new(), false);
+    ) -> Result<(Vec<ItemId>, Option<StageSendBack>), OwnerError> {
+        let (mut started, mut held) = (Vec::new(), None);
         for id in items {
             match self.send_back_for_stage(team, *id, lead, pr, report)? {
                 StageSendBack::Started => started.push(*id),
-                StageSendBack::Limit => waiting = true,
+                StageSendBack::Limit => held = Some(StageSendBack::Limit),
+                StageSendBack::NoMember => {
+                    if held.is_none() {
+                        held = Some(StageSendBack::NoMember);
+                    }
+                }
             }
         }
-        Ok((started, waiting))
+        Ok((started, held))
     }
 
     /// Logs once for each task and approved tip that its failed `after_pr_published` checks hold the merge at the
@@ -630,7 +656,7 @@ impl Owner {
             return Ok(StageSendBack::Limit);
         }
         let Some((assignee, branch)) = self.fix_assignment(team, id, pr)? else {
-            return Ok(StageSendBack::Limit);
+            return Ok(StageSendBack::NoMember);
         };
         let review = Review {
             reviewer: "stage".parse()?,
