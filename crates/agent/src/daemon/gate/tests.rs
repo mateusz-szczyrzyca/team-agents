@@ -469,14 +469,21 @@ async fn a_timed_out_check_before_publishing_is_recorded_and_stops_later_checks(
     let rig = Rig::new().await;
     rig.worktree(1);
     let checks = vec![
-        stage_check("slow", "sleep 4"),
+        stage_check("slow", "sleep 90"),
         stage_check("second", "echo second-output"),
     ];
     let (job, answer) = rig.job_with_checks(1, "echo gate-output", LONG, checks);
-    let mut service = Service::new(rig.parts()).with_check_timeout(Duration::from_millis(100));
+    let service = Service::new(rig.parts());
 
     service.serve(job).await;
-    let record = recorded(answer).await;
+    let record = match tokio::time::timeout(Duration::from_secs(120), answer)
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        Ok(Reply::GateRecorded { record }) => record,
+        other => panic!("a record was expected: {other:?}"),
+    };
 
     assert_eq!(record.result.outcome, GateOutcome::TimedOut);
     assert_eq!(
