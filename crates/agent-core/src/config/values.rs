@@ -96,6 +96,9 @@ pub enum ValueRule {
     /// The name starts with a digit.
     #[error("it must not start with a digit")]
     StartsWithDigit,
+    /// The name starts with `-`.
+    #[error("it must not start with '-'")]
+    StartsWithHyphen,
     /// The login starts or ends with `-`.
     #[error("it must not start or end with '-'")]
     HyphenAtEdge,

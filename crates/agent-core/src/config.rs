@@ -43,10 +43,10 @@ mod prompts;
 mod review_count;
 mod rules;
 mod sandbox;
-mod stages;
 mod secrets;
 #[cfg(test)]
 mod serena;
+mod stages;
 mod values;
 mod verify;
 
@@ -563,6 +563,9 @@ struct RawRepoConfig {
     /// See [`RepoConfig::build_dirs`].
     #[serde(default = "default_build_dirs")]
     build_dirs: Vec<RepoPath>,
+    /// See [`RepoConfig::stages`]; `Some` when the table sets `stages`, which only a rules file may do.
+    #[serde(default)]
+    stages: Option<Stages>,
 }
 
 /// `[repos.NAME.checks]` as the file has it: the three lists of [`Checks`] and the switch of the early refusal.
@@ -649,7 +652,7 @@ impl TryFrom<RawRepoConfig> for RepoConfig {
             worker_paths,
             prompts: raw.prompts,
             build_dirs: raw.build_dirs,
-            stages: Stages::default(),
+            stages: raw.stages.unwrap_or_default(),
         })
     }
 }
@@ -1853,6 +1856,16 @@ struct RawConfig {
 }
 
 impl RawConfig {
+    /// Refuses a `stages` table in `[repos.<repo>]` of `agents.toml`: the stage checks are set only in the rules file.
+    fn refuse_repo_stages(&self) -> Result<(), ConfigError> {
+        for (repo, config) in &self.repos {
+            if config.stages.is_some() {
+                return Err(stages_only_in_rules(repo.as_str()));
+            }
+        }
+        Ok(())
+    }
+
     /// Checks the lists against the agents and the investigators; the first rule broken is the error. Checked in
     /// this order: `normal`, then `workers`, name by name, for a name that is no agent or is listed twice; a name in
     /// both lists; an agent in no list; a name that is both an agent and an investigator.
@@ -1954,6 +1967,29 @@ impl RawConfig {
             repository_configs: RepositoryConfigs::default(),
         })
     }
+}
+
+/// The refusal of a `stages` table in `agents.toml`: the stage checks are set only in the rules file.
+fn stages_only_in_rules(repo: &str) -> ConfigError {
+    ConfigError::Parse(<toml::de::Error as serde::de::Error>::custom(format!(
+        "the checks of the stages are set only in rules/{repo}.toml"
+    )))
+}
+
+/// Refuses a `stages` table in `[repos.<repo>]` of `agents.toml`: the stage checks are set only in the rules file.
+pub(super) fn refuse_repo_stages(table: &toml::Table) -> Result<(), ConfigError> {
+    let Some(repos) = table.get("repos").and_then(toml::Value::as_table) else {
+        return Ok(());
+    };
+    for (repo, value) in repos {
+        let Some(repo_table) = value.as_table() else {
+            continue;
+        };
+        if repo_table.contains_key("stages") {
+            return Err(stages_only_in_rules(repo));
+        }
+    }
+    Ok(())
 }
 
 /// Checks that every repository has the keys required after the rules overlay and builds its [`RepoConfig`].
@@ -2164,9 +2200,9 @@ impl Config {
                 max: MAX_CONFIG_BYTES,
             });
         }
-        toml::from_str::<RawConfig>(text)
-            .map_err(ConfigError::Parse)?
-            .validate()
+        let raw = toml::from_str::<RawConfig>(text).map_err(ConfigError::Parse)?;
+        raw.refuse_repo_stages()?;
+        raw.validate()
     }
 
     /// Parses `agents.toml` and lays the rules file of each repository over it.
