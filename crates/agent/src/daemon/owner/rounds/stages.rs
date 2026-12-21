@@ -1,8 +1,10 @@
 //! The `[repo.stages] after_pr_merged` checks: queued on the gate service's stage lane right after a successful merge,
 //! and the human told once for each failed or timed-out check.
 
-use std::collections::{HashMap, HashSet};
-
+use super::super::removal::checkout_of;
+use super::{AutopilotNotice, Lead, Owner, OwnerError};
+use crate::daemon::gate::{StageCheckJob, StageJob, StageNotQueued};
+use crate::daemon::pr::publisher_of_pr;
 use agent_core::config::{AbsolutePath, StageName};
 use agent_core::history::{HistoryEvent, Record};
 use agent_core::ids::{TaskId, TeamId};
@@ -12,15 +14,9 @@ use agent_core::protocol::{Failure, FailureKind};
 use agent_core::state::{
     CommitId, Completion, ItemPhase, PrNumber, PullRequest, StageCheckOutcome, StageCheckRecord, Team, Timestamp,
 };
-use agent_runtime::history::Reader;
-use agent_runtime::process::error_chain;
+use agent_runtime::{history::Reader, process::error_chain};
+use std::collections::{HashMap, HashSet};
 use tokio::sync::oneshot;
-
-use super::super::removal::checkout_of;
-use super::{AutopilotNotice, Lead, Owner, OwnerError};
-use crate::daemon::gate::{StageCheckJob, StageJob, StageNotQueued};
-use crate::daemon::pr::publisher_of_pr;
-
 /// How long after a merge a daemon restart still re-queues the after-merge checks a restart cut.
 const AFTER_MERGE_RECOVERY_WINDOW: time::Duration = time::Duration::hours(24);
 
@@ -318,6 +314,9 @@ impl Owner {
         pr: PrNumber,
         records: &[StageCheckRecord],
     ) -> Result<(), OwnerError> {
+        if records.iter().all(|record| record.outcome == StageCheckOutcome::Passed) {
+            return Ok(());
+        }
         let now = Timestamp::now(&self.parts.clock)?;
         let Some(pulls) = self.pulls.clone() else {
             tracing::warn!(
