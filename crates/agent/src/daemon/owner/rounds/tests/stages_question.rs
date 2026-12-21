@@ -399,7 +399,7 @@ async fn a_stage_question_survives_a_restart_and_keeps_the_security_verdict() {
 
 #[tokio::test]
 async fn a_refusal_given_before_a_restart_is_applied_once_after_it() {
-    let (daemon, mut owner, sinks, tip) = stage_owner(1, false).await;
+    let (daemon, owner, sinks, tip) = stage_owner(1, false).await;
     save_failed_check(&owner, &tip, "still broken\n").await;
     let team = team_id(0);
     let lead = owner.lead_of(&team).unwrap();
