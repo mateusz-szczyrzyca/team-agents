@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_core::config::{
-    AbsolutePath, Build, CommandLine, EnvName, InvalidValue, Program, StageCheck, Verify,
+    AbsolutePath, Build, CheckName, CommandLine, EnvName, InvalidValue, Program, StageCheck, Verify,
 };
 use agent_core::history::{EventRecord, HistoryEvent, LostCause, LostKind, Record};
 use agent_core::ids::{TaskId, TeamId};
@@ -640,6 +640,8 @@ struct LastGate {
     head: CommitId,
     /// The command it ran: a gate asked with another command (`agents.toml` changed) is run.
     command: CommandLine,
+    /// The `before_pr_published` checks it ran: a gate asked with other checks is run.
+    checks: Vec<StageCheck>,
     /// Its record, with the log of the gate that ran.
     record: GateRecord,
     /// How many gates ran and failed in a row on `head` with `command`, this one included; 0 when it passed.
@@ -959,7 +961,7 @@ impl Service {
             return self.reuse(job, reused).await;
         }
         let (log, log_text) = self.open_log(&job.task).await?;
-        let (mode, mut outcome, finished_at, after) = self
+        let (mode, mut outcome, check, finished_at, after) = self
             .run_verification_checkout(job, &before.head, &log, started_at.as_ref().ok().copied())
             .await?;
         if outcome == GateOutcome::Passed && self.task_git.check(&job.task).is_err() {
@@ -969,12 +971,7 @@ impl Service {
             };
         }
         if matches!(outcome, GateOutcome::TimedOut) {
-            tracing::warn!(
-                event = LogEvent::GateTimedOut.as_str(),
-                task = %job.task,
-                timeout_ms = u64::try_from(job.timeout.as_millis()).unwrap_or(u64::MAX),
-                "a gate timed out"
-            );
+            Self::warn_timed_out(job, check.as_ref());
         }
         let head = before.head.clone();
         let record = GateRecord {
@@ -984,7 +981,7 @@ impl Service {
                 finished_at,
                 outcome,
                 log: log_text,
-                check: None,
+                check,
             },
         };
         if matches!(record.tree, GateTree::NotClean) {
@@ -1039,6 +1036,7 @@ impl Service {
         (
             Option<agent_runtime::sandbox::SandboxMode>,
             GateOutcome,
+            Option<CheckName>,
             Timestamp,
             Inspected,
         ),
@@ -1049,9 +1047,9 @@ impl Service {
         let executed = self.execute_checkout(job, log, &checkout, started_at).await;
         let cleanup = checkout.close().await;
         match executed {
-            Ok((outcome, finished_at, after)) => {
+            Ok((outcome, check, finished_at, after)) => {
                 cleanup?;
-                Ok((mode, outcome, finished_at, after))
+                Ok((mode, outcome, check, finished_at, after))
             }
             Err(error) => {
                 if let Err(cleanup) = cleanup {
@@ -1155,7 +1153,7 @@ impl Service {
         log: &Path,
         checkout: &VerificationCheckout,
         started_at: Option<Timestamp>,
-    ) -> Result<(GateOutcome, Timestamp, Inspected), GateError> {
+    ) -> Result<(GateOutcome, Option<CheckName>, Timestamp, Inspected), GateError> {
         let listed = if self.verify.census() == agent_core::config::Census::Nextest {
             match self
                 .list_checkout(RunControl::of(job), checkout, &log.with_extension("list.log"))
@@ -1220,6 +1218,13 @@ impl Service {
                 tracing::warn!(event = LogEvent::TestCensusMismatch.as_str(), task = %job.task, listed = runnable, ran = ran, skipped = skipped, log = %log.display(), "gate test census mismatch");
             }
         }
+        let mut check = None;
+        if outcome == GateOutcome::Passed
+            && let Some((failed, failed_check)) = self.run_before_pr_published_checks(job, log, checkout).await?
+        {
+            outcome = failed;
+            check = Some(failed_check);
+        }
         let finished_at = Timestamp::now(&self.parts.clock)
             .inspect_err(|error| self.record_capture_loss_or_clock(job, started_at, error))?;
         let after_git = self.task_git.git(&job.task, checkout.checkout(), lookup_identity());
@@ -1238,7 +1243,56 @@ impl Service {
                 self.explain_refusals(job, log, &refused).await;
             }
         }
-        Ok((outcome, finished_at, after))
+        Ok((outcome, check, finished_at, after))
+    }
+
+    /// Runs the repository's `before_pr_published` checks in `checkout`, after the gate command passed, in order. Each
+    /// check appends its output to `log` under its header and has its own timeout; the first failed or timed-out check
+    /// stops the sequence and is returned with its outcome.
+    async fn run_before_pr_published_checks(
+        &self,
+        job: &GateJob,
+        log: &Path,
+        checkout: &VerificationCheckout,
+    ) -> Result<Option<(GateOutcome, CheckName)>, GateError> {
+        for stage_check in &job.checks {
+            let header = format!("== before_pr_published check {} ==\n", stage_check.name());
+            append_note(log, &header).await.map_err(|source| GateError::Log {
+                path: log.to_path_buf(),
+                source,
+            })?;
+            let spec = self.command_spec(
+                stage_check.run().program(),
+                stage_check.run().args().as_slice(),
+                checkout.checkout(),
+                log,
+            )?;
+            let run = RunControl {
+                timeout: stage_check.timeout().as_duration(),
+                cancel: &job.cancel,
+                lock_watch: None,
+            };
+            // A diagnostics file is created for each command of the sandboxed checkout.
+            let diagnostics = log.with_extension(format!("{}.log", stage_check.name()));
+            let captured = self.checkout_command(run, &diagnostics, checkout, spec).await?;
+            if captured.outcome != GateOutcome::Passed {
+                return Ok(Some((captured.outcome, stage_check.name().clone())));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Logs a timed-out gate warning with the timeout of the check that timed out, or of the gate command itself.
+    fn warn_timed_out(job: &GateJob, check: Option<&CheckName>) {
+        let timeout = check
+            .and_then(|name| job.checks.iter().find(|stage| stage.name() == name))
+            .map_or(job.timeout, |stage| stage.timeout().as_duration());
+        tracing::warn!(
+            event = LogEvent::GateTimedOut.as_str(),
+            task = %job.task,
+            timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            "a gate timed out"
+        );
     }
 
     /// Ends the log `log` of a failed sandboxed gate with the sandbox's contract, for the `steps` whose full log shows
@@ -1337,16 +1391,17 @@ impl Service {
     }
 
     /// The gate `job` is answered with without running, and the other task whose gate it was (`None` when it is
-    /// `job`'s own). The worktree must be clean at the commit that gate gated and the command the same. `job`'s own last
-    /// gate is used when it passed or failed there [`FAILED_RUNS_PER_COMMIT`] times in a row; otherwise the last gate of
-    /// another task of the same team is used only when it passed: the same commit and command give the same result in
-    /// its verification checkout, while a failure of another task is that task's to settle. Separate teams and solo
-    /// agents each gate for themselves.
+    /// `job`'s own). The worktree must be clean at the commit that gate gated, and the command and the
+    /// `before_pr_published` checks the same. `job`'s own last gate is used when it passed or failed there
+    /// [`FAILED_RUNS_PER_COMMIT`] times in a row; otherwise the last gate of another task of the same team is used only
+    /// when it passed: the same commit, command and checks give the same result in its verification checkout, while a
+    /// failure of another task is that task's to settle. Separate teams and solo agents each gate for themselves.
     fn reusable(&self, job: &GateJob, before: &Inspected, answered_at: Option<Timestamp>) -> Option<Reused> {
         if before.tree != GateTree::Clean {
             return None;
         }
-        let same = |last: &LastGate| last.head == before.head && last.command == job.command;
+        let same =
+            |last: &LastGate| last.head == before.head && last.command == job.command && last.checks == job.checks;
         if let Some(last) = self.last.get(&job.task).filter(|last| same(last)) {
             let settled = last.record.result.outcome == GateOutcome::Passed || last.failures >= FAILED_RUNS_PER_COMMIT;
             let allowed = answer_allows_reuse(last.record.result.outcome, answered_at, last.record.result.finished_at);
@@ -1383,6 +1438,7 @@ impl Service {
                 team: job.team.clone(),
                 head: record.result.head.clone(),
                 command: job.command.clone(),
+                checks: job.checks.clone(),
                 record: record.clone(),
                 failures: 0,
             },
@@ -1404,6 +1460,7 @@ impl Service {
                     Some(last)
                         if last.head == record.result.head
                             && last.command == job.command
+                            && last.checks == job.checks
                             && answer_allows_reuse(
                                 last.record.result.outcome,
                                 answered_at,
@@ -1422,6 +1479,7 @@ impl Service {
                 team: job.team.clone(),
                 head: record.result.head.clone(),
                 command: job.command.clone(),
+                checks: job.checks.clone(),
                 record: record.clone(),
                 failures,
             },

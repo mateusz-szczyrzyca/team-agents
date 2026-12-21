@@ -8,7 +8,7 @@
 use std::str::FromStr;
 use std::time::Duration;
 
-use agent_core::config::{AbsolutePath, CommandLine};
+use agent_core::config::{AbsolutePath, CommandLine, StageCheck, StageName};
 use agent_core::decide::gate_wake::{GateEnd, GateWakeText, TriageSetting, WorkerPool, text_for};
 use agent_core::decide::round_limit::HumanWait;
 use agent_core::ids::{TaskId, TeamId};
@@ -45,6 +45,8 @@ struct Planned {
     worktree: AbsolutePath,
     /// The repository's gate command.
     command: CommandLine,
+    /// The repository's `[repo.stages] before_pr_published` checks.
+    checks: Vec<StageCheck>,
     /// How long the command may run.
     timeout: Duration,
     /// The newest answer of the human to a question of the task, when one was answered.
@@ -91,7 +93,7 @@ impl Owner {
             role: planned.role,
             worktree: planned.worktree,
             command: planned.command,
-            checks: Vec::new(),
+            checks: planned.checks,
             timeout: planned.timeout,
             answered_at: planned.answered_at,
             reply: service_reply,
@@ -148,7 +150,7 @@ impl Owner {
             role: planned.role,
             worktree: planned.worktree,
             command: planned.command,
-            checks: Vec::new(),
+            checks: planned.checks,
             timeout: planned.timeout,
             answered_at: planned.answered_at,
             reply: service_reply,
@@ -364,7 +366,7 @@ impl Owner {
             .find_task(task)
             .ok_or_else(|| not_found(format!("there is no task {task}")))?;
         let repo = found.team.repo();
-        let configured = self.parts.settings.config.repo(repo).ok_or_else(|| Failure {
+        let configured = self.parts.settings.config_for(repo).repo(repo).ok_or_else(|| Failure {
             kind: FailureKind::Refused,
             message: format!("the repository {repo} of task {task} is not in agents.toml: there is no gate to run"),
         })?;
@@ -394,6 +396,7 @@ impl Owner {
             role: found.role,
             worktree,
             command: configured.gate.clone(),
+            checks: configured.stages().checks(StageName::BeforePrPublished).to_vec(),
             timeout: configured.gate_timeout_minutes.as_duration(),
             answered_at,
         })

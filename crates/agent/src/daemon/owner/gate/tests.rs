@@ -81,6 +81,24 @@ async fn a_gate_is_queued_with_the_gate_command_the_timeout_and_the_worktree_of_
 }
 
 #[tokio::test]
+async fn the_checks_before_publishing_are_queued_with_the_gate_from_the_rules_file() {
+    let daemon = Daemon::new(&solo_state(), None);
+    daemon.rules(
+        "[repo.stages]\nbefore_pr_published = [{ name = \"spell\", run = [\"sh\", \"tools/spell.sh\"], timeout_minutes = 5 }]\n",
+    );
+    let (mut owner, mut waiting) = queued_owner(&daemon).await;
+
+    ask(&mut owner, 1).await;
+
+    let job = waiting.try_recv().unwrap();
+    assert_eq!(job.checks.len(), 1);
+    let check = job.checks.first().expect("the check before publishing");
+    assert_eq!(check.name().as_str(), "spell");
+    assert_eq!(check.run().program().as_path().to_str(), Some("sh"));
+    assert_eq!(check.timeout().as_duration(), Duration::from_mins(5));
+}
+
+#[tokio::test]
 async fn the_timeout_of_the_gate_is_the_one_the_repository_configures() {
     let daemon = Daemon::new(&solo_state(), None);
     let text = std::fs::read_to_string(daemon.home.config_file()).unwrap().replace(
