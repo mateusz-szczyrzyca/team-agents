@@ -1179,15 +1179,23 @@ impl StateStore {
 
     /// Saves `records` as the stage check results of `task`, in the protected records directory
     /// ([`Home::records_dir`]), replacing the list before: written to a temporary file and renamed over
-    /// [`Home::stages_file`], so that a reader sees a whole list or none.
+    /// [`Home::stages_file`], so that a reader sees a whole list or none. A list longer than the read limit is
+    /// refused before the previous list is touched.
     ///
     /// # Errors
-    /// [`StoreError::RenderStagesRecord`], [`StoreError::CreateDir`], [`StoreError::WriteTemp`],
-    /// [`StoreError::Replace`], [`StoreError::SyncDir`] and [`StoreError::Worker`].
+    /// [`StoreError::RenderStagesRecord`], [`StoreError::StageRecordsTooLarge`], [`StoreError::CreateDir`],
+    /// [`StoreError::WriteTemp`], [`StoreError::Replace`], [`StoreError::SyncDir`] and [`StoreError::Worker`].
     pub async fn save_stage_records(&self, task: &TaskId, records: &[StageCheckRecord]) -> Result<(), StoreError> {
         let text = serde_json::to_vec_pretty(records).map_err(|source| StoreError::RenderStagesRecord { source })?;
         let dir = self.home.records_dir(task);
         let target = self.home.stages_file(task);
+        if text.len() > MAX_TASK_FILE_BYTES {
+            return Err(StoreError::StageRecordsTooLarge {
+                path: target,
+                bytes: text.len(),
+                limit: MAX_TASK_FILE_BYTES,
+            });
+        }
         let write_dir = dir.clone();
         let file = blocking(move || {
             create_dir(&write_dir)?;

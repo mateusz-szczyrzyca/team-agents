@@ -1,8 +1,9 @@
 //! The results of the checks of the pull-request stages, in `records/<task>/stages.json`.
 
 use std::num::NonZeroI32;
+use std::ops::Deref;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use super::values::{CommitId, Timestamp};
 use crate::config::{AbsolutePath, CheckName, StageName};
@@ -49,20 +50,27 @@ impl StageCheckResult {
     /// How this result is named in `stages.json` and in notifications.
     #[must_use]
     pub const fn outcome(self) -> StageCheckOutcome {
-        StageCheckOutcome::Passed
+        match self {
+            Self::Passed => StageCheckOutcome::Passed,
+            Self::Failed { .. } => StageCheckOutcome::Failed,
+            Self::TimedOut => StageCheckOutcome::TimedOut,
+        }
     }
 
     /// The command's exit code: `Some(0)` when it passed, the non-zero code when it failed, `None` when it timed out.
     #[must_use]
     pub const fn exit_code(self) -> Option<i32> {
-        None
+        match self {
+            Self::Passed => Some(0),
+            Self::Failed { exit_code } => Some(exit_code.get()),
+            Self::TimedOut => None,
+        }
     }
 }
 
-/// One finished check of a stage, as kept in `records/<task>/stages.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StageCheckRecord {
+/// The readable fields of a [`StageCheckRecord`], reached through [`Deref`] without a way to change them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StageCheckRecordView {
     /// The stage the check belongs to.
     pub stage: StageName,
     /// The check's name in its stage.
@@ -79,6 +87,17 @@ pub struct StageCheckRecord {
     pub finished_at: Timestamp,
 }
 
+/// One finished check of a stage, as kept in `records/<task>/stages.json`.
+///
+/// The result is validated through [`StageCheckResult`] when the record is built or read, so `outcome` and
+/// `exit_code` can never contradict each other.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "RawStageCheckRecord")]
+pub struct StageCheckRecord {
+    /// The validated fields, read through [`Deref`].
+    view: StageCheckRecordView,
+}
+
 impl StageCheckRecord {
     /// Builds a record from a validated result.
     #[must_use]
@@ -91,14 +110,89 @@ impl StageCheckRecord {
         finished_at: Timestamp,
     ) -> Self {
         Self {
+            view: StageCheckRecordView {
+                stage,
+                check,
+                commit,
+                outcome: result.outcome(),
+                exit_code: result.exit_code(),
+                log,
+                finished_at,
+            },
+        }
+    }
+}
+
+impl Deref for StageCheckRecord {
+    type Target = StageCheckRecordView;
+
+    fn deref(&self) -> &Self::Target {
+        &self.view
+    }
+}
+
+impl Serialize for StageCheckRecord {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        self.view.serialize(serializer)
+    }
+}
+
+/// The wire form of [`StageCheckRecord`] before its `(outcome, exit_code)` pair is validated.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawStageCheckRecord {
+    /// The stage the check belongs to.
+    stage: StageName,
+    /// The check's name in its stage.
+    check: CheckName,
+    /// The commit the check judged.
+    commit: CommitId,
+    /// How the check ended.
+    outcome: StageCheckOutcome,
+    /// The command's exit code as written in the file.
+    exit_code: Option<i32>,
+    /// The file with the check's output.
+    log: AbsolutePath,
+    /// When the check ended.
+    finished_at: Timestamp,
+}
+
+/// Why a raw record's `(outcome, exit_code)` pair is not a valid stage check result.
+#[derive(Debug, thiserror::Error)]
+#[error("outcome {outcome:?} cannot have exit code {exit_code:?}")]
+struct InvalidStageCheckResult {
+    /// The refused outcome.
+    outcome: StageCheckOutcome,
+    /// The refused exit code.
+    exit_code: Option<i32>,
+}
+
+impl TryFrom<RawStageCheckRecord> for StageCheckRecord {
+    type Error = InvalidStageCheckResult;
+
+    fn try_from(raw: RawStageCheckRecord) -> Result<Self, Self::Error> {
+        let RawStageCheckRecord {
             stage,
             check,
             commit,
-            outcome: result.outcome(),
-            exit_code: result.exit_code(),
+            outcome,
+            exit_code,
             log,
             finished_at,
-        }
+        } = raw;
+        let result = match (outcome, exit_code) {
+            (StageCheckOutcome::Passed, Some(0)) => StageCheckResult::Passed,
+            (StageCheckOutcome::Failed, Some(code)) => match NonZeroI32::new(code) {
+                Some(exit_code) => StageCheckResult::Failed { exit_code },
+                None => return Err(InvalidStageCheckResult { outcome, exit_code }),
+            },
+            (StageCheckOutcome::TimedOut, None) => StageCheckResult::TimedOut,
+            (outcome, exit_code) => return Err(InvalidStageCheckResult { outcome, exit_code }),
+        };
+        Ok(Self::new(stage, check, commit, result, log, finished_at))
     }
 }
 
