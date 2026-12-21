@@ -124,13 +124,6 @@ impl Notification {
     pub fn body(&self) -> &str {
         &self.body
     }
-
-    /// The same notification, written to its file without running the notification command: a record of a normal
-    /// event that the human need not be called for.
-    #[must_use]
-    pub fn filed_only(self) -> Self {
-        self
-    }
 }
 
 /// Why a notification could not be delivered.
@@ -247,17 +240,31 @@ impl Notifier {
     /// [`NotifyError::Command`] and [`NotifyError::CommandFailed`] when the file is written and the command is not
     /// run, or fails.
     pub async fn notify(&self, at: Timestamp, notification: &Notification) -> Result<PathBuf, NotifyError> {
-        let directory = self.directory.clone();
-        // A file name without the colons of the time.
-        let stamp = at.to_string().replace(':', "");
-        let content = format!("{}\n{}", notification.title, notification.body);
-        let file = tokio::task::spawn_blocking(move || write_notification(&directory, &stamp, content.as_bytes()))
-            .await
-            .map_err(|source| NotifyError::Worker { source })??;
+        let file = self.file(at, notification).await?;
         if let Some(command_line) = &self.command {
             self.run_command(command_line, &file).await?;
         }
         Ok(file)
+    }
+
+    /// Writes `notification` to its file like [`Notifier::notify`] but runs no notification command: a record of a
+    /// normal event that must not call the human.
+    ///
+    /// # Errors
+    /// As [`Notifier::notify`] for the file.
+    pub async fn notify_filed_only(&self, at: Timestamp, notification: &Notification) -> Result<PathBuf, NotifyError> {
+        self.file(at, notification).await
+    }
+
+    /// Writes `notification` to a new file of the notification directory, named by `at`, and returns its path.
+    async fn file(&self, at: Timestamp, notification: &Notification) -> Result<PathBuf, NotifyError> {
+        let directory = self.directory.clone();
+        // A file name without the colons of the time.
+        let stamp = at.to_string().replace(':', "");
+        let content = format!("{}\n{}", notification.title, notification.body);
+        tokio::task::spawn_blocking(move || write_notification(&directory, &stamp, content.as_bytes()))
+            .await
+            .map_err(|source| NotifyError::Worker { source })?
     }
 
     /// Runs `line` with `file` as its last argument and the secrets in its environment.
@@ -648,7 +655,7 @@ mod tests {
         let notifier = notifier(dir.path(), Some(recording_command(dir.path())));
 
         let file = notifier
-            .notify(at(), &notification("Run", "body").filed_only())
+            .notify_filed_only(at(), &notification("Run", "body"))
             .await
             .unwrap();
 
