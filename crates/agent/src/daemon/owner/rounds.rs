@@ -1587,3 +1587,7 @@ mod conflict_boundary_tests;
 #[cfg(test)]
 #[path = "rounds/tests/worker_quality.rs"]
 mod worker_quality_tests;
+
+#[cfg(test)]
+#[path = "rounds/tests/stages_after_merge.rs"]
+mod stages_after_merge_tests;
