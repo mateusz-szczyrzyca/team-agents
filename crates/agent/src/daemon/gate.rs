@@ -1272,9 +1272,10 @@ impl Service {
                 cancel: &job.cancel,
                 lock_watch: None,
             };
-            // A diagnostics file is created for each command of the sandboxed checkout.
-            let diagnostics = log.with_extension(format!("{}.log", stage_check.name()));
-            let captured = self.checkout_command(run, &diagnostics, checkout, spec).await?;
+            // `checkout_command` creates the wrapper transcript at the `.sandbox` sibling of this base, so the
+            // `check-` prefix keeps it apart from the gate's own `gate-N.list.sandbox` census diagnostics.
+            let diagnostics_base = log.with_extension(format!("check-{}.log", stage_check.name()));
+            let captured = self.checkout_command(run, &diagnostics_base, checkout, spec).await?;
             if captured.outcome != GateOutcome::Passed {
                 return Ok(Some((captured.outcome, stage_check.name().clone())));
             }
@@ -1317,11 +1318,12 @@ impl Service {
         }
     }
 
-    /// Executes one step and checks the daemon-owned sandbox diagnostics before trusting its output.
+    /// Executes one step and checks the daemon-owned sandbox diagnostics before trusting its output. The transcript
+    /// is written to the `.sandbox` sibling of `diagnostics_base`.
     async fn checkout_command(
         &self,
         run: RunControl<'_>,
-        log: &Path,
+        diagnostics_base: &Path,
         checkout: &VerificationCheckout,
         spec: ProcessSpec,
     ) -> Result<output::CommandOutput, GateError> {
@@ -1345,7 +1347,7 @@ impl Service {
                 spec.env.insert(priority_name, value.to_owned());
             }
         }
-        let diagnostics = log.with_extension("sandbox");
+        let diagnostics = diagnostics_base.with_extension("sandbox");
         if checkout.sandbox_plan().is_some() {
             tokio::fs::OpenOptions::new()
                 .write(true)
