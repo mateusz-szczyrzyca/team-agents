@@ -30,8 +30,10 @@ use agent_core::ids::{TaskId, TeamId};
 use agent_core::kinds::Role;
 use agent_core::log::LogEvent;
 use agent_core::protocol::{Event, EventKind, Failure, FailureKind, Reply};
+#[cfg(test)]
+use agent_core::state::StageCheckOutcome;
 use agent_core::state::{
-    CommitId, GateOutcome, GateRecord, GateResult, GateTree, InvalidTimestamp, StageCheckOutcome, StageCheckRecord,
+    CommitId, GateOutcome, GateRecord, GateResult, GateTree, InvalidTimestamp, StageCheckRecord, StageCheckResult,
     Timestamp,
 };
 use agent_runtime::clock::SharedClock;
@@ -191,6 +193,10 @@ pub(super) struct StageJob {
 
 /// Why a stage job could not be queued.
 #[derive(Debug)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "queued by the after-merge stage trigger in part 2.1c")
+)]
 pub(super) enum StageNotQueued {
     /// [`QUEUE`] stage jobs are waiting already.
     Full,
@@ -285,6 +291,10 @@ impl GateQueue {
     ///
     /// # Errors
     /// [`StageNotQueued`], with the job.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "called by the after-merge stage trigger in part 2.1c")
+    )]
     pub(super) fn enqueue_stage(&self, job: StageJob) -> Result<(), StageNotQueued> {
         let Some(stage) = &self.stage else {
             return Err(StageNotQueued::Unavailable);
@@ -579,6 +589,17 @@ pub(super) enum GateError {
         /// What the store said.
         source: StoreError,
     },
+    /// The stage check results of a task cannot be read or saved.
+    #[error("the stage check results of task {task} cannot be used")]
+    StageRecords {
+        /// The task.
+        task: TaskId,
+        /// What the store said.
+        source: StoreError,
+    },
+    /// A stage check ended with a test census mismatch, which stage checks do not run.
+    #[error("a stage check ended with a test census mismatch, which stage checks do not run")]
+    StageCensusMismatch,
 }
 
 impl GateError {
@@ -615,7 +636,9 @@ impl GateError {
             | Self::GitAfter { .. }
             | Self::Supervise { .. }
             | Self::Clock(_)
-            | Self::Record { .. } => FailureKind::Internal,
+            | Self::Record { .. }
+            | Self::StageRecords { .. }
+            | Self::StageCensusMismatch => FailureKind::Internal,
         };
         Failure {
             kind,
@@ -651,7 +674,9 @@ impl GateError {
                 | Self::GitAfter { .. }
                 | Self::Supervise { .. }
                 | Self::Clock(_)
-                | Self::Record { .. } => error_chain(self),
+                | Self::Record { .. }
+                | Self::StageRecords { .. }
+                | Self::StageCensusMismatch => error_chain(self),
             },
         }
     }
@@ -668,6 +693,64 @@ fn outcome_of(exit: ExitReport) -> GateOutcome {
             // A signal number is positive, so the sum is never zero; a sum that were zero would still be a failure.
             exit_code: NonZeroI32::new(SIGNAL_EXIT_BASE.saturating_add(signal)).unwrap_or(NonZeroI32::MIN),
         },
+    }
+}
+
+/// Claims the first unused log file of `task` with `path`, records the next number in `next`, and returns the path,
+/// its absolute form and its number.
+async fn claim_log(
+    home: &agent_runtime::store::Home,
+    next: &mut HashMap<TaskId, NonZeroU32>,
+    task: &TaskId,
+    path: impl Fn(&TaskId, NonZeroU32) -> PathBuf,
+) -> Result<(PathBuf, AbsolutePath, NonZeroU32), GateError> {
+    let dir = home.task_dir(task);
+    tokio::fs::create_dir_all(&dir).await.map_err(|source| GateError::Log {
+        path: dir.clone(),
+        source,
+    })?;
+    let mut number = next.get(task).copied().unwrap_or(NonZeroU32::MIN);
+    loop {
+        let log = path(task, number);
+        let made = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&log)
+            .await;
+        match made {
+            Ok(_claimed) => {
+                let following = number
+                    .checked_add(1)
+                    .ok_or_else(|| GateError::LogNumbers { task: task.clone() })?;
+                next.insert(task.clone(), following);
+                let text = log.to_str().ok_or_else(|| GateError::Path {
+                    path: log.clone(),
+                    source: None,
+                })?;
+                let absolute = AbsolutePath::from_str(text).map_err(|source| GateError::Path {
+                    path: log.clone(),
+                    source: Some(source),
+                })?;
+                return Ok((log, absolute, number));
+            }
+            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
+                number = number
+                    .checked_add(1)
+                    .ok_or_else(|| GateError::LogNumbers { task: task.clone() })?;
+            }
+            Err(source) => return Err(GateError::Log { path: log, source }),
+        }
+    }
+}
+
+/// How a stage check's command end is recorded: a zero exit passed, any other code failed, and a timeout timed out.
+fn stage_result_of(outcome: GateOutcome) -> Result<StageCheckResult, GateError> {
+    match outcome {
+        GateOutcome::Passed => Ok(StageCheckResult::Passed),
+        GateOutcome::Failed { exit_code } => Ok(StageCheckResult::Failed { exit_code }),
+        GateOutcome::TimedOut => Ok(StageCheckResult::TimedOut),
+        // Stage checks run no test census, so a mismatch has no valid stage result to record.
+        GateOutcome::TestCensusMismatch { .. } => Err(GateError::StageCensusMismatch),
     }
 }
 
@@ -811,6 +894,8 @@ struct Service {
     supervisor: Supervisor,
     /// The number the next log of each task is tried with.
     next_log: HashMap<TaskId, NonZeroU32>,
+    /// The number the next stage check log of each task is tried with.
+    next_stage_log: HashMap<TaskId, NonZeroU32>,
     /// The last gate of each task that gated its commit: one entry a task, kept while the service runs.
     last: HashMap<TaskId, LastGate>,
     /// Shared daemon factory binding task and verification Git commands to recorded creation identities.
@@ -837,6 +922,7 @@ impl Service {
             history: History::disabled(),
             supervisor: Supervisor::new(NonZeroUsize::MIN),
             next_log: HashMap::new(),
+            next_stage_log: HashMap::new(),
             last: HashMap::new(),
             task_git,
             texts: None,
@@ -886,6 +972,14 @@ impl Service {
             }
             None => {
                 self.next_log.remove(task);
+            }
+        }
+        match served.next_stage_log.remove(task) {
+            Some(next) => {
+                self.next_stage_log.insert(task.clone(), next);
+            }
+            None => {
+                self.next_stage_log.remove(task);
             }
         }
         match served.last.remove(task) {
@@ -1005,8 +1099,91 @@ impl Service {
     }
 
     /// Runs the checks of `job` in order in one verification checkout and records each finished one.
-    async fn execute_stage(&mut self, _job: &StageJob) -> Result<Vec<StageCheckRecord>, GateError> {
-        Ok(Vec::new())
+    async fn execute_stage(&mut self, job: &StageJob) -> Result<Vec<StageCheckRecord>, GateError> {
+        if job.cancel.is_cancelled() {
+            return Err(GateError::Cancelled);
+        }
+        let mut records =
+            self.parts
+                .store
+                .load_stage_records(&job.task)
+                .await
+                .map_err(|source| GateError::StageRecords {
+                    task: job.task.clone(),
+                    source,
+                })?;
+        let pending: Vec<StageCheckJob> = job
+            .checks
+            .iter()
+            .filter(|check| {
+                !records.iter().any(|record| {
+                    record.stage == job.stage
+                        && record.commit == job.commit
+                        && record.check.as_str() == check.name.as_str()
+                })
+            })
+            .cloned()
+            .collect();
+        if pending.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (first_log, first_path, first_number) = self.open_stage_log(&job.task).await?;
+        let checkout = self.prepare_stage_verification(job, first_number).await?;
+        let mut next_log = Some((first_log, first_path));
+        let mut newly = Vec::with_capacity(pending.len());
+        let executed: Result<(), GateError> = async {
+            for check in pending {
+                if job.cancel.is_cancelled() {
+                    return Err(GateError::Cancelled);
+                }
+                let (log, log_path) = if let Some(pair) = next_log.take() {
+                    pair
+                } else {
+                    let (path, absolute, _number) = self.open_stage_log(&job.task).await?;
+                    (path, absolute)
+                };
+                let spec = self.command_spec(check.run.program(), check.run.args().as_slice(), &job.source, &log)?;
+                let run = RunControl {
+                    timeout: check.timeout,
+                    cancel: &job.cancel,
+                    lock_watch: None,
+                };
+                let outcome = self.checkout_command(run, &log, &checkout, spec).await?.outcome;
+                let finished_at = Timestamp::now(&self.parts.clock)?;
+                let result = stage_result_of(outcome)?;
+                let record =
+                    StageCheckRecord::new(job.stage, check.name, job.commit.clone(), result, log_path, finished_at);
+                records.push(record.clone());
+                self.parts
+                    .store
+                    .save_stage_records(&job.task, &records)
+                    .await
+                    .map_err(|source| GateError::StageRecords {
+                        task: job.task.clone(),
+                        source,
+                    })?;
+                newly.push(record);
+            }
+            Ok(())
+        }
+        .await;
+        let cleanup = checkout.close().await;
+        match executed {
+            Ok(()) => {
+                cleanup.map_err(|source| GateError::Verification { source })?;
+                Ok(newly)
+            }
+            Err(error) => {
+                if let Err(cleanup) = cleanup {
+                    tracing::warn!(
+                        task = %job.task,
+                        error = %error_chain(&cleanup),
+                        "cannot remove failed stage verification"
+                    );
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Drops a queued reviewer or investigator gate when the shared state shows its task has no live run.
@@ -1182,23 +1359,50 @@ impl Service {
             .get(&job.task)
             .and_then(|next| next.get().checked_sub(1))
             .ok_or_else(|| GateError::LogNumbers { task: job.task.clone() })?;
-        let directory = self
-            .parts
-            .store
-            .home()
-            .root()
-            .join("verify")
-            .join(job.task.as_str())
-            .join(number.to_string());
         let source_git = self.task_git.git(
             &job.task,
             &job.worktree,
             CommitIdentity::new("Verification".into(), "verification@example.com".into(), None),
         );
+        self.prepare_verification_checkout(job.task.as_str(), &job.worktree, head, &number.to_string(), source_git)
+            .await
+    }
+
+    /// Prepares the verification checkout of `job` for its commit, in the directory named after its first log.
+    async fn prepare_stage_verification(
+        &self,
+        job: &StageJob,
+        number: NonZeroU32,
+    ) -> Result<VerificationCheckout, GateError> {
+        let source_git = self.task_git.checkout(
+            job.source.clone(),
+            CommitIdentity::new("Verification".into(), "verification@example.com".into(), None),
+        );
+        self.prepare_verification_checkout(
+            &format!("stage-{}", job.task.as_str()),
+            &job.source,
+            &job.commit,
+            &format!("check-{}-{number}", std::process::id()),
+            source_git,
+        )
+        .await
+    }
+
+    /// Prepares a fresh verification checkout of `head` from `source` under `verify/<owner>/<name>`; the checkout's
+    /// directory is named after `owner` so the protected identity record matches it.
+    async fn prepare_verification_checkout(
+        &self,
+        owner: &str,
+        source: &AbsolutePath,
+        head: &CommitId,
+        name: &str,
+        source_git: Git,
+    ) -> Result<VerificationCheckout, GateError> {
+        let directory = self.parts.store.home().root().join("verify").join(owner).join(name);
         VerificationCheckout::prepare_with_git(
             VerificationRequest {
                 directory: absolute(&directory)?,
-                source: job.worktree.clone(),
+                source: source.clone(),
                 head: head.clone(),
                 policy: self.verify,
                 test_lock: absolute(&self.test_lock)?,
@@ -1634,46 +1838,21 @@ impl Service {
 
     /// Makes the file for the output of the next gate of `task`: the first number nobody used.
     async fn open_log(&mut self, task: &TaskId) -> Result<(PathBuf, AbsolutePath), GateError> {
-        let home = self.parts.store.home();
-        let dir = home.task_dir(task);
-        tokio::fs::create_dir_all(&dir).await.map_err(|source| GateError::Log {
-            path: dir.clone(),
-            source,
-        })?;
-        let mut number = self.next_log.get(task).copied().unwrap_or(NonZeroU32::MIN);
-        loop {
-            let path = home.gate_log(task, number);
-            let made = tokio::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .await;
-            match made {
-                // The file is made only to claim its number: the gate command writes it.
-                Ok(_claimed) => {
-                    let next = number
-                        .checked_add(1)
-                        .ok_or_else(|| GateError::LogNumbers { task: task.clone() })?;
-                    self.next_log.insert(task.clone(), next);
-                    let text = path.to_str().ok_or_else(|| GateError::Path {
-                        path: path.clone(),
-                        source: None,
-                    })?;
-                    let absolute = AbsolutePath::from_str(text).map_err(|source| GateError::Path {
-                        path: path.clone(),
-                        source: Some(source),
-                    })?;
-                    return Ok((path, absolute));
-                }
-                // A log of an earlier gate (the daemon was restarted since): the next number is tried.
-                Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
-                    number = number
-                        .checked_add(1)
-                        .ok_or_else(|| GateError::LogNumbers { task: task.clone() })?;
-                }
-                Err(source) => return Err(GateError::Log { path, source }),
-            }
-        }
+        let home = self.parts.store.home().clone();
+        let (path, absolute, _number) = claim_log(&home, &mut self.next_log, task, |task, number| {
+            home.gate_log(task, number)
+        })
+        .await?;
+        Ok((path, absolute))
+    }
+
+    /// Makes the file for the output of the next stage check of `task`: the first number nobody used.
+    async fn open_stage_log(&mut self, task: &TaskId) -> Result<(PathBuf, AbsolutePath, NonZeroU32), GateError> {
+        let home = self.parts.store.home().clone();
+        claim_log(&home, &mut self.next_stage_log, task, |task, number| {
+            home.stage_log(task, number)
+        })
+        .await
     }
 
     /// The process of `job`, its output going to `log`.
