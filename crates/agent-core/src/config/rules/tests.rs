@@ -913,11 +913,12 @@ before_pr_published = [{ name = "spell", run = ["true"] }]
         Config::for_repos(base, &rules(&[("a", "[limits]\nround_minutes = 30\n")])).unwrap_err(),
     ] {
         assert!(matches!(error, ConfigError::Parse(_)), "{error:?}");
+        let message = std::error::Error::source(&error)
+            .map(ToString::to_string)
+            .unwrap_or_default();
         assert!(
-            error
-                .to_string()
-                .contains("the checks of the stages are set only in rules/a.toml"),
-            "{error}"
+            message.contains("the checks of the stages are set only in rules/a.toml"),
+            "{message}"
         );
     }
 }
