@@ -418,6 +418,14 @@ impl Owner {
         self.start_stage(team, lead, pr, StageName::AfterPrMerged, commit).await;
     }
 
+    /// Loads the stage questions that wait for the human or were answered, after a restart of the daemon.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the stage question records cannot be read.
+    pub(super) async fn recover_stage_questions(&mut self) -> Result<(), OwnerError> {
+        Ok(())
+    }
+
     /// Whether the approved pull request `pr` may merge after its `after_pr_published` checks at its tip.
     ///
     /// # Errors

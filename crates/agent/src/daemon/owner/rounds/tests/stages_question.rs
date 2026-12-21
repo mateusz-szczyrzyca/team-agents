@@ -1,0 +1,396 @@
+//! The human's answer to a stage question at the fix-pass limit: the question, the allowance renewed by a refusal, the
+//! merge after an allowed answer, and the answer after a restart. Restored from the deferred tests of part 4.1a.
+
+use std::num::NonZeroU32;
+
+use agent_core::config::StageName;
+use agent_core::ids::TaskId;
+use agent_core::state::{ItemPhase, MergeMode, StageCheckRecord};
+
+use super::rig::{ONE, Rig, investigator, normal};
+
+use std::num::NonZeroI32;
+use std::str::FromStr;
+use std::sync::Arc;
+
+use agent_core::config::AbsolutePath;
+use agent_core::ids::ItemId;
+use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest, Client, Command, Reply};
+use agent_core::questions::Verdict;
+use agent_core::state::{CommitId, PrNumber, PullRequest, SecurityCheckState, SecurityState, StageCheckResult, State};
+use agent_core::status::{ReviewVerdict, TaskStatus};
+
+use crate::daemon::owner::Owner;
+use crate::daemon::owner::fixture::{Daemon, answers};
+use crate::daemon::owner::rounds::{Look, Pulls};
+use crate::fixtures::{at, task, team_id, team_state};
+
+/// A rules file with one `after_pr_published` check `name` that runs `script`.
+fn after_publish_rules(name: &str, script: &str) -> String {
+    let run = serde_json::to_string(script).unwrap();
+    format!("[repo.stages]\nafter_pr_published = [{{ name = {name:?}, run = [\"sh\", \"-c\", {run}] }}]\n")
+}
+/// A rig whose lead commits the item and then fixes it once, with the given `fix_passes` limit.
+async fn fixing_rig(fix_passes: u32) -> Rig {
+    let rig = Rig::new(
+        &[
+            normal("claude-1", "work,fix-work"),
+            investigator(
+                "inv-r1",
+                "done:VERDICT: APPROVE\\nSUMMARY: fine,verify:VERDICT: APPROVE\\nSUMMARY: fixed",
+            ),
+            investigator(
+                "inv-r2",
+                "done:VERDICT: APPROVE\\nSUMMARY: fine,verify:VERDICT: APPROVE\\nSUMMARY: fixed",
+            ),
+        ],
+        fix_passes,
+        false,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    rig
+}
+/// Answers question `number` of `task` with `text` through the socket, as `agent answer` does.
+async fn answer(rig: &Rig, task: &TaskId, number: u32, text: &str) {
+    let answers = AnswerList::try_from(vec![AnswerInput {
+        question: NonZeroU32::MIN,
+        verdict: Verdict::from_text(text).unwrap().unwrap(),
+    }])
+    .unwrap();
+    let reply = crate::client::Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Answer(AnswerRequest {
+                task: task.clone(),
+                number: NonZeroU32::new(number).unwrap(),
+                answers,
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+}
+
+/// The pulls of a bare owner, with the real prompts.
+async fn pulls_of(owner: &Owner) -> Pulls {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let language = owner.parts.settings.config.language();
+    Pulls {
+        texts: Arc::new(
+            agent_runtime::autopilot_prompts::AutopilotPrompts::load(&root, language)
+                .await
+                .unwrap(),
+        ),
+        checks: Arc::new(
+            agent_runtime::checks_prompts::ChecksPrompts::load(&root, language)
+                .await
+                .unwrap(),
+        ),
+        settings: agent_runtime::github::GitHubSettings::default(),
+        token: agent_core::config::Secret::try_from("invented-test-token".to_owned()).unwrap(),
+        trusted: vec![],
+    }
+}
+/// A state with one or two approved items on pull request #1.
+fn approved_state(two_items: bool) -> State {
+    let mut state = team_state();
+    let branch: agent_core::ids::BranchName = "security-topic".parse().unwrap();
+    let pr = PullRequest {
+        number: PrNumber::new(NonZeroU32::MIN),
+        branch: branch.clone(),
+        opened_at: at(1),
+    };
+    {
+        let mut team = state.team_mut(&team_id(0)).unwrap();
+        let ids: &[&str] = if two_items { &["1.1", "1.2"] } else { &["1.1"] };
+        for (position, id) in ids.iter().enumerate() {
+            let id: ItemId = id.parse().unwrap();
+            let round = format!("round-20261219-09000{position}-test");
+            team.open_round(round.parse().unwrap(), Some(id), at(0)).unwrap();
+            team.advance_item(
+                id,
+                ItemPhase::InProgress {
+                    assignee: "claude-1".parse().unwrap(),
+                    branch: branch.clone(),
+                },
+            )
+            .unwrap();
+            team.advance_item(
+                id,
+                ItemPhase::InReview {
+                    pr: pr.clone(),
+                    reviews: vec![agent_core::state::Review {
+                        reviewer: "inv-codex".parse().unwrap(),
+                        task: task(4),
+                        requested_at: at(1),
+                        outcome: agent_core::state::ReviewOutcome::Pending,
+                    }],
+                },
+            )
+            .unwrap();
+            let reviews = {
+                let mut item = team.item_mut(id).unwrap();
+                item.submit_review(&task(4), ReviewVerdict::Approve, at(2)).unwrap();
+                let ItemPhase::InReview { reviews, .. } = item.phase() else {
+                    panic!("review phase")
+                };
+                reviews.clone()
+            };
+            team.advance_item(
+                id,
+                ItemPhase::Approved {
+                    pr: pr.clone(),
+                    reviews,
+                },
+            )
+            .unwrap();
+        }
+    }
+    state
+}
+
+/// A daemon with approved item(s), a passed security verdict, an `after_pr_published` check `links` and the reviewed
+/// tip of the branch.
+async fn stage_owner(
+    fix_passes: u32,
+    two_items: bool,
+) -> (Daemon, Owner, crate::daemon::owner::fixture::Sinks, CommitId) {
+    let daemon = Daemon::new(&approved_state(two_items), None);
+    daemon.configure(&format!(
+        "[security]\ncheck = \"always\"\ndocument = \"threats.md\"\n[review]\nfix_passes = {fix_passes}\n"
+    ));
+    std::fs::write(daemon.home.root().join("threats.md"), "Read every changed path.").unwrap();
+    let rules = daemon.home.rules_dir();
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(
+        rules.join("team-agents.toml"),
+        "[repo.stages]\nafter_pr_published = [{ name = \"links\", run = [\"true\"] }]\n",
+    )
+    .unwrap();
+    let checkout = daemon.home.worktree_dir(&"team-agents".parse().unwrap(), &task(1));
+    crate::recorded_worktree::create_on_branch(&daemon.home, &checkout, "security-topic", None, "fixture\n");
+    super::rig::git(&checkout, &["branch", "main"]);
+    let tip: CommitId = super::rig::git(&checkout, &["rev-parse", "HEAD"]).parse().unwrap();
+    super::rig::git(
+        &checkout,
+        &[
+            "update-ref",
+            "refs/team-agents/reviewed/security-topic",
+            &tip.to_string(),
+        ],
+    );
+    daemon.clock.advance(time::Duration::seconds(10));
+    let (mut owner, sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(pulls_of(&owner).await);
+    let ids: &[&str] = if two_items { &["1.1", "1.2"] } else { &["1.1"] };
+    for id in ids {
+        owner
+            .parts
+            .state
+            .team_mut(&team_id(0))
+            .unwrap()
+            .item_mut(id.parse().unwrap())
+            .unwrap()
+            .set_security_check(SecurityCheckState {
+                tip: tip.clone(),
+                task: Some(task(20)),
+                agent: Some("inv-1".parse().unwrap()),
+                state: SecurityState::Passed,
+            });
+    }
+    (daemon, owner, sinks, tip)
+}
+
+/// Saves one failed `after_pr_published` check `links` at `tip`, with `log_text` as its log.
+async fn save_failed_check(owner: &Owner, tip: &CommitId, log_text: &str) {
+    let log = owner.parts.store.home().root().join("links.log");
+    std::fs::write(&log, log_text).unwrap();
+    let record = StageCheckRecord::new(
+        StageName::AfterPrPublished,
+        "links".parse().unwrap(),
+        tip.clone(),
+        StageCheckResult::Failed {
+            exit_code: NonZeroI32::new(1).unwrap(),
+        },
+        AbsolutePath::from_str(log.to_str().unwrap()).unwrap(),
+        at(5),
+    );
+    owner.parts.store.save_stage_records(&task(1), &[record]).await.unwrap();
+}
+
+/// The approved pull request of the fixture's items.
+fn approved_pr(owner: &Owner) -> PullRequest {
+    match owner
+        .parts
+        .state
+        .team(&team_id(0))
+        .unwrap()
+        .item("1.1".parse().unwrap())
+        .unwrap()
+        .phase()
+    {
+        ItemPhase::Approved { pr, .. } => pr.clone(),
+        other => panic!("item 1.1 is approved: {other:?}"),
+    }
+}
+#[tokio::test]
+async fn at_the_fix_pass_limit_a_failed_check_asks_the_human() {
+    let mut rig = fixing_rig(1).await;
+    rig.write_rules(&after_publish_rules("always-fails", "echo 'still broken'; exit 1"));
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    let question = rig.home.questions_file(&lead, NonZeroU32::MIN);
+
+    rig.wait_for("the stage failure question", || question.exists()).await;
+    let text = std::fs::read_to_string(&question).unwrap();
+    let merged = rig.github.pulls()[0].merged;
+    rig.stop().await.unwrap();
+
+    assert!(!merged, "the fix-pass limit must not merge");
+    assert!(text.contains("after_pr_published"), "{text}");
+    assert!(text.contains("always-fails"), "{text}");
+    assert!(text.contains("fix-pass limit"), "{text}");
+}
+
+#[tokio::test]
+async fn a_refused_stage_question_at_the_limit_starts_a_renewed_fix_pass_with_its_output() {
+    let mut rig = fixing_rig(1).await;
+    let script = "printf 'first line\\nlast line of check output\\n'; exit 1";
+    rig.write_rules(&after_publish_rules("always-fails", script));
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    let question = rig.home.questions_file(&lead, NonZeroU32::MIN);
+
+    rig.wait_for("the stage failure question", || question.exists()).await;
+    rig.state_where("the lead to wait for the stage question", |state| {
+        state
+            .find_task(&lead)
+            .is_some_and(|found| found.member.status() == TaskStatus::Questions)
+    })
+    .await;
+    answer(&rig, &lead, 1, "b").await;
+    rig.item_where("1.1", "fixing again", |phase| matches!(phase, ItemPhase::Fixing { .. }))
+        .await;
+    let prompt = rig.prompt(&lead, 3).await;
+    let merged = rig.github.pulls()[0].merged;
+    rig.stop().await.unwrap();
+
+    assert!(!merged, "a refused stage check must not merge");
+    assert!(
+        prompt.contains("The after_pr_published check always-fails of this repository failed at"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("last line of check output"), "{prompt}");
+}
+
+#[tokio::test]
+async fn an_allowed_stage_question_at_the_limit_merges_multi_item_and_preserves_security_verdicts() {
+    let (_daemon, mut owner, _sinks, tip) = stage_owner(0, true).await;
+    save_failed_check(&owner, &tip, "still broken\nlast line of check output\n").await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let items: Vec<ItemId> = vec!["1.1".parse().unwrap(), "1.2".parse().unwrap()];
+    let pr = approved_pr(&owner);
+    let pulls = owner.pulls.clone().unwrap();
+
+    assert!(
+        !owner
+            .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        owner.parts.state.find_task(&lead.task).unwrap().member.status(),
+        TaskStatus::Questions
+    );
+    let reply = owner
+        .answer_request(
+            &Client::Cli,
+            AnswerRequest {
+                task: lead.task.clone(),
+                number: NonZeroU32::MIN,
+                answers: answers(&[(1, "a")]),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(reply.is_ok(), "{reply:?}");
+
+    for id in &items {
+        let item = owner.parts.state.team(&team).unwrap().item(*id).unwrap();
+        assert_eq!(
+            item.security.as_ref().map(|check| &check.state),
+            Some(&SecurityState::Passed),
+            "the stage question keeps the security verdict of item {id}"
+        );
+        assert!(
+            matches!(item.phase(), ItemPhase::Approved { .. }),
+            "allowing starts no fix pass: {:?}",
+            item.phase()
+        );
+    }
+    assert!(owner.security_merge_ready(&team, &items, &tip));
+    assert!(
+        owner
+            .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+            .await
+            .unwrap(),
+        "allowing lets the merge proceed"
+    );
+}
+
+#[tokio::test]
+async fn a_stage_question_survives_a_restart_and_keeps_the_security_verdict() {
+    let (daemon, mut owner, sinks, tip) = stage_owner(0, false).await;
+    save_failed_check(&owner, &tip, "still broken\n").await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let items: Vec<ItemId> = vec!["1.1".parse().unwrap()];
+    let pr = approved_pr(&owner);
+    let pulls = owner.pulls.clone().unwrap();
+    assert!(
+        !owner
+            .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+            .await
+            .unwrap()
+    );
+    drop(owner);
+    drop(sinks);
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(pulls_of(&owner).await);
+    owner.recover_stage_questions().await.unwrap();
+    let reply = owner
+        .answer_request(
+            &Client::Cli,
+            AnswerRequest {
+                task: lead.task.clone(),
+                number: NonZeroU32::MIN,
+                answers: answers(&[(1, "a")]),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(reply.is_ok(), "{reply:?}");
+
+    let item = owner.parts.state.team(&team).unwrap().item(items[0]).unwrap();
+    assert_eq!(
+        item.security.as_ref().map(|check| &check.state),
+        Some(&SecurityState::Passed),
+        "the restart keeps the security verdict"
+    );
+    assert!(owner.security_merge_ready(&team, &items, &tip));
+    let pulls = owner.pulls.clone().unwrap();
+    assert!(
+        owner
+            .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+            .await
+            .unwrap(),
+        "the allowed answer survives the restart"
+    );
+}
