@@ -1378,7 +1378,7 @@ impl Service {
     ) -> Result<VerificationCheckout, GateError> {
         let identity = CommitIdentity::new("Verification".into(), "verification@example.com".into(), None);
         let source_git = match self.task_git.home().worktree_of(job.source.as_path()) {
-            Some((_repo, _task)) => self.task_git.checkout(job.source.clone(), identity),
+            Some((_repo, task)) => self.task_git.git(&task, &job.source, identity),
             None => self.task_git.checkout(job.source.clone(), identity),
         };
         self.prepare_verification_checkout(
