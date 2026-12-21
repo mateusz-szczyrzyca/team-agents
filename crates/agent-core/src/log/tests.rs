@@ -671,10 +671,7 @@ fn stage_check_finished_level_follows_its_outcome() {
             "outcome={outcome}"
         );
     }
-    assert_eq!(
-        LogEvent::StageCheckFinished.level_for(&BTreeMap::new()),
-        LogLevel::Warn
-    );
+    assert_eq!(LogEvent::StageCheckFinished.level_for(&BTreeMap::new()), LogLevel::Warn);
     let non_string = BTreeMap::from([("outcome".to_owned(), json!(1))]);
     assert_eq!(LogEvent::StageCheckFinished.level_for(&non_string), LogLevel::Warn);
 
@@ -739,12 +736,7 @@ fn stage_check_finished_entry_level_must_match_its_outcome_unless_fields_were_cu
     }
 
     assert_eq!(
-        LogEntry::try_new(stage_check_entry_parts(
-            LogLevel::Warn,
-            Some("passed"),
-            "message"
-        ))
-        .unwrap_err(),
+        LogEntry::try_new(stage_check_entry_parts(LogLevel::Warn, Some("passed"), "message")).unwrap_err(),
         InvalidLogEntry::LevelMismatch {
             event: LogEvent::StageCheckFinished,
             level: LogLevel::Warn,
