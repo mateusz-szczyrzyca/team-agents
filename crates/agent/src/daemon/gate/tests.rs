@@ -5222,3 +5222,72 @@ async fn a_stage_job_adds_no_gate_history_event() {
         "{history:?}"
     );
 }
+
+#[tokio::test]
+async fn a_check_runs_again_at_a_second_commit_in_its_own_checkout() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    let tree = rig.worktree(1);
+    let first_commit = CommitId::from_str(&git(&tree, &["rev-parse", "HEAD"])).unwrap();
+    std::fs::write(tree.join("second.txt"), "two\n").unwrap();
+    git(&tree, &["add", "second.txt"]);
+    git(&tree, &["commit", "-m", "second"]);
+    let second_commit = CommitId::from_str(&git(&tree, &["rev-parse", "HEAD"])).unwrap();
+    assert_ne!(first_commit, second_commit);
+
+    let counter = rig.home.root().join("stage-counter");
+    let heads = rig.home.root().join("stage-heads");
+    let script = format!("echo run >> {counter:?}; git rev-parse HEAD >> {heads:?}");
+    let checks = vec![StageCheckJob {
+        name: "head".parse().unwrap(),
+        run: sh(&script),
+        timeout: LONG,
+    }];
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service(&rig, lanes, stage_jobs);
+
+    let (reply, first_answer) = oneshot::channel();
+    queue
+        .enqueue_stage(StageJob {
+            task: task(1),
+            team: team_id(1),
+            source: abs(&tree),
+            stage: agent_core::config::StageName::AfterPrMerged,
+            commit: first_commit.clone(),
+            checks: checks.clone(),
+            cancel: rig.shutdown.child_token(),
+            reply,
+        })
+        .unwrap();
+    let first = tokio::time::timeout(PATIENCE, first_answer)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].commit, first_commit);
+    assert_eq!(
+        std::fs::read_to_string(&heads).unwrap(),
+        format!("{}\n", first_commit.as_str())
+    );
+
+    let (second_job, second_answer) = stage_job(&rig, 1, checks);
+    queue.enqueue_stage(second_job).unwrap();
+    let second = tokio::time::timeout(PATIENCE, second_answer)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].commit, second_commit);
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 2);
+    assert_eq!(
+        std::fs::read_to_string(&heads).unwrap(),
+        format!("{}\n{}\n", first_commit.as_str(), second_commit.as_str())
+    );
+    let saved = rig.store.load_stage_records(&task(1)).await.unwrap();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0].commit, first_commit);
+    assert_eq!(saved[1].commit, second_commit);
+    service.abort();
+}
