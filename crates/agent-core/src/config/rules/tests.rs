@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use super::*;
-use crate::config::CommandLine;
+use crate::config::{CommandLine, StageName};
 use crate::repo_path::RepoPath;
 
 const BASE: &str = r#"
@@ -714,4 +715,355 @@ build_dirs = ["target"]
         "{error:?}"
     );
     assert!(error.to_string().contains("rules/a.toml"), "{error}");
+}
+
+const STAGES_EXAMPLE: &str = r#"
+[repo.stages]
+before_pr_published = [{ name = "spell", run = ["sh", "tools/spell.sh"], timeout_minutes = 5 }]
+after_pr_published = [{ name = "links", run = ["sh", "tools/links.sh"] }]
+before_pr_merged = [{ name = "build-pdf", run = ["make", "pdf"], timeout_minutes = 20 }]
+after_pr_merged = [{ name = "publish-check", run = ["sh", "tools/after-merge.sh"] }]
+"#;
+
+fn command(words: &[&str]) -> CommandLine {
+    CommandLine::try_from(words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>()).expect("valid command")
+}
+
+fn minutes(count: u64) -> Duration {
+    Duration::from_secs(count * 60)
+}
+
+#[test]
+fn the_four_stages_are_read_with_their_checks_in_order() {
+    let configs = Config::for_repos(BASE, &rules(&[("a", STAGES_EXAMPLE)])).unwrap();
+    let stages = configs
+        .get(&repo_name("a"))
+        .repo(&repo_name("a"))
+        .expect("repository a")
+        .stages();
+
+    let before_published = stages.checks(StageName::BeforePrPublished);
+    assert_eq!(before_published.len(), 1);
+    assert_eq!(before_published[0].name().as_str(), "spell");
+    assert_eq!(before_published[0].run(), &command(&["sh", "tools/spell.sh"]));
+    assert_eq!(before_published[0].timeout().as_duration(), minutes(5));
+
+    let after_published = stages.checks(StageName::AfterPrPublished);
+    assert_eq!(after_published.len(), 1);
+    assert_eq!(after_published[0].name().as_str(), "links");
+    assert_eq!(after_published[0].run(), &command(&["sh", "tools/links.sh"]));
+    assert_eq!(after_published[0].timeout().as_duration(), minutes(10));
+
+    let before_merged = stages.checks(StageName::BeforePrMerged);
+    assert_eq!(before_merged.len(), 1);
+    assert_eq!(before_merged[0].name().as_str(), "build-pdf");
+    assert_eq!(before_merged[0].run(), &command(&["make", "pdf"]));
+    assert_eq!(before_merged[0].timeout().as_duration(), minutes(20));
+
+    let after_merged = stages.checks(StageName::AfterPrMerged);
+    assert_eq!(after_merged.len(), 1);
+    assert_eq!(after_merged[0].name().as_str(), "publish-check");
+    assert_eq!(after_merged[0].run(), &command(&["sh", "tools/after-merge.sh"]));
+    assert_eq!(after_merged[0].timeout().as_duration(), minutes(10));
+
+    assert_eq!(
+        stages.iter().map(|(stage, _)| stage).collect::<Vec<_>>(),
+        StageName::ALL.to_vec()
+    );
+}
+
+#[test]
+fn a_repository_without_stages_has_four_empty_lists() {
+    let configs = Config::for_repos(BASE, &rules(&[("a", "[limits]\nround_minutes = 30\n")])).unwrap();
+    let with_rules = configs
+        .get(&repo_name("a"))
+        .repo(&repo_name("a"))
+        .expect("repository a")
+        .stages();
+    let base = Config::from_toml_str(BASE).unwrap();
+    let without_rules = base.repo(&repo_name("a")).expect("repository a").stages();
+
+    for stages in [with_rules, without_rules] {
+        for stage in StageName::ALL {
+            assert!(stages.checks(stage).is_empty(), "{stage:?}");
+        }
+        assert_eq!(
+            stages.iter().map(|(stage, _)| stage).collect::<Vec<_>>(),
+            StageName::ALL.to_vec()
+        );
+    }
+}
+
+#[test]
+fn a_check_with_a_bad_name_is_refused() {
+    let long = "a".repeat(41);
+    for name in ["Spell", "-x", long.as_str(), "a b"] {
+        let text = format!("[repo.stages]\nbefore_pr_published = [{{ name = \"{name}\", run = [\"true\"] }}]\n");
+        let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("`name`")),
+            "{name:?}: {error:?}"
+        );
+        assert!(error.to_string().contains("rules/a.toml"), "{name:?}: {error}");
+    }
+}
+
+#[test]
+fn two_checks_of_one_name_in_a_stage_are_refused() {
+    let text = r#"
+[repo.stages]
+before_pr_published = [
+  { name = "spell", run = ["true"] },
+  { name = "spell", run = ["false"] },
+]
+"#;
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("`name`")),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("rules/a.toml"), "{error}");
+}
+
+#[test]
+fn the_same_name_in_two_stages_is_allowed() {
+    let text = r#"
+[repo.stages]
+before_pr_published = [{ name = "spell", run = ["true"] }]
+after_pr_published = [{ name = "spell", run = ["true"] }]
+"#;
+    let configs = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap();
+    let stages = configs
+        .get(&repo_name("a"))
+        .repo(&repo_name("a"))
+        .expect("repository a")
+        .stages();
+
+    assert_eq!(stages.checks(StageName::BeforePrPublished).len(), 1);
+    assert_eq!(stages.checks(StageName::AfterPrPublished).len(), 1);
+}
+
+#[test]
+fn a_timeout_outside_1_to_240_is_refused() {
+    for timeout in [0, 241] {
+        let text = format!(
+            "[repo.stages]\nbefore_pr_published = [{{ name = \"spell\", run = [\"true\"], timeout_minutes = {timeout} }}]\n"
+        );
+        let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("timeout_minutes")),
+            "{timeout}: {error:?}"
+        );
+        assert!(error.to_string().contains("rules/a.toml"), "{timeout}: {error}");
+    }
+}
+
+#[test]
+fn an_unknown_key_of_a_check_or_of_the_stages_is_refused() {
+    for (text, key) in [
+        (
+            "[repo.stages]\nbefore_pr_published = [{ name = \"spell\", command = [\"true\"] }]\n",
+            "command",
+        ),
+        ("[repo.stages]\nbefore_merge = []\n", "before_merge"),
+    ] {
+        let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("unknown key") && source.message().contains(key)),
+            "{text}: {error:?}"
+        );
+        assert!(error.to_string().contains("rules/a.toml"), "{text}: {error}");
+    }
+}
+
+#[test]
+fn eleven_checks_in_a_stage_are_refused() {
+    let checks = (0..11)
+        .map(|index| format!("{{ name = \"c{index}\", run = [\"true\"] }}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let text = format!("[repo.stages]\nbefore_pr_published = [{checks}]\n");
+    let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("before_pr_published") && source.message().contains("10")),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("rules/a.toml"), "{error}");
+}
+
+#[test]
+fn stages_in_agents_toml_are_refused() {
+    let base = r#"
+[repos.a]
+base_branch = "main"
+gate = ["true"]
+
+[repos.a.stages]
+before_pr_published = [{ name = "spell", run = ["true"] }]
+"#;
+
+    for error in [
+        Config::from_toml_str(base).unwrap_err(),
+        Config::for_repos(base, &rules(&[("a", "[limits]\nround_minutes = 30\n")])).unwrap_err(),
+    ] {
+        assert!(matches!(error, ConfigError::Parse(_)), "{error:?}");
+        let message = std::error::Error::source(&error)
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        assert!(
+            message.contains("the checks of the stages are set only in rules/a.toml"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn a_negative_timeout_is_refused_and_the_boundaries_are_accepted() {
+    let refused =
+        "[repo.stages]\nbefore_pr_published = [{ name = \"spell\", run = [\"true\"], timeout_minutes = -1 }]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", refused)])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("timeout_minutes")),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("rules/a.toml"), "{error}");
+
+    let accepted = r#"
+[repo.stages]
+before_pr_published = [
+  { name = "one", run = ["true"], timeout_minutes = 1 },
+  { name = "max", run = ["true"], timeout_minutes = 240 },
+]
+"#;
+    let configs = Config::for_repos(BASE, &rules(&[("a", accepted)])).unwrap();
+    let checks = configs
+        .get(&repo_name("a"))
+        .repo(&repo_name("a"))
+        .expect("repository a")
+        .stages()
+        .checks(StageName::BeforePrPublished);
+
+    assert_eq!(checks.len(), 2);
+    assert_eq!(checks[0].timeout().as_duration(), minutes(1));
+    assert_eq!(checks[1].timeout().as_duration(), minutes(240));
+}
+
+#[test]
+fn invalid_check_fields_are_refused_naming_the_file_stage_and_key() {
+    for (text, key) in [
+        (
+            "[repo.stages]\nbefore_pr_published = [{ name = \"spell\", run = [] }]\n",
+            "run",
+        ),
+        (
+            "[repo.stages]\nbefore_pr_published = [{ name = \"spell\", run = \"sh\" }]\n",
+            "run",
+        ),
+        (
+            "[repo.stages]\nbefore_pr_published = [{ name = \"spell\", run = [\"true\"], timeout_minutes = \"5\" }]\n",
+            "timeout_minutes",
+        ),
+        (
+            "[repo.stages]\nbefore_pr_published = [{ name = 123, run = [\"true\"] }]\n",
+            "name",
+        ),
+    ] {
+        let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+        let ConfigError::RulesParse { repo, source } = &error else {
+            panic!("{key}: expected RulesParse, got {error:?}");
+        };
+        assert_eq!(*repo, repo_name("a"), "{key}");
+        let message = source.to_string();
+        assert!(message.contains("before_pr_published"), "{key}: {message}");
+        assert!(message.contains(key), "{key}: {message}");
+        assert!(error.to_string().contains("rules/a.toml"), "{key}: {error}");
+    }
+}
+
+#[test]
+fn ten_checks_and_a_forty_character_digit_leading_name_are_accepted() {
+    let forty = "a".repeat(40);
+    let mut checks = vec![
+        format!("{{ name = \"{forty}\", run = [\"true\"] }}"),
+        "{ name = \"0a\", run = [\"true\"] }".to_owned(),
+    ];
+    for index in 2..10 {
+        checks.push(format!("{{ name = \"c{index}\", run = [\"true\"] }}"));
+    }
+    let text = format!("[repo.stages]\nbefore_pr_published = [{}]\n", checks.join(", "));
+    let configs = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap();
+    let read = configs
+        .get(&repo_name("a"))
+        .repo(&repo_name("a"))
+        .expect("repository a")
+        .stages()
+        .checks(StageName::BeforePrPublished);
+
+    assert_eq!(read.len(), 10);
+    assert_eq!(read[0].name().as_str(), forty);
+    assert_eq!(read[1].name().as_str(), "0a");
+}
+
+#[test]
+fn an_empty_check_name_is_refused() {
+    let text = "[repo.stages]\nbefore_pr_published = [{ name = \"\", run = [\"true\"] }]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("`name`")),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("rules/a.toml"), "{error}");
+}
+
+#[test]
+fn malformed_stage_shapes_are_refused() {
+    for (text, key) in [
+        ("[repo]\nstages = []\n", "[repo.stages]"),
+        ("[repo.stages]\nbefore_pr_published = \"sh\"\n", "before_pr_published"),
+        (
+            "[repo.stages]\nbefore_pr_published = [\"true\"]\n",
+            "before_pr_published",
+        ),
+    ] {
+        let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains(key)),
+            "{text}: {error:?}"
+        );
+        assert!(error.to_string().contains("rules/a.toml"), "{text}: {error}");
+    }
+}
+
+#[test]
+fn invalid_stages_in_agents_toml_are_refused_as_rules_only() {
+    let base = r#"
+[repos.a]
+base_branch = "main"
+gate = ["true"]
+
+[repos.a.stages]
+before_pr_published = [{ name = "Spell", run = [] }]
+"#;
+
+    for error in [
+        Config::from_toml_str(base).unwrap_err(),
+        Config::for_repos(base, &rules(&[("a", "[limits]\nround_minutes = 30\n")])).unwrap_err(),
+    ] {
+        assert!(matches!(error, ConfigError::Parse(_)), "{error:?}");
+        let message = std::error::Error::source(&error)
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        assert!(
+            message.contains("the checks of the stages are set only in rules/a.toml"),
+            "{message}"
+        );
+    }
 }

@@ -46,6 +46,7 @@ mod sandbox;
 mod secrets;
 #[cfg(test)]
 mod serena;
+mod stages;
 mod values;
 mod verify;
 
@@ -59,6 +60,7 @@ pub use replacement::Replacement;
 pub use review_count::{ReviewCount, ReviewCountError};
 pub use rules::RepoConfigs;
 pub use sandbox::{InvalidSandboxMode, Sandbox, SandboxMode, SandboxPath, SandboxPathError, SandboxPathKey};
+pub use stages::{CheckName, StageCheck, StageName, Stages};
 pub use verify::{Census, Verify};
 
 use crate::state::RenewalLimit;
@@ -504,6 +506,17 @@ pub struct RepoConfig {
     /// The directories of a worktree that the low-disk cleanup removes: the key `build_dirs` of `[repos.NAME]`, each a
     /// relative path with no `..` segment; `["target"]` by default.
     pub build_dirs: Vec<RepoPath>,
+    /// The checks of the four pull-request stages: the table `[repo.stages]` of the repository's rules file; empty
+    /// when it lists none.
+    stages: Stages,
+}
+
+impl RepoConfig {
+    /// The checks of the four pull-request stages, each list empty when the repository's rules file lists none.
+    #[must_use]
+    pub const fn stages(&self) -> &Stages {
+        &self.stages
+    }
 }
 
 /// Opt-in ownership of release files for per-item pull requests.
@@ -550,6 +563,9 @@ struct RawRepoConfig {
     /// See [`RepoConfig::build_dirs`].
     #[serde(default = "default_build_dirs")]
     build_dirs: Vec<RepoPath>,
+    /// See [`RepoConfig::stages`].
+    #[serde(default)]
+    stages: Stages,
 }
 
 /// `[repos.NAME.checks]` as the file has it: the three lists of [`Checks`] and the switch of the early refusal.
@@ -636,6 +652,7 @@ impl TryFrom<RawRepoConfig> for RepoConfig {
             worker_paths,
             prompts: raw.prompts,
             build_dirs: raw.build_dirs,
+            stages: raw.stages,
         })
     }
 }
@@ -1942,6 +1959,29 @@ impl RawConfig {
     }
 }
 
+/// The refusal of a `stages` table in `agents.toml`: the stage checks are set only in the rules file.
+fn stages_only_in_rules(repo: &str) -> ConfigError {
+    ConfigError::Parse(<toml::de::Error as serde::de::Error>::custom(format!(
+        "the checks of the stages are set only in rules/{repo}.toml"
+    )))
+}
+
+/// Refuses a `stages` table in `[repos.<repo>]` of `agents.toml`: the stage checks are set only in the rules file.
+pub(super) fn refuse_repo_stages(table: &toml::Table) -> Result<(), ConfigError> {
+    let Some(repos) = table.get("repos").and_then(toml::Value::as_table) else {
+        return Ok(());
+    };
+    for (repo, value) in repos {
+        let Some(repo_table) = value.as_table() else {
+            continue;
+        };
+        if repo_table.contains_key("stages") {
+            return Err(stages_only_in_rules(repo));
+        }
+    }
+    Ok(())
+}
+
 /// Checks that every repository has the keys required after the rules overlay and builds its [`RepoConfig`].
 fn check_repos(repos: BTreeMap<RepoName, RawRepoConfig>) -> Result<BTreeMap<RepoName, RepoConfig>, ConfigError> {
     repos
@@ -2150,6 +2190,8 @@ impl Config {
                 max: MAX_CONFIG_BYTES,
             });
         }
+        let table: toml::Table = text.parse().map_err(ConfigError::Parse)?;
+        refuse_repo_stages(&table)?;
         toml::from_str::<RawConfig>(text)
             .map_err(ConfigError::Parse)?
             .validate()

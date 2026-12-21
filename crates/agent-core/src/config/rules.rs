@@ -8,14 +8,14 @@ use std::collections::BTreeMap;
 use serde::de::Error as _;
 use toml::{Table, Value};
 
-use super::{Config, ConfigError, MAX_CONFIG_BYTES, RawConfig, RepoName};
+use super::{Config, ConfigError, MAX_CONFIG_BYTES, RawConfig, RepoName, Stages};
 
 /// The single table of sections and keys a rules file may set, as `(section, project keys, machine-wide keys)`;
 /// everything else stays machine-wide or is unknown.
 const SECTION_RULES: &[(&str, &str, &str)] = &[
     (
         "repo",
-        "release,base_branch,gate,gate_timeout_minutes,build_dirs,checks,publication,prompts,size_exclude",
+        "release,base_branch,gate,gate_timeout_minutes,build_dirs,checks,publication,prompts,stages,size_exclude",
         "",
     ),
     (
@@ -59,6 +59,10 @@ const REPO_CHECKS_KEYS: &str =
 const REPO_RELEASE_KEYS: &str = "whatsnew,fragment,tags";
 /// Keys of `[repo.prompts]` a rules file may set: every key of `[repos.<repo>.prompts]`.
 const REPO_PROMPTS_KEYS: &str = "developer_rules,reviewer_rules";
+/// Keys of `[repo.stages]` a rules file may set: the four stages of a pull request.
+const REPO_STAGES_KEYS: &str = "before_pr_published,after_pr_published,before_pr_merged,after_pr_merged";
+/// Keys of one check in `[repo.stages]`.
+const STAGE_CHECK_KEYS: &str = "name,run,timeout_minutes";
 
 /// A validated rules file: the project sections and the `[repo]` table separated from each other.
 #[derive(Debug)]
@@ -120,6 +124,7 @@ pub(super) fn for_repos(text: &str, rules: &BTreeMap<RepoName, String>) -> Resul
         });
     }
     let base_table: Table = text.parse().map_err(ConfigError::Parse)?;
+    super::refuse_repo_stages(&base_table)?;
     let mut parsed = Vec::with_capacity(rules.len());
     for (repo, text) in rules {
         let Some(base_repo) = base_repo_table(&base_table, repo) else {
@@ -234,6 +239,7 @@ fn validate_sections(repo: &RepoName, table: &Table) -> Result<(), ConfigError> 
                     "checks" => validate_known_keys(repo, "repo.checks", value, REPO_CHECKS_KEYS)?,
                     "release" => validate_known_keys(repo, "repo.release", value, REPO_RELEASE_KEYS)?,
                     "prompts" => validate_known_keys(repo, "repo.prompts", value, REPO_PROMPTS_KEYS)?,
+                    "stages" => validate_stages(repo, value)?,
                     _ => {}
                 }
             }
@@ -254,6 +260,46 @@ fn validate_known_keys(repo: &RepoName, section: &str, value: &Value, allowed: &
     }
     Ok(())
 }
+/// Checks `[repo.stages]`: only the four stage keys, each a list of check tables with only `name`, `run` and
+/// `timeout_minutes`, then validates the checks as [`Stages`].
+fn validate_stages(repo: &RepoName, value: &Value) -> Result<(), ConfigError> {
+    let Some(table) = value.as_table() else {
+        return Err(rules_parse(repo, "`[repo.stages]` must be a table".to_owned()));
+    };
+    for (stage, checks) in table {
+        if !listed(REPO_STAGES_KEYS, stage) {
+            return Err(rules_parse(repo, format!("unknown key `[repo.stages] {stage}`")));
+        }
+        let Some(array) = checks.as_array() else {
+            return Err(rules_parse(
+                repo,
+                format!("`[repo.stages] {stage}` must be a list of checks"),
+            ));
+        };
+        for check in array {
+            let Some(check_table) = check.as_table() else {
+                return Err(rules_parse(
+                    repo,
+                    format!("a check of `[repo.stages] {stage}` must be a table"),
+                ));
+            };
+            for key in check_table.keys() {
+                if !listed(STAGE_CHECK_KEYS, key) {
+                    return Err(rules_parse(
+                        repo,
+                        format!("unknown key `[repo.stages] {stage}` check `{key}`"),
+                    ));
+                }
+            }
+        }
+    }
+    value
+        .clone()
+        .try_into::<Stages>()
+        .map_err(|error| rules_parse(repo, format!("[repo.stages]: {}", error.to_string().trim())))?;
+    Ok(())
+}
+
 /// Whether a comma-separated key list contains `key`.
 fn listed(keys: &str, key: &str) -> bool {
     !keys.is_empty() && keys.split(',').any(|entry| entry == key)

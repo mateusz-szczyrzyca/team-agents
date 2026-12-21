@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.340.0 — 21.12.2026 — PR #1066
+
+### New features
+- [agent-core] A repository's rules file can list checks for four stages of a pull request, `[repo.stages] before_pr_published`, `after_pr_published`, `before_pr_merged` and `after_pr_merged`: each check is a command with a name and a timeout, judged by its exit code. This version only reads and checks them; they run from the next versions.
+
 ## agent 0.409.0 · agent-runtime 0.281.0 — 21.12.2026 — PR #1067
 
 ### Enhancements

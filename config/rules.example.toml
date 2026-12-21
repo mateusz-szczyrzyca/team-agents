@@ -165,3 +165,10 @@ session = "new"
 #
 # [limits]
 # round_minutes = 90
+
+# Checks the harness runs at four stages of a pull request (a command judged by its exit code; 0 = passed).
+# [repo.stages]
+# before_pr_published = [{ name = "spell", run = ["sh", "tools/spell.sh"], timeout_minutes = 5 }]
+# after_pr_published = [{ name = "links", run = ["sh", "tools/links.sh"] }]
+# before_pr_merged = [{ name = "build-pdf", run = ["make", "pdf"], timeout_minutes = 20 }]
+# after_pr_merged = [{ name = "publish-check", run = ["sh", "tools/after-merge.sh"] }]
