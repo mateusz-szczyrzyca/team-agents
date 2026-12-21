@@ -69,10 +69,10 @@ mod renewal;
 mod renewal_tests;
 mod round;
 mod run;
-mod stages;
 #[cfg(test)]
 mod session_account_tests;
 pub mod split;
+mod stages;
 mod stop_cause;
 mod strict;
 mod team;
