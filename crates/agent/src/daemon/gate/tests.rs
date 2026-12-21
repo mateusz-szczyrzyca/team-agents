@@ -4993,11 +4993,7 @@ fn stage_job(
 }
 
 /// Starts a service that takes stage jobs on its stage lane.
-fn start_stage_service(
-    rig: &Rig,
-    lanes: GateLanes,
-    stage_jobs: mpsc::Receiver<StageJob>,
-) -> JoinHandle<()> {
+fn start_stage_service(rig: &Rig, lanes: GateLanes, stage_jobs: mpsc::Receiver<StageJob>) -> JoinHandle<()> {
     let (_, census) = mpsc::channel(QUEUE);
     let task_git = agent_runtime::git::task::TaskGit::new(rig.home.clone());
     tokio::spawn(run_lanes(
