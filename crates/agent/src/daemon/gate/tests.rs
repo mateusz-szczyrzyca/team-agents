@@ -379,13 +379,8 @@ async fn the_checks_before_publishing_run_after_a_passing_gate_command_in_its_ch
         stage_check("second", "cat gate-marker; echo second-output"),
     ];
 
-    let record = recorded(rig.ask_with_checks(
-        1,
-        "echo gate-output; echo gate-marker > gate-marker",
-        LONG,
-        checks,
-    ))
-    .await;
+    let record =
+        recorded(rig.ask_with_checks(1, "echo gate-output; echo gate-marker > gate-marker", LONG, checks)).await;
 
     assert_eq!(record.result.outcome, GateOutcome::Passed);
     assert_eq!(record.result.check, None);
