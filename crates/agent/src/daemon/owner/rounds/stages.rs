@@ -586,7 +586,7 @@ impl Owner {
         );
         if let Some(code) = exit_code {
             tracing::warn!(
-                event = LogEvent::StageCheckFinished.as_str(),
+                event = LogEvent::StageCheckLimitHeld.as_str(),
                 team = %team,
                 task = %lead.task,
                 pr = %pr.number,
@@ -600,7 +600,7 @@ impl Owner {
             );
         } else {
             tracing::warn!(
-                event = LogEvent::StageCheckFinished.as_str(),
+                event = LogEvent::StageCheckLimitHeld.as_str(),
                 team = %team,
                 task = %lead.task,
                 pr = %pr.number,
