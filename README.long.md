@@ -864,7 +864,9 @@ has:
 | `run` | array of strings | the command and its arguments, one array element each |
 | `timeout_minutes` | integer | 1 to 240 minutes; 10 when absent |
 
-In this version the configuration reads and validates the checks; they do not run yet.
+The `after_pr_merged` checks run on the merge commit right after the harness merges a pull request, sandboxed like
+the gate; a failed or timed-out check is told to the human in a notification and nothing is undone. The other three
+stages are read and validated but do not run yet.
 
 In `[repo.prompts]`, `developer_rules` and `reviewer_rules` are bare file names under `rules/<repo>/`. The developer
 text replaces the built-in developer rules for the repository's developer roles, investigators and security checker;

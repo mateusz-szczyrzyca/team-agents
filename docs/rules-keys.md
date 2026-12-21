@@ -40,7 +40,7 @@ How to read the columns:
 | `[repo.stages] before_pr_published` | `crates/agent-core/src/config/stages.rs:212` | `[]` | rules file | — (read only by configuration parsing) |
 | `[repo.stages] after_pr_published` | `crates/agent-core/src/config/stages.rs:214` | `[]` | rules file | — (read only by configuration parsing) |
 | `[repo.stages] before_pr_merged` | `crates/agent-core/src/config/stages.rs:216` | `[]` | rules file | — (read only by configuration parsing) |
-| `[repo.stages] after_pr_merged` | `crates/agent-core/src/config/stages.rs:218` | `[]` | rules file | — (read only by configuration parsing) |
+| `[repo.stages] after_pr_merged` | `crates/agent-core/src/config/stages.rs:218` | `[]` | rules file | after merge: `crates/agent/src/daemon/owner/rounds/stages.rs`; gate: `crates/agent/src/daemon/gate.rs` |
 | `[limits] round_minutes` | `crates/agent-core/src/config.rs:697` | 0 in code (off); example file 120 | rules file | rounds: `crates/agent/src/daemon/owner/round_limit.rs:188` |
 | `[limits] lead_shift_minutes` | `crates/agent-core/src/config.rs:700` | 0 in code (off); example file 120; at most 1440 | rules file | rounds: `crates/agent/src/daemon/owner/shift.rs:47`, `crates/agent-core/src/decide/shift.rs:63,69`; other: `crates/agent-web/src/current_shifts.rs:54`, `crates/agent-web/src/models.rs:383`, `crates/agent/src/commands/status.rs:1465` |
 | `[limits] idle_team_minutes` | `crates/agent-core/src/config.rs:671` | 120 (0 = off) | rules file | rounds: `crates/agent/src/daemon/owner/idle.rs:19` |
