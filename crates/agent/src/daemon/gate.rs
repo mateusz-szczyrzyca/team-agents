@@ -208,15 +208,22 @@ pub(super) enum StageNotQueued {
     Unavailable,
 }
 
+/// The optional extra lanes of a queue, kept behind one pointer so the queue stays small inside the owner.
+#[derive(Debug, Clone)]
+struct ExtraLanes {
+    /// The lane of the harness's own gates; `None` when the queue has none, and then they wait in `jobs`.
+    merge: Option<mpsc::Sender<GateJob>>,
+    /// The lane of the stage jobs; `None` when the queue has none.
+    stage: Option<mpsc::Sender<StageJob>>,
+}
+
 /// The way to the queue of the service.
 #[derive(Debug, Clone)]
 pub(super) struct GateQueue {
     /// The jobs waiting, oldest first.
     jobs: mpsc::Sender<GateJob>,
-    /// The lane of the harness's own gates; `None` when the queue has none, and then they wait in `jobs`.
-    merge: Option<mpsc::Sender<GateJob>>,
-    /// The lane of the stage jobs; `None` when the queue has none.
-    stage: Option<mpsc::Sender<StageJob>>,
+    /// The extra lanes; `None` when the queue has none.
+    lanes: Option<Box<ExtraLanes>>,
     /// The census listings the service takes too; `None` when the owner was given no census, so that it lists nothing.
     census: Option<CensusQueue>,
 }
@@ -237,8 +244,7 @@ impl GateQueue {
         (
             Self {
                 jobs,
-                merge: None,
-                stage: None,
+                lanes: None,
                 census: None,
             },
             waiting,
@@ -267,7 +273,15 @@ impl GateQueue {
     /// The same queue with a merge lane for the harness's own gates, and the receiver the service takes them from.
     pub(super) fn with_merge_lane(mut self) -> (Self, mpsc::Receiver<GateJob>) {
         let (merge, lane) = mpsc::channel(QUEUE);
-        self.merge = Some(merge);
+        match &mut self.lanes {
+            Some(lanes) => lanes.merge = Some(merge),
+            None => {
+                self.lanes = Some(Box::new(ExtraLanes {
+                    merge: Some(merge),
+                    stage: None,
+                }));
+            }
+        }
         (self, lane)
     }
 
@@ -276,7 +290,7 @@ impl GateQueue {
     /// # Errors
     /// [`NotQueued`], with the job.
     pub(super) fn enqueue_merge(&self, job: GateJob) -> Result<(), NotQueued> {
-        match &self.merge {
+        match self.lanes.as_ref().and_then(|lanes| lanes.merge.as_ref()) {
             Some(merge) => send(merge, job),
             None => self.enqueue(job),
         }
@@ -285,7 +299,15 @@ impl GateQueue {
     /// The same queue with a lane for stage jobs, and the receiver the service takes them from.
     pub(super) fn with_stage_lane(mut self) -> (Self, mpsc::Receiver<StageJob>) {
         let (stage, lane) = mpsc::channel(QUEUE);
-        self.stage = Some(stage);
+        match &mut self.lanes {
+            Some(lanes) => lanes.stage = Some(stage),
+            None => {
+                self.lanes = Some(Box::new(ExtraLanes {
+                    merge: None,
+                    stage: Some(stage),
+                }));
+            }
+        }
         (self, lane)
     }
 
@@ -298,7 +320,7 @@ impl GateQueue {
         expect(dead_code, reason = "called by the after-merge stage trigger in part 2.1c")
     )]
     pub(super) fn enqueue_stage(&self, job: StageJob) -> Result<(), StageNotQueued> {
-        let Some(stage) = &self.stage else {
+        let Some(stage) = self.lanes.as_ref().and_then(|lanes| lanes.stage.as_ref()) else {
             return Err(StageNotQueued::Unavailable);
         };
         stage.try_send(job).map_err(|refused| match refused {
