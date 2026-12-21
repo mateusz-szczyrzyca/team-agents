@@ -532,7 +532,7 @@ impl Owner {
             return Ok(());
         }
         if waiting {
-            self.warn_stage_limit_once(team, lead, pr, tip, failed);
+            self.note_stage_limit_held(team, lead, pr, tip, failed);
         }
         Ok(())
     }
@@ -557,8 +557,10 @@ impl Owner {
         Ok((started, waiting))
     }
 
-    /// Logs once for each tip that its failed `after_pr_published` checks are held at the fix-pass limit.
-    fn warn_stage_limit_once(
+    /// Logs once for each task and approved tip that its failed `after_pr_published` checks hold the merge at the
+    /// fix-pass limit. Each failed check was already logged as `stage_check_finished` when it finished, so this is an
+    /// info `checks_decided` decision: a warn-level record would need an event of its own.
+    fn note_stage_limit_held(
         &mut self,
         team: &TeamId,
         lead: &Lead,
@@ -574,44 +576,17 @@ impl Owner {
             .map(|record| record.check.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        let (outcome, exit_code, log) = failed.first().map_or_else(
-            || (StageCheckOutcome::Failed, None, String::new()),
-            |record| {
-                (
-                    record.outcome,
-                    record.exit_code,
-                    record.log.as_path().display().to_string(),
-                )
-            },
+        tracing::info!(
+            event = LogEvent::ChecksDecided.as_str(),
+            outcome = "stage_limit_held",
+            team = %team,
+            task = %lead.task,
+            pr = %pr.number,
+            stage = StageName::AfterPrPublished.as_str(),
+            checks = %checks,
+            commit = %tip,
+            "the after_pr_published checks failed at the fix-pass limit; the merge waits"
         );
-        if let Some(code) = exit_code {
-            tracing::warn!(
-                event = LogEvent::StageCheckLimitHeld.as_str(),
-                team = %team,
-                task = %lead.task,
-                pr = %pr.number,
-                stage = StageName::AfterPrPublished.as_str(),
-                check = %checks,
-                commit = %tip,
-                outcome = outcome.as_str(),
-                exit_code = code,
-                log = %log,
-                "the after_pr_published checks failed at the fix-pass limit; the merge waits"
-            );
-        } else {
-            tracing::warn!(
-                event = LogEvent::StageCheckLimitHeld.as_str(),
-                team = %team,
-                task = %lead.task,
-                pr = %pr.number,
-                stage = StageName::AfterPrPublished.as_str(),
-                check = %checks,
-                commit = %tip,
-                outcome = outcome.as_str(),
-                log = %log,
-                "the after_pr_published checks failed at the fix-pass limit; the merge waits"
-            );
-        }
     }
 
     /// Sends the approved item `id` back to fix `report` as a review of `lead`'s task by the stage.
