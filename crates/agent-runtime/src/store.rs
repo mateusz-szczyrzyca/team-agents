@@ -14,7 +14,7 @@ use std::string::FromUtf8Error;
 use agent_core::config::{AbsolutePath, RepoName};
 use agent_core::ids::{RunId, TaskId, TeamId};
 use agent_core::state::{
-    ChecksRecord, GateRecord, MAX_STATE_BYTES, PrNumber, RenderError, State, StateError, Timestamp,
+    ChecksRecord, GateRecord, MAX_STATE_BYTES, PrNumber, RenderError, StageCheckRecord, State, StateError, Timestamp,
 };
 use tempfile::NamedTempFile;
 use tokio::io::AsyncReadExt;
@@ -84,6 +84,9 @@ const PREVIOUS_GATE_FILE: &str = "gate-previous.json";
 
 /// The name of the file with the record of the checks before a review, in the directory of the lead's task.
 const CHECKS_RECORD_FILE: &str = "checks.json";
+
+/// The name of the file with the stage check results of a task, in its protected records directory.
+const STAGES_RECORD_FILE: &str = "stages.json";
 
 /// The file in a task's directory holding the Landlock rules for the task's sandboxed runs.
 const SANDBOX_RULES_FILE: &str = "sandbox-rules.json";
@@ -335,6 +338,12 @@ impl Home {
         self.task_dir(task).join(format!("gate-{run}.log"))
     }
 
+    /// The file with the output of the `run`-th stage check of `task`, in the task's directory.
+    #[must_use]
+    pub fn stage_log(&self, task: &TaskId, run: NonZeroU32) -> PathBuf {
+        self.task_dir(task).join(format!("stage-{run}.log"))
+    }
+
     /// The file a reviewer `task` writes its findings of the review of pull request `pull_request`, pass `pass`, to: in
     /// the task's directory, where the reviewer that takes over finds nothing of it, only the checkpoint's copy.
     #[must_use]
@@ -353,6 +362,12 @@ impl Home {
     #[must_use]
     pub fn checks_file(&self, task: &TaskId) -> PathBuf {
         self.records_dir(task).join(CHECKS_RECORD_FILE)
+    }
+
+    /// The protected file with the stage check results of `task`.
+    #[must_use]
+    pub fn stages_file(&self, task: &TaskId) -> PathBuf {
+        self.records_dir(task).join(STAGES_RECORD_FILE)
     }
 
     /// The file holding the Landlock rules (`sandbox-rules.json`) for `task`, in the task's directory.
@@ -710,6 +725,30 @@ pub enum StoreError {
     RenderChecksRecord {
         /// What the serializer said.
         source: serde_json::Error,
+    },
+    /// The stage check results of a task cannot be written as JSON.
+    #[error("the stage check results cannot be rendered")]
+    RenderStagesRecord {
+        /// What the serializer said.
+        source: serde_json::Error,
+    },
+    /// The stage check results of a task are not a list of stage check records.
+    #[error("the stage check results {path:?} cannot be used")]
+    ParseStagesRecord {
+        /// The file.
+        path: PathBuf,
+        /// What the parser said.
+        source: serde_json::Error,
+    },
+    /// The stage check results of a task are longer than the most bytes read from a task file.
+    #[error("the stage check results {path:?} are {bytes} bytes, above the limit of {limit}")]
+    StageRecordsTooLarge {
+        /// The file the results would have been written to.
+        path: PathBuf,
+        /// The rendered length in bytes.
+        bytes: usize,
+        /// The read limit in bytes.
+        limit: usize,
     },
     /// The record of the checks of a task is not one.
     #[error("the record of the checks {path:?} cannot be used")]
@@ -1136,6 +1175,47 @@ impl StateStore {
     /// [`StoreError::ParseChecksRecord`] when it is not a record of the checks.
     pub async fn load_checks_record(&self, task: &TaskId) -> Result<Option<ChecksRecord>, StoreError> {
         load_checks_record(&self.home, task).await
+    }
+
+    /// Saves `records` as the stage check results of `task`, in the protected records directory
+    /// ([`Home::records_dir`]), replacing the list before: written to a temporary file and renamed over
+    /// [`Home::stages_file`], so that a reader sees a whole list or none. A list longer than the read limit is
+    /// refused before the previous list is touched.
+    ///
+    /// # Errors
+    /// [`StoreError::RenderStagesRecord`], [`StoreError::StageRecordsTooLarge`], [`StoreError::CreateDir`],
+    /// [`StoreError::WriteTemp`], [`StoreError::Replace`], [`StoreError::SyncDir`] and [`StoreError::Worker`].
+    pub async fn save_stage_records(&self, task: &TaskId, records: &[StageCheckRecord]) -> Result<(), StoreError> {
+        let text = serde_json::to_vec_pretty(records).map_err(|source| StoreError::RenderStagesRecord { source })?;
+        let dir = self.home.records_dir(task);
+        let target = self.home.stages_file(task);
+        if text.len() > MAX_TASK_FILE_BYTES {
+            return Err(StoreError::StageRecordsTooLarge {
+                path: target,
+                bytes: text.len(),
+                limit: MAX_TASK_FILE_BYTES,
+            });
+        }
+        let write_dir = dir.clone();
+        let file = blocking(move || {
+            create_dir(&write_dir)?;
+            write_temp(&write_dir, &text)
+        })
+        .await?;
+        StagedState { file, target, dir }.commit().await
+    }
+
+    /// The stage check results of `task`; an empty list when there are none.
+    ///
+    /// # Errors
+    /// [`StoreError::ReadTaskFile`] when the file cannot be read, is too large or is not UTF-8 text;
+    /// [`StoreError::ParseStagesRecord`] when it is not a list of stage check records.
+    pub async fn load_stage_records(&self, task: &TaskId) -> Result<Vec<StageCheckRecord>, StoreError> {
+        let path = self.home.stages_file(task);
+        let Some(file) = read_task_file(&path).await? else {
+            return Ok(Vec::new());
+        };
+        serde_json::from_str(&file).map_err(|source| StoreError::ParseStagesRecord { path, source })
     }
 
     /// Saves `report`, the report of a review of pull request `pr` after `pass` fix passes, in the protected records
@@ -1634,6 +1714,279 @@ mod tests {
         assert_eq!(store.load_gate_record(&task()).await.unwrap(), Some(second.clone()));
         store.save_gate_record(&task(), &second).await.unwrap();
         assert_eq!(store.previous_gate_record(&task()).await.unwrap(), Some(second));
+    }
+
+    fn stage_record(
+        stage: agent_core::config::StageName,
+        check: &str,
+        commit: &str,
+        outcome: agent_core::state::StageCheckOutcome,
+        exit_code: Option<i32>,
+        log: &str,
+        finished_at: &str,
+    ) -> StageCheckRecord {
+        let result = match (outcome, exit_code) {
+            (agent_core::state::StageCheckOutcome::Passed, Some(0)) => agent_core::state::StageCheckResult::Passed,
+            (agent_core::state::StageCheckOutcome::Failed, Some(code)) => agent_core::state::StageCheckResult::Failed {
+                exit_code: std::num::NonZeroI32::new(code).unwrap(),
+            },
+            (agent_core::state::StageCheckOutcome::TimedOut, None) => agent_core::state::StageCheckResult::TimedOut,
+            (outcome, exit_code) => panic!("invalid stage result in test helper: {outcome:?} {exit_code:?}"),
+        };
+        StageCheckRecord::new(
+            stage,
+            check.parse().unwrap(),
+            commit.parse().unwrap(),
+            result,
+            log.parse().unwrap(),
+            finished_at.parse().unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn stage_records_roundtrip_keeps_one_entry_per_stage_check_commit() {
+        use agent_core::config::StageName;
+        use agent_core::state::StageCheckOutcome;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let store = StateStore::open(home.clone()).await.unwrap();
+        let task = task();
+        let records = vec![
+            stage_record(
+                StageName::BeforePrPublished,
+                "spell",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                StageCheckOutcome::Passed,
+                Some(0),
+                "/srv/agents/tasks/task-20261111-193001-k3x9/stage-1.log",
+                "2026-11-19T09:30:00Z",
+            ),
+            stage_record(
+                StageName::BeforePrPublished,
+                "links",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                StageCheckOutcome::Failed,
+                Some(3),
+                "/srv/agents/tasks/task-20261111-193001-k3x9/stage-2.log",
+                "2026-11-19T09:31:00Z",
+            ),
+            stage_record(
+                StageName::AfterPrMerged,
+                "publish-check",
+                "cccccccccccccccccccccccccccccccccccccccc",
+                StageCheckOutcome::TimedOut,
+                None,
+                "/srv/agents/tasks/task-20261111-193001-k3x9/stage-3.log",
+                "2026-11-19T09:32:00Z",
+            ),
+        ];
+
+        store.save_stage_records(&task, &records).await.unwrap();
+
+        assert_eq!(store.load_stage_records(&task).await.unwrap(), records);
+        let text = std::fs::read_to_string(home.stages_file(&task)).unwrap();
+        let stored: Vec<StageCheckRecord> = serde_json::from_str(&text).unwrap();
+        assert_eq!(stored, records);
+        assert_eq!(stored.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn missing_stage_records_load_as_an_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let store = StateStore::open(home.clone()).await.unwrap();
+        let task = task();
+
+        let loaded = store.load_stage_records(&task).await.unwrap();
+
+        assert!(loaded.is_empty(), "{loaded:?}");
+        assert!(!home.stages_file(&task).exists());
+    }
+
+    #[tokio::test]
+    async fn saving_stage_records_replaces_the_previous_list_atomically() {
+        use agent_core::config::StageName;
+        use agent_core::state::StageCheckOutcome;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let store = StateStore::open(home.clone()).await.unwrap();
+        let task = task();
+        let first = vec![stage_record(
+            StageName::BeforePrPublished,
+            "spell",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            StageCheckOutcome::Passed,
+            Some(0),
+            "/srv/agents/tasks/task-20261111-193001-k3x9/stage-1.log",
+            "2026-11-19T09:30:00Z",
+        )];
+        let second = vec![
+            first[0].clone(),
+            stage_record(
+                StageName::AfterPrMerged,
+                "publish-check",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                StageCheckOutcome::Failed,
+                Some(1),
+                "/srv/agents/tasks/task-20261111-193001-k3x9/stage-2.log",
+                "2026-11-19T09:31:00Z",
+            ),
+        ];
+
+        store.save_stage_records(&task, &first).await.unwrap();
+        assert_eq!(store.load_stage_records(&task).await.unwrap(), first);
+        store.save_stage_records(&task, &second).await.unwrap();
+
+        assert_eq!(store.load_stage_records(&task).await.unwrap(), second);
+        let mut entries: Vec<String> = std::fs::read_dir(home.records_dir(&task))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        entries.sort();
+        assert_eq!(entries, vec!["stages.json".to_owned()]);
+    }
+
+    #[test]
+    fn stage_paths_live_in_the_task_and_records_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let task = task();
+
+        assert_eq!(
+            home.stage_log(&task, NonZeroU32::new(1).unwrap()),
+            home.task_dir(&task).join("stage-1.log")
+        );
+        assert_eq!(home.stages_file(&task), home.records_dir(&task).join("stages.json"));
+    }
+
+    #[tokio::test]
+    async fn corrupt_or_mis_shaped_stage_records_are_refused_with_their_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let store = StateStore::open(home.clone()).await.unwrap();
+        let task = task();
+        let path = home.stages_file(&task);
+        std::fs::create_dir_all(home.records_dir(&task)).unwrap();
+
+        for text in ["{not json", "{}", "[{\"stage\": 1}]"] {
+            std::fs::write(&path, text).unwrap();
+            let error = store.load_stage_records(&task).await.unwrap_err();
+            assert!(
+                matches!(&error, StoreError::ParseStagesRecord { path: found, .. } if *found == path),
+                "{text}: {error:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unreadable_stage_records_path_reports_the_file_and_cause() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let store = StateStore::open(home.clone()).await.unwrap();
+        let task = task();
+        let path = home.stages_file(&task);
+        std::fs::create_dir_all(&path).unwrap();
+
+        let error = store.load_stage_records(&task).await.unwrap_err();
+
+        assert!(
+            matches!(&error, StoreError::ReadTaskFile { path: found, .. } if *found == path),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn saving_stage_records_over_the_read_limit_is_refused_and_keeps_the_previous_list() {
+        use agent_core::config::StageName;
+        use agent_core::state::StageCheckOutcome;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let store = StateStore::open(home.clone()).await.unwrap();
+        let task = task();
+        let first = vec![stage_record(
+            StageName::BeforePrPublished,
+            "spell",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            StageCheckOutcome::Passed,
+            Some(0),
+            "/srv/agents/tasks/task-20261111-193001-k3x9/stage-1.log",
+            "2026-11-19T09:30:00Z",
+        )];
+        store.save_stage_records(&task, &first).await.unwrap();
+        let many: Vec<StageCheckRecord> = (0..4000)
+            .map(|index| {
+                let commit = format!("{index:040x}");
+                stage_record(
+                    StageName::AfterPrMerged,
+                    "publish-check",
+                    &commit,
+                    StageCheckOutcome::Passed,
+                    Some(0),
+                    "/srv/agents/tasks/task-20261111-193001-k3x9/stage-1.log",
+                    "2026-11-19T09:30:00Z",
+                )
+            })
+            .collect();
+
+        let error = store.save_stage_records(&task, &many).await.unwrap_err();
+
+        assert!(
+            matches!(
+                &error,
+                StoreError::StageRecordsTooLarge { path, bytes, limit }
+                    if *path == home.stages_file(&task)
+                        && *limit == MAX_TASK_FILE_BYTES
+                        && *bytes > *limit
+            ),
+            "{error:?}"
+        );
+        assert_eq!(store.load_stage_records(&task).await.unwrap(), first);
+    }
+
+    #[tokio::test]
+    async fn a_reader_keeps_the_complete_old_stage_list_across_a_replacement() {
+        use std::io::Read;
+
+        use agent_core::config::StageName;
+        use agent_core::state::StageCheckOutcome;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        let store = StateStore::open(home.clone()).await.unwrap();
+        let task = task();
+        let first = vec![stage_record(
+            StageName::BeforePrPublished,
+            "spell",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            StageCheckOutcome::Passed,
+            Some(0),
+            "/srv/agents/tasks/task-20261111-193001-k3x9/stage-1.log",
+            "2026-11-19T09:30:00Z",
+        )];
+        let second = vec![
+            first[0].clone(),
+            stage_record(
+                StageName::AfterPrMerged,
+                "publish-check",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                StageCheckOutcome::Failed,
+                Some(1),
+                "/srv/agents/tasks/task-20261111-193001-k3x9/stage-2.log",
+                "2026-11-19T09:31:00Z",
+            ),
+        ];
+        store.save_stage_records(&task, &first).await.unwrap();
+        let mut reader = std::fs::File::open(home.stages_file(&task)).unwrap();
+
+        store.save_stage_records(&task, &second).await.unwrap();
+
+        let mut old = String::new();
+        reader.read_to_string(&mut old).unwrap();
+        let read: Vec<StageCheckRecord> = serde_json::from_str(&old).unwrap();
+        assert_eq!(read, first);
     }
 
     // --- worktree_of -------------------------------------------------
