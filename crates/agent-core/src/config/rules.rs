@@ -296,7 +296,7 @@ fn validate_stages(repo: &RepoName, value: &Value) -> Result<(), ConfigError> {
     value
         .clone()
         .try_into::<Stages>()
-        .map_err(|error| rules_parse(repo, format!("[repo.stages]: {}", error.message())))?;
+        .map_err(|error| rules_parse(repo, format!("[repo.stages]: {}", error.to_string().trim())))?;
     Ok(())
 }
 
