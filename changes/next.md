@@ -1,0 +1,2 @@
+### New features
+- [agent-core] A repository's rules file can list checks for four stages of a pull request, `[repo.stages] before_pr_published`, `after_pr_published`, `before_pr_merged` and `after_pr_merged`: each check is a command with a name and a timeout, judged by its exit code. This version only reads and checks them; they run from the next versions.
