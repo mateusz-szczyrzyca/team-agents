@@ -82,7 +82,7 @@ pub(in crate::daemon::owner) struct StageAnswer {
 
 /// What came of sending an approved item back to fix a failed stage check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StageSendBack {
+pub(super) enum StageSendBack {
     /// The item went back to its team as a new fix pass.
     Started,
     /// The item cannot go back to fix: its fix passes are spent. The human is asked then.
@@ -420,14 +420,6 @@ impl Owner {
         self.start_stage(team, lead, pr, StageName::AfterPrMerged, commit).await;
     }
 
-    /// Loads the stage questions that wait for the human or were answered, after a restart of the daemon.
-    ///
-    /// # Errors
-    /// [`OwnerError`] when the stage question records cannot be read.
-    pub(super) async fn recover_stage_questions(&mut self) -> Result<(), OwnerError> {
-        Ok(())
-    }
-
     /// Whether the approved pull request `pr` may merge after its `after_pr_published` checks at its tip.
     ///
     /// # Errors
@@ -579,7 +571,7 @@ impl Owner {
 
     /// Sends the approved items `items` back to fix `report`; returns the started items and the outcome that held
     /// the others, the fix-pass limit before no member.
-    fn send_back_stage_items(
+    pub(super) fn send_back_stage_items(
         &mut self,
         team: &TeamId,
         lead: &Lead,
