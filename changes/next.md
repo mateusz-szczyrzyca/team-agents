@@ -1,0 +1,1 @@
+- [agent] [agent-core] [agent-runtime] The checks of `[repo.stages] after_pr_merged` run on the merge commit and notify failures to the team channel.
