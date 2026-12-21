@@ -693,3 +693,68 @@ fn the_reporters_warning_has_its_time_and_event_on_stderr_and_never_enters_the_h
     assert!(line.contains("event=history_record_incomplete"), "{line}");
     assert!(line.contains("2023-"), "the line starts with its time: {line}");
 }
+
+#[test]
+fn a_passed_stage_check_is_dropped_at_the_warn_threshold_by_its_outcome_level() {
+    let lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&lines);
+    let layer = HistoryLayer::deferred(
+        LogLevel::Warn,
+        SharedClock::new(StepClock::new(1_763_202_000)),
+        Secrets::default(),
+    );
+    layer.with_stderr_sink(Arc::new(move |line: &str| {
+        captured.lock().unwrap().push(line.to_owned());
+    }));
+    let subscriber = tracing_subscriber::registry().with(layer);
+
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::warn!(
+            event = LogEvent::StageCheckFinished.as_str(),
+            outcome = "passed",
+            "a stage check finished"
+        );
+        tracing::warn!(
+            event = LogEvent::StageCheckFinished.as_str(),
+            outcome = "failed",
+            "a stage check failed"
+        );
+    });
+
+    let lines = lines.lock().unwrap();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("warn "), "{lines:?}");
+    assert!(lines[0].contains("outcome=\"failed\""), "{lines:?}");
+}
+
+#[test]
+fn a_passed_stage_check_on_clock_failure_is_formatted_at_info() {
+    let dir = tempfile::tempdir().unwrap();
+    let (started, path) = started_history(dir.path());
+    let layer = HistoryLayer::new(
+        LogLevel::Info,
+        SharedClock::new(BeforeYearZero),
+        Secrets::default(),
+        Some(started.history.clone()),
+    );
+    let stderr = stderr_capture(&layer);
+    let subscriber = tracing_subscriber::registry().with(layer);
+
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::warn!(
+            event = LogEvent::StageCheckFinished.as_str(),
+            outcome = "passed",
+            "a stage check finished"
+        );
+    });
+    started.writer.close().unwrap();
+
+    assert_eq!(Reader::open(&path).unwrap().daemon_logs().unwrap(), []);
+    let lines = stderr.lock().unwrap();
+    let line = lines
+        .iter()
+        .find(|line| line.contains("a stage check finished"))
+        .unwrap_or_else(|| panic!("the event is not on stderr: {lines:?}"));
+    assert!(line.starts_with("info "), "{line}");
+    assert!(line.contains("event=stage_check_finished"), "{line}");
+}
