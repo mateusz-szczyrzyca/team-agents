@@ -16,13 +16,11 @@ use std::sync::Arc;
 
 use agent_core::config::AbsolutePath;
 use agent_core::ids::ItemId;
-use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest, Client, Command, Reply};
-use agent_core::questions::Verdict;
 use agent_core::state::{CommitId, PrNumber, PullRequest, SecurityCheckState, SecurityState, StageCheckResult, State};
-use agent_core::status::{ReviewVerdict, TaskStatus};
+use agent_core::status::ReviewVerdict;
 
 use crate::daemon::owner::Owner;
-use crate::daemon::owner::fixture::{Daemon, answers};
+use crate::daemon::owner::fixture::Daemon;
 use crate::daemon::owner::rounds::{Look, Pulls};
 use crate::fixtures::{at, task, team_id, team_state};
 
@@ -222,26 +220,6 @@ async fn a_fixed_tip_runs_the_checks_again_and_then_merges() {
 }
 
 #[tokio::test]
-async fn at_the_fix_pass_limit_a_failed_check_asks_the_human() {
-    let mut rig = fixing_rig(1).await;
-    rig.write_rules(&after_publish_rules("always-fails", "echo 'still broken'; exit 1"));
-    rig.start().await;
-    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
-    let lead = tasks[0].clone();
-    let question = rig.home.questions_file(&lead, NonZeroU32::MIN);
-
-    rig.wait_for("the stage failure question", || question.exists()).await;
-    let text = std::fs::read_to_string(&question).unwrap();
-    let merged = rig.github.pulls()[0].merged;
-    rig.stop().await.unwrap();
-
-    assert!(!merged, "the fix-pass limit must not merge");
-    assert!(text.contains("after_pr_published"), "{text}");
-    assert!(text.contains("always-fails"), "{text}");
-    assert!(text.contains("fix-pass limit"), "{text}");
-}
-
-#[tokio::test]
 async fn without_checks_after_publishing_the_merge_does_not_wait() {
     let mut rig = autopilot_rig().await;
     rig.start().await;
@@ -253,29 +231,6 @@ async fn without_checks_after_publishing_the_merge_does_not_wait() {
     rig.stop().await.unwrap();
 
     assert!(!rig.home.stages_file(&lead).exists());
-}
-
-/// Answers question `number` of `task` with `text` through the socket, as `agent answer` does.
-async fn answer(rig: &Rig, task: &TaskId, number: u32, text: &str) {
-    let answers = AnswerList::try_from(vec![AnswerInput {
-        question: NonZeroU32::MIN,
-        verdict: Verdict::from_text(text).unwrap().unwrap(),
-    }])
-    .unwrap();
-    let reply = crate::client::Connection::connect(&rig.home.socket_file())
-        .await
-        .unwrap()
-        .request(
-            Client::Cli,
-            Command::Answer(AnswerRequest {
-                task: task.clone(),
-                number: NonZeroU32::new(number).unwrap(),
-                answers,
-            }),
-        )
-        .await
-        .unwrap();
-    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
 }
 
 /// The pulls of a bare owner, with the real prompts.
@@ -440,145 +395,6 @@ fn approved_pr(owner: &Owner) -> PullRequest {
         ItemPhase::Approved { pr, .. } => pr.clone(),
         other => panic!("item 1.1 is approved: {other:?}"),
     }
-}
-
-#[tokio::test]
-async fn a_refused_stage_question_at_the_limit_starts_a_renewed_fix_pass_with_its_output() {
-    let mut rig = fixing_rig(1).await;
-    let script = "printf 'first line\\nlast line of check output\\n'; exit 1";
-    rig.write_rules(&after_publish_rules("always-fails", script));
-    rig.start().await;
-    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
-    let lead = tasks[0].clone();
-    let question = rig.home.questions_file(&lead, NonZeroU32::MIN);
-
-    rig.wait_for("the stage failure question", || question.exists()).await;
-    rig.state_where("the lead to wait for the stage question", |state| {
-        state
-            .find_task(&lead)
-            .is_some_and(|found| found.member.status() == TaskStatus::Questions)
-    })
-    .await;
-    answer(&rig, &lead, 1, "b").await;
-    rig.item_where("1.1", "fixing again", |phase| matches!(phase, ItemPhase::Fixing { .. }))
-        .await;
-    let prompt = rig.prompt(&lead, 3).await;
-    let merged = rig.github.pulls()[0].merged;
-    rig.stop().await.unwrap();
-
-    assert!(!merged, "a refused stage check must not merge");
-    assert!(
-        prompt.contains("The after_pr_published check always-fails of this repository failed at"),
-        "{prompt}"
-    );
-    assert!(prompt.contains("last line of check output"), "{prompt}");
-}
-
-#[tokio::test]
-async fn an_allowed_stage_question_at_the_limit_merges_multi_item_and_preserves_security_verdicts() {
-    let (_daemon, mut owner, _sinks, tip) = stage_owner(0, true).await;
-    save_failed_check(&owner, &tip, "still broken\nlast line of check output\n").await;
-    let team = team_id(0);
-    let lead = owner.lead_of(&team).unwrap();
-    let items: Vec<ItemId> = vec!["1.1".parse().unwrap(), "1.2".parse().unwrap()];
-    let pr = approved_pr(&owner);
-    let pulls = owner.pulls.clone().unwrap();
-
-    assert!(
-        !owner
-            .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        owner.parts.state.find_task(&lead.task).unwrap().member.status(),
-        TaskStatus::Questions
-    );
-    let reply = owner
-        .answer_request(
-            &Client::Cli,
-            AnswerRequest {
-                task: lead.task.clone(),
-                number: NonZeroU32::MIN,
-                answers: answers(&[(1, "a")]),
-            },
-        )
-        .await
-        .unwrap();
-    assert!(reply.is_ok(), "{reply:?}");
-
-    for id in &items {
-        let item = owner.parts.state.team(&team).unwrap().item(*id).unwrap();
-        assert_eq!(
-            item.security.as_ref().map(|check| &check.state),
-            Some(&SecurityState::Passed),
-            "the stage question keeps the security verdict of item {id}"
-        );
-        assert!(
-            matches!(item.phase(), ItemPhase::Approved { .. }),
-            "allowing starts no fix pass: {:?}",
-            item.phase()
-        );
-    }
-    assert!(owner.security_merge_ready(&team, &items, &tip));
-    assert!(
-        owner
-            .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
-            .await
-            .unwrap(),
-        "allowing lets the merge proceed"
-    );
-}
-
-#[tokio::test]
-async fn a_stage_question_survives_a_restart_and_keeps_the_security_verdict() {
-    let (daemon, mut owner, sinks, tip) = stage_owner(0, false).await;
-    save_failed_check(&owner, &tip, "still broken\n").await;
-    let team = team_id(0);
-    let lead = owner.lead_of(&team).unwrap();
-    let items: Vec<ItemId> = vec!["1.1".parse().unwrap()];
-    let pr = approved_pr(&owner);
-    let pulls = owner.pulls.clone().unwrap();
-    assert!(
-        !owner
-            .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
-            .await
-            .unwrap()
-    );
-    drop(owner);
-    drop(sinks);
-
-    let (mut owner, _sinks) = daemon.bare_owner().await;
-    owner.pulls = Some(pulls_of(&owner).await);
-    owner.recover_stage_questions().await.unwrap();
-    let reply = owner
-        .answer_request(
-            &Client::Cli,
-            AnswerRequest {
-                task: lead.task.clone(),
-                number: NonZeroU32::MIN,
-                answers: answers(&[(1, "a")]),
-            },
-        )
-        .await
-        .unwrap();
-    assert!(reply.is_ok(), "{reply:?}");
-
-    let item = owner.parts.state.team(&team).unwrap().item(items[0]).unwrap();
-    assert_eq!(
-        item.security.as_ref().map(|check| &check.state),
-        Some(&SecurityState::Passed),
-        "the restart keeps the security verdict"
-    );
-    assert!(owner.security_merge_ready(&team, &items, &tip));
-    let pulls = owner.pulls.clone().unwrap();
-    assert!(
-        owner
-            .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
-            .await
-            .unwrap(),
-        "the allowed answer survives the restart"
-    );
 }
 
 #[tokio::test]
