@@ -240,6 +240,34 @@ async fn a_stage_failure_without_a_github_connection_logs_that_the_human_was_not
 }
 
 #[tokio::test]
+async fn passing_checks_without_a_github_connection_log_nothing() {
+    let daemon = Daemon::new(&crate::fixtures::solo_state(), None);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    let team = crate::fixtures::team_id(0);
+    let lead = crate::fixtures::task(1);
+    let pr = PrNumber::new(std::num::NonZeroU32::new(1).unwrap());
+    let log = daemon.home.stage_log(&lead, std::num::NonZeroU32::new(1).unwrap());
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "passed\n").unwrap();
+    let record = StageCheckRecord::new(
+        StageName::AfterPrMerged,
+        "fast".parse().unwrap(),
+        "0123456789abcdef0123456789abcdef01234567".parse().unwrap(),
+        StageCheckResult::Passed,
+        AbsolutePath::from_str(log.to_str().unwrap()).unwrap(),
+        crate::fixtures::at(20),
+    );
+    let logs = LogEvents::default();
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+
+    owner
+        .notify_stage_failures(&team, &lead, pr, std::slice::from_ref(&record))
+        .unwrap();
+
+    assert!(logs.named("notification_failed").is_empty());
+}
+
+#[tokio::test]
 async fn a_merge_without_a_reported_commit_logs_that_the_after_merge_checks_are_skipped() {
     let daemon = Daemon::new(&crate::fixtures::solo_state(), None);
     daemon.rules("[repo.stages]\nafter_pr_merged = [{ name = \"check\", run = [\"true\"] }]\n");
