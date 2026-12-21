@@ -743,8 +743,4 @@ CREATE INDEX daemon_log_rounds_by_round ON daemon_log_rounds (round, log);
         version: 96,
         sql: include_str!("096-stage-check-finished-event.sql"),
     },
-    Migration {
-        version: 97,
-        sql: include_str!("097-stage-check-limit-held-event.sql"),
-    },
 ];

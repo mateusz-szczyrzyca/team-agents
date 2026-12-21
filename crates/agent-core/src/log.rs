@@ -439,10 +439,6 @@ pub enum LogEvent {
     /// A stage check finished and its result was recorded. Fields: `team`, `task`, `stage`, `check`, `commit`,
     /// `outcome`, `exit_code` (when failed), `log`. Emitted at info for `passed` and warn otherwise.
     StageCheckFinished,
-    /// A failed `after_pr_published` check is held at the fix-pass limit: the merge waits for it. Logged once per
-    /// tip and never for a cached result. Fields: `team`, `task`, `pr`, `stage`, `check`, `commit`, `outcome`, `exit_code`
-    /// (when failed), `log`. Always `warn`.
-    StageCheckLimitHeld,
 }
 
 impl Keyword for LogEvent {
@@ -534,8 +530,7 @@ impl LogEvent {
             | Self::RunLimitsNotApplied
             | Self::RunCgroupFailed
             | Self::RulesEntryIgnored
-            | Self::StageCheckFinished
-            | Self::StageCheckLimitHeld => LogLevel::Warn,
+            | Self::StageCheckFinished => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
             | Self::MembersTraded

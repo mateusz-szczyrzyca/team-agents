@@ -412,7 +412,7 @@ CREATE TABLE daemon_logs (
         'merge_base_updated', 'merge_base_gate_failed', 'release_commit_made', 'release_conflict_resolved', 'worker_step_given', 'worker_step_waiting', 'worker_step_handed_back', 'worker_result_rated', 'plan_seeded',
         'coordinator_work_unpublished', 'worker_steps_unread', 'acceptance_copy_unread', 'serena_reminder_refused',
         'sandbox_applied', 'sandbox_unavailable', 'bus_host_failed', 'cli_settings_changed', 'packed_refs_not_relocated', 'base_ref_moved', 'test_census_mismatch', 'control_refused', 'member_finished_repeat', 'owner_busy', 'gate_triage_asked', 'gate_triage_not_asked', 'review_checklist_asked', 'review_checklist_ended',
-        'run_limits_applied', 'run_limits_not_applied', 'run_cgroup_failed', 'security_check_started', 'security_check_skipped', 'security_check_ended', 'rules_entry_ignored', 'stage_check_finished', 'stage_check_limit_held'
+        'run_limits_applied', 'run_limits_not_applied', 'run_cgroup_failed', 'security_check_started', 'security_check_skipped', 'security_check_ended', 'rules_entry_ignored', 'stage_check_finished'
     )),
     team TEXT,
     task TEXT,
@@ -438,7 +438,7 @@ CREATE TABLE daemon_logs (
             'merge_base_gate_failed', 'round_nothing_woken', 'plan_check_not_judged',
             'coordinator_work_unpublished', 'worker_steps_unread', 'acceptance_copy_unread', 'serena_reminder_refused',
             'packed_refs_not_relocated', 'base_ref_moved', 'test_census_mismatch', 'control_refused', 'owner_busy', 'gate_triage_not_asked',
-            'run_limits_not_applied', 'run_cgroup_failed', 'rules_entry_ignored', 'stage_check_finished', 'stage_check_limit_held'
+            'run_limits_not_applied', 'run_cgroup_failed', 'rules_entry_ignored', 'stage_check_finished'
         ))
         OR (level = 'info' AND event IN (
             'gate_finished', 'gate_triage_asked', 'review_checklist_asked', 'review_checklist_ended', 'gate_dropped', 'team_changed', 'team_removed', 'round_changed', 'item_phase_changed', 'task_status_changed', 'run_started', 'run_ended',
