@@ -264,7 +264,7 @@ async fn passing_checks_without_a_github_connection_log_nothing() {
         .notify_stage_failures(&team, &lead, pr, std::slice::from_ref(&record))
         .unwrap();
 
-    assert!(logs.named("notification_failed").is_empty());
+    assert_eq!(logs.named("notification_failed").len(), 0);
 }
 
 #[tokio::test]
