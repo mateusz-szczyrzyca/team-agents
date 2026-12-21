@@ -4959,3 +4959,133 @@ async fn a_member_gate_that_is_ready_with_a_reviewer_gate_starts_before_it_on_a_
     assert_eq!(order_of(&order), vec![task(2).to_string(), task(4).to_string()]);
     service.abort();
 }
+
+// ---- stage jobs --------------------------------------------------------------------------------------------------
+
+/// A queue with its merge and stage lanes, the service's gate lanes, and the stage receiver.
+fn stage_lanes() -> (GateQueue, GateLanes, mpsc::Receiver<StageJob>) {
+    let (queue, jobs) = GateQueue::new();
+    let (queue, merge) = queue.with_merge_lane();
+    let (queue, stages) = queue.with_stage_lane();
+    (queue, GateLanes { jobs, merge }, stages)
+}
+
+/// A stage job of task `n` with `checks` at the task's current commit.
+fn stage_job(
+    rig: &Rig,
+    n: u32,
+    checks: Vec<StageCheckJob>,
+) -> (StageJob, oneshot::Receiver<Result<Vec<StageCheckRecord>, Failure>>) {
+    let tree = rig.home.worktree_dir(&repo(), &task(n));
+    let commit = CommitId::from_str(&git(&tree, &["rev-parse", "HEAD"])).unwrap();
+    let (reply, answer) = oneshot::channel();
+    let job = StageJob {
+        task: task(n),
+        team: team_id(1),
+        source: abs(&tree),
+        stage: agent_core::config::StageName::AfterPrMerged,
+        commit,
+        checks,
+        cancel: rig.shutdown.child_token(),
+        reply,
+    };
+    (job, answer)
+}
+
+/// Starts a service that takes stage jobs on its stage lane.
+fn start_stage_service(
+    rig: &Rig,
+    lanes: GateLanes,
+    stage_jobs: mpsc::Receiver<StageJob>,
+) -> JoinHandle<()> {
+    let (_, census) = mpsc::channel(QUEUE);
+    let task_git = agent_runtime::git::task::TaskGit::new(rig.home.clone());
+    tokio::spawn(run_lanes(
+        lanes,
+        census,
+        rig.parts(),
+        ServiceSupport {
+            history: History::disabled(),
+            task_git,
+            texts: None,
+            stage_jobs,
+        },
+        GateConfiguration {
+            build: Build::default(),
+            verify: rig.verify,
+        },
+        rig.shutdown.clone(),
+    ))
+}
+
+#[tokio::test]
+async fn a_stage_check_past_its_timeout_is_recorded_as_timed_out() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service(&rig, lanes, stage_jobs);
+    let checks = vec![
+        StageCheckJob {
+            name: "slow".parse().unwrap(),
+            run: sh("sleep 5"),
+            timeout: Duration::from_secs(1),
+        },
+        StageCheckJob {
+            name: "next".parse().unwrap(),
+            run: sh("exit 0"),
+            timeout: LONG,
+        },
+    ];
+    let (job, answer) = stage_job(&rig, 1, checks);
+    queue.enqueue_stage(job).unwrap();
+
+    let records = tokio::time::timeout(PATIENCE, answer).await.unwrap().unwrap().unwrap();
+
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].outcome, StageCheckOutcome::TimedOut);
+    assert_eq!(records[0].exit_code, None);
+    assert_eq!(records[1].outcome, StageCheckOutcome::Passed);
+    let saved = rig.store.load_stage_records(&task(1)).await.unwrap();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0].outcome, StageCheckOutcome::TimedOut);
+    assert_eq!(saved[1].outcome, StageCheckOutcome::Passed);
+    service.abort();
+}
+
+#[tokio::test]
+async fn a_recorded_check_is_not_run_again_at_the_same_commit() {
+    let mut rig = Rig::new().await;
+    rig.without_sandbox();
+    rig.worktree(1);
+    let counter = rig.home.root().join("stage-counter");
+    let script = format!("echo run >> {counter:?}");
+    let checks = vec![StageCheckJob {
+        name: "count".parse().unwrap(),
+        run: sh(&script),
+        timeout: LONG,
+    }];
+    let (queue, lanes, stage_jobs) = stage_lanes();
+    let service = start_stage_service(&rig, lanes, stage_jobs);
+
+    let (first_job, first_answer) = stage_job(&rig, 1, checks.clone());
+    queue.enqueue_stage(first_job).unwrap();
+    let first = tokio::time::timeout(PATIENCE, first_answer)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.len(), 1);
+    let (second_job, second_answer) = stage_job(&rig, 1, checks);
+    queue.enqueue_stage(second_job).unwrap();
+    let second = tokio::time::timeout(PATIENCE, second_answer)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    assert!(second.is_empty());
+    assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 1);
+    assert_eq!(rig.store.load_stage_records(&task(1)).await.unwrap().len(), 1);
+    service.abort();
+}

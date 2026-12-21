@@ -14,7 +14,7 @@ use std::string::FromUtf8Error;
 use agent_core::config::{AbsolutePath, RepoName};
 use agent_core::ids::{RunId, TaskId, TeamId};
 use agent_core::state::{
-    ChecksRecord, GateRecord, MAX_STATE_BYTES, PrNumber, RenderError, State, StateError, Timestamp,
+    ChecksRecord, GateRecord, MAX_STATE_BYTES, PrNumber, RenderError, StageCheckRecord, State, StateError, Timestamp,
 };
 use tempfile::NamedTempFile;
 use tokio::io::AsyncReadExt;
@@ -84,6 +84,9 @@ const PREVIOUS_GATE_FILE: &str = "gate-previous.json";
 
 /// The name of the file with the record of the checks before a review, in the directory of the lead's task.
 const CHECKS_RECORD_FILE: &str = "checks.json";
+
+/// The name of the file with the stage check results of a task, in its protected records directory.
+const STAGES_RECORD_FILE: &str = "stages.json";
 
 /// The file in a task's directory holding the Landlock rules for the task's sandboxed runs.
 const SANDBOX_RULES_FILE: &str = "sandbox-rules.json";
@@ -335,6 +338,12 @@ impl Home {
         self.task_dir(task).join(format!("gate-{run}.log"))
     }
 
+    /// The file with the output of the `run`-th stage check of `task`, in the task's directory.
+    #[must_use]
+    pub fn stage_log(&self, task: &TaskId, run: NonZeroU32) -> PathBuf {
+        self.task_dir(task).join(format!("stage-{run}.log"))
+    }
+
     /// The file a reviewer `task` writes its findings of the review of pull request `pull_request`, pass `pass`, to: in
     /// the task's directory, where the reviewer that takes over finds nothing of it, only the checkpoint's copy.
     #[must_use]
@@ -353,6 +362,12 @@ impl Home {
     #[must_use]
     pub fn checks_file(&self, task: &TaskId) -> PathBuf {
         self.records_dir(task).join(CHECKS_RECORD_FILE)
+    }
+
+    /// The protected file with the stage check results of `task`.
+    #[must_use]
+    pub fn stages_file(&self, task: &TaskId) -> PathBuf {
+        self.records_dir(task).join(STAGES_RECORD_FILE)
     }
 
     /// The file holding the Landlock rules (`sandbox-rules.json`) for `task`, in the task's directory.
@@ -709,6 +724,20 @@ pub enum StoreError {
     #[error("a record of the checks cannot be rendered")]
     RenderChecksRecord {
         /// What the serializer said.
+        source: serde_json::Error,
+    },
+    /// The stage check results of a task cannot be written as JSON.
+    #[error("the stage check results cannot be rendered")]
+    RenderStagesRecord {
+        /// What the serializer said.
+        source: serde_json::Error,
+    },
+    /// The stage check results of a task are not a list of stage check records.
+    #[error("the stage check results {path:?} cannot be used")]
+    ParseStagesRecord {
+        /// The file.
+        path: PathBuf,
+        /// What the parser said.
         source: serde_json::Error,
     },
     /// The record of the checks of a task is not one.
@@ -1136,6 +1165,39 @@ impl StateStore {
     /// [`StoreError::ParseChecksRecord`] when it is not a record of the checks.
     pub async fn load_checks_record(&self, task: &TaskId) -> Result<Option<ChecksRecord>, StoreError> {
         load_checks_record(&self.home, task).await
+    }
+
+    /// Saves `records` as the stage check results of `task`, in the protected records directory
+    /// ([`Home::records_dir`]), replacing the list before: written to a temporary file and renamed over
+    /// [`Home::stages_file`], so that a reader sees a whole list or none.
+    ///
+    /// # Errors
+    /// [`StoreError::RenderStagesRecord`], [`StoreError::CreateDir`], [`StoreError::WriteTemp`],
+    /// [`StoreError::Replace`], [`StoreError::SyncDir`] and [`StoreError::Worker`].
+    pub async fn save_stage_records(&self, task: &TaskId, records: &[StageCheckRecord]) -> Result<(), StoreError> {
+        let text = serde_json::to_vec_pretty(records).map_err(|source| StoreError::RenderStagesRecord { source })?;
+        let dir = self.home.records_dir(task);
+        let target = self.home.stages_file(task);
+        let write_dir = dir.clone();
+        let file = blocking(move || {
+            create_dir(&write_dir)?;
+            write_temp(&write_dir, &text)
+        })
+        .await?;
+        StagedState { file, target, dir }.commit().await
+    }
+
+    /// The stage check results of `task`; an empty list when there are none.
+    ///
+    /// # Errors
+    /// [`StoreError::ReadTaskFile`] when the file cannot be read, is too large or is not UTF-8 text;
+    /// [`StoreError::ParseStagesRecord`] when it is not a list of stage check records.
+    pub async fn load_stage_records(&self, task: &TaskId) -> Result<Vec<StageCheckRecord>, StoreError> {
+        let path = self.home.stages_file(task);
+        let Some(file) = read_task_file(&path).await? else {
+            return Ok(Vec::new());
+        };
+        serde_json::from_str(&file).map_err(|source| StoreError::ParseStagesRecord { path, source })
     }
 
     /// Saves `report`, the report of a review of pull request `pr` after `pass` fix passes, in the protected records

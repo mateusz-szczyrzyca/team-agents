@@ -69,6 +69,7 @@ mod renewal;
 mod renewal_tests;
 mod round;
 mod run;
+mod stages;
 #[cfg(test)]
 mod session_account_tests;
 pub mod split;
@@ -106,6 +107,7 @@ pub use question::{AnswerBeforeQuestion, AnsweredVia, Question, QuestionState};
 pub use renewal::{InvalidRenewalLimit, OverdueRound, RenewTaskError, RenewalError, RenewalLimit, Renewals, RoundCut};
 pub use round::{ClosedBeforeOpened, Round, RoundEnd, RoundLife};
 pub use run::{Run, RunEnd, RunError, RunState};
+pub use stages::{StageCheckOutcome, StageCheckRecord};
 pub use stop_cause::StopCause;
 pub use team::{
     ActivateSplitError, Activity, ActivityEnd, ActivityOutcome, ActivityRequest, AdvanceItemError, BeginRunError,
