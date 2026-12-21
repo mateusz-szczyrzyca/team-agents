@@ -1,5 +1,6 @@
-//! The `[repo.stages] after_pr_merged` checks: queued on the gate service's stage lane right after a successful merge,
-//! and the human told once for each failed or timed-out check.
+//! The `[repo.stages]` checks around a pull request: `after_pr_published` on each tip pushed to it, whose results the
+//! merge reads, and `after_pr_merged` queued on the gate service's stage lane right after a successful merge, when the
+//! human is told once for each failed or timed-out check.
 
 use super::super::removal::checkout_of;
 use super::publish::Site;
@@ -403,9 +404,9 @@ impl Owner {
 
     /// Queues the `after_pr_merged` checks of pull request `pr` right after the harness merged it.
     ///
-    /// `commit` is the merge commit the harness recorded; `None` means none was recorded, and the checks then judge
-    /// the merge commit found in the base branch's history. The call never fails: a missing record only skips the
-    /// checks, and the merge stays as it is.
+    /// `commit` is the merge commit the harness recorded. `None` means none was recorded: the checks are then skipped
+    /// with a warning, and the merge stays as it is. The call never fails. Restart recovery looks for the merge commit
+    /// in the base branch's history separately; this call does not.
     pub(super) async fn start_after_pr_merged_stage(
         &mut self,
         team: &TeamId,
@@ -695,7 +696,8 @@ impl Owner {
         Ok(())
     }
 
-    /// Tells the human once for each failed or timed-out check of a finished stage job.
+    /// Finishes a stage job. An `after_pr_merged` job tells the human once for each failed or timed-out check; an
+    /// `after_pr_published` job tells nobody, because the merge reads its results at the approved tip.
     pub(in crate::daemon::owner) fn stage_answer_done(
         &mut self,
         joined: Result<(tokio::task::Id, StageAnswer), tokio::task::JoinError>,
