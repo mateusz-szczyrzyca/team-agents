@@ -9,6 +9,7 @@ use agent_core::state::{ItemPhase, MergeMode, StageCheckOutcome, StageCheckRecor
 
 use super::rig::{ONE, Rig, investigator, normal};
 
+use std::fmt::Write as _;
 use std::num::NonZeroI32;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -17,9 +18,7 @@ use agent_core::config::AbsolutePath;
 use agent_core::ids::ItemId;
 use agent_core::protocol::{AnswerInput, AnswerList, AnswerRequest, Client, Command, Reply};
 use agent_core::questions::Verdict;
-use agent_core::state::{
-    CommitId, PrNumber, PullRequest, SecurityCheckState, SecurityState, StageCheckResult, State,
-};
+use agent_core::state::{CommitId, PrNumber, PullRequest, SecurityCheckState, SecurityState, StageCheckResult, State};
 use agent_core::status::{ReviewVerdict, TaskStatus};
 
 use crate::daemon::owner::Owner;
@@ -345,7 +344,14 @@ fn approved_state(two_items: bool) -> State {
                 };
                 reviews.clone()
             };
-            team.advance_item(id, ItemPhase::Approved { pr: pr.clone(), reviews }).unwrap();
+            team.advance_item(
+                id,
+                ItemPhase::Approved {
+                    pr: pr.clone(),
+                    reviews,
+                },
+            )
+            .unwrap();
         }
     }
     state
@@ -375,7 +381,11 @@ async fn stage_owner(
     let tip: CommitId = super::rig::git(&checkout, &["rev-parse", "HEAD"]).parse().unwrap();
     super::rig::git(
         &checkout,
-        &["update-ref", "refs/team-agents/reviewed/security-topic", &tip.to_string()],
+        &[
+            "update-ref",
+            "refs/team-agents/reviewed/security-topic",
+            &tip.to_string(),
+        ],
     );
     daemon.clock.advance(time::Duration::seconds(10));
     let (mut owner, sinks) = daemon.bare_owner().await;
@@ -576,7 +586,7 @@ async fn a_long_check_log_gives_the_finding_a_bounded_tail_and_says_it_was_cut()
     let (_daemon, mut owner, _sinks, tip) = stage_owner(5, false).await;
     let mut log = String::from("very first line\n");
     for line in 0..5000 {
-        log.push_str(&format!("middle line {line} of the check output that fills the log\n"));
+        writeln!(log, "middle line {line} of the check output that fills the log").unwrap();
     }
     log.push_str("the real last line\n");
     save_failed_check(&owner, &tip, &log).await;
@@ -595,8 +605,16 @@ async fn a_long_check_log_gives_the_finding_a_bounded_tail_and_says_it_was_cut()
     let item = owner.parts.state.team(&team).unwrap().item(items[0]).unwrap();
     assert!(matches!(item.phase(), ItemPhase::Fixing { .. }), "{:?}", item.phase());
     let entry = &item.findings().unwrap().entries()[0];
-    assert!(entry.finding.text.contains("the real last line"), "{}", entry.finding.text);
-    assert!(!entry.finding.text.contains("very first line"), "{}", entry.finding.text);
+    assert!(
+        entry.finding.text.contains("the real last line"),
+        "{}",
+        entry.finding.text
+    );
+    assert!(
+        !entry.finding.text.contains("very first line"),
+        "{}",
+        entry.finding.text
+    );
     assert!(
         entry.finding.text.contains("(earlier log lines omitted)"),
         "{}",
