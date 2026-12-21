@@ -36,8 +36,14 @@ async fn fixing_rig(fix_passes: u32) -> Rig {
     let rig = Rig::new(
         &[
             normal("claude-1", "work,fix-work"),
-            investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
-            investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator(
+                "inv-r1",
+                "done:VERDICT: APPROVE\\nSUMMARY: fine,verify:VERDICT: APPROVE\\nSUMMARY: fixed",
+            ),
+            investigator(
+                "inv-r2",
+                "done:VERDICT: APPROVE\\nSUMMARY: fine,verify:VERDICT: APPROVE\\nSUMMARY: fixed",
+            ),
         ],
         fix_passes,
         false,
