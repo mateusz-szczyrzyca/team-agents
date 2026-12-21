@@ -534,3 +534,43 @@ async fn at_the_fix_pass_limit_a_failed_check_holds_the_merge_and_warns_once() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert_eq!(warnings[0].get("commit").map(String::as_str), Some(tip.as_str()));
 }
+
+#[tokio::test]
+async fn a_log_cut_inside_a_multibyte_character_keeps_its_last_lines() {
+    let (_daemon, mut owner, _sinks, tip) = stage_owner(5, false).await;
+    let mut log = String::from("very first line\n");
+    log.push_str(&"é".repeat(40_000));
+    log.push_str("\nline A\nline B\n");
+    let cut = log.len() - 64 * 1024;
+    assert_eq!(
+        log.as_bytes()[cut] & 0xC0,
+        0x80,
+        "the 64 KiB cut must fall inside a two-byte character"
+    );
+    save_failed_check(&owner, &tip, &log).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let items: Vec<ItemId> = vec!["1.1".parse().unwrap()];
+    let pr = approved_pr(&owner);
+    let pulls = owner.pulls.clone().unwrap();
+
+    assert!(
+        !owner
+            .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+            .await
+            .unwrap()
+    );
+    let item = owner.parts.state.team(&team).unwrap().item(items[0]).unwrap();
+    let entry = &item.findings().unwrap().entries()[0];
+    assert!(entry.finding.text.contains("line B"), "{}", entry.finding.text);
+    assert!(
+        entry.finding.text.contains("(earlier log lines omitted)"),
+        "{}",
+        entry.finding.text
+    );
+    assert!(
+        !entry.finding.text.contains("cannot be read"),
+        "{}",
+        entry.finding.text
+    );
+}
