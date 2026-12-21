@@ -22,7 +22,9 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_core::config::{AbsolutePath, Build, CommandLine, EnvName, InvalidValue, Program, Verify};
+use agent_core::config::{
+    AbsolutePath, Build, CommandLine, EnvName, InvalidValue, Program, StageCheck, Verify,
+};
 use agent_core::history::{EventRecord, HistoryEvent, LostCause, LostKind, Record};
 use agent_core::ids::{TaskId, TeamId};
 use agent_core::kinds::Role;
@@ -137,6 +139,8 @@ pub(super) struct GateJob {
     pub(super) worktree: AbsolutePath,
     /// The repository's gate command.
     pub(super) command: CommandLine,
+    /// The repository's `[repo.stages] before_pr_published` checks, run in order after the gate command passes.
+    pub(super) checks: Vec<StageCheck>,
     /// How long the command may run before it is stopped and the gate counts as failed.
     pub(super) timeout: Duration,
     /// The newest answer of the human to a question of the task, when one was answered.
