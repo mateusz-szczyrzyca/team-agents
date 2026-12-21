@@ -1167,18 +1167,42 @@ impl Service {
                         task: job.task.clone(),
                         source,
                     })?;
-                tracing::info!(
-                    event = LogEvent::StageCheckFinished.as_str(),
-                    team = %job.team,
-                    task = %job.task,
-                    stage = job.stage.as_str(),
-                    check = record.check.as_str(),
-                    commit = job.commit.as_str(),
-                    outcome = record.outcome.as_str(),
-                    exit_code = record.exit_code.unwrap_or(0),
-                    log = %record.log.as_path().display(),
-                    "a stage check finished"
-                );
+                match result {
+                    StageCheckResult::Passed => tracing::info!(
+                        event = LogEvent::StageCheckFinished.as_str(),
+                        team = %job.team,
+                        task = %job.task,
+                        stage = job.stage.as_str(),
+                        check = record.check.as_str(),
+                        commit = job.commit.as_str(),
+                        outcome = record.outcome.as_str(),
+                        log = %record.log.as_path().display(),
+                        "a stage check finished"
+                    ),
+                    StageCheckResult::Failed { exit_code } => tracing::warn!(
+                        event = LogEvent::StageCheckFinished.as_str(),
+                        team = %job.team,
+                        task = %job.task,
+                        stage = job.stage.as_str(),
+                        check = record.check.as_str(),
+                        commit = job.commit.as_str(),
+                        outcome = record.outcome.as_str(),
+                        exit_code = exit_code.get(),
+                        log = %record.log.as_path().display(),
+                        "a stage check finished"
+                    ),
+                    StageCheckResult::TimedOut => tracing::warn!(
+                        event = LogEvent::StageCheckFinished.as_str(),
+                        team = %job.team,
+                        task = %job.task,
+                        stage = job.stage.as_str(),
+                        check = record.check.as_str(),
+                        commit = job.commit.as_str(),
+                        outcome = record.outcome.as_str(),
+                        log = %record.log.as_path().display(),
+                        "a stage check finished"
+                    ),
+                }
                 newly.push(record);
             }
             Ok(())
