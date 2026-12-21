@@ -88,6 +88,8 @@ const CHECKS_RECORD_FILE: &str = "checks.json";
 
 /// The name of the file with the stage check results of a task, in its protected records directory.
 const STAGES_RECORD_FILE: &str = "stages.json";
+/// The file of the stage questions of a task, beside the stage check results.
+const STAGE_QUESTIONS_FILE: &str = "stage-questions.json";
 
 /// The file in a task's directory holding the Landlock rules for the task's sandboxed runs.
 const SANDBOX_RULES_FILE: &str = "sandbox-rules.json";
@@ -369,6 +371,11 @@ impl Home {
     #[must_use]
     pub fn stages_file(&self, task: &TaskId) -> PathBuf {
         self.records_dir(task).join(STAGES_RECORD_FILE)
+    }
+
+    /// The file of the stage questions of `task`, in its protected records directory.
+    pub fn stage_questions_file(&self, task: &TaskId) -> PathBuf {
+        self.records_dir(task).join(STAGE_QUESTIONS_FILE)
     }
 
     /// The file holding the Landlock rules (`sandbox-rules.json`) for `task`, in the task's directory.
@@ -740,6 +747,30 @@ pub enum StoreError {
         path: PathBuf,
         /// What the parser said.
         source: serde_json::Error,
+    },
+    /// The stage questions of a task cannot be written as JSON.
+    #[error("the stage questions cannot be rendered")]
+    RenderStageQuestions {
+        /// What the serializer said.
+        source: serde_json::Error,
+    },
+    /// The stage questions of a task are not a list of stage questions.
+    #[error("the stage questions {path:?} cannot be used")]
+    ParseStageQuestions {
+        /// The file.
+        path: PathBuf,
+        /// What the parser said.
+        source: serde_json::Error,
+    },
+    /// The stage questions of a task are longer than the most bytes read from a task file.
+    #[error("the stage questions {path:?} are {bytes} bytes, above the limit of {limit}")]
+    StageQuestionsTooLarge {
+        /// The file the questions would have been written to.
+        path: PathBuf,
+        /// The rendered length in bytes.
+        bytes: usize,
+        /// The read limit in bytes.
+        limit: usize,
     },
     /// The stage check results of a task are longer than the most bytes read from a task file.
     #[error("the stage check results {path:?} are {bytes} bytes, above the limit of {limit}")]
@@ -1219,22 +1250,44 @@ impl StateStore {
         serde_json::from_str(&file).map_err(|source| StoreError::ParseStagesRecord { path, source })
     }
 
-    /// Saves the stage questions of `task`, replacing the file of the task before.
+    /// Saves the stage questions of `task`, replacing the file of the task before: written to a temporary file and
+    /// renamed, so that a reader sees the whole list or the one before.
     ///
     /// # Errors
-    /// Not yet implemented: always succeeds without writing.
+    /// [`StoreError::RenderStageQuestions`], [`StoreError::StageQuestionsTooLarge`], [`StoreError::CreateDir`],
+    /// [`StoreError::WriteTemp`], [`StoreError::Replace`], [`StoreError::SyncDir`] and [`StoreError::Worker`].
     pub async fn save_stage_questions(&self, task: &TaskId, questions: &[StageQuestion]) -> Result<(), StoreError> {
-        let _ = (task, questions);
-        Ok(())
+        let text =
+            serde_json::to_vec_pretty(questions).map_err(|source| StoreError::RenderStageQuestions { source })?;
+        let dir = self.home.records_dir(task);
+        let target = self.home.stage_questions_file(task);
+        if text.len() > MAX_TASK_FILE_BYTES {
+            return Err(StoreError::StageQuestionsTooLarge {
+                path: target,
+                bytes: text.len(),
+                limit: MAX_TASK_FILE_BYTES,
+            });
+        }
+        let write_dir = dir.clone();
+        let file = blocking(move || {
+            create_dir(&write_dir)?;
+            write_temp(&write_dir, &text)
+        })
+        .await?;
+        StagedState { file, target, dir }.commit().await
     }
 
     /// The stage questions of `task`; an empty list when there are none.
     ///
     /// # Errors
-    /// Not yet implemented: always returns an empty list.
+    /// [`StoreError::ReadTaskFile`] when the file cannot be read, is too large or is not UTF-8 text;
+    /// [`StoreError::ParseStageQuestions`] when it is not a list of stage questions.
     pub async fn load_stage_questions(&self, task: &TaskId) -> Result<Vec<StageQuestion>, StoreError> {
-        let _ = task;
-        Ok(Vec::new())
+        let path = self.home.stage_questions_file(task);
+        let Some(file) = read_task_file(&path).await? else {
+            return Ok(Vec::new());
+        };
+        serde_json::from_str(&file).map_err(|source| StoreError::ParseStageQuestions { path, source })
     }
 
     /// Saves `report`, the report of a review of pull request `pr` after `pass` fix passes, in the protected records
