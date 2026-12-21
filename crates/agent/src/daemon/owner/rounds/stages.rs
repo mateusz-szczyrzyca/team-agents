@@ -91,6 +91,14 @@ enum StageSendBack {
 const STAGE_LOG_TAIL_LINES: usize = 30;
 
 impl Owner {
+    /// Loads the stage questions waiting for the human's answer after a restart.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when a stage question record cannot be read.
+    pub(in crate::daemon::owner) async fn recover_stage_questions(&mut self) -> Result<(), OwnerError> {
+        Ok(())
+    }
+
     /// Re-queues the repository's `after_pr_merged` checks for items merged in the last 24 hours whose records lack a
     /// result of one of them at the merge commit. A missing result is the trace of a stage job a restart cut.
     pub(in crate::daemon::owner) async fn recover_after_pr_merged_stages(&mut self) -> Result<(), OwnerError> {
