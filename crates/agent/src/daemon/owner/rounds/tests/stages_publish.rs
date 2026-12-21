@@ -721,3 +721,33 @@ async fn a_check_after_publishing_runs_while_the_reviewers_have_not_answered() {
     assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
     assert_eq!(records[0].commit.as_str(), pr_head);
 }
+
+#[tokio::test]
+async fn a_finding_shows_only_the_last_thirty_lines_of_a_log() {
+    let (_daemon, mut owner, _sinks, tip) = stage_owner(5, false).await;
+    let mut log = String::new();
+    for line in 0..5000 {
+        writeln!(log, "middle line {line} of the check output that fills the log").unwrap();
+    }
+    save_failed_check(&owner, &tip, &log).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let items: Vec<ItemId> = vec!["1.1".parse().unwrap()];
+    let pr = approved_pr(&owner);
+    let pulls = owner.pulls.clone().unwrap();
+
+    assert!(
+        !owner
+            .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+            .await
+            .unwrap()
+    );
+    let item = owner.parts.state.team(&team).unwrap().item(items[0]).unwrap();
+    let text = &item.findings().unwrap().entries()[0].finding.text;
+    assert!(text.contains("middle line 4970 of"), "{text}");
+    assert!(!text.contains("middle line 4969 of"), "{text}");
+    assert!(
+        !text.contains("middle line 4960 of"),
+        "a line inside the 64 KiB window but older than the last 30 is shown: {text}"
+    );
+}
