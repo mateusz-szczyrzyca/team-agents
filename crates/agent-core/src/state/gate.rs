@@ -89,11 +89,21 @@ impl GateRecord {
     }
 
     /// What the gate said, in a few words for a person: how it ended, on which commit, and, when it matters, that the
-    /// tree was not clean. For example `passed at 26b65de` or `failed (exit 2) at 26b65de, tree not clean`.
+    /// tree was not clean. For example `passed at 26b65de`, `failed (exit 2) at 26b65de, tree not clean` or
+    /// `failed in before_pr_published check spell (exit 3) at 26b65de`.
     #[must_use]
     pub fn summary(&self) -> String {
         let head: String = self.result.head.as_str().chars().take(SHORT_COMMIT_LEN).collect();
-        let how = self.result.outcome.describe();
+        let how = match &self.result.check {
+            Some(check) => match self.result.outcome {
+                GateOutcome::Failed { exit_code } => {
+                    format!("failed in before_pr_published check {check} (exit {exit_code})")
+                }
+                GateOutcome::TimedOut => format!("timed out in before_pr_published check {check}"),
+                other => format!("{} in before_pr_published check {check}", other.describe()),
+            },
+            None => self.result.outcome.describe(),
+        };
         let tree = match self.tree {
             GateTree::Clean => "",
             GateTree::NotClean => ", tree not clean",
