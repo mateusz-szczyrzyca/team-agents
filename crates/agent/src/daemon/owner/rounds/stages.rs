@@ -400,6 +400,11 @@ impl Owner {
         });
     }
 
+    /// Queues the `after_pr_merged` checks of pull request `pr` right after the harness merged it.
+    ///
+    /// `commit` is the merge commit the harness recorded; `None` means none was recorded, and the checks then judge
+    /// the merge commit found in the base branch's history. The call never fails: a missing record only skips the
+    /// checks, and the merge stays as it is.
     pub(super) async fn start_after_pr_merged_stage(
         &mut self,
         team: &TeamId,
