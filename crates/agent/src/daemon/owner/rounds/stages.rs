@@ -84,8 +84,39 @@ pub(in crate::daemon::owner) struct StageAnswer {
 enum StageSendBack {
     /// The item went back to its team as a new fix pass.
     Started,
-    /// The fix-pass limit is reached, or no member of the team can fix the item.
+    /// The item's fix passes are spent: the human decides, and the merge waits.
     Limit,
+    /// No member of the team can take the fix pass, so the merge waits.
+    NoMember,
+}
+
+/// Why the approved items of a failed stage check did not go back to fix at this tip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StageHold {
+    /// The fix-pass limit is reached for an item.
+    Limit,
+    /// No member of the team can take the fix pass of an item.
+    NoMember,
+}
+
+impl StageHold {
+    /// The `outcome` of the `checks_decided` record that logs this hold.
+    fn outcome(self) -> &'static str {
+        match self {
+            Self::Limit => "stage_limit_held",
+            Self::NoMember => "stage_no_member",
+        }
+    }
+
+    /// The message of that record: what holds the merge and why.
+    fn message(self) -> &'static str {
+        match self {
+            Self::Limit => "the after_pr_published checks failed at the fix-pass limit; the merge waits",
+            Self::NoMember => {
+                "the after_pr_published checks failed and no member can take the fix pass; the merge waits"
+            }
+        }
+    }
 }
 
 /// How many bytes from the end of a failed check's log its finding reads.
@@ -527,7 +558,7 @@ impl Owner {
             findings,
             answers: Vec::new(),
         };
-        let (started, waiting) = self.send_back_stage_items(team, lead, pr, items, &report)?;
+        let (started, hold) = self.send_back_stage_items(team, lead, pr, items, &report)?;
         if !started.is_empty() {
             look.changed = true;
             for id in started {
@@ -542,14 +573,14 @@ impl Owner {
             self.look_at(team);
             return Ok(());
         }
-        if waiting {
-            self.note_stage_limit_held(team, lead, pr, tip, failed);
+        if let Some(hold) = hold {
+            self.note_stage_held(team, lead, pr, tip, failed, hold);
         }
         Ok(())
     }
 
-    /// Sends the approved items `items` back to fix `report`; returns the started items and whether any waits at the
-    /// fix-pass limit.
+    /// Sends the approved items `items` back to fix `report`; returns the started items and the first reason, if any, why
+    /// an item waits.
     fn send_back_stage_items(
         &mut self,
         team: &TeamId,
@@ -557,27 +588,29 @@ impl Owner {
         pr: &PullRequest,
         items: &[ItemId],
         report: &Report,
-    ) -> Result<(Vec<ItemId>, bool), OwnerError> {
-        let (mut started, mut waiting) = (Vec::new(), false);
+    ) -> Result<(Vec<ItemId>, Option<StageHold>), OwnerError> {
+        let (mut started, mut hold) = (Vec::new(), None);
         for id in items {
             match self.send_back_for_stage(team, *id, lead, pr, report)? {
                 StageSendBack::Started => started.push(*id),
-                StageSendBack::Limit => waiting = true,
+                StageSendBack::Limit => hold = hold.or(Some(StageHold::Limit)),
+                StageSendBack::NoMember => hold = hold.or(Some(StageHold::NoMember)),
             }
         }
-        Ok((started, waiting))
+        Ok((started, hold))
     }
 
-    /// Logs once for each task and approved tip that its failed `after_pr_published` checks hold the merge at the
-    /// fix-pass limit. Each failed check was already logged as `stage_check_finished` when it finished, so this is an
-    /// info `checks_decided` decision: a warn-level record would need an event of its own.
-    fn note_stage_limit_held(
+    /// Logs once for each task and approved tip that its failed `after_pr_published` checks hold the merge, with the
+    /// reason as the `outcome`. Each failed check was already logged as `stage_check_finished` when it finished, so this
+    /// is an info `checks_decided` decision: a warn-level record would need an event of its own.
+    fn note_stage_held(
         &mut self,
         team: &TeamId,
         lead: &Lead,
         pr: &PullRequest,
         tip: &CommitId,
         failed: &[StageCheckRecord],
+        hold: StageHold,
     ) {
         if !self.watch.stage_limit_warned.insert((lead.task.clone(), tip.clone())) {
             return;
@@ -589,14 +622,15 @@ impl Owner {
             .join(", ");
         tracing::info!(
             event = LogEvent::ChecksDecided.as_str(),
-            outcome = "stage_limit_held",
+            outcome = hold.outcome(),
             team = %team,
             task = %lead.task,
             pr = %pr.number,
             stage = StageName::AfterPrPublished.as_str(),
             checks = %checks,
             commit = %tip,
-            "the after_pr_published checks failed at the fix-pass limit; the merge waits"
+            "{}",
+            hold.message()
         );
     }
 
@@ -622,7 +656,7 @@ impl Owner {
             return Ok(StageSendBack::Limit);
         }
         let Some((assignee, branch)) = self.fix_assignment(team, id, pr)? else {
-            return Ok(StageSendBack::Limit);
+            return Ok(StageSendBack::NoMember);
         };
         let review = Review {
             reviewer: "stage".parse()?,
