@@ -20,6 +20,9 @@ use tokio::sync::oneshot;
 /// How long after a merge a daemon restart still re-queues the after-merge checks a restart cut.
 const AFTER_MERGE_RECOVERY_WINDOW: time::Duration = time::Duration::hours(24);
 
+/// How many of the newest first-parent commits of the base are scanned for a merge commit.
+const MAX_MERGE_COMMIT_SCAN: usize = 200;
+
 /// The pull requests of `team` merged inside the recovery window, each once.
 fn merged_items_within_window(team: &Team, now: Timestamp) -> Vec<PullRequest> {
     let mut merged: Vec<PullRequest> = Vec::new();
@@ -178,7 +181,7 @@ impl Owner {
             .ok()?;
         let prefix = format!("Merge pull request #{pr} from ");
         let mut found: Option<CommitId> = None;
-        for commit in line.into_iter().rev() {
+        for commit in line.into_iter().rev().take(MAX_MERGE_COMMIT_SCAN) {
             let metadata = git
                 .read_commit_metadata(&commit)
                 .await
