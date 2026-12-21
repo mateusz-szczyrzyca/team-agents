@@ -1588,6 +1588,7 @@ impl Owner {
         }
         self.ask_unanswered_reviews().await?;
         self.recover_security_checks().await?;
+        self.recover_after_pr_merged_stages().await?;
         self.hold_restarted_opinions().await?;
         self.remember_closed_teams();
         self.look_at_every_team();
