@@ -953,3 +953,35 @@ before_pr_published = [
     assert_eq!(checks[0].timeout().as_duration(), minutes(1));
     assert_eq!(checks[1].timeout().as_duration(), minutes(240));
 }
+
+#[test]
+fn invalid_check_fields_are_refused_naming_the_file_stage_and_key() {
+    for (text, key) in [
+        (
+            "[repo.stages]\nbefore_pr_published = [{ name = \"spell\", run = [] }]\n",
+            "run",
+        ),
+        (
+            "[repo.stages]\nbefore_pr_published = [{ name = \"spell\", run = \"sh\" }]\n",
+            "run",
+        ),
+        (
+            "[repo.stages]\nbefore_pr_published = [{ name = \"spell\", run = [\"true\"], timeout_minutes = \"5\" }]\n",
+            "timeout_minutes",
+        ),
+        (
+            "[repo.stages]\nbefore_pr_published = [{ name = 123, run = [\"true\"] }]\n",
+            "name",
+        ),
+    ] {
+        let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+        let ConfigError::RulesParse { repo, source } = &error else {
+            panic!("{key}: expected RulesParse, got {error:?}");
+        };
+        assert_eq!(*repo, repo_name("a"), "{key}");
+        let message = source.to_string();
+        assert!(message.contains("before_pr_published"), "{key}: {message}");
+        assert!(message.contains(key), "{key}: {message}");
+        assert!(error.to_string().contains("rules/a.toml"), "{key}: {error}");
+    }
+}
