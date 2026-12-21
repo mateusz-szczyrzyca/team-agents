@@ -440,7 +440,7 @@ pub enum LogEvent {
     /// `outcome`, `exit_code` (when failed), `log`. Emitted at info for `passed` and warn otherwise.
     StageCheckFinished,
     /// A failed `after_pr_published` check is held at the fix-pass limit: the merge waits for it. Logged once per
-    /// tip and never for a cached result. Fields: `team`, `task`, `pr`, `check`, `commit`, `outcome`, `exit_code`
+    /// tip and never for a cached result. Fields: `team`, `task`, `pr`, `stage`, `check`, `commit`, `outcome`, `exit_code`
     /// (when failed), `log`. Always `warn`.
     StageCheckLimitHeld,
 }
