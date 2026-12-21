@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.408.0 — 21.12.2026 — PR #1064
+
+### Bug fixes
+- [agent] A finished team is removed also when no worktree of its repository is left (its repository's last team finished): the daemon reaches the repository through the checkout it saved; before, the idle scan refused with "no worktree survives to reach its local branches" and the team stayed.
+
 ## agent 0.407.0 · agent-runtime 0.280.0 — 20.12.2026 — PR #1047
 
 ### Enhancements
