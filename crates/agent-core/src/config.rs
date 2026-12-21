@@ -43,6 +43,7 @@ mod prompts;
 mod review_count;
 mod rules;
 mod sandbox;
+mod stages;
 mod secrets;
 #[cfg(test)]
 mod serena;
@@ -59,6 +60,7 @@ pub use replacement::Replacement;
 pub use review_count::{ReviewCount, ReviewCountError};
 pub use rules::RepoConfigs;
 pub use sandbox::{InvalidSandboxMode, Sandbox, SandboxMode, SandboxPath, SandboxPathError, SandboxPathKey};
+pub use stages::{CheckName, StageCheck, StageName, Stages};
 pub use verify::{Census, Verify};
 
 use crate::state::RenewalLimit;
@@ -504,6 +506,17 @@ pub struct RepoConfig {
     /// The directories of a worktree that the low-disk cleanup removes: the key `build_dirs` of `[repos.NAME]`, each a
     /// relative path with no `..` segment; `["target"]` by default.
     pub build_dirs: Vec<RepoPath>,
+    /// The checks of the four pull-request stages: the table `[repo.stages]` of the repository's rules file; empty
+    /// when it lists none.
+    stages: Stages,
+}
+
+impl RepoConfig {
+    /// The checks of the four pull-request stages, each list empty when the repository's rules file lists none.
+    #[must_use]
+    pub const fn stages(&self) -> &Stages {
+        &self.stages
+    }
 }
 
 /// Opt-in ownership of release files for per-item pull requests.
@@ -636,6 +649,7 @@ impl TryFrom<RawRepoConfig> for RepoConfig {
             worker_paths,
             prompts: raw.prompts,
             build_dirs: raw.build_dirs,
+            stages: Stages::default(),
         })
     }
 }
