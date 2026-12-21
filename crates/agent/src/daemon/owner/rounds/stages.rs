@@ -207,12 +207,11 @@ impl Owner {
                 }
             }
         }
-        match self.checkout_of_repo(&lead.repo).await {
-            Some(checkout) => Some(checkout),
-            None => {
-                tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team, task = %lead.task, "the after-merge stage checks have no repository checkout left");
-                None
-            }
+        if let Some(checkout) = self.checkout_of_repo(&lead.repo).await {
+            Some(checkout)
+        } else {
+            tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team, task = %lead.task, "the after-merge stage checks have no repository checkout left");
+            None
         }
     }
 
