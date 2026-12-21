@@ -96,6 +96,8 @@ pub enum AutopilotPrompt {
     PrBodyChecks,
     /// The comment that tells the reviewers a fix pass updated the pull request.
     PrUpdate,
+    /// The finding of one failed stage check, given to the fixer.
+    StageFinding,
     /// Measured pull request size.
     PrSize,
     /// Task-authored path allowances used by this round.
@@ -269,6 +271,8 @@ pub enum AutopilotPrompt {
     SecurityRequest,
     /// The question the human is asked when the security checker cannot say the change is safe.
     SecurityQuestion,
+    /// The question the human is asked when a stage check fails at the fix-pass limit.
+    StageQuestion,
     /// What a security checker that gave no readable verdict is told.
     SecurityVerdictMissing,
     /// What a solo task that a message woke is told first: to read its messages.
@@ -368,6 +372,7 @@ impl AutopilotPrompt {
         Self::PrBodyExpected,
         Self::PrBodyChecks,
         Self::PrUpdate,
+        Self::StageFinding,
         Self::PrSize,
         Self::PrAllowedBeforehand,
         Self::PrUnpushedBase,
@@ -453,6 +458,7 @@ impl AutopilotPrompt {
         Self::ReviewVerdictMissing,
         Self::SecurityRequest,
         Self::SecurityQuestion,
+        Self::StageQuestion,
         Self::SecurityVerdictMissing,
         Self::SoloWake,
         Self::ReviewSeverityMinor,
@@ -572,6 +578,7 @@ impl AutopilotPrompt {
             Self::PrBodyExpected => "harness/pr/body-expected.md",
             Self::PrBodyChecks => "harness/pr/body-checks.md",
             Self::PrUpdate => "harness/pr/update.md",
+            Self::StageFinding => "harness/pr/stage-finding.md",
             Self::PrSize => "harness/pr/size.md",
             Self::PrAllowedBeforehand => "harness/pr/allowed-beforehand.md",
             Self::PrUnpushedBase => "harness/pr/unpushed-base.md",
@@ -670,6 +677,7 @@ impl AutopilotPrompt {
             Self::ReviewVerdictMissing => "harness/review/verdict-missing.md",
             Self::SecurityRequest => "harness/review/security-request.md",
             Self::SecurityQuestion => "harness/review/security-question.md",
+            Self::StageQuestion => "harness/pr/stage-question.md",
             Self::SecurityVerdictMissing => "harness/review/security-verdict-missing.md",
             Self::SoloWake => "harness/pr/solo-wake.md",
             Self::OpinionAttemptFailed => "harness/review/opinion-attempt-failed.md",
@@ -743,6 +751,8 @@ impl AutopilotPrompt {
             | Self::SoloWake => &[],
             Self::SecurityRequest => &["pr", "head", "base", "document", "item"],
             Self::SecurityQuestion => &["task", "pr", "head", "agent", "verdict", "findings"],
+            Self::StageFinding => &["stage", "check", "commit", "outcome", "tail"],
+            Self::StageQuestion => &["task", "pr", "head", "stage", "check", "outcome", "findings"],
             Self::SecurityVerdictMissing => &["problem"],
             Self::ReviewFixNoCommit => &["branch", "tip", "sent", "limit"],
             Self::ReviewFixNoCommitReason => &["tip"],

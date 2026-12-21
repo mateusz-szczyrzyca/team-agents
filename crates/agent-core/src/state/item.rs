@@ -943,6 +943,19 @@ impl CheckedMut<'_, ItemProgress> {
         self.value.send_back_for_security(review, assignee, branch)
     }
 
+    /// See [`ItemProgress::send_back_for_stage`].
+    ///
+    /// # Errors
+    /// [`AdvanceError`], as for [`ItemProgress::send_back_for_stage`].
+    pub fn send_back_for_stage(
+        &mut self,
+        review: Review,
+        assignee: AgentName,
+        branch: BranchName,
+    ) -> Result<(), AdvanceError> {
+        self.value.send_back_for_security(review, assignee, branch)
+    }
+
     /// See [`ItemProgress::reassign`].
     ///
     /// # Errors
@@ -1852,6 +1865,19 @@ impl ItemProgress {
             requested_by: vec![review],
         });
         Ok(())
+    }
+
+    /// Sends an approved item back to be fixed because a stage check failed at its tip.
+    ///
+    /// # Errors
+    /// [`AdvanceError`] when the item is not approved.
+    pub fn send_back_for_stage(
+        &mut self,
+        review: Review,
+        assignee: AgentName,
+        branch: BranchName,
+    ) -> Result<(), AdvanceError> {
+        self.send_back_for_security(review, assignee, branch)
     }
 
     /// Checks that the review pass an item has is kept: an approval carries exactly its pull request and reviews, and the

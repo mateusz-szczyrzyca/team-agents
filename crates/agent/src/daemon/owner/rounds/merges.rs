@@ -288,6 +288,7 @@ impl Owner {
     }
 
     /// Merges approved pull requests and completes their items.
+    #[expect(clippy::too_many_lines, reason = "the merge steps run in order")]
     pub(super) async fn merge_approved(
         &mut self,
         pulls: &Pulls,
@@ -311,7 +312,11 @@ impl Owner {
             let Some(publisher) = self.pr_publisher(team_id, &pr)? else {
                 continue;
             };
-            if !self.security_allows_merge(team_id, &publisher, &pr, &items).await {
+            if !self.security_allows_merge(team_id, &publisher, &pr, &items).await
+                || !self
+                    .after_pr_published_ready(pulls, team_id, &publisher, &pr, &items, look)
+                    .await?
+            {
                 continue;
             }
             if !self.fixing_head_reviewed(team_id, &items, &publisher, &pr).await? {

@@ -41,7 +41,7 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
-use agent_core::config::{AbsolutePath, Config, GithubLogin, InvalidValue, RepoName, Secret};
+use agent_core::config::{AbsolutePath, Config, GithubLogin, InvalidValue, RepoName, Secret, StageName};
 use agent_core::ids::{AgentName, BranchName, GenerateIdError, InvalidBranchName, InvalidName, TaskId, TeamId};
 use agent_core::prompt::{AutopilotPrompt, Variables, VariablesError};
 use agent_core::state::{CommitId, ItemPhase, PrNumber, State, Timestamp};
@@ -185,8 +185,10 @@ pub(super) struct PullWatch {
     /// The final messages of the verifiers whose verdict waits for git to read the commit they verified, by task:
     /// each is taken again at a later look, as when the run ended.
     held_verdicts: HashMap<TaskId, String>,
-    /// Stage jobs queued after a merge whose answers have not arrived yet.
+    /// Stage jobs queued after a merge or after a pull request publication whose answers have not arrived yet.
     pub(super) stage_answers: tokio::task::JoinSet<stages::StageAnswer>,
+    /// The stage jobs running now, so that the same stage is not started twice at one tip of a task.
+    pub(super) stage_runs: HashSet<(TaskId, StageName, CommitId)>,
 }
 
 impl PullWatch {
