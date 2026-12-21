@@ -138,35 +138,11 @@ impl Owner {
     /// Tells the human once for each failed or timed-out check in `records`.
     pub(in crate::daemon::owner) fn notify_stage_failures(
         &mut self,
-        _team: &TeamId,
-        _task: &TaskId,
-        _pr: PrNumber,
-        _records: &[StageCheckRecord],
+        team: &TeamId,
+        task: &TaskId,
+        pr: PrNumber,
+        records: &[StageCheckRecord],
     ) -> Result<(), OwnerError> {
-        Ok(())
-    }
-
-    /// Tells the human once for each failed or timed-out check of a finished stage job.
-    pub(in crate::daemon::owner) fn stage_answer_done(
-        &mut self,
-        joined: Result<(tokio::task::Id, StageAnswer), tokio::task::JoinError>,
-    ) -> Result<(), OwnerError> {
-        let (_, answer) = joined.map_err(OwnerError::StageAnswer)?;
-        let StageAnswer { task, team, pr, result } = answer;
-        let records = match result {
-            Ok(records) => records,
-            Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::GateCannotStart.as_str(),
-                    team = %team,
-                    task = %task,
-                    pr = %pr,
-                    error = %error.message,
-                    "an after-merge stage job did not finish"
-                );
-                return Ok(());
-            }
-        };
         let now = Timestamp::now(&self.parts.clock)?;
         let Some(pulls) = self.pulls.clone() else {
             tracing::warn!(
@@ -178,7 +154,7 @@ impl Owner {
             );
             return Ok(());
         };
-        let lead = match self.lead_of(&team) {
+        let lead = match self.lead_of(team) {
             Ok(lead) => lead,
             Err(error) => {
                 tracing::warn!(
@@ -206,5 +182,29 @@ impl Owner {
             self.tell_human(&pulls, AutopilotNotice::StageFailed, values, &lead, now);
         }
         Ok(())
+    }
+
+    /// Tells the human once for each failed or timed-out check of a finished stage job.
+    pub(in crate::daemon::owner) fn stage_answer_done(
+        &mut self,
+        joined: Result<(tokio::task::Id, StageAnswer), tokio::task::JoinError>,
+    ) -> Result<(), OwnerError> {
+        let (_, answer) = joined.map_err(OwnerError::StageAnswer)?;
+        let StageAnswer { task, team, pr, result } = answer;
+        let records = match result {
+            Ok(records) => records,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::GateCannotStart.as_str(),
+                    team = %team,
+                    task = %task,
+                    pr = %pr,
+                    error = %error.message,
+                    "an after-merge stage job did not finish"
+                );
+                return Ok(());
+            }
+        };
+        self.notify_stage_failures(&team, &task, pr, &records)
     }
 }
