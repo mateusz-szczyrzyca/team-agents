@@ -1716,15 +1716,22 @@ mod tests {
         log: &str,
         finished_at: &str,
     ) -> StageCheckRecord {
-        StageCheckRecord {
+        let result = match (outcome, exit_code) {
+            (agent_core::state::StageCheckOutcome::Passed, Some(0)) => agent_core::state::StageCheckResult::Passed,
+            (agent_core::state::StageCheckOutcome::Failed, Some(code)) => agent_core::state::StageCheckResult::Failed {
+                exit_code: std::num::NonZeroI32::new(code).unwrap(),
+            },
+            (agent_core::state::StageCheckOutcome::TimedOut, None) => agent_core::state::StageCheckResult::TimedOut,
+            (outcome, exit_code) => panic!("invalid stage result in test helper: {outcome:?} {exit_code:?}"),
+        };
+        StageCheckRecord::new(
             stage,
-            check: check.parse().unwrap(),
-            commit: commit.parse().unwrap(),
-            outcome,
-            exit_code,
-            log: log.parse().unwrap(),
-            finished_at: finished_at.parse().unwrap(),
-        }
+            check.parse().unwrap(),
+            commit.parse().unwrap(),
+            result,
+            log.parse().unwrap(),
+            finished_at.parse().unwrap(),
+        )
     }
 
     #[tokio::test]
