@@ -5080,7 +5080,7 @@ async fn a_recorded_check_is_not_run_again_at_the_same_commit() {
         .unwrap()
         .unwrap();
 
-    assert!(second.is_empty());
+    assert_eq!(second.len(), 0);
     assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 1);
     assert_eq!(rig.store.load_stage_records(&task(1)).await.unwrap().len(), 1);
     service.abort();
