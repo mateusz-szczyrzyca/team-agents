@@ -26,6 +26,21 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 - `[control] require_token = true` is live since 01:55 on 20.12, and `[verify] census = "nextest"` since 13:47 on 20.12,
   each after 8 hours without a stall: the isolation steps are complete.
 
+## Lifecycle stages of a task
+
+- plan: `plan-external-rules.md`, "Stage 5"; three tasks;
+- the rules file of a project lists checks for six stages: `before_task_starts`, `before_pr_published`,
+  `after_pr_published`, `before_pr_merged`, `after_pr_merged`, `before_task_closes`;
+- a `before_*` stage can stop its event; an `after_*` stage only reacts (a follow-up task, a question, a notification);
+- a check is a command judged by its exit code, or (task 3) an agent with a checklist; no JUnit XML parser (21.12);
+- a stage left out works as today; proven on a project that is not Rust, then on a live pilot repository.
+
+| Task | What | State |
+|---|---|---|
+| 1 | the four PR stages run commands from `[repo.stages]` | team fog1, started 21.12 |
+| 2 | `before_task_starts`, `before_task_closes`, the *accepting* state, `## Acceptance` | after task 1 |
+| 3 | agent and observation checks; a non-Rust fixture project; a live pilot | after task 2 |
+
 # Planned
 
 - **Order:** the entries below start from top to bottom.
@@ -33,15 +48,6 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 - **The human:** is asked only through question files.
 - **Step-ins are bugs:** every manual step-in needed to keep a team going (`agent say`, `agent resume`, ...) is
   treated as a harness bug.
-
-## Lifecycle stages of a task (after project rules)
-
-- plan: `plan-external-rules.md`, "Stage 5"; three tasks, written after the project rules are merged;
-- the rules file of a project lists checks for six stages: `before_task_starts`, `before_pr_published`,
-  `after_pr_published`, `before_pr_merged`, `after_pr_merged`, `before_task_closes`;
-- a `before_*` stage can stop its event; an `after_*` stage only reacts (a follow-up task, a question, a notification);
-- a task is done only when `before_task_closes` passes: the result is checked after the last merge;
-- a stage left out works as today; proven on a project that is not Rust, then on a live pilot repository.
 
 ## `agent test`
 
