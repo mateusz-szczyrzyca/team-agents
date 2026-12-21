@@ -746,41 +746,26 @@ async fn claim_log(
 
 /// Logs a finished stage check at info when it passed and at warn otherwise, with its result fields.
 fn log_stage_check_finished(job: &StageJob, record: &StageCheckRecord, result: StageCheckResult) {
+    macro_rules! finished {
+        ($level:ident $(, $exit_code:expr)?) => {
+            tracing::$level!(
+                event = LogEvent::StageCheckFinished.as_str(),
+                team = %job.team,
+                task = %job.task,
+                stage = job.stage.as_str(),
+                check = record.check.as_str(),
+                commit = job.commit.as_str(),
+                outcome = record.outcome.as_str(),
+                $(exit_code = $exit_code,)?
+                log = %record.log.as_path().display(),
+                "a stage check finished"
+            )
+        };
+    }
     match result {
-        StageCheckResult::Passed => tracing::info!(
-            event = LogEvent::StageCheckFinished.as_str(),
-            team = %job.team,
-            task = %job.task,
-            stage = job.stage.as_str(),
-            check = record.check.as_str(),
-            commit = job.commit.as_str(),
-            outcome = record.outcome.as_str(),
-            log = %record.log.as_path().display(),
-            "a stage check finished"
-        ),
-        StageCheckResult::Failed { exit_code } => tracing::warn!(
-            event = LogEvent::StageCheckFinished.as_str(),
-            team = %job.team,
-            task = %job.task,
-            stage = job.stage.as_str(),
-            check = record.check.as_str(),
-            commit = job.commit.as_str(),
-            outcome = record.outcome.as_str(),
-            exit_code = exit_code.get(),
-            log = %record.log.as_path().display(),
-            "a stage check finished"
-        ),
-        StageCheckResult::TimedOut => tracing::warn!(
-            event = LogEvent::StageCheckFinished.as_str(),
-            team = %job.team,
-            task = %job.task,
-            stage = job.stage.as_str(),
-            check = record.check.as_str(),
-            commit = job.commit.as_str(),
-            outcome = record.outcome.as_str(),
-            log = %record.log.as_path().display(),
-            "a stage check finished"
-        ),
+        StageCheckResult::Passed => finished!(info),
+        StageCheckResult::Failed { exit_code } => finished!(warn, exit_code.get()),
+        StageCheckResult::TimedOut => finished!(warn),
     }
 }
 

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::history::{Cut, MaxTextBytes, UnknownCutField};
 use crate::ids::{RoundId, RunId, TaskId, TeamId};
 use crate::kinds::{Keyword, UnknownKeyword};
-use crate::state::Timestamp;
+use crate::state::{StageCheckOutcome, Timestamp};
 
 /// The fields of a [`LogEntry`] that [`MaxTextBytes`] may cut.
 pub const KNOWN_LOG_CUT_FIELDS: &[&str] = &["fields", "message"];
@@ -608,6 +608,21 @@ impl LogEvent {
             Self::DecisionTaken | Self::OutsideCallCompleted | Self::PeerGone => LogLevel::Debug,
         }
     }
+
+    /// The level a record of this event carries for `fields`.
+    ///
+    /// A `stage_check_finished` record is `info` when its `outcome` is `passed` and `warn` otherwise; every other
+    /// event keeps its fixed [`LogEvent::level`].
+    #[must_use]
+    pub fn level_for(self, fields: &BTreeMap<String, serde_json::Value>) -> LogLevel {
+        match self {
+            Self::StageCheckFinished => match fields.get("outcome").and_then(serde_json::Value::as_str) {
+                Some(outcome) if outcome == StageCheckOutcome::Passed.as_str() => LogLevel::Info,
+                _ => LogLevel::Warn,
+            },
+            _ => self.level(),
+        }
+    }
 }
 
 impl TryFrom<String> for LogEvent {
@@ -699,10 +714,10 @@ pub struct LogRecord {
 }
 
 impl LogRecord {
-    /// The severity level of this event.
+    /// The severity level of this event with its fields.
     #[must_use]
-    pub const fn level(&self) -> LogLevel {
-        self.event.level()
+    pub fn level(&self) -> LogLevel {
+        self.event.level_for(&self.fields)
     }
 
     /// The team of this record, if any.
@@ -760,8 +775,8 @@ impl LogRecord {
 /// Why a stored row of `daemon_logs` / `daemon_log_rounds` is not a valid [`LogEntry`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidLogEntry {
-    /// The stored `level` column does not match [`LogEvent::level`].
-    #[error("log event {event} has level {}, not {level}", event.level())]
+    /// The stored `level` column is not a level of [`LogEvent`] for its fields.
+    #[error("log event {event} cannot have level {level}")]
     LevelMismatch {
         /// The stored event.
         event: LogEvent,
@@ -845,6 +860,8 @@ pub struct LogEntry {
     at: Timestamp,
     /// The Rust module path that emitted the event.
     module: String,
+    /// The severity level stored for this entry.
+    level: LogLevel,
     /// The fixed event kind.
     event: LogEvent,
     /// The team and open rounds, if any.
@@ -883,7 +900,13 @@ impl LogEntry {
             count,
             cut,
         } = parts;
-        if level != event.level() {
+        let cut = Cut::parse(&cut, KNOWN_LOG_CUT_FIELDS)?;
+        let level_ok = if event == LogEvent::StageCheckFinished && cut.has("fields") {
+            matches!(level, LogLevel::Info | LogLevel::Warn)
+        } else {
+            level == event.level_for(&fields)
+        };
+        if !level_ok {
             return Err(InvalidLogEntry::LevelMismatch { event, level });
         }
         if count.get() > 1 && level != LogLevel::Warn {
@@ -902,12 +925,12 @@ impl LogEntry {
             (None, None) => None,
             (None, Some(run)) => return Err(InvalidLogEntry::RunWithoutTask { run }),
         };
-        let cut = Cut::parse(&cut, KNOWN_LOG_CUT_FIELDS)?;
         Ok(Self {
             id,
             first_at,
             at,
             module,
+            level,
             event,
             team,
             task,
@@ -921,7 +944,7 @@ impl LogEntry {
     getter!("The row's primary key (`id`).", pub const fn id(&self) -> i64 = self.id);
     getter!("When the entry was first recorded.", pub const fn first_at(&self) -> Timestamp = self.first_at);
     getter!("When the entry was most recently recorded.", pub const fn at(&self) -> Timestamp = self.at);
-    getter!("The severity level of this entry.", pub const fn level(&self) -> LogLevel = self.event.level());
+    getter!("The severity level of this entry.", pub const fn level(&self) -> LogLevel = self.level);
     getter!("The Rust module path that emitted the event.", pub fn module(&self) -> &str = &self.module);
     getter!("The fixed event kind.", pub const fn event(&self) -> LogEvent = self.event);
     getter!("The team and open rounds, if any.", pub const fn team_scope(&self) -> Option<&LogTeamScope> = self.team.as_ref());
