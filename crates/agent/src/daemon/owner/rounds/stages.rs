@@ -108,7 +108,7 @@ impl Owner {
                     None => self.merge_commit_in_base(&lead, pull.number).await,
                 };
                 let Some(commit) = commit else {
-                    tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team_id, task = %lead.task, pr = %pull.number, "no merge commit is known for the merged pull request; its after-merge checks are skipped");
+                    tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team_id, task = %lead.task, pr = %pull.number, "no unambiguous merge commit is known for the merged pull request; its after-merge checks are skipped");
                     continue;
                 };
                 let records = match self.parts.store.load_stage_records(&lead.task).await {
@@ -161,17 +161,15 @@ impl Owner {
     }
 
     /// Finds the merge commit of pull request `pr` on the base branch when the history has no `PullMerged` commit.
-    /// GitHub writes the pull request number in the merge commit message, so the base's first-parent line names it;
-    /// this path runs only when the history was disabled or its merge record was lost.
+    /// Only a two-parent commit whose first line is GitHub's `Merge pull request #<pr> from <branch>` message counts.
     async fn merge_commit_in_base(&self, lead: &Lead, pr: PrNumber) -> Option<CommitId> {
         let base = self
             .base_branch(&lead.repo)
             .inspect_err(|error| warn_git(lead, error, "base branch"))
             .ok()?;
-        let git = self
-            .worktree_git(&lead.repo, &lead.task, &lead.agent)
-            .inspect_err(|error| warn_git(lead, error, "lead worktree"))
-            .ok()?;
+        let source = self.checkout_of_repo(&lead.repo).await?;
+        let identity = agent_runtime::git::CommitIdentity::for_agent(self.parts.settings.config.git(), &lead.agent);
+        let git = self.git_for_checkout(&source, identity);
         let tip = self
             .base_tip(&lead.repo, &git, &base)
             .await
@@ -182,18 +180,30 @@ impl Owner {
             .await
             .inspect_err(|error| warn_git(lead, error, "base history"))
             .ok()?;
-        let needle = format!("#{pr}");
+        let prefix = format!("Merge pull request #{pr} from ");
+        let mut found: Option<CommitId> = None;
         for commit in line.into_iter().rev() {
             let metadata = git
                 .read_commit_metadata(&commit)
                 .await
                 .inspect_err(|error| warn_git(lead, error, "base commit"))
                 .ok()?;
-            if metadata.message.contains(&needle) {
-                return Some(commit);
+            let merges = metadata.parents.len() >= 2
+                && metadata
+                    .message
+                    .lines()
+                    .next()
+                    .is_some_and(|first| first.starts_with(&prefix));
+            if !merges {
+                continue;
             }
+            if found.is_some() {
+                tracing::warn!(event = LogEvent::GitCallFailed.as_str(), repo = %lead.repo, task = %lead.task, pr = %pr, "several commits on the base branch look like the merge commit of the pull request; its after-merge checks are skipped");
+                return None;
+            }
+            found = Some(commit);
         }
-        None
+        found
     }
 
     /// A repository checkout for the after-merge stage checks: the lead worktree's repository checkout when it is
