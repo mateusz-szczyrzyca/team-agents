@@ -441,3 +441,202 @@ async fn a_refusal_given_before_a_restart_is_applied_once_after_it() {
     let saved = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
     assert!(saved[0].applied, "the refusal is marked applied");
 }
+
+/// The allowance the refusals of item `id` renewed, read from its findings ledger.
+fn renewed_allowance(owner: &Owner, id: &str) -> u32 {
+    owner
+        .parts
+        .state
+        .team(&team_id(0))
+        .unwrap()
+        .item(id.parse().unwrap())
+        .unwrap()
+        .findings()
+        .and_then(|ledger| ledger.verification())
+        .map_or(0, |context| context.extra_fix_passes)
+}
+
+#[tokio::test]
+async fn a_restart_after_the_answer_was_recorded_settles_the_waiting_question() {
+    let (daemon, mut owner, sinks, tip) = stage_owner(0, false).await;
+    save_failed_check(&owner, &tip, "still broken\n").await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let items: Vec<ItemId> = vec!["1.1".parse().unwrap()];
+    let pr = approved_pr(&owner);
+    let pulls = owner.pulls.clone().unwrap();
+    assert!(
+        !owner
+            .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+            .await
+            .unwrap()
+    );
+    let reply = owner
+        .answer_request(
+            &Client::Cli,
+            AnswerRequest {
+                task: lead.task.clone(),
+                number: NonZeroU32::MIN,
+                answers: answers(&[(1, "a")]),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(reply.is_ok(), "{reply:?}");
+    // The crash between the recorded answer and its sidecar: the sidecar still says it waits.
+    let mut questions = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
+    questions[0].state = StageQuestionState::Waiting;
+    questions[0].applied = false;
+    owner.parts.store.save_stage_questions(&lead.task, &questions).await.unwrap();
+    drop(owner);
+    drop(sinks);
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(pulls_of(&owner).await);
+    owner.recover_stage_questions().await.unwrap();
+
+    let saved = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
+    assert_eq!(
+        saved[0].state,
+        StageQuestionState::Allowed,
+        "the answer recorded in the questions file settles the waiting question after a restart"
+    );
+    assert!(saved[0].applied, "the settled answer is applied");
+}
+
+#[tokio::test]
+async fn a_waiting_question_that_was_never_recorded_is_dropped_at_restart_and_asked_again() {
+    let (daemon, owner, sinks, tip) = stage_owner(0, false).await;
+    save_failed_check(&owner, &tip, "still broken\n").await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let items: Vec<ItemId> = vec!["1.1".parse().unwrap()];
+    let pr = approved_pr(&owner);
+    let pulls = owner.pulls.clone().unwrap();
+    // The crash before the lead recorded the question: only the sidecar exists.
+    let question = StageQuestion {
+        number: NonZeroU32::MIN,
+        tip: tip.clone(),
+        pr: pr.number,
+        items: items.clone(),
+        report: Report::default(),
+        state: StageQuestionState::Waiting,
+        applied: false,
+    };
+    owner
+        .parts
+        .store
+        .save_stage_questions(&lead.task, &[question])
+        .await
+        .unwrap();
+    drop(owner);
+    drop(sinks);
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(pulls_of(&owner).await);
+    owner.recover_stage_questions().await.unwrap();
+    assert!(
+        owner.stage_question_at(&lead.task, &tip).is_none(),
+        "a question the lead never recorded does not suppress asking"
+    );
+    assert!(
+        !owner
+            .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+            .await
+            .unwrap()
+    );
+    assert!(
+        owner
+            .stage_question_at(&lead.task, &tip)
+            .is_some_and(|question| question.state == StageQuestionState::Waiting),
+        "the check asks the human again"
+    );
+    let found = owner.parts.state.find_task(&lead.task).unwrap();
+    assert!(
+        found.member.questions().iter().any(|question| question.is_open()),
+        "the lead has an open question"
+    );
+}
+
+#[tokio::test]
+async fn a_refusal_replayed_after_its_fix_pass_started_renews_the_allowance_once() {
+    let (daemon, owner, sinks, tip) = stage_owner(1, false).await;
+    save_failed_check(&owner, &tip, "still broken\n").await;
+    let lead = owner.lead_of(&team_id(0)).unwrap();
+    let pr = approved_pr(&owner);
+    let refused = StageQuestion {
+        number: NonZeroU32::MIN,
+        tip: tip.clone(),
+        pr: pr.number,
+        items: vec!["1.1".parse().unwrap()],
+        report: Report::default(),
+        state: StageQuestionState::Refused,
+        applied: false,
+    };
+    owner
+        .parts
+        .store
+        .save_stage_questions(&lead.task, &[refused])
+        .await
+        .unwrap();
+    drop(owner);
+    drop(sinks);
+
+    let (mut owner, sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(pulls_of(&owner).await);
+    owner.recover_stage_questions().await.unwrap();
+    let first = renewed_allowance(&owner, "1.1");
+    // The crash after the fix pass was saved and before the answer was marked applied.
+    let mut questions = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
+    questions[0].applied = false;
+    owner.parts.store.save_stage_questions(&lead.task, &questions).await.unwrap();
+    drop(owner);
+    drop(sinks);
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(pulls_of(&owner).await);
+    owner
+        .recover_stage_questions()
+        .await
+        .expect("the replayed refusal does not abort the recovery");
+
+    assert_eq!(first, 1, "the refusal renews the allowance once");
+    assert_eq!(renewed_allowance(&owner, "1.1"), first, "the replay renews nothing again");
+    let item = owner.parts.state.team(&team_id(0)).unwrap().item("1.1".parse().unwrap()).unwrap();
+    assert!(matches!(item.phase(), ItemPhase::Fixing { .. }), "{:?}", item.phase());
+}
+
+#[tokio::test]
+async fn a_refusal_that_cannot_go_back_is_not_applied_and_renews_nothing() {
+    let (daemon, owner, sinks, tip) = stage_owner(0, false).await;
+    save_failed_check(&owner, &tip, "still broken\n").await;
+    let lead = owner.lead_of(&team_id(0)).unwrap();
+    let pr = approved_pr(&owner);
+    let refused = StageQuestion {
+        number: NonZeroU32::MIN,
+        tip: tip.clone(),
+        pr: pr.number,
+        items: vec!["1.1".parse().unwrap()],
+        report: Report::default(),
+        state: StageQuestionState::Refused,
+        applied: false,
+    };
+    owner
+        .parts
+        .store
+        .save_stage_questions(&lead.task, &[refused])
+        .await
+        .unwrap();
+    drop(owner);
+    drop(sinks);
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(pulls_of(&owner).await);
+    owner.recover_stage_questions().await.unwrap();
+
+    let saved = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
+    assert!(!saved[0].applied, "a refusal that started no fix pass is not applied yet");
+    assert_eq!(renewed_allowance(&owner, "1.1"), 0, "no allowance is renewed without a fix pass");
+    let item = owner.parts.state.team(&team_id(0)).unwrap().item("1.1".parse().unwrap()).unwrap();
+    assert!(matches!(item.phase(), ItemPhase::Approved { .. }), "{:?}", item.phase());
+}
