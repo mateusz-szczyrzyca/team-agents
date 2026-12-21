@@ -874,9 +874,7 @@ impl Owner {
         }
         self.unwatch_task(task);
         self.commit(task, &open.located, now, events, None).await?;
-        if self.stage_question_numbered(task, open.number).is_some() {
-            self.settle_stage_answer(&open.located, task, open.number, file).await?;
-        }
+        self.settle_stage_answer(&open.located, task, open.number, file).await?;
         if let Some(id) = security_item {
             self.send_back_refused_check(&open.located, id, now).await?;
         }

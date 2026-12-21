@@ -6,9 +6,9 @@ use std::ops::Deref;
 use serde::{Deserialize, Serialize, Serializer};
 
 use super::values::{CommitId, PrNumber, Timestamp};
+use crate::config::{AbsolutePath, CheckName, StageName};
 use crate::ids::ItemId;
 use crate::review_findings::Report;
-use crate::config::{AbsolutePath, CheckName, StageName};
 
 /// How one stage check ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -201,8 +201,7 @@ impl TryFrom<RawStageCheckRecord> for StageCheckRecord {
 #[cfg(test)]
 mod tests;
 
-/// A question the human answers at the fix-pass limit when a failed `after_pr_published` check still holds an approved
-/// pull request. Kept in `records/<task>/stage-questions.json`, beside the check results.
+/// A question the human answers at the fix-pass limit of a failed `after_pr_published` check, kept in `stage-questions.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StageQuestion {

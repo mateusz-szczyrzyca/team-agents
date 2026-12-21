@@ -1,5 +1,4 @@
-//! The question the human answers at the fix-pass limit of a failed `after_pr_published` check: asked once for each
-//! approved tip, kept in `records/<task>/stage-questions.json`, and answered for all items of the pull request at once.
+//! The human's answer to a stage question at the fix-pass limit: asked once per tip, kept in `stage-questions.json`.
 
 use std::num::NonZeroU32;
 
@@ -51,8 +50,7 @@ impl Owner {
             .find(|question| &question.tip == tip)
     }
 
-    /// Writes the question of `held` to its lead task and waits for the answer. Asked once for each task and tip: a
-    /// question already kept at the tip is left as it is.
+    /// Writes the question of `held` to its lead task and waits; asked once for each task and tip.
     ///
     /// # Errors
     /// [`OwnerError`] when the question cannot be written, kept or asked, or the task is gone.
@@ -125,8 +123,7 @@ impl Owner {
         self.commit(task, &located, now, events, notice).await
     }
 
-    /// Keeps `question` among the stage questions of `task`, in place of the one with its number, and writes the list
-    /// to its file; the list in memory changes only once the file is written.
+    /// Keeps `question` in place of the one with its number, and writes the list; memory changes after the file.
     ///
     /// # Errors
     /// [`OwnerError`] when the file cannot be written.
@@ -154,9 +151,8 @@ impl Owner {
             .find(|question| question.number == number)
     }
 
-    /// Records the human's answer `file` to the stage question `number` of `task`, then applies it. The answer covers
-    /// all the items of the question: an allowed change goes on under the usual merge guards, and a refused one sends
-    /// the items back to fix, with their fix-pass allowance renewed once. An answer that was given before is left as it is.
+    /// Records the human's answer `file` to the stage question `number` of `task` for all its items, then applies it.
+    /// An answer given before is left as it is.
     ///
     /// # Errors
     /// [`OwnerError`] when the questions file, the state or a fix pass cannot be written.
@@ -184,8 +180,7 @@ impl Owner {
         self.apply_stage_answer(located, task, answered).await
     }
 
-    /// Applies the answer of `question` once: a refusal renews the fix-pass allowance of its items and sends them back
-    /// with the findings it was asked about. An allowed answer needs nothing more: the merge reads it.
+    /// Applies the answer of `question` once: a refusal renews the items' allowance and sends them back.
     async fn apply_stage_answer(
         &mut self,
         located: &Located,
@@ -209,14 +204,12 @@ impl Owner {
     /// findings. The items that cannot go back are left waiting, as the merge waits for them.
     async fn send_back_refused_stage(&mut self, located: &Located, question: &StageQuestion) -> Result<(), OwnerError> {
         let team = &located.team;
-        let policy = {
-            let found = self
-                .parts
-                .state
-                .team(team)
-                .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
-            RoundPolicy::new(found.merge(), self.parts.settings.config_for(found.repo()).review())
-        };
+        let policy = self
+            .parts
+            .state
+            .team(team)
+            .map(|found| RoundPolicy::new(found.merge(), self.parts.settings.config_for(found.repo()).review()))
+            .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
         {
             let mut team_mut = self
                 .parts
@@ -279,8 +272,7 @@ impl Owner {
             .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })
     }
 
-    /// Loads the stage questions of every team's lead from their files after a restart, and applies the answers that
-    /// were given but not applied before it.
+    /// Loads the stage questions of every team's lead after a restart, and applies the answers not yet applied.
     ///
     /// # Errors
     /// [`OwnerError`] when a team has no lead, a file cannot be read, or an answer cannot be applied.
