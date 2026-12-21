@@ -719,6 +719,8 @@ Removing a task removes its protected records too.
   `outcome` is `passed`, `failed` or `timed_out`, `exit_code` is 0 when passed, the non-zero code when failed and absent when timed out, `log` is the absolute path of the output file and `finished_at` is when it ended.
   A pair of `outcome` and `exit_code` that cannot both be true is refused, and the file is written through a temporary file and renamed; a list over the 1 MiB read limit is refused before the previous list is touched.
   A task whose stage checks have not run has no file, and an empty list reads as none.
+  Every recorded check is also logged as the event `stage_check_finished` (`info` when the check passed, `warn`
+  otherwise) with `team`, `task`, `stage`, `check`, `commit`, `outcome`, `exit_code` and `log`.
   The output of each check is in `tasks/<task>/stage-<n>.log` (`<n>` counts from 1 for each task); the daemon writes it and never reads it back.
   A check with a record at the same commit and stage is not run again, and a daemon restart re-queues the checks of a merge in the last 24 hours that lack a record.
   The `before_pr_published` checks inside the gate are not in this list; the gate record names the one that failed.

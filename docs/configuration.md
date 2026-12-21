@@ -92,7 +92,7 @@ checkout, each with its own `timeout_minutes`; the first failed or timed-out che
 summary, and a gate asked again with other checks is not reused. The `after_pr_merged` checks run right after the
 harness merges a pull request, on the merge commit, in one verification checkout of their own, with the gate's
 sandbox; each check's output is in `tasks/<lead>/stage-<n>.log` and each finished check is recorded in
-`records/<lead>/stages.json`; a daemon restart re-queues the checks of a merge in the last 24 hours that lack a record, and a failed or timed-out check is told to the human once while the merge stays as it
+`records/<lead>/stages.json`; every finished check is logged as `stage_check_finished`, a daemon restart re-queues the checks of a merge in the last 24 hours that lack a record, and a failed or timed-out check is told to the human once while the merge stays as it
 is. The `after_pr_published` and `before_pr_merged` stages are read and validated, but do not run yet.
 
 The daemon's global configuration has each `[repo]` laid over `[repos.<repo>]`, and the effective configuration of a

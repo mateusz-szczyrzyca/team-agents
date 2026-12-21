@@ -347,6 +347,7 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::RunLimitsNotApplied, "run_limits_not_applied", LogLevel::Warn),
         (LogEvent::RunCgroupFailed, "run_cgroup_failed", LogLevel::Warn),
         (LogEvent::RulesEntryIgnored, "rules_entry_ignored", LogLevel::Warn),
+        (LogEvent::StageCheckFinished, "stage_check_finished", LogLevel::Warn),
     ];
 
     assert_eq!(LogEvent::ALL.len(), expected.len());
@@ -653,4 +654,108 @@ fn gate_dropped_event_has_snake_case_name_and_info_level() {
         matches!(&event, Ok(LogEvent::GateDropped) if LogEvent::GateDropped.as_str() == "gate_dropped" && LogEvent::GateDropped.level() == LogLevel::Info),
         "{event:?}"
     );
+}
+
+#[test]
+fn stage_check_finished_level_follows_its_outcome() {
+    let fields = |outcome: &str| BTreeMap::from([("outcome".to_owned(), json!(outcome))]);
+
+    assert_eq!(
+        LogEvent::StageCheckFinished.level_for(&fields("passed")),
+        LogLevel::Info
+    );
+    for outcome in ["failed", "timed_out", "cancelled", ""] {
+        assert_eq!(
+            LogEvent::StageCheckFinished.level_for(&fields(outcome)),
+            LogLevel::Warn,
+            "outcome={outcome}"
+        );
+    }
+    assert_eq!(LogEvent::StageCheckFinished.level_for(&BTreeMap::new()), LogLevel::Warn);
+    let non_string = BTreeMap::from([("outcome".to_owned(), json!(1))]);
+    assert_eq!(LogEvent::StageCheckFinished.level_for(&non_string), LogLevel::Warn);
+
+    let passed = fields("passed");
+    for &event in LogEvent::ALL {
+        if event != LogEvent::StageCheckFinished {
+            assert_eq!(event.level_for(&passed), event.level(), "{}", event.as_str());
+        }
+    }
+}
+
+fn stage_check_entry_parts(level: LogLevel, outcome: Option<&str>, cut: &str) -> LogEntryParts {
+    let mut fields = BTreeMap::new();
+    if let Some(outcome) = outcome {
+        fields.insert("outcome".to_owned(), json!(outcome));
+    }
+    LogEntryParts {
+        id: 11,
+        first_at: ts("2026-04-13T09:00:00Z"),
+        at: ts("2026-04-13T09:00:10Z"),
+        level,
+        module: "agent::daemon::gate".to_owned(),
+        event: LogEvent::StageCheckFinished,
+        team: Some(team_id()),
+        rounds: Vec::new(),
+        task: Some(task_id()),
+        run: None,
+        message: "a stage check finished".to_owned(),
+        fields,
+        count: NonZeroU64::new(1).unwrap(),
+        cut: cut.to_owned(),
+    }
+}
+
+#[test]
+fn stage_check_finished_entry_level_must_match_its_outcome_unless_fields_were_cut() {
+    for (outcome, level) in [
+        ("passed", LogLevel::Info),
+        ("failed", LogLevel::Warn),
+        ("timed_out", LogLevel::Warn),
+    ] {
+        let entry = LogEntry::try_new(stage_check_entry_parts(level, Some(outcome), "")).unwrap();
+        assert_eq!(entry.event(), LogEvent::StageCheckFinished);
+        assert_eq!(entry.level(), level);
+    }
+
+    for (outcome, level) in [
+        ("passed", LogLevel::Warn),
+        ("failed", LogLevel::Info),
+        ("timed_out", LogLevel::Info),
+        ("passed", LogLevel::Error),
+        ("failed", LogLevel::Debug),
+    ] {
+        assert_eq!(
+            LogEntry::try_new(stage_check_entry_parts(level, Some(outcome), "")).unwrap_err(),
+            InvalidLogEntry::LevelMismatch {
+                event: LogEvent::StageCheckFinished,
+                level,
+            },
+            "outcome={outcome}, level={level}"
+        );
+    }
+
+    assert_eq!(
+        LogEntry::try_new(stage_check_entry_parts(LogLevel::Warn, Some("passed"), "message")).unwrap_err(),
+        InvalidLogEntry::LevelMismatch {
+            event: LogEvent::StageCheckFinished,
+            level: LogLevel::Warn,
+        }
+    );
+
+    for level in [LogLevel::Info, LogLevel::Warn] {
+        let entry = LogEntry::try_new(stage_check_entry_parts(level, None, "fields")).unwrap();
+        assert_eq!(entry.level(), level);
+        assert!(entry.cut().has("fields"));
+    }
+    for level in [LogLevel::Error, LogLevel::Debug] {
+        assert_eq!(
+            LogEntry::try_new(stage_check_entry_parts(level, None, "fields")).unwrap_err(),
+            InvalidLogEntry::LevelMismatch {
+                event: LogEvent::StageCheckFinished,
+                level,
+            },
+            "level={level}"
+        );
+    }
 }

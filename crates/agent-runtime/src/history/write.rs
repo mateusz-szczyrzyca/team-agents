@@ -567,6 +567,7 @@ pub(super) fn insert_log(
             rule: "a daemon log module cannot be empty",
         });
     }
+    let level = record.level();
     let record = record.clone().keep(limit);
     let fields_json =
         serde_json::to_string(&record.fields).map_err(|source| WriteError::Json { record: kind, source })?;
@@ -577,7 +578,7 @@ pub(super) fn insert_log(
     let task = record.task.as_ref().map(|scope| scope.task().as_str());
     let run = record.task.as_ref().and_then(LogTaskScope::run).map(RunId::as_str);
 
-    if record.level() == LogLevel::Warn
+    if level == LogLevel::Warn
         && let Some(existing_id) = find_matching_warn_id(tx, &record, &fields_json, &cut_text)?
     {
         tx.execute(
@@ -612,7 +613,7 @@ pub(super) fn insert_log(
         params![
             at_text,
             at_text,
-            record.level().as_str(),
+            level.as_str(),
             record.module,
             record.event.as_str(),
             team,

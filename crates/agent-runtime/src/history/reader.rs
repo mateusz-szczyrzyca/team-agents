@@ -2384,7 +2384,9 @@ fn decode_daemon_log(snapshot: &Transaction<'_>, row: &Row<'_>) -> Result<LogEnt
         cut,
     })
     .map_err(|err| match err {
-        InvalidLogEntry::LevelMismatch { .. } => here.rule("level", "the level does not match the event's level"),
+        InvalidLogEntry::LevelMismatch { .. } => {
+            here.rule("level", "the level does not match the event and its fields")
+        }
         InvalidLogEntry::NonWarnRepeated { .. } => here.rule("count", "only warn entries may have count > 1"),
         InvalidLogEntry::FirstAfterLast { .. } => here.rule("first_at", "first_at cannot be after at"),
         InvalidLogEntry::RunWithoutTask { .. } => {
