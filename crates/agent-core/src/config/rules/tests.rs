@@ -798,8 +798,7 @@ fn a_repository_without_stages_has_four_empty_lists() {
 fn a_check_with_a_bad_name_is_refused() {
     let long = "a".repeat(41);
     for name in ["Spell", "-x", long.as_str(), "a b"] {
-        let text =
-            format!("[repo.stages]\nbefore_pr_published = [{{ name = \"{name}\", run = [\"true\"] }}]\n");
+        let text = format!("[repo.stages]\nbefore_pr_published = [{{ name = \"{name}\", run = [\"true\"] }}]\n");
         let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
 
         assert!(
