@@ -563,9 +563,9 @@ struct RawRepoConfig {
     /// See [`RepoConfig::build_dirs`].
     #[serde(default = "default_build_dirs")]
     build_dirs: Vec<RepoPath>,
-    /// See [`RepoConfig::stages`]; `Some` when the table sets `stages`, which only a rules file may do.
+    /// See [`RepoConfig::stages`].
     #[serde(default)]
-    stages: Option<Stages>,
+    stages: Stages,
 }
 
 /// `[repos.NAME.checks]` as the file has it: the three lists of [`Checks`] and the switch of the early refusal.
@@ -652,7 +652,7 @@ impl TryFrom<RawRepoConfig> for RepoConfig {
             worker_paths,
             prompts: raw.prompts,
             build_dirs: raw.build_dirs,
-            stages: raw.stages.unwrap_or_default(),
+            stages: raw.stages,
         })
     }
 }
@@ -1856,16 +1856,6 @@ struct RawConfig {
 }
 
 impl RawConfig {
-    /// Refuses a `stages` table in `[repos.<repo>]` of `agents.toml`: the stage checks are set only in the rules file.
-    fn refuse_repo_stages(&self) -> Result<(), ConfigError> {
-        for (repo, config) in &self.repos {
-            if config.stages.is_some() {
-                return Err(stages_only_in_rules(repo.as_str()));
-            }
-        }
-        Ok(())
-    }
-
     /// Checks the lists against the agents and the investigators; the first rule broken is the error. Checked in
     /// this order: `normal`, then `workers`, name by name, for a name that is no agent or is listed twice; a name in
     /// both lists; an agent in no list; a name that is both an agent and an investigator.
@@ -2200,9 +2190,11 @@ impl Config {
                 max: MAX_CONFIG_BYTES,
             });
         }
-        let raw = toml::from_str::<RawConfig>(text).map_err(ConfigError::Parse)?;
-        raw.refuse_repo_stages()?;
-        raw.validate()
+        let table: toml::Table = text.parse().map_err(ConfigError::Parse)?;
+        refuse_repo_stages(&table)?;
+        toml::from_str::<RawConfig>(text)
+            .map_err(ConfigError::Parse)?
+            .validate()
     }
 
     /// Parses `agents.toml` and lays the rules file of each repository over it.
