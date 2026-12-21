@@ -642,3 +642,45 @@ async fn a_held_check_is_logged_once_as_a_checks_decided_hold_with_its_task_and_
     assert_eq!(holds[0].get("task").cloned(), Some(lead.task.to_string()));
     assert_eq!(holds[0].get("commit").map(String::as_str), Some(tip.as_str()));
 }
+
+/// Saves a failed check whose log is the bytes `bytes`, which need not be UTF-8.
+async fn save_failed_check_bytes(owner: &Owner, tip: &CommitId, bytes: &[u8]) {
+    let log = owner.parts.store.home().root().join("links.log");
+    std::fs::write(&log, bytes).unwrap();
+    let record = StageCheckRecord::new(
+        StageName::AfterPrPublished,
+        "links".parse().unwrap(),
+        tip.clone(),
+        StageCheckResult::Failed {
+            exit_code: NonZeroI32::new(1).unwrap(),
+        },
+        AbsolutePath::from_str(log.to_str().unwrap()).unwrap(),
+        at(5),
+    );
+    owner.parts.store.save_stage_records(&task(1), &[record]).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_log_with_a_non_utf8_byte_keeps_its_last_lines() {
+    let (_daemon, mut owner, _sinks, tip) = stage_owner(5, false).await;
+    let mut log = b"very first line\n".to_vec();
+    log.extend_from_slice(b"stray \xff byte\n");
+    log.extend_from_slice(b"line A\nline B\n");
+    save_failed_check_bytes(&owner, &tip, &log).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let items: Vec<ItemId> = vec!["1.1".parse().unwrap()];
+    let pr = approved_pr(&owner);
+    let pulls = owner.pulls.clone().unwrap();
+
+    assert!(
+        !owner
+            .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+            .await
+            .unwrap()
+    );
+    let item = owner.parts.state.team(&team).unwrap().item(items[0]).unwrap();
+    let entry = &item.findings().unwrap().entries()[0];
+    assert!(entry.finding.text.contains("line B"), "{}", entry.finding.text);
+    assert!(!entry.finding.text.contains("cannot be read"), "{}", entry.finding.text);
+}
