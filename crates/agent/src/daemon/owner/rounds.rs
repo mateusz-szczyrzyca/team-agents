@@ -30,7 +30,6 @@ pub(crate) use opinions::OpinionDaemonError;
 pub(crate) use responses::ResponseTextError;
 mod reviewers;
 mod security;
-mod stages;
 mod stuck;
 mod verdicts;
 mod waiting;
@@ -554,8 +553,6 @@ pub(super) enum AutopilotNotice {
     GithubRefused,
     /// Pull request merged.
     Merged,
-    /// A stage check after a pull request merged failed or timed out.
-    StageFailed,
 }
 
 impl AutopilotNotice {
@@ -583,7 +580,6 @@ impl AutopilotNotice {
             Self::MergeFailed => AutopilotPrompt::NoticeMergeFailed,
             Self::GithubRefused => AutopilotPrompt::NoticeGithubRefused,
             Self::Merged => AutopilotPrompt::NoticeMerged,
-            Self::StageFailed => AutopilotPrompt::NoticeStageFailed,
         }
     }
 
@@ -603,7 +599,6 @@ impl AutopilotNotice {
             Self::Approved => NoticeKind::Approved,
             Self::MergeFailed => NoticeKind::MergeFailed,
             Self::Merged => NoticeKind::Merged,
-            Self::StageFailed => NoticeKind::Failed,
         }
     }
 
@@ -1344,9 +1339,6 @@ mod split_approval_tests;
 #[cfg(test)]
 #[path = "rounds/tests/split_without_round.rs"]
 mod split_without_round_tests;
-#[cfg(test)]
-#[path = "rounds/tests/stages_after_merge.rs"]
-mod stages_after_merge_tests;
 
 #[cfg(test)]
 #[path = "rounds/tests/fix_pass_findings.rs"]

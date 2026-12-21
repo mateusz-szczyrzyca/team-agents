@@ -139,9 +139,8 @@ use agent_core::protocol::{
 };
 use agent_core::sandbox::TeammatePlaces;
 use agent_core::state::{
-    BeginRunError, CloseRoundError, CommitId, InvalidTimestamp, NewRun, Outage, Participant, PlanReason, PrNumber,
-    Question, QuestionError, RunEnd, RunError, SessionId, StageCheckRecord, State, StateOpenRoundError, StopCause,
-    Team, Timestamp,
+    BeginRunError, CloseRoundError, CommitId, InvalidTimestamp, NewRun, Outage, Participant, PlanReason, Question,
+    QuestionError, RunEnd, RunError, SessionId, State, StateOpenRoundError, StopCause, Team, Timestamp,
 };
 use agent_core::status::{InvalidTransition, RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{AgentBus, AgentBusError, InvTransition, MemberState, Outgoing, Recipient};
@@ -775,18 +774,6 @@ struct PoolDispatch {
     /// Whether the notes of waits on disk were looked through since the start of the daemon: the first pass takes away
     /// the notes of requests that ended while it was down, which `waits_noted` knows nothing of.
     waits_swept: bool,
-}
-
-/// One after-merge stage job the owner waits for, with what a failed check tells the human.
-struct StageAnswer {
-    /// The team whose pull request merged.
-    team: TeamId,
-    /// The lead task the stage results belong to.
-    lead_task: TaskId,
-    /// The merged pull request.
-    pr: PrNumber,
-    /// The results the gate service sends when the stage job ends.
-    result: oneshot::Receiver<Result<Vec<StageCheckRecord>, Failure>>,
 }
 
 /// The owner.

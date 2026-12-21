@@ -231,9 +231,6 @@ impl Owner {
         joined: Result<(tokio::task::Id, ()), tokio::task::JoinError>,
     ) -> Result<(), OwnerError> {
         let (id, ()) = joined.map_err(OwnerError::GateAnswer)?;
-        if let Some(stage) = self.shift_tracking.stage_answers.remove(&id) {
-            return self.stage_answer_done(stage);
-        }
         let outcome_rx = self.shift_tracking.gate_answer_results.remove(&id);
         // An answer the owner does not track has no task whose span could end: it is not an error.
         let Some(task) = self.shift_tracking.gate_answer_tasks.remove(&id) else {
@@ -403,7 +400,7 @@ impl Owner {
     /// What stops the gate of `task`: a token the task owns, whether or not it has a run going — a gate outlives the run
     /// that asked for it, and the run's own token goes with the run. The human's stop or pause of the task cancels it
     /// (`stop_gates`), and the shutdown of the daemon cancels all of them.
-    pub(super) fn gate_cancel(&mut self, task: &TaskId) -> CancellationToken {
+    fn gate_cancel(&mut self, task: &TaskId) -> CancellationToken {
         self.gate_stops
             .entry(task.clone())
             .or_insert_with(|| self.shutdown.child_token())

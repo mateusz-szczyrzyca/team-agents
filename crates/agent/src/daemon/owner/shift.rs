@@ -13,7 +13,7 @@ use agent_runtime::agentbus::{AgentBusError, MemberState, Outgoing, Recipient};
 use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
 
-use super::{Halt, Owner, OwnerError, StageAnswer, TeamPrompt, Variables};
+use super::{Halt, Owner, OwnerError, TeamPrompt, Variables};
 
 /// Maximum time a due shift lets an accepted gate finish.
 const SHIFT_GATE_GRACE: time::Duration = time::Duration::minutes(15);
@@ -36,8 +36,6 @@ pub(super) struct Tracking {
     pub(super) gate_wait_since: std::collections::HashMap<TaskId, Timestamp>,
     /// Tasks whose lack of a free agent has already been logged this shift.
     pub(super) shift_no_free_logged: std::collections::HashSet<TaskId>,
-    /// The after-merge stage jobs whose answers the owner waits for, by the task of their answer.
-    pub(super) stage_answers: std::collections::HashMap<tokio::task::Id, StageAnswer>,
 }
 
 impl Owner {
