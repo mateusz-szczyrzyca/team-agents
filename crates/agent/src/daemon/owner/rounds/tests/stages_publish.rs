@@ -751,3 +751,28 @@ async fn a_finding_shows_only_the_last_thirty_lines_of_a_log() {
         "a line inside the 64 KiB window but older than the last 30 is shown: {text}"
     );
 }
+
+#[tokio::test]
+async fn a_failed_check_that_sends_the_item_back_announces_it_is_in_progress() {
+    let (_daemon, mut owner, _sinks, tip) = stage_owner(5, false).await;
+    save_failed_check(&owner, &tip, "a failure line\n").await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let items: Vec<ItemId> = vec!["1.1".parse().unwrap()];
+    let pr = approved_pr(&owner);
+    let pulls = owner.pulls.clone().unwrap();
+    let mut look = Look::default();
+
+    assert!(
+        !owner
+            .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut look)
+            .await
+            .unwrap()
+    );
+    let announced: Vec<&agent_core::protocol::EventKind> = look
+        .events
+        .iter()
+        .filter(|event| matches!(event, agent_core::protocol::EventKind::ItemStatus { item, status: agent_core::status::ItemStatus::InProgress, .. } if *item == items[0]))
+        .collect();
+    assert_eq!(announced.len(), 1, "{:?}", look.events);
+}

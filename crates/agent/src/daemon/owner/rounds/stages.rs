@@ -15,13 +15,13 @@ use agent_core::history::{HistoryEvent, Record};
 use agent_core::ids::{ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
 use agent_core::prompt::{AutopilotPrompt, Variables};
-use agent_core::protocol::{Failure, FailureKind};
+use agent_core::protocol::{EventKind, Failure, FailureKind};
 use agent_core::review_findings::{Finding, Report, Severity};
 use agent_core::state::{
     CommitId, Completion, ItemPhase, PrNumber, PullRequest, Review, ReviewOutcome, StageCheckOutcome, StageCheckRecord,
     Team, Timestamp,
 };
-use agent_core::status::ReviewVerdict;
+use agent_core::status::{ItemStatus, ReviewVerdict};
 use agent_runtime::history::Reader;
 use agent_runtime::process::error_chain;
 use std::collections::{HashMap, HashSet};
@@ -530,6 +530,15 @@ impl Owner {
         let (started, waiting) = self.send_back_stage_items(team, lead, pr, items, &report)?;
         if !started.is_empty() {
             look.changed = true;
+            for id in started {
+                let round = self.round_of_item(team, id)?;
+                look.events.push(EventKind::ItemStatus {
+                    team: team.clone(),
+                    item: id,
+                    round,
+                    status: ItemStatus::InProgress,
+                });
+            }
             self.look_at(team);
             return Ok(());
         }
