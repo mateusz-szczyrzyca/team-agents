@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent 0.412.0 · agent-core 0.343.0 — 21.12.2026 — PR #1075
+
+### New features
+- [agent] [agent-core] The checks of `[repo.stages] after_pr_merged` run on the merge commit right after the harness merges a pull request, sandboxed like the gate; a failed check is told to the human in a notification and nothing is undone.
+
 ## agent 0.411.0 — 21.12.2026 — PR #1073
 
 ### Enhancements
