@@ -54,10 +54,11 @@ refused like `agents.toml`.
 
 In the tables of this page, a key whose meaning names `rules/<repo>.toml` is a project key. A key of a project
 section (`[limits]`, `[review]`, …) may be set in `agents.toml` and in the repository's rules file, where the rules
-file overrides the same key of `agents.toml`. A key of `[repo]` (`[repo.checks]`, `[repo.release]`, `[repo.stages]` and
+file overrides the same key of `agents.toml`. A key of `[repo]` (`[repo.checks]`, `[repo.release]` and
 `[repo.prompts]`) must be set in one file or the other, not both: a `[repo]` key that `[repos.<repo>]` (or its
-`checks`, `release` or `prompts` table) also sets is refused as "set in two places". A key without that note may be
-set in `agents.toml` only.
+`checks`, `release` or `prompts` table) also sets is refused as "set in two places". `[repo.stages]` is set only in
+the rules file; a `stages` table under `[repos.<repo>]` in `agents.toml` is refused ("the checks of the stages are set
+only in rules/<repo>.toml"). A key without that note may be set in `agents.toml` only.
 
 A repository may also name its developer and reviewer rules texts in `[repo.prompts]` (or
 `[repos.<repo>.prompts]` in `agents.toml`, not both): `developer_rules` and `reviewer_rules` are bare file names of
@@ -69,6 +70,24 @@ texts (`agent/rust-developer.md`, `worker-agent/rust-developer.md`, `investigato
 templates, so `{{...}}` stays literal. The daemon reads them at its start, copies them to
 `run-config/rules/<repo>/<name>` together with the rules file, and removes stale copies; a named file that is missing,
 not UTF-8 or over the size limit refuses the daemon start, naming the repository, key and file.
+
+A repository's rules file may also list checks for four stages of a pull request in `[repo.stages]`:
+
+```toml
+[repo.stages]
+before_pr_published = [{ name = "spell", run = ["sh", "tools/spell.sh"], timeout_minutes = 5 }]
+after_pr_published = [{ name = "links", run = ["sh", "tools/links.sh"] }]
+before_pr_merged = [{ name = "build-pdf", run = ["make", "pdf"], timeout_minutes = 20 }]
+after_pr_merged = [{ name = "publish-check", run = ["sh", "tools/after-merge.sh"] }]
+```
+
+The four keys are `before_pr_published` (inside every gate, after `[repo] gate` passed), `after_pr_published` (right
+after a pull request is opened or a fix pass is pushed), `before_pr_merged` (right before the GitHub merge) and
+`after_pr_merged` (right after the merge). Each is a list of at most 10 checks; each check is a table with `name` (1
+to 40 characters of `a-z`, `0-9` and `-`, starting with a letter or digit, unique within its stage), `run` (a command
+line like `[repo] gate`, judged by its exit code; 0 passes) and `timeout_minutes` (1 to 240, default 10). An unknown
+key of `[repo.stages]` or of a check is refused naming `rules/<repo>.toml` and the key. A stage left out has no
+checks. In this version the configuration reads and validates the checks; they do not run yet.
 
 The daemon's global configuration has each `[repo]` laid over `[repos.<repo>]`, and the effective configuration of a
 repository also has its project sections; `Settings::config_for` returns the effective configuration of one repository.
@@ -745,24 +764,6 @@ notes with the actual PR number. It removes the fragment and pushes this release
 advances, the harness restores the fragment and repeats the release against the new base. See
 [Versions and WhatsNew in the per-item mode](../README.long.md#versions-and-whatsnew-in-the-per-item-mode) for the
 fragment format and conflict handling.
-
-### `[repos.NAME.stages]`
-
-Optional table that lists checks for four stages of a pull request. Each stage is a command with a name and a timeout, judged by its exit code.
-
-| Key | Type | Meaning |
-|---|---|---|
-| `before_pr_published` | table | a command to run before the PR is published; may be set in `agents.toml` or `[repo.stages]` of `rules/<repo>.toml`, not both |
-| `after_pr_published` | table | a command to run after the PR is published; may be set in `agents.toml` or `[repo.stages]` of `rules/<repo>.toml`, not both |
-| `before_pr_merged` | table | a command to run before the PR is merged; may be set in `agents.toml` or `[repo.stages]` of `rules/<repo>.toml`, not both |
-| `after_pr_merged` | table | a command to run after the PR is merged; may be set in `agents.toml` or `[repo.stages]` of `rules/<repo>.toml`, not both |
-
-Each stage table has the following keys:
-
-| Key | Type | Meaning |
-|---|---|---|
-| `command` | array of strings | the command and its arguments, one array element each |
-| `timeout_minutes` | positive integer | the timeout in minutes; `0` disables the check |
 
 ### `[disk]`
 
