@@ -436,6 +436,9 @@ pub enum LogEvent {
     RunCgroupFailed,
     /// A rules directory entry that is not a `.toml` file was ignored. Fields: `path`.
     RulesEntryIgnored,
+    /// A stage check finished and its result was recorded. Fields: `team`, `task`, `stage`, `check`, `commit`,
+    /// `outcome`, `exit_code` (when failed), `log`. Emitted at info for `passed` and warn otherwise.
+    StageCheckFinished,
 }
 
 impl Keyword for LogEvent {
@@ -526,7 +529,8 @@ impl LogEvent {
             | Self::PlanCheckNotJudged
             | Self::RunLimitsNotApplied
             | Self::RunCgroupFailed
-            | Self::RulesEntryIgnored => LogLevel::Warn,
+            | Self::RulesEntryIgnored
+            | Self::StageCheckFinished => LogLevel::Warn,
             Self::PublishSkipped
             | Self::TeamChanged
             | Self::MembersTraded

@@ -1,9 +1,14 @@
 //! `[repo.stages] after_pr_merged` checks run through the gate service on the merge commit after the harness merges
 //! a pull request; a failed check tells the human and changes nothing.
 
+use std::collections::BTreeSet;
+
 use agent_core::config::StageName;
 use agent_core::ids::TaskId;
+use agent_core::log::LogEvent;
 use agent_core::state::{Completion, ItemPhase, MergeMode, RoundEnd, StageCheckOutcome, StageCheckRecord};
+use agent_runtime::history::Reader;
+use serde_json::json;
 
 use super::Pulls;
 use super::rig::{ONE, Rig, investigator, normal};
@@ -89,6 +94,127 @@ async fn a_check_after_the_merge_runs_on_the_merge_commit_and_its_pass_tells_not
             .all(|text| !text.contains("Check head") && !text.contains("Nothing was undone")),
         "{notifications:?}"
     );
+}
+
+#[tokio::test]
+async fn a_stage_check_result_is_logged_once_with_its_fields() {
+    let mut rig = autopilot_rig().await;
+    let marker = rig.home.root().join("second-check-started");
+    let slow = format!("touch {marker:?}; sleep 30");
+    let rules = |second: &str| {
+        let run = serde_json::to_string(second).unwrap();
+        format!(
+            "[repo.stages]\nafter_pr_merged = [\n    {{ name = \"pass-check\", run = [\"sh\", \"-c\", \"exit 0\"] }},\n    {{ name = \"fail-check\", run = [\"sh\", \"-c\", {run}] }},\n]\n"
+        )
+    };
+    rig.write_rules(&rules(&slow));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    rig.wait_for("the second after-merge check to start", || marker.exists())
+        .await;
+    rig.stop().await.unwrap();
+    let first = stage_records(&rig, &lead, 1).await;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].check.as_str(), "pass-check");
+
+    rig.write_rules(&rules("exit 3"));
+    rig.start().await;
+    let records = stage_records(&rig, &lead, 2).await;
+    rig.stop().await.unwrap();
+    assert_eq!(records.len(), 2);
+    let failed_record = records
+        .iter()
+        .find(|record| record.check.as_str() == "fail-check")
+        .expect("the failed check record");
+    let commit = first[0].commit.as_str();
+
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let rows: Vec<_> = logs
+        .iter()
+        .filter(|row| row.event() == LogEvent::StageCheckFinished)
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let passed = rows
+        .iter()
+        .find(|row| row.fields().get("check").and_then(|value| value.as_str()) == Some("pass-check"))
+        .expect("a row for the passed check");
+    let failed = rows
+        .iter()
+        .find(|row| row.fields().get("check").and_then(|value| value.as_str()) == Some("fail-check"))
+        .expect("a row for the failed check");
+    for (row, check, outcome, log) in [
+        (passed, "pass-check", "passed", &first[0].log),
+        (failed, "fail-check", "failed", &failed_record.log),
+    ] {
+        let log_text = log.as_path().display().to_string();
+        assert_eq!(row.team(), Some(&team));
+        assert_eq!(row.task(), Some(&lead));
+        assert_eq!(
+            row.fields().get("stage").and_then(|value| value.as_str()),
+            Some("after_pr_merged")
+        );
+        assert_eq!(row.fields().get("check").and_then(|value| value.as_str()), Some(check));
+        assert_eq!(
+            row.fields().get("commit").and_then(|value| value.as_str()),
+            Some(commit)
+        );
+        assert_eq!(
+            row.fields().get("outcome").and_then(|value| value.as_str()),
+            Some(outcome)
+        );
+        assert_eq!(
+            row.fields().get("log").and_then(|value| value.as_str()),
+            Some(log_text.as_str())
+        );
+    }
+    assert!(passed.fields().get("exit_code").is_none(), "{passed:?}");
+    assert_eq!(failed.fields().get("exit_code"), Some(&json!(3)));
+}
+
+/// Runs a passing after-merge check and requires its persisted `stage_check_finished` row.
+pub(super) async fn record_stage_check_finished(observed: &mut BTreeSet<LogEvent>) {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&after_merge_rules("logged", "exit 0"));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    let records = stage_records(&rig, &lead, 1).await;
+    rig.stop().await.unwrap();
+
+    let logs = Reader::open(&rig.home.history_file()).unwrap().daemon_logs().unwrap();
+    let row = logs
+        .iter()
+        .find(|entry| entry.event() == LogEvent::StageCheckFinished)
+        .expect("a finished stage check must be recorded as stage_check_finished");
+    assert_eq!(row.team(), Some(&team));
+    assert_eq!(row.task(), Some(&lead));
+    assert_eq!(
+        row.fields().get("stage").and_then(|value| value.as_str()),
+        Some("after_pr_merged")
+    );
+    assert_eq!(
+        row.fields().get("check").and_then(|value| value.as_str()),
+        Some("logged")
+    );
+    assert_eq!(
+        row.fields().get("commit").and_then(|value| value.as_str()),
+        Some(records[0].commit.as_str())
+    );
+    assert_eq!(
+        row.fields().get("outcome").and_then(|value| value.as_str()),
+        Some("passed")
+    );
+    let log_text = records[0].log.as_path().display().to_string();
+    assert_eq!(
+        row.fields().get("log").and_then(|value| value.as_str()),
+        Some(log_text.as_str())
+    );
+    observed.insert(LogEvent::StageCheckFinished);
 }
 
 #[tokio::test]

@@ -347,6 +347,7 @@ fn every_log_event_has_its_fixed_snake_case_name_and_level() {
         (LogEvent::RunLimitsNotApplied, "run_limits_not_applied", LogLevel::Warn),
         (LogEvent::RunCgroupFailed, "run_cgroup_failed", LogLevel::Warn),
         (LogEvent::RulesEntryIgnored, "rules_entry_ignored", LogLevel::Warn),
+        (LogEvent::StageCheckFinished, "stage_check_finished", LogLevel::Warn),
     ];
 
     assert_eq!(LogEvent::ALL.len(), expected.len());

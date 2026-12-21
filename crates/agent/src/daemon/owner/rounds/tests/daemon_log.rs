@@ -886,6 +886,7 @@ fn every_log_event_variant_is_produced_with_its_level_and_ids() {
             LogEvent::ExcludedNotOnBus,
             LogEvent::QuestionsSelfAnswered,
             LogEvent::RulesEntryIgnored,
+            LogEvent::StageCheckFinished,
         ] {
             daemon.clock.advance(time::Duration::seconds(1));
             tracing::warn!(
@@ -1893,6 +1894,7 @@ async fn every_production_log_event_cause_is_recorded_with_its_level_and_scope_i
     record_member_finished_repeat(&mut observed).await;
     record_owner_busy(&mut observed).await;
     record_rules_entry_ignored(&mut observed).await;
+    super::stages_after_merge_tests::record_stage_check_finished(&mut observed).await;
     record_run_limits_events(&mut observed).await;
     super::worker_quality_tests::record_worker_quality_events(&mut observed).await;
     super::security::record_security_check_events(&mut observed).await;
