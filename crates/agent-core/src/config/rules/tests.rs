@@ -985,3 +985,82 @@ fn invalid_check_fields_are_refused_naming_the_file_stage_and_key() {
         assert!(error.to_string().contains("rules/a.toml"), "{key}: {error}");
     }
 }
+
+#[test]
+fn ten_checks_and_a_forty_character_digit_leading_name_are_accepted() {
+    let forty = "a".repeat(40);
+    let mut checks = vec![
+        format!("{{ name = \"{forty}\", run = [\"true\"] }}"),
+        "{ name = \"0a\", run = [\"true\"] }".to_owned(),
+    ];
+    for index in 2..10 {
+        checks.push(format!("{{ name = \"c{index}\", run = [\"true\"] }}"));
+    }
+    let text = format!("[repo.stages]\nbefore_pr_published = [{}]\n", checks.join(", "));
+    let configs = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap();
+    let read = configs
+        .get(&repo_name("a"))
+        .repo(&repo_name("a"))
+        .expect("repository a")
+        .stages()
+        .checks(StageName::BeforePrPublished);
+
+    assert_eq!(read.len(), 10);
+    assert_eq!(read[0].name().as_str(), forty);
+    assert_eq!(read[1].name().as_str(), "0a");
+}
+
+#[test]
+fn an_empty_check_name_is_refused() {
+    let text = "[repo.stages]\nbefore_pr_published = [{ name = \"\", run = [\"true\"] }]\n";
+    let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains("`name`")),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("rules/a.toml"), "{error}");
+}
+
+#[test]
+fn malformed_stage_shapes_are_refused() {
+    for (text, key) in [
+        ("[repo]\nstages = []\n", "[repo.stages]"),
+        ("[repo.stages]\nbefore_pr_published = \"sh\"\n", "before_pr_published"),
+        ("[repo.stages]\nbefore_pr_published = [\"true\"]\n", "before_pr_published"),
+    ] {
+        let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+
+        assert!(
+            matches!(&error, ConfigError::RulesParse { repo, source } if *repo == repo_name("a") && source.message().contains(key)),
+            "{text}: {error:?}"
+        );
+        assert!(error.to_string().contains("rules/a.toml"), "{text}: {error}");
+    }
+}
+
+#[test]
+fn invalid_stages_in_agents_toml_are_refused_as_rules_only() {
+    let base = r#"
+[repos.a]
+base_branch = "main"
+gate = ["true"]
+
+[repos.a.stages]
+before_pr_published = [{ name = "Spell", run = [] }]
+"#;
+
+    for error in [
+        Config::from_toml_str(base).unwrap_err(),
+        Config::for_repos(base, &rules(&[("a", "[limits]\nround_minutes = 30\n")])).unwrap_err(),
+    ] {
+        assert!(matches!(error, ConfigError::Parse(_)), "{error:?}");
+        let message = std::error::Error::source(&error)
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        assert!(
+            message.contains("the checks of the stages are set only in rules/a.toml"),
+            "{message}"
+        );
+    }
+}
