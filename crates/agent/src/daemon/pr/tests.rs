@@ -343,6 +343,7 @@ fn gate(outcome: GateOutcome) -> GateRecord {
             finished_at: at(90),
             outcome,
             log: AbsolutePath::try_from("/home/dev/agents/tasks/gate-1.log".to_owned()).unwrap(),
+            check: None,
         },
     }
 }

@@ -1688,6 +1688,7 @@ async fn try_publish_while_own_gate_running_does_not_load_stale_or_invalid_gate_
             finished_at: now,
             outcome: agent_core::state::GateOutcome::Passed,
             log: agent_core::config::AbsolutePath::from_str("/tmp/gate.log").unwrap(),
+            check: None,
         },
     };
     std::fs::write(&gate_file, serde_json::to_vec_pretty(&record).unwrap()).unwrap();

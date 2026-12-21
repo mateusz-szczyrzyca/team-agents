@@ -980,6 +980,7 @@ impl Service {
                 finished_at,
                 outcome,
                 log: log_text,
+                check: None,
             },
         };
         if matches!(record.tree, GateTree::NotClean) {

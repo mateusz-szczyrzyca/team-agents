@@ -1617,6 +1617,7 @@ mod tests {
                 finished_at: "2026-11-19T09:30:00Z".parse().unwrap(),
                 outcome: GateOutcome::TimedOut,
                 log: "/tmp/task/gate-1.log".parse().unwrap(),
+                check: None,
             },
         };
         tokio::fs::create_dir_all(home.records_dir(&task())).await.unwrap();

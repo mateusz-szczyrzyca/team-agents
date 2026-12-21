@@ -202,6 +202,7 @@ mod story_text {
                     finished_at: at(22),
                     outcome: GateOutcome::Passed,
                     log: "/tmp/gate.log".parse().unwrap(),
+                    check: None,
                 },
             },
         };

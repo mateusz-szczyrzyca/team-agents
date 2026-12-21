@@ -20,6 +20,7 @@ async fn reviewers_reuse_only_the_gate_of_the_reviewed_head() {
             finished_at: "2026-11-19T09:30:00Z".parse().unwrap(),
             outcome: GateOutcome::Passed,
             log: "/tmp/tasks/task-1/gate-2.log".parse().unwrap(),
+            check: None,
         },
     };
     assert_eq!(
@@ -52,6 +53,7 @@ async fn review_gate_in_formats_finished_time_in_the_daemon_zone() {
             finished_at: "2026-11-19T09:30:00Z".parse().unwrap(),
             outcome: GateOutcome::Passed,
             log: "/tmp/tasks/task-1/gate-2.log".parse().unwrap(),
+            check: None,
         },
     };
     let east = Zone::Fixed(time::UtcOffset::from_hms(1, 0, 0).expect("valid"));

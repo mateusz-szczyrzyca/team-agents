@@ -877,6 +877,7 @@ fn all_event_kinds(world: &World, text: &str) -> Vec<HistoryEvent> {
                     finished_at: at(12, 0),
                     outcome: GateOutcome::Passed,
                     log: "/tmp/gate.log".parse().unwrap(),
+                    check: None,
                 },
             },
         },

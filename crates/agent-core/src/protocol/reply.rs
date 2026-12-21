@@ -1228,6 +1228,7 @@ mod tests {
             finished_at: at(60),
             outcome: crate::state::GateOutcome::TimedOut,
             log: path("/home/u/tasks/gate.log"),
+            check: None,
         };
         let cases: Vec<(Reply, serde_json::Value)> = vec![
             (
@@ -1283,6 +1284,7 @@ mod tests {
                 finished_at: at(60),
                 outcome: crate::state::GateOutcome::Passed,
                 log: path("/home/u/tasks/gate-1.log"),
+                check: None,
             },
         };
         let reply = Reply::GateRecorded { record: record.clone() };

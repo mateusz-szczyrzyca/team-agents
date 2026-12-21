@@ -66,6 +66,7 @@ impl Fixture {
                 finished_at: "2026-12-09T12:00:00Z".parse().unwrap(),
                 outcome: GateOutcome::Passed,
                 log: absolute(&temp.path().join("gate.log")),
+                check: None,
             },
         };
         Self {

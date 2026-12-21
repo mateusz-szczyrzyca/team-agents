@@ -107,6 +107,7 @@ mod protocol_findings_maps {
             finished_at: at(10),
             outcome: GateOutcome::Passed,
             log: "/tmp/gate.log".parse().unwrap(),
+            check: None,
         };
 
         vec![

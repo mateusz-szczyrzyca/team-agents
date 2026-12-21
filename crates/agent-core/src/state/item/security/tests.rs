@@ -142,6 +142,7 @@ fn a_failed_base_gate_fix_pass_drops_the_security_check() {
                 finished_at: at(40),
                 outcome: GateOutcome::TimedOut,
                 log: "/example/gate.log".parse().unwrap(),
+                check: None,
             },
             at(40),
         )

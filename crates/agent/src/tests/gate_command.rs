@@ -76,6 +76,7 @@ async fn gate_in_a_worktree_asks_the_daemon_for_the_gate_of_its_task() {
             finished_at: "2026-11-13T09:30:00Z".parse().unwrap(),
             outcome: GateOutcome::Passed,
             log: log.to_str().unwrap().parse().unwrap(),
+            check: None,
         },
     };
     let daemon = FakeDaemon::serve(&dir.path().canonicalize().unwrap().join("agent.sock"), move |request| {

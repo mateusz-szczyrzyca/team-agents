@@ -18,6 +18,7 @@ fn gate_fix(ordinary_passes: u32) -> Team {
                 finished_at: at(290),
                 outcome: agent_core::state::GateOutcome::TimedOut,
                 log: agent_core::config::AbsolutePath::try_from("/tmp/base-gate.log".to_owned()).unwrap(),
+                check: None,
             },
             at(300),
         )

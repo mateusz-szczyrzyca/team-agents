@@ -21,6 +21,7 @@ fn record(text: &str, tree: GateTree, outcome: GateOutcome) -> GateRecord {
             finished_at: "2026-11-29T09:30:00Z".parse().unwrap(),
             outcome,
             log: "/home/u/agents/tasks/task-1/gate-1.log".parse().unwrap(),
+            check: None,
         },
     }
 }

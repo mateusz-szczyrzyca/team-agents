@@ -574,6 +574,7 @@ fn gate_record(outcome: GateOutcome, log: &str) -> agent_core::state::GateRecord
             finished_at: crate::fixtures::at(30),
             outcome,
             log: agent_core::config::AbsolutePath::from_str(log).unwrap(),
+            check: None,
         },
     }
 }

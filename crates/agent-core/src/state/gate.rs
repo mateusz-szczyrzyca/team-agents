@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::strict::strict_enum;
 use super::values::{CommitId, Timestamp};
-use crate::config::AbsolutePath;
+use crate::config::{AbsolutePath, CheckName};
 use crate::kinds::{Keyword, UnknownKeyword};
 
 /// How many digits of a commit ID a summary shows.
@@ -22,6 +22,10 @@ pub struct GateResult {
     pub finished_at: Timestamp,
     /// What it said.
     pub outcome: GateOutcome,
+    /// The check of `before_pr_published` that ended the gate, when the gate command passed and a check failed or
+    /// timed out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckName>,
     /// The file with the gate's full output.
     pub log: AbsolutePath,
 }
@@ -210,6 +214,7 @@ mod tests {
                 finished_at: "2026-11-13T09:30:00Z".parse().unwrap(),
                 outcome,
                 log: "/home/u/agents/tasks/task-1/gate-1.log".parse().unwrap(),
+                check: None,
             },
         }
     }
@@ -257,6 +262,45 @@ mod tests {
         for (tree, outcome, expected) in cases {
             assert_eq!(record(tree, outcome).summary(), expected);
         }
+    }
+
+    #[test]
+    fn a_summary_names_the_failed_before_pr_published_check() {
+        let check: CheckName = "spell".parse().unwrap();
+
+        let mut failed_check = record(GateTree::Clean, failed(3));
+        failed_check.result.check = Some(check.clone());
+        assert_eq!(
+            failed_check.summary(),
+            "failed in before_pr_published check spell (exit 3) at 26b65de"
+        );
+
+        let mut timed_out_check = record(GateTree::Clean, GateOutcome::TimedOut);
+        timed_out_check.result.check = Some(check.clone());
+        assert_eq!(
+            timed_out_check.summary(),
+            "timed out in before_pr_published check spell at 26b65de"
+        );
+
+        let mut not_clean = record(GateTree::NotClean, failed(3));
+        not_clean.result.check = Some(check);
+        assert_eq!(
+            not_clean.summary(),
+            "failed in before_pr_published check spell (exit 3) at 26b65de, tree not clean"
+        );
+    }
+
+    #[test]
+    fn a_record_with_a_failed_check_writes_it_and_omits_an_absent_check() {
+        let mut with_check = record(GateTree::Clean, failed(3));
+        with_check.result.check = Some("spell".parse().unwrap());
+        let value = serde_json::to_value(&with_check).unwrap();
+        assert_eq!(value["result"]["check"], json!("spell"));
+        assert_eq!(serde_json::from_value::<GateRecord>(value).unwrap(), with_check);
+
+        let without_check = record(GateTree::Clean, GateOutcome::Passed);
+        let value = serde_json::to_value(&without_check).unwrap();
+        assert!(value["result"].get("check").is_none());
     }
 
     #[test]

@@ -25,6 +25,7 @@ mod gate_files {
                 finished_at: "2026-11-13T09:30:00Z".parse().unwrap(),
                 outcome: GateOutcome::Passed,
                 log: AbsolutePath::from_str(log).unwrap(),
+                check: None,
             },
         }
     }
