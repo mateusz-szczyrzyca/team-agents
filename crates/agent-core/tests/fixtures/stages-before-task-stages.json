@@ -1,0 +1,38 @@
+[
+  {
+    "stage": "before_pr_published",
+    "check": "spell",
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "outcome": "passed",
+    "exit_code": 0,
+    "log": "/srv/agents/tasks/task-20261119-090000-a1b2/stage-1.log",
+    "finished_at": "2026-11-19T09:30:00Z"
+  },
+  {
+    "stage": "after_pr_published",
+    "check": "links",
+    "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "outcome": "failed",
+    "exit_code": 3,
+    "log": "/srv/agents/tasks/task-20261119-090000-a1b2/stage-2.log",
+    "finished_at": "2026-11-19T09:31:00Z"
+  },
+  {
+    "stage": "before_pr_merged",
+    "check": "build-pdf",
+    "commit": "cccccccccccccccccccccccccccccccccccccccc",
+    "outcome": "passed",
+    "exit_code": 0,
+    "log": "/srv/agents/tasks/task-20261119-090000-a1b2/stage-3.log",
+    "finished_at": "2026-11-19T09:32:00Z"
+  },
+  {
+    "stage": "after_pr_merged",
+    "check": "publish-check",
+    "commit": "dddddddddddddddddddddddddddddddddddddddd",
+    "outcome": "timed_out",
+    "exit_code": null,
+    "log": "/srv/agents/tasks/task-20261119-090000-a1b2/stage-4.log",
+    "finished_at": "2026-11-19T09:33:00Z"
+  }
+]
