@@ -862,6 +862,17 @@ the human is asked. A reviewer that cannot give its review is replaced (above), 
   origin. A worktree with changes not committed, or with commits no branch of origin has (origin is fetched first, with
   `--prune`), is kept and logged (`git_call_failed`, `warn`, with the reason), as is one git cannot remove; neither stops the
   team from ending. A team that ends any other way, stopped or failed, keeps every worktree.
+- **Accepting.** A team whose repository listed `before_task_closes` checks when it was formed does not end at that point:
+  it becomes accepting (`team_changed` with `change = "accepting"`), reads origin's base tip, and runs those checks for
+  its lead task on that commit in the repository checkout. Its state carries `acceptance` in `state.json`; the tasks
+  stay done, the worktrees remain, and no finish notice is sent while it is accepting. When all checks pass it records
+  `accepted` (`by = "checks"`), closes as above in the same look and only then cleans the worktrees. A failed or
+  timed-out check records `failed` with the commit, the failed check names and a next look after `[repo.stages]
+  retry_minutes`, tells the human once for each failed check and commit, and leaves the team open. At the next look it
+  reads the base tip again: on a new commit every check runs again, on the same commit only the failed ones. A daemon
+  restart re-queues the checks of a `checking` team and keeps it open; an accepting team is held as running (`pending`/
+  `checking`) or for the human (`failed`) instead of being removed as idle. A team formed without such checks has no
+  `acceptance` and closes exactly as before, even if checks are added to the rules later.
 - **Build directory release and disk space limits.** After every round closes, any `target/` build directory in worktrees of its tasks is removed (`build_directory_removed`, `info`, logging reclaimed bytes). When a reviewer run completes and free space is below `disk.low_free_gb` (default 100), the reviewer's `target/` is also removed while keeping the reviewer's worktree. Only `target/` located inside a harness worktree is ever removed (never symlinks, never outside `AGENTS_HOME`). Free disk space is monitored in `AGENTS_HOME`: when free space drops below `disk.low_free_gb`, a notification is sent once listing the five largest worktrees and `agent status` reports free space; below `disk.min_free_gb` (default 20), `agent run` is refused with a diagnostic naming free and required space and what to clean, open rounds wait with a single notification, and waiting rounds resume automatically once free space is restored.
 
 **Known limits.** The owner waits for GitHub and git calls (GitHub's own timeouts, at most 30 s an attempt; a push at most 10

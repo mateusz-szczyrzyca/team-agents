@@ -300,7 +300,7 @@ Older daemons cannot read a state saved with schema 12.
 
 ```text
 State
-└── teams[]  Team            id, repo, created_at, merge, task_list (text), items[], rounds[], crew, reviewers[]
+└── teams[]  Team            id, repo, created_at, merge, task_list (text), items[], rounds[], crew, reviewers[], acceptance?
     ├── items[]  ItemProgress    id, phase, fix_passes[], gate        one per item of the task list
     ├── rounds[] Round           id, item?, opened_at, state (open | closed: at, how)   the work on each item that has started
     ├── crew     Crew            solo (one member) or team (coordinator, members[], workers[])
@@ -418,6 +418,18 @@ field; keep a pre-upgrade state backup if a downgrade is needed.
 | `crew` | object | see below |
 | `reviewers` | list | the investigators that review the team's pull requests, each with its task; absent = none |
 | `publication` | `"integration"` \| `"per-item"` | how the team's items are published, copied from `[repos.NAME] publication` when the team is created and kept after that; absent = `"integration"`, so every team written before the key, and every team in the default mode, has no field. An older binary rejects a team with `"per-item"`, as an unknown value: keep a backup of the state before such a team is started |
+| `acceptance` | optional object | the acceptance of a team whose repository listed `before_task_closes` checks when it was formed: `{"state": "pending"}`, `{"state": "checking", "commit", "since"}`, `{"state": "failed", "commit", "checks", "since", "next_look"}` or `{"state": "accepted", "at", "by": "checks"}`. Absent when the team was formed without such checks, so it closes as before. A team with an acceptance that is not `accepted` stays open, and a state written before this field loads as a team without one (`state-before-acceptance.json`); the schema version stays 15, omit the field when absent, and keep a backup before a downgrade because an older binary rejects the unknown field |
+
+**Acceptance (optional, absent in a state written before agent-core 0.348.0).** When a team finishes (every item done,
+at least one merged, no round open) and its `acceptance` is present, the daemon runs the repository's
+`before_task_closes` checks on origin's base branch commit for the lead task instead of closing. `pending` becomes
+`checking` with that base `commit` and the time `since`; a passing check records `accepted` with the time `at`, `by` =
+`"checks"`, and the team closes as usual. A failed or timed-out check records `failed` with the `commit`, the failed
+check names in `checks`, the time `since` and `next_look`, the time it is tried again; the human is told once for each
+failed check and commit. At `next_look` the base branch is read again: on the same commit failed checks run again; on
+a new commit every check runs. A daemon restart re-runs the checks of a team in `checking`, keeping the team open until
+they pass. The pre-change fixture is `crates/agent-core/tests/fixtures/state-before-acceptance.json`, which loads and
+saves byte for byte.
 
 #### Shares (optional, absent in a state written before agent-core 0.180.0)
 

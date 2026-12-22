@@ -171,8 +171,10 @@ session = "new"
 # merges a pull request, and a failed or timed-out check is told to the human in a notification. after_pr_published
 # runs on each pushed tip and a failed check sends the round to a fix pass. before_pr_merged runs on the commit about
 # to be merged, right before the harness merges, and a failed check sends the round to a fix pass.
-# The daemon reads the keys of before_task_starts, before_task_closes, wait, on_fail, follow_up, retry_minutes and
-# task_checks, but does not act on them yet; they take effect when their items merge.
+# The daemon acts on before_task_closes and retry_minutes for the acceptance of a finished team: the checks run on
+# origin's base tip, a failure is told and retried after retry_minutes, and the team closes only when they pass.
+# It reads before_task_starts, wait, on_fail, follow_up and task_checks but does not act on them yet; they take
+# effect when their items merge.
 # [repo.stages]
 # retry_minutes = 10
 # task_checks = true

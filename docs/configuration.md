@@ -98,8 +98,13 @@ when the daemon starts). `retry_minutes` is 1 to 1440 (default 10) and `task_che
 unknown key of `[repo.stages]` or of a check, a key in the wrong stage, `follow_up` without
 `on_fail = "follow_up_task"` or the reverse, and `retry_minutes` outside 1 to 1440 are refused naming
 `rules/<repo>.toml`, the stage and the key. A stage left out has no checks. The daemon reads these keys and checks the
-`follow_up` files at its start, but does not act on `before_task_starts`, `before_task_closes`, `wait`, `on_fail`,
-`follow_up`, `retry_minutes` or `task_checks` yet; they take effect when their items merge. The `before_pr_published` checks run inside every gate after `[repo] gate` passes, in the same verification
+`follow_up` files at its start, but does not act on `before_task_starts`, `wait`, `on_fail`, `follow_up` or
+`task_checks` yet; they take effect when their items merge. The `before_task_closes` checks run when every item of a
+team is merged: the team becomes accepting and the checks run for its lead task on origin's base branch tip from the
+repository checkout. A pass accepts and closes the team; a failed or timed-out check keeps it open, is told to the
+human once per check and base commit, and runs again after `retry_minutes` (all checks again if the base moved, else
+the failed ones). A daemon restart re-queues a checking team's checks, and its worktrees are cleaned only after it
+closes. The `before_pr_published` checks run inside every gate after `[repo] gate` passes, in the same verification
 checkout, each with its own `timeout_minutes`; the first failed or timed-out check fails the gate and is named in its
 summary, and a gate asked again with other checks is not reused. The `after_pr_merged` checks run right after the
 harness merges a pull request, on the merge commit, in one verification checkout of their own, with the gate's
