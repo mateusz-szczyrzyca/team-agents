@@ -1724,8 +1724,9 @@ impl Owner {
                         .any(|pending| pending.team == item.team && pending.to == item.agent)
                     || self.request_recovery == owned_request::RequestRecovery::Pending
                         && item.tier == agent_core::kinds::Tier::Worker)
-                    && !self.start_held(&item.team)
             })
+            // A held team's tasks wait for its checks; the account hand-over below must not move them either.
+            .filter(|item| !self.start_held(&item.team))
             .collect();
         // A task that is no longer queued is no longer waiting for its agent.
         self.agent_waits

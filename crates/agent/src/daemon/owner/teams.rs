@@ -684,6 +684,19 @@ impl Owner {
             );
             return self.delay_hold(team, hold, now).await;
         };
+        self.queue_held_retry(team, lead, hold, checks, queue, now).await
+    }
+
+    /// Queues the `before_task_starts` checks of a held `team` on the server's base tip, for its lead task.
+    async fn queue_held_retry(
+        &mut self,
+        team: &TeamId,
+        lead: Lead,
+        hold: StartHold,
+        checks: Vec<StageCheck>,
+        queue: crate::daemon::gate::GateQueue,
+        now: Timestamp,
+    ) -> Result<(), OwnerError> {
         let Some(source) = self.stage_source(team, &lead).await else {
             return self.delay_hold(team, hold, now).await;
         };
