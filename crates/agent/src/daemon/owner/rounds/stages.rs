@@ -574,7 +574,7 @@ impl Owner {
             }
             return Ok(question.state == StageQuestionState::Allowed);
         }
-        self.send_back_stage_failures(site, pr, items, commit, &failed, look)
+        self.send_back_stage_failures(stage, site, pr, items, commit, &failed, look)
             .await?;
         Ok(false)
     }
@@ -582,6 +582,7 @@ impl Owner {
     /// Renders the findings of the failed checks and sends them back, waiting at the fix-pass limit.
     async fn send_back_stage_failures(
         &mut self,
+        stage: StageName,
         site: &Site<'_>,
         pr: &PullRequest,
         items: &[ItemId],
@@ -640,9 +641,9 @@ impl Owner {
         match held {
             Some(StageSendBack::Limit) => {
                 self.ask_stage_question(site, pr, items, tip, failed, &report).await?;
-                self.note_stage_limit_held(team, lead, pr, tip, failed);
+                self.note_stage_limit_held(team, lead, pr, tip, stage, failed);
             }
-            Some(StageSendBack::NoMember) => self.note_stage_limit_held(team, lead, pr, tip, failed),
+            Some(StageSendBack::NoMember) => self.note_stage_limit_held(team, lead, pr, tip, stage, failed),
             Some(StageSendBack::Started) | None => {}
         }
         Ok(())
@@ -672,12 +673,13 @@ impl Owner {
     /// Logs once for each task and approved tip that its failed `after_pr_published` checks hold the merge at the
     /// fix-pass limit or with no member to fix. Each failed check was already logged as `stage_check_finished` when it
     /// finished, so this is an info `checks_decided` decision: a warn-level record would need an event of its own.
-    fn note_stage_limit_held(
+    pub(super) fn note_stage_limit_held(
         &mut self,
         team: &TeamId,
         lead: &Lead,
         pr: &PullRequest,
         tip: &CommitId,
+        _stage: StageName,
         failed: &[StageCheckRecord],
     ) {
         if !self.watch.stage_limit_warned.insert((lead.task.clone(), tip.clone())) {

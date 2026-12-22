@@ -20,6 +20,7 @@ use agent_core::status::TaskStatus;
 use agent_runtime::process::error_chain;
 use agent_runtime::store::StoreError;
 
+use super::Lead;
 use super::publish::Site;
 use super::stages::StageSendBack;
 use super::{Owner, OwnerError};
@@ -300,9 +301,9 @@ impl Owner {
             .team(team)
             .map(|found| RoundPolicy::new(found.merge(), self.parts.settings.config_for(found.repo()).review()))
             .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
-        let pending = self.pending_refusal(team, question)?;
         // The task that asked the question published the pull request: its review names it, in a per-item team too.
         let publisher = self.publisher_of(team, task)?;
+        let pending = self.pending_refusal(team, question, &publisher).await?;
         let mut started = Vec::new();
         for (id, pr) in &pending {
             let before = self.set_extra_fix_passes(team, *id, |extra| extra.saturating_add(policy.fix_passes))?;
@@ -338,10 +339,11 @@ impl Owner {
     }
 
     /// The items of `question` still approved on its pull request and tip, with their pull request.
-    fn pending_refusal(
+    pub(super) async fn pending_refusal(
         &self,
         team: &TeamId,
         question: &StageQuestion,
+        _publisher: &Lead,
     ) -> Result<Vec<(ItemId, PullRequest)>, OwnerError> {
         let found = self
             .parts
