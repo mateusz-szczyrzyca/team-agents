@@ -93,6 +93,33 @@ team-20261111-153000-t5m8  team-agents  autopilot  2 pending, 0 in progress, 0 i
 }
 
 #[tokio::test]
+async fn running_visibility_lists_a_held_team_with_its_check() {
+    let mut state = team_state();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .record_start_hold(agent_core::state::StartHold {
+            checks: vec![agent_core::state::StartHoldCheck {
+                name: "board".parse().unwrap(),
+                outcome: agent_core::state::StageCheckOutcome::Failed,
+            }],
+            commit: "26b65de7e4076596768ca96b48a7f94799c93874".parse().unwrap(),
+            since: at(0),
+            next_try: at(600),
+        });
+    let team = TeamSummary::from(&state.teams()[0]);
+
+    assert_eq!(
+        visibility_text(team, None).await,
+        "\
+team-20261111-153000-t5m8  team-agents  autopilot  2 pending, 0 in progress, 0 in review, 0 approved, 0 done, waits to start: check board failed, next try 19:25
+  no open round
+  tasks: 4 queued
+"
+    );
+}
+
+#[tokio::test]
 async fn running_visibility_omits_a_team_with_only_stopped_tasks() {
     let mut team = sample().remove(0);
     for member in &mut team.members {
