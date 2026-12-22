@@ -166,13 +166,22 @@ session = "new"
 # [limits]
 # round_minutes = 90
 
-# Checks the harness runs at four stages of a pull request (a command judged by its exit code; 0 = passed).
+# Checks the harness runs at six stages of a task and its pull request (a command judged by its exit code; 0 = passed).
 # before_pr_published runs today, inside the gate; after_pr_merged runs on the merge commit right after the harness
 # merges a pull request, and a failed or timed-out check is told to the human in a notification. after_pr_published
 # runs on each pushed tip and a failed check sends the round to a fix pass. before_pr_merged runs on the commit about
 # to be merged, right before the harness merges, and a failed check sends the round to a fix pass.
+# The daemon reads the keys of before_task_starts, before_task_closes, wait, on_fail, follow_up, retry_minutes and
+# task_checks, but does not act on them yet; they take effect when their items merge.
 # [repo.stages]
+# retry_minutes = 10
+# task_checks = true
+# before_task_starts = [{ name = "board", run = ["sh", "tools/board-free.sh"], wait = true }]
 # before_pr_published = [{ name = "spell", run = ["sh", "tools/spell.sh"], timeout_minutes = 5 }]
 # after_pr_published = [{ name = "links", run = ["sh", "tools/links.sh"] }]
 # before_pr_merged = [{ name = "build-pdf", run = ["make", "pdf"], timeout_minutes = 20 }]
-# after_pr_merged = [{ name = "publish-check", run = ["sh", "tools/after-merge.sh"] }]
+# after_pr_merged = [{ name = "publish-check", run = ["sh", "tools/after-merge.sh"], on_fail = "notify" }]
+# before_task_closes = [
+#   { name = "build-pdf", run = ["make", "pdf"], timeout_minutes = 20, on_fail = "ask_human" },
+#   { name = "site", run = ["sh", "tools/site-up.sh"], on_fail = "follow_up_task", follow_up = "fix-site.md" },
+# ]
