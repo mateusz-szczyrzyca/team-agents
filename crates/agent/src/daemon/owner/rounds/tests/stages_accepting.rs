@@ -242,7 +242,7 @@ async fn a_failed_acceptance_keeps_the_team_and_notifies_once() {
         notification.contains("before_task_closes check site failed on"),
         "{notification}"
     );
-    assert!(notification.contains("agent accept {team}"), "{notification}");
+    assert!(notification.contains(&format!("agent accept {team}")), "{notification}");
     let state = rig
         .state_where("the acceptance to fail", |state| {
             state
@@ -264,7 +264,10 @@ async fn a_failed_acceptance_keeps_the_team_and_notifies_once() {
     let base_tip = rig.remote_tip("main");
     assert_eq!(commit.as_str(), base_tip);
     assert_eq!(
-        checks.iter().map(|name| name.as_str()).collect::<Vec<_>>(),
+        checks
+            .iter()
+            .map(agent_core::config::CheckName::as_str)
+            .collect::<Vec<_>>(),
         vec!["site"]
     );
     let records = stage_records(&rig, &lead, 1).await;
@@ -354,7 +357,10 @@ async fn a_failed_acceptance_runs_again_when_the_base_moves() {
     let first_tip = commit.as_str().to_owned();
     assert_eq!(first_tip, rig.remote_tip("main"));
     assert_eq!(
-        checks.iter().map(|name| name.as_str()).collect::<Vec<_>>(),
+        checks
+            .iter()
+            .map(agent_core::config::CheckName::as_str)
+            .collect::<Vec<_>>(),
         vec!["site"]
     );
     assert_eq!(lines(&always_runs), 1);
