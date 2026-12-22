@@ -657,7 +657,7 @@ impl Owner {
                     event = LogEvent::TeamNotStarted.as_str(),
                     team = %team,
                     error = %error_chain(&error),
-                    "a held team has no lead to check its start: its checks wait"
+                    "the retry of a held team's start checks found no lead of the team: the checks are not run, and the hold is tried again after retry_minutes"
                 );
                 return self.delay_hold(team, hold, now).await;
             }
