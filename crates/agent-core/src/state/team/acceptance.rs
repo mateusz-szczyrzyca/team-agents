@@ -8,6 +8,7 @@ use crate::state::checked::CheckedMut;
 use crate::state::strict::strict_enum;
 use crate::state::values::{CommitId, Timestamp};
 /// Where a finished team is in its `before_task_closes` checks before it becomes done; unknown fields are refused.
+///
 /// A team without this value closes as soon as every item is done.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -40,6 +41,7 @@ pub enum Acceptance {
         by: AcceptanceBy,
     },
 }
+
 /// What accepted a finished team.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,6 +49,7 @@ pub enum AcceptanceBy {
     /// The checks of `before_task_closes` passed on the base branch.
     Checks,
 }
+
 /// How an [`Acceptance`] is read; see [`strict_enum!`].
 #[derive(Deserialize)]
 #[serde(remote = "Acceptance", tag = "state", rename_all = "snake_case", deny_unknown_fields)]
@@ -67,33 +70,38 @@ enum AcceptanceWire {
         by: AcceptanceBy,
     },
 }
+
 strict_enum!(Acceptance, AcceptanceWire);
+
 impl Team {
     /// The acceptance of a finished team by its `before_task_closes` checks.
     #[must_use]
     pub const fn acceptance(&self) -> Option<&Acceptance> {
         self.acceptance.as_ref()
     }
+
     /// Records where a finished team is in the acceptance checks.
     pub fn record_acceptance(&mut self, acceptance: Acceptance) {
         self.acceptance = Some(acceptance);
     }
 }
+
 impl CheckedMut<'_, Team> {
     /// See [`Team::record_acceptance`].
     pub fn record_acceptance(&mut self, acceptance: Acceptance) {
         self.value.record_acceptance(acceptance);
     }
+
     /// Moves a failed acceptance on `commit` to its next look; returns whether it did.
     pub fn advance_acceptance(&mut self, commit: &CommitId, next_look: Timestamp) -> bool {
         if let Some(Acceptance::Failed {
-            commit: c,
-            next_look: at,
+            commit: failed,
+            next_look: look,
             ..
         }) = &mut self.value.acceptance
-            && c == commit
+            && failed == commit
         {
-            *at = next_look;
+            *look = next_look;
             return true;
         }
         false

@@ -109,12 +109,12 @@ pub use round::{ClosedBeforeOpened, Round, RoundEnd, RoundLife};
 pub use run::{Run, RunEnd, RunError, RunState};
 pub use stages::{StageCheckOutcome, StageCheckRecord, StageCheckResult, StageQuestion, StageQuestionState};
 pub use stop_cause::StopCause;
-pub use team::{Acceptance, AcceptanceBy};
 pub use team::{
-    ActivateSplitError, Activity, ActivityEnd, ActivityOutcome, ActivityRequest, AdvanceItemError, BeginRunError,
-    CloseRoundError, CompleteDeliveryError, Crew, CrewError, CrewMut, DeliverRoundError, EndDeliveryError, IdleWatch,
-    InvestigationRecord, MergeMode, NewRun, OpenRoundError, RecordSplitError, ReopenRoundError, ReviewerProblem,
-    RoundsError, TaskListText, Team, TeamError, TeamMembers, TeamMut,
+    Acceptance, AcceptanceBy, ActivateSplitError, Activity, ActivityEnd, ActivityOutcome, ActivityRequest,
+    AdvanceItemError, BeginRunError, CloseRoundError, CompleteDeliveryError, Crew, CrewError, CrewMut,
+    DeliverRoundError, EndDeliveryError, IdleWatch, InvestigationRecord, MergeMode, NewRun, OpenRoundError,
+    RecordSplitError, ReopenRoundError, ReviewerProblem, RoundsError, TaskListText, Team, TeamError, TeamMembers,
+    TeamMut,
 };
 pub use values::{CommitId, InvalidCommitId, InvalidTimestamp, PrNumber, SessionId, Timestamp};
 pub use wake_delivery::WakeDelivery;

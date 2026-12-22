@@ -335,6 +335,7 @@ impl Owner {
         let tip = self.base_tip(repo, &git, &base).await;
         tip.inspect_err(|e| warn_git(lead, e, "base tip")).ok()
     }
+
     /// When a failed acceptance is polled again: `now` plus the repository's `retry_minutes`.
     fn acceptance_next_look(&self, repo: &RepoName, now: Timestamp) -> OwnerResult<Timestamp> {
         let configured = self.parts.settings.config_for(repo).repo(repo);
@@ -342,23 +343,27 @@ impl Owner {
         let seconds = i64::try_from(retry.as_secs()).unwrap_or(i64::MAX);
         Ok(Timestamp::from_utc(now.as_utc() + time::Duration::seconds(seconds))?)
     }
+
     /// Records `acceptance` on `team`.
     fn record_acceptance(&mut self, team: &TeamId, acceptance: Acceptance) {
         if let Some(mut found) = self.parts.state.team_mut(team) {
             found.record_acceptance(acceptance);
         }
     }
+
     /// Advances the failed acceptance of `team` on `commit` to `next_look`.
     fn advance_acceptance(&mut self, team: &TeamId, commit: &CommitId, next_look: Timestamp) -> bool {
         let found = self.parts.state.team_mut(team);
         found.is_some_and(|mut found| found.advance_acceptance(commit, next_look))
     }
+
     /// Returns the acceptance of `team` to `pending` and looks at the team later.
     async fn defer_acceptance(&mut self, team: &TeamId) -> OwnerResult<()> {
         self.record_acceptance(team, Acceptance::Pending);
         self.look_at(team);
         self.save().await
     }
+
     /// Starts the acceptance checks of a finished team on origin's base tip, or polls a failed one.
     pub(in crate::daemon::owner) async fn look_acceptance(
         &mut self,
