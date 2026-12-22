@@ -3083,7 +3083,10 @@ impl Owner {
         match team.acceptance().cloned() {
             None | Some(Acceptance::Accepted { .. }) => {}
             Some(Acceptance::Checking { .. }) => return Ok(()),
-            Some(Acceptance::Failed { next_look, .. }) if Timestamp::now(&self.parts.clock)? < next_look => {
+            Some(Acceptance::Failed { next_look, .. })
+                if Timestamp::now(&self.parts.clock)? < next_look
+                    && !self.watch.acceptance_question_deferred.contains(team_id) =>
+            {
                 return Ok(());
             }
             Some(Acceptance::Pending | Acceptance::Failed { .. }) => return self.look_acceptance(team_id, look).await,

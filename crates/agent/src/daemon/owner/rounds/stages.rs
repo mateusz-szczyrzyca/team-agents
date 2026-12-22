@@ -261,7 +261,7 @@ impl Owner {
     }
 
     /// Origin's base commit read from the repository checkout of `lead`.
-    async fn acceptance_base_tip(&self, lead: &Lead) -> Option<CommitId> {
+    pub(in crate::daemon::owner) async fn acceptance_base_tip(&self, lead: &Lead) -> Option<CommitId> {
         let repo = &lead.repo;
         let base = self.base_branch(repo);
         let base = base.inspect_err(|e| warn_git(lead, e, "base branch")).ok()?;
@@ -308,6 +308,9 @@ impl Owner {
     ) -> OwnerResult<()> {
         let lead = self.lead_of(team)?;
         let acceptance = self.parts.state.team(team).and_then(Team::acceptance).cloned();
+        if self.retry_acceptance_question(team).await? {
+            return Ok(());
+        }
         let now = Timestamp::now(&self.parts.clock)?;
         let closing = self.config_for_team(team).repo(&lead.repo);
         if acceptance.is_some() && closing.is_none_or(|f| f.stages().checks(StageName::BeforeTaskCloses).is_empty()) {

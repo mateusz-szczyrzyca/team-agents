@@ -201,6 +201,8 @@ pub(super) struct PullWatch {
     pub(super) stage_questions: HashMap<TaskId, Vec<agent_core::state::StageQuestion>>,
     /// The acceptance question of each lead task whose `before_task_closes` checks failed with `ask_human`.
     pub(super) acceptance_questions: HashMap<TaskId, agent_core::state::AcceptanceQuestion>,
+    /// The teams whose failed acceptance question waited because the lead was still running when it was due.
+    pub(super) acceptance_question_deferred: HashSet<TeamId>,
     /// The team, check and commit of each acceptance failure the human was told about.
     pub(super) acceptance_failures_notified: HashSet<(TeamId, agent_core::config::CheckName, CommitId)>,
     /// When each pending acceptance may read origin's base tip again after a failed read, in memory.

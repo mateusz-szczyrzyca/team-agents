@@ -3,6 +3,7 @@
 
 use std::num::NonZeroU32;
 
+use agent_core::config::{OnFail, StageName};
 use agent_core::decide::acceptance::{AcceptanceAnswer, acceptance_answer};
 use agent_core::ids::TaskId;
 use agent_core::log::LogEvent;
@@ -10,7 +11,8 @@ use agent_core::prompt::{TeamPrompt, Variables};
 use agent_core::protocol::AcceptRequest;
 use agent_core::questions::{Entry, QuestionsFile, Verdict, quote};
 use agent_core::state::{
-    Acceptance, AcceptanceQuestion, AcceptanceQuestionState, AnsweredVia, CommitId, StageCheckRecord, Timestamp,
+    Acceptance, AcceptanceQuestion, AcceptanceQuestionState, CommitId, StageCheckOutcome, StageCheckRecord, Team,
+    Timestamp,
 };
 use agent_core::status::TaskStatus;
 use agent_runtime::process::error_chain;
@@ -55,10 +57,12 @@ impl Owner {
     ) -> Result<(), OwnerError> {
         let task = &lead.task;
         if self.open_acceptance_question(task).is_some() {
+            self.watch.acceptance_question_deferred.remove(team);
             return Ok(());
         }
         // A lead that still runs keeps its status until its run ends: the question waits for a later look.
         if self.member_mut(task)?.1.status() == TaskStatus::Running {
+            self.watch.acceptance_question_deferred.insert(team.clone());
             return Ok(());
         }
         let now = Timestamp::now(&self.parts.clock)?;
@@ -108,7 +112,66 @@ impl Owner {
             | TaskStatus::Failed
             | TaskStatus::Done => {}
         }
+        self.watch.acceptance_question_deferred.remove(team);
         self.commit(task, &located, now, events, notice).await
+    }
+
+    /// Retries the acceptance question of a failed `ask_human` acceptance that was not created yet: asks it when the
+    /// lead is at rest, or keeps it deferred while the lead runs. Returns whether the question was asked or is still
+    /// deferred.
+    pub(in crate::daemon::owner) async fn retry_acceptance_question(
+        &mut self,
+        team: &agent_core::ids::TeamId,
+    ) -> Result<bool, OwnerError> {
+        let Some(Acceptance::Failed { commit, checks, .. }) =
+            self.parts.state.team(team).and_then(Team::acceptance).cloned()
+        else {
+            self.watch.acceptance_question_deferred.remove(team);
+            return Ok(false);
+        };
+        let lead = self.lead_of(team)?;
+        if self.watch.acceptance_questions.contains_key(&lead.task) {
+            self.watch.acceptance_question_deferred.remove(team);
+            return Ok(false);
+        }
+        let asks_human = self.config_for_team(team).repo(&lead.repo).is_some_and(|configured| {
+            configured
+                .stages()
+                .checks(StageName::BeforeTaskCloses)
+                .iter()
+                .any(|check| check.on_fail() == OnFail::AskHuman && checks.contains(check.name()))
+        });
+        if !asks_human {
+            self.watch.acceptance_question_deferred.remove(team);
+            return Ok(false);
+        }
+        if self.member_mut(&lead.task)?.1.status() == TaskStatus::Running {
+            self.watch.acceptance_question_deferred.insert(team.clone());
+            return Ok(true);
+        }
+        let records = match self.parts.store.load_stage_records(&lead.task).await {
+            Ok(records) => records,
+            Err(error) => {
+                tracing::warn!(event = LogEvent::HistoryRecordIncomplete.as_str(), team = %team, task = %lead.task, error = %error_chain(&error), "the stage records of the failed acceptance cannot be read; its question is not asked yet");
+                self.watch.acceptance_question_deferred.insert(team.clone());
+                return Ok(true);
+            }
+        };
+        let failed: Vec<StageCheckRecord> = records
+            .into_iter()
+            .filter(|record| {
+                record.stage == StageName::BeforeTaskCloses
+                    && record.commit == commit
+                    && record.outcome != StageCheckOutcome::Passed
+                    && checks.contains(&record.check)
+            })
+            .collect();
+        if failed.is_empty() {
+            self.watch.acceptance_question_deferred.remove(team);
+            return Ok(false);
+        }
+        self.ask_acceptance_question(team, &lead, &commit, &failed).await?;
+        Ok(true)
     }
 
     /// The failed checks with their outcome and the last lines of their log, as the question shows them.
@@ -187,8 +250,8 @@ impl Owner {
         self.apply_acceptance_answer(task, answered).await
     }
 
-    /// Applies the answer of `question` once: `a` reruns the failed checks on its commit, `b` accepts the team as the
-    /// human does with `agent accept`.
+    /// Applies the answer of `question` once: `a` reruns the failed checks on origin's base tip now, `b` accepts the
+    /// team as the human does with `agent accept`.
     pub(in crate::daemon::owner) async fn apply_acceptance_answer(
         &mut self,
         task: &TaskId,
@@ -200,19 +263,28 @@ impl Owner {
         match question.state {
             AcceptanceQuestionState::Waiting => Ok(()),
             AcceptanceQuestionState::RunAgain => {
+                let lead = self.lead_of(&question.team)?;
+                let Some(commit) = self.acceptance_base_tip(&lead).await else {
+                    tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %question.team, task = %lead.task, "the base tip cannot be read for the acceptance rerun; the acceptance waits for the next look");
+                    self.record_acceptance(&question.team, Acceptance::Pending);
+                    self.save().await?;
+                    self.look_at(&question.team);
+                    let applied = AcceptanceQuestion {
+                        applied: true,
+                        ..question
+                    };
+                    return self.put_acceptance_question(task, Some(applied)).await;
+                };
                 let now = Timestamp::now(&self.parts.clock)?;
                 self.record_acceptance(
                     &question.team,
                     Acceptance::Checking {
-                        commit: question.commit.clone(),
+                        commit: commit.clone(),
                         since: now,
                     },
                 );
                 self.save().await?;
-                let lead = self.lead_of(&question.team)?;
-                let queued = self
-                    .start_acceptance_stage(&question.team, &lead, &question.commit)
-                    .await?;
+                let queued = self.start_acceptance_stage(&question.team, &lead, &commit).await?;
                 if !queued {
                     return Ok(());
                 }
@@ -246,16 +318,14 @@ impl Owner {
         }
     }
 
-    /// Closes the open acceptance question of `team` when the human accepts it with `agent accept`: the question is
-    /// recorded as answered, its lead returns to waiting so the closure can end it, and the sidecar is removed.
+    /// Closes the open acceptance question of `team` when the human accepts it with `agent accept`: the question stays
+    /// unanswered, its lead returns to waiting so the closure can end it, and the sidecar is removed.
     ///
     /// # Errors
-    /// [`OwnerError`] when the lead cannot be found or moved, its question cannot be answered or the sidecar cannot be
-    /// removed.
+    /// [`OwnerError`] when the lead cannot be found or moved or the sidecar cannot be removed.
     pub(in crate::daemon::owner) async fn close_acceptance_question_for_accept(
         &mut self,
         team: &agent_core::ids::TeamId,
-        now: Timestamp,
         look: &mut Look,
     ) -> Result<(), OwnerError> {
         let lead = self.lead_of(team)?;
@@ -272,14 +342,7 @@ impl Owner {
             .and_then(|found| found.member.open_question())
             .map(agent_core::state::Question::number);
         if open == Some(question.number) {
-            let (_, mut member) = self.member_mut(&lead.task)?;
-            member
-                .answer_question(question.number, now, AnsweredVia::Command)
-                .map_err(|source| OwnerError::Question {
-                    task: lead.task.clone(),
-                    source,
-                })?;
-            if member.status() == TaskStatus::Questions {
+            if self.member_mut(&lead.task)?.1.status() == TaskStatus::Questions {
                 self.move_to(&lead.task, team, TaskStatus::Queued, &mut look.events)?;
                 self.move_to(&lead.task, team, TaskStatus::Running, &mut look.events)?;
                 self.move_to(&lead.task, team, TaskStatus::Waiting, &mut look.events)?;
@@ -318,6 +381,17 @@ impl Owner {
             } else if !question.applied {
                 self.apply_acceptance_answer(&task, question).await?;
             }
+        }
+        let teams: Vec<agent_core::ids::TeamId> = self
+            .parts
+            .state
+            .teams()
+            .iter()
+            .map(|team| team.id().clone())
+            .filter(|team| !self.closed.contains(team))
+            .collect();
+        for team in teams {
+            self.retry_acceptance_question(&team).await?;
         }
         Ok(())
     }
