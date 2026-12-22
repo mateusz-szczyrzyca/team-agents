@@ -130,7 +130,14 @@ impl Owner {
             return Ok(false);
         };
         let lead = self.lead_of(team)?;
-        if self.watch.acceptance_questions.contains_key(&lead.task) {
+        // A question still waiting or an answer not yet applied belongs to this failure; an applied answer of an
+        // earlier failure must not keep a new failed acceptance from asking again.
+        let current = self
+            .watch
+            .acceptance_questions
+            .get(&lead.task)
+            .is_some_and(|question| question.state == AcceptanceQuestionState::Waiting || !question.applied);
+        if current {
             self.watch.acceptance_question_deferred.remove(team);
             return Ok(false);
         }
