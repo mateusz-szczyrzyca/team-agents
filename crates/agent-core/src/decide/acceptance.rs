@@ -17,8 +17,9 @@ pub enum AcceptanceAnswer {
 #[must_use]
 pub fn acceptance_answer(text: &str) -> Option<AcceptanceAnswer> {
     let text = text.trim();
-    let first = text.chars().next()?;
-    let rest = &text[first.len_utf8()..];
+    let mut chars = text.chars();
+    let first = chars.next()?;
+    let rest = chars.as_str();
     if rest.chars().next().is_some_and(char::is_alphanumeric) {
         return None;
     }

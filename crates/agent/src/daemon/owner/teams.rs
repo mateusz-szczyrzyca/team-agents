@@ -908,7 +908,7 @@ impl Owner {
             return Ok(());
         }
         let span = tracing::error_span!("team", team = %team);
-        async {
+        Box::pin(async {
             self.resume_split_proposals(team).await?;
             let mut look = Look::default();
             self.reconcile_bus(team, &mut look).await?;
@@ -946,7 +946,7 @@ impl Owner {
                 self.cleanup_merged_worktrees(team).await;
             }
             Ok(())
-        }
+        })
         .instrument(span)
         .await
     }

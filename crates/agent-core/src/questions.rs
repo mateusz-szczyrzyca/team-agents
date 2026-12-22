@@ -480,8 +480,14 @@ impl Entry {
     pub fn is_acceptance_question(&self) -> bool {
         self.title.starts_with("Every item of team ")
             && self.title.contains("before_task_closes checks failed on")
-            && self.body.lines().any(|line| line.trim() == "a) Run the failed checks again.")
-            && self.body.lines().any(|line| line.trim() == "b) Accept the team as done.")
+            && self
+                .body
+                .lines()
+                .any(|line| line.trim() == "a) Run the failed checks again.")
+            && self
+                .body
+                .lines()
+                .any(|line| line.trim() == "b) Accept the team as done.")
     }
 }
 

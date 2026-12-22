@@ -10,7 +10,7 @@ use crate::daemon::gate::{RunAgain, StageCheckJob, StageJob, StageNotQueued};
 use crate::daemon::merge::count;
 use crate::daemon::owner::teams::Look;
 use crate::daemon::pr::publisher_of_pr;
-use agent_core::config::{AbsolutePath, CheckName, RepoName, StageName};
+use agent_core::config::{AbsolutePath, CheckName, OnFail, RepoName, StageName};
 use agent_core::decide::round::RoundPolicy;
 use agent_core::history::{HistoryEvent, Record};
 use agent_core::ids::{ItemId, TaskId, TeamId};
@@ -281,7 +281,7 @@ impl Owner {
     }
 
     /// Records `acceptance` on `team`.
-    fn record_acceptance(&mut self, team: &TeamId, acceptance: Acceptance) {
+    pub(in crate::daemon::owner) fn record_acceptance(&mut self, team: &TeamId, acceptance: Acceptance) {
         if let Some(mut found) = self.parts.state.team_mut(team) {
             found.record_acceptance(acceptance);
         }
@@ -419,22 +419,32 @@ impl Owner {
             since: now,
             next_look,
         };
+        let asks_human = failed.iter().any(|record| {
+            listed
+                .unwrap_or_default()
+                .iter()
+                .any(|check| check.name() == &record.check && check.on_fail() == OnFail::AskHuman)
+        });
         self.record_acceptance(team, failed_acceptance);
-        for record in &failed {
-            let notified = (team.clone(), record.check.clone(), tip.clone());
-            if !self.watch.acceptance_failures_notified.insert(notified) {
-                continue;
+        if asks_human {
+            self.ask_acceptance_question(team, &lead, tip, &failed).await?;
+        } else {
+            for record in &failed {
+                let notified = (team.clone(), record.check.clone(), tip.clone());
+                if !self.watch.acceptance_failures_notified.insert(notified) {
+                    continue;
+                }
+                let values = Variables::new()
+                    .with("check", record.check.as_str())
+                    .and_then(|v| v.with("team", team.as_str()))
+                    .and_then(|v| v.with("outcome", record.outcome.as_str()))
+                    .and_then(|v| v.with("commit", tip.as_str()))
+                    .and_then(|v| v.with("log", record.log.as_path().display().to_string()));
+                self.tell_human_notice(AutopilotNotice::AcceptanceFailed, values, &lead, now, |v, c| {
+                    let text = self.parts.team_texts.render(TeamPrompt::NoticeAcceptanceFailed, v)?;
+                    Ok(layout_notification(AutopilotNotice::AcceptanceFailed.kind(), c, &text)?)
+                });
             }
-            let values = Variables::new()
-                .with("check", record.check.as_str())
-                .and_then(|v| v.with("team", team.as_str()))
-                .and_then(|v| v.with("outcome", record.outcome.as_str()))
-                .and_then(|v| v.with("commit", tip.as_str()))
-                .and_then(|v| v.with("log", record.log.as_path().display().to_string()));
-            self.tell_human_notice(AutopilotNotice::AcceptanceFailed, values, &lead, now, |v, c| {
-                let text = self.parts.team_texts.render(TeamPrompt::NoticeAcceptanceFailed, v)?;
-                Ok(layout_notification(AutopilotNotice::AcceptanceFailed.kind(), c, &text)?)
-            });
         }
         self.finish_look(team, look).await?;
         Ok(())
@@ -462,7 +472,12 @@ impl Owner {
     }
 
     /// Queues the `before_task_closes` checks on `commit`; when none runs the acceptance stays retryable.
-    async fn start_acceptance_stage(&mut self, team: &TeamId, lead: &Lead, commit: &CommitId) -> OwnerResult<bool> {
+    pub(in crate::daemon::owner) async fn start_acceptance_stage(
+        &mut self,
+        team: &TeamId,
+        lead: &Lead,
+        commit: &CommitId,
+    ) -> OwnerResult<bool> {
         self.start_stage(team, lead, None::<PrNumber>, StageName::BeforeTaskCloses, Some(commit))
             .await;
         let key = (lead.task.clone(), StageName::BeforeTaskCloses, commit.clone());

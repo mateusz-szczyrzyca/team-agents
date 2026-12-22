@@ -1624,6 +1624,7 @@ impl Owner {
         self.recover_after_pr_merged_stages().await?;
         self.recover_acceptance().await?;
         self.recover_stage_questions().await?;
+        self.recover_acceptance_questions().await?;
         self.hold_restarted_opinions().await?;
         self.remember_closed_teams();
         self.look_at_every_team();

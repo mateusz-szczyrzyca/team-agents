@@ -77,6 +77,7 @@ impl Owner {
             events: Vec::new(),
             changed: true,
         };
+        self.close_acceptance_question_for_accept(&team, now, &mut look).await?;
         self.close_if_finished(&team, &mut look).await?;
         tracing::info!(
             event = LogEvent::TeamChanged.as_str(),
