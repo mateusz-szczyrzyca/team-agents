@@ -168,6 +168,8 @@ pub enum TeamPrompt {
     ItemHandedOver,
     /// The notification that a team finished its work.
     NoticeTeamDone,
+    /// The notification that a `before_task_closes` check failed on a finished team.
+    NoticeAcceptanceFailed,
     /// The message telling the original solo agent that its task now coordinates a team.
     SoloBecameTeam,
     /// The message to a member that it is given a share of an item's work to answer, in a file it writes.
@@ -281,6 +283,7 @@ impl TeamPrompt {
         Self::WorkerStepGiven,
         Self::WorkerStepBack,
         Self::NoticeTeamDone,
+        Self::NoticeAcceptanceFailed,
         Self::SoloBecameTeam,
         Self::ShareGiven,
         Self::ShareTaken,
@@ -531,6 +534,11 @@ impl TeamPrompt {
                 "harness/team/notice-team-done.md",
                 Audience::Human,
                 &["team", "repo", "items"],
+            ),
+            Self::NoticeAcceptanceFailed => PromptSpec::new(
+                "harness/team/notice-acceptance-failed.md",
+                Audience::Human,
+                &["check", "team", "outcome", "commit", "log"],
             ),
             Self::SoloBecameTeam => PromptSpec::new(
                 "harness/team/bus-solo-became-team.md",
