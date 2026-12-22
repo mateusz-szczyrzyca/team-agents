@@ -113,6 +113,7 @@ impl Team {
             investigation_failures: std::collections::BTreeMap::new(),
             unpushed_base: None,
             publication: PublicationMode::Integration,
+            acceptance: None,
             idle_watch: None,
             splits: Vec::new(),
             split_proposals: std::collections::BTreeMap::new(),
