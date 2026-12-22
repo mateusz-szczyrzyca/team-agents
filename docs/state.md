@@ -418,6 +418,7 @@ field; keep a pre-upgrade state backup if a downgrade is needed.
 | `crew` | object | see below |
 | `reviewers` | list | the investigators that review the team's pull requests, each with its task; absent = none |
 | `publication` | `"integration"` \| `"per-item"` | how the team's items are published, copied from `[repos.NAME] publication` when the team is created and kept after that; absent = `"integration"`, so every team written before the key, and every team in the default mode, has no field. An older binary rejects a team with `"per-item"`, as an unknown value: keep a backup of the state before such a team is started |
+| `start_hold` | object | absent when the team is not held. When a failed `before_task_starts` check has `wait = true`, holds `checks` (a list of `{"name": ..., "outcome": "failed" \| "timed_out"}`), `commit` (the base commit the checks judged), `since` (when the team was held) and `next_try` (when the failed checks run again). Its tasks stay `queued` until the hold is removed. The pre-change fixture is `crates/agent-core/tests/fixtures/state-before-start-hold.json` |
 
 #### Shares (optional, absent in a state written before agent-core 0.180.0)
 

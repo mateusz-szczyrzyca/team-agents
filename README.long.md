@@ -871,9 +871,8 @@ The table also takes `retry_minutes` (1 to 1440, 10 when absent): how often a wa
 tried again; and `task_checks` (boolean, `true` when absent): whether a task file's `## Acceptance` section may add
 checks. A key in the wrong stage, `follow_up` without `on_fail = "follow_up_task"` or the reverse, and
 `retry_minutes` outside 1 to 1440 are refused at load, naming the rules file, the stage and the key. The daemon reads
-these keys and checks the `follow_up` files at its start, and acts on `before_task_starts`; it does not act on
-`before_task_closes`, `wait`, `on_fail`, `follow_up`, `retry_minutes` or `task_checks` yet; they take effect when
-their items merge.
+these keys and checks the `follow_up` files at its start, and acts on `before_task_starts` and `retry_minutes`; it does
+not act on `before_task_closes`, `on_fail`, `follow_up` or `task_checks` yet; they take effect when their items merge.
 
 The `before_task_starts` checks run when you start a task with `agent run`, on the tip of the local base branch, in a
 verification checkout under the gate's sandbox, before any team, worktree, branch, bus team or state entry is created.
@@ -887,6 +886,19 @@ different ones. Without `before_task_starts` checks `agent run` is as before.
 ```text
 $ agent run claude-1 "Fix the typo in the README."
 agent: the daemon refused the request: check build of before_task_starts failed on 26b65de (exit 3): error: broken link
+```
+
+A check with `wait = true` holds the team instead of refusing `agent run`: the team is created, its tasks stay
+`queued`, and one notification names the check and its last output. The failed checks run again every `retry_minutes` on
+origin's base tip; when they all pass the hold is removed and the tasks start, and a failed try moves the next one by
+`retry_minutes`. The hold and its `next_try` survive a restart. For example:
+
+```toml
+[repo.stages]
+retry_minutes = 10
+before_task_starts = [
+  { name = "board", run = ["sh", "tools/board-free.sh"], wait = true },
+]
 ```
 
 The `before_pr_published` checks run inside every gate, after the repository's gate command passed and in the
@@ -1123,8 +1135,9 @@ Older clients and saved teams grant no such permission.
 
 With `[repo.stages] before_task_starts` checks in the repository's rules file, `agent run` runs them on the local base
 tip before creating anything. A failed or timed-out check refuses the run with exit 1, prints the check's name and the
-last lines of its output, and leaves no team, worktree, branch or task directory; see
-[`[repo.stages]`](#rules-of-a-project) for the output and an example.
+last lines of its output, and leaves no team, worktree, branch or task directory; a check with `wait = true` holds the
+team instead, its tasks stay queued and the checks run again every `retry_minutes` until they pass, also across a
+restart. See [`[repo.stages]`](#rules-of-a-project) for the output and examples.
 
 ## The dashboard
 
