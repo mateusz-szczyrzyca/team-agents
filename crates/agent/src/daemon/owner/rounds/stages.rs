@@ -90,6 +90,17 @@ pub(super) enum StageSendBack {
     NoMember,
 }
 
+/// What an integration team merges: GitHub's head, or the approved tip its `before_pr_merged` checks passed on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum IntegrationReady {
+    /// The checks are not ready at this look: the merge waits for them.
+    Waits,
+    /// The team has no `before_pr_merged` checks: GitHub's head is merged, as before the checks existed.
+    Unchecked,
+    /// The checks passed at this approved tip, which is the head the merge is asked for.
+    Checked(CommitId),
+}
+
 /// How many bytes from the end of a failed check's log its finding reads.
 const STAGE_LOG_TAIL_BYTES: u64 = 64 * 1024;
 
@@ -458,25 +469,94 @@ impl Owner {
         let Some(configured) = self.config_for_team(team).repo(&lead.repo) else {
             return Ok(true);
         };
-        let checks = configured.stages().checks(StageName::AfterPrPublished);
-        if checks.is_empty() {
+        if configured.stages().checks(StageName::AfterPrPublished).is_empty() {
             return Ok(true);
         }
+        let Some(tip) = self.approved_tip(team, lead, pr).await else {
+            return Ok(false);
+        };
+        let site = Site { pulls, team, lead };
+        self.stage_checks_ready(StageName::AfterPrPublished, &site, pr, items, &tip, look)
+            .await
+    }
+
+    /// Whether the `before_pr_merged` checks of an integration team's approved `pr` passed at its approved tip, which is
+    /// then the head GitHub is asked to merge. A team without these checks merges GitHub's head, as before.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the check records or the state cannot be kept.
+    pub(super) async fn approved_tip_ready_to_merge(
+        &mut self,
+        pulls: &Pulls,
+        team: &TeamId,
+        lead: &Lead,
+        pr: &PullRequest,
+        items: &[ItemId],
+        look: &mut Look,
+    ) -> Result<IntegrationReady, OwnerError> {
+        let Some(configured) = self.config_for_team(team).repo(&lead.repo) else {
+            return Ok(IntegrationReady::Unchecked);
+        };
+        if configured.stages().checks(StageName::BeforePrMerged).is_empty() {
+            return Ok(IntegrationReady::Unchecked);
+        }
+        let Some(tip) = self.approved_tip(team, lead, pr).await else {
+            return Ok(IntegrationReady::Waits);
+        };
+        let site = Site { pulls, team, lead };
+        if self
+            .stage_checks_ready(StageName::BeforePrMerged, &site, pr, items, &tip, look)
+            .await?
+        {
+            Ok(IntegrationReady::Checked(tip))
+        } else {
+            Ok(IntegrationReady::Waits)
+        }
+    }
+
+    /// The approved tip of `pr` on its branch in the lead's worktree, or `None` when it cannot be read: the look waits
+    /// and says why in a warning.
+    async fn approved_tip(&self, team: &TeamId, lead: &Lead, pr: &PullRequest) -> Option<CommitId> {
         let git = match self.worktree_git(&lead.repo, &lead.task, &lead.agent) {
             Ok(git) => git,
             Err(error) => {
-                tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team, task = %lead.task, error = %error_chain(&error), "the approved tip of the pull request cannot be read for its after-publish checks");
-                return Ok(false);
+                tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team, task = %lead.task, error = %error_chain(&error), "the approved tip of the pull request cannot be read for its stage checks");
+                return None;
             }
         };
-        let tip = match git.reviewed_tip(&pr.branch).await {
-            Ok(Some(tip)) => tip,
-            Ok(None) => return Ok(false),
+        match git.reviewed_tip(&pr.branch).await {
+            Ok(Some(tip)) => Some(tip),
+            Ok(None) => None,
             Err(error) => {
-                tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team, task = %lead.task, error = %error_chain(&error), "the approved tip of the pull request cannot be read for its after-publish checks");
-                return Ok(false);
+                tracing::warn!(event = LogEvent::GitCallFailed.as_str(), team = %team, task = %lead.task, error = %error_chain(&error), "the approved tip of the pull request cannot be read for its stage checks");
+                None
             }
+        }
+    }
+
+    /// Whether the checks of `stage` passed at `commit`, the commit `pr` of `site` would take: a missing result starts the
+    /// checks and holds the merge, a failed one sends `items` back to fix it (or asks the human at the fix-pass limit),
+    /// and a question already asked about `commit` answers for it.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the check records or the state cannot be kept.
+    pub(super) async fn stage_checks_ready(
+        &mut self,
+        stage: StageName,
+        site: &Site<'_>,
+        pr: &PullRequest,
+        items: &[ItemId],
+        commit: &CommitId,
+        look: &mut Look,
+    ) -> Result<bool, OwnerError> {
+        let (team, lead) = (site.team, site.lead);
+        let Some(configured) = self.config_for_team(team).repo(&lead.repo) else {
+            return Ok(true);
         };
+        let checks = configured.stages().checks(stage);
+        if checks.is_empty() {
+            return Ok(true);
+        }
         let records = match self.parts.store.load_stage_records(&lead.task).await {
             Ok(records) => records,
             Err(error) => {
@@ -485,13 +565,12 @@ impl Owner {
             }
         };
         let result_for = |name: &str| {
-            records.iter().find(|record| {
-                record.stage == StageName::AfterPrPublished && record.commit == tip && record.check.as_str() == name
-            })
+            records
+                .iter()
+                .find(|record| record.stage == stage && record.commit == *commit && record.check.as_str() == name)
         };
         if checks.iter().any(|check| result_for(check.name().as_str()).is_none()) {
-            self.start_stage(team, lead, pr.number, StageName::AfterPrPublished, Some(&tip))
-                .await;
+            self.start_stage(team, lead, pr.number, stage, Some(commit)).await;
             return Ok(false);
         }
         let failed: Vec<StageCheckRecord> = checks
@@ -503,17 +582,16 @@ impl Owner {
         if failed.is_empty() {
             return Ok(true);
         }
-        if let Some(question) = self.stage_question_at(&lead.task, &tip).cloned() {
+        if let Some(question) = self.stage_question_for(&lead.task, commit, stage).cloned() {
             // A refusal whose items did not all go back is applied again here, until they have.
             if question.state == StageQuestionState::Refused && !question.applied {
                 let located = self.locate(&lead.task)?;
                 let applied = self.apply_stage_answer(&located, &lead.task, question.clone()).await;
-                self.held_when_file_full(&lead.task, &tip, applied)?;
+                self.held_when_file_full(&lead.task, commit, applied)?;
             }
             return Ok(question.state == StageQuestionState::Allowed);
         }
-        let site = Site { pulls, team, lead };
-        self.send_back_stage_failures(&site, pr, items, &tip, &failed, look)
+        self.send_back_stage_failures(site, pr, items, commit, &failed, look)
             .await?;
         Ok(false)
     }
@@ -529,6 +607,11 @@ impl Owner {
         look: &mut Look,
     ) -> Result<(), OwnerError> {
         let (pulls, team, lead) = (site.pulls, site.team, site.lead);
+        // The failed checks of one call belong to one stage: the stage of the first names it. Nothing failed, nothing
+        // to send back.
+        let Some(stage) = failed.first().map(|record| record.stage) else {
+            return Ok(());
+        };
         let mut findings = Vec::with_capacity(failed.len());
         for record in failed {
             let tail = match read_log_tail(record.log.as_path()).await {
@@ -579,9 +662,9 @@ impl Owner {
         match held {
             Some(StageSendBack::Limit) => {
                 self.ask_stage_question(site, pr, items, tip, failed, &report).await?;
-                self.note_stage_limit_held(team, lead, pr, tip, failed);
+                self.note_stage_limit_held(team, lead, pr, tip, stage, failed);
             }
-            Some(StageSendBack::NoMember) => self.note_stage_limit_held(team, lead, pr, tip, failed),
+            Some(StageSendBack::NoMember) => self.note_stage_limit_held(team, lead, pr, tip, stage, failed),
             Some(StageSendBack::Started) | None => {}
         }
         Ok(())
@@ -608,18 +691,23 @@ impl Owner {
         Ok((started, held))
     }
 
-    /// Logs once for each task and approved tip that its failed `after_pr_published` checks hold the merge at the
-    /// fix-pass limit or with no member to fix. Each failed check was already logged as `stage_check_finished` when it
-    /// finished, so this is an info `checks_decided` decision: a warn-level record would need an event of its own.
+    /// Logs once for each task, stage and approved tip that its failed checks of `stage` hold the merge at the fix-pass
+    /// limit or with no member to fix. Each failed check was already logged as `stage_check_finished` when it finished,
+    /// so this is an info `checks_decided` decision: a warn-level record would need an event of its own.
     fn note_stage_limit_held(
         &mut self,
         team: &TeamId,
         lead: &Lead,
         pr: &PullRequest,
         tip: &CommitId,
+        stage: StageName,
         failed: &[StageCheckRecord],
     ) {
-        if !self.watch.stage_limit_warned.insert((lead.task.clone(), tip.clone())) {
+        if !self
+            .watch
+            .stage_limit_warned
+            .insert((lead.task.clone(), tip.clone(), stage))
+        {
             return;
         }
         let checks = failed
@@ -633,10 +721,11 @@ impl Owner {
             team = %team,
             task = %lead.task,
             pr = %pr.number,
-            stage = StageName::AfterPrPublished.as_str(),
+            stage = stage.as_str(),
             checks = %checks,
             commit = %tip,
-            "the after_pr_published checks failed at the fix-pass limit or with no member to fix; the merge waits"
+            "the {} checks failed at the fix-pass limit or with no member to fix; the merge waits",
+            stage.as_str()
         );
     }
 
@@ -782,3 +871,6 @@ impl Owner {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

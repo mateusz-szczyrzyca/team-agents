@@ -260,6 +260,9 @@ pub(crate) enum OwnerError {
     /// A marked plan step cannot be read, submitted or retained.
     #[error("cannot process automatic worker steps")]
     WorkerSteps(#[from] worker_steps::WorkerStepsError),
+    /// The approved tip of a stage question could not be compared with its merge result.
+    #[error("cannot compare the tips of a stage question")]
+    StageTips(#[source] rounds::StageTipsError),
     /// The durable outside-round notification claim could not be read or retained.
     #[error("cannot retain outside-round notice claim")]
     OutsideRoundNotice(#[from] agent_runtime::outside_round_notice::NoticeError),

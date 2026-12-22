@@ -1,6 +1,7 @@
 //! The human's answer to a stage question at the fix-pass limit: asked once per tip, kept in `stage-questions.json`.
 
 use std::num::NonZeroU32;
+use std::str::FromStr;
 
 use agent_core::config::StageName;
 use agent_core::decide::round::RoundPolicy;
@@ -17,9 +18,12 @@ use agent_core::state::{
 use agent_core::status::ItemStatus;
 use agent_core::status::TaskStatus;
 
+use agent_core::config::AbsolutePath;
+use agent_runtime::git::{Git, GitError, Revision};
 use agent_runtime::process::error_chain;
 use agent_runtime::store::StoreError;
 
+use super::Lead;
 use super::publish::Site;
 use super::stages::StageSendBack;
 use super::{Owner, OwnerError};
@@ -30,7 +34,10 @@ use crate::daemon::owner::{Asked, QuestionOrigin};
 use crate::daemon::questions::{self, Judgement};
 
 impl Owner {
-    /// The stage question of the lead task `task` for the approved tip `tip`, if one was asked.
+    /// The stage question of the lead task `task` for the approved tip `tip`, whatever its stage, if one was asked.
+    ///
+    /// Tests only: production asks for the stage with [`Owner::stage_question_for`].
+    #[cfg(test)]
     pub(super) fn stage_question_at(&self, task: &TaskId, tip: &CommitId) -> Option<&StageQuestion> {
         self.watch
             .stage_questions
@@ -39,7 +46,19 @@ impl Owner {
             .find(|question| &question.tip == tip)
     }
 
-    /// Writes the question of `held` to its lead task and waits; asked once for each task and tip.
+    /// The stage question of the lead task `task` for the approved tip `tip` and the stage `stage`, if one was asked.
+    ///
+    /// A question of another stage at the same tip is not an answer for `stage`: its refusal or allowance judges the
+    /// other stage's checks. A question whose report names no stage is not told apart by stage and answers any.
+    pub(super) fn stage_question_for(&self, task: &TaskId, tip: &CommitId, stage: StageName) -> Option<&StageQuestion> {
+        self.watch
+            .stage_questions
+            .get(task)?
+            .iter()
+            .find(|question| &question.tip == tip && report_stage(&question.report).is_none_or(|own| own == stage))
+    }
+
+    /// Writes the question of `held` to its lead task and waits; asked once for each task, stage and tip.
     ///
     /// # Errors
     /// [`OwnerError`] when the question cannot be written, kept or asked, or the task is gone.
@@ -54,8 +73,10 @@ impl Owner {
     ) -> Result<(), OwnerError> {
         let task = &site.lead.task;
         let team = site.team;
+        // A report without a stage place is the after_pr_published report it always was.
+        let stage = report_stage(report).unwrap_or(StageName::AfterPrPublished);
         let now = Timestamp::now(&self.parts.clock)?;
-        if self.stage_question_at(task, tip).is_some() {
+        if self.stage_question_for(task, tip, stage).is_some() {
             return Ok(());
         }
         // A lead that still runs keeps its status until its run ends: the question waits for a later look.
@@ -77,7 +98,7 @@ impl Owner {
             .join("\n\n");
         let values = Variables::new()
             .with("task", task.as_str())?
-            .with("stage", StageName::AfterPrPublished.as_str())?
+            .with("stage", stage.as_str())?
             .with("pr", pr.number.to_string())?
             .with("commit", tip.as_str())?
             .with("checks", checks)?
@@ -283,9 +304,24 @@ impl Owner {
             .team(team)
             .map(|found| RoundPolicy::new(found.merge(), self.parts.settings.config_for(found.repo()).review()))
             .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
-        let pending = self.pending_refusal(team, question)?;
         // The task that asked the question published the pull request: its review names it, in a per-item team too.
         let publisher = self.publisher_of(team, task)?;
+        let pending = match self.pending_refusal(team, question, &publisher).await {
+            Ok(pending) => pending,
+            Err(OwnerError::StageTips(error)) => {
+                // Git cannot judge the refusal now: it stays unapplied and is judged again in a later look, so the
+                // restart and the look go on instead of failing.
+                tracing::warn!(
+                    event = LogEvent::GitCallFailed.as_str(),
+                    team = %team,
+                    task = %task,
+                    reason = %error_chain(&error),
+                    "the refusal of a stage question cannot be judged: it is looked at again in a while"
+                );
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        };
         let mut started = Vec::new();
         for (id, pr) in &pending {
             let before = self.set_extra_fix_passes(team, *id, |extra| extra.saturating_add(policy.fix_passes))?;
@@ -321,35 +357,54 @@ impl Owner {
     }
 
     /// The items of `question` still approved on its pull request and tip, with their pull request.
-    fn pending_refusal(
+    async fn pending_refusal(
         &self,
         team: &TeamId,
         question: &StageQuestion,
+        publisher: &Lead,
     ) -> Result<Vec<(ItemId, PullRequest)>, OwnerError> {
         let found = self
             .parts
             .state
             .team(team)
             .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
-        Ok(question
-            .items
-            .iter()
-            .filter_map(|id| {
-                let item = found.item(*id)?;
-                let ItemPhase::Approved { pr, .. } = item.phase() else {
-                    return None;
-                };
-                // An item with no recorded security check has no tip of its own to compare with.
-                let same_tip = item.security.as_ref().is_none_or(|check| check.tip == question.tip);
-                // A review of a newer tip than the refused one makes the refusal's findings stale.
-                let reviewed = item
-                    .findings()
-                    .and_then(|ledger| ledger.verification())
-                    .and_then(|context| context.reviewed_head.as_ref());
-                let same_review = reviewed.is_none_or(|head| *head == question.tip);
-                (pr.number == question.pr && same_tip && same_review).then(|| (*id, pr.clone()))
-            })
-            .collect())
+        // A before_pr_merged question judges the merge result of the approved tip: the tip is then compared as an
+        // ancestor of that merge. Other stages judge the very tip they were asked at.
+        let git = if report_stage(&question.report) == Some(StageName::BeforePrMerged) {
+            Some(self.stage_tips_git(publisher).map_err(OwnerError::StageTips)?)
+        } else {
+            None
+        };
+        let mut pending = Vec::new();
+        for id in &question.items {
+            let Some(item) = found.item(*id) else {
+                continue;
+            };
+            let ItemPhase::Approved { pr, .. } = item.phase() else {
+                continue;
+            };
+            if pr.number != question.pr {
+                continue;
+            }
+            // An item with no recorded security check has no tip of its own to compare with.
+            let same_tip = match item.security.as_ref() {
+                None => true,
+                Some(check) => judges(git.as_ref(), &check.tip, &question.tip).await?,
+            };
+            // A review of a newer tip than the refused one makes the refusal's findings stale.
+            let reviewed = item
+                .findings()
+                .and_then(|ledger| ledger.verification())
+                .and_then(|context| context.reviewed_head.as_ref());
+            let same_review = match reviewed {
+                None => true,
+                Some(head) => judges(git.as_ref(), head, &question.tip).await?,
+            };
+            if same_tip && same_review {
+                pending.push((*id, pr.clone()));
+            }
+        }
+        Ok(pending)
     }
 
     /// Sets the extra fix passes of item `id` to what `change` makes of them; returns what they were before, or `None`
@@ -455,3 +510,64 @@ impl Owner {
         }
     }
 }
+
+/// The stage a stage question judges, read from the place of its first finding (`stage/check`); `None` when the place
+/// names no stage.
+fn report_stage(report: &Report) -> Option<StageName> {
+    let (stage, _check) = report.findings.first()?.place.split_once('/')?;
+    StageName::ALL.into_iter().find(|candidate| candidate.as_str() == stage)
+}
+
+/// Whether the approved `tip` is what the question judges: the same commit, or, when `git` is given (a `before_pr_merged`
+/// question), an ancestor of the merge result `judged`.
+async fn judges(git: Option<&Git>, tip: &CommitId, judged: &CommitId) -> Result<bool, OwnerError> {
+    if tip == judged {
+        return Ok(true);
+    }
+    let Some(git) = git else {
+        return Ok(false);
+    };
+    git.is_ancestor(&Revision::Commit(tip.clone()), &Revision::Commit(judged.clone()))
+        .await
+        .map_err(|source| OwnerError::StageTips(StageTipsError::Git(source)))
+}
+
+impl Owner {
+    /// Git in the worktree of the task that published the pull request of a stage question, to compare its tips.
+    fn stage_tips_git(&self, publisher: &Lead) -> Result<Git, StageTipsError> {
+        let path = self.parts.store.home().worktree_dir(&publisher.repo, &publisher.task);
+        let text = path
+            .to_str()
+            .ok_or_else(|| StageTipsError::NotUtf8 { path: path.clone() })?;
+        let worktree = AbsolutePath::from_str(text).map_err(|source| StageTipsError::NotAbsolute {
+            path: path.clone(),
+            source,
+        })?;
+        Ok(self.task_git_for(&publisher.task, &worktree, &publisher.agent))
+    }
+}
+
+/// Why the tips of a stage question cannot be compared in git.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StageTipsError {
+    /// The worktree path is not valid UTF-8, so it cannot name a git worktree.
+    #[error("the worktree {path:?} of a stage question has a path that is not UTF-8")]
+    NotUtf8 {
+        /// The worktree whose path was read.
+        path: std::path::PathBuf,
+    },
+    /// The worktree path is not absolute, so it cannot name a git worktree.
+    #[error("the worktree {path:?} of a stage question is not an absolute path")]
+    NotAbsolute {
+        /// The worktree whose path was read.
+        path: std::path::PathBuf,
+        /// Why the path is not absolute.
+        source: agent_core::config::InvalidValue,
+    },
+    /// Git refused to decide whether an approved tip is an ancestor of a merge result.
+    #[error("git cannot tell whether an approved tip is in a stage question's merge result")]
+    Git(#[from] GitError),
+}
+
+#[cfg(test)]
+mod tests;

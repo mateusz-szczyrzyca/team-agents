@@ -32,6 +32,7 @@ use crate::daemon::team::{BusJob, notice_for};
 use super::super::{Owner, OwnerError};
 use super::conflicts::ConflictStep;
 use super::publish::Site;
+use super::stages::IntegrationReady;
 use super::{Announcement, AutopilotNotice, Lead, PublishError, Pulls};
 
 /// How long an approved pull request that waits (for the human, or for a merge that failed) is left alone between two
@@ -333,14 +334,22 @@ impl Owner {
                 .is_some_and(|team| team.publication() == PublicationMode::PerItem)
             {
                 match self
-                    .base_ready_for_merge(team_id, &publisher, &pr, &items, now, look)
+                    .base_ready_for_merge(team_id, pulls, &publisher, &pr, &items, now, look)
                     .await?
                 {
                     Some(head) => Some(head),
                     None => continue,
                 }
             } else {
-                None
+                // An integration team merges the approved head its checks before merging passed on, when it has them.
+                match self
+                    .approved_tip_ready_to_merge(pulls, team_id, &publisher, &pr, &items, look)
+                    .await?
+                {
+                    IntegrationReady::Waits => continue,
+                    IntegrationReady::Unchecked => None,
+                    IntegrationReady::Checked(tip) => Some(tip),
+                }
             };
             let site = Site {
                 pulls,
@@ -644,7 +653,8 @@ impl Owner {
                 Ok(Merge::Waits)
             }
             PullState::Open => {
-                // A per-item pull request is merged at the head the gate passed on, whatever head GitHub has now.
+                // A pull request whose checks passed is merged at the head they passed on, whatever head GitHub has now:
+                // a head pushed since is refused by GitHub or waits for the next look, and is checked then.
                 let head = gated.unwrap_or(&remote.head);
                 self.merge_open(&github, &about, head, gated.is_some()).await
             }

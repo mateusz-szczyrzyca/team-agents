@@ -238,6 +238,20 @@ fn approved_pr(owner: &Owner) -> PullRequest {
         other => panic!("item 1.1 is approved: {other:?}"),
     }
 }
+
+/// [`stage_owner`] for the tests moved beside the stage helpers (`stage_questions/tests.rs`, `stages/tests.rs`), which
+/// cannot reach the private helper of this module.
+pub(super) async fn shared_stage_owner(
+    fix_passes: u32,
+    two_items: bool,
+) -> (Daemon, Owner, crate::daemon::owner::fixture::Sinks, CommitId) {
+    stage_owner(fix_passes, two_items).await
+}
+
+/// [`approved_pr`] for the tests moved beside the stage helpers, which cannot reach the private helper of this module.
+pub(super) fn shared_approved_pr(owner: &Owner) -> PullRequest {
+    approved_pr(owner)
+}
 #[tokio::test]
 async fn at_the_fix_pass_limit_a_failed_check_asks_the_human() {
     let mut rig = fixing_rig(1).await;
@@ -1453,4 +1467,203 @@ async fn a_waiting_refusal_at_the_size_limit_recovers_without_failing_and_renews
         renewed,
         "a second recovery renews nothing again"
     );
+}
+
+/// A question of `after_pr_published` at `tip` is not the question of `before_pr_merged` at the same tip: an answer of
+/// one stage must not pass the other.
+#[tokio::test]
+async fn a_question_of_one_stage_is_not_the_question_of_another_at_the_same_tip() {
+    let (_daemon, mut owner, _sinks, tip) = stage_owner(0, false).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let pr = approved_pr(&owner);
+    let question = StageQuestion {
+        number: NonZeroU32::new(1).unwrap(),
+        tip: tip.clone(),
+        pr: pr.number,
+        items: vec!["1.1".parse().unwrap()],
+        report: Report {
+            findings: vec![agent_core::review_findings::Finding {
+                severity: agent_core::review_findings::Severity::Blocker,
+                rule: "stage".to_owned(),
+                place: "after_pr_published/links".to_owned(),
+                text: "the link is broken".to_owned(),
+                check: "links passes".to_owned(),
+            }],
+            answers: Vec::new(),
+        },
+        state: StageQuestionState::Allowed,
+        applied: true,
+    };
+    owner
+        .watch
+        .stage_questions
+        .entry(lead.task.clone())
+        .or_default()
+        .push(question);
+
+    assert!(
+        owner
+            .stage_question_for(&lead.task, &tip, StageName::AfterPrPublished)
+            .is_some(),
+        "the question is the question of its own stage"
+    );
+    assert!(
+        owner
+            .stage_question_for(&lead.task, &tip, StageName::BeforePrMerged)
+            .is_none(),
+        "a question of after_pr_published is not answered for before_pr_merged"
+    );
+}
+
+/// The checkout of the item of `stage_owner`, where the test commits stand for approved tips and merge results.
+pub(super) fn checkout_of(daemon: &Daemon) -> std::path::PathBuf {
+    daemon.home.worktree_dir(&"team-agents".parse().unwrap(), &task(1))
+}
+
+/// Commits an empty commit with `message` on top of `base` in `checkout`; returns it.
+pub(super) fn commit_on(checkout: &std::path::Path, base: &CommitId, message: &str) -> CommitId {
+    super::rig::git(checkout, &["checkout", "-q", "--detach", &base.to_string()]);
+    super::rig::git(checkout, &["commit", "-q", "--allow-empty", "-m", message]);
+    super::rig::git(checkout, &["rev-parse", "HEAD"]).parse().unwrap()
+}
+
+/// A failed `before_pr_merged` question of `1.1` at `merge` (the merge result of an approved tip).
+pub(super) fn before_merge_question(merge: &CommitId, pr: PrNumber) -> StageQuestion {
+    StageQuestion {
+        number: NonZeroU32::MIN,
+        tip: merge.clone(),
+        pr,
+        items: vec!["1.1".parse().unwrap()],
+        report: Report {
+            findings: vec![agent_core::review_findings::Finding {
+                severity: agent_core::review_findings::Severity::Blocker,
+                rule: "stage".to_owned(),
+                place: "before_pr_merged/fail-check".to_owned(),
+                text: "the merge is broken".to_owned(),
+                check: "fail-check passes".to_owned(),
+            }],
+            answers: Vec::new(),
+        },
+        state: StageQuestionState::Refused,
+        applied: false,
+    }
+}
+
+/// Points the approval of `1.1` of `stage_owner` at `tip`.
+pub(super) fn approve_at(owner: &mut Owner, tip: &CommitId) {
+    owner
+        .parts
+        .state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .item_mut("1.1".parse().unwrap())
+        .unwrap()
+        .set_security_check(SecurityCheckState {
+            tip: tip.clone(),
+            task: Some(task(20)),
+            agent: Some("inv-1".parse().unwrap()),
+            state: SecurityState::Passed,
+        });
+}
+
+/// A refusal of a `before_pr_merged` question sends its item back to fix the gated output, and the allowance is
+/// renewed once, also across a restart after the answer.
+#[tokio::test]
+async fn a_refused_before_merge_question_sends_the_item_back_with_its_gated_output() {
+    let mut rig = fixing_rig(1).await;
+    let script = "printf 'first line\\nlast line of check output\\n'; exit 1";
+    let run = serde_json::to_string(script).unwrap();
+    rig.write_rules(&format!(
+        "[repo.stages]\nbefore_pr_merged = [{{ name = \"always-fails\", run = [\"sh\", \"-c\", {run}] }}]\n"
+    ));
+    let config = std::fs::read_to_string(rig.home.config_file()).unwrap();
+    std::fs::write(
+        rig.home.config_file(),
+        format!("{config}\npublication = \"per-item\"\n"),
+    )
+    .unwrap();
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    rig.state_where("item 1.1 to be approved", |state| {
+        state
+            .teams()
+            .first()
+            .and_then(|team| team.item("1.1".parse().unwrap()))
+            .is_some_and(|item| matches!(item.phase(), ItemPhase::Approved { .. }))
+    })
+    .await;
+    std::fs::write(rig.repo.join("new-base.txt"), "base advanced\n").unwrap();
+    super::rig::git(&rig.repo, &["add", "new-base.txt"]);
+    super::rig::git(&rig.repo, &["commit", "-m", "Advance main after approval"]);
+    super::rig::git(&rig.repo, &["push", "origin", "HEAD:main"]);
+    let question = rig.home.questions_file(&lead, NonZeroU32::MIN);
+    rig.wait_for("the before_pr_merged question", || question.exists())
+        .await;
+    answer(&rig, &lead, 1, "b").await;
+    rig.item_where("1.1", "fixing again", |phase| matches!(phase, ItemPhase::Fixing { .. }))
+        .await;
+    let prompt = rig.prompt(&lead, 3).await;
+    let merged = rig.github.pulls()[0].merged;
+    let renewed = allowance_in(&rig.state(), "1.1");
+    rig.stop().await.unwrap();
+    rig.start().await;
+    rig.item_where("1.1", "fixing after a restart", |phase| {
+        matches!(phase, ItemPhase::Fixing { .. })
+    })
+    .await;
+    let after_restart = allowance_in(&rig.state(), "1.1");
+    rig.stop().await.unwrap();
+
+    assert!(!merged, "a refused check must not merge");
+    assert!(
+        prompt.contains("The before_pr_merged check always-fails of this repository failed at"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("last line of check output"), "{prompt}");
+    assert_eq!(renewed, 1, "the refusal renews the allowance once");
+    assert_eq!(after_restart, renewed, "a restart does not renew it again");
+}
+
+/// The extra fix passes of item `id` in `state`.
+fn allowance_in(state: &State, id: &str) -> u32 {
+    state
+        .teams()
+        .first()
+        .and_then(|team| team.item(id.parse().unwrap()))
+        .and_then(|item| item.findings())
+        .and_then(|ledger| ledger.verification())
+        .map_or(0, |context| context.extra_fix_passes)
+}
+
+/// A refusal whose ancestry cannot be checked, because its tip is not a commit of the repository, stays unapplied and
+/// does not stop the daemon at its restart: the refusal is looked at again later.
+#[tokio::test]
+async fn a_refusal_whose_ancestry_cannot_be_checked_stays_unapplied_at_restart() {
+    let (daemon, mut owner, sinks, tip) = stage_owner(0, false).await;
+    approve_at(&mut owner, &tip);
+    owner.save().await.unwrap();
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let unknown: CommitId = "1111111111111111111111111111111111111111".parse().unwrap();
+    let question = before_merge_question(&unknown, approved_pr(&owner).number);
+    owner
+        .parts
+        .store
+        .save_stage_questions(&lead.task, &[question])
+        .await
+        .unwrap();
+    drop(owner);
+    drop(sinks);
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(pulls_of(&owner).await);
+    owner
+        .recover_stage_questions()
+        .await
+        .expect("a refusal that cannot be judged does not fail the restart");
+
+    let saved = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
+    assert!(!saved[0].applied, "the refusal stays unapplied for a later look");
 }

@@ -280,6 +280,7 @@ async fn approval_loss_discards_snapshot(loss: ApprovalLoss) {
             .owner
             .base_ready_for_merge(
                 &team_id(0),
+                &world.pulls,
                 &lead,
                 &world.pr,
                 &[item],
