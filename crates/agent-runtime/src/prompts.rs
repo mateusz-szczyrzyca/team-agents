@@ -6,7 +6,7 @@
 //! an installation with several broken prompts is fixed in one go. After that, [`PromptLoader::render`] can only fail
 //! on the values it is given.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::string::FromUtf8Error;
@@ -135,20 +135,22 @@ pub struct PromptLoader {
     texts: BTreeMap<PromptTextKey, String>,
 }
 
-/// The named rules texts of the repositories, read from their rules directories.
+/// The named rules texts and follow-up files of the repositories, read from their rules directories.
 #[derive(Debug, Clone, Default)]
 pub struct ProjectRuleFiles {
     /// The texts named by each repository that names at least one.
     rules: BTreeMap<RepoName, RepoRuleTexts>,
 }
 
-/// The rules texts one repository names in `[repo.prompts]`.
+/// The rules texts one repository names in `[repo.prompts]`, and its follow-up task files.
 #[derive(Debug, Clone, Default)]
 struct RepoRuleTexts {
     /// The file and text for the developer roles, including investigators and the security checker.
     developer: Option<NamedRuleText>,
     /// The file and text for reviewers.
     reviewer: Option<NamedRuleText>,
+    /// The follow-up task files named by the repository's stage checks.
+    follow_ups: Vec<NamedRuleText>,
 }
 
 /// A named rules file: its name under `rules/<repo>/` and its text, kept verbatim.
@@ -166,7 +168,11 @@ impl ProjectRuleFiles {
     pub fn named_files(&self) -> Vec<(&RepoName, &RulesFileName, &str)> {
         let mut files = Vec::new();
         for (repo, texts) in &self.rules {
-            for entry in [&texts.developer, &texts.reviewer].into_iter().flatten() {
+            for entry in [&texts.developer, &texts.reviewer]
+                .into_iter()
+                .flatten()
+                .chain(texts.follow_ups.iter())
+            {
                 files.push((repo, &entry.name, entry.text.as_str()));
             }
         }
@@ -227,7 +233,8 @@ pub enum ProjectRuleFilesError {
     },
 }
 
-/// Reads the rules texts named by `[repo.prompts]` under `rules_dir`.
+/// Reads the rules texts named by `[repo.prompts]` and the follow-up files named by `[repo.stages]` checks under
+/// `rules_dir`.
 ///
 /// # Errors
 /// [`ProjectRuleFilesError`] when a named file is missing, cannot be read, is too large or is not UTF-8 text.
@@ -241,7 +248,15 @@ pub async fn read_project_rule_files(
             continue;
         };
         let prompts = &repo_config.prompts;
-        if prompts.developer_rules.is_none() && prompts.reviewer_rules.is_none() {
+        let mut follow_up_names = BTreeSet::new();
+        for (_, checks) in repo_config.stages().iter() {
+            for check in checks {
+                if let Some(name) = check.follow_up() {
+                    follow_up_names.insert(name);
+                }
+            }
+        }
+        if prompts.developer_rules.is_none() && prompts.reviewer_rules.is_none() && follow_up_names.is_empty() {
             continue;
         }
         let developer = match &prompts.developer_rules {
@@ -258,7 +273,22 @@ pub async fn read_project_rule_files(
             }),
             None => None,
         };
-        rules.insert(repo.clone(), RepoRuleTexts { developer, reviewer });
+        let mut follow_ups = Vec::with_capacity(follow_up_names.len());
+        for name in follow_up_names {
+            let text = read_named_rule_file(rules_dir, repo, "follow_up", name).await?;
+            follow_ups.push(NamedRuleText {
+                name: name.clone(),
+                text,
+            });
+        }
+        rules.insert(
+            repo.clone(),
+            RepoRuleTexts {
+                developer,
+                reviewer,
+                follow_ups,
+            },
+        );
     }
     Ok(ProjectRuleFiles { rules })
 }
