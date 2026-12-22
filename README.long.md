@@ -889,9 +889,10 @@ agent: the daemon refused the request: check build of before_task_starts failed 
 ```
 
 A check with `wait = true` holds the team instead of refusing `agent run`: the team is created, its tasks stay
-`queued`, and one notification names the check and its last output. The failed checks run again every `retry_minutes` on
-origin's base tip; when they pass the hold is removed and the tasks start, and a failed try moves `next_try` by the same
-span, also across a restart. For example:
+`queued`, and one notification names the check, its outcome and the log path of its output
+(`tasks/<lead>/stage-<n>.log`). The failed checks run again every `retry_minutes` on origin's base tip; when they
+pass the hold is removed and the tasks start, and a failed try moves `next_try` by the same span, also across a
+restart. For example:
 
 ```toml
 [repo.stages]
