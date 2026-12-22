@@ -14,7 +14,7 @@ use crate::kinds::Role;
 use crate::plan::judge::JudgementState;
 use crate::state::{
     GateRecord, GateResult, IdleCause, ItemPhase, ItemProgress, Member, MergeMode, Participant, PullRequest, Question,
-    Review, Round, Run, RunEnd, RunState, Team, Timestamp,
+    Review, Round, Run, RunEnd, RunState, StartHold, Team, Timestamp,
 };
 use crate::status::{ItemStatus, RunOutcome, TaskStatus};
 
@@ -438,6 +438,9 @@ pub struct TeamSummary {
     /// The shares of the team's items, in the order they were opened; omitted by daemons and clients before protocol 11.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shares: Vec<crate::state::ShareRecord>,
+    /// The failed `before_task_starts` checks that hold the team; absent when the team is not held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_hold: Option<StartHold>,
 }
 
 /// An agent of a team that has just started and that works in another open team too: `agent run` names it, since
@@ -852,6 +855,7 @@ impl From<&Team> for TeamSummary {
             activities: team.activities().to_vec(),
             task_plans: std::collections::BTreeMap::new(),
             shares: team.shares().to_vec(),
+            start_hold: team.start_hold().cloned(),
         }
     }
 }
