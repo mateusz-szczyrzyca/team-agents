@@ -145,6 +145,8 @@ pub(in crate::daemon::owner) struct PendingRun {
     request: RunRequest,
     /// The formed team and workspaces, not yet in the state.
     formed: Formed,
+    /// The commit of the base tip the checks judge; the team starts its worktrees from it.
+    commit: CommitId,
     /// Where the client's answer goes when the checks end.
     reply: oneshot::Sender<Result<Reply, Failure>>,
 }
@@ -345,18 +347,13 @@ impl Owner {
             super::deliver_answer(reply, Err(refusal));
             return Ok(());
         }
-        let configured = self
-            .parts
-            .settings
-            .config
-            .repository_config(&request.repo)
-            .unwrap_or(&self.parts.settings.config);
+        let configured = self.parts.settings.config_for(&request.repo);
         let checks = match configured.repo(&request.repo) {
             Some(repo) => repo.stages().checks(StageName::BeforeTaskStarts).to_vec(),
             None => Vec::new(),
         };
         if checks.is_empty() {
-            let answer = self.start_formed_run(&request, formed).await?;
+            let answer = self.start_formed_run(&request, formed, None).await?;
             super::deliver_answer(reply, answer);
             return Ok(());
         }
@@ -408,7 +405,7 @@ impl Owner {
             team: formed.team.id().clone(),
             source: request.checkout.clone(),
             stage: StageName::BeforeTaskStarts,
-            commit,
+            commit: commit.clone(),
             checks,
             again: RunAgain::Failed,
             cancel: self.shutdown.child_token(),
@@ -433,10 +430,15 @@ impl Owner {
             super::deliver_answer(reply, Err(failure));
             return Ok(());
         }
-        self.shift_tracking
-            .start_checks
-            .pending
-            .insert(lead_task.clone(), PendingRun { request, formed, reply });
+        self.shift_tracking.start_checks.pending.insert(
+            lead_task.clone(),
+            PendingRun {
+                request,
+                formed,
+                commit,
+                reply,
+            },
+        );
         self.shift_tracking.start_checks.answers.spawn(async move {
             let result = match answer.await {
                 Ok(result) => result,
@@ -503,7 +505,9 @@ impl Owner {
             super::deliver_answer(pending.reply, Err(failure));
             return Ok(());
         }
-        let answer = self.start_formed_run(&pending.request, pending.formed).await?;
+        let answer = self
+            .start_formed_run(&pending.request, pending.formed, Some(pending.commit))
+            .await?;
         if answer.is_err() {
             self.remove_start_task_dirs(&task).await;
         }
@@ -517,7 +521,8 @@ impl Owner {
             Ok(tail) => tail,
             Err(error) => {
                 tracing::warn!(
-                    event = LogEvent::GateLogCopyFailed.as_str(),
+                    event = LogEvent::DaemonTaskFailed.as_str(),
+                    operation = "start_check_refusal_log",
                     path = %record.log.as_path().display(),
                     error = %error,
                     "the log of a failed start check cannot be read; its refusal has no output"
@@ -549,7 +554,8 @@ impl Owner {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => tracing::error!(
-                    event = LogEvent::TeamNotStarted.as_str(),
+                    event = LogEvent::DaemonTaskFailed.as_str(),
+                    operation = "start_check_cleanup",
                     task = %task,
                     path = %dir.display(),
                     error = %error,
@@ -559,11 +565,13 @@ impl Owner {
         }
     }
 
-    /// Starts the formed team and answers the request.
+    /// Starts the formed team and answers the request, from `start` when the start checks verified that commit, or from
+    /// the base branch's current tip otherwise.
     async fn start_formed_run(
         &mut self,
         request: &RunRequest,
         formed: Formed,
+        start: Option<CommitId>,
     ) -> Result<Result<Reply, Failure>, OwnerError> {
         let shared = shared_agents(&formed.team, self.parts.state.teams());
         let team_span = tracing::debug_span!("team", team = %formed.team.id());
@@ -578,7 +586,7 @@ impl Owner {
             ))));
         }
         if let Err(failure) = self
-            .make_workspaces(request, &formed)
+            .make_workspaces(request, &formed, start.as_ref())
             .instrument(team_span.clone())
             .await
         {
@@ -703,18 +711,30 @@ impl Owner {
     }
 
     /// Makes the worktree of every task of `formed`, from the checkout of the request; when one cannot be made, those
-    /// that were are removed again.
-    async fn make_workspaces(&self, request: &RunRequest, formed: &Formed) -> Result<(), Failure> {
+    /// that were are removed again. With `start`, every worktree starts from that checked commit; otherwise from the
+    /// current tip of the base branch.
+    async fn make_workspaces(
+        &self,
+        request: &RunRequest,
+        formed: &Formed,
+        start: Option<&CommitId>,
+    ) -> Result<(), Failure> {
         let Some(lead) = formed.workspaces.first() else {
             return Err(internal("the team has no task"));
         };
         let git = checkout_git(&self.task_git, &self.parts.settings.config, request, &lead.agent);
-        self.checkout_base_tip(request, formed).await?;
+        let start = match start {
+            Some(commit) => Revision::Commit(commit.clone()),
+            None => {
+                self.checkout_base_tip(request, formed).await?;
+                Revision::Branch(formed.base.clone())
+            }
+        };
         let mut made: Vec<Workspace> = Vec::new();
         for workspace in &formed.workspaces {
             let branch = WorktreeBranch::New {
                 branch: workspace.branch.clone(),
-                start: Revision::Branch(formed.base.clone()),
+                start: start.clone(),
             };
             if let Err(error) = git
                 .worktree_add(&workspace.path, &branch)

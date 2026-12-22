@@ -14,7 +14,7 @@ const STAGE_LOG_LINE_CHARS: usize = 128;
 
 /// Makes one line of a check's output safe to keep in a finding or refusal: a control character other than a tab
 /// becomes U+FFFD, and a line longer than [`STAGE_LOG_LINE_CHARS`] is cut and marked.
-pub(in crate::daemon::owner) fn bounded_line(line: &str) -> String {
+fn bounded_line(line: &str) -> String {
     let mut kept: String = line
         .chars()
         .map(|c| if c.is_control() && c != '\t' { '\u{FFFD}' } else { c })
