@@ -668,10 +668,86 @@ async fn a_deferred_acceptance_question_is_asked_when_the_lead_returns_to_rest()
     assert_eq!(found.member.questions().len(), 1, "the question is asked once");
 }
 
+/// Answers the first acceptance question of `lead` with `a`, as `agent answer` does, and applies it.
+async fn answer_first_acceptance_question_a(owner: &mut Owner, team: &TeamId, lead: &Lead) {
+    use agent_core::questions::{QuestionsFile, Verdict};
+    use agent_core::state::{AnsweredVia, Timestamp};
+    use agent_core::status::TaskStatus;
+    use std::num::NonZeroU32;
+
+    let first_path = owner.parts.store.home().questions_file(&lead.task, NonZeroU32::MIN);
+    let text = std::fs::read_to_string(&first_path).expect("the first failure asks question 1");
+    let mut file = QuestionsFile::parse(&text).unwrap();
+    file.set_verdict(NonZeroU32::MIN, Some(Verdict::from_text("a").unwrap().unwrap()))
+        .unwrap();
+    file.mark_answered();
+    let now = Timestamp::now(&owner.parts.clock).unwrap();
+    owner
+        .member_mut(&lead.task)
+        .unwrap()
+        .1
+        .answer_question(NonZeroU32::MIN, now, AnsweredVia::Command)
+        .unwrap();
+    let mut events = Vec::new();
+    owner
+        .move_to(&lead.task, team, TaskStatus::Queued, &mut events)
+        .unwrap();
+    owner
+        .move_to(&lead.task, team, TaskStatus::Running, &mut events)
+        .unwrap();
+    owner
+        .move_to(&lead.task, team, TaskStatus::Waiting, &mut events)
+        .unwrap();
+    owner
+        .settle_acceptance_answer(&lead.task, NonZeroU32::MIN, &file)
+        .await
+        .unwrap();
+}
+
+/// Saves and reloads `owner`, recovering its acceptance questions, as a daemon restart does.
+async fn restart_acceptance_owner(daemon: &Daemon, owner: Owner) -> Owner {
+    owner.save().await.unwrap();
+    drop(owner);
+    let (mut owner, _sinks) = Box::pin(daemon.bare_owner()).await;
+    owner.recover_acceptance_questions().await.unwrap();
+    owner
+}
+
+/// Records a second failure of `record` and delivers it while `lead` runs.
+async fn fail_acceptance_again_while_lead_runs(
+    owner: &mut Owner,
+    team: &TeamId,
+    lead: &Lead,
+    commit: &CommitId,
+    record: StageCheckRecord,
+) {
+    use agent_core::status::TaskStatus;
+
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&record))
+        .await
+        .unwrap();
+    owner
+        .member_mut(&lead.task)
+        .unwrap()
+        .1
+        .transition(TaskStatus::Queued)
+        .unwrap();
+    owner
+        .member_mut(&lead.task)
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let (task_id, answer) = closing_answer(owner, team, commit, Ok(vec![record])).await;
+    owner.stage_answer_done(Ok((task_id, answer))).await.unwrap();
+}
+
 #[tokio::test]
 async fn a_second_failed_acceptance_after_answer_a_asks_its_question_when_the_lead_rests() {
-    use agent_core::questions::{QuestionsFile, Verdict};
-    use agent_core::state::{AcceptanceQuestionState, AnsweredVia, StageCheckResult, Timestamp};
+    use agent_core::state::{AcceptanceQuestionState, StageCheckResult};
     use agent_core::status::TaskStatus;
     use std::num::NonZeroU32;
 
@@ -697,33 +773,7 @@ async fn a_second_failed_acceptance_after_answer_a_asks_its_question_when_the_le
     let (task_id, answer) = closing_answer(&owner, &team, &commit, Ok(vec![record.clone()])).await;
     owner.stage_answer_done(Ok((task_id, answer))).await.unwrap();
 
-    let first_path = owner.parts.store.home().questions_file(&lead.task, NonZeroU32::MIN);
-    let text = std::fs::read_to_string(&first_path).expect("the first failure asks question 1");
-    let mut file = QuestionsFile::parse(&text).unwrap();
-    file.set_verdict(NonZeroU32::MIN, Some(Verdict::from_text("a").unwrap().unwrap()))
-        .unwrap();
-    file.mark_answered();
-    let now = Timestamp::now(&owner.parts.clock).unwrap();
-    owner
-        .member_mut(&lead.task)
-        .unwrap()
-        .1
-        .answer_question(NonZeroU32::MIN, now, AnsweredVia::Command)
-        .unwrap();
-    let mut events = Vec::new();
-    owner
-        .move_to(&lead.task, &team, TaskStatus::Queued, &mut events)
-        .unwrap();
-    owner
-        .move_to(&lead.task, &team, TaskStatus::Running, &mut events)
-        .unwrap();
-    owner
-        .move_to(&lead.task, &team, TaskStatus::Waiting, &mut events)
-        .unwrap();
-    owner
-        .settle_acceptance_answer(&lead.task, NonZeroU32::MIN, &file)
-        .await
-        .unwrap();
+    answer_first_acceptance_question_a(&mut owner, &team, &lead).await;
     assert!(
         matches!(acceptance_of(&owner, &team), Some(Acceptance::Checking { commit: again, .. }) if again == commit),
         "answer a starts the failed check again: {:?}",
@@ -739,26 +789,7 @@ async fn a_second_failed_acceptance_after_answer_a_asks_its_question_when_the_le
         "the answered sidecar stays applied"
     );
 
-    owner
-        .parts
-        .store
-        .save_stage_records(&lead.task, std::slice::from_ref(&record))
-        .await
-        .unwrap();
-    owner
-        .member_mut(&lead.task)
-        .unwrap()
-        .1
-        .transition(TaskStatus::Queued)
-        .unwrap();
-    owner
-        .member_mut(&lead.task)
-        .unwrap()
-        .1
-        .transition(TaskStatus::Running)
-        .unwrap();
-    let (task_id, answer) = closing_answer(&owner, &team, &commit, Ok(vec![record])).await;
-    owner.stage_answer_done(Ok((task_id, answer))).await.unwrap();
+    fail_acceptance_again_while_lead_runs(&mut owner, &team, &lead, &commit, record).await;
     let second_path = owner
         .parts
         .store
@@ -774,10 +805,7 @@ async fn a_second_failed_acceptance_after_answer_a_asks_its_question_when_the_le
         "the second failure keeps the team failed"
     );
 
-    owner.save().await.unwrap();
-    drop(owner);
-    let (mut owner, _sinks) = daemon.bare_owner().await;
-    owner.recover_acceptance_questions().await.unwrap();
+    let mut owner = Box::pin(restart_acceptance_owner(&daemon, owner)).await;
     assert!(
         !second_path.exists(),
         "recovery keeps question 2 deferred while the lead runs"
