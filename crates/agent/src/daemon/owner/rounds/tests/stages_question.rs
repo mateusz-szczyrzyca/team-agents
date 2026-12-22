@@ -1181,9 +1181,7 @@ async fn an_unusable_stage_question_is_removed_and_leaves_no_waiting_sidecar() {
 }
 
 /// [`stage_owner`] with `[repo.stages]` set to `stages`, so a test can name several `after_pr_published` checks.
-async fn stage_owner_with_stages(
-    stages: &str,
-) -> (Daemon, Owner, crate::daemon::owner::fixture::Sinks, CommitId) {
+async fn stage_owner_with_stages(stages: &str) -> (Daemon, Owner, crate::daemon::owner::fixture::Sinks, CommitId) {
     let daemon = Daemon::new(&approved_state(false), None);
     daemon.configure("[security]\ncheck = \"always\"\ndocument = \"threats.md\"\n[review]\nfix_passes = 0\n");
     std::fs::write(daemon.home.root().join("threats.md"), "Read every changed path.").unwrap();
