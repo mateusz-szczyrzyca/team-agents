@@ -965,7 +965,7 @@ async fn answering_a_runs_the_failed_checks_again_and_closes_on_a_pass() {
     let mut rig = autopilot_rig().await;
     let counter = rig.home.root().join("site-runs");
     let script = format!(
-        "n=$(cat {counter:?} 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > {counter:?}; test \"$n\" -ge 2"
+        "echo run >> {counter:?}; test \"$(wc -l < {counter:?})\" -ge 2"
     );
     rig.write_rules(&closing_rules(&[("site", &script)]));
     rig.start().await;
@@ -1170,7 +1170,7 @@ async fn an_acceptance_question_survives_a_restart() {
     let mut rig = autopilot_rig().await;
     let counter = rig.home.root().join("site-runs");
     let script = format!(
-        "n=$(cat {counter:?} 2>/dev/null || echo 0); n=$((n + 1)); echo \"$n\" > {counter:?}; test \"$n\" -ge 2"
+        "echo run >> {counter:?}; test \"$(wc -l < {counter:?})\" -ge 2"
     );
     rig.write_rules(&closing_rules(&[("site", &script)]));
     rig.start().await;
