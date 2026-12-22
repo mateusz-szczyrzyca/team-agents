@@ -357,7 +357,7 @@ impl Owner {
     }
 
     /// The items of `question` still approved on its pull request and tip, with their pull request.
-    pub(super) async fn pending_refusal(
+    async fn pending_refusal(
         &self,
         team: &TeamId,
         question: &StageQuestion,

@@ -694,7 +694,7 @@ impl Owner {
     /// Logs once for each task, stage and approved tip that its failed checks of `stage` hold the merge at the fix-pass
     /// limit or with no member to fix. Each failed check was already logged as `stage_check_finished` when it finished,
     /// so this is an info `checks_decided` decision: a warn-level record would need an event of its own.
-    pub(super) fn note_stage_limit_held(
+    fn note_stage_limit_held(
         &mut self,
         team: &TeamId,
         lead: &Lead,
