@@ -637,8 +637,17 @@ impl Owner {
         else {
             return Ok(());
         };
-        let Ok(lead) = self.lead_of(team) else {
-            return Ok(());
+        let lead = match self.lead_of(team) {
+            Ok(lead) => lead,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::TeamNotStarted.as_str(),
+                    team = %team,
+                    error = %error_chain(&error),
+                    "a held team has no lead to check its start: its checks wait"
+                );
+                return self.delay_hold(team, hold, now).await;
+            }
         };
         let checks = self.config_for_team(team).repo(&repo).map_or_else(Vec::new, |repo| {
             repo.stages().checks(StageName::BeforeTaskStarts).to_vec()
@@ -648,10 +657,19 @@ impl Owner {
                 found.record_start_hold(None);
             }
             self.save().await?;
+            self.publish_summary(now, team);
             self.look_at(team);
             return Ok(());
         }
         let Some(queue) = self.gate.clone() else {
+            tracing::warn!(
+                event = LogEvent::GateCannotStart.as_str(),
+                team = %team,
+                task = %lead.task,
+                stage = StageName::BeforeTaskStarts.as_str(),
+                reason = "the daemon runs without a gate service",
+                "a held team's checks are not queued: they wait"
+            );
             return self.delay_hold(team, hold, now).await;
         };
         let Some(source) = self.stage_source(team, &lead).await else {
@@ -680,8 +698,25 @@ impl Owner {
             cancel: self.shutdown.child_token(),
             reply,
         };
-        if queue.enqueue_stage(job).is_err() {
-            return self.delay_hold(team, hold, Timestamp::now(&self.parts.clock)?).await;
+        if let Err(refused) = queue.enqueue_stage(job) {
+            let reason = match refused {
+                StageNotQueued::Full => "the stage queue is full",
+                StageNotQueued::Stopped => "the daemon is shutting down",
+                StageNotQueued::Unavailable => "the gate service has no stage lane",
+            };
+            tracing::warn!(
+                event = LogEvent::GateCannotStart.as_str(),
+                team = %team,
+                task = %lead.task,
+                stage = StageName::BeforeTaskStarts.as_str(),
+                reason,
+                "a held team's checks are not queued: they wait"
+            );
+            if matches!(refused, StageNotQueued::Stopped) {
+                // A stopping daemon keeps the hold as it is: the next daemon tries again at the same next try.
+                return Ok(());
+            }
+            return self.delay_hold(team, hold, now).await;
         }
         self.shift_tracking.start_checks.retrying.insert(team.clone());
         let held_team = team.clone();
@@ -730,6 +765,7 @@ impl Owner {
             found.record_start_hold(hold);
         }
         self.save().await?;
+        self.publish_summary(now, team);
         self.look_at(team);
         Ok(())
     }
@@ -750,7 +786,6 @@ impl Owner {
         let Some(mut hold) = self.parts.state.team(&team).and_then(|team| team.start_hold().cloned()) else {
             return Ok(());
         };
-        hold.commit = commit;
         let now = Timestamp::now(&self.parts.clock)?;
         let records = match result {
             Ok(records) if !records.is_empty() => records,
@@ -763,6 +798,8 @@ impl Owner {
                 return self.delay_hold(&team, hold, now).await;
             }
         };
+        // The commit is the one the records judged: a retry that returned none keeps the commit it held for.
+        hold.commit = commit;
         let checks = hold_checks(&records);
         if checks.is_empty() {
             if let Some(mut found) = self.parts.state.team_mut(&team) {
