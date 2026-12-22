@@ -568,3 +568,6 @@ pub(crate) enum StageTipsError {
     #[error("git cannot tell whether an approved tip is in a stage question's merge result")]
     Git(#[from] GitError),
 }
+
+#[cfg(test)]
+mod tests;
