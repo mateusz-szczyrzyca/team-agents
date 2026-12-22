@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 
-use agent_core::config::StageName;
+use agent_core::config::{CheckName, StageName};
 use agent_core::history::{HistoryEvent, Record};
 use agent_core::ids::TaskId;
 use agent_core::ids::TeamId;
@@ -57,6 +57,11 @@ async fn stage_records(rig: &Rig, task: &TaskId, count: usize) -> Vec<StageCheck
 /// The number of lines in the file at `path`, or zero when it does not exist.
 fn lines(path: &std::path::Path) -> usize {
     std::fs::read_to_string(path).map_or(0, |text| text.lines().count())
+}
+
+/// The names of `checks`, in order.
+fn check_names(checks: &[CheckName]) -> Vec<&str> {
+    checks.iter().map(CheckName::as_str).collect()
 }
 
 /// Waits until the daemon log has a `team_changed` row of `team` with `change`.
@@ -263,13 +268,7 @@ async fn a_failed_acceptance_keeps_the_team_and_notifies_once() {
     };
     let base_tip = rig.remote_tip("main");
     assert_eq!(commit.as_str(), base_tip);
-    assert_eq!(
-        checks
-            .iter()
-            .map(agent_core::config::CheckName::as_str)
-            .collect::<Vec<_>>(),
-        vec!["site"]
-    );
+    assert_eq!(check_names(&checks), vec!["site"]);
     let records = stage_records(&rig, &lead, 1).await;
     let log_text = records[0].log.as_path().display().to_string();
     assert!(notification.contains(&log_text), "{notification}");
@@ -356,13 +355,7 @@ async fn a_failed_acceptance_runs_again_when_the_base_moves() {
     };
     let first_tip = commit.as_str().to_owned();
     assert_eq!(first_tip, rig.remote_tip("main"));
-    assert_eq!(
-        checks
-            .iter()
-            .map(agent_core::config::CheckName::as_str)
-            .collect::<Vec<_>>(),
-        vec!["site"]
-    );
+    assert_eq!(check_names(&checks), vec!["site"]);
     assert_eq!(lines(&always_runs), 1);
 
     move_base_with(&rig, "acceptance-ok");
