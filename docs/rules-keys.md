@@ -43,6 +43,7 @@ How to read the columns:
 | `[repo.stages] before_pr_merged` | `crates/agent-core/src/config/stages.rs:368` | `[]` | rules file | — (read only by configuration parsing) |
 | `[repo.stages] after_pr_merged` | `crates/agent-core/src/config/stages.rs:370` | `[]` | rules file | after merge: `crates/agent/src/daemon/owner/rounds/stages.rs`; gate: `crates/agent/src/daemon/gate.rs` (the stage runner) |
 | `[repo.stages] before_task_closes` | `crates/agent-core/src/config/stages.rs:372` | `[]` | rules file | acceptance: `crates/agent/src/daemon/team/form.rs`, `crates/agent/src/daemon/owner/rounds/stages.rs`; gate: `crates/agent/src/daemon/gate.rs` (the stage runner) |
+| `[repo.stages] retry_minutes` | `crates/agent-core/src/config/stages.rs:374` | 10 | rules file | start: `crates/agent/src/daemon/owner/teams.rs`; acceptance retry: `crates/agent/src/daemon/owner/rounds/stages.rs` |
 | `[repo.stages] task_checks` | `crates/agent-core/src/config/stages.rs:376` | true | rules file | — (read only by configuration parsing; the daemon does not act on it yet) |
 | `[repo.stages] check wait` | `crates/agent-core/src/config/stages.rs:201` | false | rules file | start: `crates/agent/src/daemon/owner/teams.rs` (`wait = true` holds the team until the failed `before_task_starts` check passes) |
 | `[repo.stages] check on_fail` | `crates/agent-core/src/config/stages.rs:203` | `notify` (`ask_human` in `before_task_closes`) | rules file | — (read only by configuration parsing; the daemon does not act on it yet) |
