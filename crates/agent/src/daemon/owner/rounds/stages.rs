@@ -574,7 +574,7 @@ impl Owner {
             }
             return Ok(question.state == StageQuestionState::Allowed);
         }
-        self.send_back_stage_failures(stage, site, pr, items, commit, &failed, look)
+        self.send_back_stage_failures(site, pr, items, commit, &failed, look)
             .await?;
         Ok(false)
     }
@@ -582,7 +582,6 @@ impl Owner {
     /// Renders the findings of the failed checks and sends them back, waiting at the fix-pass limit.
     async fn send_back_stage_failures(
         &mut self,
-        stage: StageName,
         site: &Site<'_>,
         pr: &PullRequest,
         items: &[ItemId],
@@ -591,6 +590,11 @@ impl Owner {
         look: &mut Look,
     ) -> Result<(), OwnerError> {
         let (pulls, team, lead) = (site.pulls, site.team, site.lead);
+        // The failed checks of one call belong to one stage: the stage of the first names it. Nothing failed, nothing
+        // to send back.
+        let Some(stage) = failed.first().map(|record| record.stage) else {
+            return Ok(());
+        };
         let mut findings = Vec::with_capacity(failed.len());
         for record in failed {
             let tail = match read_log_tail(record.log.as_path()).await {

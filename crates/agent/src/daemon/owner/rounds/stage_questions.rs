@@ -503,7 +503,7 @@ fn report_stage(report: &Report) -> Option<StageName> {
     StageName::ALL.into_iter().find(|candidate| candidate.as_str() == stage)
 }
 
-/// Whether the approved `tip` is what the question judges: the same commit, or, when `git` is given (a before_pr_merged
+/// Whether the approved `tip` is what the question judges: the same commit, or, when `git` is given (a `before_pr_merged`
 /// question), an ancestor of the merge result `judged`.
 async fn judges(git: Option<&Git>, tip: &CommitId, judged: &CommitId) -> Result<bool, OwnerError> {
     if tip == judged {
@@ -512,11 +512,9 @@ async fn judges(git: Option<&Git>, tip: &CommitId, judged: &CommitId) -> Result<
     let Some(git) = git else {
         return Ok(false);
     };
-    Ok(git
-        .is_ancestor(&Revision::Commit(tip.clone()), &Revision::Commit(judged.clone()))
+    git.is_ancestor(&Revision::Commit(tip.clone()), &Revision::Commit(judged.clone()))
         .await
-        .map_err(StageTipsError::Git)
-        .map_err(OwnerError::StageTips)?)
+        .map_err(|source| OwnerError::StageTips(StageTipsError::Git(source)))
 }
 
 impl Owner {
