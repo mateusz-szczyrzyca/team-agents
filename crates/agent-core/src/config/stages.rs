@@ -77,6 +77,20 @@ impl StageName {
             Self::BeforeTaskCloses => "before_task_closes",
         }
     }
+
+    /// The `on_fail` of a check in this stage when the rules file sets none: `ask_human` in `before_task_closes`,
+    /// `notify` in the other stages.
+    #[must_use]
+    pub const fn default_on_fail(self) -> OnFail {
+        match self {
+            Self::BeforeTaskCloses => OnFail::AskHuman,
+            Self::BeforeTaskStarts
+            | Self::BeforePrPublished
+            | Self::AfterPrPublished
+            | Self::BeforePrMerged
+            | Self::AfterPrMerged => OnFail::Notify,
+        }
+    }
 }
 
 /// Name of a check in a stage of a pull request's rules file: 1 to 40 characters of `a-z`, `0-9` and `-`, starting
@@ -138,6 +152,12 @@ enum InvalidStages {
         count: usize,
         /// The most checks one stage may list.
         max: usize,
+    },
+    /// `retry_minutes` is outside 1 to 1440.
+    #[error("`retry_minutes` in [repo.stages] must be from 1 to 1440, not {value}")]
+    Retry {
+        /// The refused number of minutes.
+        value: i64,
     },
 }
 
@@ -230,7 +250,7 @@ const fn default_retry_minutes() -> i64 {
 
 /// The default of `task_checks` in `[repo.stages]`.
 const fn default_task_checks() -> bool {
-    false
+    true
 }
 
 /// Builds the check of `stage` from its raw fields.
@@ -239,9 +259,9 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
         name,
         run,
         timeout_minutes,
-        wait: _wait,
-        on_fail: _on_fail,
-        follow_up: _follow_up,
+        wait,
+        on_fail,
+        follow_up,
     } = raw;
     if !(1..=i64::from(MAX_STAGE_CHECK_TIMEOUT_MINUTES)).contains(&timeout_minutes) {
         return Err(InvalidStages::Timeout {
@@ -256,14 +276,13 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
     let timeout = NonZeroU32::new(timeout).ok_or(InvalidStages::Timeout {
         value: timeout_minutes,
     })?;
-    let _stage = stage;
     Ok(StageCheck {
         name,
         run,
         timeout: Minutes::literal(timeout),
-        wait: false,
-        on_fail: OnFail::Notify,
-        follow_up: None,
+        wait: wait.unwrap_or(false),
+        on_fail: on_fail.unwrap_or(stage.default_on_fail()),
+        follow_up,
     })
 }
 
@@ -323,7 +342,7 @@ impl Default for Stages {
             after_pr_merged: Vec::new(),
             before_task_closes: Vec::new(),
             retry: Minutes::literal(DEFAULT_STAGES_RETRY_MINUTES),
-            task_checks: false,
+            task_checks: true,
         }
     }
 }
@@ -339,9 +358,16 @@ impl TryFrom<RawStages> for Stages {
             before_pr_merged,
             after_pr_merged,
             before_task_closes,
-            retry_minutes: _retry_minutes,
-            task_checks: _task_checks,
+            retry_minutes,
+            task_checks,
         } = raw;
+        if retry_minutes < 1 {
+            return Err(InvalidStages::Retry { value: retry_minutes });
+        }
+        let Ok(retry) = u32::try_from(retry_minutes) else {
+            return Err(InvalidStages::Retry { value: retry_minutes });
+        };
+        let retry = NonZeroU32::new(retry).ok_or(InvalidStages::Retry { value: retry_minutes })?;
         Ok(Self {
             before_task_starts: build_checks(StageName::BeforeTaskStarts, before_task_starts)?,
             before_pr_published: build_checks(StageName::BeforePrPublished, before_pr_published)?,
@@ -349,8 +375,8 @@ impl TryFrom<RawStages> for Stages {
             before_pr_merged: build_checks(StageName::BeforePrMerged, before_pr_merged)?,
             after_pr_merged: build_checks(StageName::AfterPrMerged, after_pr_merged)?,
             before_task_closes: build_checks(StageName::BeforeTaskCloses, before_task_closes)?,
-            retry: Minutes::literal(DEFAULT_STAGES_RETRY_MINUTES),
-            task_checks: false,
+            retry: Minutes::literal(retry),
+            task_checks,
         })
     }
 }
