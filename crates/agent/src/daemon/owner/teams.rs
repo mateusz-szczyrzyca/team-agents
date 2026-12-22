@@ -27,7 +27,7 @@ use agent_core::kinds::{Role, Tier};
 use agent_core::log::LogEvent;
 use agent_core::plan::PLAN_FILE;
 use agent_core::protocol::{EventKind, Failure, FailureKind, Reply, RunRequest};
-use agent_core::state::{CommitId, ItemPhase, RunEnd, Team, Timestamp};
+use agent_core::state::{Acceptance, CommitId, ItemPhase, RunEnd, Team, Timestamp};
 use agent_core::status::{ItemStatus, RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{
     AgentBus, AgentBusError, DelegationRequest, DelegationStatus, DelegationUpdate, FailureClass, MemberState,
@@ -564,7 +564,11 @@ impl Owner {
             .state
             .teams()
             .iter()
-            .filter(|team| is_finished(team) && closing_transitions(team).is_empty())
+            .filter(|team| {
+                is_finished(team)
+                    && closing_transitions(team).is_empty()
+                    && matches!(team.acceptance(), None | Some(Acceptance::Accepted { .. }))
+            })
             .map(|team| team.id().clone())
             .collect();
     }
@@ -2787,14 +2791,39 @@ impl Owner {
 
     // ---- the end of a team ----------------------------------------------------------------------------------
 
-    /// Closes `team` when its work is over: its waiting tasks end, the bus is told, and so is the human, once.
-    async fn close_if_finished(&mut self, team_id: &TeamId, look: &mut Look) -> Result<(), OwnerError> {
+    /// Closes `team` when its work is over: its waiting tasks end, the bus is told, and so is the human, once. A team
+    /// with `before_task_closes` checks stays open while its acceptance is not accepted.
+    pub(super) async fn close_if_finished(&mut self, team_id: &TeamId, look: &mut Look) -> Result<(), OwnerError> {
+        let acceptance = {
+            let Some(team) = self.parts.state.team(team_id) else {
+                return Ok(());
+            };
+            if self.closed.contains(team_id) || !is_finished(team) {
+                return Ok(());
+            }
+            team.acceptance().cloned()
+        };
+        match acceptance {
+            None | Some(Acceptance::Accepted { .. }) => {}
+            Some(Acceptance::Pending) => return self.begin_acceptance(team_id, look).await,
+            Some(Acceptance::Checking { .. }) => return Ok(()),
+            Some(Acceptance::Failed { next_look, .. }) => {
+                let now = Timestamp::now(&self.parts.clock)?;
+                if now < next_look {
+                    return Ok(());
+                }
+                return self.retry_acceptance(team_id, look).await;
+            }
+        }
+        self.close_team(team_id, look).await
+    }
+
+    /// Closes `team`: its waiting tasks and reviewers end, open rounds are abandoned, the bus is told, the team's end
+    /// is recorded and the human gets the team-done notice. Called only by [`Owner::close_if_finished`].
+    async fn close_team(&mut self, team_id: &TeamId, look: &mut Look) -> Result<(), OwnerError> {
         let Some(team) = self.parts.state.team(team_id) else {
             return Ok(());
         };
-        if self.closed.contains(team_id) || !is_finished(team) {
-            return Ok(());
-        }
         let transitions = closing_transitions(team);
         let has_bus = team.crew().coordinator().is_some();
         let lead = team

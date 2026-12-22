@@ -198,6 +198,8 @@ pub(super) struct PullWatch {
     pub(super) stage_file_full_warned: HashSet<(TaskId, CommitId)>,
     /// The stage questions asked of each lead task, in its file: a question waits for the human, or holds its answer.
     pub(super) stage_questions: HashMap<TaskId, Vec<agent_core::state::StageQuestion>>,
+    /// The team, check and commit of each acceptance failure the human was told about.
+    pub(super) acceptance_failures_notified: HashSet<(TeamId, agent_core::config::CheckName, CommitId)>,
 }
 
 impl PullWatch {
@@ -604,10 +606,9 @@ impl AutopilotNotice {
             Self::MergeFailed => AutopilotPrompt::NoticeMergeFailed,
             Self::GithubRefused => AutopilotPrompt::NoticeGithubRefused,
             Self::Merged => AutopilotPrompt::NoticeMerged,
-            Self::StageFailed => AutopilotPrompt::NoticeStageFailed,
             // AcceptanceFailed has no autopilot template: its text is `TeamPrompt::NoticeAcceptanceFailed`. This arm
             // keeps the mapping total; `render` rejects it before asking for a template.
-            Self::AcceptanceFailed => AutopilotPrompt::NoticeStageFailed,
+            Self::StageFailed | Self::AcceptanceFailed => AutopilotPrompt::NoticeStageFailed,
         }
     }
 
