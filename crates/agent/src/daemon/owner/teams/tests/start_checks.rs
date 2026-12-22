@@ -5,15 +5,15 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use agent_core::config::StageName;
-use agent_core::protocol::{Client, Command, FailureKind, Reply, RunRequest};
 use agent_core::protocol::Failure;
-use agent_core::state::{StageCheckOutcome, StageCheckRecord};
+use agent_core::protocol::{Client, Command, FailureKind, Reply, RunRequest};
 use agent_core::state::StageCheckResult;
+use agent_core::state::{StageCheckOutcome, StageCheckRecord};
 use tokio::sync::{mpsc, oneshot};
 
 use super::*;
-use crate::daemon::gate::{GateQueue, StageJob};
 use crate::daemon::gate::QUEUE;
+use crate::daemon::gate::{GateQueue, StageJob};
 use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::{Daemon, Sinks};
 
@@ -387,7 +387,11 @@ async fn a_stopped_unavailable_or_absent_stage_service_refuses_the_run() {
     owner.run_request(request_in(&bare.repo), reply).await.unwrap();
     let failure = answer.await.unwrap().expect_err("an unavailable stage lane refuses");
     assert_eq!(failure.kind, FailureKind::Internal);
-    assert!(failure.message.contains("without a gate service"), "{}", failure.message);
+    assert!(
+        failure.message.contains("without a gate service"),
+        "{}",
+        failure.message
+    );
     assert!(owner.shift_tracking.start_checks.pending.is_empty());
 
     // No gate service at all.
@@ -396,9 +400,16 @@ async fn a_stopped_unavailable_or_absent_stage_service_refuses_the_run() {
     let mut owner = bare.owner;
     let (reply, answer) = oneshot::channel();
     owner.run_request(request, reply).await.unwrap();
-    let failure = answer.await.unwrap().expect_err("a daemon without a gate service refuses");
+    let failure = answer
+        .await
+        .unwrap()
+        .expect_err("a daemon without a gate service refuses");
     assert_eq!(failure.kind, FailureKind::Internal);
-    assert!(failure.message.contains("without a gate service"), "{}", failure.message);
+    assert!(
+        failure.message.contains("without a gate service"),
+        "{}",
+        failure.message
+    );
     assert!(owner.shift_tracking.start_checks.pending.is_empty());
 }
 
@@ -480,7 +491,11 @@ async fn a_failed_team_start_after_the_checks_passed_removes_the_start_directori
 
     let failure = answer.await.unwrap().expect_err("the failed start refuses");
     assert_eq!(failure.kind, FailureKind::Internal);
-    assert!(failure.message.contains("cannot make the worktree"), "{}", failure.message);
+    assert!(
+        failure.message.contains("cannot make the worktree"),
+        "{}",
+        failure.message
+    );
     assert!(owner.shift_tracking.start_checks.pending.is_empty());
     assert!(!records.exists());
     assert!(!tasks.exists());
