@@ -5,13 +5,13 @@
 //! applies the end of each run to its task, wakes paused tasks when their time comes and publishes what happens as
 //! events. A state it cannot save ends the daemon: models must not go on working with a state that is not kept.
 
+mod acceptance;
 #[cfg(test)]
 mod account_pick_tests;
 #[cfg(test)]
 mod account_queue_tests;
 #[cfg(test)]
 mod account_run_tests;
-mod acceptance;
 mod accounts;
 mod add;
 mod answers;
