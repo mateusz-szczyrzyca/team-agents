@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use agent_core::config::StageName;
 use agent_core::decide::before_merge::{BeforeMerge, MergeStep, before_merge};
 use agent_core::decide::foreign_commits::{AfterReview, BranchCommit, after_review_released};
 use agent_core::decide::release_merge::before_merge_current_release;
@@ -14,20 +15,22 @@ use agent_runtime::history::log_decision;
 use agent_runtime::process::error_chain;
 
 use super::conflicts::ConflictStep;
-use super::publish::{GATE_SEND_BACKS, ItemTip, Own};
+use super::publish::{GATE_SEND_BACKS, ItemTip, Own, Site};
 use super::{Lead, PublishError};
 use crate::daemon::owner::teams::Look;
 use crate::daemon::owner::{Owner, OwnerError};
 
 /// What the harness decided about the base of an approved per-item pull request before its merge.
 pub(super) enum BaseStep {
-    /// The head holds the current base, the gate passed on it and it is pushed: GitHub may merge exactly `head` now.
-    Ready {
-        /// The head that was gated, which GitHub is asked to merge.
-        head: CommitId,
-    },
     /// The harness merged the base and pushed it, or its gate runs: the next look decides.
     Wait,
+    /// The head holds the current base and its gate passed, but it is not pushed yet: the checks of
+    /// `[repo.stages] before_pr_merged` run on it first, and the push and the merge follow only when they pass; GitHub
+    /// may then merge exactly `head`.
+    BeforeMerge {
+        /// The gated head, which GitHub is asked to merge once the checks passed on it.
+        head: CommitId,
+    },
     /// The base does not merge cleanly (`MergeBase`), or the gate did not pass and cannot be sent back (`AskHuman`):
     /// the item goes to the conflict flow for `head`.
     Conflict {
@@ -97,7 +100,32 @@ impl Owner {
             }
         };
         match step {
-            BaseStep::Ready { head } => {
+            BaseStep::BeforeMerge { head } => {
+                // The pull requests are read before any look decides on a merge: without them this look waits.
+                let Some(pulls) = self.pulls.clone() else {
+                    return Ok(None);
+                };
+                let site = Site {
+                    pulls: &pulls,
+                    team,
+                    lead: publisher,
+                };
+                if !self
+                    .stage_checks_ready(StageName::BeforePrMerged, &site, pr, items, &head, look)
+                    .await?
+                {
+                    return Ok(None);
+                }
+                if let Err(error) = self.push_gated_head(publisher, pr, &head).await {
+                    tracing::warn!(
+                        event = LogEvent::GitCallFailed.as_str(),
+                        team = %team,
+                        pr = %pr.number,
+                        reason = %error_chain(&error),
+                        "the base of an approved pull request cannot be merged: it is looked at again in a while"
+                    );
+                    return Ok(None);
+                }
                 self.watch.holder_waits.remove(&(team.clone(), pr.number));
                 Ok(Some(head))
             }
@@ -435,13 +463,20 @@ impl Owner {
                 self.revert_release(team, publisher, pr, &git, (commit, tip), on_conflict)
                     .await
             }
-            MergeStep::Merge => {
-                // GitHub merges what it has on the branch: the gated head must be there, also when an earlier push of it
-                // failed. A push that origin refuses ends the look, and nothing is merged.
-                git.push_commit(&pr.branch, &tip).await?;
-                Ok(BaseStep::Ready { head: tip })
-            }
+            // The push waits for the checks before merging: see `base_ready_for_merge`.
+            MergeStep::Merge => Ok(BaseStep::BeforeMerge { head: tip }),
         }
+    }
+
+    /// Pushes the gated `head` of `pr` to its branch, where GitHub finds what it is asked to merge. A push that origin
+    /// refuses is an error, and nothing is merged.
+    ///
+    /// # Errors
+    /// [`PublishError`] when the worktree of `publisher` cannot be used or the push fails.
+    async fn push_gated_head(&self, publisher: &Lead, pr: &PullRequest, head: &CommitId) -> Result<(), PublishError> {
+        let git = self.worktree_git(&publisher.repo, &publisher.task, &publisher.agent)?;
+        git.push_commit(&pr.branch, head).await?;
+        Ok(())
     }
 
     /// Reverts any pending release commit before handing a failed merge gate back to the holder, so the holder never
@@ -468,7 +503,9 @@ impl Owner {
             {
                 BaseStep::Wait => {}
                 conflict @ BaseStep::Conflict { .. } => return Ok(conflict),
-                BaseStep::Ready { .. } | BaseStep::GateFailed { .. } => return Err(PublishError::Lost),
+                BaseStep::BeforeMerge { .. } | BaseStep::GateFailed { .. } => {
+                    return Err(PublishError::Lost);
+                }
             }
         }
         Ok(BaseStep::GateFailed {
