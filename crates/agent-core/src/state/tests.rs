@@ -8,6 +8,7 @@ use serde_json::json;
 
 use super::fixtures::{agent, task, team_id};
 use super::{DeliveryNotice, PendingInvestigationDelivery, State};
+use super::{StageCheckOutcome, StartHold};
 
 /// A delivery of the answer of an investigation.
 fn delivery() -> PendingInvestigationDelivery {
@@ -214,4 +215,63 @@ fn a_state_without_start_holds_loads_and_saves_byte_for_byte() {
     let state = State::from_json(before).unwrap();
     assert!(state.teams().iter().all(|team| team.start_hold().is_none()));
     assert_eq!(state.to_json().unwrap(), before);
+}
+
+/// A start hold as `state.json` writes it, with the given checks and the timestamps of its hold and its next try.
+fn start_hold_json(checks: serde_json::Value, since: &str, next_try: &str) -> serde_json::Value {
+    json!({
+        "checks": checks,
+        "commit": "26b65de7e4076596768ca96b48a7f94799c93874",
+        "since": since,
+        "next_try": next_try,
+    })
+}
+
+#[test]
+fn a_start_hold_with_a_failed_check_is_read() {
+    let hold = start_hold_json(
+        json!([{"name": "board", "outcome": "failed"}]),
+        "2026-11-11T15:30:00Z",
+        "2026-11-11T15:40:00Z",
+    );
+
+    let read: StartHold = serde_json::from_value(hold).unwrap();
+
+    assert_eq!(read.checks.len(), 1);
+    assert_eq!(read.checks[0].outcome, StageCheckOutcome::Failed);
+}
+
+#[test]
+fn a_start_hold_that_lists_a_passed_check_is_refused_when_read() {
+    let hold = start_hold_json(
+        json!([{"name": "board", "outcome": "passed"}]),
+        "2026-11-11T15:30:00Z",
+        "2026-11-11T15:40:00Z",
+    );
+
+    let err = serde_json::from_value::<StartHold>(hold).expect_err("a passed check holds nothing");
+
+    assert!(err.to_string().contains("passed"), "{err}");
+}
+
+#[test]
+fn a_start_hold_without_checks_is_refused_when_read() {
+    let hold = start_hold_json(json!([]), "2026-11-11T15:30:00Z", "2026-11-11T15:40:00Z");
+
+    let err = serde_json::from_value::<StartHold>(hold).expect_err("a hold names its checks");
+
+    assert!(err.to_string().contains("no failed check"), "{err}");
+}
+
+#[test]
+fn a_start_hold_retried_before_it_was_held_is_refused_when_read() {
+    let hold = start_hold_json(
+        json!([{"name": "board", "outcome": "failed"}]),
+        "2026-11-11T15:30:00Z",
+        "2026-11-11T15:20:00Z",
+    );
+
+    let err = serde_json::from_value::<StartHold>(hold).expect_err("a retry follows the hold");
+
+    assert!(err.to_string().contains("before"), "{err}");
 }
