@@ -921,7 +921,11 @@ async fn a_stage_question_is_not_put_to_a_lead_that_is_still_running() {
         "no stage question is kept while the lead runs"
     );
     let status = owner.parts.state.find_task(&lead.task).unwrap().member.status();
-    assert_eq!(status, TaskStatus::Running, "the running lead keeps its status until its run ends");
+    assert_eq!(
+        status,
+        TaskStatus::Running,
+        "the running lead keeps its status until its run ends"
+    );
 }
 
 #[tokio::test]
@@ -987,7 +991,10 @@ async fn a_refusal_of_an_older_tip_is_not_replayed_on_an_item_reviewed_at_a_newe
         let mut item = team.item_mut("1.1".parse().unwrap()).unwrap();
         item.start_findings();
         *item.findings_mut().unwrap() = agent_core::state::Findings::verifying(agent_core::config::ReviewCount::TWO);
-        let context = item.findings_mut().and_then(|ledger| ledger.verification_mut()).unwrap();
+        let context = item
+            .findings_mut()
+            .and_then(|ledger| ledger.verification_mut())
+            .unwrap();
         context.reviewed_head = Some(newer.clone());
     }
     let refused = StageQuestion {
@@ -1018,7 +1025,13 @@ async fn a_refusal_of_an_older_tip_is_not_replayed_on_an_item_reviewed_at_a_newe
         0,
         "findings of the older tip are not replayed onto the item reviewed at a newer tip"
     );
-    let item = owner.parts.state.team(&team_id(0)).unwrap().item("1.1".parse().unwrap()).unwrap();
+    let item = owner
+        .parts
+        .state
+        .team(&team_id(0))
+        .unwrap()
+        .item("1.1".parse().unwrap())
+        .unwrap();
     assert!(matches!(item.phase(), ItemPhase::Approved { .. }), "{:?}", item.phase());
 }
 
@@ -1062,7 +1075,11 @@ async fn a_refusal_retried_on_a_later_look_renews_its_allowance_once() {
     let (mut owner, sinks) = daemon.bare_owner().await;
     owner.pulls = Some(pulls_of(&owner).await);
     owner.recover_stage_questions().await.unwrap();
-    assert_eq!(renewed_allowance(&owner, "1.1"), 0, "nothing is renewed without a fix pass");
+    assert_eq!(
+        renewed_allowance(&owner, "1.1"),
+        0,
+        "nothing is renewed without a fix pass"
+    );
 
     // A member is free on a later look: the merge path sends the item back once.
     publish_per_item(&mut owner, false);
@@ -1073,7 +1090,11 @@ async fn a_refusal_retried_on_a_later_look_renews_its_allowance_once() {
         .await
         .unwrap();
     assert!(!ready, "a refused check never lets the merge go on");
-    assert_eq!(renewed_allowance(&owner, "1.1"), 1, "the retry renews the allowance once");
+    assert_eq!(
+        renewed_allowance(&owner, "1.1"),
+        1,
+        "the retry renews the allowance once"
+    );
     drop(owner);
     drop(sinks);
 
@@ -1081,5 +1102,9 @@ async fn a_refusal_retried_on_a_later_look_renews_its_allowance_once() {
     let (mut owner, _sinks) = daemon.bare_owner().await;
     owner.pulls = Some(pulls_of(&owner).await);
     owner.recover_stage_questions().await.unwrap();
-    assert_eq!(renewed_allowance(&owner, "1.1"), 1, "an applied refusal renews nothing after a restart");
+    assert_eq!(
+        renewed_allowance(&owner, "1.1"),
+        1,
+        "an applied refusal renews nothing after a restart"
+    );
 }
