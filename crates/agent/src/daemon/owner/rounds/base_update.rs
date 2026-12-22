@@ -66,6 +66,10 @@ impl Owner {
     ///
     /// # Errors
     /// [`OwnerError`] when the conflict flow cannot be started.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the committed test of the approval loss calls it with each value on its own; a struct of them is a refactoring of its own"
+    )]
     pub(super) async fn base_ready_for_merge(
         &mut self,
         team: &TeamId,
