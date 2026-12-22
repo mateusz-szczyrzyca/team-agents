@@ -1181,3 +1181,114 @@ fn a_repository_without_the_new_keys_reads_as_before() {
         }
     }
 }
+
+#[test]
+fn a_key_in_the_wrong_stage_is_refused() {
+    for (text, stage, key) in [
+        (
+            "[repo.stages]\nbefore_pr_merged = [{ name = \"spell\", run = [\"true\"], wait = true }]\n",
+            "before_pr_merged",
+            "wait",
+        ),
+        (
+            "[repo.stages]\nafter_pr_published = [{ name = \"spell\", run = [\"true\"], wait = false }]\n",
+            "after_pr_published",
+            "wait",
+        ),
+        (
+            "[repo.stages]\nbefore_pr_published = [{ name = \"spell\", run = [\"true\"], on_fail = \"notify\" }]\n",
+            "before_pr_published",
+            "on_fail",
+        ),
+    ] {
+        let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+        let ConfigError::RulesParse { repo, source } = &error else {
+            panic!("{stage}/{key}: expected RulesParse, got {error:?}");
+        };
+        assert_eq!(*repo, repo_name("a"), "{stage}/{key}");
+        let message = source.to_string();
+        assert!(message.contains(stage), "{stage}/{key}: {message}");
+        assert!(message.contains(key), "{stage}/{key}: {message}");
+        assert!(error.to_string().contains("rules/a.toml"), "{stage}/{key}: {error}");
+    }
+}
+
+#[test]
+fn follow_up_and_on_fail_must_go_together() {
+    for (text, stage, key) in [
+        (
+            "[repo.stages]\nbefore_task_closes = [{ name = \"pdf\", run = [\"true\"], follow_up = \"fix.md\" }]\n",
+            "before_task_closes",
+            "follow_up",
+        ),
+        (
+            "[repo.stages]\nbefore_task_closes = [{ name = \"pdf\", run = [\"true\"], on_fail = \"follow_up_task\" }]\n",
+            "before_task_closes",
+            "follow_up",
+        ),
+        (
+            "[repo.stages]\nafter_pr_merged = [{ name = \"pdf\", run = [\"true\"], on_fail = \"notify\", follow_up = \"fix.md\" }]\n",
+            "after_pr_merged",
+            "follow_up",
+        ),
+        (
+            "[repo.stages]\nbefore_task_starts = [{ name = \"pdf\", run = [\"true\"], follow_up = \"fix.md\" }]\n",
+            "before_task_starts",
+            "follow_up",
+        ),
+        (
+            "[repo.stages]\nbefore_task_closes = [{ name = \"pdf\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"a/fix.md\" }]\n",
+            "before_task_closes",
+            "follow_up",
+        ),
+        (
+            "[repo.stages]\nbefore_task_closes = [{ name = \"pdf\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"../fix.md\" }]\n",
+            "before_task_closes",
+            "follow_up",
+        ),
+        (
+            "[repo.stages]\nbefore_task_closes = [{ name = \"pdf\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"..\" }]\n",
+            "before_task_closes",
+            "follow_up",
+        ),
+        (
+            "[repo.stages]\nbefore_task_closes = [{ name = \"pdf\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"\" }]\n",
+            "before_task_closes",
+            "follow_up",
+        ),
+    ] {
+        let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+        let ConfigError::RulesParse { repo, source } = &error else {
+            panic!("{stage}/{key}: expected RulesParse, got {error:?}");
+        };
+        assert_eq!(*repo, repo_name("a"), "{stage}/{key}");
+        let message = source.to_string();
+        assert!(message.contains(stage), "{stage}/{key}: {message}");
+        assert!(message.contains(key), "{stage}/{key}: {message}");
+        assert!(error.to_string().contains("rules/a.toml"), "{stage}/{key}: {error}");
+    }
+}
+
+#[test]
+fn retry_minutes_outside_1_to_1440_is_refused() {
+    for retry in [0, 1441] {
+        let text = format!("[repo.stages]\nretry_minutes = {retry}\n");
+        let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
+        let ConfigError::RulesParse { repo, source } = &error else {
+            panic!("{retry}: expected RulesParse, got {error:?}");
+        };
+        assert_eq!(*repo, repo_name("a"), "{retry}");
+        assert!(source.message().contains("retry_minutes"), "{retry}: {error:?}");
+        assert!(error.to_string().contains("rules/a.toml"), "{retry}: {error}");
+    }
+    for retry in [1_u64, 1440] {
+        let text = format!("[repo.stages]\nretry_minutes = {retry}\n");
+        let configs = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap();
+        let stages = configs
+            .get(&repo_name("a"))
+            .repo(&repo_name("a"))
+            .expect("repository a")
+            .stages();
+        assert_eq!(stages.retry().as_duration(), minutes(retry));
+    }
+}
