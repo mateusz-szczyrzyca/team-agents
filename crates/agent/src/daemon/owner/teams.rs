@@ -723,12 +723,11 @@ impl Owner {
             return Err(internal("the team has no task"));
         };
         let git = checkout_git(&self.task_git, &self.parts.settings.config, request, &lead.agent);
-        let start = match start {
-            Some(commit) => Revision::Commit(commit.clone()),
-            None => {
-                self.checkout_base_tip(request, formed).await?;
-                Revision::Branch(formed.base.clone())
-            }
+        let start = if let Some(commit) = start {
+            Revision::Commit(commit.clone())
+        } else {
+            self.checkout_base_tip(request, formed).await?;
+            Revision::Branch(formed.base.clone())
         };
         let mut made: Vec<Workspace> = Vec::new();
         for workspace in &formed.workspaces {
