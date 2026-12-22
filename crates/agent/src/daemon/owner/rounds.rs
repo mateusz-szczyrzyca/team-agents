@@ -191,8 +191,8 @@ pub(super) struct PullWatch {
     pub(super) stage_answers: tokio::task::JoinSet<stages::StageAnswer>,
     /// The stage jobs running now, so that the same stage is not started twice at one tip of a task.
     pub(super) stage_runs: HashSet<(TaskId, StageName, CommitId)>,
-    /// The task and approved tips whose hold at the fix-pass limit was already logged, so it is logged once per tip.
-    pub(super) stage_limit_warned: HashSet<(TaskId, CommitId)>,
+    /// The task, tip and stage whose hold at the fix-pass limit was already logged, so it is logged once per stage and tip.
+    pub(super) stage_limit_warned: HashSet<(TaskId, CommitId, StageName)>,
     /// The task and tips whose stage question was held because the stage questions file is full, so it is logged once
     /// per tip.
     pub(super) stage_file_full_warned: HashSet<(TaskId, CommitId)>,

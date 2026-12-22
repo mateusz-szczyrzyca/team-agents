@@ -679,10 +679,14 @@ impl Owner {
         lead: &Lead,
         pr: &PullRequest,
         tip: &CommitId,
-        _stage: StageName,
+        stage: StageName,
         failed: &[StageCheckRecord],
     ) {
-        if !self.watch.stage_limit_warned.insert((lead.task.clone(), tip.clone())) {
+        if !self
+            .watch
+            .stage_limit_warned
+            .insert((lead.task.clone(), tip.clone(), stage))
+        {
             return;
         }
         let checks = failed
@@ -696,10 +700,11 @@ impl Owner {
             team = %team,
             task = %lead.task,
             pr = %pr.number,
-            stage = StageName::AfterPrPublished.as_str(),
+            stage = stage.as_str(),
             checks = %checks,
             commit = %tip,
-            "the after_pr_published checks failed at the fix-pass limit or with no member to fix; the merge waits"
+            "the {} checks failed at the fix-pass limit or with no member to fix; the merge waits",
+            stage.as_str()
         );
     }
 
