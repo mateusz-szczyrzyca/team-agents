@@ -923,3 +923,94 @@ async fn a_stage_question_is_not_put_to_a_lead_that_is_still_running() {
     let status = owner.parts.state.find_task(&lead.task).unwrap().member.status();
     assert_eq!(status, TaskStatus::Running, "the running lead keeps its status until its run ends");
 }
+
+#[tokio::test]
+async fn a_refusal_kept_under_a_member_publisher_is_recovered_at_restart_under_its_own_task() {
+    let (daemon, owner, sinks, tip) = stage_owner(1, false).await;
+    save_failed_check(&owner, &tip, "still broken\n").await;
+    let pr = approved_pr(&owner);
+    // The member task of the crew that published the pull request asked the question, not the lead.
+    let member = task(2);
+    let refused = StageQuestion {
+        number: NonZeroU32::MIN,
+        tip: tip.clone(),
+        pr: pr.number,
+        items: vec!["1.1".parse().unwrap()],
+        report: Report::default(),
+        state: StageQuestionState::Refused,
+        applied: false,
+    };
+    owner
+        .parts
+        .store
+        .save_stage_questions(&member, &[refused])
+        .await
+        .unwrap();
+    owner.save().await.unwrap();
+    drop(owner);
+    drop(sinks);
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(pulls_of(&owner).await);
+    owner.recover_stage_questions().await.unwrap();
+
+    let saved = owner.parts.store.load_stage_questions(&member).await.unwrap();
+    assert!(
+        saved[0].applied,
+        "a refusal of a member publisher is applied at restart: {:?}",
+        saved[0]
+    );
+    assert_eq!(
+        renewed_allowance(&owner, "1.1"),
+        1,
+        "the item of the member publisher's question gets its one renewal"
+    );
+}
+
+#[tokio::test]
+async fn a_refusal_of_an_older_tip_is_not_replayed_on_an_item_reviewed_at_a_newer_tip() {
+    let (daemon, mut owner, sinks, tip) = stage_owner(1, false).await;
+    save_failed_check(&owner, &tip, "still broken\n").await;
+    let lead = owner.lead_of(&team_id(0)).unwrap();
+    let pr = approved_pr(&owner);
+    // The item was approved again at a newer tip before the restart; its security check still names the old tip.
+    let newer: CommitId = "1111111111111111111111111111111111111111".parse().unwrap();
+    {
+        let mut team = owner.parts.state.team_mut(&team_id(0)).unwrap();
+        let mut item = team.item_mut("1.1".parse().unwrap()).unwrap();
+        item.start_findings();
+        *item.findings_mut().unwrap() = agent_core::state::Findings::verifying(agent_core::config::ReviewCount::TWO);
+        let context = item.findings_mut().and_then(|ledger| ledger.verification_mut()).unwrap();
+        context.reviewed_head = Some(newer.clone());
+    }
+    let refused = StageQuestion {
+        number: NonZeroU32::MIN,
+        tip: tip.clone(),
+        pr: pr.number,
+        items: vec!["1.1".parse().unwrap()],
+        report: Report::default(),
+        state: StageQuestionState::Refused,
+        applied: false,
+    };
+    owner
+        .parts
+        .store
+        .save_stage_questions(&lead.task, &[refused])
+        .await
+        .unwrap();
+    owner.save().await.unwrap();
+    drop(owner);
+    drop(sinks);
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(pulls_of(&owner).await);
+    owner.recover_stage_questions().await.unwrap();
+
+    assert_eq!(
+        renewed_allowance(&owner, "1.1"),
+        0,
+        "findings of the older tip are not replayed onto the item reviewed at a newer tip"
+    );
+    let item = owner.parts.state.team(&team_id(0)).unwrap().item("1.1".parse().unwrap()).unwrap();
+    assert!(matches!(item.phase(), ItemPhase::Approved { .. }), "{:?}", item.phase());
+}
