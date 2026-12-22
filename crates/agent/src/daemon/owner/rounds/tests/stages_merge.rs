@@ -287,17 +287,18 @@ async fn an_integration_merge_names_the_checked_head_not_one_pushed_during_the_c
     );
 }
 
-/// The remote branch of a per-item merge holds the gated merge only after its `before_pr_merged` checks passed: while the
-/// check runs, the branch is still the approved commit with its single parent, not the base merged into it.
+/// While a `before_pr_merged` check of a per-item merge runs, GitHub is asked for no merge and the base does not move;
+/// the check judges the gated head that is on the remote, and the merge then uses exactly that head.
 #[tokio::test]
-async fn the_gated_push_of_a_per_item_merge_waits_for_the_checks_before_merging() {
+async fn the_gated_merge_of_a_per_item_team_is_asked_only_after_its_checks_passed() {
     let mut rig = approving_rig("work").await;
     per_item(&rig);
     let started = rig.home.root().join("check-started");
     let release = rig.home.root().join("check-release");
     rig.write_rules(&hold_before_merge_rules(&started, &release));
     rig.start().await;
-    let (_, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
 
     rig.state_where("item 1.1 to be approved", |state| {
         state
@@ -308,26 +309,71 @@ async fn the_gated_push_of_a_per_item_merge_waits_for_the_checks_before_merging(
     })
     .await;
     advance_main(&rig, "new-base.txt", "base advanced\n");
+    let base_advanced = git(&rig.origin, &["rev-parse", "refs/heads/main"]);
     rig.wait_for("the check before merging started", || started.exists())
         .await;
     let branch = rig.github.pulls()[0].head.clone();
+    let base_while_held = git(&rig.origin, &["rev-parse", "refs/heads/main"]);
     let held = rig.remote_tip(&branch);
-    let parents = git(&rig.origin, &["rev-list", "--parents", "-n1", &held]);
+    let merges_while_held = merged_shas(&rig);
     std::fs::write(&release, "").unwrap();
 
     rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
         .await;
+    let records = stage_records(&rig, &lead, 1).await;
     let merged = merged_shas(&rig);
     rig.stop().await.unwrap();
 
-    assert_eq!(
-        parents.split_whitespace().count(),
-        2,
-        "while the check runs the branch holds the approved commit, not the gated merge: {parents}"
+    let before: Vec<&StageCheckRecord> = records
+        .iter()
+        .filter(|record| record.stage == StageName::BeforePrMerged)
+        .collect();
+    assert_eq!(before.len(), 1, "{records:?}");
+    assert!(
+        merges_while_held.is_empty(),
+        "no merge is asked while the check runs: {merges_while_held:?}"
     );
     assert_eq!(
-        merged,
-        vec![rig.remote_tip(&branch)],
-        "the merge asks for the pushed gated head"
+        base_while_held, base_advanced,
+        "the base does not move while the check runs"
     );
+    assert_eq!(
+        before[0].commit.as_str(),
+        held,
+        "the check judges the gated head on the remote"
+    );
+    assert_eq!(merged, vec![held], "the merge uses exactly the checked head");
+}
+
+/// A failed `before_pr_merged` check of a per-item merge leaves the gated head unmerged: GitHub is asked for no merge
+/// and the base does not move.
+#[tokio::test]
+async fn a_failed_check_before_merging_of_a_per_item_team_asks_for_no_merge() {
+    let mut rig = approving_rig("work,sleep").await;
+    per_item(&rig);
+    rig.write_rules(&merge_rules("fail-check", "exit 3"));
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    rig.state_where("item 1.1 to be approved", |state| {
+        state
+            .teams()
+            .first()
+            .and_then(|team| team.item("1.1".parse().unwrap()))
+            .is_some_and(|item| matches!(item.phase(), ItemPhase::Approved { .. }))
+    })
+    .await;
+    advance_main(&rig, "new-base.txt", "base advanced\n");
+    let base_advanced = git(&rig.origin, &["rev-parse", "refs/heads/main"]);
+    rig.item_where("1.1", "fixing", |phase| matches!(phase, ItemPhase::Fixing { .. }))
+        .await;
+    let records = stage_records(&rig, &lead, 1).await;
+    let merges = merged_shas(&rig);
+    let base_after = git(&rig.origin, &["rev-parse", "refs/heads/main"]);
+    rig.stop().await.unwrap();
+
+    assert_eq!(records[0].outcome, StageCheckOutcome::Failed);
+    assert!(merges.is_empty(), "a failed check asks GitHub for no merge: {merges:?}");
+    assert_eq!(base_after, base_advanced, "the base does not move after a failed check");
 }
