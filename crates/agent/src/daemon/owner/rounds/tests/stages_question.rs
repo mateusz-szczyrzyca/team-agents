@@ -1691,3 +1691,34 @@ async fn a_hold_of_each_stage_at_one_tip_is_logged_once_under_its_own_stage() {
         .collect();
     assert_eq!(stages, vec!["before_pr_merged", "after_pr_published"]);
 }
+
+/// A refusal whose ancestry cannot be checked, because its tip is not a commit of the repository, stays unapplied and
+/// does not stop the daemon at its restart: the refusal is looked at again later.
+#[tokio::test]
+async fn a_refusal_whose_ancestry_cannot_be_checked_stays_unapplied_at_restart() {
+    let (daemon, mut owner, sinks, tip) = stage_owner(0, false).await;
+    approve_at(&mut owner, &tip);
+    owner.save().await.unwrap();
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let unknown: CommitId = "1111111111111111111111111111111111111111".parse().unwrap();
+    let question = before_merge_question(&unknown, approved_pr(&owner).number);
+    owner
+        .parts
+        .store
+        .save_stage_questions(&lead.task, &[question])
+        .await
+        .unwrap();
+    drop(owner);
+    drop(sinks);
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(pulls_of(&owner).await);
+    owner
+        .recover_stage_questions()
+        .await
+        .expect("a refusal that cannot be judged does not fail the restart");
+
+    let saved = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
+    assert!(!saved[0].applied, "the refusal stays unapplied for a later look");
+}
