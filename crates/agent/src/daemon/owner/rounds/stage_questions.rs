@@ -58,7 +58,7 @@ impl Owner {
             .find(|question| &question.tip == tip && report_stage(&question.report).is_none_or(|own| own == stage))
     }
 
-    /// Writes the question of `held` to its lead task and waits; asked once for each task and tip.
+    /// Writes the question of `held` to its lead task and waits; asked once for each task, stage and tip.
     ///
     /// # Errors
     /// [`OwnerError`] when the question cannot be written, kept or asked, or the task is gone.
@@ -306,7 +306,22 @@ impl Owner {
             .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
         // The task that asked the question published the pull request: its review names it, in a per-item team too.
         let publisher = self.publisher_of(team, task)?;
-        let pending = self.pending_refusal(team, question, &publisher).await?;
+        let pending = match self.pending_refusal(team, question, &publisher).await {
+            Ok(pending) => pending,
+            Err(OwnerError::StageTips(error)) => {
+                // Git cannot judge the refusal now: it stays unapplied and is judged again in a later look, so the
+                // restart and the look go on instead of failing.
+                tracing::warn!(
+                    event = LogEvent::GitCallFailed.as_str(),
+                    team = %team,
+                    task = %task,
+                    reason = %error_chain(&error),
+                    "the refusal of a stage question cannot be judged: it is looked at again in a while"
+                );
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        };
         let mut started = Vec::new();
         for (id, pr) in &pending {
             let before = self.set_extra_fix_passes(team, *id, |extra| extra.saturating_add(policy.fix_passes))?;
