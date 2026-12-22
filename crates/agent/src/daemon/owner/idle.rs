@@ -143,6 +143,12 @@ impl Owner {
 
     /// Activity and intentional holds prevent an automatic removal attempt.
     fn idle_hold(&self, team: &Team, now: Timestamp) -> Result<Hold, Failure> {
+        use agent_core::state::Acceptance;
+        match (crate::daemon::team::is_finished(team), team.acceptance()) {
+            (true, Some(Acceptance::Pending | Acceptance::Checking { .. })) => return Ok(Hold::Running),
+            (true, Some(Acceptance::Failed { .. })) => return Ok(Hold::Human),
+            _ => {}
+        }
         if team.delivery_waits().next().is_some() {
             return Ok(Hold::ExternalMerge);
         }

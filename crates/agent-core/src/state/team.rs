@@ -16,9 +16,11 @@ use crate::ids::{ItemId, RoundId, TaskId, TeamId};
 use crate::kinds::{Keyword, Role, Tier, UnknownKeyword};
 use crate::task_list::{AllowLines, ItemMark, ShortDescLines, TaskList, TaskListError};
 
+mod acceptance;
 mod activities;
 mod idle;
 mod investigations;
+pub use acceptance::{Acceptance, AcceptanceBy};
 pub use idle::IdleWatch;
 pub use investigations::InvestigationRecord;
 mod delivery;
@@ -561,6 +563,10 @@ pub struct Team {
     /// How the items are published, chosen when the team is created; absent in teams that publish through the lead.
     #[serde(default, skip_serializing_if = "is_integration")]
     publication: PublicationMode,
+    /// Where the team is in the checks of `before_task_closes` before it becomes done; absent on teams that close as
+    /// soon as every item is done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    acceptance: Option<Acceptance>,
     /// Whole approved splits; absent in older state files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     splits: Vec<super::split::SplitPlan>,
@@ -626,6 +632,9 @@ struct TeamWire {
     /// Older teams publish through the lead's integration branch.
     #[serde(default)]
     publication: PublicationMode,
+    /// Older teams close as soon as every item is done.
+    #[serde(default)]
+    acceptance: Option<Acceptance>,
     /// Older states reconstruct activity from runs and Git.
     #[serde(default)]
     idle_watch: Option<IdleWatch>,
@@ -817,6 +826,7 @@ impl Team {
             investigation_failures: std::collections::BTreeMap::new(),
             unpushed_base: None,
             publication: PublicationMode::Integration,
+            acceptance: None,
             idle_watch: None,
             splits: Vec::new(),
             split_proposals: std::collections::BTreeMap::new(),

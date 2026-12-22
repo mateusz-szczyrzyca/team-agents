@@ -198,6 +198,10 @@ pub(super) struct PullWatch {
     pub(super) stage_file_full_warned: HashSet<(TaskId, CommitId)>,
     /// The stage questions asked of each lead task, in its file: a question waits for the human, or holds its answer.
     pub(super) stage_questions: HashMap<TaskId, Vec<agent_core::state::StageQuestion>>,
+    /// The team, check and commit of each acceptance failure the human was told about.
+    pub(super) acceptance_failures_notified: HashSet<(TeamId, agent_core::config::CheckName, CommitId)>,
+    /// When each pending acceptance may read origin's base tip again after a failed read, in memory.
+    pub(super) acceptance_retry: HashMap<TeamId, Timestamp>,
 }
 
 impl PullWatch {
@@ -451,6 +455,9 @@ pub(in crate::daemon::owner) enum PublishError {
     /// The notification cannot be made.
     #[error("the notification is not valid")]
     Notification(#[from] InvalidNotification),
+    /// A notice whose text belongs to the team catalog was asked for from the autopilot catalog.
+    #[error("the notice {0:?} has no autopilot text")]
+    NoticeCatalog(AutopilotNotice),
     /// A text of the checks before a review cannot be made.
     #[error("cannot make a text of the checks before a review")]
     Checks(#[from] ChecksTextError),
@@ -569,6 +576,8 @@ pub(super) enum AutopilotNotice {
     Merged,
     /// A stage check after the merge failed or timed out.
     StageFailed,
+    /// A `before_task_closes` check of a finished team failed or timed out; rendered from the team catalog.
+    AcceptanceFailed,
 }
 
 impl AutopilotNotice {
@@ -596,7 +605,7 @@ impl AutopilotNotice {
             Self::MergeFailed => AutopilotPrompt::NoticeMergeFailed,
             Self::GithubRefused => AutopilotPrompt::NoticeGithubRefused,
             Self::Merged => AutopilotPrompt::NoticeMerged,
-            Self::StageFailed => AutopilotPrompt::NoticeStageFailed,
+            Self::StageFailed | Self::AcceptanceFailed => AutopilotPrompt::NoticeStageFailed,
         }
     }
 
@@ -616,7 +625,7 @@ impl AutopilotNotice {
             Self::Approved => NoticeKind::Approved,
             Self::MergeFailed => NoticeKind::MergeFailed,
             Self::Merged => NoticeKind::Merged,
-            Self::StageFailed => NoticeKind::Failed,
+            Self::StageFailed | Self::AcceptanceFailed => NoticeKind::Failed,
         }
     }
 
@@ -630,6 +639,9 @@ impl AutopilotNotice {
         values: &Variables,
         context: &NoticeContext<'_>,
     ) -> Result<Notification, PublishError> {
+        if self == Self::AcceptanceFailed {
+            return Err(PublishError::NoticeCatalog(self));
+        }
         let rendered = texts.render(self.prompt(), values)?;
         Ok(layout_notification(self.kind(), context, &rendered)?)
     }
@@ -892,6 +904,19 @@ impl Owner {
         lead: &Lead,
         now: Timestamp,
     ) {
+        self.tell_human_notice(notice, values, lead, now, |v, c| notice.render(&pulls.texts, v, c));
+    }
+
+    /// Tells the human the notification `render` makes of `values`, in the name of the lead; what cannot be made is
+    /// logged: the harness goes on.
+    fn tell_human_notice<N: std::fmt::Debug>(
+        &self,
+        notice: N,
+        values: Result<Variables, VariablesError>,
+        lead: &Lead,
+        now: Timestamp,
+        render: impl FnOnce(&Variables, &NoticeContext<'_>) -> Result<Notification, PublishError>,
+    ) {
         let pr = values
             .as_ref()
             .ok()
@@ -914,16 +939,15 @@ impl Owner {
             }
         };
         let made = match values {
-            Ok(v) => notice.render(&pulls.texts, &v, &context),
+            Ok(v) => render(&v, &context),
             Err(e) => Err(PublishError::from(e)),
         };
         let notification = match made {
             Ok(notification) => notification,
             Err(error) => {
-                let prompt = notice.prompt();
                 tracing::error!(
                     event = agent_core::log::LogEvent::NotificationFailed.as_str(),
-                    ?prompt,
+                    ?notice,
                     error = %error_chain(&error),
                     "a notification of the autopilot cannot be made"
                 );
@@ -1606,6 +1630,9 @@ mod conflict_boundary_tests;
 #[path = "rounds/tests/worker_quality.rs"]
 mod worker_quality_tests;
 
+#[cfg(test)]
+#[path = "rounds/tests/stages_accepting.rs"]
+mod stages_accepting_tests;
 #[cfg(test)]
 #[path = "rounds/tests/stages_after_merge.rs"]
 mod stages_after_merge_tests;

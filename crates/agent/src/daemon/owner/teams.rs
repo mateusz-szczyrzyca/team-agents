@@ -27,6 +27,7 @@ use agent_core::kinds::{Role, Tier};
 use agent_core::log::LogEvent;
 use agent_core::plan::PLAN_FILE;
 use agent_core::protocol::{EventKind, Failure, FailureKind, Reply, RunRequest};
+use agent_core::state::Acceptance;
 use agent_core::state::{CommitId, ItemPhase, RunEnd, StageCheckOutcome, StageCheckRecord, Team, Timestamp};
 use agent_core::status::{ItemStatus, RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{
@@ -843,7 +844,11 @@ impl Owner {
             .state
             .teams()
             .iter()
-            .filter(|team| is_finished(team) && closing_transitions(team).is_empty())
+            .filter(|team| {
+                is_finished(team)
+                    && closing_transitions(team).is_empty()
+                    && matches!(team.acceptance(), None | Some(Acceptance::Accepted { .. }))
+            })
             .map(|team| team.id().clone())
             .collect();
     }
@@ -3066,13 +3071,22 @@ impl Owner {
 
     // ---- the end of a team ----------------------------------------------------------------------------------
 
-    /// Closes `team` when its work is over: its waiting tasks end, the bus is told, and so is the human, once.
-    async fn close_if_finished(&mut self, team_id: &TeamId, look: &mut Look) -> Result<(), OwnerError> {
+    /// Closes `team` when its work is over: its waiting tasks end, the bus is told, and so is the human, once. A team
+    /// with `before_task_closes` checks stays open while its acceptance is not accepted.
+    pub(super) async fn close_if_finished(&mut self, team_id: &TeamId, look: &mut Look) -> Result<(), OwnerError> {
         let Some(team) = self.parts.state.team(team_id) else {
             return Ok(());
         };
         if self.closed.contains(team_id) || !is_finished(team) {
             return Ok(());
+        }
+        match team.acceptance().cloned() {
+            None | Some(Acceptance::Accepted { .. }) => {}
+            Some(Acceptance::Checking { .. }) => return Ok(()),
+            Some(Acceptance::Failed { next_look, .. }) if Timestamp::now(&self.parts.clock)? < next_look => {
+                return Ok(());
+            }
+            Some(Acceptance::Pending | Acceptance::Failed { .. }) => return self.look_acceptance(team_id, look).await,
         }
         let transitions = closing_transitions(team);
         let has_bus = team.crew().coordinator().is_some();
