@@ -1714,6 +1714,53 @@ b) on disk
         );
     }
 
+    /// The acceptance question of a failed `before_task_closes` check, in the form of the team template.
+    const ACCEPTANCE_QUESTION: &str = "\
+# Questions — task-20261222-081938-grg9
+
+## 1. Every item of team team-1 is merged, but these before_task_closes checks failed on 0123456789abcdef0123456789abcdef01234567 of the base branch: what now?
+- site: failed
+  ```
+
+a) Run the failed checks again.
+b) Accept the team as done.
+
+**Recommended:** a)
+
+**Verdict:**
+";
+
+    #[test]
+    fn acceptance_question_verdicts() {
+        for answer in ["a", "A)", "b — fine"] {
+            let mut file = QuestionsFile::parse(ACCEPTANCE_QUESTION).unwrap();
+            file.set_verdict(n(1), Verdict::from_text(answer).unwrap()).unwrap();
+            let parsed = QuestionsFile::parse(&file.render()).unwrap();
+            let answers = parsed.answers().unwrap_or_else(|error| panic!("{answer}: {error}"));
+            assert_eq!(answers.len(), 1, "{answer}");
+            assert_eq!(answers[0].choice, Choice::Own(answer.to_owned()), "{answer}");
+        }
+        for answer in ["ok", "d", "c", "c fix the site", "yes"] {
+            let mut file = QuestionsFile::parse(ACCEPTANCE_QUESTION).unwrap();
+            file.set_verdict(n(1), Verdict::from_text(answer).unwrap()).unwrap();
+            let parsed = QuestionsFile::parse(&file.render()).unwrap();
+            let error = parsed.answers().expect_err(answer);
+            assert_eq!(error.problems[0].0, n(1), "{answer}");
+            let correction = error.problems[0].1.to_string();
+            assert!(
+                correction.contains("`a`") && correction.contains("`b`"),
+                "{answer}: {correction}"
+            );
+        }
+        let file = QuestionsFile::parse(ACCEPTANCE_QUESTION).unwrap();
+        let error = file.answers().expect_err("no verdict");
+        assert_eq!(
+            error.problems,
+            [(n(1), AnswerProblem::MissingVerdict)],
+            "an empty verdict is reported like any other missing verdict"
+        );
+    }
+
     #[test]
     fn the_questions_without_a_recommendation_are_listed() {
         let file = QuestionsFile::parse("## 1. A\n**Recommended:** r\n## 2. B\n## 3. C\n**Recommended:**\n").unwrap();
