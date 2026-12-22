@@ -6,6 +6,8 @@ use serde_json::json;
 use super::*;
 use crate::config::StageName;
 use crate::state::fixtures::assert_refused;
+use crate::review_findings::Report;
+use std::num::NonZeroU32;
 
 const COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const LOG: &str = "/srv/agents/tasks/task-1/stage-1.log";
@@ -159,4 +161,44 @@ fn stage_check_record_new_keeps_a_validated_result() {
     assert_eq!(record.outcome, StageCheckOutcome::Failed);
     assert_eq!(record.exit_code, Some(3));
     assert_eq!(serde_json::to_value(&record).unwrap()["outcome"], "failed");
+}
+
+/// A stage question with `state` and `applied`, as the daemon writes it, serialized to JSON.
+fn question_value(state: StageQuestionState, applied: bool) -> serde_json::Value {
+    let question = StageQuestion {
+        number: NonZeroU32::MIN,
+        tip: COMMIT.parse().unwrap(),
+        pr: PrNumber::new(NonZeroU32::MIN),
+        items: vec!["1.1".parse().unwrap()],
+        report: Report::default(),
+        state,
+        applied,
+    };
+    serde_json::to_value(&question).unwrap()
+}
+
+#[test]
+fn a_stage_question_is_applied_only_after_an_answer() {
+    let cases = [
+        (StageQuestionState::Waiting, false),
+        (StageQuestionState::Allowed, false),
+        (StageQuestionState::Allowed, true),
+        (StageQuestionState::Refused, false),
+        (StageQuestionState::Refused, true),
+    ];
+
+    for (state, applied) in cases {
+        let value = question_value(state, applied);
+        let loaded: StageQuestion = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(loaded.state, state);
+        assert_eq!(loaded.applied, applied);
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), value);
+    }
+}
+
+#[test]
+fn a_waiting_stage_question_that_is_marked_applied_is_refused() {
+    let value = question_value(StageQuestionState::Waiting, true);
+
+    assert_refused::<StageQuestion>(&value);
 }
