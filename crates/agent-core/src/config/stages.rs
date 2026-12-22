@@ -1,4 +1,4 @@
-//! The checks a repository's rules file lists for the four stages of a pull request.
+//! The checks a repository's rules file lists for the lifecycle and pull-request stages.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use super::{CommandLine, InvalidValue, Minutes, ValueRule, check_text, text_value};
+use super::{CommandLine, InvalidValue, Minutes, RulesFileName, ValueRule, check_text, text_value};
 
 /// Longest check name, in bytes.
 const MAX_CHECK_NAME_LEN: usize = 40;
@@ -21,10 +21,27 @@ const MAX_STAGE_CHECK_TIMEOUT_MINUTES: u32 = 240;
 /// Timeout of one stage check when `timeout_minutes` is absent, in minutes.
 const DEFAULT_STAGE_CHECK_TIMEOUT_MINUTES: i64 = 10;
 
-/// A stage of a pull request at which a repository's rules file lists checks.
+/// `retry_minutes` of `[repo.stages]` when absent, in minutes.
+const DEFAULT_RETRY_MINUTES: i64 = 10;
+
+/// What a failed stage check does: tell the human, ask the human, or start a follow-up task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnFail {
+    /// Tell the human once.
+    Notify,
+    /// Ask the human in the lead's questions file.
+    AskHuman,
+    /// Start a follow-up task with the file named by `follow_up`.
+    FollowUpTask,
+}
+
+/// A stage at which a repository's rules file lists checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StageName {
+    /// Checks run on the base branch before a task starts.
+    BeforeTaskStarts,
     /// Checks run inside every gate, after `[repo] gate` passed.
     BeforePrPublished,
     /// Checks run right after a pull request is opened or a fix pass is pushed.
@@ -33,25 +50,31 @@ pub enum StageName {
     BeforePrMerged,
     /// Checks run right after the merge.
     AfterPrMerged,
+    /// Checks run on the base branch before a task closes.
+    BeforeTaskCloses,
 }
 
 impl StageName {
-    /// All four stages, in the order of the rules file.
-    pub const ALL: [Self; 4] = [
+    /// All six stages, in the order of a task's life.
+    pub const ALL: [Self; 6] = [
+        Self::BeforeTaskStarts,
         Self::BeforePrPublished,
         Self::AfterPrPublished,
         Self::BeforePrMerged,
         Self::AfterPrMerged,
+        Self::BeforeTaskCloses,
     ];
 
     /// The key of this stage in `[repo.stages]`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::BeforeTaskStarts => "before_task_starts",
             Self::BeforePrPublished => "before_pr_published",
             Self::AfterPrPublished => "after_pr_published",
             Self::BeforePrMerged => "before_pr_merged",
             Self::AfterPrMerged => "after_pr_merged",
+            Self::BeforeTaskCloses => "before_task_closes",
         }
     }
 }
@@ -86,6 +109,9 @@ fn keep_check_name(text: String) -> String {
 
 text_value!(CheckName, check_check_name, keep_check_name);
 
+/// `retry_minutes` of `[repo.stages]` when absent, as a nonzero count.
+const DEFAULT_STAGES_RETRY_MINUTES: NonZeroU32 = NonZeroU32::new(10).unwrap();
+
 /// Why the checks of `[repo.stages]` are refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 enum InvalidStages {
@@ -116,8 +142,7 @@ enum InvalidStages {
 }
 
 /// One check of a stage: a command judged by its exit code.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "RawStageCheck")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StageCheck {
     /// The name of the check, unique within its stage.
     name: CheckName,
@@ -125,6 +150,12 @@ pub struct StageCheck {
     run: CommandLine,
     /// How long the check may run before it is stopped and counts as failed.
     timeout: Minutes,
+    /// Whether a failed start check holds the team instead of refusing `agent run`.
+    wait: bool,
+    /// What a failed check does.
+    on_fail: OnFail,
+    /// The file under `rules/<repo>/` whose text is the follow-up task.
+    follow_up: Option<RulesFileName>,
 }
 
 impl StageCheck {
@@ -145,9 +176,27 @@ impl StageCheck {
     pub fn timeout(&self) -> Minutes {
         self.timeout
     }
+
+    /// Whether a failed `before_task_starts` check holds the team instead of refusing `agent run`.
+    #[must_use]
+    pub fn wait(&self) -> bool {
+        self.wait
+    }
+
+    /// What a failed check does.
+    #[must_use]
+    pub fn on_fail(&self) -> OnFail {
+        self.on_fail
+    }
+
+    /// The file under `rules/<repo>/` whose text is the follow-up task, when `on_fail` is `follow_up_task`.
+    #[must_use]
+    pub fn follow_up(&self) -> Option<&RulesFileName> {
+        self.follow_up.as_ref()
+    }
 }
 
-/// One check as the rules file spells it, before the timeout bounds are checked.
+/// One check as the rules file spells it, before the stage and bounds are checked.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawStageCheck {
@@ -158,6 +207,15 @@ struct RawStageCheck {
     /// The `timeout_minutes` key; ten minutes when absent.
     #[serde(default = "default_stage_check_timeout")]
     timeout_minutes: i64,
+    /// The `wait` key; present only in `before_task_starts`.
+    #[serde(default)]
+    wait: Option<bool>,
+    /// The `on_fail` key; present only in `before_task_closes` and `after_pr_merged`.
+    #[serde(default)]
+    on_fail: Option<OnFail>,
+    /// The `follow_up` key; required with `on_fail = "follow_up_task"`.
+    #[serde(default)]
+    follow_up: Option<RulesFileName>,
 }
 
 /// The default of `timeout_minutes` in a stage check.
@@ -165,49 +223,80 @@ const fn default_stage_check_timeout() -> i64 {
     DEFAULT_STAGE_CHECK_TIMEOUT_MINUTES
 }
 
-impl TryFrom<RawStageCheck> for StageCheck {
-    type Error = InvalidStages;
-
-    fn try_from(raw: RawStageCheck) -> Result<Self, Self::Error> {
-        if !(1..=i64::from(MAX_STAGE_CHECK_TIMEOUT_MINUTES)).contains(&raw.timeout_minutes) {
-            return Err(InvalidStages::Timeout {
-                value: raw.timeout_minutes,
-            });
-        }
-        let Ok(timeout) = u32::try_from(raw.timeout_minutes) else {
-            return Err(InvalidStages::Timeout {
-                value: raw.timeout_minutes,
-            });
-        };
-        let timeout = NonZeroU32::new(timeout).ok_or(InvalidStages::Timeout {
-            value: raw.timeout_minutes,
-        })?;
-        Ok(Self {
-            name: raw.name,
-            run: raw.run,
-            timeout: Minutes::literal(timeout),
-        })
-    }
+/// The default of `retry_minutes` in `[repo.stages]`.
+const fn default_retry_minutes() -> i64 {
+    DEFAULT_RETRY_MINUTES
 }
 
-/// The four stage lists as the rules file spells them, before the checks are validated together.
+/// The default of `task_checks` in `[repo.stages]`.
+const fn default_task_checks() -> bool {
+    false
+}
+
+/// Builds the check of `stage` from its raw fields.
+fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck, InvalidStages> {
+    let RawStageCheck {
+        name,
+        run,
+        timeout_minutes,
+        wait: _wait,
+        on_fail: _on_fail,
+        follow_up: _follow_up,
+    } = raw;
+    if !(1..=i64::from(MAX_STAGE_CHECK_TIMEOUT_MINUTES)).contains(&timeout_minutes) {
+        return Err(InvalidStages::Timeout {
+            value: timeout_minutes,
+        });
+    }
+    let Ok(timeout) = u32::try_from(timeout_minutes) else {
+        return Err(InvalidStages::Timeout {
+            value: timeout_minutes,
+        });
+    };
+    let timeout = NonZeroU32::new(timeout).ok_or(InvalidStages::Timeout {
+        value: timeout_minutes,
+    })?;
+    let _stage = stage;
+    Ok(StageCheck {
+        name,
+        run,
+        timeout: Minutes::literal(timeout),
+        wait: false,
+        on_fail: OnFail::Notify,
+        follow_up: None,
+    })
+}
+
+/// The stage lists and keys as the rules file spells them, before the checks are validated together.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 struct RawStages {
+    /// Checks run on the base branch before a task starts.
+    before_task_starts: Vec<RawStageCheck>,
     /// Checks run inside every gate, after `[repo] gate` passed.
-    before_pr_published: Vec<StageCheck>,
+    before_pr_published: Vec<RawStageCheck>,
     /// Checks run right after a pull request is opened or a fix pass is pushed.
-    after_pr_published: Vec<StageCheck>,
+    after_pr_published: Vec<RawStageCheck>,
     /// Checks run right before the GitHub merge.
-    before_pr_merged: Vec<StageCheck>,
+    before_pr_merged: Vec<RawStageCheck>,
     /// Checks run right after the merge.
-    after_pr_merged: Vec<StageCheck>,
+    after_pr_merged: Vec<RawStageCheck>,
+    /// Checks run on the base branch before a task closes.
+    before_task_closes: Vec<RawStageCheck>,
+    /// How often a waiting start and a failed acceptance are tried again, in minutes.
+    #[serde(default = "default_retry_minutes")]
+    retry_minutes: i64,
+    /// Whether a task file's `## Acceptance` section may add checks.
+    #[serde(default = "default_task_checks")]
+    task_checks: bool,
 }
 
-/// The checks a repository's rules file lists for the four stages of a pull request; each list is empty by default.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+/// The checks a repository's rules file lists for the six stages; each list is empty by default.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "RawStages")]
 pub struct Stages {
+    /// Checks run on the base branch before a task starts.
+    before_task_starts: Vec<StageCheck>,
     /// Checks run inside every gate, after `[repo] gate` passed.
     before_pr_published: Vec<StageCheck>,
     /// Checks run right after a pull request is opened or a fix pass is pushed.
@@ -216,23 +305,58 @@ pub struct Stages {
     before_pr_merged: Vec<StageCheck>,
     /// Checks run right after the merge.
     after_pr_merged: Vec<StageCheck>,
+    /// Checks run on the base branch before a task closes.
+    before_task_closes: Vec<StageCheck>,
+    /// How often a waiting start and a failed acceptance are tried again.
+    retry: Minutes,
+    /// Whether a task file's `## Acceptance` section may add checks.
+    task_checks: bool,
+}
+
+impl Default for Stages {
+    fn default() -> Self {
+        Self {
+            before_task_starts: Vec::new(),
+            before_pr_published: Vec::new(),
+            after_pr_published: Vec::new(),
+            before_pr_merged: Vec::new(),
+            after_pr_merged: Vec::new(),
+            before_task_closes: Vec::new(),
+            retry: Minutes::literal(DEFAULT_STAGES_RETRY_MINUTES),
+            task_checks: false,
+        }
+    }
 }
 
 impl TryFrom<RawStages> for Stages {
     type Error = InvalidStages;
 
     fn try_from(raw: RawStages) -> Result<Self, Self::Error> {
+        let RawStages {
+            before_task_starts,
+            before_pr_published,
+            after_pr_published,
+            before_pr_merged,
+            after_pr_merged,
+            before_task_closes,
+            retry_minutes: _retry_minutes,
+            task_checks: _task_checks,
+        } = raw;
         Ok(Self {
-            before_pr_published: check_stage(StageName::BeforePrPublished, raw.before_pr_published)?,
-            after_pr_published: check_stage(StageName::AfterPrPublished, raw.after_pr_published)?,
-            before_pr_merged: check_stage(StageName::BeforePrMerged, raw.before_pr_merged)?,
-            after_pr_merged: check_stage(StageName::AfterPrMerged, raw.after_pr_merged)?,
+            before_task_starts: build_checks(StageName::BeforeTaskStarts, before_task_starts)?,
+            before_pr_published: build_checks(StageName::BeforePrPublished, before_pr_published)?,
+            after_pr_published: build_checks(StageName::AfterPrPublished, after_pr_published)?,
+            before_pr_merged: build_checks(StageName::BeforePrMerged, before_pr_merged)?,
+            after_pr_merged: build_checks(StageName::AfterPrMerged, after_pr_merged)?,
+            before_task_closes: build_checks(StageName::BeforeTaskCloses, before_task_closes)?,
+            retry: Minutes::literal(DEFAULT_STAGES_RETRY_MINUTES),
+            task_checks: false,
         })
     }
 }
 
-/// Checks the number of checks of `stage` and that their names are unique within it.
-fn check_stage(stage: StageName, checks: Vec<StageCheck>) -> Result<Vec<StageCheck>, InvalidStages> {
+/// Builds and checks the checks of `stage`.
+fn build_checks(stage: StageName, checks: Vec<RawStageCheck>) -> Result<Vec<StageCheck>, InvalidStages> {
     if checks.len() > MAX_STAGE_CHECKS {
         return Err(InvalidStages::TooMany {
             stage: stage.as_str(),
@@ -240,8 +364,12 @@ fn check_stage(stage: StageName, checks: Vec<StageCheck>) -> Result<Vec<StageChe
             max: MAX_STAGE_CHECKS,
         });
     }
-    let mut seen = HashSet::with_capacity(checks.len());
-    for check in &checks {
+    let mut built = Vec::with_capacity(checks.len());
+    for raw in checks {
+        built.push(build_stage_check(stage, raw)?);
+    }
+    let mut seen = HashSet::with_capacity(built.len());
+    for check in &built {
         if !seen.insert(check.name()) {
             return Err(InvalidStages::DuplicateName {
                 stage: stage.as_str(),
@@ -249,7 +377,7 @@ fn check_stage(stage: StageName, checks: Vec<StageCheck>) -> Result<Vec<StageChe
             });
         }
     }
-    Ok(checks)
+    Ok(built)
 }
 
 impl Stages {
@@ -257,15 +385,29 @@ impl Stages {
     #[must_use]
     pub fn checks(&self, stage: StageName) -> &[StageCheck] {
         match stage {
+            StageName::BeforeTaskStarts => &self.before_task_starts,
             StageName::BeforePrPublished => &self.before_pr_published,
             StageName::AfterPrPublished => &self.after_pr_published,
             StageName::BeforePrMerged => &self.before_pr_merged,
             StageName::AfterPrMerged => &self.after_pr_merged,
+            StageName::BeforeTaskCloses => &self.before_task_closes,
         }
     }
 
-    /// All four stages with their checks, in the order of the rules file.
+    /// All six stages with their checks, in the order of a task's life.
     pub fn iter(&self) -> impl Iterator<Item = (StageName, &[StageCheck])> + '_ {
         StageName::ALL.into_iter().map(|stage| (stage, self.checks(stage)))
+    }
+
+    /// How often a waiting start and a failed acceptance are tried again.
+    #[must_use]
+    pub fn retry(&self) -> Minutes {
+        self.retry
+    }
+
+    /// Whether a task file's `## Acceptance` section may add checks.
+    #[must_use]
+    pub fn task_checks(&self) -> bool {
+        self.task_checks
     }
 }
