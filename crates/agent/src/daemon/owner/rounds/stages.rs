@@ -4,7 +4,6 @@
 
 use super::super::removal::checkout_of;
 use super::publish::Site;
-use super::stage_questions::Held;
 use super::{AutopilotNotice, Lead, Owner, OwnerError, Pulls};
 use crate::daemon::gate::{StageCheckJob, StageJob, StageNotQueued};
 use crate::daemon::merge::count;
@@ -555,17 +554,7 @@ impl Owner {
         }
         match held {
             Some(StageSendBack::Limit) => {
-                let now = Timestamp::now(&self.parts.clock)?;
-                let held = Held {
-                    team,
-                    lead,
-                    pr,
-                    items,
-                    tip,
-                    failed,
-                    report: &report,
-                };
-                self.ask_stage_question(pulls, &held, now).await?;
+                self.ask_stage_question(site, pr, items, tip, failed, &report).await?;
                 self.note_stage_limit_held(team, lead, pr, tip, failed);
             }
             Some(StageSendBack::NoMember) => self.note_stage_limit_held(team, lead, pr, tip, failed),

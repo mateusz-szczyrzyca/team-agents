@@ -19,31 +19,14 @@ use agent_core::status::TaskStatus;
 
 use agent_runtime::process::error_chain;
 
+use super::publish::Site;
 use super::stages::StageSendBack;
-use super::{Lead, Owner, OwnerError, Pulls};
+use super::{Owner, OwnerError};
 use crate::daemon::owner::Located;
 use crate::daemon::owner::start::next_number;
 use crate::daemon::owner::teams::Look;
 use crate::daemon::owner::{Asked, QuestionOrigin};
 use crate::daemon::questions::{self, Judgement};
-
-/// A failed stage check that holds approved items at their fix-pass limit: what the question tells and keeps.
-pub(super) struct Held<'a> {
-    /// The team of the items.
-    pub(super) team: &'a TeamId,
-    /// The lead task, whose question it is.
-    pub(super) lead: &'a Lead,
-    /// The approved pull request of the items.
-    pub(super) pr: &'a PullRequest,
-    /// The approved items the answer applies to.
-    pub(super) items: &'a [ItemId],
-    /// The approved tip the failed checks judged.
-    pub(super) tip: &'a CommitId,
-    /// The failed checks, named in the question.
-    pub(super) failed: &'a [StageCheckRecord],
-    /// The findings a refusal sends the items back with.
-    pub(super) report: &'a Report,
-}
 
 impl Owner {
     /// The stage question of the lead task `task` for the approved tip `tip`, if one was asked.
@@ -61,12 +44,17 @@ impl Owner {
     /// [`OwnerError`] when the question cannot be written, kept or asked, or the task is gone.
     pub(super) async fn ask_stage_question(
         &mut self,
-        pulls: &Pulls,
-        held: &Held<'_>,
-        now: Timestamp,
+        site: &Site<'_>,
+        pr: &PullRequest,
+        items: &[ItemId],
+        tip: &CommitId,
+        failed: &[StageCheckRecord],
+        report: &Report,
     ) -> Result<(), OwnerError> {
-        let task = &held.lead.task;
-        if self.stage_question_at(task, held.tip).is_some() {
+        let task = &site.lead.task;
+        let team = site.team;
+        let now = Timestamp::now(&self.parts.clock)?;
+        if self.stage_question_at(task, tip).is_some() {
             return Ok(());
         }
         // A lead that still runs keeps its status until its run ends: the question waits for a later look.
@@ -75,14 +63,12 @@ impl Owner {
         }
         let number =
             next_number(&self.member_mut(task)?.1).ok_or_else(|| OwnerError::QuestionNumbers { task: task.clone() })?;
-        let checks = held
-            .failed
+        let checks = failed
             .iter()
             .map(|record| record.check.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        let findings = held
-            .report
+        let findings = report
             .findings
             .iter()
             .map(|finding| finding.text.as_str())
@@ -91,22 +77,22 @@ impl Owner {
         let values = Variables::new()
             .with("task", task.as_str())?
             .with("stage", StageName::AfterPrPublished.as_str())?
-            .with("pr", held.pr.number.to_string())?
-            .with("commit", held.tip.as_str())?
+            .with("pr", pr.number.to_string())?
+            .with("commit", tip.as_str())?
             .with("checks", checks)?
             .with("findings", findings)?;
-        let text = pulls.texts().render(AutopilotPrompt::StageQuestion, &values)?;
+        let text = site.pulls.texts().render(AutopilotPrompt::StageQuestion, &values)?;
         self.write_question_rendered(task, &text, number, now).await?;
         let question = StageQuestion {
             number,
-            tip: held.tip.clone(),
-            pr: held.pr.number,
-            items: held.items.to_vec(),
-            report: held.report.clone(),
+            tip: tip.clone(),
+            pr: pr.number,
+            items: items.to_vec(),
+            report: report.clone(),
             state: StageQuestionState::Waiting,
             applied: false,
         };
-        self.store_stage_question(task, question).await?;
+        self.put_stage_question(task, number, Some(question)).await?;
         let located = self.locate(task)?;
         let mut events = Vec::new();
         let (status, notice) = match self
@@ -118,10 +104,10 @@ impl Owner {
         };
         // The lead takes the question's status the way a checker does: from Queued through Running.
         match self.member_mut(task)?.1.status() {
-            TaskStatus::Running | TaskStatus::Waiting => self.move_to(task, held.team, status, &mut events)?,
+            TaskStatus::Running | TaskStatus::Waiting => self.move_to(task, team, status, &mut events)?,
             TaskStatus::Queued => {
-                self.move_to(task, held.team, TaskStatus::Running, &mut events)?;
-                self.move_to(task, held.team, status, &mut events)?;
+                self.move_to(task, team, TaskStatus::Running, &mut events)?;
+                self.move_to(task, team, status, &mut events)?;
             }
             TaskStatus::Stopped
             | TaskStatus::Questions
@@ -155,16 +141,20 @@ impl Owner {
         self.move_maybe_idle(task, &located.team, TaskStatus::Waiting, None, events)
     }
 
-    /// Keeps `question` in place of the one with its number, and writes the list; memory changes after the file.
+    /// Replaces the stage question numbered `number` of `task` with `question`, or removes it when `question` is `None`,
+    /// and writes the list; the file is written before memory changes.
     ///
     /// # Errors
     /// [`OwnerError`] when the file cannot be written.
-    async fn store_stage_question(&mut self, task: &TaskId, question: StageQuestion) -> Result<(), OwnerError> {
+    async fn put_stage_question(
+        &mut self,
+        task: &TaskId,
+        number: NonZeroU32,
+        question: Option<StageQuestion>,
+    ) -> Result<(), OwnerError> {
         let mut questions = self.watch.stage_questions.get(task).cloned().unwrap_or_default();
-        match questions.iter_mut().find(|kept| kept.number == question.number) {
-            Some(kept) => *kept = question,
-            None => questions.push(question),
-        }
+        questions.retain(|kept| kept.number != number);
+        questions.extend(question);
         self.parts.store.save_stage_questions(task, &questions).await?;
         self.watch.stage_questions.insert(task.clone(), questions);
         Ok(())
@@ -208,7 +198,7 @@ impl Owner {
             StageQuestionState::Refused
         };
         let answered = StageQuestion { state, ..question };
-        self.store_stage_question(task, answered.clone()).await?;
+        self.put_stage_question(task, number, Some(answered.clone())).await?;
         self.apply_stage_answer(located, task, answered).await
     }
 
@@ -228,11 +218,12 @@ impl Owner {
         {
             return Ok(());
         }
+        let number = question.number;
         let applied = StageQuestion {
             applied: true,
             ..question
         };
-        self.store_stage_question(task, applied).await
+        self.put_stage_question(task, number, Some(applied)).await
     }
 
     /// Renews the fix-pass allowance of the items of a refused stage question and sends them back with its findings.
@@ -392,7 +383,7 @@ impl Owner {
                 .map(agent_core::state::Question::is_open)
         });
         match asked {
-            None => self.forget_stage_question(task, question.number).await,
+            None => self.put_stage_question(task, question.number, None).await,
             Some(true) => Ok(()),
             Some(false) => {
                 let path = self.parts.store.home().questions_file(task, question.number);
@@ -412,14 +403,5 @@ impl Owner {
                 }
             }
         }
-    }
-
-    /// Drops the stage question `number` of `task`, which the lead never recorded, so that the check asks again.
-    async fn forget_stage_question(&mut self, task: &TaskId, number: NonZeroU32) -> Result<(), OwnerError> {
-        let mut questions = self.watch.stage_questions.get(task).cloned().unwrap_or_default();
-        questions.retain(|kept| kept.number != number);
-        self.parts.store.save_stage_questions(task, &questions).await?;
-        self.watch.stage_questions.insert(task.clone(), questions);
-        Ok(())
     }
 }
