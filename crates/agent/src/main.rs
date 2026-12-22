@@ -74,6 +74,7 @@ mod testing;
 mod versions;
 
 use crate::client::{ClientError, Connection};
+use crate::commands::accept::accept;
 use crate::commands::add::add;
 use crate::commands::answer::{AnswerError, Source, answer};
 use crate::commands::board_done_check::{self, BoardDoneCheckArgs, BoardDoneCheckError, Caller};
@@ -528,6 +529,8 @@ enum Steer {
     Add(AddArgs),
     /// Takes a team out of the daemon: its unmerged branches are bundled, its open pull requests closed, and its worktrees and branches deleted. `--force` ends its runs first.
     Remove(RemoveArgs),
+    /// Accepts a team whose closing checks are accepting and closes it as done.
+    Accept(AcceptArgs),
 }
 
 /// The arguments of `agent add`.
@@ -559,6 +562,14 @@ struct RemoveArgs {
     /// End the runs going in the team first, instead of refusing while one goes.
     #[arg(long)]
     force: bool,
+}
+
+/// The arguments of `agent accept`.
+#[derive(Debug, Args)]
+struct AcceptArgs {
+    /// The accepting team to close (`team-…`).
+    #[arg(value_parser = parse_team)]
+    team: TeamId,
 }
 
 /// The arguments of `agent renew`.
@@ -1194,6 +1205,9 @@ async fn execute_steer(environment: &Environment, steer: Steer, out: &mut impl W
         }
         Steer::Remove(args) => {
             remove(&mut Connection::connect(&socket).await?, args.team, args.force, out).await?;
+        }
+        Steer::Accept(args) => {
+            accept(&mut Connection::connect(&socket).await?, args.team, out).await?;
         }
         Steer::Say(args) => {
             // The words are checked before the daemon is asked.
