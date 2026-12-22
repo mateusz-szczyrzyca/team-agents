@@ -6,7 +6,8 @@ use std::num::NonZeroU32;
 use agent_core::ids::RoundId;
 use agent_core::local_time::Zone;
 use agent_core::protocol::TeamSummary;
-use agent_core::state::{Round, StageCheckOutcome, StartHold, StartHoldCheck};
+use agent_core::state::Round;
+use agent_core::state::{StageCheckOutcome, StartHold, StartHoldCheck};
 use agent_core::status::TaskStatus;
 use time::UtcOffset;
 

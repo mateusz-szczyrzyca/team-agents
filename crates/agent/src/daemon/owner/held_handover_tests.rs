@@ -4,10 +4,8 @@
 use agent_core::config::AccountName;
 use agent_core::decide::limit::Limit;
 use agent_core::ids::TaskId;
-use agent_core::state::{
-    AccountPause, Choice, Crew, Member, MergeMode, StageCheckOutcome, StartHold, StartHoldCheck, State, TaskListText,
-    Team, TeamMembers,
-};
+use agent_core::state::{AccountPause, Choice, Crew, Member, MergeMode, State, TaskListText, Team, TeamMembers};
+use agent_core::state::{StageCheckOutcome, StartHold, StartHoldCheck};
 use agent_core::status::TaskStatus;
 use tokio::sync::mpsc;
 
