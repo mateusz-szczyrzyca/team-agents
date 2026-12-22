@@ -28,7 +28,7 @@ fn before_start_rules(checks: &[(&str, &str)]) -> String {
     let mut text = String::from("[repo.stages]\nbefore_task_starts = [\n");
     for (name, script) in checks {
         let run = serde_json::to_string(script).unwrap();
-        text.push_str(&format!("    {{ name = {name:?}, run = [\"sh\", \"-c\", {run}] }},\n"));
+        writeln!(text, "    {{ name = {name:?}, run = [\"sh\", \"-c\", {run}] }},").unwrap();
     }
     text.push_str("]\n");
     text
@@ -36,7 +36,10 @@ fn before_start_rules(checks: &[(&str, &str)]) -> String {
 
 /// The number of entries of `dir`, zero when it does not exist.
 fn entries(dir: &Path) -> usize {
-    std::fs::read_dir(dir).map_or(0, |entries| entries.count())
+    match std::fs::read_dir(dir) {
+        Ok(entries) => entries.count(),
+        Err(_) => 0,
+    }
 }
 
 /// The number of directories in `dir`, zero when it does not exist.
