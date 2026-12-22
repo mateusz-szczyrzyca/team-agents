@@ -17,6 +17,7 @@ use crate::daemon::gate::{GateQueue, StageJob};
 use crate::daemon::owner::Owner;
 use crate::daemon::owner::fixture::pair_state;
 use crate::daemon::owner::fixture::{Daemon, Sinks};
+use crate::daemon::owner::rounds::{AutopilotNotice, NoticeTemplate};
 use crate::daemon::owner::teams::{HeldCheck, hold_checks};
 use crate::fixtures::{at, task, team_id};
 use agent_core::state::{StartHold, StartHoldCheck};
@@ -931,4 +932,16 @@ fn a_timed_out_check_is_held_as_timed_out() {
 
     assert_eq!(checks.len(), 1);
     assert_eq!(checks[0].outcome, StageCheckOutcome::TimedOut);
+}
+
+#[test]
+fn the_start_wait_notice_is_a_failed_notice_from_the_team_catalog() {
+    assert_eq!(
+        AutopilotNotice::StartWaits.template(),
+        NoticeTemplate::Team(agent_core::prompt::TeamPrompt::NoticeStartWaits)
+    );
+    assert_eq!(
+        AutopilotNotice::StartWaits.kind(),
+        crate::daemon::notice::NoticeKind::Failed
+    );
 }

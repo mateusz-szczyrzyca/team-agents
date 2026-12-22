@@ -53,12 +53,12 @@ use tokio::sync::oneshot;
 use tracing::Instrument;
 
 use super::round_state;
-use super::rounds::{Lead, PublishError};
+use super::rounds::{AutopilotNotice, Lead};
 use super::stage_output::read_log_tail;
 use super::wakes::Wake;
 use super::{Located, Outcome, Owner, OwnerError};
 use crate::daemon::gate::{QUEUE, RunAgain, StageCheckJob, StageJob, StageNotQueued};
-use crate::daemon::notice::{NoticeKind, layout_notification};
+use crate::daemon::notice::layout_notification;
 use crate::daemon::team::WorkerEnd;
 use crate::daemon::team::{
     Assigned, BusJob, BusNotice, FormError, Formed, NoticeRenderError, RequestOutcome, TakenIds, Why, Workspace,
@@ -588,28 +588,29 @@ impl Owner {
 
     /// Tells the human that `team` waits for `record` before it starts.
     fn notify_start_waits(&self, team: &TeamId, record: &StageCheckRecord, retry: Minutes, now: Timestamp) {
-        let made = self.lead_of(team).map_err(PublishError::from).and_then(|lead| {
-            let values = Variables::new()
-                .with("team", team.as_str())?
-                .with("check", record.check.as_str())?
-                .with("outcome", record.outcome.as_str())?
-                .with("commit", record.commit.as_str())?
-                .with("minutes", retry.whole_minutes().to_string())?
-                .with("log", record.log.as_path().display().to_string())?;
-            let context = self.notice_context_for(&lead.task, now, None, None)?;
-            let rendered = self.parts.team_texts.render(TeamPrompt::NoticeStartWaits, &values)?;
-            let notification = layout_notification(NoticeKind::Failed, &context, &rendered)?;
-            Ok((self.locate(&lead.task)?, lead.task, notification))
+        let lead = match self.lead_of(team) {
+            Ok(lead) => lead,
+            Err(error) => {
+                tracing::error!(
+                    event = LogEvent::NotificationFailed.as_str(),
+                    team = %team,
+                    error = %error_chain(&error),
+                    "the human cannot be told that the team waits to start"
+                );
+                return;
+            }
+        };
+        let values = Variables::new()
+            .with("team", team.as_str())
+            .and_then(|v| v.with("check", record.check.as_str()))
+            .and_then(|v| v.with("outcome", record.outcome.as_str()))
+            .and_then(|v| v.with("commit", record.commit.as_str()))
+            .and_then(|v| v.with("minutes", retry.whole_minutes().to_string()))
+            .and_then(|v| v.with("log", record.log.as_path().display().to_string()));
+        self.tell_human_notice(AutopilotNotice::StartWaits, values, &lead, now, |v, c| {
+            let text = self.parts.team_texts.render(TeamPrompt::NoticeStartWaits, v)?;
+            Ok(layout_notification(AutopilotNotice::StartWaits.kind(), c, &text)?)
         });
-        match made {
-            Ok((located, task, notification)) => self.notify(now, &located, &task, notification),
-            Err(error) => tracing::error!(
-                event = LogEvent::NotificationFailed.as_str(),
-                team = %team,
-                error = %error_chain(&error),
-                "the human cannot be told that the team waits to start"
-            ),
-        }
     }
 
     /// Queues the next try of every held team whose `next_try` has come.
