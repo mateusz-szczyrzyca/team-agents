@@ -126,7 +126,11 @@ async fn a_check_before_merging_runs_on_the_gated_merge_result_of_a_per_item_tea
     assert_eq!(before.len(), 1, "{records:?}");
     assert_eq!(before[0].outcome, StageCheckOutcome::Passed);
     assert_eq!(merged.len(), 1, "{merged:?}");
-    assert_eq!(before[0].commit.as_str(), merged[0], "the check judges the commit that is merged");
+    assert_eq!(
+        before[0].commit.as_str(),
+        merged[0],
+        "the check judges the commit that is merged"
+    );
     let parents = git(&rig.repo, &["rev-list", "--parents", "-n1", merged[0].as_str()]);
     assert_eq!(
         parents.split_whitespace().count(),
@@ -191,9 +195,16 @@ async fn an_integration_team_runs_the_checks_before_merging_on_the_approved_head
     assert_eq!(records.len(), 1, "{records:?}");
     assert_eq!(records[0].stage, StageName::BeforePrMerged);
     assert_eq!(records[0].outcome, StageCheckOutcome::Passed);
-    assert_eq!(records[0].commit.as_str(), approved, "the check judges the approved head");
+    assert_eq!(
+        records[0].commit.as_str(),
+        approved,
+        "the check judges the approved head"
+    );
     assert_eq!(merged, vec![approved], "GitHub merges the head the check passed on");
-    assert_eq!(std::fs::read_to_string(&head_file).unwrap().trim(), records[0].commit.as_str());
+    assert_eq!(
+        std::fs::read_to_string(&head_file).unwrap().trim(),
+        records[0].commit.as_str()
+    );
 }
 
 /// Characterisation: without `before_pr_merged` checks the merge is as before, and no stage check runs.
@@ -210,5 +221,8 @@ async fn without_checks_before_merging_the_merge_is_as_before() {
     rig.stop().await.unwrap();
 
     assert_eq!(merged.len(), 1, "{merged:?}");
-    assert!(!rig.home.stages_file(&lead).exists(), "no stage check runs without checks");
+    assert!(
+        !rig.home.stages_file(&lead).exists(),
+        "no stage check runs without checks"
+    );
 }
