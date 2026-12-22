@@ -550,3 +550,56 @@ async fn a_pending_acceptance_waits_after_a_failed_base_tip_read() {
     ));
     lane.try_recv().expect("the retry queues the checks");
 }
+
+#[tokio::test]
+async fn a_timed_out_acceptance_check_asks_the_lead_and_sends_no_notice() {
+    use agent_core::state::StageCheckResult;
+    use agent_core::status::TaskStatus;
+    use std::num::NonZeroU32;
+
+    let (_daemon, owner, _sinks) = closing_owner(CLOSING_RULES).await;
+    let (queue, _gate_jobs) = GateQueue::new();
+    let (queue, mut lane) = queue.with_stage_lane();
+    let mut owner = owner.with_gate(queue);
+    let team = team_id(0);
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    let Some(Acceptance::Checking { commit, .. }) = acceptance_of(&owner, &team) else {
+        panic!("the acceptance starts checking");
+    };
+    lane.try_recv().expect("the acceptance job is queued");
+    let mut notices = observe_notices(&mut owner);
+    let record = closing_record(&owner, &commit, "site", StageCheckResult::TimedOut);
+    let (task_id, answer) = closing_answer(&owner, &team, &commit, Ok(vec![record])).await;
+    owner.stage_answer_done(Ok((task_id, answer))).await.unwrap();
+    assert!(
+        matches!(
+            acceptance_of(&owner, &team),
+            Some(Acceptance::Failed { commit: failed, checks, .. })
+                if failed == commit && checks == vec!["site".parse::<CheckName>().unwrap()]
+        ),
+        "a timed-out acceptance check must record failed: {:?}",
+        acceptance_of(&owner, &team)
+    );
+    let bodies = deliver_bodies(&mut notices);
+    assert!(
+        bodies.is_empty(),
+        "a timed-out check with the default ask_human must not send the 3.1 notice: {bodies:?}"
+    );
+    let lead = owner.lead_of(&team).unwrap();
+    let path = owner.parts.store.home().questions_file(&lead.task, NonZeroU32::MIN);
+    let text = std::fs::read_to_string(&path).expect("the timed-out check asks the lead in a question file");
+    assert!(text.contains(&format!("# Questions — {}", lead.task)), "{text}");
+    assert!(
+        text.contains(&format!("these before_task_closes checks failed on {commit} of the base branch")),
+        "{text}"
+    );
+    assert!(text.contains("site") && text.contains("timed_out"), "{text}");
+    assert!(text.contains("a) Run the failed checks again."), "{text}");
+    assert!(text.contains("b) Accept the team as done."), "{text}");
+    let found = owner.parts.state.find_task(&lead.task).unwrap();
+    assert_eq!(found.member.status(), TaskStatus::Questions);
+    assert_eq!(
+        found.member.open_question().map(|question| question.number().get()),
+        Some(1)
+    );
+}
