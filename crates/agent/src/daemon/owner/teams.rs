@@ -158,22 +158,32 @@ pub(in crate::daemon::owner) struct PendingRun {
 
 /// A held team whose `before_task_starts` checks were tried again, and the commit they judged.
 #[derive(Debug)]
-struct HeldCheck {
+pub(in crate::daemon::owner) struct HeldCheck {
     /// The held team.
     team: TeamId,
     /// The base commit the retried checks judged.
     commit: CommitId,
 }
 
-/// The answer of a `before_task_starts` stage job: a pending run, or a held team tried again.
+/// The answer of a `before_task_starts` stage job: the checks of a pending run, or of a held team tried again.
 #[derive(Debug)]
-pub(in crate::daemon::owner) struct StartCheckAnswer {
-    /// The formed lead task of the pending run, or the lead task of the held team.
-    task: TaskId,
-    /// The stage job's answer: the records or its failure.
-    result: Result<Vec<StageCheckRecord>, Failure>,
-    /// The held team and commit when a held team's checks were tried again.
-    held: Option<HeldCheck>,
+pub(in crate::daemon::owner) enum StartCheckAnswer {
+    /// The checks of a run that waits for them before it starts.
+    Pending {
+        /// The formed lead task of the pending run.
+        task: TaskId,
+        /// The stage job's answer: the records or its failure.
+        result: Result<Vec<StageCheckRecord>, Failure>,
+    },
+    /// The checks of a held team, tried again on the server's base tip.
+    Held {
+        /// The lead task of the held team.
+        task: TaskId,
+        /// The held team and the commit its retried checks judged.
+        retry: HeldCheck,
+        /// The stage job's answer: the records or its failure.
+        result: Result<Vec<StageCheckRecord>, Failure>,
+    },
 }
 
 /// The runs waiting for their `before_task_starts` checks, boxed in the owner to keep its lifecycle futures compact.
@@ -465,10 +475,9 @@ impl Owner {
                     message: format!("the stage service ended without an answer: {error}"),
                 }),
             };
-            StartCheckAnswer {
+            StartCheckAnswer::Pending {
                 task: lead_task,
                 result,
-                held: None,
             }
         });
         Ok(())
@@ -500,10 +509,13 @@ impl Owner {
         &mut self,
         joined: Result<(tokio::task::Id, StartCheckAnswer), tokio::task::JoinError>,
     ) -> Result<(), OwnerError> {
-        let (_, StartCheckAnswer { task, result, held }) = joined.map_err(OwnerError::StageAnswer)?;
-        if let Some(held) = held {
-            return self.held_check_done(task, held, result).await;
-        }
+        let (_, answer) = joined.map_err(OwnerError::StageAnswer)?;
+        let (task, result) = match answer {
+            StartCheckAnswer::Pending { task, result } => (task, result),
+            StartCheckAnswer::Held { task, retry, result } => {
+                return self.held_check_done(task, retry, result).await;
+            }
+        };
         let Some(mut pending) = self.shift_tracking.start_checks.pending.remove(&task) else {
             return Ok(());
         };
@@ -729,13 +741,13 @@ impl Owner {
                     message: format!("the stage service ended without an answer: {error}"),
                 }),
             };
-            StartCheckAnswer {
+            StartCheckAnswer::Held {
                 task,
-                result,
-                held: Some(HeldCheck {
+                retry: HeldCheck {
                     team: held_team,
                     commit,
-                }),
+                },
+                result,
             }
         });
         Ok(())
