@@ -1378,3 +1378,79 @@ async fn a_held_stage_question_does_not_fail_the_restart() {
     let on_disk = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
     assert_eq!(on_disk.len(), 1, "the restart keeps the file as it was");
 }
+
+/// The byte limit of a task file the store writes and reads (`MAX_TASK_FILE_BYTES` in agent-runtime, private there).
+const TASK_FILE_LIMIT: usize = 1 << 20;
+
+/// A refusal waiting in a stage questions file that is exactly at its limit is recovered without failing the restart.
+/// The refusal has no fix pass to renew, so it stays unapplied, and no allowance is renewed by a restart or by a second
+/// recovery.
+#[tokio::test]
+async fn a_waiting_refusal_at_the_size_limit_recovers_without_failing_and_renews_nothing() {
+    let (daemon, mut owner, sinks, tip) = stage_owner(0, false).await;
+    save_failed_check(&owner, &tip, "still broken\n").await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let items: Vec<ItemId> = vec!["1.1".parse().unwrap()];
+    let pr = approved_pr(&owner);
+    let pulls = owner.pulls.clone().unwrap();
+    assert!(
+        !owner
+            .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+            .await
+            .unwrap()
+    );
+    let reply = owner
+        .answer_request(
+            &Client::Cli,
+            AnswerRequest {
+                task: lead.task.clone(),
+                number: NonZeroU32::MIN,
+                answers: answers(&[(1, "b")]),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(reply.is_ok(), "{reply:?}");
+    let renewed = renewed_allowance(&owner, "1.1");
+    // The crash between the recorded answer and its sidecar: the sidecar says it waits, and it is padded to the limit.
+    let mut questions = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
+    questions[0].state = StageQuestionState::Waiting;
+    questions[0].applied = false;
+    let size = serde_json::to_vec_pretty(&questions).unwrap().len();
+    let Some(finding) = questions[0].report.findings.first_mut() else {
+        panic!("the question keeps its finding");
+    };
+    finding.text.push_str(&"a".repeat(TASK_FILE_LIMIT - size));
+    owner
+        .parts
+        .store
+        .save_stage_questions(&lead.task, &questions)
+        .await
+        .unwrap();
+    let path = owner.parts.store.home().stage_questions_file(&lead.task);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), TASK_FILE_LIMIT as u64);
+    drop(owner);
+    drop(sinks);
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(pulls_of(&owner).await);
+    let first = owner.recover_stage_questions().await;
+    assert!(matches!(first, Ok(())), "the restart goes on: {first:?}");
+    let saved = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
+    assert_eq!(
+        saved[0].state,
+        StageQuestionState::Refused,
+        "the recorded refusal is settled"
+    );
+    assert!(!saved[0].applied, "a refusal with no fix pass to renew stays unapplied");
+    assert_eq!(renewed_allowance(&owner, "1.1"), renewed, "the restart renews nothing");
+
+    let second = owner.recover_stage_questions().await;
+    assert!(matches!(second, Ok(())), "a second recovery goes on: {second:?}");
+    assert_eq!(
+        renewed_allowance(&owner, "1.1"),
+        renewed,
+        "a second recovery renews nothing again"
+    );
+}
