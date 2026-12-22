@@ -223,7 +223,9 @@ impl Owner {
         if question.applied {
             return Ok(());
         }
-        if question.state == StageQuestionState::Refused && !self.send_back_refused_stage(located, &question).await? {
+        if question.state == StageQuestionState::Refused
+            && !self.send_back_refused_stage(located, task, &question).await?
+        {
             return Ok(());
         }
         let applied = StageQuestion {
@@ -239,6 +241,7 @@ impl Owner {
     async fn send_back_refused_stage(
         &mut self,
         located: &Located,
+        task: &TaskId,
         question: &StageQuestion,
     ) -> Result<bool, OwnerError> {
         let team = &located.team;
@@ -249,14 +252,17 @@ impl Owner {
             .map(|found| RoundPolicy::new(found.merge(), self.parts.settings.config_for(found.repo()).review()))
             .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
         let pending = self.pending_refusal(team, question)?;
-        let lead = self.lead_of(team)?;
+        // The task that asked the question published the pull request: its review names it, in a per-item team too.
+        let publisher = self.publisher_of(team, task)?;
         let mut started = Vec::new();
         for (id, pr) in &pending {
             let before = self.set_extra_fix_passes(team, *id, |extra| extra.saturating_add(policy.fix_passes))?;
-            match self.send_back_for_stage(team, *id, &lead, pr, &question.report)? {
+            match self.send_back_for_stage(team, *id, &publisher, pr, &question.report)? {
                 StageSendBack::Started => started.push(*id),
                 StageSendBack::Limit | StageSendBack::NoMember => {
-                    self.set_extra_fix_passes(team, *id, |_| before)?;
+                    if let Some(before) = before {
+                        self.set_extra_fix_passes(team, *id, |_| before)?;
+                    }
                 }
             }
         }
@@ -303,18 +309,25 @@ impl Owner {
                 };
                 // An item with no recorded security check has no tip of its own to compare with.
                 let same_tip = item.security.as_ref().is_none_or(|check| check.tip == question.tip);
-                (pr.number == question.pr && same_tip).then(|| (*id, pr.clone()))
+                // A review of a newer tip than the refused one makes the refusal's findings stale.
+                let reviewed = item
+                    .findings()
+                    .and_then(|ledger| ledger.verification())
+                    .and_then(|context| context.reviewed_head.as_ref());
+                let same_review = reviewed.is_none_or(|head| *head == question.tip);
+                (pr.number == question.pr && same_tip && same_review).then(|| (*id, pr.clone()))
             })
             .collect())
     }
 
-    /// Sets the extra fix passes of item `id` to what `change` makes of them; returns what they were before.
+    /// Sets the extra fix passes of item `id` to what `change` makes of them; returns what they were before, or `None`
+    /// when the item has no verification context, which has no allowance to change.
     fn set_extra_fix_passes(
         &mut self,
         team: &TeamId,
         id: ItemId,
         change: impl FnOnce(u32) -> u32,
-    ) -> Result<u32, OwnerError> {
+    ) -> Result<Option<u32>, OwnerError> {
         let mut team_mut = self
             .parts
             .state
@@ -324,16 +337,12 @@ impl Owner {
             team: team.clone(),
             item: id,
         })?;
-        if item.findings().is_none() {
-            item.start_findings();
-        }
-        // An item without a verification context has no allowance to change: nothing was renewed.
         let Some(context) = item.findings_mut().and_then(|ledger| ledger.verification_mut()) else {
-            return Ok(0);
+            return Ok(None);
         };
         let before = context.extra_fix_passes;
         context.extra_fix_passes = change(before);
-        Ok(before)
+        Ok(Some(before))
     }
 
     /// Loads the stage questions of every team's lead after a restart. A question still waiting is reconciled with
@@ -342,17 +351,23 @@ impl Owner {
     /// # Errors
     /// [`OwnerError`] when a team has no lead, a file cannot be read or written, or an answer cannot be applied.
     pub(in crate::daemon::owner) async fn recover_stage_questions(&mut self) -> Result<(), OwnerError> {
-        let teams: Vec<TeamId> = self.parts.state.teams().iter().map(|team| team.id().clone()).collect();
-        for team in teams {
-            let lead = self.lead_of(&team)?;
-            let questions = self.parts.store.load_stage_questions(&lead.task).await?;
-            self.watch.stage_questions.insert(lead.task.clone(), questions.clone());
+        // A question is kept by the task that asked it: the lead, or the member that published the pull request.
+        let tasks: Vec<TaskId> = self
+            .parts
+            .state
+            .teams()
+            .iter()
+            .flat_map(|team| team.crew().roster().into_iter().map(|(_, member)| member.task().clone()))
+            .collect();
+        for task in tasks {
+            let questions = self.parts.store.load_stage_questions(&task).await?;
+            self.watch.stage_questions.insert(task.clone(), questions.clone());
             for question in questions {
-                let located = self.locate(&lead.task)?;
+                let located = self.locate(&task)?;
                 if question.state == StageQuestionState::Waiting {
-                    self.reconcile_waiting_question(&located, &lead.task, question).await?;
+                    self.reconcile_waiting_question(&located, &task, question).await?;
                 } else if !question.applied {
-                    self.apply_stage_answer(&located, &lead.task, question).await?;
+                    self.apply_stage_answer(&located, &task, question).await?;
                 }
             }
         }
