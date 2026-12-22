@@ -548,9 +548,9 @@ impl Owner {
             }
         };
         let result_for = |name: &str| {
-            records.iter().find(|record| {
-                record.stage == stage && record.commit == *commit && record.check.as_str() == name
-            })
+            records
+                .iter()
+                .find(|record| record.stage == stage && record.commit == *commit && record.check.as_str() == name)
         };
         if checks.iter().any(|check| result_for(check.name().as_str()).is_none()) {
             self.start_stage(team, lead, pr.number, stage, Some(commit)).await;
@@ -565,7 +565,7 @@ impl Owner {
         if failed.is_empty() {
             return Ok(true);
         }
-        if let Some(question) = self.stage_question_at(&lead.task, commit).cloned() {
+        if let Some(question) = self.stage_question_for(&lead.task, commit, stage).cloned() {
             // A refusal whose items did not all go back is applied again here, until they have.
             if question.state == StageQuestionState::Refused && !question.applied {
                 let located = self.locate(&lead.task)?;

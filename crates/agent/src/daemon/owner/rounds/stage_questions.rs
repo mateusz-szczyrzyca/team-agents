@@ -30,7 +30,10 @@ use crate::daemon::owner::{Asked, QuestionOrigin};
 use crate::daemon::questions::{self, Judgement};
 
 impl Owner {
-    /// The stage question of the lead task `task` for the approved tip `tip`, if one was asked.
+    /// The stage question of the lead task `task` for the approved tip `tip`, whatever its stage, if one was asked.
+    ///
+    /// Tests only: production asks for the stage with [`Owner::stage_question_for`].
+    #[cfg(test)]
     pub(super) fn stage_question_at(&self, task: &TaskId, tip: &CommitId) -> Option<&StageQuestion> {
         self.watch
             .stage_questions
@@ -40,13 +43,15 @@ impl Owner {
     }
 
     /// The stage question of the lead task `task` for the approved tip `tip` and the stage `stage`, if one was asked.
-    pub(super) fn stage_question_for(
-        &self,
-        _task: &TaskId,
-        _tip: &CommitId,
-        _stage: StageName,
-    ) -> Option<&StageQuestion> {
-        None
+    ///
+    /// A question of another stage at the same tip is not an answer for `stage`: its refusal or allowance judges the
+    /// other stage's checks. A question whose report names no stage is not told apart by stage and answers any.
+    pub(super) fn stage_question_for(&self, task: &TaskId, tip: &CommitId, stage: StageName) -> Option<&StageQuestion> {
+        self.watch
+            .stage_questions
+            .get(task)?
+            .iter()
+            .find(|question| &question.tip == tip && report_stage(&question.report).is_none_or(|own| own == stage))
     }
 
     /// Writes the question of `held` to its lead task and waits; asked once for each task and tip.
@@ -64,8 +69,10 @@ impl Owner {
     ) -> Result<(), OwnerError> {
         let task = &site.lead.task;
         let team = site.team;
+        // A report without a stage place is the after_pr_published report it always was.
+        let stage = report_stage(report).unwrap_or(StageName::AfterPrPublished);
         let now = Timestamp::now(&self.parts.clock)?;
-        if self.stage_question_at(task, tip).is_some() {
+        if self.stage_question_for(task, tip, stage).is_some() {
             return Ok(());
         }
         // A lead that still runs keeps its status until its run ends: the question waits for a later look.
@@ -87,7 +94,7 @@ impl Owner {
             .join("\n\n");
         let values = Variables::new()
             .with("task", task.as_str())?
-            .with("stage", StageName::AfterPrPublished.as_str())?
+            .with("stage", stage.as_str())?
             .with("pr", pr.number.to_string())?
             .with("commit", tip.as_str())?
             .with("checks", checks)?
@@ -464,4 +471,11 @@ impl Owner {
             }
         }
     }
+}
+
+/// The stage a stage question judges, read from the place of its first finding (`stage/check`); `None` when the place
+/// names no stage.
+fn report_stage(report: &Report) -> Option<StageName> {
+    let (stage, _check) = report.findings.first()?.place.split_once('/')?;
+    StageName::ALL.into_iter().find(|candidate| candidate.as_str() == stage)
 }
