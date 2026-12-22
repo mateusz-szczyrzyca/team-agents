@@ -1108,3 +1108,31 @@ async fn a_refusal_retried_on_a_later_look_renews_its_allowance_once() {
         "an applied refusal renews nothing after a restart"
     );
 }
+
+#[tokio::test]
+async fn a_check_output_with_a_heading_still_makes_an_answerable_stage_question() {
+    let (_daemon, mut owner, _sinks, tip) = stage_owner(0, false).await;
+    save_failed_check(&owner, &tip, "## 1. Tool diagnostic\nstill broken\n").await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let pr = approved_pr(&owner);
+    let pulls = owner.pulls.clone().unwrap();
+    let items: Vec<ItemId> = vec!["1.1".parse().unwrap()];
+
+    let ready = owner
+        .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+        .await
+        .unwrap();
+
+    assert!(!ready, "a failed check holds the merge");
+    assert!(
+        owner.stage_question_at(&lead.task, &tip).is_some(),
+        "the question is kept while its text is answerable"
+    );
+    let status = owner.parts.state.find_task(&lead.task).unwrap().member.status();
+    assert_eq!(
+        status,
+        TaskStatus::Questions,
+        "a heading in the check output must not make the question unusable"
+    );
+}
