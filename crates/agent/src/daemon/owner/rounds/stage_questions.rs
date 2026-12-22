@@ -1,6 +1,7 @@
 //! The human's answer to a stage question at the fix-pass limit: asked once per tip, kept in `stage-questions.json`.
 
 use std::num::NonZeroU32;
+use std::str::FromStr;
 
 use agent_core::config::StageName;
 use agent_core::decide::round::RoundPolicy;
@@ -17,6 +18,8 @@ use agent_core::state::{
 use agent_core::status::ItemStatus;
 use agent_core::status::TaskStatus;
 
+use agent_core::config::AbsolutePath;
+use agent_runtime::git::{Git, GitError, Revision};
 use agent_runtime::process::error_chain;
 use agent_runtime::store::StoreError;
 
@@ -343,32 +346,50 @@ impl Owner {
         &self,
         team: &TeamId,
         question: &StageQuestion,
-        _publisher: &Lead,
+        publisher: &Lead,
     ) -> Result<Vec<(ItemId, PullRequest)>, OwnerError> {
         let found = self
             .parts
             .state
             .team(team)
             .ok_or_else(|| OwnerError::LostTeam { team: team.clone() })?;
-        Ok(question
-            .items
-            .iter()
-            .filter_map(|id| {
-                let item = found.item(*id)?;
-                let ItemPhase::Approved { pr, .. } = item.phase() else {
-                    return None;
-                };
-                // An item with no recorded security check has no tip of its own to compare with.
-                let same_tip = item.security.as_ref().is_none_or(|check| check.tip == question.tip);
-                // A review of a newer tip than the refused one makes the refusal's findings stale.
-                let reviewed = item
-                    .findings()
-                    .and_then(|ledger| ledger.verification())
-                    .and_then(|context| context.reviewed_head.as_ref());
-                let same_review = reviewed.is_none_or(|head| *head == question.tip);
-                (pr.number == question.pr && same_tip && same_review).then(|| (*id, pr.clone()))
-            })
-            .collect())
+        // A before_pr_merged question judges the merge result of the approved tip: the tip is then compared as an
+        // ancestor of that merge. Other stages judge the very tip they were asked at.
+        let git = if report_stage(&question.report) == Some(StageName::BeforePrMerged) {
+            Some(self.stage_tips_git(publisher).map_err(OwnerError::StageTips)?)
+        } else {
+            None
+        };
+        let mut pending = Vec::new();
+        for id in &question.items {
+            let Some(item) = found.item(*id) else {
+                continue;
+            };
+            let ItemPhase::Approved { pr, .. } = item.phase() else {
+                continue;
+            };
+            if pr.number != question.pr {
+                continue;
+            }
+            // An item with no recorded security check has no tip of its own to compare with.
+            let same_tip = match item.security.as_ref() {
+                None => true,
+                Some(check) => judges(git.as_ref(), &check.tip, &question.tip).await?,
+            };
+            // A review of a newer tip than the refused one makes the refusal's findings stale.
+            let reviewed = item
+                .findings()
+                .and_then(|ledger| ledger.verification())
+                .and_then(|context| context.reviewed_head.as_ref());
+            let same_review = match reviewed {
+                None => true,
+                Some(head) => judges(git.as_ref(), head, &question.tip).await?,
+            };
+            if same_tip && same_review {
+                pending.push((*id, pr.clone()));
+            }
+        }
+        Ok(pending)
     }
 
     /// Sets the extra fix passes of item `id` to what `change` makes of them; returns what they were before, or `None`
@@ -480,4 +501,57 @@ impl Owner {
 fn report_stage(report: &Report) -> Option<StageName> {
     let (stage, _check) = report.findings.first()?.place.split_once('/')?;
     StageName::ALL.into_iter().find(|candidate| candidate.as_str() == stage)
+}
+
+/// Whether the approved `tip` is what the question judges: the same commit, or, when `git` is given (a before_pr_merged
+/// question), an ancestor of the merge result `judged`.
+async fn judges(git: Option<&Git>, tip: &CommitId, judged: &CommitId) -> Result<bool, OwnerError> {
+    if tip == judged {
+        return Ok(true);
+    }
+    let Some(git) = git else {
+        return Ok(false);
+    };
+    Ok(git
+        .is_ancestor(&Revision::Commit(tip.clone()), &Revision::Commit(judged.clone()))
+        .await
+        .map_err(StageTipsError::Git)
+        .map_err(OwnerError::StageTips)?)
+}
+
+impl Owner {
+    /// Git in the worktree of the task that published the pull request of a stage question, to compare its tips.
+    fn stage_tips_git(&self, publisher: &Lead) -> Result<Git, StageTipsError> {
+        let path = self.parts.store.home().worktree_dir(&publisher.repo, &publisher.task);
+        let text = path
+            .to_str()
+            .ok_or_else(|| StageTipsError::NotUtf8 { path: path.clone() })?;
+        let worktree = AbsolutePath::from_str(text).map_err(|source| StageTipsError::NotAbsolute {
+            path: path.clone(),
+            source,
+        })?;
+        Ok(self.task_git_for(&publisher.task, &worktree, &publisher.agent))
+    }
+}
+
+/// Why the tips of a stage question cannot be compared in git.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum StageTipsError {
+    /// The worktree path is not valid UTF-8, so it cannot name a git worktree.
+    #[error("the worktree {path:?} of a stage question has a path that is not UTF-8")]
+    NotUtf8 {
+        /// The worktree whose path was read.
+        path: std::path::PathBuf,
+    },
+    /// The worktree path is not absolute, so it cannot name a git worktree.
+    #[error("the worktree {path:?} of a stage question is not an absolute path")]
+    NotAbsolute {
+        /// The worktree whose path was read.
+        path: std::path::PathBuf,
+        /// Why the path is not absolute.
+        source: agent_core::config::InvalidValue,
+    },
+    /// Git refused to decide whether an approved tip is an ancestor of a merge result.
+    #[error("git cannot tell whether an approved tip is in a stage question's merge result")]
+    Git(#[from] GitError),
 }

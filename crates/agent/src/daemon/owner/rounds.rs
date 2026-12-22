@@ -31,6 +31,7 @@ pub(crate) use responses::ResponseTextError;
 mod reviewers;
 mod security;
 mod stage_questions;
+pub(crate) use stage_questions::StageTipsError;
 mod stages;
 mod stuck;
 mod verdicts;
