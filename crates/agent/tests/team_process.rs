@@ -403,6 +403,32 @@ team=$(grep -o 'team-[0-9]\\{8\\}-[0-9]\\{6\\}-[a-z0-9]\\{4\\}' .fake-prompt-1 |
     }
 
     #[test]
+    fn agent_run_refused_by_a_check_prints_its_output_and_exits_1() {
+        let mut world = World::new(&agents_with(&[("claude-1", "agent", "sleep")]));
+        configure(&world, "\n[verify]\nsandbox = false\n");
+        let rules = world.home.join("rules");
+        std::fs::create_dir_all(&rules).unwrap();
+        std::fs::write(
+            rules.join("example.toml"),
+            "[repo.stages]\nbefore_task_starts = [{ name = \"broken\", run = [\"sh\", \"-c\", \"echo broken-output; exit 3\"] }]\n",
+        )
+        .unwrap();
+        world.start();
+
+        let output = world.agent(&["run", "claude-1", "Fix the typo in the README."]);
+
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        let err = stderr(&output);
+        assert!(
+            err.contains("agent: the daemon refused the request: check broken of before_task_starts failed on "),
+            "{err}"
+        );
+        assert!(err.contains("(exit 3): "), "{err}");
+        assert!(err.contains("broken-output"), "{err}");
+        assert!(world.status().contains("no teams"), "{}", world.status());
+    }
+
+    #[test]
     fn a_member_that_is_done_wakes_the_coordinator_which_agent_status_shows() {
         let mut world = World::new(&agents_with(&[
             ("claude-1", "agent", "slowdone"),
