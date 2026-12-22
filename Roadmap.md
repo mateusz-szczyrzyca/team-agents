@@ -28,7 +28,7 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 
 ## Lifecycle stages of a task
 
-- plan: `plan-external-rules.md`, "Stage 5"; three tasks;
+- plan: `plan-external-rules.md`, "Stage 5"; three tasks, the first (the four PR stages) in `WhatsNew.md`;
 - the rules file of a project lists checks for six stages: `before_task_starts`, `before_pr_published`,
   `after_pr_published`, `before_pr_merged`, `after_pr_merged`, `before_task_closes`;
 - a `before_*` stage can stop its event; an `after_*` stage only reacts (a follow-up task, a question, a notification);
@@ -37,8 +37,7 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 
 | Task | What | State |
 |---|---|---|
-| 1 | the four PR stages run commands from `[repo.stages]` | team fog1, started 21.12 |
-| 2 | `before_task_starts`, `before_task_closes`, the *accepting* state, `## Acceptance` | after task 1 |
+| 2 | `before_task_starts`, `before_task_closes`, the *accepting* state, `## Acceptance` | next: task file being written |
 | 3 | agent and observation checks; shared devices (`[resources]`: one run at a time reaches a board such as an RP2350, through the harness); a non-Rust fixture project; a live pilot | after task 2 |
 
 # Planned
@@ -60,9 +59,9 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 
 | Group | Issues |
 |---|---|
-| Diagnostics and documentation | #386, #329, #388, #194, #195 |
+| Diagnostics and documentation | #386, #329, #388, #194, #195, #1081 |
 | Runs and takeovers | #473, #293, #201, #226, #216 |
-| Rounds | #462, #418, #407, #466, #202, #204, #454 |
+| Rounds | #462, #418, #407, #466, #202, #204, #454, #1074, #1079 |
 | Questions | #211 (two parts), #298, #199 |
 | To close after a live check | #509 (PR #693, #701), #847 (a live step check that reuses the warm build), #1007 (PR #1010: an item change gives its worker steps) |
 
