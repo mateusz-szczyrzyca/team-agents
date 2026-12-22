@@ -5,8 +5,8 @@ use serde_json::json;
 
 use super::*;
 use crate::config::StageName;
-use crate::state::fixtures::assert_refused;
 use crate::review_findings::Report;
+use crate::state::fixtures::assert_refused;
 use std::num::NonZeroU32;
 
 const COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
