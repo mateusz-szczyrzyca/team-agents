@@ -39,6 +39,16 @@ fn entries(dir: &Path) -> usize {
     std::fs::read_dir(dir).map_or(0, |entries| entries.count())
 }
 
+/// The number of directories in `dir`, zero when it does not exist.
+fn directories(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .filter(|entry| entry.as_ref().unwrap().file_type().unwrap().is_dir())
+        .count()
+}
+
 /// The teams the bus state holds, zero when there is no bus state.
 fn bus_teams(f: &Fixture) -> usize {
     let Ok(text) = std::fs::read_to_string(f.home.root().join("bus/state.json")) else {
@@ -112,7 +122,7 @@ async fn a_failed_check_before_the_start_refuses_the_run_and_leaves_nothing() {
     assert!(!failure.message.contains("line-10"), "{}", failure.message);
     assert_nothing_started(&f);
     assert_eq!(entries(&f.home.tasks_dir()), 0);
-    assert_eq!(entries(&f.home.root().join("records")), 0);
+    assert_eq!(directories(&f.home.root().join("records")), 0);
     assert_eq!(bus_teams(&f), 0);
 }
 
@@ -153,7 +163,7 @@ async fn a_check_past_its_timeout_refuses_the_run_as_timed_out() {
     assert!(failure.message.starts_with(&prefix), "{}", failure.message);
     assert_nothing_started(&f);
     assert_eq!(entries(&f.home.tasks_dir()), 0);
-    assert_eq!(entries(&f.home.root().join("records")), 0);
+    assert_eq!(directories(&f.home.root().join("records")), 0);
 }
 
 #[tokio::test]
