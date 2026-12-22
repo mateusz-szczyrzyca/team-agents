@@ -99,9 +99,10 @@ unknown key of `[repo.stages]` or of a check, a key in the wrong stage, `follow_
 `on_fail = "follow_up_task"` or the reverse, and `retry_minutes` outside 1 to 1440 are refused naming
 `rules/<repo>.toml`, the stage and the key. A stage left out has no checks. The daemon reads these keys and checks the
 `follow_up` files at its start, and acts on `before_task_starts`: `agent run` runs those checks on the tip of the local
-base branch before creating anything, and a failed or timed-out check without `wait = true` refuses the run with its
-name, outcome, commit and last lines of output. It does not act on `before_task_closes`, `wait`, `on_fail`, `follow_up`,
-`retry_minutes` or `task_checks` yet; they take effect when their items merge. The `before_pr_published` checks run inside every gate after `[repo] gate` passes, in the same verification
+base branch before creating anything, and a failed or timed-out check refuses the run with its name, outcome, commit
+and last lines of output (`wait = true` is not acted on yet; until then every failure refuses). It does not act on
+`before_task_closes`, `wait`, `on_fail`, `follow_up`, `retry_minutes` or `task_checks` yet; they take effect when
+their items merge. The `before_pr_published` checks run inside every gate after `[repo] gate` passes, in the same verification
 checkout, each with its own `timeout_minutes`; the first failed or timed-out check fails the gate and is named in its
 summary, and a gate asked again with other checks is not reused. The `after_pr_merged` checks run right after the
 harness merges a pull request, on the merge commit, in one verification checkout of their own, with the gate's
