@@ -456,9 +456,8 @@ pub(in crate::daemon::owner) enum PublishError {
     #[error("the notification is not valid")]
     Notification(#[from] InvalidNotification),
     /// A notice whose text belongs to the team catalog was asked for from the autopilot catalog.
-    #[cfg_attr(not(test), expect(dead_code, reason = "frozen notice test refuses autopilot"))]
     #[error("the notice {0:?} has no autopilot text")]
-    NoticeCatalog(AcceptanceNotice),
+    NoticeCatalog(AutopilotNotice),
     /// A text of the checks before a review cannot be made.
     #[error("cannot make a text of the checks before a review")]
     Checks(#[from] ChecksTextError),
@@ -577,31 +576,11 @@ pub(super) enum AutopilotNotice {
     Merged,
     /// A stage check after the merge failed or timed out.
     StageFailed,
-}
-
-/// A `before_task_closes` check of a finished team failed or timed out, rendered from the team catalog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct AcceptanceNotice(NoticeKind);
-
-impl AcceptanceNotice {
-    /// The notification kind for this notice.
-    #[must_use]
-    pub(super) const fn kind(self) -> NoticeKind {
-        self.0
-    }
-
-    /// Refuses the autopilot catalog: the acceptance text belongs to the team catalog.
-    #[cfg_attr(not(test), expect(dead_code, reason = "frozen notice test refuses autopilot"))]
-    fn render(self, _: &AutopilotPrompts, _: &Variables, _: &NoticeContext<'_>) -> Result<Notification, PublishError> {
-        Err(PublishError::NoticeCatalog(self))
-    }
+    /// A `before_task_closes` check of a finished team failed or timed out; rendered from the team catalog.
+    AcceptanceFailed,
 }
 
 impl AutopilotNotice {
-    /// The acceptance failure notice, named on `AutopilotNotice` for the frozen notice mapping test.
-    #[expect(non_upper_case_globals, reason = "the frozen notice test names it")]
-    pub(super) const AcceptanceFailed: AcceptanceNotice = AcceptanceNotice(NoticeKind::Failed);
-
     /// The prompt template for this notice.
     #[must_use]
     pub(super) const fn prompt(self) -> AutopilotPrompt {
@@ -626,7 +605,7 @@ impl AutopilotNotice {
             Self::MergeFailed => AutopilotPrompt::NoticeMergeFailed,
             Self::GithubRefused => AutopilotPrompt::NoticeGithubRefused,
             Self::Merged => AutopilotPrompt::NoticeMerged,
-            Self::StageFailed => AutopilotPrompt::NoticeStageFailed,
+            Self::StageFailed | Self::AcceptanceFailed => AutopilotPrompt::NoticeStageFailed,
         }
     }
 
@@ -646,7 +625,7 @@ impl AutopilotNotice {
             Self::Approved => NoticeKind::Approved,
             Self::MergeFailed => NoticeKind::MergeFailed,
             Self::Merged => NoticeKind::Merged,
-            Self::StageFailed => NoticeKind::Failed,
+            Self::StageFailed | Self::AcceptanceFailed => NoticeKind::Failed,
         }
     }
 
@@ -660,6 +639,9 @@ impl AutopilotNotice {
         values: &Variables,
         context: &NoticeContext<'_>,
     ) -> Result<Notification, PublishError> {
+        if self == Self::AcceptanceFailed {
+            return Err(PublishError::NoticeCatalog(self));
+        }
         let rendered = texts.render(self.prompt(), values)?;
         Ok(layout_notification(self.kind(), context, &rendered)?)
     }
