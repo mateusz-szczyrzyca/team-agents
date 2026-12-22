@@ -174,18 +174,23 @@ impl TakenIds {
     pub(in crate::daemon) fn of(state: &State) -> Self {
         let mut taken = Self::default();
         for team in state.teams() {
-            taken.teams.insert(team.id().clone());
-            for (_, member) in team.crew().roster() {
-                taken.tasks.insert(member.task().clone());
-            }
-            for reviewer in team.reviewers() {
-                taken.tasks.insert(reviewer.task().clone());
-            }
-            for round in team.rounds() {
-                taken.rounds.insert(round.id().clone());
-            }
+            taken.insert_team(team);
         }
         taken
+    }
+
+    /// Adds every team, task and round ID of `team`.
+    pub(in crate::daemon) fn insert_team(&mut self, team: &Team) {
+        self.teams.insert(team.id().clone());
+        for (_, member) in team.crew().roster() {
+            self.tasks.insert(member.task().clone());
+        }
+        for reviewer in team.reviewers() {
+            self.tasks.insert(reviewer.task().clone());
+        }
+        for round in team.rounds() {
+            self.rounds.insert(round.id().clone());
+        }
     }
 }
 

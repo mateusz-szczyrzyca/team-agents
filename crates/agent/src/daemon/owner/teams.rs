@@ -14,7 +14,7 @@ use std::num::NonZeroU32;
 use std::str::FromStr;
 
 use agent_core::cli::{McpServerKind, RunMode};
-use agent_core::config::{AbsolutePath, CommandLine, Config, PublicationMode};
+use agent_core::config::{AbsolutePath, CommandLine, Config, PublicationMode, StageCheck, StageName};
 use agent_core::decide::account_hold::held_until;
 use agent_core::decide::account_slot::{AccountSlot, slot_of};
 use agent_core::decide::assign::first_free_worker;
@@ -27,7 +27,7 @@ use agent_core::kinds::{Role, Tier};
 use agent_core::log::LogEvent;
 use agent_core::plan::PLAN_FILE;
 use agent_core::protocol::{EventKind, Failure, FailureKind, Reply, RunRequest};
-use agent_core::state::{CommitId, ItemPhase, RunEnd, Team, Timestamp};
+use agent_core::state::{CommitId, ItemPhase, RunEnd, StageCheckOutcome, StageCheckRecord, Team, Timestamp};
 use agent_core::status::{ItemStatus, RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{
     AgentBus, AgentBusError, DelegationRequest, DelegationStatus, DelegationUpdate, FailureClass, MemberState,
@@ -45,11 +45,14 @@ use agent_runtime::run::keep_out_of_git_with_git;
 use agent_runtime::run::{RunJob, RunVerdict};
 use agent_runtime::team_prompts::TeamPrompts;
 use serde_json::json;
+use tokio::sync::oneshot;
 use tracing::Instrument;
 
 use super::round_state;
+use super::stage_output::read_log_tail;
 use super::wakes::Wake;
 use super::{Located, Outcome, Owner, OwnerError};
+use crate::daemon::gate::{QUEUE, RunAgain, StageCheckJob, StageJob, StageNotQueued};
 use crate::daemon::team::WorkerEnd;
 use crate::daemon::team::{
     Assigned, BusJob, BusNotice, FormError, Formed, NoticeRenderError, RequestOutcome, TakenIds, Why, Workspace,
@@ -133,6 +136,35 @@ enum Taken {
     Held,
     /// There is no request, or the bus cannot say now.
     Nothing,
+}
+
+/// A run whose `before_task_starts` checks are still running.
+#[derive(Debug)]
+pub(in crate::daemon::owner) struct PendingRun {
+    /// The request whose team waits for its checks.
+    request: RunRequest,
+    /// The formed team and workspaces, not yet in the state.
+    formed: Formed,
+    /// Where the client's answer goes when the checks end.
+    reply: oneshot::Sender<Result<Reply, Failure>>,
+}
+
+/// The answer of a `before_task_starts` stage job, with the lead task whose pending run it belongs to.
+#[derive(Debug)]
+pub(in crate::daemon::owner) struct StartCheckAnswer {
+    /// The formed lead task of the pending run.
+    task: TaskId,
+    /// The stage job's answer: the records or its failure.
+    result: Result<Vec<StageCheckRecord>, Failure>,
+}
+
+/// The runs waiting for their `before_task_starts` checks, boxed in the owner to keep its lifecycle futures compact.
+#[derive(Debug, Default)]
+pub(in crate::daemon::owner) struct StartChecks {
+    /// Runs waiting for their checks, by their formed lead task.
+    pub(in crate::daemon::owner) pending: BTreeMap<TaskId, PendingRun>,
+    /// The answers of the start-check stage jobs.
+    pub(in crate::daemon::owner) answers: tokio::task::JoinSet<StartCheckAnswer>,
 }
 
 /// What one look at a team changed in the state.
@@ -257,41 +289,282 @@ impl Owner {
         })
     }
 
-    /// Forms a roster avoiding task and team IDs already present in the state.
+    /// The IDs a run request must avoid: those in the state and those of the runs waiting for their start checks.
+    fn taken_for_run(&self) -> TakenIds {
+        let mut taken = TakenIds::of(&self.parts.state);
+        for pending in self.shift_tracking.start_checks.pending.values() {
+            taken.insert_team(&pending.formed.team);
+        }
+        taken
+    }
+
+    /// Forms a roster avoiding task and team IDs already present in the state and in pending runs.
     ///
     /// # Errors
     /// Returns the existing run refusal when the requested roster cannot be formed.
     fn form_for_run(&mut self, request: &RunRequest) -> Result<Formed, Failure> {
+        let taken = self.taken_for_run();
         form_avoiding(
             request,
             &self.parts.settings.config,
             self.parts.store.home(),
             &self.parts.clock,
             &mut self.parts.rng,
-            &TakenIds::of(&self.parts.state),
+            &taken,
         )
         .map_err(|refusal| refusal_of(&refusal))
     }
 
-    /// Forms and starts the team `request` asks for; the answer is the refusal when it cannot be started.
+    /// Forms and starts the team `request` asks for, or keeps it pending while the repository's `before_task_starts`
+    /// checks run; `reply` is answered with the start or the refusal.
     ///
     /// # Errors
     /// [`OwnerError`] when the state cannot be saved.
-    pub(super) async fn run_request(&mut self, request: RunRequest) -> Result<Result<Reply, Failure>, OwnerError> {
+    pub(super) async fn run_request(
+        &mut self,
+        request: RunRequest,
+        reply: oneshot::Sender<Result<Reply, Failure>>,
+    ) -> Result<(), OwnerError> {
         if let Err(refusal) = self.check_disk_for_run() {
-            return Ok(Err(refusal));
+            super::deliver_answer(reply, Err(refusal));
+            return Ok(());
         }
         let mut formed = match self.form_for_run(&request) {
             Ok(formed) => formed,
-            Err(refusal) => return Ok(Err(refusal)),
+            Err(refusal) => {
+                super::deliver_answer(reply, Err(refusal));
+                return Ok(());
+            }
         };
         let now = Timestamp::now(&self.parts.clock)?;
         if let Err(refusal) = self.check_holds_for_run(&formed, now) {
-            return Ok(Err(refusal));
+            super::deliver_answer(reply, Err(refusal));
+            return Ok(());
         }
         if let Err(refusal) = self.preflight_base(&request, &mut formed).await {
-            return Ok(Err(refusal));
+            super::deliver_answer(reply, Err(refusal));
+            return Ok(());
         }
+        let configured = self
+            .parts
+            .settings
+            .config
+            .repository_config(&request.repo)
+            .unwrap_or(&self.parts.settings.config);
+        let checks = match configured.repo(&request.repo) {
+            Some(repo) => repo.stages().checks(StageName::BeforeTaskStarts).to_vec(),
+            None => Vec::new(),
+        };
+        if checks.is_empty() {
+            let answer = self.start_formed_run(&request, formed).await?;
+            super::deliver_answer(reply, answer);
+            return Ok(());
+        }
+        self.start_checked_run(request, formed, &checks, reply).await
+    }
+
+    /// Enqueues the `before_task_starts` stage job for `formed` and keeps the run pending until it answers.
+    async fn start_checked_run(
+        &mut self,
+        request: RunRequest,
+        formed: Formed,
+        checks: &[StageCheck],
+        reply: oneshot::Sender<Result<Reply, Failure>>,
+    ) -> Result<(), OwnerError> {
+        let Some(lead) = formed.workspaces.first() else {
+            super::deliver_answer(reply, Err(internal("the team has no task")));
+            return Ok(());
+        };
+        let lead_task = lead.task.clone();
+        let commit = match self.checkout_base_tip(&request, &formed).await {
+            Ok(commit) => commit,
+            Err(failure) => {
+                super::deliver_answer(reply, Err(failure));
+                return Ok(());
+            }
+        };
+        let Some(queue) = self.gate.clone() else {
+            super::deliver_answer(
+                reply,
+                Err(Failure {
+                    kind: FailureKind::Internal,
+                    message: "this daemon runs without a gate service: it cannot run the before_task_starts checks"
+                        .to_owned(),
+                }),
+            );
+            return Ok(());
+        };
+        let checks = checks
+            .iter()
+            .map(|check| StageCheckJob {
+                name: check.name().clone(),
+                run: check.run().clone(),
+                timeout: check.timeout().as_duration(),
+            })
+            .collect();
+        let (service_reply, answer) = oneshot::channel();
+        let job = StageJob {
+            task: lead_task.clone(),
+            team: formed.team.id().clone(),
+            source: request.checkout.clone(),
+            stage: StageName::BeforeTaskStarts,
+            commit,
+            checks,
+            again: RunAgain::Failed,
+            cancel: self.shutdown.child_token(),
+            reply: service_reply,
+        };
+        if let Err(refused) = queue.enqueue_stage(job) {
+            let failure = match refused {
+                StageNotQueued::Full => Failure {
+                    kind: FailureKind::Refused,
+                    message: format!("the stage queue is full: {QUEUE} stage jobs are waiting; ask again later"),
+                },
+                StageNotQueued::Stopped => Failure {
+                    kind: FailureKind::Internal,
+                    message: "the daemon is shutting down".to_owned(),
+                },
+                StageNotQueued::Unavailable => Failure {
+                    kind: FailureKind::Internal,
+                    message: "this daemon runs without a gate service: it cannot run the before_task_starts checks"
+                        .to_owned(),
+                },
+            };
+            super::deliver_answer(reply, Err(failure));
+            return Ok(());
+        }
+        self.shift_tracking
+            .start_checks
+            .pending
+            .insert(lead_task.clone(), PendingRun { request, formed, reply });
+        self.shift_tracking.start_checks.answers.spawn(async move {
+            let result = match answer.await {
+                Ok(result) => result,
+                Err(error) => Err(Failure {
+                    kind: FailureKind::Internal,
+                    message: format!("the stage service ended without an answer: {error}"),
+                }),
+            };
+            StartCheckAnswer {
+                task: lead_task,
+                result,
+            }
+        });
+        Ok(())
+    }
+
+    /// The local base tip the worktrees start from.
+    async fn checkout_base_tip(&self, request: &RunRequest, formed: &Formed) -> Result<CommitId, Failure> {
+        let Some(lead) = formed.workspaces.first() else {
+            return Err(internal("the team has no task"));
+        };
+        let git = checkout_git(&self.task_git, &self.parts.settings.config, request, &lead.agent);
+        match git.branch_tip(&formed.base).await {
+            Ok(Some(commit)) => Ok(commit),
+            Ok(None) => Err(Failure {
+                kind: FailureKind::Invalid,
+                message: format!(
+                    "the base branch {} is not in the checkout {}: the worktrees start from it",
+                    formed.base,
+                    request.checkout.as_path().display()
+                ),
+            }),
+            Err(error) => Err(git_failure("cannot look at the base branch of the checkout", &error)),
+        }
+    }
+
+    /// Finishes the pending run whose `before_task_starts` stage job answered: starts the team when every check passed,
+    /// or refuses the run and removes what the stage job wrote.
+    pub(in crate::daemon::owner) async fn start_check_done(
+        &mut self,
+        joined: Result<(tokio::task::Id, StartCheckAnswer), tokio::task::JoinError>,
+    ) -> Result<(), OwnerError> {
+        let (_, StartCheckAnswer { task, result }) = joined.map_err(OwnerError::StageAnswer)?;
+        let Some(pending) = self.shift_tracking.start_checks.pending.remove(&task) else {
+            return Ok(());
+        };
+        if self.shutdown.is_cancelled() {
+            return Ok(());
+        }
+        let records = match result {
+            Ok(records) => records,
+            Err(failure) => {
+                self.remove_start_task_dirs(&task).await;
+                super::deliver_answer(pending.reply, Err(failure));
+                return Ok(());
+            }
+        };
+        if let Some(failed) = records
+            .iter()
+            .find(|record| record.outcome != StageCheckOutcome::Passed)
+        {
+            let failure = self.start_check_refusal(failed).await;
+            self.remove_start_task_dirs(&task).await;
+            super::deliver_answer(pending.reply, Err(failure));
+            return Ok(());
+        }
+        let answer = self.start_formed_run(&pending.request, pending.formed).await?;
+        if answer.is_err() {
+            self.remove_start_task_dirs(&task).await;
+        }
+        super::deliver_answer(pending.reply, answer);
+        Ok(())
+    }
+
+    /// The refusal of a failed or timed-out `before_task_starts` check, quoting the last lines of its log.
+    async fn start_check_refusal(&self, record: &StageCheckRecord) -> Failure {
+        let tail = match read_log_tail(record.log.as_path()).await {
+            Ok(tail) => tail,
+            Err(error) => {
+                tracing::warn!(
+                    event = LogEvent::GateLogCopyFailed.as_str(),
+                    path = %record.log.as_path().display(),
+                    error = %error,
+                    "the log of a failed start check cannot be read; its refusal has no output"
+                );
+                format!("(the log {} cannot be read: {error})", record.log.as_path().display())
+            }
+        };
+        let short: String = record.commit.as_str().chars().take(7).collect();
+        let exit = match record.exit_code {
+            Some(code) => format!(" (exit {code})"),
+            None => String::new(),
+        };
+        Failure {
+            kind: FailureKind::Refused,
+            message: format!(
+                "check {} of {} {} on {short}{exit}: {tail}",
+                record.check.as_str(),
+                record.stage.as_str(),
+                record.outcome.as_str(),
+            ),
+        }
+    }
+
+    /// Removes the task's `records/<task>/` and `tasks/<task>/` directories made by a start check whose run is refused.
+    async fn remove_start_task_dirs(&self, task: &TaskId) {
+        let home = self.parts.store.home();
+        for dir in [home.records_dir(task), home.task_dir(task)] {
+            match tokio::fs::remove_dir_all(&dir).await {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => tracing::error!(
+                    event = LogEvent::TeamNotStarted.as_str(),
+                    task = %task,
+                    path = %dir.display(),
+                    error = %error,
+                    "a directory of a refused start cannot be removed"
+                ),
+            }
+        }
+    }
+
+    /// Starts the formed team and answers the request.
+    async fn start_formed_run(
+        &mut self,
+        request: &RunRequest,
+        formed: Formed,
+    ) -> Result<Result<Reply, Failure>, OwnerError> {
         let shared = shared_agents(&formed.team, self.parts.state.teams());
         let team_span = tracing::debug_span!("team", team = %formed.team.id());
         // The team goes into a copy of the state first: a team the state refuses leaves nothing behind, and the state the
@@ -305,7 +578,7 @@ impl Owner {
             ))));
         }
         if let Err(failure) = self
-            .make_workspaces(&request, &formed)
+            .make_workspaces(request, &formed)
             .instrument(team_span.clone())
             .await
         {
@@ -320,7 +593,7 @@ impl Owner {
                 error = %error_chain(&error),
                 "the team cannot be created on the bus"
             );
-            self.remove_workspaces(&request, &formed.workspaces)
+            self.remove_workspaces(request, &formed.workspaces)
                 .instrument(team_span.clone())
                 .await;
             return Ok(Err(Failure {
@@ -344,7 +617,7 @@ impl Owner {
                     &error_chain(&error),
                     "the events of the new team cannot be made: the team is not started",
                 );
-                self.undo_start(&request, &formed).instrument(team_span.clone()).await;
+                self.undo_start(request, &formed).instrument(team_span.clone()).await;
                 return Ok(Err(internal(&format!(
                     "the new team has no round for an item it started: {}",
                     error_chain(&error)
@@ -358,7 +631,7 @@ impl Owner {
                 error = %error_chain(&error),
                 "the state with the new team cannot be saved: the team is not started"
             );
-            self.undo_start(&request, &formed).instrument(team_span.clone()).await;
+            self.undo_start(request, &formed).instrument(team_span.clone()).await;
             return Ok(Err(internal(&format!(
                 "cannot save the state with the new team: {}",
                 error_chain(&error)
@@ -366,7 +639,7 @@ impl Owner {
         }
         self.parts.state = next;
         log_initial_lifecycle(&formed);
-        self.record_team_start(&request, &id);
+        self.record_team_start(request, &id);
         self.publish_team_started(&id, &tasks, started)?;
         Ok(Ok(Reply::Started {
             team: id,
@@ -436,20 +709,7 @@ impl Owner {
             return Err(internal("the team has no task"));
         };
         let git = checkout_git(&self.task_git, &self.parts.settings.config, request, &lead.agent);
-        match git.branch_tip(&formed.base).await {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                return Err(Failure {
-                    kind: FailureKind::Invalid,
-                    message: format!(
-                        "the base branch {} is not in the checkout {}: the worktrees start from it",
-                        formed.base,
-                        request.checkout.as_path().display()
-                    ),
-                });
-            }
-            Err(error) => return Err(git_failure("cannot look at the base branch of the checkout", &error)),
-        }
+        self.checkout_base_tip(request, formed).await?;
         let mut made: Vec<Workspace> = Vec::new();
         for workspace in &formed.workspaces {
             let branch = WorktreeBranch::New {
