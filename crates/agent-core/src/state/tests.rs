@@ -180,6 +180,16 @@ fn a_human_accepted_team_reads_and_writes_its_acceptance() {
 }
 
 #[test]
+fn human_acceptance_is_written_with_the_human_marker() {
+    let acceptance = super::Acceptance::Accepted {
+        at: super::fixtures::at(10),
+        by: super::AcceptanceBy::Human,
+    };
+    let json = serde_json::to_value(&acceptance).unwrap();
+    assert_eq!(json["by"], serde_json::json!("human"));
+}
+
+#[test]
 fn outage_recording_keeps_the_newest_fifty_intervals_in_order() {
     let mut state = State::new();
     let expected: Vec<_> = (0..55)
