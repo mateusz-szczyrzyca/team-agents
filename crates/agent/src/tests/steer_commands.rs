@@ -895,6 +895,26 @@ async fn add_to_an_older_daemon_says_to_restart() {
     assert_eq!(out, "");
 }
 
+#[tokio::test]
+async fn agent_accept_prints_the_team_it_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let team = team_id(1);
+    let team_for_daemon = team.clone();
+    let daemon = FakeDaemon::serve(&dir.path().join("agent.sock"), move |request| match &request.command {
+        Request::Accept(accept) => {
+            assert_eq!(accept.team, team_for_daemon);
+            line(request, Reply::Accepted { team: team_for_daemon.clone() })
+        }
+        other => panic!("unexpected command: {other:?}"),
+    });
+
+    let (result, out) = steer(&environment(&dir), &["accept", team.as_str()]).await;
+
+    result.unwrap();
+    assert_eq!(out, format!("accepted {team}: done\n"));
+    assert_eq!(daemon.requests().len(), 1);
+}
+
 #[test]
 fn add_with_a_task_id_instead_of_a_round_is_refused_by_the_parser() {
     let dir = tempfile::tempdir().unwrap();
