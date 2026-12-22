@@ -203,7 +203,7 @@ mod tests;
 
 /// A question the human answers at the fix-pass limit of a failed `after_pr_published` check, kept in `stage-questions.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "StageQuestionFields")]
 pub struct StageQuestion {
     /// The number of the question in the lead task's question file.
     pub number: NonZeroU32,
@@ -219,6 +219,59 @@ pub struct StageQuestion {
     pub state: StageQuestionState,
     /// Whether the answer has been applied: a refusal has started its fix pass, so a restart does not start it again.
     pub applied: bool,
+}
+
+/// The fields of a [`StageQuestion`] as they are read from `stage-questions.json`, before their combination is checked.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StageQuestionFields {
+    /// The number of the question in the lead task's question file.
+    number: NonZeroU32,
+    /// The approved tip whose failed checks the question judges.
+    tip: CommitId,
+    /// The pull request the items are approved in.
+    pr: PrNumber,
+    /// The approved items of the pull request; one answer applies to all of them.
+    items: Vec<ItemId>,
+    /// The findings of the failed checks: a refusal starts a fix pass with them.
+    report: Report,
+    /// Whether the human has answered, and how.
+    state: StageQuestionState,
+    /// Whether the answer has been applied.
+    applied: bool,
+}
+
+/// A stored stage question whose fields cannot be a state of the daemon.
+#[derive(Debug, thiserror::Error)]
+pub enum StageQuestionError {
+    /// The question still waits for its answer, so no answer can have been applied to it.
+    #[error("stage question {number} is waiting for an answer but marked as applied")]
+    AppliedWhileWaiting {
+        /// The number of the question in the lead task's question file.
+        number: NonZeroU32,
+    },
+}
+
+impl TryFrom<StageQuestionFields> for StageQuestion {
+    type Error = StageQuestionError;
+
+    /// Rejects the pair "waiting, applied": the daemon marks a question applied only after its answer.
+    fn try_from(fields: StageQuestionFields) -> Result<Self, Self::Error> {
+        if fields.state == StageQuestionState::Waiting && fields.applied {
+            return Err(StageQuestionError::AppliedWhileWaiting {
+                number: fields.number,
+            });
+        }
+        Ok(Self {
+            number: fields.number,
+            tip: fields.tip,
+            pr: fields.pr,
+            items: fields.items,
+            report: fields.report,
+            state: fields.state,
+            applied: fields.applied,
+        })
+    }
 }
 
 /// The state of a [`StageQuestion`]: one variant at a time, so an answer cannot be given twice.
