@@ -30,6 +30,7 @@ pub(crate) use opinions::OpinionDaemonError;
 pub(crate) use responses::ResponseTextError;
 mod reviewers;
 mod security;
+mod stage_questions;
 mod stages;
 mod stuck;
 mod verdicts;
@@ -191,6 +192,11 @@ pub(super) struct PullWatch {
     pub(super) stage_runs: HashSet<(TaskId, StageName, CommitId)>,
     /// The task and approved tips whose hold at the fix-pass limit was already logged, so it is logged once per tip.
     pub(super) stage_limit_warned: HashSet<(TaskId, CommitId)>,
+    /// The task and tips whose stage question was held because the stage questions file is full, so it is logged once
+    /// per tip.
+    pub(super) stage_file_full_warned: HashSet<(TaskId, CommitId)>,
+    /// The stage questions asked of each lead task, in its file: a question waits for the human, or holds its answer.
+    pub(super) stage_questions: HashMap<TaskId, Vec<agent_core::state::StageQuestion>>,
 }
 
 impl PullWatch {
@@ -1605,3 +1611,6 @@ mod stages_after_merge_tests;
 #[cfg(test)]
 #[path = "rounds/tests/stages_publish.rs"]
 mod stages_publish_tests;
+#[cfg(test)]
+#[path = "rounds/tests/stages_question.rs"]
+mod stages_question_tests;

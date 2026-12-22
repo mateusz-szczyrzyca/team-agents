@@ -19,7 +19,7 @@ use agent_core::protocol::{EventKind, Failure, FailureKind};
 use agent_core::review_findings::{Finding, Report, Severity};
 use agent_core::state::{
     CommitId, Completion, ItemPhase, PrNumber, PullRequest, Review, ReviewOutcome, StageCheckOutcome, StageCheckRecord,
-    Team, Timestamp,
+    StageQuestionState, Team, Timestamp,
 };
 use agent_core::status::{ItemStatus, ReviewVerdict};
 use agent_runtime::history::Reader;
@@ -81,12 +81,13 @@ pub(in crate::daemon::owner) struct StageAnswer {
 
 /// What came of sending an approved item back to fix a failed stage check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StageSendBack {
+pub(super) enum StageSendBack {
     /// The item went back to its team as a new fix pass.
     Started,
-    /// The item cannot go back to fix: its fix passes are spent, or no member of the team can take the fix pass. The
-    /// merge waits either way, and the log says which.
+    /// The item cannot go back to fix: its fix passes are spent. The human is asked then.
     Limit,
+    /// No member of the team can take the fix pass. The merge waits, and the human is not asked.
+    NoMember,
 }
 
 /// How many bytes from the end of a failed check's log its finding reads.
@@ -94,6 +95,24 @@ const STAGE_LOG_TAIL_BYTES: u64 = 64 * 1024;
 
 /// How many of the newest lines of a failed check's log the finding shows.
 const STAGE_LOG_TAIL_LINES: usize = 30;
+
+/// How many characters of one line of a failed check's log the finding keeps. The stage question record stores every
+/// finding as JSON, where a control byte takes six bytes: a longer line would let a few checks outgrow the file limit.
+const STAGE_LOG_LINE_CHARS: usize = 128;
+
+/// Makes one line of a check's output safe to keep in a finding: a control character other than a tab becomes
+/// U+FFFD, and a line longer than [`STAGE_LOG_LINE_CHARS`] is cut and marked.
+fn bounded_line(line: &str) -> String {
+    let mut kept: String = line
+        .chars()
+        .map(|c| if c.is_control() && c != '\t' { '\u{FFFD}' } else { c })
+        .take(STAGE_LOG_LINE_CHARS)
+        .collect();
+    if line.chars().count() > STAGE_LOG_LINE_CHARS {
+        kept.push_str(" (line cut)");
+    }
+    kept
+}
 
 /// Reads at most the last [`STAGE_LOG_TAIL_LINES`] lines of the log at `path`, from at most its last
 /// [`STAGE_LOG_TAIL_BYTES`] bytes; a cut start is marked.
@@ -123,10 +142,15 @@ async fn read_log_tail(path: &Path) -> std::io::Result<String> {
     };
     // A byte that is not UTF-8 becomes U+FFFD: the fixer still gets the lines, which a strict decode would drop.
     let body = String::from_utf8_lossy(whole);
-    let mut lines: Vec<&str> = body.lines().rev().take(STAGE_LOG_TAIL_LINES).collect();
+    let mut lines: Vec<String> = body
+        .lines()
+        .rev()
+        .take(STAGE_LOG_TAIL_LINES)
+        .map(bounded_line)
+        .collect();
     lines.reverse();
     if truncated {
-        lines.insert(0, "(earlier log lines omitted)");
+        lines.insert(0, "(earlier log lines omitted)".to_owned());
     }
     Ok(lines.join("\n"))
 }
@@ -479,6 +503,15 @@ impl Owner {
         if failed.is_empty() {
             return Ok(true);
         }
+        if let Some(question) = self.stage_question_at(&lead.task, &tip).cloned() {
+            // A refusal whose items did not all go back is applied again here, until they have.
+            if question.state == StageQuestionState::Refused && !question.applied {
+                let located = self.locate(&lead.task)?;
+                let applied = self.apply_stage_answer(&located, &lead.task, question.clone()).await;
+                self.held_when_file_full(&lead.task, &tip, applied)?;
+            }
+            return Ok(question.state == StageQuestionState::Allowed);
+        }
         let site = Site { pulls, team, lead };
         self.send_back_stage_failures(&site, pr, items, &tip, &failed, look)
             .await?;
@@ -528,7 +561,7 @@ impl Owner {
             findings,
             answers: Vec::new(),
         };
-        let (started, waiting) = self.send_back_stage_items(team, lead, pr, items, &report)?;
+        let (started, held) = self.send_back_stage_items(team, lead, pr, items, &report)?;
         if !started.is_empty() {
             look.changed = true;
             for id in started {
@@ -543,29 +576,36 @@ impl Owner {
             self.look_at(team);
             return Ok(());
         }
-        if waiting {
-            self.note_stage_limit_held(team, lead, pr, tip, failed);
+        match held {
+            Some(StageSendBack::Limit) => {
+                self.ask_stage_question(site, pr, items, tip, failed, &report).await?;
+                self.note_stage_limit_held(team, lead, pr, tip, failed);
+            }
+            Some(StageSendBack::NoMember) => self.note_stage_limit_held(team, lead, pr, tip, failed),
+            Some(StageSendBack::Started) | None => {}
         }
         Ok(())
     }
 
-    /// Sends the approved items `items` back to fix `report`; returns the started items and whether any waits.
-    fn send_back_stage_items(
+    /// Sends the approved items `items` back to fix `report`; returns the started items and the outcome that held
+    /// the others, the fix-pass limit before no member.
+    pub(super) fn send_back_stage_items(
         &mut self,
         team: &TeamId,
         lead: &Lead,
         pr: &PullRequest,
         items: &[ItemId],
         report: &Report,
-    ) -> Result<(Vec<ItemId>, bool), OwnerError> {
-        let (mut started, mut waiting) = (Vec::new(), false);
+    ) -> Result<(Vec<ItemId>, Option<StageSendBack>), OwnerError> {
+        let (mut started, mut held) = (Vec::new(), None);
         for id in items {
             match self.send_back_for_stage(team, *id, lead, pr, report)? {
                 StageSendBack::Started => started.push(*id),
-                StageSendBack::Limit => waiting = true,
+                StageSendBack::Limit => held = Some(StageSendBack::Limit),
+                StageSendBack::NoMember => held = held.or(Some(StageSendBack::NoMember)),
             }
         }
-        Ok((started, waiting))
+        Ok((started, held))
     }
 
     /// Logs once for each task and approved tip that its failed `after_pr_published` checks hold the merge at the
@@ -601,7 +641,7 @@ impl Owner {
     }
 
     /// Sends the approved item `id` back to fix `report` as a review of `lead`'s task by the stage.
-    fn send_back_for_stage(
+    pub(super) fn send_back_for_stage(
         &mut self,
         team: &TeamId,
         id: ItemId,
@@ -622,7 +662,7 @@ impl Owner {
             return Ok(StageSendBack::Limit);
         }
         let Some((assignee, branch)) = self.fix_assignment(team, id, pr)? else {
-            return Ok(StageSendBack::Limit);
+            return Ok(StageSendBack::NoMember);
         };
         let review = Review {
             reviewer: "stage".parse()?,

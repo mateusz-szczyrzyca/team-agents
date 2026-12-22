@@ -715,6 +715,7 @@ Removing a task removes its protected records too.
   a `clean` tree is a pass of `head`. The previous record, in the same format, is retained in optional
   `records/<task>/gate-previous.json` before replacing the latest record. This lets descriptions disclose a pass
   after a failure at the same commit. An older task directory without it reads as before.
+- **The stage questions** — `records/<task>/stage-questions.json`, written by the daemon only: a JSON list of `{"number","tip","pr","items","report","state","applied"}` for the questions asked of the lead at the fix-pass limit of a failed `after_pr_published` check; `state` is `waiting`, `allowed` or `refused`, and `applied` is `true` once the answer has taken effect (a refusal has started its fix pass).
 - **The results of the stage checks** — `records/<task>/stages.json`, the list of the **stage check records** of a task, written by the daemon only: a JSON list of `{"stage","check","commit","outcome","exit_code","log","finished_at"}`, where `stage` is one of `before_pr_published`, `after_pr_published`, `before_pr_merged` and `after_pr_merged`,
   `outcome` is `passed`, `failed` or `timed_out`, `exit_code` is 0 when passed, the non-zero code when failed and absent when timed out, `log` is the absolute path of the output file and `finished_at` is when it ended.
   A pair of `outcome` and `exit_code` that cannot both be true is refused, and the file is written through a temporary file and renamed; a list over the 1 MiB read limit is refused before the previous list is touched.

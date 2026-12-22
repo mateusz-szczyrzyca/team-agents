@@ -864,16 +864,20 @@ impl Owner {
             via,
         });
         let security_item = self.security_question_item(&open.located.team, task, open.number);
+        let stage_question = self.stage_question_waits(task, open.number);
         let applied = self.apply_plan_answer(task, open.number, file)?;
         let settled_done = matches!(applied, PlanApplied::GoOn { done: true });
         if settled_done {
             self.settle_plan_answer_done(task, &open.located, &mut events)?;
+        } else if stage_question {
+            self.wait_after_stage_answer(task, &open.located, &mut events)?;
         } else {
             let (next, cause) = self.after_answer_with_cause(task, &open.located, open.number, file)?;
             self.move_after_answer(task, &open.located, next, cause, &mut events)?;
         }
         self.unwatch_task(task);
         self.commit(task, &open.located, now, events, None).await?;
+        self.settle_stage_answer(&open.located, task, open.number, file).await?;
         if let Some(id) = security_item {
             self.send_back_refused_check(&open.located, id, now).await?;
         }
