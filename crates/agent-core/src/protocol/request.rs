@@ -275,6 +275,7 @@ pub struct RemoveRequest {
 
 /// `accept`: accept a finished team whose closing checks are still accepting, and close it as done.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AcceptRequest {
     /// The accepting team to close.
     pub team: TeamId,
