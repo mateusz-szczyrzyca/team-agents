@@ -132,6 +132,29 @@ impl Owner {
         self.commit(task, &located, now, events, notice).await
     }
 
+    /// Whether the question `number` of `task` is a stage question still waiting for its answer.
+    pub(in crate::daemon::owner) fn stage_question_waits(&self, task: &TaskId, number: NonZeroU32) -> bool {
+        self.stage_question_numbered(task, number)
+            .is_some_and(|question| question.state == StageQuestionState::Waiting)
+    }
+
+    /// Returns the lead that was asked a stage question to waiting, with no run: the answer is applied by the team's
+    /// next look, the way a lead's run that ended waits for its item. Goes through `Queued` and `Running` in one step
+    /// (the table has no `Questions -> Waiting`), so that the scheduler never sees the queued lead.
+    ///
+    /// # Errors
+    /// [`OwnerError`] when the task is gone or a transition is refused.
+    pub(in crate::daemon::owner) fn wait_after_stage_answer(
+        &mut self,
+        task: &TaskId,
+        located: &Located,
+        events: &mut Vec<EventKind>,
+    ) -> Result<(), OwnerError> {
+        self.move_to(task, &located.team, TaskStatus::Queued, events)?;
+        self.move_to(task, &located.team, TaskStatus::Running, events)?;
+        self.move_maybe_idle(task, &located.team, TaskStatus::Waiting, None, events)
+    }
+
     /// Keeps `question` in place of the one with its number, and writes the list; memory changes after the file.
     ///
     /// # Errors
