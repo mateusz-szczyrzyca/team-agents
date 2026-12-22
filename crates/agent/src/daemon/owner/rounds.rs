@@ -569,8 +569,6 @@ pub(super) enum AutopilotNotice {
     Merged,
     /// A stage check after the merge failed or timed out.
     StageFailed,
-    /// A team waits for a failed `before_task_starts` check before it starts; its text is `TeamPrompt::NoticeStartWaits`.
-    StartWaits,
 }
 
 impl AutopilotNotice {
@@ -598,7 +596,7 @@ impl AutopilotNotice {
             Self::MergeFailed => AutopilotPrompt::NoticeMergeFailed,
             Self::GithubRefused => AutopilotPrompt::NoticeGithubRefused,
             Self::Merged => AutopilotPrompt::NoticeMerged,
-            Self::StageFailed | Self::StartWaits => AutopilotPrompt::NoticeStageFailed,
+            Self::StageFailed => AutopilotPrompt::NoticeStageFailed,
         }
     }
 
@@ -618,7 +616,7 @@ impl AutopilotNotice {
             Self::Approved => NoticeKind::Approved,
             Self::MergeFailed => NoticeKind::MergeFailed,
             Self::Merged => NoticeKind::Merged,
-            Self::StageFailed | Self::StartWaits => NoticeKind::Failed,
+            Self::StageFailed => NoticeKind::Failed,
         }
     }
 

@@ -52,12 +52,12 @@ use tokio::sync::oneshot;
 use tracing::Instrument;
 
 use super::round_state;
-use super::rounds::{AutopilotNotice, Lead, PublishError};
+use super::rounds::{Lead, PublishError};
 use super::stage_output::read_log_tail;
 use super::wakes::Wake;
 use super::{Located, Outcome, Owner, OwnerError};
 use crate::daemon::gate::{QUEUE, RunAgain, StageCheckJob, StageJob, StageNotQueued};
-use crate::daemon::notice::layout_notification;
+use crate::daemon::notice::{NoticeKind, layout_notification};
 use crate::daemon::team::WorkerEnd;
 use crate::daemon::team::{
     Assigned, BusJob, BusNotice, FormError, Formed, NoticeRenderError, RequestOutcome, TakenIds, Why, Workspace,
@@ -585,7 +585,7 @@ impl Owner {
                 .with("log", record.log.as_path().display().to_string())?;
             let context = self.notice_context_for(&lead.task, now, None, None)?;
             let rendered = self.parts.team_texts.render(TeamPrompt::NoticeStartWaits, &values)?;
-            let notification = layout_notification(AutopilotNotice::StartWaits.kind(), &context, &rendered)?;
+            let notification = layout_notification(NoticeKind::Failed, &context, &rendered)?;
             Ok((self.locate(&lead.task)?, lead.task, notification))
         });
         match made {
