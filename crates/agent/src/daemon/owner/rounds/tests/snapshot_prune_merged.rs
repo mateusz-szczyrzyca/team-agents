@@ -314,7 +314,7 @@ async fn a_leftover_directory_without_a_git_is_not_taken_for_a_worktree_at_the_s
 async fn the_start_applies_the_retention_to_an_open_round_that_takes_no_snapshot() {
     let mut rig = Rig::new(
         &[
-            normal("claude-1", "work"),
+            normal("claude-1", "hold"),
             investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
             investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
         ],
@@ -358,7 +358,7 @@ async fn the_start_applies_the_retention_to_an_open_round_that_takes_no_snapshot
 async fn a_removal_that_failed_is_tried_again_at_the_next_start_without_a_new_snapshot() {
     let mut rig = Rig::new(
         &[
-            normal("claude-1", "work"),
+            normal("claude-1", "hold"),
             investigator("inv-r1", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
             investigator("inv-r2", "done:VERDICT: APPROVE\\nSUMMARY: fine"),
         ],
