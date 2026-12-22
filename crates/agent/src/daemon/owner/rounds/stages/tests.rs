@@ -250,3 +250,229 @@ async fn an_acceptance_answer_error_returns_to_pending_and_the_next_look_requeue
         .expect_err("a later look does not queue a duplicate job");
     assert_eq!(owner.watch.stage_runs.len(), 1);
 }
+
+/// A failed record of `check` on `commit` for the closing stage, with a path in `owner`'s temporary home.
+fn closing_record(
+    owner: &Owner,
+    commit: &CommitId,
+    check: &str,
+    result: agent_core::state::StageCheckResult,
+) -> StageCheckRecord {
+    let log = owner.parts.store.home().root().join("acceptance-fixture.log");
+    let log = AbsolutePath::from_str(log.to_str().unwrap()).unwrap();
+    StageCheckRecord::new(
+        StageName::BeforeTaskCloses,
+        check.parse().unwrap(),
+        commit.clone(),
+        result,
+        log,
+        crate::fixtures::at(10),
+    )
+}
+
+/// The task ID and answer an acceptance stage job sends to the owner.
+async fn closing_answer(
+    owner: &Owner,
+    team: &TeamId,
+    commit: &CommitId,
+    result: Result<Vec<StageCheckRecord>, Failure>,
+) -> (tokio::task::Id, StageAnswer) {
+    let lead = owner.lead_of(team).unwrap();
+    let handle = tokio::spawn(async {});
+    let task_id = handle.id();
+    drop(handle.await);
+    (
+        task_id,
+        StageAnswer {
+            task: lead.task.clone(),
+            team: team.clone(),
+            pr: None,
+            stage: StageName::BeforeTaskCloses,
+            commit: commit.clone(),
+            result,
+        },
+    )
+}
+
+/// Sends the owner's notifications to a new receiver the test can drain.
+fn observe_notices(owner: &mut Owner) -> tokio::sync::mpsc::Receiver<crate::daemon::notifier::Delivery> {
+    let (sender, receiver) = tokio::sync::mpsc::channel(64);
+    owner.parts.notices = sender;
+    receiver
+}
+
+/// The bodies of the notifications queued so far.
+fn deliver_bodies(
+    notices: &mut tokio::sync::mpsc::Receiver<crate::daemon::notifier::Delivery>,
+) -> Vec<String> {
+    let mut bodies = Vec::new();
+    while let Ok(delivery) = notices.try_recv() {
+        bodies.push(delivery.notification.body().to_owned());
+    }
+    bodies
+}
+
+#[tokio::test]
+async fn a_timed_out_acceptance_check_stages_accepting_fails_and_notifies() {
+    use agent_core::state::StageCheckResult;
+
+    let (_daemon, owner, _sinks) = closing_owner(CLOSING_RULES).await;
+    let (queue, _gate_jobs) = GateQueue::new();
+    let (queue, mut lane) = queue.with_stage_lane();
+    let mut owner = owner.with_gate(queue);
+    let team = team_id(0);
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    let Some(Acceptance::Checking { commit, .. }) = acceptance_of(&owner, &team) else {
+        panic!("the acceptance starts checking");
+    };
+    lane.try_recv().expect("the acceptance job is queued");
+    let mut notices = observe_notices(&mut owner);
+    let record = closing_record(&owner, &commit, "site", StageCheckResult::TimedOut);
+    let (task_id, answer) = closing_answer(&owner, &team, &commit, Ok(vec![record])).await;
+    owner.stage_answer_done(Ok((task_id, answer))).await.unwrap();
+    assert!(
+        matches!(
+            acceptance_of(&owner, &team),
+            Some(Acceptance::Failed { commit: failed, checks, .. })
+                if failed == commit && checks == vec!["site".parse::<CheckName>().unwrap()]
+        ),
+        "a timed-out acceptance check must record failed: {:?}",
+        acceptance_of(&owner, &team)
+    );
+    assert!(!owner.closed.contains(&team), "a timed-out acceptance check must not close the team");
+    let bodies = deliver_bodies(&mut notices);
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    assert!(
+        bodies[0].contains(&format!("Check site before team {team} is done failed")),
+        "{}",
+        bodies[0]
+    );
+    assert!(bodies[0].contains("before_task_closes check site timed_out on"), "{}", bodies[0]);
+}
+
+#[tokio::test]
+async fn a_failed_acceptance_check_stages_accepting_is_notified_once_when_answered_twice() {
+    use agent_core::state::StageCheckResult;
+    use std::num::NonZeroI32;
+
+    let (_daemon, owner, _sinks) = closing_owner(CLOSING_RULES).await;
+    let (queue, _gate_jobs) = GateQueue::new();
+    let (queue, mut lane) = queue.with_stage_lane();
+    let mut owner = owner.with_gate(queue);
+    let team = team_id(0);
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    let Some(Acceptance::Checking { commit, .. }) = acceptance_of(&owner, &team) else {
+        panic!("the acceptance starts checking");
+    };
+    lane.try_recv().expect("the acceptance job is queued");
+    let mut notices = observe_notices(&mut owner);
+    let failed_result = || StageCheckResult::Failed {
+        exit_code: NonZeroI32::new(3).unwrap(),
+    };
+    let record = closing_record(&owner, &commit, "site", failed_result());
+    let (task_id, answer) = closing_answer(&owner, &team, &commit, Ok(vec![record])).await;
+    owner.stage_answer_done(Ok((task_id, answer))).await.unwrap();
+    assert!(
+        matches!(acceptance_of(&owner, &team), Some(Acceptance::Failed { .. })),
+        "the first failed answer records failed"
+    );
+
+    let failure = Failure {
+        kind: FailureKind::Internal,
+        message: "the stage service ended without an answer".to_owned(),
+    };
+    let (task_id, answer) = closing_answer(&owner, &team, &commit, Err(failure)).await;
+    owner.stage_answer_done(Ok((task_id, answer))).await.unwrap();
+    assert_eq!(
+        acceptance_of(&owner, &team),
+        Some(Acceptance::Pending),
+        "an answer error returns the failed acceptance to pending"
+    );
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    assert!(
+        matches!(
+            acceptance_of(&owner, &team),
+            Some(Acceptance::Checking { commit: again, .. }) if again == commit
+        ),
+        "the next look requeues the checks on the unchanged commit"
+    );
+    lane.try_recv().expect("the requeued acceptance job is queued");
+    let record = closing_record(&owner, &commit, "site", failed_result());
+    let (task_id, answer) = closing_answer(&owner, &team, &commit, Ok(vec![record])).await;
+    owner.stage_answer_done(Ok((task_id, answer))).await.unwrap();
+    assert!(
+        matches!(acceptance_of(&owner, &team), Some(Acceptance::Failed { .. })),
+        "the second failed answer records failed again"
+    );
+    let bodies = deliver_bodies(&mut notices);
+    assert_eq!(bodies.len(), 1, "the same failed check and commit is told once: {bodies:?}");
+    assert!(
+        bodies[0].contains(&format!("Check site before team {team} is done failed")),
+        "{}",
+        bodies[0]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_acceptance_base_read_failure_advances_next_look() {
+    use std::process::Command;
+
+    let (daemon, owner, _sinks) = closing_owner(CLOSING_RULES).await;
+    let mut owner = owner;
+    let team = team_id(0);
+    let checkout = daemon.home.worktree_dir(&repo(), &task(1));
+    let commit: CommitId = head_commit(&checkout);
+    let missing = daemon.home.root().join("missing-origin");
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(&checkout)
+        .args(["remote", "set-url", "origin", missing.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(status.success(), "the origin can be pointed to a missing path");
+    let first_look = crate::fixtures::at(0);
+    owner
+        .parts
+        .state
+        .team_mut(&team)
+        .unwrap()
+        .record_acceptance(Acceptance::Failed {
+            commit,
+            checks: Vec::new(),
+            since: first_look,
+            next_look: first_look,
+        });
+    let mut look = Look::default();
+    owner.look_acceptance(&team, &mut look).await.unwrap();
+    assert!(look.changed, "advancing next_look marks the look changed");
+    assert!(
+        matches!(
+            acceptance_of(&owner, &team),
+            Some(Acceptance::Failed { next_look, .. }) if next_look > first_look
+        ),
+        "a failed base read moves next_look on: {:?}",
+        acceptance_of(&owner, &team)
+    );
+}
+
+#[tokio::test]
+async fn a_pending_acceptance_without_closing_checks_stages_accepting_is_accepted_in_one_look() {
+    use agent_core::state::AcceptanceBy;
+
+    let (_daemon, owner, _sinks) = closing_owner("[repo.stages]\nretry_minutes = 1\n").await;
+    let (queue, _gate_jobs) = GateQueue::new();
+    let (queue, _lane) = queue.with_stage_lane();
+    let mut owner = owner.with_gate(queue);
+    let team = team_id(0);
+    let mut look = Look::default();
+    owner.look_acceptance(&team, &mut look).await.unwrap();
+    assert!(
+        matches!(
+            acceptance_of(&owner, &team),
+            Some(Acceptance::Accepted { by: AcceptanceBy::Checks, .. })
+        ),
+        "removing every closing check accepts the pending team: {:?}",
+        acceptance_of(&owner, &team)
+    );
+    assert!(look.changed, "accepting marks the look changed");
+}

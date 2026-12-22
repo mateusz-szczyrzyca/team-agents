@@ -531,3 +531,40 @@ async fn a_team_started_without_checks_closes_as_before_even_when_checks_are_add
     );
     rig.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn removing_the_closing_checks_accepts_and_closes_a_pending_team_after_restart() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&closing_rules(&[("site", "exit 0")]));
+    rig.start().await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let state = rig
+        .item_where("1.1", "in review", |phase| matches!(phase, ItemPhase::InReview { .. }))
+        .await;
+    assert!(
+        matches!(
+            state.team(&team).and_then(|found| found.acceptance()),
+            Some(Acceptance::Pending)
+        ),
+        "a team formed with closing checks starts pending"
+    );
+    rig.stop().await.unwrap();
+
+    rig.write_rules("[repo.stages]\nretry_minutes = 1\n");
+    rig.start().await;
+    std::fs::write(rig.home.root().join("fake-continue"), "").unwrap();
+    rig.notification_with("is finished").await;
+    let notifications = rig.notifications();
+    assert_eq!(
+        notifications.iter().filter(|text| text.contains("is finished")).count(),
+        1,
+        "{notifications:?}"
+    );
+    let state = rig.state();
+    let acceptance = state.team(&team).and_then(|found| found.acceptance()).cloned();
+    let Some(Acceptance::Accepted { by, .. }) = acceptance else {
+        panic!("removing the checks must accept the pending team, was {acceptance:?}");
+    };
+    assert_eq!(by, AcceptanceBy::Checks);
+    rig.stop().await.unwrap();
+}

@@ -1484,3 +1484,22 @@ async fn the_human_remove_still_replies_with_the_freed_bytes() {
     }
     assert_eq!(daemon.notifications().len(), 1);
 }
+
+#[tokio::test]
+async fn pending_acceptance_on_an_unfinished_team_still_removes_it_as_idle() {
+    let mut state = idle_pair_state();
+    state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .record_acceptance(agent_core::state::Acceptance::Pending);
+    let daemon = Daemon::new(&state, None);
+    daemon.configure("[limits]\nidle_team_restarts = 0\n");
+    files(&daemon);
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    daemon.clock.advance(time::Duration::seconds(7200));
+    owner.check_idle_teams().await.unwrap();
+    finish_disk_jobs(&mut owner).await;
+    assert_eq!(owner.parts.state.teams().len(), 0);
+    assert_eq!(daemon.state().teams().len(), 0);
+    assert!(!daemon.home.worktree_dir(&repo(), &task(1)).exists());
+}
