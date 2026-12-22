@@ -685,3 +685,123 @@ async fn a_refusal_that_cannot_go_back_is_not_applied_and_renews_nothing() {
         .unwrap();
     assert!(matches!(item.phase(), ItemPhase::Approved { .. }), "{:?}", item.phase());
 }
+
+/// Merges item `1.1` of the fixture's team on GitHub: it leaves its approval for `Done`.
+fn leave_approval(owner: &mut Owner, pr: &PullRequest) {
+    owner
+        .parts
+        .state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .advance_item(
+            "1.1".parse().unwrap(),
+            ItemPhase::Done {
+                completion: agent_core::state::Completion::Merged {
+                    pr: pr.clone(),
+                    at: at(6),
+                },
+            },
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_refusal_of_an_item_that_left_its_approval_is_applied_and_recovery_goes_on() {
+    let (daemon, mut owner, sinks, tip) = stage_owner(0, false).await;
+    save_failed_check(&owner, &tip, "still broken\n").await;
+    let lead = owner.lead_of(&team_id(0)).unwrap();
+    let pr = approved_pr(&owner);
+    leave_approval(&mut owner, &pr);
+    owner.save().await.unwrap();
+    let refused = StageQuestion {
+        number: NonZeroU32::MIN,
+        tip: tip.clone(),
+        pr: pr.number,
+        items: vec!["1.1".parse().unwrap()],
+        report: Report::default(),
+        state: StageQuestionState::Refused,
+        applied: false,
+    };
+    owner
+        .parts
+        .store
+        .save_stage_questions(&lead.task, &[refused])
+        .await
+        .unwrap();
+    drop(owner);
+    drop(sinks);
+
+    let (mut owner, _sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(pulls_of(&owner).await);
+    owner.recover_stage_questions().await.unwrap();
+
+    let saved = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
+    assert!(saved[0].applied, "a refusal with nothing to send back is applied: {:?}", saved[0]);
+    assert_eq!(renewed_allowance(&owner, "1.1"), 0, "no allowance is renewed for an item that left its approval");
+}
+
+#[tokio::test]
+async fn a_refusal_with_no_member_free_to_fix_stays_unapplied_and_the_merge_path_sends_it_back() {
+    let (daemon, mut owner, sinks, tip) = stage_owner(1, false).await;
+    save_failed_check(&owner, &tip, "still broken\n").await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let pr = approved_pr(&owner);
+    // A per-item team whose approved branch names no task: no member holds the item to fix it.
+    publish_per_item(&mut owner, true);
+    let refused = StageQuestion {
+        number: NonZeroU32::MIN,
+        tip: tip.clone(),
+        pr: pr.number,
+        items: vec!["1.1".parse().unwrap()],
+        report: Report::default(),
+        state: StageQuestionState::Refused,
+        applied: false,
+    };
+    owner
+        .parts
+        .store
+        .save_stage_questions(&lead.task, &[refused])
+        .await
+        .unwrap();
+    owner.save().await.unwrap();
+    drop(owner);
+    drop(sinks);
+
+    let (mut owner, sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(pulls_of(&owner).await);
+    owner.recover_stage_questions().await.unwrap();
+
+    let saved = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
+    assert!(!saved[0].applied, "a refusal that started no fix pass is not applied: {:?}", saved[0]);
+    assert_eq!(renewed_allowance(&owner, "1.1"), 0, "no allowance is renewed without a fix pass");
+
+    // A member can take the fix again: the next look at the merge sends the item back.
+    publish_per_item(&mut owner, false);
+    let pulls = owner.pulls.clone().unwrap();
+    let items: Vec<ItemId> = vec!["1.1".parse().unwrap()];
+    let ready = owner
+        .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+        .await
+        .unwrap();
+    drop(sinks);
+
+    assert!(!ready, "a refused check never lets the merge go on");
+    let saved = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
+    assert!(saved[0].applied, "the refusal is applied once the item went back: {:?}", saved[0]);
+    let item = owner.parts.state.team(&team).unwrap().item(items[0]).unwrap();
+    assert!(matches!(item.phase(), ItemPhase::Fixing { .. }), "{:?}", item.phase());
+}
+
+/// Sets the publication of the fixture's team to per item or integration, through its state file's own key: the
+/// team's mode is chosen when it is created, so a test changes what the file says.
+fn publish_per_item(owner: &mut Owner, per_item: bool) {
+    let mut value = serde_json::to_value(&owner.parts.state).unwrap();
+    let team = value["teams"][0].as_object_mut().unwrap();
+    if per_item {
+        team.insert("publication".to_owned(), serde_json::json!("per-item"));
+    } else {
+        team.remove("publication");
+    }
+    owner.parts.state = serde_json::from_value(value).unwrap();
+}
