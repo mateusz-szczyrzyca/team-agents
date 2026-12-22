@@ -5,8 +5,8 @@ use agent_core::config::AccountName;
 use agent_core::decide::limit::Limit;
 use agent_core::ids::TaskId;
 use agent_core::state::{
-    AccountPause, Choice, Crew, Member, MergeMode, StageCheckOutcome, StartHold, StartHoldCheck, State, TaskListText, Team,
-    TeamMembers,
+    AccountPause, Choice, Crew, Member, MergeMode, StageCheckOutcome, StartHold, StartHoldCheck, State, TaskListText,
+    Team, TeamMembers,
 };
 use agent_core::status::TaskStatus;
 use tokio::sync::mpsc;
@@ -515,5 +515,9 @@ async fn a_start_held_team_is_not_handed_over_when_its_account_is_held_for_days(
 
     let found = owner.parts.state.find_task(&task(2)).unwrap();
     assert_eq!(found.member.agent().name(), "claude-2", "a held team keeps its agent");
-    assert_eq!(found.member.status(), TaskStatus::Queued, "a held team's task starts no run");
+    assert_eq!(
+        found.member.status(),
+        TaskStatus::Queued,
+        "a held team's task starts no run"
+    );
 }

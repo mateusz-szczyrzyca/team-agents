@@ -15,8 +15,8 @@ use super::*;
 use crate::daemon::gate::QUEUE;
 use crate::daemon::gate::{GateQueue, StageJob};
 use crate::daemon::owner::Owner;
-use crate::daemon::owner::fixture::{Daemon, Sinks};
 use crate::daemon::owner::fixture::pair_state;
+use crate::daemon::owner::fixture::{Daemon, Sinks};
 use crate::daemon::owner::teams::{HeldCheck, hold_checks};
 use crate::fixtures::{at, task, team_id};
 use agent_core::state::{StartHold, StartHoldCheck};
@@ -874,7 +874,11 @@ async fn a_held_retry_that_failed_keeps_the_commit_its_checks_judged() {
         .unwrap();
 
     let hold = owner.parts.state.team(&team_id(0)).unwrap().start_hold().unwrap();
-    assert_eq!(hold.commit.as_str(), judged, "a retry that judged nothing kept the commit");
+    assert_eq!(
+        hold.commit.as_str(),
+        judged,
+        "a retry that judged nothing kept the commit"
+    );
 }
 
 #[test]
