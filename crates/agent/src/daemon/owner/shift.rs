@@ -36,6 +36,8 @@ pub(super) struct Tracking {
     pub(super) gate_wait_since: std::collections::HashMap<TaskId, Timestamp>,
     /// Tasks whose lack of a free agent has already been logged this shift.
     pub(super) shift_no_free_logged: std::collections::HashSet<TaskId>,
+    /// The runs waiting for their `before_task_starts` checks and the stage jobs' answers.
+    pub(super) start_checks: super::teams::StartChecks,
 }
 
 impl Owner {

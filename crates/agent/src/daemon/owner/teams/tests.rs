@@ -4023,6 +4023,8 @@ async fn a_connection_made_before_the_daemon_listens_waits_for_it() {
 
 pub(in crate::daemon::owner) mod worker_wait;
 
+mod start_checks;
+
 #[tokio::test]
 async fn a_pool_worker_run_gets_investigations_off() {
     let mut f = Fixture::new(&[

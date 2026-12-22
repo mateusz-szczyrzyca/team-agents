@@ -90,6 +90,7 @@ mod shutdown_tests;
 mod snapshots;
 mod solo_split;
 mod split;
+mod stage_output;
 mod start;
 #[cfg(test)]
 mod stop_log;
@@ -605,6 +606,25 @@ pub(crate) enum OwnerError {
         /// Why the state refused the change.
         source: agent_core::state::ShareError,
     },
+}
+
+/// Answers a request's client, logging a refusal and a connection that closed before the answer.
+fn deliver_answer(reply: oneshot::Sender<Result<Reply, Failure>>, answer: Result<Reply, Failure>) {
+    if let Err(ref failure) = answer {
+        tracing::warn!(
+            event = LogEvent::RequestRefused.as_str(),
+            kind = ?failure.kind,
+            reason = %failure.message,
+            "a client request was refused"
+        );
+    }
+    if reply.send(answer).is_err() {
+        // The connection closed while its request waited: nobody is left to answer.
+        tracing::debug!(
+            event = LogEvent::PeerGone.as_str(),
+            "the connection of a request closed before the answer"
+        );
+    }
 }
 
 /// What the owner is made of.
@@ -1384,6 +1404,12 @@ impl Owner {
                     let ended = Timestamp::now(&self.parts.clock)?;
                     self.note_busy(OwnerStep::GateAnswer, started, ended);
                 }
+                Some(joined) = self.shift_tracking.start_checks.answers.join_next_with_id() => {
+                    let started = Timestamp::now(&self.parts.clock)?;
+                    self.start_check_done(joined).await?;
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::StageAnswer, started, ended);
+                }
                 Some(joined) = self.watch.stage_answers.join_next_with_id() => {
                     let started = Timestamp::now(&self.parts.clock)?;
                     self.stage_answer_done(joined).await?;
@@ -1448,6 +1474,9 @@ impl Owner {
                 }
             }
         }
+        // A run still waiting for its start checks is lost with the daemon: its client is not answered as started.
+        self.shift_tracking.start_checks.pending.clear();
+        self.shift_tracking.start_checks.answers.abort_all();
         let census_stopped = self.census_checks.stop().await;
         let checks_stopped = self.stop_checks().await;
         let stopped = self.stop_runs().await;
@@ -4682,10 +4711,13 @@ impl Owner {
                             self.gate_request(request, reply);
                             return Ok(());
                         }
+                        Command::Run(request) => {
+                            self.run_request(request, reply).await?;
+                            return Ok(());
+                        }
                         other => other,
                     };
                     let answer = match command {
-                        Command::Run(request) => self.run_request(request).await?,
                         Command::Answer(request) => self
                             .answer_request(&client, request)
                             .await?
@@ -4703,21 +4735,7 @@ impl Owner {
                         Command::Add(request) => self.add_request(request).await?,
                         other => self.answer(&other),
                     };
-                    if let Err(ref failure) = answer {
-                        tracing::warn!(
-                            event = LogEvent::RequestRefused.as_str(),
-                            kind = ?failure.kind,
-                            reason = %failure.message,
-                            "a client request was refused"
-                        );
-                    }
-                    if reply.send(answer).is_err() {
-                        // The connection closed while its request waited: nobody is left to answer.
-                        tracing::debug!(
-                            event = LogEvent::PeerGone.as_str(),
-                            "the connection of a request closed before the answer"
-                        );
-                    }
+                    deliver_answer(reply, answer);
                 }
                 Message::Answer { client, request, reply } => {
                     let answer = self.answer_request(&client, request).await?;
