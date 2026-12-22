@@ -11,6 +11,7 @@ mod account_pick_tests;
 mod account_queue_tests;
 #[cfg(test)]
 mod account_run_tests;
+mod acceptance;
 mod accounts;
 mod add;
 mod answers;
@@ -4733,6 +4734,7 @@ impl Owner {
                         Command::Remove(request) => self.remove_reply(&client, request).await?,
                         Command::Swap(request) => self.swap_request(&client, request).await?,
                         Command::Add(request) => self.add_request(request).await?,
+                        Command::Accept(request) => self.accept_reply(request).await?,
                         other => self.answer(&other),
                     };
                     deliver_answer(reply, answer);
