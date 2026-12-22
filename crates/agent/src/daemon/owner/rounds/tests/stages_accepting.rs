@@ -641,7 +641,13 @@ async fn accepting_a_failed_acceptance_closes_the_team_as_done() {
     let team_state = state.team(&team).expect("team in state");
     let acceptance = team_state.acceptance().cloned();
     assert!(
-        matches!(acceptance, Some(Acceptance::Accepted { by: AcceptanceBy::Human, .. })),
+        matches!(
+            acceptance,
+            Some(Acceptance::Accepted {
+                by: AcceptanceBy::Human,
+                ..
+            })
+        ),
         "human acceptance is recorded, was {acceptance:?}"
     );
     assert!(
@@ -714,7 +720,13 @@ async fn accepting_while_the_checks_run_cancels_them_and_closes_the_team() {
     let state = rig.state();
     let acceptance = state.team(&team).and_then(|found| found.acceptance()).cloned();
     assert!(
-        matches!(acceptance, Some(Acceptance::Accepted { by: AcceptanceBy::Human, .. })),
+        matches!(
+            acceptance,
+            Some(Acceptance::Accepted {
+                by: AcceptanceBy::Human,
+                ..
+            })
+        ),
         "human acceptance is recorded, was {acceptance:?}"
     );
     wait_for_team_changed(&rig, &team, "accepted_by_human").await;
