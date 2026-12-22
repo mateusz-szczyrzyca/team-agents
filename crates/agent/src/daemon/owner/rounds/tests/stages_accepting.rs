@@ -15,8 +15,8 @@ use agent_core::protocol::{
 };
 use agent_core::questions::{QuestionsFile, Verdict};
 use agent_core::state::{
-    Acceptance, AcceptanceBy, AnsweredVia, ItemPhase, MergeMode, QuestionState, StageCheckOutcome,
-    StageCheckRecord, State,
+    Acceptance, AcceptanceBy, AnsweredVia, ItemPhase, MergeMode, QuestionState, StageCheckOutcome, StageCheckRecord,
+    State,
 };
 use agent_core::status::TaskStatus;
 use agent_runtime::history::Reader;
@@ -914,8 +914,14 @@ async fn a_failed_acceptance_asks_the_lead_with_the_checks_output() {
     );
     assert!(text.contains("site") && text.contains("docs"), "{text}");
     assert!(text.contains("failed"), "{text}");
-    assert!(text.contains("site-line-40"), "the question shows the last lines of the check log: {text}");
-    assert!(text.contains("docs-line-40"), "the question names every failed check with its output: {text}");
+    assert!(
+        text.contains("site-line-40"),
+        "the question shows the last lines of the check log: {text}"
+    );
+    assert!(
+        text.contains("docs-line-40"),
+        "the question names every failed check with its output: {text}"
+    );
     assert!(
         text.contains("site-line-11") && text.contains("docs-line-11"),
         "the last 30 lines of each log are shown: {text}"
@@ -945,8 +951,15 @@ async fn a_failed_acceptance_asks_the_lead_with_the_checks_output() {
     );
     let found = state.find_task(&lead).unwrap();
     assert_eq!(found.member.status(), TaskStatus::Questions);
-    assert_eq!(found.member.questions().len(), 1, "one question is asked for the failed acceptance");
-    assert_eq!(found.member.open_question().map(|question| question.number().get()), Some(1));
+    assert_eq!(
+        found.member.questions().len(),
+        1,
+        "one question is asked for the failed acceptance"
+    );
+    assert_eq!(
+        found.member.open_question().map(|question| question.number().get()),
+        Some(1)
+    );
     assert!(!rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap()).exists());
     assert!(rig.worktree(&lead).exists(), "a failed acceptance keeps the worktrees");
     let acceptance = state.team(&team).and_then(|team| team.acceptance()).cloned();
@@ -964,9 +977,7 @@ async fn a_failed_acceptance_asks_the_lead_with_the_checks_output() {
 async fn answering_a_runs_the_failed_checks_again_and_closes_on_a_pass() {
     let mut rig = autopilot_rig().await;
     let counter = rig.home.root().join("site-runs");
-    let script = format!(
-        "echo run >> {counter:?}; test \"$(wc -l < {counter:?})\" -ge 2"
-    );
+    let script = format!("echo run >> {counter:?}; test \"$(wc -l < {counter:?})\" -ge 2");
     rig.write_rules(&closing_rules(&[("site", &script)]));
     rig.start().await;
     let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
@@ -980,22 +991,29 @@ async fn answering_a_runs_the_failed_checks_again_and_closes_on_a_pass() {
     rig.notification_with("is finished").await;
     let state = rig
         .state_where("the team to be accepted by its checks after answer a", |state| {
-            state.team(&team).and_then(|found| found.acceptance()).is_some_and(|acceptance| {
-                matches!(
-                    acceptance,
-                    Acceptance::Accepted {
-                        by: AcceptanceBy::Checks,
-                        ..
-                    }
-                )
-            })
+            state
+                .team(&team)
+                .and_then(|found| found.acceptance())
+                .is_some_and(|acceptance| {
+                    matches!(
+                        acceptance,
+                        Acceptance::Accepted {
+                            by: AcceptanceBy::Checks,
+                            ..
+                        }
+                    )
+                })
         })
         .await;
     rig.wait_for("the merged worktree to be removed after answer a", || {
         !rig.worktree(&lead).exists()
     })
     .await;
-    assert_eq!(lines(&counter), 2, "answering a runs the failed check again on the same base tip");
+    assert_eq!(
+        lines(&counter),
+        2,
+        "answering a runs the failed check again on the same base tip"
+    );
     let records: Vec<StageCheckRecord> =
         serde_json::from_slice(&std::fs::read(rig.home.stages_file(&lead)).unwrap()).unwrap();
     let site_at_tip: Vec<&StageCheckRecord> = records
@@ -1045,10 +1063,7 @@ async fn answering_a_when_the_check_fails_again_asks_a_second_time() {
 
     answer(&rig, &lead, 1, "a").await;
     let (state, second) = wait_for_acceptance_question(&rig, &lead, 2).await;
-    assert!(
-        second.contains("these before_task_closes checks failed on"),
-        "{second}"
-    );
+    assert!(second.contains("these before_task_closes checks failed on"), "{second}");
     assert!(second.contains("site"), "{second}");
     assert_eq!(lines(&ok_runs), 1, "answer a runs only the failed checks again");
     assert_eq!(lines(&site_runs), 2, "answer a runs the failed check again");
@@ -1127,7 +1142,10 @@ async fn answering_b_closes_the_team_as_accepted_by_the_human() {
     );
     let found = state.find_task(&lead).unwrap();
     assert_eq!(found.member.questions().len(), 1);
-    assert!(found.member.open_question().is_none(), "the acceptance question is closed");
+    assert!(
+        found.member.open_question().is_none(),
+        "the acceptance question is closed"
+    );
     assert!(
         matches!(
             found.member.questions()[0].state(),
@@ -1169,9 +1187,7 @@ async fn answering_b_closes_the_team_as_accepted_by_the_human() {
 async fn an_acceptance_question_survives_a_restart() {
     let mut rig = autopilot_rig().await;
     let counter = rig.home.root().join("site-runs");
-    let script = format!(
-        "echo run >> {counter:?}; test \"$(wc -l < {counter:?})\" -ge 2"
-    );
+    let script = format!("echo run >> {counter:?}; test \"$(wc -l < {counter:?})\" -ge 2");
     rig.write_rules(&closing_rules(&[("site", &script)]));
     rig.start().await;
     let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
@@ -1216,15 +1232,18 @@ async fn an_acceptance_question_survives_a_restart() {
     rig.notification_with("is finished").await;
     let state = rig
         .state_where("the restarted team to be accepted after answer a", |state| {
-            state.team(&team).and_then(|found| found.acceptance()).is_some_and(|acceptance| {
-                matches!(
-                    acceptance,
-                    Acceptance::Accepted {
-                        by: AcceptanceBy::Checks,
-                        ..
-                    }
-                )
-            })
+            state
+                .team(&team)
+                .and_then(|found| found.acceptance())
+                .is_some_and(|acceptance| {
+                    matches!(
+                        acceptance,
+                        Acceptance::Accepted {
+                            by: AcceptanceBy::Checks,
+                            ..
+                        }
+                    )
+                })
         })
         .await;
     rig.wait_for(
@@ -1232,7 +1251,11 @@ async fn an_acceptance_question_survives_a_restart() {
         || !rig.worktree(&lead).exists(),
     )
     .await;
-    assert_eq!(lines(&counter), 2, "answer a after a restart runs the failed check again");
+    assert_eq!(
+        lines(&counter),
+        2,
+        "answer a after a restart runs the failed check again"
+    );
     let found = state.find_task(&lead).unwrap();
     assert_eq!(found.member.questions().len(), 1);
     assert_eq!(found.member.open_question(), None);
@@ -1270,11 +1293,8 @@ async fn an_unreadable_answer_gets_the_correction_and_changes_nothing() {
     );
     let path = rig.home.questions_file(&lead, NonZeroU32::MIN);
     let mut file = QuestionsFile::parse(&text).unwrap();
-    file.set_verdict(
-        NonZeroU32::MIN,
-        Some(Verdict::from_text("d").unwrap().unwrap()),
-    )
-    .unwrap();
+    file.set_verdict(NonZeroU32::MIN, Some(Verdict::from_text("d").unwrap().unwrap()))
+        .unwrap();
     file.mark_answered();
     std::fs::write(&path, file.render()).unwrap();
 

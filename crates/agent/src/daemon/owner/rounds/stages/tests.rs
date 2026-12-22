@@ -590,7 +590,9 @@ async fn a_timed_out_acceptance_check_asks_the_lead_and_sends_no_notice() {
     let text = std::fs::read_to_string(&path).expect("the timed-out check asks the lead in a question file");
     assert!(text.contains(&format!("# Questions — {}", lead.task)), "{text}");
     assert!(
-        text.contains(&format!("these before_task_closes checks failed on {commit} of the base branch")),
+        text.contains(&format!(
+            "these before_task_closes checks failed on {commit} of the base branch"
+        )),
         "{text}"
     );
     assert!(text.contains("site") && text.contains("timed_out"), "{text}");
