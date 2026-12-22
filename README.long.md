@@ -872,15 +872,14 @@ tried again; and `task_checks` (boolean, `true` when absent): whether a task fil
 checks. A key in the wrong stage, `follow_up` without `on_fail = "follow_up_task"` or the reverse, and
 `retry_minutes` outside 1 to 1440 are refused at load, naming the rules file, the stage and the key. The daemon reads
 these keys and checks the `follow_up` files at its start, but does not act on `before_task_starts`, `wait`, `on_fail`,
-`follow_up` or `task_checks` yet; they take effect when their items merge. A team started on a repository with any
-`before_task_closes` checks keeps an `acceptance` in its state and, when every item is merged and no round is open,
-becomes accepting instead of ending: the checks run for the lead task on origin's base branch tip from the repository
-checkout, the tasks stay done, the worktrees are kept and no finish notice is sent. A passing check accepts the team
-and closes it in the same look as before, cleaning the worktrees then. A failed or timed-out check keeps the team open,
-is told to you once for each failed check and base commit, and is tried again after `retry_minutes`: the base tip is
-read again, failed checks run again on the same commit, and every check runs again on a new commit. A daemon restart
-re-queues the checks of a team that was checking and keeps it open. A team formed without `before_task_closes` checks
-has no `acceptance` and closes as before, even if checks are added to the rules later.
+`follow_up` or `task_checks` yet; they take effect when their items merge. A team formed on a repository with
+`before_task_closes` checks becomes accepting instead of ending when every item is merged and no round is open: the
+checks run for the lead task on origin's base tip from the repository checkout, the tasks stay done, worktrees are
+kept and no finish notice is sent. A pass accepts and closes the team, cleaning the worktrees then. A failed or
+timed-out check keeps it open and tells you once per failed check and base commit; after `retry_minutes` the base tip
+is polled again: an unchanged commit stays failed with no check rerun or second notice, while a moved base reruns every
+check. A restart re-queues a checking team's checks; a check that cannot be queued returns the acceptance to retryable.
+A team formed without such checks has no `acceptance` and closes as before, even if checks are added later.
 
 The `before_pr_published` checks run inside every gate, after the repository's gate command passed and in the
 same verification checkout, each with its own `timeout_minutes`. Each check's output is appended to the gate log
