@@ -1680,13 +1680,16 @@ impl Owner {
             .filter(|item| !self.account_is_paused(item.agent.as_str(), now))
             .filter(|item| !self.agent_is_held(item.agent.as_str(), &held))
             .filter(|item| !self.refused_for_start(item, &refused))
-            .filter(|item| {
-                self.parts
-                    .state
-                    .team(&item.team)
-                    .is_none_or(|team| team.start_hold().is_none())
-            })
             .collect()
+    }
+
+    /// Whether `team` is held until its failed `before_task_starts` checks pass: its queued tasks wait for that, and
+    /// no account hand-over may move them to another agent either.
+    fn start_held(&self, team: &TeamId) -> bool {
+        self.parts
+            .state
+            .team(team)
+            .is_some_and(|team| team.start_hold().is_some())
     }
 
     /// Starts a run for every queued task that has none, as far as the limit allows.
@@ -1721,6 +1724,7 @@ impl Owner {
                         .any(|pending| pending.team == item.team && pending.to == item.agent)
                     || self.request_recovery == owned_request::RequestRecovery::Pending
                         && item.tier == agent_core::kinds::Tier::Worker)
+                    && !self.start_held(&item.team)
             })
             .collect();
         // A task that is no longer queued is no longer waiting for its agent.
