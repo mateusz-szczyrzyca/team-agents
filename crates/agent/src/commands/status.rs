@@ -630,7 +630,7 @@ async fn running_text(
                     .members
                     .iter()
                     .any(|member| matches!(member.status, TaskStatus::Running | TaskStatus::Questions))
-                || team.start_hold.is_some()
+                || waits_to_start(team)
         })
         .cloned()
         .collect();
@@ -1310,6 +1310,11 @@ struct RoundNotes<'a> {
     outside: Option<&'a dyn Fn(&TaskId) -> bool>,
 }
 
+/// Whether `team` waits to start: a failed start check holds it, and one of its tasks is still queued for the retry.
+fn waits_to_start(team: &TeamSummary) -> bool {
+    team.start_hold.is_some() && team.members.iter().any(|member| member.status == TaskStatus::Queued)
+}
+
 /// What the line of a held team says after its counts: each failed start check with its outcome, and when the checks
 /// are tried again in `zone`.
 fn start_wait(hold: &agent_core::state::StartHold, zone: Zone) -> String {
@@ -1375,6 +1380,7 @@ fn render_with_round_notes(
         let wait = team
             .start_hold
             .as_ref()
+            .filter(|_| waits_to_start(team))
             .map_or_else(String::new, |hold| start_wait(hold, zone));
         lines.push(format!(
             "{}  {}  {}  {} pending, {} in progress, {} in review, {} approved, {} done{task}{wait}",
