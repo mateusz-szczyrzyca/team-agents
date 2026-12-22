@@ -39,6 +39,16 @@ impl Owner {
             .find(|question| &question.tip == tip)
     }
 
+    /// The stage question of the lead task `task` for the approved tip `tip` and the stage `stage`, if one was asked.
+    pub(super) fn stage_question_for(
+        &self,
+        _task: &TaskId,
+        _tip: &CommitId,
+        _stage: StageName,
+    ) -> Option<&StageQuestion> {
+        None
+    }
+
     /// Writes the question of `held` to its lead task and waits; asked once for each task and tip.
     ///
     /// # Errors

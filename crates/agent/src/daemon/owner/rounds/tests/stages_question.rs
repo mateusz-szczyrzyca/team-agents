@@ -1454,3 +1454,50 @@ async fn a_waiting_refusal_at_the_size_limit_recovers_without_failing_and_renews
         "a second recovery renews nothing again"
     );
 }
+
+/// A question of `after_pr_published` at `tip` is not the question of `before_pr_merged` at the same tip: an answer of
+/// one stage must not pass the other.
+#[tokio::test]
+async fn a_question_of_one_stage_is_not_the_question_of_another_at_the_same_tip() {
+    let (_daemon, mut owner, _sinks, tip) = stage_owner(0, false).await;
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let pr = approved_pr(&owner);
+    let question = StageQuestion {
+        number: NonZeroU32::new(1).unwrap(),
+        tip: tip.clone(),
+        pr: pr.number,
+        items: vec!["1.1".parse().unwrap()],
+        report: Report {
+            findings: vec![agent_core::review_findings::Finding {
+                severity: agent_core::review_findings::Severity::Blocker,
+                rule: "stage".to_owned(),
+                place: "after_pr_published/links".to_owned(),
+                text: "the link is broken".to_owned(),
+                check: "links passes".to_owned(),
+            }],
+            answers: Vec::new(),
+        },
+        state: StageQuestionState::Allowed,
+        applied: true,
+    };
+    owner
+        .watch
+        .stage_questions
+        .entry(lead.task.clone())
+        .or_default()
+        .push(question);
+
+    assert!(
+        owner
+            .stage_question_for(&lead.task, &tip, StageName::AfterPrPublished)
+            .is_some(),
+        "the question is the question of its own stage"
+    );
+    assert!(
+        owner
+            .stage_question_for(&lead.task, &tip, StageName::BeforePrMerged)
+            .is_none(),
+        "a question of after_pr_published is not answered for before_pr_merged"
+    );
+}
