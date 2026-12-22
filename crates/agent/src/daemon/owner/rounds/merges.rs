@@ -334,7 +334,7 @@ impl Owner {
                 .is_some_and(|team| team.publication() == PublicationMode::PerItem)
             {
                 match self
-                    .base_ready_for_merge(team_id, &publisher, &pr, &items, now, look)
+                    .base_ready_for_merge(team_id, pulls, &publisher, &pr, &items, now, look)
                     .await?
                 {
                     Some(head) => Some(head),

@@ -16,7 +16,7 @@ use agent_runtime::process::error_chain;
 
 use super::conflicts::ConflictStep;
 use super::publish::{GATE_SEND_BACKS, ItemTip, Own, Site};
-use super::{Lead, PublishError};
+use super::{Lead, PublishError, Pulls};
 use crate::daemon::owner::teams::Look;
 use crate::daemon::owner::{Owner, OwnerError};
 
@@ -69,6 +69,7 @@ impl Owner {
     pub(super) async fn base_ready_for_merge(
         &mut self,
         team: &TeamId,
+        pulls: &Pulls,
         publisher: &Lead,
         pr: &PullRequest,
         items: &[ItemId],
@@ -108,11 +109,8 @@ impl Owner {
                     .repo(&publisher.repo)
                     .is_some_and(|configured| !configured.stages().checks(StageName::BeforePrMerged).is_empty());
                 if checked {
-                    let Some(pulls) = self.pulls.clone() else {
-                        return Ok(None);
-                    };
                     let site = Site {
-                        pulls: &pulls,
+                        pulls,
                         team,
                         lead: publisher,
                     };
