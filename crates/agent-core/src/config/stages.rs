@@ -24,6 +24,9 @@ const DEFAULT_STAGE_CHECK_TIMEOUT_MINUTES: i64 = 10;
 /// `retry_minutes` of `[repo.stages]` when absent, in minutes.
 const DEFAULT_RETRY_MINUTES: i64 = 10;
 
+/// Longest `retry_minutes` of `[repo.stages]`, in minutes.
+const MAX_RETRY_MINUTES: u32 = 1440;
+
 /// What a failed stage check does: tell the human, ask the human, or start a follow-up task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -159,6 +162,30 @@ enum InvalidStages {
         /// The refused number of minutes.
         value: i64,
     },
+    /// `wait` is set outside `before_task_starts`.
+    #[error("key `wait` in [repo.stages] `{stage}` is allowed only in `before_task_starts`")]
+    WaitNotAllowed {
+        /// The key of the stage that sets `wait`.
+        stage: &'static str,
+    },
+    /// `on_fail` is set outside `before_task_closes` and `after_pr_merged`.
+    #[error("key `on_fail` in [repo.stages] `{stage}` is allowed only in `before_task_closes` and `after_pr_merged`")]
+    OnFailNotAllowed {
+        /// The key of the stage that sets `on_fail`.
+        stage: &'static str,
+    },
+    /// `follow_up` is set without `on_fail = "follow_up_task"`.
+    #[error("key `follow_up` in [repo.stages] `{stage}` requires `on_fail = \"follow_up_task\"`")]
+    FollowUpWithoutOnFail {
+        /// The key of the stage that sets `follow_up`.
+        stage: &'static str,
+    },
+    /// `on_fail = "follow_up_task"` is set without `follow_up`.
+    #[error("`on_fail = \"follow_up_task\"` in [repo.stages] `{stage}` requires `follow_up`")]
+    MissingFollowUp {
+        /// The key of the stage that sets `on_fail`.
+        stage: &'static str,
+    },
 }
 
 /// One check of a stage: a command judged by its exit code.
@@ -263,6 +290,27 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
         on_fail,
         follow_up,
     } = raw;
+    if wait.is_some() && stage != StageName::BeforeTaskStarts {
+        return Err(InvalidStages::WaitNotAllowed {
+            stage: stage.as_str(),
+        });
+    }
+    if on_fail.is_some() && !matches!(stage, StageName::BeforeTaskCloses | StageName::AfterPrMerged) {
+        return Err(InvalidStages::OnFailNotAllowed {
+            stage: stage.as_str(),
+        });
+    }
+    let on_fail = on_fail.unwrap_or(stage.default_on_fail());
+    if follow_up.is_some() && on_fail != OnFail::FollowUpTask {
+        return Err(InvalidStages::FollowUpWithoutOnFail {
+            stage: stage.as_str(),
+        });
+    }
+    if on_fail == OnFail::FollowUpTask && follow_up.is_none() {
+        return Err(InvalidStages::MissingFollowUp {
+            stage: stage.as_str(),
+        });
+    }
     if !(1..=i64::from(MAX_STAGE_CHECK_TIMEOUT_MINUTES)).contains(&timeout_minutes) {
         return Err(InvalidStages::Timeout {
             value: timeout_minutes,
@@ -281,7 +329,7 @@ fn build_stage_check(stage: StageName, raw: RawStageCheck) -> Result<StageCheck,
         run,
         timeout: Minutes::literal(timeout),
         wait: wait.unwrap_or(false),
-        on_fail: on_fail.unwrap_or(stage.default_on_fail()),
+        on_fail,
         follow_up,
     })
 }
@@ -361,7 +409,7 @@ impl TryFrom<RawStages> for Stages {
             retry_minutes,
             task_checks,
         } = raw;
-        if retry_minutes < 1 {
+        if !(1..=i64::from(MAX_RETRY_MINUTES)).contains(&retry_minutes) {
             return Err(InvalidStages::Retry { value: retry_minutes });
         }
         let Ok(retry) = u32::try_from(retry_minutes) else {
