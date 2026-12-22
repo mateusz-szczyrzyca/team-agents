@@ -27,9 +27,8 @@ use agent_core::kinds::{Role, Tier};
 use agent_core::log::LogEvent;
 use agent_core::plan::PLAN_FILE;
 use agent_core::protocol::{EventKind, Failure, FailureKind, Reply, RunRequest};
-use agent_core::state::{
-    Acceptance, CommitId, ItemPhase, RunEnd, StageCheckOutcome, StageCheckRecord, Team, Timestamp,
-};
+use agent_core::state::Acceptance;
+use agent_core::state::{CommitId, ItemPhase, RunEnd, StageCheckOutcome, StageCheckRecord, Team, Timestamp};
 use agent_core::status::{ItemStatus, RunOutcome, TaskStatus};
 use agent_runtime::agentbus::{
     AgentBus, AgentBusError, DelegationRequest, DelegationStatus, DelegationUpdate, FailureClass, MemberState,
@@ -3087,9 +3086,7 @@ impl Owner {
             Some(Acceptance::Failed { next_look, .. }) if Timestamp::now(&self.parts.clock)? < next_look => {
                 return Ok(());
             }
-            Some(Acceptance::Pending | Acceptance::Failed { .. }) => {
-                return self.look_acceptance(team_id, look).await;
-            }
+            Some(Acceptance::Pending | Acceptance::Failed { .. }) => return self.look_acceptance(team_id, look).await,
         }
         let transitions = closing_transitions(team);
         let has_bus = team.crew().coordinator().is_some();

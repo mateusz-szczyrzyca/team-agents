@@ -5,7 +5,7 @@
 use super::super::removal::checkout_of;
 use super::super::stage_output::read_log_tail;
 use super::publish::Site;
-use super::{AutopilotNotice, Lead, Owner, OwnerError, Pulls};
+use super::{AutopilotNotice, Lead, Owner, OwnerError, Pulls, layout_notification};
 use crate::daemon::gate::{RunAgain, StageCheckJob, StageJob, StageNotQueued};
 use crate::daemon::merge::count;
 use crate::daemon::owner::teams::Look;
@@ -15,7 +15,7 @@ use agent_core::decide::round::RoundPolicy;
 use agent_core::history::{HistoryEvent, Record};
 use agent_core::ids::{ItemId, TaskId, TeamId};
 use agent_core::log::LogEvent;
-use agent_core::prompt::{AutopilotPrompt, Variables};
+use agent_core::prompt::{AutopilotPrompt, TeamPrompt, Variables};
 use agent_core::protocol::{EventKind, Failure, FailureKind};
 use agent_core::review_findings::{Finding, Report, Severity};
 use agent_core::state::{
@@ -29,6 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::time::Duration;
 use tokio::sync::oneshot;
+
 /// A result of an acceptance operation.
 type OwnerResult<T> = Result<T, OwnerError>;
 
@@ -369,26 +370,6 @@ impl Owner {
         Ok(())
     }
 
-    /// Tells the human once for each failed or timed-out acceptance check in `records` on `commit`.
-    fn notify_acceptance(&mut self, team: &TeamId, commit: &CommitId, records: &[StageCheckRecord]) -> OwnerResult<()> {
-        let lead = self.lead_of(team)?;
-        let now = Timestamp::now(&self.parts.clock)?;
-        for record in records.iter().filter(|r| r.outcome != StageCheckOutcome::Passed) {
-            let notified = (team.clone(), record.check.clone(), commit.clone());
-            if !self.watch.acceptance_failures_notified.insert(notified) {
-                continue;
-            }
-            let values = Variables::new()
-                .with("check", record.check.as_str())
-                .and_then(|v| v.with("team", team.as_str()))
-                .and_then(|v| v.with("outcome", record.outcome.as_str()))
-                .and_then(|v| v.with("commit", commit.as_str()))
-                .and_then(|v| v.with("log", record.log.as_path().display().to_string()));
-            self.tell_human_acceptance(values, &lead, now);
-        }
-        Ok(())
-    }
-
     /// Records the `before_task_closes` result: a pass closes the team, a failure tells the human once per check.
     async fn acceptance_done(&mut self, team: &TeamId, tip: &CommitId, done: &[StageCheckRecord]) -> OwnerResult<()> {
         let Some(found) = self.parts.state.team(team) else {
@@ -439,7 +420,22 @@ impl Owner {
             next_look,
         };
         self.record_acceptance(team, failed_acceptance);
-        self.notify_acceptance(team, tip, &failed)?;
+        for record in &failed {
+            let notified = (team.clone(), record.check.clone(), tip.clone());
+            if !self.watch.acceptance_failures_notified.insert(notified) {
+                continue;
+            }
+            let values = Variables::new()
+                .with("check", record.check.as_str())
+                .and_then(|v| v.with("team", team.as_str()))
+                .and_then(|v| v.with("outcome", record.outcome.as_str()))
+                .and_then(|v| v.with("commit", tip.as_str()))
+                .and_then(|v| v.with("log", record.log.as_path().display().to_string()));
+            self.tell_human_notice(AutopilotNotice::AcceptanceFailed, values, &lead, now, |v, c| {
+                let text = self.parts.team_texts.render(TeamPrompt::NoticeAcceptanceFailed, v)?;
+                Ok(layout_notification(AutopilotNotice::AcceptanceFailed.kind(), c, &text)?)
+            });
+        }
         self.finish_look(team, look).await?;
         Ok(())
     }

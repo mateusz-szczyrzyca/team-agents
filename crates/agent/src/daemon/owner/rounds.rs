@@ -45,7 +45,7 @@ use tokio_util::sync::CancellationToken;
 
 use agent_core::config::{AbsolutePath, Config, GithubLogin, InvalidValue, RepoName, Secret, StageName};
 use agent_core::ids::{AgentName, BranchName, GenerateIdError, InvalidBranchName, InvalidName, TaskId, TeamId};
-use agent_core::prompt::{AutopilotPrompt, TeamPrompt, Variables, VariablesError};
+use agent_core::prompt::{AutopilotPrompt, Variables, VariablesError};
 use agent_core::state::{CommitId, ItemPhase, PrNumber, State, Timestamp};
 use agent_runtime::autopilot_prompts::{AutopilotPrompts, RenderAutopilotTextError};
 use agent_runtime::checks_prompts::ChecksPrompts;
@@ -894,8 +894,8 @@ impl Owner {
         )
     }
 
-    /// Tells the human `notice` rendered with `values` from the autopilot catalog, in the name of the lead; what cannot
-    /// be made is logged: the harness goes on.
+    /// Tells the human `notice` rendered with `values`, in the name of the lead; what cannot be made is logged: the
+    /// harness goes on.
     fn tell_human(
         &self,
         pulls: &Pulls,
@@ -905,14 +905,6 @@ impl Owner {
         now: Timestamp,
     ) {
         self.tell_human_notice(notice, values, lead, now, |v, c| notice.render(&pulls.texts, v, c));
-    }
-
-    /// Tells the human the team-catalog acceptance notice; what cannot be made is logged: the harness goes on.
-    fn tell_human_acceptance(&self, values: Result<Variables, VariablesError>, lead: &Lead, now: Timestamp) {
-        self.tell_human_notice(AutopilotNotice::AcceptanceFailed, values, lead, now, |v, c| {
-            let text = self.parts.team_texts.render(TeamPrompt::NoticeAcceptanceFailed, v)?;
-            Ok(layout_notification(AutopilotNotice::AcceptanceFailed.kind(), c, &text)?)
-        });
     }
 
     /// Tells the human the notification `render` makes of `values`, in the name of the lead; what cannot be made is

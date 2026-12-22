@@ -7,6 +7,7 @@ use crate::config::CheckName;
 use crate::state::checked::CheckedMut;
 use crate::state::strict::strict_enum;
 use crate::state::values::{CommitId, Timestamp};
+
 /// Where a finished team is in its `before_task_closes` checks before it becomes done; unknown fields are refused.
 ///
 /// A team without this value closes as soon as every item is done.

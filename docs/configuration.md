@@ -98,15 +98,15 @@ when the daemon starts). `retry_minutes` is 1 to 1440 (default 10) and `task_che
 unknown key of `[repo.stages]` or of a check, a key in the wrong stage, `follow_up` without
 `on_fail = "follow_up_task"` or the reverse, and `retry_minutes` outside 1 to 1440 are refused naming
 `rules/<repo>.toml`, the stage and the key. A stage left out has no checks. The daemon reads these keys and checks the
-`follow_up` files at its start, and acts on `before_task_starts` and `before_task_closes`: `agent run` runs the
-start checks on the tip of the local base branch before creating anything, and a failed or timed-out check refuses
-the run with its name, outcome, commit and last lines of output (`wait = true` is not acted on yet; until then every
-failure refuses). When every item of a team is merged and no round is open, `before_task_closes` makes it accepting:
-its checks run for the lead task on origin's base tip from the repository checkout; a pass accepts and closes it,
-while a failure keeps it open, tells once per check and base commit and polls after `retry_minutes`: an unchanged
-commit stays `failed` without rerun, a moved base reruns every check; a restart re-queues a checking team, worktrees
-stay until close, and checks that cannot queue stay retryable. It does not act on `wait`, `on_fail`, `follow_up` or
-`task_checks` yet; they take effect when their items merge. The `before_pr_published` checks run inside every gate after `[repo] gate` passes, in the same verification
+`follow_up` files at its start, and acts on `before_task_starts`: `agent run` runs those checks on the tip of the local
+base branch before creating anything, and a failed or timed-out check refuses the run with its name, outcome, commit
+and last lines of output (`wait = true` is not acted on yet; until then every failure refuses). It does not act on
+`wait`, `on_fail`, `follow_up` or `task_checks` yet; they take effect when their items merge. It also acts on
+`before_task_closes`: a team with closing checks accepts when every item is merged and no round is open; its checks run
+for the lead task on origin's base tip from the repository checkout. A pass records `accepted` (`by = "checks"`) and
+closes; a failure stays open, is told once per check and base commit, and polls after `retry_minutes` (unchanged base
+stays `failed` without rerun, moved base reruns all checks); a restart re-queues `checking`, unqueueable checks stay
+retryable. The `before_pr_published` checks run inside every gate after `[repo] gate` passes, in the same verification
 checkout, each with its own `timeout_minutes`; the first failed or timed-out check fails the gate and is named in its
 summary, and a gate asked again with other checks is not reused. The `after_pr_merged` checks run right after the
 harness merges a pull request, on the merge commit, in one verification checkout of their own, with the gate's
