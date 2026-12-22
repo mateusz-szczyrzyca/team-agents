@@ -12,7 +12,11 @@ use crate::client::Connection;
 ///
 /// # Errors
 /// [`ControlError`].
-pub(crate) async fn accept(connection: &mut Connection, team: TeamId, out: &mut impl Write) -> Result<(), ControlError> {
+pub(crate) async fn accept(
+    connection: &mut Connection,
+    team: TeamId,
+    out: &mut impl Write,
+) -> Result<(), ControlError> {
     let reply = connection
         .request(CLIENT, Command::Accept(AcceptRequest { team }))
         .await?;
