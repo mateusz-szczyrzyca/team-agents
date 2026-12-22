@@ -1614,3 +1614,6 @@ mod stages_publish_tests;
 #[cfg(test)]
 #[path = "rounds/tests/stages_question.rs"]
 mod stages_question_tests;
+#[cfg(test)]
+#[path = "rounds/tests/stages_merge.rs"]
+mod stages_merge_tests;
