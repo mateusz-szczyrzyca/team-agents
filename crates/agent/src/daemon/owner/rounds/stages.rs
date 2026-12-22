@@ -1004,14 +1004,12 @@ impl Owner {
                     "a stage job did not finish"
                 );
                 if stage == StageName::BeforeTaskCloses
-                    && self
+                    && !self
                         .parts
                         .state
                         .team(&team)
                         .and_then(Team::acceptance)
-                        .is_some_and(|acceptance| {
-                            matches!(acceptance, Acceptance::Checking { commit: checking, .. } if checking == &commit)
-                        })
+                        .is_some_and(|acceptance| matches!(acceptance, Acceptance::Accepted { .. }))
                 {
                     self.defer_acceptance(&team).await?;
                 }
