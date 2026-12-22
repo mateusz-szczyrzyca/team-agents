@@ -1,5 +1,5 @@
 //! The human's answer to the acceptance question of a failed `before_task_closes` check: run the failed checks again
-//! or accept the team as done, kept in `acceptance-question.json` next to the stage questions.
+//! or accept the team as done, kept in `acceptance-questions.json` next to the stage questions.
 
 use std::num::NonZeroU32;
 

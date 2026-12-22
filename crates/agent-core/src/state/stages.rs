@@ -285,7 +285,7 @@ pub enum StageQuestionState {
 }
 
 /// A question the human answers when a `before_task_closes` check with `on_fail = "ask_human"` fails, kept in
-/// `acceptance-question.json` next to `stage-questions.json`.
+/// `acceptance-questions.json` next to `stage-questions.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcceptanceQuestion {
