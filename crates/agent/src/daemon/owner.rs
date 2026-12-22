@@ -4838,6 +4838,10 @@ impl Owner {
                 kind: FailureKind::Internal,
                 message: "an agent is added by the owner, not answered from the state".to_owned(),
             }),
+            Command::Accept(_) => Err(Failure {
+                kind: FailureKind::Internal,
+                message: "an acceptance is carried out by the owner, not answered from the state".to_owned(),
+            }),
         }
     }
 

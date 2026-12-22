@@ -9,11 +9,13 @@ use agent_core::history::{HistoryEvent, Record};
 use agent_core::ids::TaskId;
 use agent_core::ids::TeamId;
 use agent_core::log::LogEvent;
+use agent_core::protocol::{AcceptRequest, Client, Command, FailureKind, Reply};
 use agent_core::state::{Acceptance, AcceptanceBy, ItemPhase, MergeMode, StageCheckOutcome, StageCheckRecord};
 use agent_core::status::TaskStatus;
 use agent_runtime::history::Reader;
 
 use super::rig::{ONE, Rig, git, investigator, normal};
+use crate::client::{ClientError, Connection};
 
 /// A rules file with `retry_minutes = 1` and the `before_task_closes` checks `checks`, each a `sh -c` script.
 fn closing_rules(checks: &[(&str, &str)]) -> String {
@@ -62,6 +64,39 @@ fn lines(path: &std::path::Path) -> usize {
 /// The names of `checks`, in order.
 fn check_names(checks: &[CheckName]) -> Vec<&str> {
     checks.iter().map(CheckName::as_str).collect()
+}
+
+/// Sends `agent accept` for `team` to the running daemon.
+async fn accept(rig: &Rig, team: &TeamId) -> Result<Reply, ClientError> {
+    Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(Client::Cli, Command::Accept(AcceptRequest { team: team.clone() }))
+        .await
+}
+
+/// The kind and message of a refused reply.
+fn accept_refusal(result: Result<Reply, ClientError>) -> (FailureKind, String) {
+    match result {
+        Err(ClientError::Refused(failure)) => (failure.kind, failure.message),
+        other => panic!("a refusal was expected: {other:?}"),
+    }
+}
+
+/// Waits until the daemon log reports that the stage check of `task` was cancelled.
+async fn wait_for_stage_cancelled(rig: &Rig, task: &TaskId) {
+    rig.wait_for(&format!("the stage check of {task} to be cancelled"), || {
+        Reader::open(&rig.home.history_file())
+            .and_then(|reader| reader.daemon_logs())
+            .is_ok_and(|rows| {
+                rows.iter().any(|row| {
+                    row.event() == LogEvent::RequestRefused
+                        && row.task() == Some(task)
+                        && row.message() == "a stage check was not run or not recorded"
+                })
+            })
+    })
+    .await;
 }
 
 /// Waits until the daemon log has a `team_changed` row of `team` with `change`.
@@ -577,4 +612,164 @@ async fn removing_the_closing_checks_accepts_and_closes_a_pending_team_after_res
     };
     assert_eq!(by, AcceptanceBy::Checks);
     rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn accepting_a_failed_acceptance_closes_the_team_as_done() {
+    let mut rig = autopilot_rig().await;
+    rig.write_rules(&closing_rules(&[("site", "exit 3")]));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    rig.state_where("the acceptance to fail", |state| {
+        state
+            .team(&team)
+            .and_then(|found| found.acceptance())
+            .is_some_and(|acceptance| matches!(acceptance, Acceptance::Failed { .. }))
+    })
+    .await;
+    assert!(rig.worktree(&lead).exists(), "a failed acceptance keeps the worktrees");
+
+    let reply = accept(&rig, &team).await.unwrap();
+    assert_eq!(reply, Reply::Accepted { team: team.clone() });
+    rig.notification_with("is finished").await;
+    rig.wait_for("the merged worktree to be removed after human acceptance", || {
+        !rig.worktree(&lead).exists()
+    })
+    .await;
+    let state = rig.state();
+    let team_state = state.team(&team).expect("team in state");
+    let acceptance = team_state.acceptance().cloned();
+    assert!(
+        matches!(acceptance, Some(Acceptance::Accepted { by: AcceptanceBy::Human, .. })),
+        "human acceptance is recorded, was {acceptance:?}"
+    );
+    assert!(
+        team_state
+            .crew()
+            .roster()
+            .into_iter()
+            .all(|(_, member)| member.status() == TaskStatus::Done)
+            && team_state
+                .reviewers()
+                .iter()
+                .all(|member| member.status() == TaskStatus::Done),
+        "closing the accepted team ends its tasks as done"
+    );
+    let notifications = rig.notifications();
+    assert_eq!(
+        notifications.iter().filter(|text| text.contains("is finished")).count(),
+        1,
+        "{notifications:?}"
+    );
+    wait_for_team_changed(&rig, &team, "accepted_by_human").await;
+    let records = Reader::open(&rig.home.history_file())
+        .unwrap()
+        .team_records(&team)
+        .unwrap();
+    assert!(
+        records.iter().any(|stored| matches!(
+            &stored.record,
+            Record::Event(event) if matches!(event.event, HistoryEvent::TeamEnded {})
+        )),
+        "closing the accepted team records its end"
+    );
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn accepting_while_the_checks_run_cancels_them_and_closes_the_team() {
+    let mut rig = autopilot_rig().await;
+    let started = rig.home.root().join("check-started");
+    let finished = rig.home.root().join("check-finished");
+    let script = format!("touch {started:?}; sleep 30; touch {finished:?}");
+    rig.write_rules(&closing_rules(&[("site", &script)]));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    rig.wait_for("the acceptance checks to start", || started.exists())
+        .await;
+    rig.state_where("the accepting team to be checking", |state| {
+        state
+            .team(&team)
+            .and_then(|found| found.acceptance())
+            .is_some_and(|acceptance| matches!(acceptance, Acceptance::Checking { .. }))
+    })
+    .await;
+
+    let reply = accept(&rig, &team).await.unwrap();
+    assert_eq!(reply, Reply::Accepted { team: team.clone() });
+    wait_for_stage_cancelled(&rig, &lead).await;
+    rig.notification_with("is finished").await;
+    rig.wait_for(
+        "the merged worktree to be removed after accepting a checking team",
+        || !rig.worktree(&lead).exists(),
+    )
+    .await;
+    assert!(!finished.exists(), "the cancelled check must not run to its end");
+    assert!(
+        !rig.home.stages_file(&lead).exists(),
+        "the cancelled check records no result"
+    );
+    let state = rig.state();
+    let acceptance = state.team(&team).and_then(|found| found.acceptance()).cloned();
+    assert!(
+        matches!(acceptance, Some(Acceptance::Accepted { by: AcceptanceBy::Human, .. })),
+        "human acceptance is recorded, was {acceptance:?}"
+    );
+    wait_for_team_changed(&rig, &team, "accepted_by_human").await;
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn accept_is_refused_for_a_team_that_is_not_accepting() {
+    let mut rig = Rig::new(
+        &[
+            normal("claude-1", "work"),
+            investigator("inv-r1", "hold-done:VERDICT: APPROVE\\nSUMMARY: fine"),
+            investigator("inv-r2", "hold-done:VERDICT: APPROVE\\nSUMMARY: fine"),
+        ],
+        5,
+        false,
+    )
+    .await;
+    std::fs::write(rig.repo.join(".git/info/exclude"), ".fake-*\n").unwrap();
+    rig.write_rules(&closing_rules(&[("site", "exit 0")]));
+    rig.start().await;
+    let (team, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+
+    let unknown: TeamId = "team-20261222-000000-zzzz".parse().unwrap();
+    let (kind, message) = accept_refusal(accept(&rig, &unknown).await);
+    assert_eq!(kind, FailureKind::Refused);
+    assert!(
+        message.contains(&unknown.to_string()) && message.contains("no team"),
+        "{message}"
+    );
+
+    let (kind, message) = accept_refusal(accept(&rig, &team).await);
+    assert_eq!(kind, FailureKind::Refused);
+    assert!(
+        message.contains(&team.to_string()) && message.contains("not accepting") && message.contains("going on"),
+        "{message}"
+    );
+    rig.stop().await.unwrap();
+
+    let mut plain = autopilot_rig().await;
+    plain.start().await;
+    let (team, _tasks) = plain.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let (kind, message) = accept_refusal(accept(&plain, &team).await);
+    assert_eq!(kind, FailureKind::Refused);
+    assert!(
+        message.contains(&team.to_string()) && message.contains("not accepting"),
+        "{message}"
+    );
+    std::fs::write(plain.home.root().join("fake-continue"), "").unwrap();
+    plain.notification_with("is finished").await;
+    let (kind, message) = accept_refusal(accept(&plain, &team).await);
+    assert_eq!(kind, FailureKind::Refused);
+    assert!(
+        message.contains(&team.to_string()) && message.contains("already closed"),
+        "{message}"
+    );
+    plain.stop().await.unwrap();
 }
