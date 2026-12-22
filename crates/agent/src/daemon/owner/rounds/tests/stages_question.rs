@@ -1179,3 +1179,89 @@ async fn an_unusable_stage_question_is_removed_and_leaves_no_waiting_sidecar() {
     let status = owner.parts.state.find_task(&lead.task).unwrap().member.status();
     assert_eq!(status, TaskStatus::Failed, "an unusable question fails the lead");
 }
+
+/// [`stage_owner`] with `[repo.stages]` set to `stages`, so a test can name several `after_pr_published` checks.
+async fn stage_owner_with_stages(
+    stages: &str,
+) -> (Daemon, Owner, crate::daemon::owner::fixture::Sinks, CommitId) {
+    let daemon = Daemon::new(&approved_state(false), None);
+    daemon.configure("[security]\ncheck = \"always\"\ndocument = \"threats.md\"\n[review]\nfix_passes = 0\n");
+    std::fs::write(daemon.home.root().join("threats.md"), "Read every changed path.").unwrap();
+    let rules = daemon.home.rules_dir();
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(rules.join("team-agents.toml"), format!("[repo.stages]\n{stages}\n")).unwrap();
+    let checkout = daemon.home.worktree_dir(&"team-agents".parse().unwrap(), &task(1));
+    crate::recorded_worktree::create_on_branch(&daemon.home, &checkout, "security-topic", None, "fixture\n");
+    super::rig::git(&checkout, &["branch", "main"]);
+    let tip: CommitId = super::rig::git(&checkout, &["rev-parse", "HEAD"]).parse().unwrap();
+    super::rig::git(
+        &checkout,
+        &[
+            "update-ref",
+            "refs/team-agents/reviewed/security-topic",
+            &tip.to_string(),
+        ],
+    );
+    daemon.clock.advance(time::Duration::seconds(10));
+    let (mut owner, sinks) = daemon.bare_owner().await;
+    owner.pulls = Some(pulls_of(&owner).await);
+    owner
+        .parts
+        .state
+        .team_mut(&team_id(0))
+        .unwrap()
+        .item_mut("1.1".parse().unwrap())
+        .unwrap()
+        .set_security_check(SecurityCheckState {
+            tip: tip.clone(),
+            task: Some(task(20)),
+            agent: Some("inv-1".parse().unwrap()),
+            state: SecurityState::Passed,
+        });
+    (daemon, owner, sinks, tip)
+}
+
+/// Four failed checks whose logs hold 30 lines of control bytes each: the findings stay bounded, so the question is
+/// saved and asked, and the look does not fail on the size of the stage questions file.
+#[tokio::test]
+async fn failed_checks_with_long_control_lines_still_make_an_answerable_stage_question() {
+    let stages = "after_pr_published = [\
+        { name = \"links\", run = [\"true\"] }, { name = \"docs\", run = [\"true\"] }, \
+        { name = \"spell\", run = [\"true\"] }, { name = \"pdf\", run = [\"true\"] }]";
+    let (daemon, mut owner, _sinks, tip) = stage_owner_with_stages(stages).await;
+    let log_text = format!("{}\n", "\u{1}".repeat(2000)).repeat(30);
+    let mut records = Vec::new();
+    for name in ["links", "docs", "spell", "pdf"] {
+        let log = daemon.home.root().join(format!("{name}.log"));
+        std::fs::write(&log, &log_text).unwrap();
+        records.push(StageCheckRecord::new(
+            StageName::AfterPrPublished,
+            name.parse().unwrap(),
+            tip.clone(),
+            StageCheckResult::Failed {
+                exit_code: NonZeroI32::new(1).unwrap(),
+            },
+            AbsolutePath::from_str(log.to_str().unwrap()).unwrap(),
+            at(5),
+        ));
+    }
+    owner.parts.store.save_stage_records(&task(1), &records).await.unwrap();
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    let pr = approved_pr(&owner);
+    let pulls = owner.pulls.clone().unwrap();
+    let items: Vec<ItemId> = vec!["1.1".parse().unwrap()];
+
+    let ready = owner
+        .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
+        .await
+        .unwrap();
+
+    assert!(!ready, "failed checks hold the merge");
+    assert!(
+        owner.stage_question_at(&lead.task, &tip).is_some(),
+        "the question is kept while its text is answerable"
+    );
+    let status = owner.parts.state.find_task(&lead.task).unwrap().member.status();
+    assert_eq!(status, TaskStatus::Questions, "the lead waits for the answer");
+}
