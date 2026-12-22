@@ -84,6 +84,14 @@ pub(crate) enum AnswerError {
         /// Every question that needs correction.
         source: agent_core::questions::AnswersError,
     },
+    /// The acceptance question has an answer that is neither `a` nor `b`.
+    #[error("invalid answers in {path:?}: {}", checks_problems(source))]
+    InvalidAcceptance {
+        /// The questions file.
+        path: PathBuf,
+        /// Every question that needs correction.
+        source: agent_core::questions::AnswersError,
+    },
     /// The file has no answer to any question.
     #[error(
         "the file {path:?} has no answers yet: write yours after **Verdict:** (`ok` accepts the recommendation), then run `agent answer {task}` again"
@@ -312,6 +320,11 @@ async fn answers_in(path: &Path, task: &TaskId) -> Result<AnswerList, AnswerErro
     })?;
     if parsed.is_checks() {
         parsed.answers().map_err(|source| AnswerError::InvalidChecks {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    } else if parsed.is_acceptance() {
+        parsed.answers().map_err(|source| AnswerError::InvalidAcceptance {
             path: path.to_path_buf(),
             source,
         })?;

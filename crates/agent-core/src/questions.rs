@@ -37,6 +37,8 @@ use std::collections::HashSet;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroUsize, ParseIntError};
 
+use crate::decide::acceptance::{AcceptanceAnswer, acceptance_answer};
+
 /// Largest questions file accepted, in bytes: a bound on untrusted input, far above any real file.
 pub const MAX_QUESTIONS_BYTES: usize = 1 << 20;
 
@@ -344,6 +346,8 @@ pub enum AnswerProblem {
     AcceptWithoutRecommendation,
     /// A versioned checks question needs an explicit, valid verdict.
     ChecksVerdict(checks::InvalidChecksVerdict),
+    /// The acceptance question needs `a` or `b` as its verdict.
+    AcceptanceAnswer,
 }
 
 /// The questions of a file that cannot be answered from their verdicts, each with its problem, in file order.
@@ -470,6 +474,15 @@ impl Entry {
             Part::Recommended(_) | Part::Other { .. } => None,
         })
     }
+
+    /// Whether this is the acceptance question about failed `before_task_closes` checks.
+    #[must_use]
+    pub fn is_acceptance_question(&self) -> bool {
+        self.title.starts_with("Every item of team ")
+            && self.title.contains("before_task_closes checks failed on")
+            && self.body.lines().any(|line| line.trim() == "a) Run the failed checks again.")
+            && self.body.lines().any(|line| line.trim() == "b) Accept the team as done.")
+    }
 }
 
 impl Entry {
@@ -485,6 +498,20 @@ impl Entry {
     /// The answer the verdict gives, or why it gives none.
     fn answer(&self) -> Result<Choice, AnswerProblem> {
         self.checks_verdict().map_err(AnswerProblem::ChecksVerdict)?;
+        if self.is_acceptance_question() {
+            return match self.verdict() {
+                None => Err(AnswerProblem::MissingVerdict),
+                Some(Verdict::Own(own))
+                    if matches!(
+                        acceptance_answer(own.as_str()),
+                        Some(AcceptanceAnswer::RunAgain | AcceptanceAnswer::Accept)
+                    ) =>
+                {
+                    Ok(Choice::Own(own.as_str().to_owned()))
+                }
+                Some(_) => Err(AnswerProblem::AcceptanceAnswer),
+            };
+        }
         match (self.verdict(), self.recommendation()) {
             (None, _) => Err(AnswerProblem::MissingVerdict),
             (Some(Verdict::Accept), None) => Err(AnswerProblem::AcceptWithoutRecommendation),
@@ -716,10 +743,17 @@ impl QuestionsFile {
             .collect()
     }
 
+    /// Whether the file asks the acceptance question of failed `before_task_closes` checks.
+    #[must_use]
+    pub fn is_acceptance(&self) -> bool {
+        self.entries.iter().any(Entry::is_acceptance_question)
+    }
+
     /// What the human answered, question by question.
     ///
     /// # Errors
-    /// [`AnswersError`] listing absent verdicts, `ok` without a recommendation, and invalid grouped checks verdicts.
+    /// [`AnswersError`] listing absent verdicts, `ok` without a recommendation, invalid grouped checks verdicts and
+    /// acceptance answers that are neither `a` nor `b`.
     pub fn answers(&self) -> Result<Vec<Answer>, AnswersError> {
         let mut answers = Vec::with_capacity(self.entries.len());
         let mut problems = Vec::new();
@@ -1020,6 +1054,9 @@ impl fmt::Display for AnswerProblem {
             Self::MissingVerdict => "no verdict",
             Self::AcceptWithoutRecommendation => "`ok` but no recommendation to accept",
             Self::ChecksVerdict(_) => checks::INVALID_VERDICT,
+            Self::AcceptanceAnswer => {
+                "Write `a` to run the failed checks again or `b` to accept the team as done, and complete the verdict before sending the file."
+            }
         })
     }
 }
