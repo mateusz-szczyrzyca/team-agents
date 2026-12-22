@@ -111,10 +111,10 @@ async fn bare_start(rules: &str) -> BareStart {
     std::fs::write(repo.join("README.md"), "Hello\n").unwrap();
     git(&repo, &["add", "README.md"]);
     git(&repo, &["commit", "-q", "-m", "First"]);
-    let (owner, _sinks) = daemon.bare_owner().await;
+    let (owner, sinks) = daemon.bare_owner().await;
     BareStart {
         owner,
-        _sinks,
+        _sinks: sinks,
         _daemon: daemon,
         _repo_dir: repo_dir,
         repo,
@@ -355,7 +355,7 @@ async fn a_full_stage_queue_refuses_the_run_and_leaves_nothing() {
     assert_eq!(failure.kind, FailureKind::Refused);
     assert!(failure.message.contains("stage queue is full"), "{}", failure.message);
     assert_eq!(owner.shift_tracking.start_checks.pending.len(), QUEUE);
-    assert!(owner.parts.state.teams().is_empty());
+    assert_eq!(owner.parts.state.teams(), []);
     assert_eq!(git(&bare.repo, &["branch", "--list"]), "* main");
     assert_eq!(
         git(&bare.repo, &["worktree", "list", "--porcelain"])
@@ -448,7 +448,7 @@ async fn a_stage_job_failure_refuses_the_run_and_removes_the_start_directories()
     assert!(owner.shift_tracking.start_checks.pending.is_empty());
     assert!(!records.exists());
     assert!(!tasks.exists());
-    assert!(owner.parts.state.teams().is_empty());
+    assert_eq!(owner.parts.state.teams(), []);
 }
 
 #[tokio::test]
@@ -499,7 +499,7 @@ async fn a_failed_team_start_after_the_checks_passed_removes_the_start_directori
     assert!(owner.shift_tracking.start_checks.pending.is_empty());
     assert!(!records.exists());
     assert!(!tasks.exists());
-    assert!(owner.parts.state.teams().is_empty());
+    assert_eq!(owner.parts.state.teams(), []);
 }
 
 #[tokio::test]
