@@ -51,6 +51,9 @@ async fn a_hold_of_each_stage_at_one_tip_is_logged_once_under_its_own_stage() {
 const CLOSING_RULES: &str =
     "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"] }]\n";
 
+/// The same rules with the closing check set to `on_fail = "notify"`.
+const NOTIFY_CLOSING_RULES: &str = "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], on_fail = \"notify\" }]\n";
+
 /// A bare owner of a team waiting to be accepted, with a recorded repository checkout and its origin.
 async fn closing_owner(rules: &str) -> (Daemon, Owner, Sinks) {
     let mut state = team_state();
@@ -314,7 +317,7 @@ fn deliver_bodies(notices: &mut tokio::sync::mpsc::Receiver<crate::daemon::notif
 async fn a_timed_out_acceptance_check_stages_accepting_fails_and_notifies() {
     use agent_core::state::StageCheckResult;
 
-    let (_daemon, owner, _sinks) = closing_owner(CLOSING_RULES).await;
+    let (_daemon, owner, _sinks) = closing_owner(NOTIFY_CLOSING_RULES).await;
     let (queue, _gate_jobs) = GateQueue::new();
     let (queue, mut lane) = queue.with_stage_lane();
     let mut owner = owner.with_gate(queue);
@@ -360,7 +363,7 @@ async fn a_failed_acceptance_check_stages_accepting_is_notified_once_when_answer
     use agent_core::state::StageCheckResult;
     use std::num::NonZeroI32;
 
-    let (_daemon, owner, _sinks) = closing_owner(CLOSING_RULES).await;
+    let (_daemon, owner, _sinks) = closing_owner(NOTIFY_CLOSING_RULES).await;
     let (queue, _gate_jobs) = GateQueue::new();
     let (queue, mut lane) = queue.with_stage_lane();
     let mut owner = owner.with_gate(queue);
@@ -546,4 +549,299 @@ async fn a_pending_acceptance_waits_after_a_failed_base_tip_read() {
         Some(Acceptance::Checking { .. })
     ));
     lane.try_recv().expect("the retry queues the checks");
+}
+
+#[tokio::test]
+async fn a_timed_out_acceptance_check_asks_the_lead_and_sends_no_notice() {
+    use agent_core::state::StageCheckResult;
+    use agent_core::status::TaskStatus;
+    use std::num::NonZeroU32;
+
+    let (_daemon, owner, _sinks) = closing_owner(CLOSING_RULES).await;
+    let (queue, _gate_jobs) = GateQueue::new();
+    let (queue, mut lane) = queue.with_stage_lane();
+    let mut owner = owner.with_gate(queue);
+    let team = team_id(0);
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    let Some(Acceptance::Checking { commit, .. }) = acceptance_of(&owner, &team) else {
+        panic!("the acceptance starts checking");
+    };
+    lane.try_recv().expect("the acceptance job is queued");
+    let mut notices = observe_notices(&mut owner);
+    let record = closing_record(&owner, &commit, "site", StageCheckResult::TimedOut);
+    let (task_id, answer) = closing_answer(&owner, &team, &commit, Ok(vec![record])).await;
+    owner.stage_answer_done(Ok((task_id, answer))).await.unwrap();
+    assert!(
+        matches!(
+            acceptance_of(&owner, &team),
+            Some(Acceptance::Failed { commit: failed, checks, .. })
+                if failed == commit && checks == vec!["site".parse::<CheckName>().unwrap()]
+        ),
+        "a timed-out acceptance check must record failed: {:?}",
+        acceptance_of(&owner, &team)
+    );
+    let bodies = deliver_bodies(&mut notices);
+    assert!(
+        bodies.is_empty(),
+        "a timed-out check with the default ask_human must not send the 3.1 notice: {bodies:?}"
+    );
+    let lead = owner.lead_of(&team).unwrap();
+    let path = owner.parts.store.home().questions_file(&lead.task, NonZeroU32::MIN);
+    let text = std::fs::read_to_string(&path).expect("the timed-out check asks the lead in a question file");
+    assert!(text.contains(&format!("# Questions — {}", lead.task)), "{text}");
+    assert!(
+        text.contains(&format!(
+            "these before_task_closes checks failed on {commit} of the base branch"
+        )),
+        "{text}"
+    );
+    assert!(text.contains("site") && text.contains("timed_out"), "{text}");
+    assert!(text.contains("a) Run the failed checks again."), "{text}");
+    assert!(text.contains("b) Accept the team as done."), "{text}");
+    let found = owner.parts.state.find_task(&lead.task).unwrap();
+    assert_eq!(found.member.status(), TaskStatus::Questions);
+    assert_eq!(
+        found.member.open_question().map(|question| question.number().get()),
+        Some(1)
+    );
+}
+
+#[tokio::test]
+async fn a_deferred_acceptance_question_is_asked_when_the_lead_returns_to_rest() {
+    use agent_core::state::StageCheckResult;
+    use agent_core::status::TaskStatus;
+    use std::num::NonZeroU32;
+
+    let (_daemon, owner, _sinks) = closing_owner(CLOSING_RULES).await;
+    let (queue, _gate_jobs) = GateQueue::new();
+    let (queue, mut lane) = queue.with_stage_lane();
+    let mut owner = owner.with_gate(queue);
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    let Some(Acceptance::Checking { commit, .. }) = acceptance_of(&owner, &team) else {
+        panic!("the acceptance starts checking");
+    };
+    lane.try_recv().expect("the acceptance job is queued");
+    let record = closing_record(&owner, &commit, "site", StageCheckResult::TimedOut);
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&record))
+        .await
+        .unwrap();
+    owner
+        .member_mut(&lead.task)
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let (task_id, answer) = closing_answer(&owner, &team, &commit, Ok(vec![record])).await;
+    owner.stage_answer_done(Ok((task_id, answer))).await.unwrap();
+    assert!(
+        matches!(acceptance_of(&owner, &team), Some(Acceptance::Failed { .. })),
+        "the failed acceptance is recorded while the lead runs"
+    );
+    let path = owner.parts.store.home().questions_file(&lead.task, NonZeroU32::MIN);
+    assert!(!path.exists(), "the question waits while the lead runs");
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    assert!(!path.exists(), "the question still waits while the lead runs");
+    owner
+        .member_mut(&lead.task)
+        .unwrap()
+        .1
+        .transition(TaskStatus::Waiting)
+        .unwrap();
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    assert!(path.exists(), "the question is asked once the lead is at rest");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("these before_task_closes checks failed on"), "{text}");
+    let found = owner.parts.state.find_task(&lead.task).unwrap();
+    assert_eq!(found.member.status(), TaskStatus::Questions);
+    assert_eq!(found.member.questions().len(), 1);
+    assert_eq!(
+        found.member.open_question().map(|question| question.number().get()),
+        Some(1)
+    );
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    let found = owner.parts.state.find_task(&lead.task).unwrap();
+    assert_eq!(found.member.questions().len(), 1, "the question is asked once");
+}
+
+/// Answers the first acceptance question of `lead` with `a`, as `agent answer` does, and applies it.
+async fn answer_first_acceptance_question_a(owner: &mut Owner, team: &TeamId, lead: &Lead) {
+    use agent_core::questions::{QuestionsFile, Verdict};
+    use agent_core::state::{AnsweredVia, Timestamp};
+    use agent_core::status::TaskStatus;
+    use std::num::NonZeroU32;
+
+    let first_path = owner.parts.store.home().questions_file(&lead.task, NonZeroU32::MIN);
+    let text = std::fs::read_to_string(&first_path).expect("the first failure asks question 1");
+    let mut file = QuestionsFile::parse(&text).unwrap();
+    file.set_verdict(NonZeroU32::MIN, Some(Verdict::from_text("a").unwrap().unwrap()))
+        .unwrap();
+    file.mark_answered();
+    let now = Timestamp::now(&owner.parts.clock).unwrap();
+    owner
+        .member_mut(&lead.task)
+        .unwrap()
+        .1
+        .answer_question(NonZeroU32::MIN, now, AnsweredVia::Command)
+        .unwrap();
+    let mut events = Vec::new();
+    owner
+        .move_to(&lead.task, team, TaskStatus::Queued, &mut events)
+        .unwrap();
+    owner
+        .move_to(&lead.task, team, TaskStatus::Running, &mut events)
+        .unwrap();
+    owner
+        .move_to(&lead.task, team, TaskStatus::Waiting, &mut events)
+        .unwrap();
+    owner
+        .settle_acceptance_answer(&lead.task, NonZeroU32::MIN, &file)
+        .await
+        .unwrap();
+}
+
+/// Saves and reloads `owner`, recovering its acceptance questions, as a daemon restart does.
+async fn restart_acceptance_owner(daemon: &Daemon, owner: Owner) -> Owner {
+    owner.save().await.unwrap();
+    drop(owner);
+    let (mut owner, _sinks) = Box::pin(daemon.bare_owner()).await;
+    owner.recover_acceptance_questions().await.unwrap();
+    owner
+}
+
+/// Records a second failure of `record` and delivers it while `lead` runs.
+async fn fail_acceptance_again_while_lead_runs(
+    owner: &mut Owner,
+    team: &TeamId,
+    lead: &Lead,
+    commit: &CommitId,
+    record: StageCheckRecord,
+) {
+    use agent_core::status::TaskStatus;
+
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&record))
+        .await
+        .unwrap();
+    owner
+        .member_mut(&lead.task)
+        .unwrap()
+        .1
+        .transition(TaskStatus::Queued)
+        .unwrap();
+    owner
+        .member_mut(&lead.task)
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let (task_id, answer) = closing_answer(owner, team, commit, Ok(vec![record])).await;
+    owner.stage_answer_done(Ok((task_id, answer))).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_second_failed_acceptance_after_answer_a_asks_its_question_when_the_lead_rests() {
+    use agent_core::state::{AcceptanceQuestionState, StageCheckResult};
+    use agent_core::status::TaskStatus;
+    use std::num::NonZeroU32;
+
+    let (daemon, owner, _sinks) = closing_owner(CLOSING_RULES).await;
+    let (queue, _gate_jobs) = GateQueue::new();
+    let (queue, mut lane) = queue.with_stage_lane();
+    let mut owner = owner.with_gate(queue);
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    let Some(Acceptance::Checking { commit, .. }) = acceptance_of(&owner, &team) else {
+        panic!("the acceptance starts checking");
+    };
+    lane.try_recv().expect("the first acceptance job is queued");
+    let record = closing_record(&owner, &commit, "site", StageCheckResult::TimedOut);
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&record))
+        .await
+        .unwrap();
+    let (task_id, answer) = closing_answer(&owner, &team, &commit, Ok(vec![record.clone()])).await;
+    owner.stage_answer_done(Ok((task_id, answer))).await.unwrap();
+
+    answer_first_acceptance_question_a(&mut owner, &team, &lead).await;
+    assert!(
+        matches!(acceptance_of(&owner, &team), Some(Acceptance::Checking { commit: again, .. }) if again == commit),
+        "answer a starts the failed check again: {:?}",
+        acceptance_of(&owner, &team)
+    );
+    lane.try_recv().expect("answer a queues the failed check again");
+    assert!(
+        owner
+            .watch
+            .acceptance_questions
+            .get(&lead.task)
+            .is_some_and(|question| { question.state == AcceptanceQuestionState::RunAgain && question.applied }),
+        "the answered sidecar stays applied"
+    );
+
+    fail_acceptance_again_while_lead_runs(&mut owner, &team, &lead, &commit, record).await;
+    let second_path = owner
+        .parts
+        .store
+        .home()
+        .questions_file(&lead.task, NonZeroU32::new(2).unwrap());
+    assert!(!second_path.exists(), "question 2 waits while the lead runs");
+    assert!(
+        owner.watch.acceptance_question_deferred.contains(&team),
+        "question 2 is deferred while the lead runs"
+    );
+    assert!(
+        matches!(acceptance_of(&owner, &team), Some(Acceptance::Failed { .. })),
+        "the second failure keeps the team failed"
+    );
+
+    let mut owner = Box::pin(restart_acceptance_owner(&daemon, owner)).await;
+    assert!(
+        !second_path.exists(),
+        "recovery keeps question 2 deferred while the lead runs"
+    );
+    assert!(
+        owner.watch.acceptance_question_deferred.contains(&team),
+        "the deferral survives recovery"
+    );
+    owner
+        .member_mut(&lead.task)
+        .unwrap()
+        .1
+        .transition(TaskStatus::Waiting)
+        .unwrap();
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    assert!(
+        second_path.exists(),
+        "question 2 is asked when the lead returns to rest"
+    );
+    let second = std::fs::read_to_string(&second_path).unwrap();
+    assert!(second.contains("these before_task_closes checks failed on"), "{second}");
+    let found = owner.parts.state.find_task(&lead.task).unwrap();
+    assert_eq!(found.member.status(), TaskStatus::Questions);
+    assert_eq!(found.member.questions().len(), 2);
+    assert_eq!(
+        found.member.open_question().map(|question| question.number().get()),
+        Some(2)
+    );
+    assert!(
+        owner
+            .watch
+            .acceptance_questions
+            .get(&lead.task)
+            .is_some_and(|question| {
+                question.number == NonZeroU32::new(2).unwrap() && question.state == AcceptanceQuestionState::Waiting
+            }),
+        "question 2 replaces the applied sidecar of question 1"
+    );
 }

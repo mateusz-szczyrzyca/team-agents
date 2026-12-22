@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use super::values::{CommitId, PrNumber, Timestamp};
 use crate::config::{AbsolutePath, CheckName, StageName};
-use crate::ids::ItemId;
+use crate::ids::{ItemId, TeamId};
 use crate::review_findings::Report;
 
 /// How one stage check ended.
@@ -368,4 +368,35 @@ pub enum StageQuestionState {
     Allowed,
     /// The human refused the change: the items go back to fix the findings.
     Refused,
+}
+
+/// A question the human answers when a `before_task_closes` check with `on_fail = "ask_human"` fails, kept in
+/// `acceptance-questions.json` next to `stage-questions.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptanceQuestion {
+    /// The number of the question in the lead task's question file.
+    pub number: NonZeroU32,
+    /// The team whose acceptance failed.
+    pub team: TeamId,
+    /// The base branch commit whose checks failed.
+    pub commit: CommitId,
+    /// The names of the failed checks, in the order of the stage.
+    pub checks: Vec<CheckName>,
+    /// Whether the human has answered, and how.
+    pub state: AcceptanceQuestionState,
+    /// Whether the answer has been applied: a restart does not apply it a second time.
+    pub applied: bool,
+}
+
+/// The state of an [`AcceptanceQuestion`]: one variant at a time, so an answer cannot be given twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AcceptanceQuestionState {
+    /// The human has not answered yet.
+    Waiting,
+    /// The human answered `a`: the failed checks run again.
+    RunAgain,
+    /// The human answered `b`: the team is accepted as done.
+    Accept,
 }

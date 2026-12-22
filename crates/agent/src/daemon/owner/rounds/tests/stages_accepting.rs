@@ -3,14 +3,21 @@
 //! and tells the human once for each failed check and commit, and a daemon restart re-runs a cut checking job.
 
 use std::fmt::Write as _;
+use std::num::NonZeroU32;
 
 use agent_core::config::{CheckName, StageName};
 use agent_core::history::{HistoryEvent, Record};
 use agent_core::ids::TaskId;
 use agent_core::ids::TeamId;
 use agent_core::log::LogEvent;
-use agent_core::protocol::{AcceptRequest, Client, Command, FailureKind, Reply};
-use agent_core::state::{Acceptance, AcceptanceBy, ItemPhase, MergeMode, StageCheckOutcome, StageCheckRecord};
+use agent_core::protocol::{
+    AcceptRequest, AnswerInput, AnswerList, AnswerRequest, Client, Command, FailureKind, Reply, StatusRequest,
+};
+use agent_core::questions::{QuestionsFile, Verdict};
+use agent_core::state::{
+    Acceptance, AcceptanceBy, AnsweredVia, ItemPhase, MergeMode, QuestionState, StageCheckOutcome, StageCheckRecord,
+    State,
+};
 use agent_core::status::TaskStatus;
 use agent_runtime::history::Reader;
 
@@ -23,6 +30,21 @@ fn closing_rules(checks: &[(&str, &str)]) -> String {
     for (name, script) in checks {
         let run = serde_json::to_string(script).unwrap();
         writeln!(text, "  {{ name = {name:?}, run = [\"sh\", \"-c\", {run}] }},").unwrap();
+    }
+    text.push_str("]\n");
+    text
+}
+
+/// The same rules as [`closing_rules`] with every closing check set to `on_fail = "notify"`.
+fn notify_closing_rules(checks: &[(&str, &str)]) -> String {
+    let mut text = String::from("[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [\n");
+    for (name, script) in checks {
+        let run = serde_json::to_string(script).unwrap();
+        writeln!(
+            text,
+            "  {{ name = {name:?}, run = [\"sh\", \"-c\", {run}], on_fail = \"notify\" }},"
+        )
+        .unwrap();
     }
     text.push_str("]\n");
     text
@@ -81,6 +103,86 @@ fn accept_refusal(result: Result<Reply, ClientError>) -> (FailureKind, String) {
         Err(ClientError::Refused(failure)) => (failure.kind, failure.message),
         other => panic!("a refusal was expected: {other:?}"),
     }
+}
+
+/// Waits for the acceptance question `number` of `lead` to be open in `rig`'s state and returns the state and the
+/// question's text.
+async fn wait_for_acceptance_question(rig: &Rig, lead: &TaskId, number: u32) -> (State, String) {
+    let path = rig.home.questions_file(lead, NonZeroU32::new(number).unwrap());
+    rig.wait_for(&format!("acceptance question {number} of {lead}"), || {
+        if rig
+            .notifications()
+            .iter()
+            .any(|note| note.contains("before team") && note.contains("is done failed"))
+        {
+            panic!("a failed ask_human acceptance sent the old notice instead of asking the lead");
+        }
+        path.exists()
+    })
+    .await;
+    let state = rig
+        .state_where(
+            &format!("the lead {lead} to wait for acceptance question {number}"),
+            |state| {
+                state.find_task(lead).is_some_and(|found| {
+                    found.member.status() == TaskStatus::Questions
+                        && found.member.questions().len() == number as usize
+                        && found
+                            .member
+                            .open_question()
+                            .is_some_and(|question| question.number().get() == number)
+                })
+            },
+        )
+        .await;
+    (state, std::fs::read_to_string(&path).unwrap())
+}
+
+/// Sends an answer with verdict `text` to question `number` of `task` through the socket, as `agent answer` does.
+async fn submit_answer(rig: &Rig, task: &TaskId, number: u32, text: &str) -> Result<Reply, ClientError> {
+    let answers = AnswerList::try_from(vec![AnswerInput {
+        question: NonZeroU32::MIN,
+        verdict: Verdict::from_text(text).unwrap().unwrap(),
+    }])
+    .unwrap();
+    Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(
+            Client::Cli,
+            Command::Answer(AnswerRequest {
+                task: task.clone(),
+                number: NonZeroU32::new(number).unwrap(),
+                answers,
+            }),
+        )
+        .await
+}
+
+/// Answers question `number` of `task` with `text` through the socket and asserts it was applied.
+async fn answer(rig: &Rig, task: &TaskId, number: u32, text: &str) {
+    let reply = submit_answer(rig, task, number, text).await.unwrap();
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+}
+
+/// The kind and message of a refused answer.
+fn answer_refusal(result: Result<Reply, ClientError>) -> (FailureKind, String) {
+    match result {
+        Err(ClientError::Refused(failure)) => (failure.kind, failure.message),
+        other => panic!("a refusal was expected: {other:?}"),
+    }
+}
+
+/// Sends a status request to prove the restarted owner finished its recovery, and returns the recovered state.
+async fn status_after_recovery(rig: &Rig) -> State {
+    let reply = Connection::connect(&rig.home.socket_file())
+        .await
+        .unwrap()
+        .request(Client::Cli, Command::Status(StatusRequest { target: None }))
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Teams { .. }), "{reply:?}");
+    rig.state()
 }
 
 /// Waits until the daemon log reports that the stage check of `task` was cancelled.
@@ -252,7 +354,7 @@ async fn a_failed_acceptance_keeps_the_team_and_notifies_once() {
     let mut rig = autopilot_rig().await;
     let counter = rig.home.root().join("site-runs");
     let script = format!("echo run >> {counter:?}; exit 3");
-    rig.write_rules(&closing_rules(&[("site", &script)]));
+    rig.write_rules(&notify_closing_rules(&[("site", &script)]));
     rig.start().await;
     let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
     let lead = tasks[0].clone();
@@ -353,7 +455,7 @@ async fn a_failed_acceptance_runs_again_when_the_base_moves() {
     let mut rig = autopilot_rig().await;
     let always_runs = rig.home.root().join("always-runs");
     let always = format!("echo run >> {always_runs:?}; exit 0");
-    rig.write_rules(&closing_rules(&[
+    rig.write_rules(&notify_closing_rules(&[
         ("always", &always),
         ("site", "test -f acceptance-ok"),
     ]));
@@ -784,4 +886,585 @@ async fn accept_is_refused_for_a_team_that_is_not_accepting() {
         "{message}"
     );
     plain.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_acceptance_asks_the_lead_with_the_checks_output() {
+    let mut rig = autopilot_rig().await;
+    let site_script = "for i in $(seq 1 40); do echo \"site-line-$i\"; done; exit 3";
+    let docs_script = "for i in $(seq 1 40); do echo \"docs-line-$i\"; done; exit 4";
+    let site_run = serde_json::to_string(site_script).unwrap();
+    let docs_run = serde_json::to_string(docs_script).unwrap();
+    let rules = format!(
+        "[repo.stages]\nretry_minutes = 1\nbefore_task_closes = [\n  {{ name = \"site\", run = [\"sh\", \"-c\", {site_run}] }},\n  {{ name = \"docs\", run = [\"sh\", \"-c\", {docs_run}], on_fail = \"notify\" }},\n]\n"
+    );
+    rig.write_rules(&rules);
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    let (state, text) = wait_for_acceptance_question(&rig, &lead, 1).await;
+    let base_tip = rig.remote_tip("main");
+    assert!(text.contains(&format!("# Questions — {lead}")), "{text}");
+    assert!(
+        text.contains(&format!(
+            "## 1. Every item of team {team} is merged, but these before_task_closes checks failed on {base_tip} of the base branch: what now?"
+        )),
+        "{text}"
+    );
+    assert!(text.contains("site") && text.contains("docs"), "{text}");
+    assert!(text.contains("failed"), "{text}");
+    assert!(
+        text.contains("site-line-40"),
+        "the question shows the last lines of the check log: {text}"
+    );
+    assert!(
+        text.contains("docs-line-40"),
+        "the question names every failed check with its output: {text}"
+    );
+    assert!(
+        text.contains("site-line-11") && text.contains("docs-line-11"),
+        "the last 30 lines of each log are shown: {text}"
+    );
+    assert!(
+        !text.contains("site-line-10") && !text.contains("docs-line-10"),
+        "the lines before the last 30 are left out: {text}"
+    );
+    assert!(text.contains("a) Run the failed checks again."), "{text}");
+    assert!(text.contains("b) Accept the team as done."), "{text}");
+    assert!(text.contains("**Recommended:** a)"), "{text}");
+    assert!(text.contains("**Verdict:**"), "{text}");
+    let verdict = text.split("**Verdict:**").nth(1).unwrap_or_default();
+    assert!(verdict.trim().is_empty(), "the verdict starts empty: {text}");
+    let notifications = rig.notifications();
+    let old_site = format!("Check site before team {team} is done failed");
+    let old_docs = format!("Check docs before team {team} is done failed");
+    assert!(
+        !notifications
+            .iter()
+            .any(|note| note.contains(&old_site) || note.contains(&old_docs)),
+        "the question replaces the failed acceptance notices: {notifications:?}"
+    );
+    assert!(
+        !notifications.iter().any(|note| note.contains("is finished")),
+        "{notifications:?}"
+    );
+    let found = state.find_task(&lead).unwrap();
+    assert_eq!(found.member.status(), TaskStatus::Questions);
+    assert_eq!(
+        found.member.questions().len(),
+        1,
+        "one question is asked for the failed acceptance"
+    );
+    assert_eq!(
+        found.member.open_question().map(|question| question.number().get()),
+        Some(1)
+    );
+    assert!(!rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap()).exists());
+    assert!(rig.worktree(&lead).exists(), "a failed acceptance keeps the worktrees");
+    let acceptance = state.team(&team).and_then(|team| team.acceptance()).cloned();
+    let Some(Acceptance::Failed { commit, checks, .. }) = acceptance else {
+        panic!("acceptance: {acceptance:?}");
+    };
+    assert_eq!(commit.as_str(), base_tip);
+    let mut names = check_names(&checks);
+    names.sort_unstable();
+    assert_eq!(names, vec!["docs", "site"]);
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn answering_a_runs_the_failed_checks_again_and_closes_on_a_pass() {
+    let mut rig = autopilot_rig().await;
+    let counter = rig.home.root().join("site-runs");
+    let script = format!("echo run >> {counter:?}; test \"$(wc -l < {counter:?})\" -ge 2");
+    rig.write_rules(&closing_rules(&[("site", &script)]));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    wait_for_acceptance_question(&rig, &lead, 1).await;
+    let base_tip = rig.remote_tip("main");
+    assert_eq!(lines(&counter), 1, "the first check run fails");
+
+    answer(&rig, &lead, 1, "a").await;
+    rig.notification_with("is finished").await;
+    let state = rig
+        .state_where("the team to be accepted by its checks after answer a", |state| {
+            state
+                .team(&team)
+                .and_then(|found| found.acceptance())
+                .is_some_and(|acceptance| {
+                    matches!(
+                        acceptance,
+                        Acceptance::Accepted {
+                            by: AcceptanceBy::Checks,
+                            ..
+                        }
+                    )
+                })
+        })
+        .await;
+    rig.wait_for("the merged worktree to be removed after answer a", || {
+        !rig.worktree(&lead).exists()
+    })
+    .await;
+    assert_eq!(
+        lines(&counter),
+        2,
+        "answering a runs the failed check again on the same base tip"
+    );
+    let records: Vec<StageCheckRecord> =
+        serde_json::from_slice(&std::fs::read(rig.home.stages_file(&lead)).unwrap()).unwrap();
+    let site_at_tip: Vec<&StageCheckRecord> = records
+        .iter()
+        .filter(|record| {
+            record.stage == StageName::BeforeTaskCloses
+                && record.check.as_str() == "site"
+                && record.commit.as_str() == base_tip
+        })
+        .collect();
+    assert_eq!(site_at_tip.len(), 1, "{records:?}");
+    assert_eq!(site_at_tip[0].outcome, StageCheckOutcome::Passed, "{records:?}");
+    let found = state.find_task(&lead).unwrap();
+    assert_eq!(found.member.status(), TaskStatus::Done);
+    assert_eq!(found.member.questions().len(), 1);
+    assert!(
+        matches!(
+            found.member.questions()[0].state(),
+            QuestionState::Answered {
+                via: AnsweredVia::Command,
+                ..
+            }
+        ),
+        "the answer is recorded: {:?}",
+        found.member.questions()[0].state()
+    );
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn answering_a_when_the_check_fails_again_asks_a_second_time() {
+    let mut rig = autopilot_rig().await;
+    let ok_runs = rig.home.root().join("ok-runs");
+    let site_runs = rig.home.root().join("site-runs");
+    let ok = format!("echo run >> {ok_runs:?}");
+    let site = format!("echo run >> {site_runs:?}; exit 3");
+    rig.write_rules(&closing_rules(&[("ok", &ok), ("site", &site)]));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    let (_, first) = wait_for_acceptance_question(&rig, &lead, 1).await;
+    let base_tip = rig.remote_tip("main");
+    assert!(first.contains("site"), "{first}");
+    assert_eq!(lines(&ok_runs), 1);
+    assert_eq!(lines(&site_runs), 1);
+
+    answer(&rig, &lead, 1, "a").await;
+    let (state, second) = wait_for_acceptance_question(&rig, &lead, 2).await;
+    assert!(second.contains("these before_task_closes checks failed on"), "{second}");
+    assert!(second.contains("site"), "{second}");
+    assert_eq!(lines(&ok_runs), 1, "answer a runs only the failed checks again");
+    assert_eq!(lines(&site_runs), 2, "answer a runs the failed check again");
+    let found = state.find_task(&lead).unwrap();
+    assert_eq!(found.member.status(), TaskStatus::Questions);
+    assert_eq!(found.member.questions().len(), 2);
+    assert!(
+        matches!(
+            found.member.questions()[0].state(),
+            QuestionState::Answered {
+                via: AnsweredVia::Command,
+                ..
+            }
+        ),
+        "the first question is closed before the second is asked: {:?}",
+        found.member.questions()[0].state()
+    );
+    assert_eq!(
+        found.member.open_question().map(|question| question.number().get()),
+        Some(2),
+        "only the second question is open"
+    );
+    assert!(!rig.home.questions_file(&lead, NonZeroU32::new(3).unwrap()).exists());
+    let acceptance = state.team(&team).and_then(|team| team.acceptance()).cloned();
+    let Some(Acceptance::Failed { commit, checks, .. }) = acceptance else {
+        panic!("acceptance: {acceptance:?}");
+    };
+    assert_eq!(commit.as_str(), base_tip);
+    assert_eq!(check_names(&checks), vec!["site"]);
+    assert!(rig.worktree(&lead).exists(), "the team stays open");
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn answering_b_closes_the_team_as_accepted_by_the_human() {
+    let mut rig = autopilot_rig().await;
+    let runs = rig.home.root().join("site-runs");
+    let script = format!("echo run >> {runs:?}; exit 3");
+    rig.write_rules(&closing_rules(&[("site", &script)]));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    wait_for_acceptance_question(&rig, &lead, 1).await;
+    answer(&rig, &lead, 1, "b").await;
+    rig.notification_with("is finished").await;
+    rig.wait_for("the merged worktree to be removed after answer b", || {
+        !rig.worktree(&lead).exists()
+    })
+    .await;
+    wait_for_team_changed(&rig, &team, "accepted_by_human").await;
+    let state = rig.state();
+    let team_state = state.team(&team).expect("team in state");
+    let acceptance = team_state.acceptance().cloned();
+    assert!(
+        matches!(
+            acceptance,
+            Some(Acceptance::Accepted {
+                by: AcceptanceBy::Human,
+                ..
+            })
+        ),
+        "answer b accepts the team as the human does, was {acceptance:?}"
+    );
+    assert!(
+        team_state
+            .crew()
+            .roster()
+            .into_iter()
+            .all(|(_, member)| member.status() == TaskStatus::Done)
+            && team_state
+                .reviewers()
+                .iter()
+                .all(|member| member.status() == TaskStatus::Done),
+        "closing the accepted team ends its tasks as done"
+    );
+    let found = state.find_task(&lead).unwrap();
+    assert_eq!(found.member.questions().len(), 1);
+    assert!(
+        found.member.open_question().is_none(),
+        "the acceptance question is closed"
+    );
+    assert!(
+        matches!(
+            found.member.questions()[0].state(),
+            QuestionState::Answered {
+                via: AnsweredVia::Command,
+                ..
+            }
+        ),
+        "the answer is recorded: {:?}",
+        found.member.questions()[0].state()
+    );
+    assert_eq!(lines(&runs), 1, "answer b does not run the checks again");
+    let notifications = rig.notifications();
+    assert_eq!(
+        notifications.iter().filter(|text| text.contains("is finished")).count(),
+        1,
+        "{notifications:?}"
+    );
+    let old_site = format!("Check site before team {team} is done failed");
+    assert!(
+        !notifications.iter().any(|text| text.contains(&old_site)),
+        "{notifications:?}"
+    );
+    let records = Reader::open(&rig.home.history_file())
+        .unwrap()
+        .team_records(&team)
+        .unwrap();
+    assert!(
+        records.iter().any(|stored| matches!(
+            &stored.record,
+            Record::Event(event) if matches!(event.event, HistoryEvent::TeamEnded {})
+        )),
+        "closing the accepted team records its end"
+    );
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_acceptance_question_survives_a_restart() {
+    let mut rig = autopilot_rig().await;
+    let counter = rig.home.root().join("site-runs");
+    let script = format!("echo run >> {counter:?}; test \"$(wc -l < {counter:?})\" -ge 2");
+    rig.write_rules(&closing_rules(&[("site", &script)]));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    let (_, first) = wait_for_acceptance_question(&rig, &lead, 1).await;
+    let base_tip = rig.remote_tip("main");
+    assert_eq!(lines(&counter), 1);
+    rig.stop().await.unwrap();
+
+    rig.start().await;
+    let state = status_after_recovery(&rig).await;
+    let found = state.find_task(&lead).unwrap();
+    assert_eq!(found.member.status(), TaskStatus::Questions);
+    assert_eq!(
+        found.member.questions().len(),
+        1,
+        "the open acceptance question is not asked again after a restart"
+    );
+    assert_eq!(
+        found.member.open_question().map(|question| question.number().get()),
+        Some(1)
+    );
+    assert!(!rig.home.questions_file(&lead, NonZeroU32::new(2).unwrap()).exists());
+    assert_eq!(
+        std::fs::read_to_string(rig.home.questions_file(&lead, NonZeroU32::MIN)).unwrap(),
+        first,
+        "the question file is kept across the restart"
+    );
+    assert_eq!(
+        lines(&counter),
+        1,
+        "a restart does not run the failed checks again before an answer"
+    );
+    let acceptance = state.team(&team).and_then(|team| team.acceptance()).cloned();
+    assert!(
+        matches!(acceptance, Some(Acceptance::Failed { ref commit, .. }) if commit.as_str() == base_tip),
+        "the acceptance stays failed across the restart: {acceptance:?}"
+    );
+
+    answer(&rig, &lead, 1, "a").await;
+    rig.notification_with("is finished").await;
+    let state = rig
+        .state_where("the restarted team to be accepted after answer a", |state| {
+            state
+                .team(&team)
+                .and_then(|found| found.acceptance())
+                .is_some_and(|acceptance| {
+                    matches!(
+                        acceptance,
+                        Acceptance::Accepted {
+                            by: AcceptanceBy::Checks,
+                            ..
+                        }
+                    )
+                })
+        })
+        .await;
+    rig.wait_for(
+        "the merged worktree to be removed after answer a following a restart",
+        || !rig.worktree(&lead).exists(),
+    )
+    .await;
+    assert_eq!(
+        lines(&counter),
+        2,
+        "answer a after a restart runs the failed check again"
+    );
+    let found = state.find_task(&lead).unwrap();
+    assert_eq!(found.member.questions().len(), 1);
+    assert_eq!(found.member.open_question(), None);
+    assert!(
+        matches!(
+            found.member.questions()[0].state(),
+            QuestionState::Answered {
+                via: AnsweredVia::Command,
+                ..
+            }
+        ),
+        "the answer after the restart is recorded: {:?}",
+        found.member.questions()[0].state()
+    );
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unreadable_answer_gets_the_correction_and_changes_nothing() {
+    let mut rig = autopilot_rig().await;
+    let runs = rig.home.root().join("site-runs");
+    let script = format!("echo run >> {runs:?}; exit 3");
+    rig.write_rules(&closing_rules(&[("site", &script)]));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    let (before, text) = wait_for_acceptance_question(&rig, &lead, 1).await;
+    let (kind, message) = answer_refusal(submit_answer(&rig, &lead, 1, "d").await);
+    assert_eq!(kind, FailureKind::Invalid);
+    assert!(message.contains("answers are not complete"), "{message}");
+    assert!(
+        message.contains("Write `a` to run the failed checks again or `b` to accept the team as done"),
+        "{message}"
+    );
+    let path = rig.home.questions_file(&lead, NonZeroU32::MIN);
+    let mut file = QuestionsFile::parse(&text).unwrap();
+    file.set_verdict(NonZeroU32::MIN, Some(Verdict::from_text("d").unwrap().unwrap()))
+        .unwrap();
+    file.mark_answered();
+    std::fs::write(&path, file.render()).unwrap();
+
+    let note = rig.notification_with("answers are not complete").await;
+    assert!(note.contains("questions-1.md"), "{note}");
+    assert!(note.contains("question 1"), "{note}");
+    assert!(
+        note.contains("Write `a` to run the failed checks again or `b` to accept the team as done"),
+        "{note}"
+    );
+    let after = rig.state();
+    let found = after.find_task(&lead).unwrap();
+    assert_eq!(
+        found.member.status(),
+        TaskStatus::Questions,
+        "the lead keeps waiting for a readable answer"
+    );
+    assert_eq!(found.member.questions().len(), 1, "no second question is asked");
+    assert_eq!(
+        found.member.open_question().map(|question| question.number().get()),
+        Some(1),
+        "the acceptance question stays open"
+    );
+    let acceptance_before = before.team(&team).and_then(|team| team.acceptance()).cloned();
+    let acceptance_after = after.team(&team).and_then(|team| team.acceptance()).cloned();
+    assert_eq!(acceptance_after, acceptance_before, "the acceptance state is unchanged");
+    assert!(
+        matches!(acceptance_after, Some(Acceptance::Failed { .. })),
+        "the team stays failed: {acceptance_after:?}"
+    );
+    assert_eq!(lines(&runs), 1, "the unreadable answer starts no check run");
+    assert!(rig.worktree(&lead).exists(), "the team stays open");
+    let notifications = rig.notifications();
+    assert!(
+        !notifications.iter().any(|note| note.contains("is finished")),
+        "{notifications:?}"
+    );
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn answering_a_runs_the_failed_checks_on_the_moved_base_tip() {
+    let mut rig = autopilot_rig().await;
+    let counter = rig.home.root().join("site-runs");
+    let script = format!("echo run >> {counter:?}; test -f acceptance-ok");
+    rig.write_rules(&closing_rules(&[("site", &script)]));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    let (_, first) = wait_for_acceptance_question(&rig, &lead, 1).await;
+    let first_tip = rig.remote_tip("main");
+    assert!(first.contains(&first_tip), "{first}");
+    assert_eq!(lines(&counter), 1);
+
+    move_base_with(&rig, "acceptance-ok");
+    let moved = rig.remote_tip("main");
+    assert_ne!(moved, first_tip, "the base moved after the question was asked");
+    answer(&rig, &lead, 1, "a").await;
+    let state = rig
+        .state_where("answer a to be handled", |state| {
+            state
+                .team(&team)
+                .and_then(|found| found.acceptance())
+                .is_some_and(|acceptance| matches!(acceptance, Acceptance::Accepted { .. }))
+                || state
+                    .find_task(&lead)
+                    .is_some_and(|found| found.member.questions().len() >= 2)
+        })
+        .await;
+    let acceptance = state.team(&team).and_then(|found| found.acceptance()).cloned();
+    assert!(
+        matches!(
+            acceptance,
+            Some(Acceptance::Accepted {
+                by: AcceptanceBy::Checks,
+                ..
+            })
+        ),
+        "answer a runs the failed check on the moved base tip and closes the team: {acceptance:?}"
+    );
+    rig.notification_with("is finished").await;
+    rig.wait_for("the merged worktree to be removed after answer a", || {
+        !rig.worktree(&lead).exists()
+    })
+    .await;
+    let records: Vec<StageCheckRecord> =
+        serde_json::from_slice(&std::fs::read(rig.home.stages_file(&lead)).unwrap()).unwrap();
+    let at_first: Vec<_> = records
+        .iter()
+        .filter(|record| record.commit.as_str() == first_tip)
+        .collect();
+    assert_eq!(at_first.len(), 1, "{records:?}");
+    assert_eq!(at_first[0].outcome, StageCheckOutcome::Failed, "{records:?}");
+    let at_moved: Vec<_> = records
+        .iter()
+        .filter(|record| record.commit.as_str() == moved)
+        .collect();
+    assert_eq!(
+        at_moved.len(),
+        1,
+        "answer a records the rerun at the moved base tip: {records:?}"
+    );
+    assert_eq!(at_moved[0].outcome, StageCheckOutcome::Passed, "{records:?}");
+    assert_eq!(lines(&counter), 2);
+    assert!(
+        state
+            .team(&team)
+            .and_then(|found| found.acceptance())
+            .is_some_and(|acceptance| matches!(
+                acceptance,
+                Acceptance::Accepted {
+                    by: AcceptanceBy::Checks,
+                    ..
+                }
+            ))
+    );
+    rig.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn accepting_the_team_leaves_the_open_question_unanswered() {
+    let mut rig = autopilot_rig().await;
+    let runs = rig.home.root().join("site-runs");
+    let script = format!("echo run >> {runs:?}; exit 3");
+    rig.write_rules(&closing_rules(&[("site", &script)]));
+    rig.start().await;
+    let (team, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+
+    wait_for_acceptance_question(&rig, &lead, 1).await;
+    let reply = accept(&rig, &team).await.unwrap();
+    assert!(
+        matches!(&reply, Reply::Accepted { team: accepted } if *accepted == team),
+        "{reply:?}"
+    );
+    rig.notification_with("is finished").await;
+    rig.wait_for("the merged worktree to be removed after agent accept", || {
+        !rig.worktree(&lead).exists()
+    })
+    .await;
+    wait_for_team_changed(&rig, &team, "accepted_by_human").await;
+    let state = rig.state();
+    let team_state = state.team(&team).expect("team in state");
+    assert!(
+        matches!(
+            team_state.acceptance(),
+            Some(Acceptance::Accepted {
+                by: AcceptanceBy::Human,
+                ..
+            })
+        ),
+        "agent accept records the human acceptance"
+    );
+    let found = state.find_task(&lead).unwrap();
+    assert_eq!(found.member.status(), TaskStatus::Done);
+    assert_eq!(found.member.questions().len(), 1);
+    assert!(
+        matches!(found.member.questions()[0].state(), QuestionState::Open),
+        "agent accept closes the team without fabricating an answer: {:?}",
+        found.member.questions()[0].state()
+    );
+    assert!(
+        found.member.open_question().is_some(),
+        "the question stays unanswered, not answered through the command"
+    );
+    assert!(
+        !rig.home.acceptance_question_file(&lead).exists(),
+        "the acceptance question sidecar is removed"
+    );
+    assert_eq!(lines(&runs), 1, "agent accept does not run the checks again");
+    rig.stop().await.unwrap();
 }

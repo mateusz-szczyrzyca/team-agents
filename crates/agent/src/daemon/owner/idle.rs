@@ -146,7 +146,7 @@ impl Owner {
         use agent_core::state::Acceptance;
         match (crate::daemon::team::is_finished(team), team.acceptance()) {
             (true, Some(Acceptance::Pending | Acceptance::Checking { .. })) => return Ok(Hold::Running),
-            (true, Some(Acceptance::Failed { .. })) => return Ok(Hold::Human),
+            (_, Some(Acceptance::Failed { .. })) => return Ok(Hold::Human),
             _ => {}
         }
         if team.delivery_waits().next().is_some() {
