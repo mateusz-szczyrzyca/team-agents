@@ -605,3 +605,65 @@ async fn a_timed_out_acceptance_check_asks_the_lead_and_sends_no_notice() {
         Some(1)
     );
 }
+
+#[tokio::test]
+async fn a_deferred_acceptance_question_is_asked_when_the_lead_returns_to_rest() {
+    use agent_core::state::StageCheckResult;
+    use agent_core::status::TaskStatus;
+    use std::num::NonZeroU32;
+
+    let (_daemon, owner, _sinks) = closing_owner(CLOSING_RULES).await;
+    let (queue, _gate_jobs) = GateQueue::new();
+    let (queue, mut lane) = queue.with_stage_lane();
+    let mut owner = owner.with_gate(queue);
+    let team = team_id(0);
+    let lead = owner.lead_of(&team).unwrap();
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    let Some(Acceptance::Checking { commit, .. }) = acceptance_of(&owner, &team) else {
+        panic!("the acceptance starts checking");
+    };
+    lane.try_recv().expect("the acceptance job is queued");
+    let record = closing_record(&owner, &commit, "site", StageCheckResult::TimedOut);
+    owner
+        .parts
+        .store
+        .save_stage_records(&lead.task, std::slice::from_ref(&record))
+        .await
+        .unwrap();
+    owner
+        .member_mut(&lead.task)
+        .unwrap()
+        .1
+        .transition(TaskStatus::Running)
+        .unwrap();
+    let (task_id, answer) = closing_answer(&owner, &team, &commit, Ok(vec![record])).await;
+    owner.stage_answer_done(Ok((task_id, answer))).await.unwrap();
+    assert!(
+        matches!(acceptance_of(&owner, &team), Some(Acceptance::Failed { .. })),
+        "the failed acceptance is recorded while the lead runs"
+    );
+    let path = owner.parts.store.home().questions_file(&lead.task, NonZeroU32::MIN);
+    assert!(!path.exists(), "the question waits while the lead runs");
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    assert!(!path.exists(), "the question still waits while the lead runs");
+    owner
+        .member_mut(&lead.task)
+        .unwrap()
+        .1
+        .transition(TaskStatus::Waiting)
+        .unwrap();
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    assert!(path.exists(), "the question is asked once the lead is at rest");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("these before_task_closes checks failed on"), "{text}");
+    let found = owner.parts.state.find_task(&lead.task).unwrap();
+    assert_eq!(found.member.status(), TaskStatus::Questions);
+    assert_eq!(found.member.questions().len(), 1);
+    assert_eq!(
+        found.member.open_question().map(|question| question.number().get()),
+        Some(1)
+    );
+    owner.look_acceptance(&team, &mut Look::default()).await.unwrap();
+    let found = owner.parts.state.find_task(&lead.task).unwrap();
+    assert_eq!(found.member.questions().len(), 1, "the question is asked once");
+}
