@@ -20,14 +20,16 @@ This orchestrator use many techniques to manage agents:
 
 - create teams with different agents from different vendors to finish job faster. More members, more work to spread.
 - agents communicate with themselves and share some parts of tasks, findings. Other models don't repeat same job losing time and your tokens.
-- agents "less inteligent" used for simple, mechanise work which consumes a lot of tokens
-- agents "more inteligent" used to prepare plans and investigate tasks from high picture
-- agents "most inteligent" used for tasks reviews, divide complex tasks, research, etc.
+- agents "less inteligent" (workers) used for simple, mechanise work which consumes a lot of tokens
+- agents "more inteligent" (normal) used to prepare plans and investigate tasks from high picture
+- agents "most inteligent" (investigator/reviewer) used for tasks reviews, divide complex tasks, research, etc.
 - agents receive part of tasks or are load balanced
 - agents are replaced in flight if they work too long or don't make progress on a task
 - each project can have its own rules file, `AGENTS_HOME/rules/<repo>.toml`: its gate command, round limit, review passes, checks and the rules texts its agents read, while machine settings stay in `agents.toml`
 
-The orchestrator keeps eye on progress, load balancing, time spent and other stuff. Replaces models in flight if necessary and keeps their work at bay to some degree if possible. Autonomous work is a priority. Does it by it's own rules or rules provided by user.
+The orchestrator keeps eye on progress, load balancing, time spent and other stuff. Replaces models in flight if necessary and keeps their work at bay to some degree if possible. Autonomous work is a priority. Does it by it's own rules or rules provided by user. 
+
+Your decide how many agents and of what class you use. Some may have frontier models as investigators/reviewers, others may prefer cheaper models in these roles. It's up to you, your project and budget.
 
 Currently supported vendors: OpenAI, Anthropic, Google, OpenRouter, DeepInfra. Many licenses are supported. You may use same models from different licenses from same vendor (eg. Anthropic) and they are load balanced as well. Hitting the quota or provider is under high load? No problem, the orchestrator replaces models and waits till quota is reset. No downtimes.
 
