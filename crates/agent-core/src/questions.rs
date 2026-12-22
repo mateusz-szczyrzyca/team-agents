@@ -504,7 +504,7 @@ impl Entry {
                 Some(Verdict::Own(own))
                     if matches!(
                         acceptance_answer(own.as_str()),
-                        Some(AcceptanceAnswer::RunAgain | AcceptanceAnswer::Accept)
+                        Some(AcceptanceAnswer::RunAgain | AcceptanceAnswer::Accept | AcceptanceAnswer::Comment(_))
                     ) =>
                 {
                     Ok(Choice::Own(own.as_str().to_owned()))
@@ -1769,7 +1769,7 @@ b) Accept the team as done.
 
     #[test]
     fn acceptance_question_verdicts() {
-        for answer in ["a", "A)", "b — fine"] {
+        for answer in ["a", "A)", "b — fine", "c fix the site"] {
             let mut file = QuestionsFile::parse(ACCEPTANCE_QUESTION).unwrap();
             file.set_verdict(n(1), Verdict::from_text(answer).unwrap()).unwrap();
             let parsed = QuestionsFile::parse(&file.render()).unwrap();
@@ -1777,7 +1777,7 @@ b) Accept the team as done.
             assert_eq!(answers.len(), 1, "{answer}");
             assert_eq!(answers[0].choice, Choice::Own(answer.to_owned()), "{answer}");
         }
-        for answer in ["ok", "d", "c", "c fix the site", "yes"] {
+        for answer in ["ok", "d", "c", "yes"] {
             let mut file = QuestionsFile::parse(ACCEPTANCE_QUESTION).unwrap();
             file.set_verdict(n(1), Verdict::from_text(answer).unwrap()).unwrap();
             let parsed = QuestionsFile::parse(&file.render()).unwrap();
