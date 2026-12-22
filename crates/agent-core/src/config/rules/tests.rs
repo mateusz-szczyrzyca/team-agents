@@ -1152,7 +1152,10 @@ fn the_six_stages_are_read_with_their_checks_in_order() {
     assert_eq!(closes[0].follow_up(), None);
     assert_eq!(closes[1].name().as_str(), "site");
     assert_eq!(closes[1].on_fail(), OnFail::FollowUpTask);
-    assert_eq!(closes[1].follow_up().map(|name| name.as_str()), Some("fix-site.md"));
+    assert_eq!(
+        closes[1].follow_up().map(crate::config::RulesFileName::as_str),
+        Some("fix-site.md")
+    );
 
     assert_eq!(stages.retry().as_duration(), minutes(10));
     assert!(stages.task_checks());
@@ -1169,8 +1172,14 @@ fn a_repository_without_the_new_keys_reads_as_before() {
         .expect("repository a")
         .stages();
 
-    assert!(stages.checks(StageName::BeforeTaskStarts).is_empty());
-    assert!(stages.checks(StageName::BeforeTaskCloses).is_empty());
+    assert!(
+        stages.checks(StageName::BeforeTaskStarts).is_empty(),
+        "before_task_starts"
+    );
+    assert!(
+        stages.checks(StageName::BeforeTaskCloses).is_empty(),
+        "before_task_closes"
+    );
     assert_eq!(stages.retry().as_duration(), minutes(10));
     assert!(stages.task_checks());
     for (stage, checks) in stages.iter() {
