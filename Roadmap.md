@@ -37,7 +37,7 @@ Since 06.12 the repository runs with `publication = "per-item"`:
 
 | Task | What | State |
 |---|---|---|
-| 2 | `before_task_starts`, `before_task_closes`, the *accepting* state, `## Acceptance` | next: task file being written |
+| 2 | `before_task_starts`, `before_task_closes`, the *accepting* state, `agent accept`, follow-up tasks, `## Acceptance` | team jrj3, started 22.12 |
 | 3 | agent and observation checks; shared devices (`[resources]`: one run at a time reaches a board such as an RP2350, through the harness); a non-Rust fixture project; a live pilot | after task 2 |
 
 # Planned
