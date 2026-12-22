@@ -348,7 +348,12 @@ impl Owner {
             .state
             .teams()
             .iter()
-            .flat_map(|team| team.crew().roster().into_iter().map(|(_, member)| member.task().clone()))
+            .flat_map(|team| {
+                team.crew()
+                    .roster()
+                    .into_iter()
+                    .map(|(_, member)| member.task().clone())
+            })
             .collect();
         for task in tasks {
             let questions = self.parts.store.load_stage_questions(&task).await?;
