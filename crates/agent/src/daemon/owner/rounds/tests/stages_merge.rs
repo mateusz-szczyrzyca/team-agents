@@ -286,3 +286,48 @@ async fn an_integration_merge_names_the_checked_head_not_one_pushed_during_the_c
         "GitHub is asked to merge the head that was checked"
     );
 }
+
+/// The remote branch of a per-item merge holds the gated merge only after its `before_pr_merged` checks passed: while the
+/// check runs, the branch is still the approved commit with its single parent, not the base merged into it.
+#[tokio::test]
+async fn the_gated_push_of_a_per_item_merge_waits_for_the_checks_before_merging() {
+    let mut rig = approving_rig("work").await;
+    per_item(&rig);
+    let started = rig.home.root().join("check-started");
+    let release = rig.home.root().join("check-release");
+    rig.write_rules(&hold_before_merge_rules(&started, &release));
+    rig.start().await;
+    let (_, _tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+
+    rig.state_where("item 1.1 to be approved", |state| {
+        state
+            .teams()
+            .first()
+            .and_then(|team| team.item("1.1".parse().unwrap()))
+            .is_some_and(|item| matches!(item.phase(), ItemPhase::Approved { .. }))
+    })
+    .await;
+    advance_main(&rig, "new-base.txt", "base advanced\n");
+    rig.wait_for("the check before merging started", || started.exists())
+        .await;
+    let branch = rig.github.pulls()[0].head.clone();
+    let held = rig.remote_tip(&branch);
+    let parents = git(&rig.origin, &["rev-list", "--parents", "-n1", &held]);
+    std::fs::write(&release, "").unwrap();
+
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    let merged = merged_shas(&rig);
+    rig.stop().await.unwrap();
+
+    assert_eq!(
+        parents.split_whitespace().count(),
+        2,
+        "while the check runs the branch holds the approved commit, not the gated merge: {parents}"
+    );
+    assert_eq!(
+        merged,
+        vec![rig.remote_tip(&branch)],
+        "the merge asks for the pushed gated head"
+    );
+}
