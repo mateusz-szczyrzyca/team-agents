@@ -843,8 +843,8 @@ file for this repository and two short examples, for a TypeScript project and fo
 `gate_timeout_minutes`, `publication`, `size_exclude` and `build_dirs`. Beside it go `[repo.checks]` (the checks
 before a review: test, code and protected paths, versioned crates, worker paths and checklist), `[repo.release]` (the
 release notes file, the notes fragment and the tags for `publication = "per-item"`), `[repo.stages]` (the checks for
-the four stages of a pull request: before PR published, after PR published, before PR merged and after PR merged), and
-`[repo.prompts]` (the repository's own rules texts). The project sections may set only the keys that concern one
+the stages of a task: before the task starts, before PR published, after PR published, before PR merged, after PR merged
+and before the task closes), and `[repo.prompts]` (the repository's own rules texts). The project sections may set only the keys that concern one
 repository: `[limits]` —
 `round_minutes`, `lead_shift_minutes`, `idle_team_minutes`, `idle_team_restarts`, `idle_run_minutes`, `max_turns`,
 `turn_limit_resumes`, `wake_ups_per_message` and `share_answer_minutes`; `[workers]` — every key except `judge_last`
@@ -853,16 +853,27 @@ and `poor_percent`; `[replacement]` — every key except `agents`, `limit_retrie
 `[findings]`, `[commit_reminder]` and `[serena]`; `[session] max_context`; `[restart] session`; and
 `[investigations] answer_minutes`.
 
-**`[repo.stages]`.** Optional table, only in the rules file, that lists checks for four stages of a pull request: `before_pr_published`,
-`after_pr_published`, `before_pr_merged` and `after_pr_merged`. Each is a list of at most 10 checks, each a command
-judged by its exit code (0 passes). A `stages` table under `[repos.<repo>]` in `agents.toml` is refused. Each check
-has:
+**`[repo.stages]`.** Optional table, only in the rules file, that lists checks for six stages: `before_task_starts`,
+`before_pr_published`, `after_pr_published`, `before_pr_merged`, `after_pr_merged` and `before_task_closes`. Each is a
+list of at most 10 checks, each a command judged by its exit code (0 passes). A `stages` table under
+`[repos.<repo>]` in `agents.toml` is refused. Each check has:
 
 | Key | Type | Meaning |
 |---|---|---|
 | `name` | string | 1 to 40 characters of `a-z`, `0-9` and `-`, starting with a letter or digit; unique within its stage |
 | `run` | array of strings | the command and its arguments, one array element each |
 | `timeout_minutes` | integer | 1 to 240 minutes; 10 when absent |
+| `wait` | boolean | only in `before_task_starts`; `false` when absent: `true` holds the team until the check passes instead of refusing `agent run` |
+| `on_fail` | string | only in `before_task_closes` (`ask_human` when absent) and `after_pr_merged` (`notify` when absent): `notify`, `ask_human` or `follow_up_task` |
+| `follow_up` | string | required with `on_fail = "follow_up_task"`, refused otherwise: a bare file name of `rules/<repo>/`, which must exist and be UTF-8 when the daemon starts |
+
+The table also takes `retry_minutes` (1 to 1440, 10 when absent): how often a waiting start and a failed acceptance are
+tried again; and `task_checks` (boolean, `true` when absent): whether a task file's `## Acceptance` section may add
+checks. A key in the wrong stage, `follow_up` without `on_fail = "follow_up_task"` or the reverse, and
+`retry_minutes` outside 1 to 1440 are refused at load, naming the rules file, the stage and the key. The daemon reads
+these keys and checks the `follow_up` files at its start, but does not act on `before_task_starts`,
+`before_task_closes`, `wait`, `on_fail`, `follow_up`, `retry_minutes` or `task_checks` yet; they take effect when
+their items merge.
 
 The `before_pr_published` checks run inside every gate, after the repository's gate command passed and in the
 same verification checkout, each with its own `timeout_minutes`. Each check's output is appended to the gate log

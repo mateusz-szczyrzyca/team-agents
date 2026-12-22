@@ -202,3 +202,29 @@ fn a_waiting_stage_question_that_is_marked_applied_is_refused() {
 
     assert_refused::<StageQuestion>(&value);
 }
+
+#[test]
+fn stage_records_of_four_stages_still_load() {
+    let before = include_str!("../../../tests/fixtures/stages-before-task-stages.json");
+    let records: Vec<StageCheckRecord> = serde_json::from_str(before).unwrap();
+
+    assert_eq!(
+        records.iter().map(|record| record.stage).collect::<Vec<_>>(),
+        vec![
+            StageName::BeforePrPublished,
+            StageName::AfterPrPublished,
+            StageName::BeforePrMerged,
+            StageName::AfterPrMerged,
+        ]
+    );
+    assert_eq!(
+        records.iter().map(|record| record.outcome).collect::<Vec<_>>(),
+        vec![
+            StageCheckOutcome::Passed,
+            StageCheckOutcome::Failed,
+            StageCheckOutcome::Passed,
+            StageCheckOutcome::TimedOut,
+        ]
+    );
+    assert_eq!(serde_json::to_string_pretty(&records).unwrap(), before);
+}

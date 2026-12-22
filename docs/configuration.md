@@ -71,23 +71,35 @@ templates, so `{{...}}` stays literal. The daemon reads them at its start, copie
 `run-config/rules/<repo>/<name>` together with the rules file, and removes stale copies; a named file that is missing,
 not UTF-8 or over the size limit refuses the daemon start, naming the repository, key and file.
 
-A repository's rules file may also list checks for four stages of a pull request in `[repo.stages]`:
+A repository's rules file may also list checks for six stages of a task and its pull request in `[repo.stages]`:
 
 ```toml
 [repo.stages]
+retry_minutes = 10
+task_checks = true
+before_task_starts = [{ name = "board", run = ["sh", "tools/board-free.sh"], wait = true }]
 before_pr_published = [{ name = "spell", run = ["sh", "tools/spell.sh"], timeout_minutes = 5 }]
 after_pr_published = [{ name = "links", run = ["sh", "tools/links.sh"] }]
 before_pr_merged = [{ name = "build-pdf", run = ["make", "pdf"], timeout_minutes = 20 }]
 after_pr_merged = [{ name = "publish-check", run = ["sh", "tools/after-merge.sh"] }]
+before_task_closes = [{ name = "site", run = ["sh", "tools/site-up.sh"], on_fail = "follow_up_task", follow_up = "fix-site.md" }]
 ```
 
-The four keys are `before_pr_published` (inside every gate, after `[repo] gate` passed), `after_pr_published` (right
-after a pull request is opened or a fix pass is pushed), `before_pr_merged` (right before the GitHub merge) and
-`after_pr_merged` (right after the merge). Each is a list of at most 10 checks; each check is a table with `name` (1
-to 40 characters of `a-z`, `0-9` and `-`, starting with a letter or digit, unique within its stage), `run` (a command
-line like `[repo] gate`, judged by its exit code; 0 passes) and `timeout_minutes` (1 to 240, default 10). An unknown
-key of `[repo.stages]` or of a check is refused naming `rules/<repo>.toml` and the key. A stage left out has no
-checks. The `before_pr_published` checks run inside every gate after `[repo] gate` passes, in the same verification
+The six stage keys are `before_task_starts` (before a task starts), `before_pr_published` (inside every gate, after
+`[repo] gate` passed), `after_pr_published` (right after a pull request is opened or a fix pass is pushed),
+`before_pr_merged` (right before the GitHub merge), `after_pr_merged` (right after the merge) and `before_task_closes`
+(before a task closes). Each is a list of at most 10 checks; each check is a table with `name` (1 to 40 characters of
+`a-z`, `0-9` and `-`, starting with a letter or digit, unique within its stage), `run` (a command line like `[repo]
+gate`, judged by its exit code; 0 passes), `timeout_minutes` (1 to 240, default 10), `wait` (only in
+`before_task_starts`, default `false`), `on_fail` (only in `before_task_closes`, default `ask_human`, and
+`after_pr_merged`, default `notify`: `notify`, `ask_human` or `follow_up_task`) and `follow_up` (required with
+`on_fail = "follow_up_task"`, refused otherwise: a bare file name under `rules/<repo>/`, which must exist and be UTF-8
+when the daemon starts). `retry_minutes` is 1 to 1440 (default 10) and `task_checks` is a boolean (default `true`). An
+unknown key of `[repo.stages]` or of a check, a key in the wrong stage, `follow_up` without
+`on_fail = "follow_up_task"` or the reverse, and `retry_minutes` outside 1 to 1440 are refused naming
+`rules/<repo>.toml`, the stage and the key. A stage left out has no checks. The daemon reads these keys and checks the
+`follow_up` files at its start, but does not act on `before_task_starts`, `before_task_closes`, `wait`, `on_fail`,
+`follow_up`, `retry_minutes` or `task_checks` yet; they take effect when their items merge. The `before_pr_published` checks run inside every gate after `[repo] gate` passes, in the same verification
 checkout, each with its own `timeout_minutes`; the first failed or timed-out check fails the gate and is named in its
 summary, and a gate asked again with other checks is not reused. The `after_pr_merged` checks run right after the
 harness merges a pull request, on the merge commit, in one verification checkout of their own, with the gate's

@@ -1067,3 +1067,263 @@ before_pr_published = [{ name = "Spell", run = [] }]
         );
     }
 }
+
+const SIX_STAGES: &str = r#"
+[repo.stages]
+retry_minutes = 10
+task_checks = true
+before_task_starts = [
+  { name = "board", run = ["sh", "tools/board-free.sh"], wait = true },
+]
+before_pr_published = [{ name = "spell", run = ["sh", "tools/spell.sh"], timeout_minutes = 5 }]
+after_pr_published = [{ name = "links", run = ["sh", "tools/links.sh"] }]
+before_pr_merged = [{ name = "merge-check", run = ["sh", "tools/merge.sh"] }]
+after_pr_merged = [{ name = "publish-check", run = ["sh", "tools/after-merge.sh"], on_fail = "notify" }]
+before_task_closes = [
+  { name = "build-pdf", run = ["make", "pdf"], timeout_minutes = 20 },
+  { name = "site", run = ["sh", "tools/site-up.sh"], on_fail = "follow_up_task", follow_up = "fix-site.md" },
+]
+"#;
+
+#[test]
+fn the_six_stages_are_read_with_their_checks_in_order() {
+    use crate::config::OnFail;
+
+    let configs = Config::for_repos(BASE, &rules(&[("a", SIX_STAGES)])).unwrap();
+    let stages = configs
+        .get(&repo_name("a"))
+        .repo(&repo_name("a"))
+        .expect("repository a")
+        .stages();
+
+    assert_eq!(
+        stages.iter().map(|(stage, _)| stage).collect::<Vec<_>>(),
+        vec![
+            StageName::BeforeTaskStarts,
+            StageName::BeforePrPublished,
+            StageName::AfterPrPublished,
+            StageName::BeforePrMerged,
+            StageName::AfterPrMerged,
+            StageName::BeforeTaskCloses,
+        ]
+    );
+
+    let starts = stages.checks(StageName::BeforeTaskStarts);
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].name().as_str(), "board");
+    assert_eq!(starts[0].run(), &command(&["sh", "tools/board-free.sh"]));
+    assert_eq!(starts[0].timeout().as_duration(), minutes(10));
+    assert!(starts[0].wait());
+    assert_eq!(starts[0].on_fail(), OnFail::Notify);
+    assert_eq!(starts[0].follow_up(), None);
+
+    let before_published = stages.checks(StageName::BeforePrPublished);
+    assert_eq!(before_published.len(), 1);
+    assert_eq!(before_published[0].name().as_str(), "spell");
+    assert_eq!(before_published[0].timeout().as_duration(), minutes(5));
+    assert!(!before_published[0].wait());
+    assert_eq!(before_published[0].on_fail(), OnFail::Notify);
+
+    let after_published = stages.checks(StageName::AfterPrPublished);
+    assert_eq!(after_published.len(), 1);
+    assert_eq!(after_published[0].name().as_str(), "links");
+    assert!(!after_published[0].wait());
+    assert_eq!(after_published[0].on_fail(), OnFail::Notify);
+
+    let before_merged = stages.checks(StageName::BeforePrMerged);
+    assert_eq!(before_merged.len(), 1);
+    assert_eq!(before_merged[0].name().as_str(), "merge-check");
+    assert!(!before_merged[0].wait());
+    assert_eq!(before_merged[0].on_fail(), OnFail::Notify);
+
+    let after_merged = stages.checks(StageName::AfterPrMerged);
+    assert_eq!(after_merged.len(), 1);
+    assert_eq!(after_merged[0].name().as_str(), "publish-check");
+    assert!(!after_merged[0].wait());
+    assert_eq!(after_merged[0].on_fail(), OnFail::Notify);
+    assert_eq!(after_merged[0].follow_up(), None);
+
+    let closes = stages.checks(StageName::BeforeTaskCloses);
+    assert_eq!(closes.len(), 2);
+    assert_eq!(closes[0].name().as_str(), "build-pdf");
+    assert_eq!(closes[0].timeout().as_duration(), minutes(20));
+    assert!(!closes[0].wait());
+    assert_eq!(closes[0].on_fail(), OnFail::AskHuman);
+    assert_eq!(closes[0].follow_up(), None);
+    assert_eq!(closes[1].name().as_str(), "site");
+    assert_eq!(closes[1].on_fail(), OnFail::FollowUpTask);
+    assert_eq!(
+        closes[1].follow_up().map(crate::config::RulesFileName::as_str),
+        Some("fix-site.md")
+    );
+
+    assert_eq!(stages.retry().as_duration(), minutes(10));
+    assert!(stages.task_checks());
+}
+
+#[test]
+fn a_repository_without_the_new_keys_reads_as_before() {
+    use crate::config::OnFail;
+
+    let configs = Config::for_repos(BASE, &rules(&[("a", STAGES_EXAMPLE)])).unwrap();
+    let stages = configs
+        .get(&repo_name("a"))
+        .repo(&repo_name("a"))
+        .expect("repository a")
+        .stages();
+
+    assert!(
+        stages.checks(StageName::BeforeTaskStarts).is_empty(),
+        "before_task_starts"
+    );
+    assert!(
+        stages.checks(StageName::BeforeTaskCloses).is_empty(),
+        "before_task_closes"
+    );
+    assert_eq!(stages.retry().as_duration(), minutes(10));
+    assert!(stages.task_checks());
+    for (stage, checks) in stages.iter() {
+        for check in checks {
+            assert!(!check.wait(), "{stage:?} {}", check.name().as_str());
+            assert_eq!(check.on_fail(), OnFail::Notify, "{stage:?} {}", check.name().as_str());
+            assert_eq!(check.follow_up(), None, "{stage:?} {}", check.name().as_str());
+        }
+    }
+}
+
+#[test]
+fn a_key_in_the_wrong_stage_is_refused() {
+    for (text, stage, key) in [
+        (
+            "[repo.stages]\nbefore_pr_merged = [{ name = \"spell\", run = [\"true\"], wait = true }]\n",
+            "before_pr_merged",
+            "wait",
+        ),
+        (
+            "[repo.stages]\nafter_pr_published = [{ name = \"spell\", run = [\"true\"], wait = false }]\n",
+            "after_pr_published",
+            "wait",
+        ),
+        (
+            "[repo.stages]\nbefore_pr_published = [{ name = \"spell\", run = [\"true\"], on_fail = \"notify\" }]\n",
+            "before_pr_published",
+            "on_fail",
+        ),
+    ] {
+        let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+        let ConfigError::RulesParse { repo, source } = &error else {
+            panic!("{stage}/{key}: expected RulesParse, got {error:?}");
+        };
+        assert_eq!(*repo, repo_name("a"), "{stage}/{key}");
+        let message = source.to_string();
+        assert!(message.contains(stage), "{stage}/{key}: {message}");
+        assert!(message.contains(key), "{stage}/{key}: {message}");
+        assert!(error.to_string().contains("rules/a.toml"), "{stage}/{key}: {error}");
+    }
+}
+
+#[test]
+fn follow_up_and_on_fail_must_go_together() {
+    for (text, stage, key) in [
+        (
+            "[repo.stages]\nbefore_task_closes = [{ name = \"pdf\", run = [\"true\"], follow_up = \"fix.md\" }]\n",
+            "before_task_closes",
+            "follow_up",
+        ),
+        (
+            "[repo.stages]\nbefore_task_closes = [{ name = \"pdf\", run = [\"true\"], on_fail = \"follow_up_task\" }]\n",
+            "before_task_closes",
+            "follow_up",
+        ),
+        (
+            "[repo.stages]\nafter_pr_merged = [{ name = \"pdf\", run = [\"true\"], on_fail = \"notify\", follow_up = \"fix.md\" }]\n",
+            "after_pr_merged",
+            "follow_up",
+        ),
+        (
+            "[repo.stages]\nbefore_task_starts = [{ name = \"pdf\", run = [\"true\"], follow_up = \"fix.md\" }]\n",
+            "before_task_starts",
+            "follow_up",
+        ),
+        (
+            "[repo.stages]\nbefore_task_closes = [{ name = \"pdf\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"a/fix.md\" }]\n",
+            "before_task_closes",
+            "follow_up",
+        ),
+        (
+            "[repo.stages]\nbefore_task_closes = [{ name = \"pdf\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"../fix.md\" }]\n",
+            "before_task_closes",
+            "follow_up",
+        ),
+        (
+            "[repo.stages]\nbefore_task_closes = [{ name = \"pdf\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"..\" }]\n",
+            "before_task_closes",
+            "follow_up",
+        ),
+        (
+            "[repo.stages]\nbefore_task_closes = [{ name = \"pdf\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"\" }]\n",
+            "before_task_closes",
+            "follow_up",
+        ),
+    ] {
+        let error = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap_err();
+        let ConfigError::RulesParse { repo, source } = &error else {
+            panic!("{stage}/{key}: expected RulesParse, got {error:?}");
+        };
+        assert_eq!(*repo, repo_name("a"), "{stage}/{key}");
+        let message = source.to_string();
+        assert!(message.contains(stage), "{stage}/{key}: {message}");
+        assert!(message.contains(key), "{stage}/{key}: {message}");
+        assert!(error.to_string().contains("rules/a.toml"), "{stage}/{key}: {error}");
+    }
+}
+
+#[test]
+fn retry_minutes_outside_1_to_1440_is_refused() {
+    for retry in [0, 1441] {
+        let text = format!("[repo.stages]\nretry_minutes = {retry}\n");
+        let error = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap_err();
+        let ConfigError::RulesParse { repo, source } = &error else {
+            panic!("{retry}: expected RulesParse, got {error:?}");
+        };
+        assert_eq!(*repo, repo_name("a"), "{retry}");
+        assert!(source.message().contains("retry_minutes"), "{retry}: {error:?}");
+        assert!(error.to_string().contains("rules/a.toml"), "{retry}: {error}");
+    }
+    for retry in [1_u64, 1440] {
+        let text = format!("[repo.stages]\nretry_minutes = {retry}\n");
+        let configs = Config::for_repos(BASE, &rules(&[("a", &text)])).unwrap();
+        let stages = configs
+            .get(&repo_name("a"))
+            .repo(&repo_name("a"))
+            .expect("repository a")
+            .stages();
+        assert_eq!(stages.retry().as_duration(), minutes(retry));
+    }
+}
+
+#[test]
+fn task_checks_false_and_explicit_ask_human_are_read() {
+    use crate::config::OnFail;
+
+    let text = r#"
+[repo.stages]
+task_checks = false
+before_task_starts = [{ name = "board", run = ["true"] }]
+before_task_closes = [{ name = "pdf", run = ["true"], on_fail = "ask_human" }]
+"#;
+    let configs = Config::for_repos(BASE, &rules(&[("a", text)])).unwrap();
+    let stages = configs
+        .get(&repo_name("a"))
+        .repo(&repo_name("a"))
+        .expect("repository a")
+        .stages();
+
+    assert!(!stages.task_checks());
+    let starts = stages.checks(StageName::BeforeTaskStarts);
+    assert_eq!(starts.len(), 1);
+    assert!(!starts[0].wait());
+    let closes = stages.checks(StageName::BeforeTaskCloses);
+    assert_eq!(closes.len(), 1);
+    assert_eq!(closes[0].on_fail(), OnFail::AskHuman);
+}

@@ -199,4 +199,64 @@ gate = ["true"]
             .expect_err("a non-UTF-8 named rules file must be refused");
         assert!(error.to_string().contains("dev.md"), "{error}");
     }
+
+    #[tokio::test]
+    async fn a_follow_up_file_is_read_and_yielded_by_named_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        write(&home.config_file(), CONFIG);
+        write(
+            &home.rules_dir().join("a.toml"),
+            "[repo.stages]\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"fix-site.md\" }]\n",
+        );
+        let content = "Fix the site {{not_a_variable}}\n";
+        write(&home.rules_dir().join("a/fix-site.md"), content);
+        let settings = Settings::load(&home).await.unwrap();
+        let files = read_project_rule_files(&home.rules_dir(), &settings.config)
+            .await
+            .unwrap();
+
+        let named = files.named_files();
+        assert_eq!(named.len(), 1);
+        assert_eq!(named[0].0, &repo_name("a"));
+        assert_eq!(named[0].1.as_str(), "fix-site.md");
+        assert_eq!(named[0].2, content);
+    }
+
+    #[tokio::test]
+    async fn a_broken_follow_up_file_reports_its_cause() {
+        use agent_runtime::prompts::ProjectRuleFilesError;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_in(&dir);
+        write(&home.config_file(), CONFIG);
+        write(
+            &home.rules_dir().join("a.toml"),
+            "[repo.stages]\nbefore_task_closes = [{ name = \"site\", run = [\"true\"], on_fail = \"follow_up_task\", follow_up = \"fix-site.md\" }]\n",
+        );
+        let settings = Settings::load(&home).await.unwrap();
+        let error = read_project_rule_files(&home.rules_dir(), &settings.config)
+            .await
+            .expect_err("a missing follow_up file must be refused");
+        assert!(
+            matches!(&error, ProjectRuleFilesError::Missing { key, .. } if *key == "follow_up"),
+            "{error:?}"
+        );
+        let missing = error.to_string();
+        assert!(missing.contains("does not exist"), "{missing}");
+
+        let path = home.rules_dir().join("a/fix-site.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, [0xff, 0xfe]).unwrap();
+        let error = read_project_rule_files(&home.rules_dir(), &settings.config)
+            .await
+            .expect_err("a non-UTF-8 follow_up file must be refused");
+        assert!(
+            matches!(&error, ProjectRuleFilesError::NotUtf8 { key, .. } if *key == "follow_up"),
+            "{error:?}"
+        );
+        let not_utf8 = error.to_string();
+        assert!(not_utf8.contains("not UTF-8"), "{not_utf8}");
+        assert_ne!(missing, not_utf8);
+    }
 }

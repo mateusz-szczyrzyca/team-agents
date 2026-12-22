@@ -9,6 +9,11 @@ From PR #271 every crate has a version of its own: a pull request raises by `0.1
 code it changes, and only those, and the heading names them (`## agent 0.109.0 · agent-core 0.109.0 — ...`). Until
 0.108.0 the four crates shared one version, and the heading gave that one.
 
+## agent-core 0.347.0 · agent-runtime 0.286.0 — 22.12.2026 — PR #1084
+
+### Configuration
+- [agent-core] [agent-runtime] new: `[repo.stages] before_task_starts` and `before_task_closes` (lists of checks, default empty), the check keys `wait` (default `false`), `on_fail` (`notify`, `ask_human` or `follow_up_task`) and `follow_up` (a file of `rules/<repo>/`), and `[repo.stages] retry_minutes` (default `10`) and `task_checks` (default `true`), in the rules file only; the daemon reads them and does not act on them yet.
+
 ## agent 0.416.0 — 22.12.2026 — PR #1080
 
 ### New features

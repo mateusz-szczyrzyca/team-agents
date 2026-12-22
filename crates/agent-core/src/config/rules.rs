@@ -59,10 +59,13 @@ const REPO_CHECKS_KEYS: &str =
 const REPO_RELEASE_KEYS: &str = "whatsnew,fragment,tags";
 /// Keys of `[repo.prompts]` a rules file may set: every key of `[repos.<repo>.prompts]`.
 const REPO_PROMPTS_KEYS: &str = "developer_rules,reviewer_rules";
-/// Keys of `[repo.stages]` a rules file may set: the four stages of a pull request.
-const REPO_STAGES_KEYS: &str = "before_pr_published,after_pr_published,before_pr_merged,after_pr_merged";
+/// Keys of `[repo.stages]` a rules file may set: the six stage lists and the two stage-wide keys.
+const REPO_STAGES_KEYS: &str = "before_task_starts,before_pr_published,after_pr_published,before_pr_merged,after_pr_merged,before_task_closes,retry_minutes,task_checks";
+/// Keys of `[repo.stages]` that list checks.
+const STAGE_LIST_KEYS: &str =
+    "before_task_starts,before_pr_published,after_pr_published,before_pr_merged,after_pr_merged,before_task_closes";
 /// Keys of one check in `[repo.stages]`.
-const STAGE_CHECK_KEYS: &str = "name,run,timeout_minutes";
+const STAGE_CHECK_KEYS: &str = "name,run,timeout_minutes,wait,on_fail,follow_up";
 
 /// A validated rules file: the project sections and the `[repo]` table separated from each other.
 #[derive(Debug)]
@@ -260,34 +263,38 @@ fn validate_known_keys(repo: &RepoName, section: &str, value: &Value, allowed: &
     }
     Ok(())
 }
-/// Checks `[repo.stages]`: only the four stage keys, each a list of check tables with only `name`, `run` and
-/// `timeout_minutes`, then validates the checks as [`Stages`].
+/// Checks `[repo.stages]`: only the six stage lists, each a list of check tables with only `name`, `run`,
+/// `timeout_minutes`, `wait`, `on_fail` and `follow_up`, and the keys `retry_minutes` and `task_checks`, then
+/// validates the checks as [`Stages`].
 fn validate_stages(repo: &RepoName, value: &Value) -> Result<(), ConfigError> {
     let Some(table) = value.as_table() else {
         return Err(rules_parse(repo, "`[repo.stages]` must be a table".to_owned()));
     };
-    for (stage, checks) in table {
-        if !listed(REPO_STAGES_KEYS, stage) {
-            return Err(rules_parse(repo, format!("unknown key `[repo.stages] {stage}`")));
+    for (key, entry) in table {
+        if !listed(REPO_STAGES_KEYS, key) {
+            return Err(rules_parse(repo, format!("unknown key `[repo.stages] {key}`")));
         }
-        let Some(array) = checks.as_array() else {
+        if !listed(STAGE_LIST_KEYS, key) {
+            continue;
+        }
+        let Some(array) = entry.as_array() else {
             return Err(rules_parse(
                 repo,
-                format!("`[repo.stages] {stage}` must be a list of checks"),
+                format!("`[repo.stages] {key}` must be a list of checks"),
             ));
         };
         for check in array {
             let Some(check_table) = check.as_table() else {
                 return Err(rules_parse(
                     repo,
-                    format!("a check of `[repo.stages] {stage}` must be a table"),
+                    format!("a check of `[repo.stages] {key}` must be a table"),
                 ));
             };
-            for key in check_table.keys() {
-                if !listed(STAGE_CHECK_KEYS, key) {
+            for check_key in check_table.keys() {
+                if !listed(STAGE_CHECK_KEYS, check_key) {
                     return Err(rules_parse(
                         repo,
-                        format!("unknown key `[repo.stages] {stage}` check `{key}`"),
+                        format!("unknown key `[repo.stages] {key}` check `{check_key}`"),
                     ));
                 }
             }
