@@ -90,6 +90,17 @@ pub(super) enum StageSendBack {
     NoMember,
 }
 
+/// What an integration team merges: GitHub's head, or the approved tip its `before_pr_merged` checks passed on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum IntegrationReady {
+    /// The checks are not ready at this look: the merge waits for them.
+    Waits,
+    /// The team has no `before_pr_merged` checks: GitHub's head is merged, as before the checks existed.
+    Unchecked,
+    /// The checks passed at this approved tip, which is the head the merge is asked for.
+    Checked(CommitId),
+}
+
 /// How many bytes from the end of a failed check's log its finding reads.
 const STAGE_LOG_TAIL_BYTES: u64 = 64 * 1024;
 
@@ -469,8 +480,8 @@ impl Owner {
             .await
     }
 
-    /// Whether the `before_pr_merged` checks of an integration team's approved `pr` passed at its approved tip, the head
-    /// GitHub is asked to merge. A team without these checks is ready at once.
+    /// Whether the `before_pr_merged` checks of an integration team's approved `pr` passed at its approved tip, which is
+    /// then the head GitHub is asked to merge. A team without these checks merges GitHub's head, as before.
     ///
     /// # Errors
     /// [`OwnerError`] when the check records or the state cannot be kept.
@@ -482,19 +493,25 @@ impl Owner {
         pr: &PullRequest,
         items: &[ItemId],
         look: &mut Look,
-    ) -> Result<bool, OwnerError> {
+    ) -> Result<IntegrationReady, OwnerError> {
         let Some(configured) = self.config_for_team(team).repo(&lead.repo) else {
-            return Ok(true);
+            return Ok(IntegrationReady::Unchecked);
         };
         if configured.stages().checks(StageName::BeforePrMerged).is_empty() {
-            return Ok(true);
+            return Ok(IntegrationReady::Unchecked);
         }
         let Some(tip) = self.approved_tip(team, lead, pr).await else {
-            return Ok(false);
+            return Ok(IntegrationReady::Waits);
         };
         let site = Site { pulls, team, lead };
-        self.stage_checks_ready(StageName::BeforePrMerged, &site, pr, items, &tip, look)
-            .await
+        if self
+            .stage_checks_ready(StageName::BeforePrMerged, &site, pr, items, &tip, look)
+            .await?
+        {
+            Ok(IntegrationReady::Checked(tip))
+        } else {
+            Ok(IntegrationReady::Waits)
+        }
     }
 
     /// The approved tip of `pr` on its branch in the lead's worktree, or `None` when it cannot be read: the look waits
