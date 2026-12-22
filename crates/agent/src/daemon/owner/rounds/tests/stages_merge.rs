@@ -226,3 +226,45 @@ async fn without_checks_before_merging_the_merge_is_as_before() {
         "no stage check runs without checks"
     );
 }
+
+/// A rules file whose `before_pr_merged` check `hold` marks `started`, then holds the merge until `release` exists.
+fn hold_before_merge_rules(started: &Path, release: &Path) -> String {
+    let hold = serde_json::to_string(&format!(
+        "touch {started:?}; while [ ! -f {release:?} ]; do sleep 0.05; done; exit 0"
+    ))
+    .unwrap();
+    format!("[repo.stages]\nbefore_pr_merged = [{{ name = \"hold\", run = [\"sh\", \"-c\", {hold}] }}]\n")
+}
+
+/// An integration team merges the head its check passed on: a commit pushed to the pull request while the check runs
+/// is not what GitHub is asked to merge.
+#[tokio::test]
+async fn an_integration_merge_names_the_checked_head_not_one_pushed_during_the_check() {
+    let mut rig = approving_rig("work").await;
+    let started = rig.home.root().join("check-started");
+    let release = rig.home.root().join("check-release");
+    rig.write_rules(&hold_before_merge_rules(&started, &release));
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    rig.wait_for("the check before merging started", || started.exists())
+        .await;
+    let branch = rig.github.pulls()[0].head.clone();
+    let checked = rig.remote_tip(&branch);
+    let tree = git(&rig.origin, &["rev-parse", &format!("{checked}^{{tree}}")]);
+    let pushed = git(
+        &rig.origin,
+        &["commit-tree", tree.trim(), "-p", &checked, "-m", "A commit pushed during the check"],
+    );
+    git(&rig.origin, &["update-ref", &format!("refs/heads/{branch}"), pushed.trim()]);
+    std::fs::write(&release, "").unwrap();
+
+    rig.item_where("1.1", "merged", |phase| matches!(phase, ItemPhase::Done { .. }))
+        .await;
+    let records = stage_records(&rig, &lead, 1).await;
+    let merged = merged_shas(&rig);
+    rig.stop().await.unwrap();
+
+    assert_eq!(records[0].commit.as_str(), checked, "the check judged the approved head");
+    assert_eq!(merged, vec![checked], "GitHub is asked to merge the head that was checked");
+}
