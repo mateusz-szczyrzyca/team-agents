@@ -156,7 +156,7 @@ struct RepoRuleTexts {
 /// A named rules file: its name under `rules/<repo>/` and its text, kept verbatim.
 #[derive(Debug, Clone)]
 struct NamedRuleText {
-    /// The file name in `[repo.prompts]`.
+    /// The file name in `[repo.prompts]` or `[repo.stages]`.
     name: RulesFileName,
     /// The exact text of the file, not rendered as a template.
     text: String,
@@ -188,7 +188,7 @@ pub enum ProjectRuleFilesError {
     Missing {
         /// The repository whose rules file names it.
         repo: RepoName,
-        /// The key in `[repo.prompts]`.
+        /// The key in `[repo.prompts]` or `[repo.stages]`.
         key: &'static str,
         /// The file name that was tried.
         name: RulesFileName,
@@ -198,7 +198,7 @@ pub enum ProjectRuleFilesError {
     Read {
         /// The repository whose rules file names it.
         repo: RepoName,
-        /// The key in `[repo.prompts]`.
+        /// The key in `[repo.prompts]` or `[repo.stages]`.
         key: &'static str,
         /// The file name that was tried.
         name: RulesFileName,
@@ -211,7 +211,7 @@ pub enum ProjectRuleFilesError {
     TooLarge {
         /// The repository whose rules file names it.
         repo: RepoName,
-        /// The key in `[repo.prompts]`.
+        /// The key in `[repo.prompts]` or `[repo.stages]`.
         key: &'static str,
         /// The file name that was tried.
         name: RulesFileName,
@@ -223,7 +223,7 @@ pub enum ProjectRuleFilesError {
     NotUtf8 {
         /// The repository whose rules file names it.
         repo: RepoName,
-        /// The key in `[repo.prompts]`.
+        /// The key in `[repo.prompts]` or `[repo.stages]`.
         key: &'static str,
         /// The file name that was tried.
         name: RulesFileName,
