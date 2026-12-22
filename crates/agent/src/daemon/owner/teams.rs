@@ -52,11 +52,12 @@ use tokio::sync::oneshot;
 use tracing::Instrument;
 
 use super::round_state;
-use super::rounds::{AutopilotNotice, Lead};
+use super::rounds::{AutopilotNotice, Lead, PublishError};
 use super::stage_output::read_log_tail;
 use super::wakes::Wake;
 use super::{Located, Outcome, Owner, OwnerError};
 use crate::daemon::gate::{QUEUE, RunAgain, StageCheckJob, StageJob, StageNotQueued};
+use crate::daemon::notice::layout_notification;
 use crate::daemon::team::WorkerEnd;
 use crate::daemon::team::{
     Assigned, BusJob, BusNotice, FormError, Formed, NoticeRenderError, RequestOutcome, TakenIds, Why, Workspace,
@@ -155,26 +156,24 @@ pub(in crate::daemon::owner) struct PendingRun {
     reply: oneshot::Sender<Result<Reply, Failure>>,
 }
 
-/// The answer of a `before_task_starts` stage job, with the lead task whose pending run it belongs to.
+/// A held team whose `before_task_starts` checks were tried again, and the commit they judged.
+#[derive(Debug)]
+struct HeldCheck {
+    /// The held team.
+    team: TeamId,
+    /// The base commit the retried checks judged.
+    commit: CommitId,
+}
+
+/// The answer of a `before_task_starts` stage job: a pending run, or a held team tried again.
 #[derive(Debug)]
 pub(in crate::daemon::owner) struct StartCheckAnswer {
-    /// The formed lead task of the pending run.
+    /// The formed lead task of the pending run, or the lead task of the held team.
     task: TaskId,
     /// The stage job's answer: the records or its failure.
     result: Result<Vec<StageCheckRecord>, Failure>,
-}
-
-/// The answer of a retry of a held team's `before_task_starts` checks.
-#[derive(Debug)]
-pub(in crate::daemon::owner) struct HeldCheckAnswer {
-    /// The held team whose checks were tried.
-    pub(in crate::daemon::owner) team: TeamId,
-    /// Its lead task, whose records and logs keep the results.
-    pub(in crate::daemon::owner) task: TaskId,
-    /// The base commit the retried checks judged.
-    pub(in crate::daemon::owner) commit: CommitId,
-    /// The stage job's answer: the records or its failure.
-    pub(in crate::daemon::owner) result: Result<Vec<StageCheckRecord>, Failure>,
+    /// The held team and commit when a held team's checks were tried again.
+    held: Option<HeldCheck>,
 }
 
 /// The runs waiting for their `before_task_starts` checks, boxed in the owner to keep its lifecycle futures compact.
@@ -186,8 +185,6 @@ pub(in crate::daemon::owner) struct StartChecks {
     pub(in crate::daemon::owner) retrying: BTreeSet<TeamId>,
     /// The answers of the start-check stage jobs.
     pub(in crate::daemon::owner) answers: tokio::task::JoinSet<StartCheckAnswer>,
-    /// The answers of the held teams' retried checks.
-    pub(in crate::daemon::owner) held_answers: tokio::task::JoinSet<HeldCheckAnswer>,
 }
 
 /// What one look at a team changed in the state.
@@ -471,6 +468,7 @@ impl Owner {
             StartCheckAnswer {
                 task: lead_task,
                 result,
+                held: None,
             }
         });
         Ok(())
@@ -502,7 +500,10 @@ impl Owner {
         &mut self,
         joined: Result<(tokio::task::Id, StartCheckAnswer), tokio::task::JoinError>,
     ) -> Result<(), OwnerError> {
-        let (_, StartCheckAnswer { task, result }) = joined.map_err(OwnerError::StageAnswer)?;
+        let (_, StartCheckAnswer { task, result, held }) = joined.map_err(OwnerError::StageAnswer)?;
+        if let Some(held) = held {
+            return self.held_check_done(task, held, result).await;
+        }
         let Some(mut pending) = self.shift_tracking.start_checks.pending.remove(&task) else {
             return Ok(());
         };
@@ -517,36 +518,35 @@ impl Owner {
                 return Ok(());
             }
         };
-        let failed: Vec<&StageCheckRecord> = records
-            .iter()
-            .filter(|record| record.outcome != StageCheckOutcome::Passed)
-            .collect();
-        if let Some(refusal) = failed
-            .iter()
-            .find(|record| !self.start_check_waits(&pending.request.repo, &record.check))
-        {
+        if let Some(refusal) = records.iter().find(|record| {
+            let config = self.parts.settings.config_for(&pending.request.repo);
+            record.outcome != StageCheckOutcome::Passed
+                && !config.repo(&pending.request.repo).is_some_and(|repo| {
+                    repo.stages()
+                        .checks(StageName::BeforeTaskStarts)
+                        .iter()
+                        .any(|check| check.name() == &record.check && check.wait())
+                })
+        }) {
             let failure = self.start_check_refusal(refusal).await;
             self.remove_start_task_dirs(&task).await;
             super::deliver_answer(pending.reply, Err(failure));
             return Ok(());
         }
-        let hold = if let Some(first) = failed.first() {
+        let hold = if let Some(first) = records
+            .iter()
+            .find(|record| record.outcome != StageCheckOutcome::Passed)
+        {
             let now = Timestamp::now(&self.parts.clock)?;
             let retry = self.retry_minutes(&pending.request.repo);
             let hold = StartHold {
-                checks: failed
-                    .iter()
-                    .map(|record| StartHoldCheck {
-                        name: record.check.clone(),
-                        outcome: record.outcome,
-                    })
-                    .collect(),
+                checks: hold_checks(&records),
                 commit: pending.commit.clone(),
                 since: now,
                 next_try: later(now, retry)?,
             };
             pending.formed.team.record_start_hold(hold);
-            Some(((*first).clone(), retry, now))
+            Some((first.clone(), retry, now))
         } else {
             None
         };
@@ -565,53 +565,38 @@ impl Owner {
         Ok(())
     }
 
-    /// Whether the check `name` of `before_task_starts` in `repo` waits instead of refusing the run.
-    fn start_check_waits(&self, repo: &agent_core::config::RepoName, name: &agent_core::config::CheckName) -> bool {
-        self.parts.settings.config_for(repo).repo(repo).is_some_and(|repo| {
-            repo.stages()
-                .checks(StageName::BeforeTaskStarts)
-                .iter()
-                .any(|check| check.name() == name && check.wait())
-        })
-    }
-
     /// How often a waiting start of `repo` is tried again.
     fn retry_minutes(&self, repo: &agent_core::config::RepoName) -> Minutes {
-        self.parts
-            .settings
-            .config_for(repo)
+        let config = self.parts.settings.config_for(repo);
+        config
             .repo(repo)
             .map_or_else(|| Stages::default().retry(), |repo| repo.stages().retry())
     }
 
     /// Tells the human that `team` waits for `record` before it starts.
     fn notify_start_waits(&self, team: &TeamId, record: &StageCheckRecord, retry: Minutes, now: Timestamp) {
-        let lead = match self.lead_of(team) {
-            Ok(lead) => lead,
-            Err(error) => {
-                tracing::error!(
-                    event = LogEvent::NotificationFailed.as_str(),
-                    team = %team,
-                    error = %error_chain(&error),
-                    "the human cannot be told that the team waits to start: the team has no lead"
-                );
-                return;
-            }
-        };
-        let values = Variables::new()
-            .with("team", team.as_str())
-            .and_then(|values| values.with("check", record.check.as_str()))
-            .and_then(|values| values.with("outcome", record.outcome.as_str()))
-            .and_then(|values| values.with("commit", record.commit.as_str()))
-            .and_then(|values| values.with("minutes", retry.whole_minutes().to_string()))
-            .and_then(|values| values.with("log", record.log.as_path().display().to_string()));
-        self.tell_human_team(
-            TeamPrompt::NoticeStartWaits,
-            values,
-            AutopilotNotice::StartWaits,
-            &lead,
-            now,
-        );
+        let made = self.lead_of(team).map_err(PublishError::from).and_then(|lead| {
+            let values = Variables::new()
+                .with("team", team.as_str())?
+                .with("check", record.check.as_str())?
+                .with("outcome", record.outcome.as_str())?
+                .with("commit", record.commit.as_str())?
+                .with("minutes", retry.whole_minutes().to_string())?
+                .with("log", record.log.as_path().display().to_string())?;
+            let context = self.notice_context_for(&lead.task, now, None, None)?;
+            let rendered = self.parts.team_texts.render(TeamPrompt::NoticeStartWaits, &values)?;
+            let notification = layout_notification(AutopilotNotice::StartWaits.kind(), &context, &rendered)?;
+            Ok((self.locate(&lead.task)?, lead.task, notification))
+        });
+        match made {
+            Ok((located, task, notification)) => self.notify(now, &located, &task, notification),
+            Err(error) => tracing::error!(
+                event = LogEvent::NotificationFailed.as_str(),
+                team = %team,
+                error = %error_chain(&error),
+                "the human cannot be told that the team waits to start"
+            ),
+        }
     }
 
     /// Queues the next try of every held team whose `next_try` has come.
@@ -624,6 +609,7 @@ impl Owner {
             .iter()
             .filter(|team| {
                 team.start_hold().is_some_and(|hold| hold.next_try <= now)
+                    && !self.shift_tracking.start_checks.retrying.contains(team.id())
                     && team
                         .crew()
                         .roster()
@@ -631,7 +617,6 @@ impl Owner {
                         .any(|(_, member)| member.status() == TaskStatus::Queued)
             })
             .map(|team| team.id().clone())
-            .filter(|team| !self.shift_tracking.start_checks.retrying.contains(team))
             .collect();
         for team in due {
             if self.shutdown.is_cancelled() {
@@ -644,94 +629,37 @@ impl Owner {
 
     /// Queues the `before_task_starts` checks of `team` again on the server's base tip.
     async fn retry_held_team(&mut self, team: &TeamId, now: Timestamp) -> Result<(), OwnerError> {
-        let Some(found) = self.parts.state.team(team) else {
+        let Some((repo, hold)) = self
+            .parts
+            .state
+            .team(team)
+            .and_then(|found| found.start_hold().cloned().map(|hold| (found.repo().clone(), hold)))
+        else {
             return Ok(());
         };
-        let Some(hold) = found.start_hold().cloned() else {
-            return Ok(());
-        };
-        let repo = found.repo().clone();
         let Ok(lead) = self.lead_of(team) else {
             return Ok(());
         };
-        let checks = self
-            .parts
-            .settings
-            .config_for(&repo)
-            .repo(&repo)
-            .map_or_else(Vec::new, |repo| {
-                repo.stages().checks(StageName::BeforeTaskStarts).to_vec()
-            });
+        let checks = self.config_for_team(team).repo(&repo).map_or_else(Vec::new, |repo| {
+            repo.stages().checks(StageName::BeforeTaskStarts).to_vec()
+        });
         if checks.is_empty() {
             if let Some(mut found) = self.parts.state.team_mut(team) {
-                found.clear_start_hold();
+                found.record_start_hold(None);
             }
             self.save().await?;
             self.look_at(team);
             return Ok(());
         }
         let Some(queue) = self.gate.clone() else {
-            self.delay_hold(team, &hold, hold.checks.clone(), hold.commit.clone(), now)
-                .await?;
-            return Ok(());
+            return self.delay_hold(team, hold, now).await;
         };
         let Some(source) = self.stage_source(team, &lead).await else {
-            self.delay_hold(team, &hold, hold.checks.clone(), hold.commit.clone(), now)
-                .await?;
-            return Ok(());
+            return self.delay_hold(team, hold, now).await;
         };
-        let identity = CommitIdentity::for_agent(self.parts.settings.config.git(), &lead.agent);
-        let git = self.git_for_checkout(&source, identity);
-        let base = match self.base_branch(&lead.repo) {
-            Ok(base) => base,
-            Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::GitCallFailed.as_str(),
-                    team = %team,
-                    task = %lead.task,
-                    error = %error_chain(&error),
-                    "the base branch of a held team cannot be read; its start checks wait"
-                );
-                self.delay_hold(team, &hold, hold.checks.clone(), hold.commit.clone(), now)
-                    .await?;
-                return Ok(());
-            }
+        let Some(commit) = self.held_base_tip(team, &lead, &source).await else {
+            return self.delay_hold(team, hold, now).await;
         };
-        let commit = match self.base_tip(&lead.repo, &git, &base).await {
-            Ok(commit) => commit,
-            Err(error) => {
-                tracing::warn!(
-                    event = LogEvent::GitCallFailed.as_str(),
-                    team = %team,
-                    task = %lead.task,
-                    error = %error_chain(&error),
-                    "the server's base tip of a held team cannot be read; its start checks wait"
-                );
-                self.delay_hold(team, &hold, hold.checks.clone(), hold.commit.clone(), now)
-                    .await?;
-                return Ok(());
-            }
-        };
-        self.queue_held_retry(team, &lead, queue, source, commit, &hold, checks, now)
-            .await
-    }
-
-    /// Queues the stage job of a held team's retried checks and records that its answer is awaited.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the retry needs the team, lead, queue, source, commit, hold, checks and time"
-    )]
-    async fn queue_held_retry(
-        &mut self,
-        team: &TeamId,
-        lead: &Lead,
-        queue: crate::daemon::gate::GateQueue,
-        source: AbsolutePath,
-        commit: CommitId,
-        hold: &StartHold,
-        checks: Vec<StageCheck>,
-        now: Timestamp,
-    ) -> Result<(), OwnerError> {
         let checks = checks
             .iter()
             .map(|check| StageCheckJob {
@@ -740,7 +668,7 @@ impl Owner {
                 timeout: check.timeout().as_duration(),
             })
             .collect();
-        let (service_reply, answer) = oneshot::channel();
+        let (reply, answer) = oneshot::channel();
         let job = StageJob {
             task: lead.task.clone(),
             team: team.clone(),
@@ -750,17 +678,15 @@ impl Owner {
             checks,
             again: RunAgain::Failed,
             cancel: self.shutdown.child_token(),
-            reply: service_reply,
+            reply,
         };
         if queue.enqueue_stage(job).is_err() {
-            self.delay_hold(team, hold, hold.checks.clone(), hold.commit.clone(), now)
-                .await?;
-            return Ok(());
+            return self.delay_hold(team, hold, Timestamp::now(&self.parts.clock)?).await;
         }
         self.shift_tracking.start_checks.retrying.insert(team.clone());
-        let team = team.clone();
-        let task = lead.task.clone();
-        self.shift_tracking.start_checks.held_answers.spawn(async move {
+        let held_team = team.clone();
+        let task = lead.task;
+        self.shift_tracking.start_checks.answers.spawn(async move {
             let result = match answer.await {
                 Ok(result) => result,
                 Err(error) => Err(Failure {
@@ -768,36 +694,38 @@ impl Owner {
                     message: format!("the stage service ended without an answer: {error}"),
                 }),
             };
-            HeldCheckAnswer {
-                team,
+            StartCheckAnswer {
                 task,
-                commit,
                 result,
+                held: Some(HeldCheck {
+                    team: held_team,
+                    commit,
+                }),
             }
         });
         Ok(())
     }
 
+    /// The server's base tip of `lead`'s repository, read from `source`; a failed read is logged and gives `None`.
+    async fn held_base_tip(&self, team: &TeamId, lead: &Lead, source: &AbsolutePath) -> Option<CommitId> {
+        let identity = CommitIdentity::for_agent(self.parts.settings.config.git(), &lead.agent);
+        let git = self.git_for_checkout(source, identity);
+        let base = match self.base_branch(&lead.repo) {
+            Ok(base) => base,
+            Err(error) => return warn_held_git(team, lead, &error, "cannot read the base branch of a held team"),
+        };
+        match self.base_tip(&lead.repo, &git, &base).await {
+            Ok(commit) => Some(commit),
+            Err(error) => warn_held_git(team, lead, &error, "cannot read the server's base tip of a held team"),
+        }
+    }
+
     /// Moves a held team's next try by `retry_minutes` from `now`.
-    async fn delay_hold(
-        &mut self,
-        team: &TeamId,
-        hold: &StartHold,
-        checks: Vec<StartHoldCheck>,
-        commit: CommitId,
-        now: Timestamp,
-    ) -> Result<(), OwnerError> {
+    async fn delay_hold(&mut self, team: &TeamId, mut hold: StartHold, now: Timestamp) -> Result<(), OwnerError> {
         let Some(found) = self.parts.state.team(team) else {
             return Ok(());
         };
-        let retry = self.retry_minutes(found.repo());
-        let next_try = later(now, retry)?;
-        let hold = StartHold {
-            checks,
-            commit,
-            since: hold.since,
-            next_try,
-        };
+        hold.next_try = later(now, self.retry_minutes(found.repo()))?;
         if let Some(mut found) = self.parts.state.team_mut(team) {
             found.record_start_hold(hold);
         }
@@ -808,74 +736,45 @@ impl Owner {
 
     /// Finishes the retry of a held team's `before_task_starts` checks: removes the hold when every check passed, or
     /// moves its next try when one failed.
-    pub(in crate::daemon::owner) async fn held_check_done(
+    async fn held_check_done(
         &mut self,
-        joined: Result<(tokio::task::Id, HeldCheckAnswer), tokio::task::JoinError>,
+        task: TaskId,
+        retry: HeldCheck,
+        result: Result<Vec<StageCheckRecord>, Failure>,
     ) -> Result<(), OwnerError> {
-        let (_, answer) = joined.map_err(OwnerError::StageAnswer)?;
-        self.shift_tracking.start_checks.retrying.remove(&answer.team);
+        let HeldCheck { team, commit } = retry;
+        self.shift_tracking.start_checks.retrying.remove(&team);
         if self.shutdown.is_cancelled() {
             return Ok(());
         }
-        let Some(hold) = self
-            .parts
-            .state
-            .team(&answer.team)
-            .and_then(|team| team.start_hold().cloned())
-        else {
+        let Some(mut hold) = self.parts.state.team(&team).and_then(|team| team.start_hold().cloned()) else {
             return Ok(());
         };
+        hold.commit = commit;
         let now = Timestamp::now(&self.parts.clock)?;
-        let records = match answer.result {
+        let records = match result {
             Ok(records) if !records.is_empty() => records,
             Ok(_) => {
-                tracing::warn!(
-                    event = LogEvent::DaemonTaskFailed.as_str(),
-                    team = %answer.team,
-                    task = %answer.task,
-                    operation = "start_hold_retry",
-                    "the stage job of a held team returned no records; its checks wait"
-                );
-                self.delay_hold(&answer.team, &hold, hold.checks.clone(), answer.commit, now)
-                    .await?;
-                return Ok(());
+                warn_hold_retry(&team, &task, "no records", "the retry returned no records; checks wait");
+                return self.delay_hold(&team, hold, now).await;
             }
             Err(failure) => {
-                tracing::warn!(
-                    event = LogEvent::DaemonTaskFailed.as_str(),
-                    team = %answer.team,
-                    task = %answer.task,
-                    operation = "start_hold_retry",
-                    error = %failure.message,
-                    "the stage job of a held team failed; its checks wait"
-                );
-                self.delay_hold(&answer.team, &hold, hold.checks.clone(), answer.commit, now)
-                    .await?;
-                return Ok(());
+                warn_hold_retry(&team, &task, &failure.message, "the retry failed; checks wait");
+                return self.delay_hold(&team, hold, now).await;
             }
         };
-        let failed: Vec<&StageCheckRecord> = records
-            .iter()
-            .filter(|record| record.outcome != StageCheckOutcome::Passed)
-            .collect();
-        if failed.is_empty() {
-            if let Some(mut found) = self.parts.state.team_mut(&answer.team) {
-                found.clear_start_hold();
+        let checks = hold_checks(&records);
+        if checks.is_empty() {
+            if let Some(mut found) = self.parts.state.team_mut(&team) {
+                found.record_start_hold(None);
             }
             self.save().await?;
-            self.publish_summary(now, &answer.team);
-            self.look_at(&answer.team);
+            self.publish_summary(now, &team);
+            self.look_at(&team);
             return Ok(());
         }
-        let checks = failed
-            .iter()
-            .map(|record| StartHoldCheck {
-                name: record.check.clone(),
-                outcome: record.outcome,
-            })
-            .collect();
-        self.delay_hold(&answer.team, &hold, checks, answer.commit, now).await?;
-        Ok(())
+        hold.checks = checks;
+        self.delay_hold(&team, hold, now).await
     }
 
     /// The refusal of a failed or timed-out `before_task_starts` check, quoting the last lines of its log.
@@ -3569,6 +3468,42 @@ fn refusal_of(error: &FormError) -> Failure {
 /// Logs that the team `team`, which the daemon formed, is not started because of `error`, as `what` says.
 fn log_not_started(team: &TeamId, error: &str, what: &str) {
     tracing::error!(event = LogEvent::TeamNotStarted.as_str(), team = %team, error, "{what}");
+}
+
+/// The checks a team holds for, from the failed `records`.
+fn hold_checks(records: &[StageCheckRecord]) -> Vec<StartHoldCheck> {
+    records
+        .iter()
+        .filter(|record| record.outcome != StageCheckOutcome::Passed)
+        .map(|record| StartHoldCheck {
+            name: record.check.clone(),
+            outcome: record.outcome,
+        })
+        .collect()
+}
+
+/// Logs that a git read of `lead`'s repository for a held team's start checks failed, and gives `None`.
+fn warn_held_git(team: &TeamId, lead: &Lead, error: &dyn std::error::Error, what: &str) -> Option<CommitId> {
+    tracing::warn!(
+        event = LogEvent::GitCallFailed.as_str(),
+        team = %team,
+        task = %lead.task,
+        error = %error_chain(error),
+        "{what}"
+    );
+    None
+}
+
+/// Logs that a held team's retried `before_task_starts` checks wait again.
+fn warn_hold_retry(team: &TeamId, task: &TaskId, error: &str, what: &str) {
+    tracing::warn!(
+        event = LogEvent::DaemonTaskFailed.as_str(),
+        team = %team,
+        task = %task,
+        operation = "start_hold_retry",
+        error,
+        "{what}"
+    );
 }
 
 /// `now` plus `minutes`, refused when it leaves the range a timestamp records.

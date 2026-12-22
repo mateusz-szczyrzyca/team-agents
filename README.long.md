@@ -890,8 +890,8 @@ agent: the daemon refused the request: check build of before_task_starts failed 
 
 A check with `wait = true` holds the team instead of refusing `agent run`: the team is created, its tasks stay
 `queued`, and one notification names the check and its last output. The failed checks run again every `retry_minutes` on
-origin's base tip; when they all pass the hold is removed and the tasks start, and a failed try moves the next one by
-`retry_minutes`. The hold and its `next_try` survive a restart. For example:
+origin's base tip; when they pass the hold is removed and the tasks start, and a failed try moves `next_try` by the same
+span, also across a restart. For example:
 
 ```toml
 [repo.stages]
@@ -1136,8 +1136,7 @@ Older clients and saved teams grant no such permission.
 With `[repo.stages] before_task_starts` checks in the repository's rules file, `agent run` runs them on the local base
 tip before creating anything. A failed or timed-out check refuses the run with exit 1, prints the check's name and the
 last lines of its output, and leaves no team, worktree, branch or task directory; a check with `wait = true` holds the
-team instead, its tasks stay queued and the checks run again every `retry_minutes` until they pass, also across a
-restart. See [`[repo.stages]`](#rules-of-a-project) for the output and examples.
+team instead and retries every `retry_minutes` until it passes. See [`[repo.stages]`](#rules-of-a-project) for examples.
 
 ## The dashboard
 

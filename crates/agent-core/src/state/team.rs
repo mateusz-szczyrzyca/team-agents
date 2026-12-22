@@ -838,20 +838,11 @@ impl Team {
         team
     }
 
-    /// The failed `before_task_starts` checks that keep the team's tasks queued, if any.
-    #[must_use]
-    pub const fn start_hold(&self) -> Option<&super::StartHold> {
-        self.start_hold.as_ref()
-    }
+    getter!("The failed `before_task_starts` checks that keep the team's tasks queued, if any.", pub const fn start_hold(&self) -> Option<&super::StartHold> = self.start_hold.as_ref());
 
-    /// Holds the team's tasks until its failed start checks pass.
-    pub fn record_start_hold(&mut self, hold: super::StartHold) {
-        self.start_hold = Some(hold);
-    }
-
-    /// Lets the team's tasks start again.
-    pub fn clear_start_hold(&mut self) {
-        self.start_hold = None;
+    /// Holds the team's tasks until its failed start checks pass, or lets them start again when `hold` is `None`.
+    pub fn record_start_hold(&mut self, hold: impl Into<Option<super::StartHold>>) {
+        self.start_hold = hold.into();
     }
 
     getter!("The team's ID.", pub const fn id(&self) -> &TeamId = &self.id);
@@ -939,13 +930,8 @@ pub type TeamMut<'a> = CheckedMut<'a, Team>;
 
 impl CheckedMut<'_, Team> {
     /// See [`Team::record_start_hold`].
-    pub fn record_start_hold(&mut self, hold: super::StartHold) {
+    pub fn record_start_hold(&mut self, hold: impl Into<Option<super::StartHold>>) {
         self.value.record_start_hold(hold);
-    }
-
-    /// See [`Team::clear_start_hold`].
-    pub fn clear_start_hold(&mut self) {
-        self.value.clear_start_hold();
     }
 
     /// See [`Crew::add_member`]: the crew of the team takes the member.
