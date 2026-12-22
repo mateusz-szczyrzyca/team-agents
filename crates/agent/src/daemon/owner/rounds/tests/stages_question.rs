@@ -1321,7 +1321,10 @@ async fn a_stage_question_that_does_not_fit_is_held() {
         .after_pr_published_ready(&pulls, &team, &lead, &pr, &items, &mut Look::default())
         .await;
 
-    assert!(matches!(outcome, Ok(false)), "the merge waits and the look goes on: {outcome:?}");
+    assert!(
+        matches!(outcome, Ok(false)),
+        "the merge waits and the look goes on: {outcome:?}"
+    );
     assert!(
         owner.stage_question_at(&lead.task, &tip).is_none(),
         "no question is kept that the file cannot hold"
@@ -1329,7 +1332,11 @@ async fn a_stage_question_that_does_not_fit_is_held() {
     let on_disk = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
     assert_eq!(on_disk.len(), 1, "the file keeps only the question it held before");
     let status = owner.parts.state.find_task(&lead.task).unwrap().member.status();
-    assert_ne!(status, TaskStatus::Questions, "the lead is not asked a question that was not kept");
+    assert_ne!(
+        status,
+        TaskStatus::Questions,
+        "the lead is not asked a question that was not kept"
+    );
 }
 
 /// A restart after a held stage question is not stopped by it: the questions file loads and the look goes on.
@@ -1364,7 +1371,10 @@ async fn a_held_stage_question_does_not_fail_the_restart() {
 
     let restarted = owner.recover_stage_questions().await;
 
-    assert!(matches!(restarted, Ok(())), "the restart goes on past a held question: {restarted:?}");
+    assert!(
+        matches!(restarted, Ok(())),
+        "the restart goes on past a held question: {restarted:?}"
+    );
     let on_disk = owner.parts.store.load_stage_questions(&lead.task).await.unwrap();
     assert_eq!(on_disk.len(), 1, "the restart keeps the file as it was");
 }
