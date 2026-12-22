@@ -218,7 +218,7 @@ fn a_state_without_start_holds_loads_and_saves_byte_for_byte() {
 }
 
 /// A start hold as `state.json` writes it, with the given checks and the timestamps of its hold and its next try.
-fn start_hold_json(checks: serde_json::Value, since: &str, next_try: &str) -> serde_json::Value {
+fn start_hold_json(checks: &serde_json::Value, since: &str, next_try: &str) -> serde_json::Value {
     json!({
         "checks": checks,
         "commit": "26b65de7e4076596768ca96b48a7f94799c93874",
@@ -230,7 +230,7 @@ fn start_hold_json(checks: serde_json::Value, since: &str, next_try: &str) -> se
 #[test]
 fn a_start_hold_with_a_failed_check_is_read() {
     let hold = start_hold_json(
-        json!([{"name": "board", "outcome": "failed"}]),
+        &json!([{"name": "board", "outcome": "failed"}]),
         "2026-11-11T15:30:00Z",
         "2026-11-11T15:40:00Z",
     );
@@ -244,7 +244,7 @@ fn a_start_hold_with_a_failed_check_is_read() {
 #[test]
 fn a_start_hold_that_lists_a_passed_check_is_refused_when_read() {
     let hold = start_hold_json(
-        json!([{"name": "board", "outcome": "passed"}]),
+        &json!([{"name": "board", "outcome": "passed"}]),
         "2026-11-11T15:30:00Z",
         "2026-11-11T15:40:00Z",
     );
@@ -256,7 +256,7 @@ fn a_start_hold_that_lists_a_passed_check_is_refused_when_read() {
 
 #[test]
 fn a_start_hold_without_checks_is_refused_when_read() {
-    let hold = start_hold_json(json!([]), "2026-11-11T15:30:00Z", "2026-11-11T15:40:00Z");
+    let hold = start_hold_json(&json!([]), "2026-11-11T15:30:00Z", "2026-11-11T15:40:00Z");
 
     let err = serde_json::from_value::<StartHold>(hold).expect_err("a hold names its checks");
 
@@ -266,7 +266,7 @@ fn a_start_hold_without_checks_is_refused_when_read() {
 #[test]
 fn a_start_hold_retried_before_it_was_held_is_refused_when_read() {
     let hold = start_hold_json(
-        json!([{"name": "board", "outcome": "failed"}]),
+        &json!([{"name": "board", "outcome": "failed"}]),
         "2026-11-11T15:30:00Z",
         "2026-11-11T15:20:00Z",
     );
