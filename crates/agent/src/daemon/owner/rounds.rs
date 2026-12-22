@@ -45,7 +45,7 @@ use tokio_util::sync::CancellationToken;
 
 use agent_core::config::{AbsolutePath, Config, GithubLogin, InvalidValue, RepoName, Secret, StageName};
 use agent_core::ids::{AgentName, BranchName, GenerateIdError, InvalidBranchName, InvalidName, TaskId, TeamId};
-use agent_core::prompt::{AutopilotPrompt, Variables, VariablesError};
+use agent_core::prompt::{AutopilotPrompt, TeamPrompt, Variables, VariablesError};
 use agent_core::state::{CommitId, ItemPhase, PrNumber, State, Timestamp};
 use agent_runtime::autopilot_prompts::{AutopilotPrompts, RenderAutopilotTextError};
 use agent_runtime::checks_prompts::ChecksPrompts;
@@ -569,6 +569,8 @@ pub(super) enum AutopilotNotice {
     Merged,
     /// A stage check after the merge failed or timed out.
     StageFailed,
+    /// A team waits for a failed `before_task_starts` check before it starts.
+    StartWaits,
 }
 
 impl AutopilotNotice {
@@ -597,6 +599,7 @@ impl AutopilotNotice {
             Self::GithubRefused => AutopilotPrompt::NoticeGithubRefused,
             Self::Merged => AutopilotPrompt::NoticeMerged,
             Self::StageFailed => AutopilotPrompt::NoticeStageFailed,
+            Self::StartWaits => AutopilotPrompt::NoticeStartWaits,
         }
     }
 
@@ -616,7 +619,7 @@ impl AutopilotNotice {
             Self::Approved => NoticeKind::Approved,
             Self::MergeFailed => NoticeKind::MergeFailed,
             Self::Merged => NoticeKind::Merged,
-            Self::StageFailed => NoticeKind::Failed,
+            Self::StageFailed | Self::StartWaits => NoticeKind::Failed,
         }
     }
 
@@ -938,6 +941,79 @@ impl Owner {
                     task = %lead.task,
                     %error,
                     "a notification of the autopilot has no task to be about"
+                );
+            }
+        }
+    }
+
+    /// Tells the human `notice`, rendered from the team catalog with `values`, in the name of `lead`; what cannot be
+    /// made is logged: the harness goes on.
+    pub(in crate::daemon::owner) fn tell_human_team(
+        &self,
+        prompt: TeamPrompt,
+        values: Result<Variables, VariablesError>,
+        notice: AutopilotNotice,
+        lead: &Lead,
+        now: Timestamp,
+    ) {
+        let values = match values {
+            Ok(values) => values,
+            Err(error) => {
+                tracing::error!(
+                    event = agent_core::log::LogEvent::NotificationFailed.as_str(),
+                    task = %lead.task,
+                    %error,
+                    "a notification of the team catalog has no variables"
+                );
+                return;
+            }
+        };
+        let context = match self.notice_context_for(&lead.task, now, None, None) {
+            Ok(context) => context,
+            Err(error) => {
+                tracing::error!(
+                    event = agent_core::log::LogEvent::NotificationFailed.as_str(),
+                    task = %lead.task,
+                    %error,
+                    "a notification of the team catalog has no task context"
+                );
+                return;
+            }
+        };
+        let rendered = match self.parts.team_texts.render(prompt, &values) {
+            Ok(rendered) => rendered,
+            Err(error) => {
+                tracing::error!(
+                    event = agent_core::log::LogEvent::NotificationFailed.as_str(),
+                    task = %lead.task,
+                    ?prompt,
+                    %error,
+                    "a notification of the team catalog cannot be made"
+                );
+                return;
+            }
+        };
+        let notification = match layout_notification(notice.kind(), &context, &rendered) {
+            Ok(notification) => notification,
+            Err(error) => {
+                tracing::error!(
+                    event = agent_core::log::LogEvent::NotificationFailed.as_str(),
+                    task = %lead.task,
+                    ?prompt,
+                    %error,
+                    "a notification of the team catalog cannot be laid out"
+                );
+                return;
+            }
+        };
+        match self.locate(&lead.task) {
+            Ok(located) => self.notify(now, &located, &lead.task, notification),
+            Err(error) => {
+                tracing::error!(
+                    event = agent_core::log::LogEvent::NotificationFailed.as_str(),
+                    task = %lead.task,
+                    %error,
+                    "a notification of the team catalog has no task to be about"
                 );
             }
         }

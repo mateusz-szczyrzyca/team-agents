@@ -1410,6 +1410,12 @@ impl Owner {
                     let ended = Timestamp::now(&self.parts.clock)?;
                     self.note_busy(OwnerStep::StageAnswer, started, ended);
                 }
+                Some(joined) = self.shift_tracking.start_checks.held_answers.join_next_with_id() => {
+                    let started = Timestamp::now(&self.parts.clock)?;
+                    self.held_check_done(joined).await?;
+                    let ended = Timestamp::now(&self.parts.clock)?;
+                    self.note_busy(OwnerStep::StageAnswer, started, ended);
+                }
                 Some(joined) = self.watch.stage_answers.join_next_with_id() => {
                     let started = Timestamp::now(&self.parts.clock)?;
                     self.stage_answer_done(joined)?;
@@ -1476,7 +1482,9 @@ impl Owner {
         }
         // A run still waiting for its start checks is lost with the daemon: its client is not answered as started.
         self.shift_tracking.start_checks.pending.clear();
+        self.shift_tracking.start_checks.retrying.clear();
         self.shift_tracking.start_checks.answers.abort_all();
+        self.shift_tracking.start_checks.held_answers.abort_all();
         let census_stopped = self.census_checks.stop().await;
         let checks_stopped = self.stop_checks().await;
         let stopped = self.stop_runs().await;
@@ -1679,6 +1687,12 @@ impl Owner {
             .filter(|item| !self.account_is_paused(item.agent.as_str(), now))
             .filter(|item| !self.agent_is_held(item.agent.as_str(), &held))
             .filter(|item| !self.refused_for_start(item, &refused))
+            .filter(|item| {
+                self.parts
+                    .state
+                    .team(&item.team)
+                    .is_none_or(|team| team.start_hold().is_none())
+            })
             .collect()
     }
 
@@ -1689,6 +1703,7 @@ impl Owner {
         if self.shutdown.is_cancelled() {
             return Ok(());
         }
+        self.retry_held_starts().await?;
         self.try_pending_team_replaces().await?;
         self.try_pending_investigation_deliveries().await?;
         // A removal that has ended but is not reaped yet would hold its task back while the tasks queued after it start:

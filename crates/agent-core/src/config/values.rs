@@ -662,6 +662,12 @@ impl Minutes {
         // A u32 count of minutes in seconds is below 2^38: it fits a u64.
         Duration::from_secs(u64::from(self.0.get()) * SECS_PER_MINUTE)
     }
+
+    /// The number of whole minutes.
+    #[must_use]
+    pub const fn whole_minutes(self) -> u32 {
+        self.0.get()
+    }
 }
 
 /// An address the dashboard listens on: an IP address and a port, the address a loopback one and the port not 0.

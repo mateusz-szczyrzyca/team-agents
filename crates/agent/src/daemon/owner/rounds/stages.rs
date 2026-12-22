@@ -256,7 +256,7 @@ impl Owner {
     }
 
     /// A repository checkout for the stage checks, from the lead worktree or the repository after a restart.
-    async fn stage_source(&self, team: &TeamId, lead: &Lead) -> Option<AbsolutePath> {
+    pub(in crate::daemon::owner) async fn stage_source(&self, team: &TeamId, lead: &Lead) -> Option<AbsolutePath> {
         if let Ok(git) = self.worktree_git(&lead.repo, &lead.task, &lead.agent) {
             match checkout_of(&git).await {
                 Ok(checkout) => return Some(checkout),
