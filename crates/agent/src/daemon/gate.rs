@@ -186,8 +186,8 @@ impl RunAgain {
 }
 
 /// Whether `record` belongs to the check `name` at `stage` and `commit`.
-fn is_record_of(record: &StageCheckRecord, stage: StageName, commit: &CommitId, name: &str) -> bool {
-    record.stage == stage && &record.commit == commit && record.check.as_str() == name
+fn is_record_of(record: &StageCheckRecord, stage: StageName, commit: &CommitId, name: &CheckName) -> bool {
+    record.stage == stage && &record.commit == commit && &record.check == name
 }
 
 /// The records a stage job replies with: only the checks it ran for [`RunAgain::Never`], and every check of the job at
@@ -200,7 +200,7 @@ fn stage_reply(job: &StageJob, records: &[StageCheckRecord], newly: Vec<StageChe
             .filter(|record| {
                 job.checks
                     .iter()
-                    .any(|check| is_record_of(record, job.stage, &job.commit, check.name.as_str()))
+                    .any(|check| is_record_of(record, job.stage, &job.commit, &check.name))
             })
             .cloned()
             .collect(),
@@ -1186,7 +1186,7 @@ impl Service {
             .filter(|check| {
                 let recorded = records
                     .iter()
-                    .find(|record| is_record_of(record, job.stage, &job.commit, check.name.as_str()));
+                    .find(|record| is_record_of(record, job.stage, &job.commit, &check.name));
                 match recorded {
                     None => true,
                     Some(record) => job.again.reruns(record.outcome),
@@ -1225,7 +1225,7 @@ impl Service {
                     StageCheckRecord::new(job.stage, check.name, job.commit.clone(), result, log_path, finished_at);
                 if let Some(existing) = records
                     .iter_mut()
-                    .find(|existing| is_record_of(existing, record.stage, &record.commit, record.check.as_str()))
+                    .find(|existing| is_record_of(existing, record.stage, &record.commit, &record.check))
                 {
                     *existing = record.clone();
                 } else {
