@@ -92,7 +92,7 @@ const STAGES_RECORD_FILE: &str = "stages.json";
 const STAGE_QUESTIONS_FILE: &str = "stage-questions.json";
 
 /// The file of the acceptance question of a task, beside the stage questions.
-const ACCEPTANCE_QUESTION_FILE: &str = "acceptance-question.json";
+const ACCEPTANCE_QUESTION_FILE: &str = "acceptance-questions.json";
 
 /// The file in a task's directory holding the Landlock rules for the task's sandboxed runs.
 const SANDBOX_RULES_FILE: &str = "sandbox-rules.json";
