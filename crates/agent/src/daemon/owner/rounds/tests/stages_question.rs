@@ -805,3 +805,38 @@ fn publish_per_item(owner: &mut Owner, per_item: bool) {
     }
     owner.parts.state = serde_json::from_value(value).unwrap();
 }
+
+#[tokio::test]
+async fn an_allowed_stage_question_merges_without_giving_the_lead_a_new_run() {
+    let mut rig = fixing_rig(1).await;
+    rig.write_rules(&after_publish_rules("always-fails", "echo 'still broken'; exit 1"));
+    rig.start().await;
+    let (_, tasks) = rig.run(&["claude-1"], ONE, MergeMode::Autopilot, None).await;
+    let lead = tasks[0].clone();
+    let question = rig.home.questions_file(&lead, NonZeroU32::MIN);
+
+    rig.wait_for("the stage failure question", || question.exists()).await;
+    rig.state_where("the lead to wait for the stage question", |state| {
+        state
+            .find_task(&lead)
+            .is_some_and(|found| found.member.status() == TaskStatus::Questions)
+    })
+    .await;
+    let runs_before = rig.runs(&lead);
+    answer(&rig, &lead, 1, "a").await;
+    rig.wait_for("the pull request to merge", || rig.github.pulls()[0].merged)
+        .await;
+    rig.state_where("the lead to finish after the merge", |state| {
+        state
+            .find_task(&lead)
+            .is_some_and(|found| found.member.status() == TaskStatus::Done)
+    })
+    .await;
+    let runs_after = rig.runs(&lead);
+    rig.stop().await.unwrap();
+
+    assert_eq!(
+        runs_after, runs_before,
+        "an allowed stage question returns the lead to where it was, with no run of its own"
+    );
+}
